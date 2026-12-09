@@ -70,11 +70,12 @@ import {
   createMastraCodeGateway,
   getDynamicModel,
   getGoalJudgeModel,
+  pinnedRunThinkingLevel,
   prepareProviderWebSearchRoute,
   resolveModel,
   resolveProviderWebSearchRoute,
-  setHostModelRoute,
-  startHostModelRouteOnRecentFallback,
+  resolveRunHostModelRoute,
+  runStartThinkingState,
 } from './agents/model.js';
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
@@ -161,6 +162,7 @@ import { syncGateways } from './utils/gateway-sync.js';
 import { openLocalObservabilityStore } from './utils/local-observability.js';
 import { registerSessionAndWaitForMaintenance, UNKNOWN_OWNER, unregisterSession } from './utils/maintenance-lock.js';
 import { createResourceNotificationDispatcher, shouldHoldNotificationDelivery } from './utils/notification-dispatch.js';
+import { readNotificationNotBefore } from './utils/notification-not-before.js';
 import {
   detectProject,
   getObservabilityDatabasePath,
@@ -420,13 +422,17 @@ export interface MastraCodeConfig {
   /**
    * Host-owned thinking default for a request without its own level. When set,
    * it replaces the settings.json defaults (`preferences.thinkingLevel` and the
-   * per-mode defaults); a session's own level still wins. Called on every model
-   * resolution, so a changed default applies to the next request.
+   * per-mode defaults); a session's own level still wins. Resolved once per
+   * run: a changed default applies to the next run, and a run in progress
+   * keeps the level it started with.
    */
   resolveDefaultThinkingLevel?: (ctx: {
     requestContext: RequestContext;
   }) => ThinkingLevelSetting | Promise<ThinkingLevelSetting>;
-  /** Host-owned model route for the current request, called on every model resolution. */
+  /**
+   * Host-owned model route for the current request. Resolved once per run: a
+   * server that runs a later step of the run or resumes it reuses that route.
+   */
   resolveModelRoute?: (ctx: {
     requestContext: RequestContext;
   }) => readonly ModelFallback[] | Promise<readonly ModelFallback[]>;
@@ -1465,16 +1471,20 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   };
 
   const resolveTenantSessionModel = withCredentialTenantPreparation(async (ctx: { requestContext: RequestContext }) => {
-    // A session's own level wins, so skip the host lookup (and its failure modes) when one is set.
+    // A session's own level wins, and so does the level a run already started with, so skip the
+    // host lookup (and its failure modes) when either is set.
     const controller = ctx.requestContext.get('controller') as
       | AgentControllerRequestContext<{ thinkingLevel?: unknown }>
       | undefined;
-    const hasSessionLevel = isThinkingLevelSetting(controller?.state?.thinkingLevel);
-    setHostModelRoute(ctx.requestContext, await config?.resolveModelRoute?.(ctx));
-    await startHostModelRouteOnRecentFallback(ctx.requestContext);
+    // Read once: the level is resolved from this same state after the awaits below.
+    const thinkingState = runStartThinkingState(controller);
+    const hasLevel = isThinkingLevelSetting(thinkingState?.thinkingLevel) || !!pinnedRunThinkingLevel(controller);
+    await resolveRunHostModelRoute(ctx.requestContext, () => config?.resolveModelRoute?.(ctx));
     return getDynamicModel(ctx, config?.settingsPath, {
       modeless,
-      defaultThinkingLevel: hasSessionLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),
+      defaultThinkingLevel: hasLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),
+      pinThinkingLevel: true,
+      thinkingState,
     });
   });
   const baseCodeAgent: Agent = createCodingAgent({
@@ -1539,6 +1549,13 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     notifications: {
       deliveryPolicy: {
         decide: async input => {
+          // Checked first: the no-owner branch below would move the delivery
+          // to now, and resuming an owner for a notification that is not due
+          // yet starts a session for nothing. Once due, the policy runs as usual.
+          const notBefore = readNotificationNotBefore(input.record.metadata);
+          if (notBefore && notBefore.getTime() > input.now.getTime()) {
+            return { action: 'defer', deliverAt: notBefore, reason: 'not-before' };
+          }
           const decision = defaultNotificationDeliveryDecision(input);
           // Without a resourceId there is no session to resolve options from —
           // don't fall through to the active session and wake it under an
@@ -2551,6 +2568,7 @@ export const createMastraCode = bootLocalAgentController;
 export { builtinSubagents, resolveSubagentsSetting } from './agents/subagents/index.js';
 export * from './knowledge-inspector.js';
 export { LOCAL_KNOWLEDGE_ORG_ID } from './knowledge-scope.js';
+export { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from './utils/notification-not-before.js';
 
 /**
  * Programmatic headless API. `runMC` runs an already-built controller/session

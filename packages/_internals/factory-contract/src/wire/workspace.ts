@@ -72,20 +72,39 @@ export interface WorkspaceTreeEntry {
   linkedPath?: string;
 }
 
+/**
+ * Why a session's workspace could not be read. A response for a path that
+ * names no Factory session carries no reason; every other `available: false`
+ * from this server does. A server that predates this field sends none.
+ * - `not-started`: no VM id is stored for the session (always the case on a
+ *   local sandbox), or this server holds the session's sandbox but hasn't
+ *   started it. Says nothing about whether a VM is running.
+ * - `gone`: the session's VM no longer exists.
+ * - `unsupported`: this server can't attach to the stored VM without starting
+ *   it (Docker and custom sandboxes).
+ * - `attach-failed`: attaching to the VM failed; a retry may work.
+ * - `unreadable`: the sandbox was reached, but git could not read the checkout.
+ */
+export type WorkspaceUnavailableReason = 'not-started' | 'gone' | 'unsupported' | 'attach-failed' | 'unreadable';
+
 /** One directory of a session's checkouts, read live from its sandbox. */
 export interface WorkspaceTreeListing {
   workspacePath: string;
   /** The listed directory; empty for the top level. */
   path: string;
-  /** False when this process holds no sandbox for the session, so nothing was read. */
+  /** False when the session's sandbox could not be reached, so nothing was read. */
   available: boolean;
+  /** Why the sandbox could not be reached. Set only with `available: false`. */
+  reason?: WorkspaceUnavailableReason;
   entries: WorkspaceTreeEntry[];
 }
 
 export interface WorkspaceFileIndex {
   workspacePath: string;
-  /** False when this process holds no sandbox for the session, so nothing was read. */
+  /** False when the session's sandbox could not be reached, so nothing was read. */
   available: boolean;
+  /** Why the sandbox could not be reached. Set only with `available: false`. */
+  reason?: WorkspaceUnavailableReason;
   /** Tracked and untracked files git doesn't ignore, workspace-relative, in each checkout's order. */
   paths: string[];
   /** Files are left out: a checkout's list hit the size cap, or a checkout couldn't be listed. */
@@ -123,7 +142,10 @@ export interface WorkspaceChangesRepository {
 
 export interface WorkspaceChanges {
   workspacePath: string;
+  /** False when the sandbox could not be reached, or git could not inspect any checkout. */
   available: boolean;
+  /** Why nothing could be read, `unreadable` when git failed on every checkout. Set only with `available: false`. */
+  reason?: WorkspaceUnavailableReason;
   /** Every repository's changes, paths prefixed by the repository directory in a multi-repository session. */
   changes: WorkspaceChange[];
   additions?: number;

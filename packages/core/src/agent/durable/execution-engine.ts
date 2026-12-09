@@ -1176,8 +1176,8 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
     _fence: ExecutionFence | undefined,
     _logger: IMastraLogger,
     _guardrailLogger: IMastraLogger | undefined,
-  ): { sharedExecution: boolean; usesRunPubSub: boolean; returnsResult: boolean } {
-    return { sharedExecution: false, usesRunPubSub: true, returnsResult: true };
+  ): { sharedExecution: boolean; usesRunPubSub: boolean } {
+    return { sharedExecution: false, usesRunPubSub: true };
   }
 
   /** Runs after the workflow is resolved, before its run is created. The default engine needs nothing. */
@@ -1209,9 +1209,10 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     return warnings;
   }
 
-  // Evented execution can return before the suspended snapshot lands.
+  // Evented execution can return before the suspended snapshot lands. A run that
+  // fell back to the default engine returns only after it is saved.
   override get suspendPersistedOnReturn(): boolean {
-    return false;
+    return this.#resolvedWorkflowEngine === 'default';
   }
 
   override closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
@@ -1377,7 +1378,7 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     fence: ExecutionFence | undefined,
     logger: IMastraLogger,
     guardrailLogger: IMastraLogger | undefined,
-  ): { sharedExecution: boolean; usesRunPubSub: boolean; returnsResult: boolean } {
+  ): { sharedExecution: boolean; usesRunPubSub: boolean } {
     const engine = this.resolveWorkflowEngine(logger);
     const sharedTransport = engine === 'evented' && pubsub !== undefined && reachesOtherProcesses(pubsub);
     if (sharedTransport && this.mastra) {
@@ -1397,7 +1398,7 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
           'to keep workers running independently of the API process.',
       );
     }
-    return { sharedExecution, usesRunPubSub: engine === 'default', returnsResult: false };
+    return { sharedExecution, usesRunPubSub: engine === 'default' };
   }
 
   /**

@@ -88,7 +88,8 @@ function isReservedThreadMetadataKey(key: string): boolean {
   return (
     key === '__mastra_thread_branch' ||
     Object.hasOwn(RESERVED_THREAD_METADATA_KEYS, key) ||
-    key.startsWith('modeModelId_')
+    key.startsWith('modeModelId_') ||
+    key.startsWith('sessionPreferences')
   );
 }
 
@@ -1928,6 +1929,36 @@ export const CLONE_AGENT_CONTROLLER_THREAD_ROUTE = createRoute({
   },
 });
 
+/** Page size the direct store read falls back to when the caller sends no `perPage`. */
+const DEFAULT_THREAD_MESSAGES_PER_PAGE = 40;
+
+/**
+ * Reads a page of thread messages through memory, so a branch thread includes the
+ * history it inherits, and returns it as the direct store read does.
+ *
+ * `recall` sorts its result oldest-first whatever `orderBy` asked for, replaces a missing
+ * `perPage` with the memory's history window, and hides system-reminder signals after the
+ * store has paginated. That would make `total` and `hasMore` disagree with the page, and
+ * clients that treat a short page as the start of history would stop loading.
+ */
+async function recallThreadMessagesPage(memory: MastraMemory, query: Parameters<MastraMemory['recall']>[0]) {
+  const orderBy = query.orderBy ?? { field: 'createdAt' as const, direction: 'DESC' as const };
+  const result = await memory.recall({
+    ...query,
+    perPage: query.perPage ?? DEFAULT_THREAD_MESSAGES_PER_PAGE,
+    orderBy,
+    hideSignals: false,
+  });
+  if (orderBy.direction !== 'DESC') return result;
+  // `recall`'s ascending sort is stable and keeps messages that share a `createdAt` in the
+  // order the store returned them. A stable descending sort keeps that order too, where a
+  // reverse would flip each tie group against the store's own tie-break.
+  const messages = [...result.messages].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+  return { ...result, messages };
+}
+
 export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
   method: 'GET',
   path: '/agent-controller/:controllerId/sessions/:sessionId/threads/:threadId/messages',
@@ -1991,7 +2022,9 @@ export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
               ...(include !== undefined ? { include } : {}),
               ...(filter !== undefined ? { filter } : {}),
             };
-      const result = memory ? await memory.recall(query) : await controller.queryThreadMessages(query);
+      const result = memory
+        ? await recallThreadMessagesPage(memory, query)
+        : await controller.queryThreadMessages(query);
       const messages = isLegacyLimitQuery ? result.messages.reverse() : result.messages;
 
       return {

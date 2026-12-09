@@ -1176,57 +1176,34 @@ export class DatasetsPG extends DatasetsStorage {
           });
         }
 
-        // Fetch current items after taking the dataset lock, skipping missing or mismatched items.
-        const currentRows = await t.manyOrNone(
-          `SELECT ${ITEM_SELECT_COLUMNS} FROM ${itemsTable} WHERE "id" = ANY($1::text[]) AND "datasetId" = $2 AND "validTo" IS NULL AND "isDeleted" = false`,
-          [input.itemIds, input.datasetId],
+        // The dataset lock makes this the next version. Close every live selected item and copy it
+        // into a tombstone in one statement, skipping missing items and items of other datasets.
+        const newVersion = dataset.version + 1;
+        const { deleted } = await t.one(
+          `WITH closed AS (
+            UPDATE ${itemsTable} SET "validTo" = $1
+            WHERE "id" = ANY($2::text[]) AND "datasetId" = $3 AND "validTo" IS NULL AND "isDeleted" = false
+            RETURNING *
+          ), tombstones AS (
+            INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ")
+            SELECT "id","datasetId",$1,"externalId",$4,$5,NULL,true,"input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ",$6,$7
+            FROM closed
+            RETURNING 1
+          )
+          SELECT count(*)::int AS "deleted" FROM tombstones`,
+          [
+            newVersion,
+            input.itemIds,
+            input.datasetId,
+            dataset.organizationId ?? null,
+            dataset.projectId ?? null,
+            nowIso,
+            nowIso,
+          ],
         );
-        const currentItems = currentRows.map(row => this.transformItemRow(row));
-        if (currentItems.length === 0) return;
+        if (deleted === 0) return;
 
-        const parentOrganizationId = dataset.organizationId ?? null;
-        const parentProjectId = dataset.projectId ?? null;
-
-        // 1. Single version bump
-        const row = await t.one(
-          `UPDATE ${datasetsTable} SET "version" = "version" + 1 WHERE "id" = $1 RETURNING "version"`,
-          [input.datasetId],
-        );
-        const newVersion = row.version as number;
-
-        // 2. For each item: close old row + insert tombstone
-        for (const item of currentItems) {
-          await t.none(
-            `UPDATE ${itemsTable} SET "validTo" = $1 WHERE "id" = $2 AND "validTo" IS NULL AND "isDeleted" = false`,
-            [newVersion, item.id],
-          );
-          await t.none(
-            `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ($1,$2,$3,$4,$5,$6,NULL,true,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-            [
-              item.id,
-              input.datasetId,
-              newVersion,
-              item.externalId ?? null,
-              parentOrganizationId,
-              parentProjectId,
-              JSON.stringify(item.input),
-              jsonDataArg(item.groundTruth),
-              jsonDataArg(item.expectedTrajectory),
-              jsonbArg(item.toolMocks),
-              item.unmockedToolPolicy ?? null,
-              jsonbArg(item.scorerIds),
-              jsonbArg(item.requestContext),
-              jsonbArg(item.metadata),
-              jsonbArg(item.source),
-              item.createdAt.toISOString(),
-              item.createdAt.toISOString(),
-              nowIso,
-              nowIso,
-            ],
-          );
-        }
-
-        // 3. Single dataset_version row
+        await t.none(`UPDATE ${datasetsTable} SET "version" = $2 WHERE "id" = $1`, [input.datasetId, newVersion]);
         await t.none(
           `INSERT INTO ${versionsTable} ("id","datasetId","version","createdAt","createdAtZ") VALUES ($1,$2,$3,$4,$5)`,
           [versionId, input.datasetId, newVersion, nowIso, nowIso],

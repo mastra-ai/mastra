@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { gitAuthFlag, repoCloneCommand } from './repo-clone';
 
 /** Directory, relative to the template's build cwd, that holds every marker below. */
 export const SETUP_MARKER_DIR = '.mastra-sandbox';
@@ -86,8 +87,8 @@ export function guardedSetupCommand({ repoDir, command, continueOnFailure }: Gua
   // line (a Dockerfile RUN cannot span lines). One line per repository,
   // however many of its setup commands fail.
   return (
-    `( cd "${repoDir}" && sh -c ${shellQuote(command)} ) || ` +
-    `{ mkdir -p "${SETUP_MARKER_DIR}" && grep -qxF -- '${repoDir}' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || ` +
+    `( cd "${repoDir}" && sh -c ${shellQuote(command)} ) && ${repoResultCommand(repoDir, 'setup', 'ok')} || ` +
+    `{ ${repoResultCommand(repoDir, 'setup', 'failed')}; mkdir -p "${SETUP_MARKER_DIR}" && grep -qxF -- '${repoDir}' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || ` +
     `printf '%s\\n' '${repoDir}' >> "${SETUP_FAILED_MARKER_PATH}"; }`
   );
 }
@@ -108,65 +109,265 @@ export function repoCloneFailedPath(repoDir: string): string {
 export interface GuardedRepoStepsOptions {
   /** Clone directory, relative to the build cwd. Shell-safe (`[\w.-]` only). */
   repoDir: string;
-  /** The clone step. */
-  cloneCommand: string;
-  /** Steps that pin the clone to a commit (fetch, checkout), in order. */
-  pinCommands: string[];
+  /** Plain https clone URL, without credentials. */
+  cloneUrl: string;
+  /** Name of the build env var holding the repository's token, when it needs one. */
+  tokenEnv?: string;
+  /** Commit to fetch and check out. Omit to keep the default branch's head. */
+  sha?: string;
   /** Setup commands, each run inside `repoDir`. */
   setupCommands: string[];
-  /** The step that writes this repository's setup marker. */
-  markerCommand: string;
+  /** This repository's setup marker: where it goes, and its content (a digest, so shell-safe). */
+  marker: { path: string; content: string };
   /**
-   * When true a clone or pin failure writes {@link repoCloneFailedPath} and
-   * the later steps of this repository are skipped, and a setup failure is
-   * recorded as in {@link guardedSetupCommand}. Every step exits 0, so the
+   * When true every step runs through the build helper
+   * ({@link repoHelperInstallCommand}, installed once before the first
+   * repository): a clone or checkout failure writes {@link repoCloneFailedPath}
+   * and the later steps of this repository are skipped, a setup failure is
+   * listed in {@link SETUP_FAILED_MARKER_PATH}, and every step exits 0 so the
    * build carries on with the other repositories.
    */
   continueOnFailure: boolean;
-  /** Seconds a guarded clone or pin step waits before its one retry. Defaults to 5. */
+  /** Seconds a guarded clone or checkout waits before its one retry. Defaults to 5. */
   retryDelaySeconds?: number;
 }
 
+/** Where the build helper is installed, relative to the build cwd. */
+export const REPO_HELPER_PATH = `${SETUP_MARKER_DIR}/mastra-repo`;
+
 /**
- * Every build step of one repository: clone, pin, setup, marker.
+ * The build helper: runs one build step of one repository. Every step exits
+ * 0, so a repository that fails doesn't fail the build; each prints a result
+ * line ({@link REPO_RESULT_PREFIX}) instead. A clone or checkout that fails is
+ * tried once more after a pause, and its error is kept as the repository's
+ * clone-failure file, which makes the repository's later steps skip.
+ */
+function repoHelperScript(): string {
+  return `set -u
+action=$1
+dir=$2
+shift 2
+failed="${CLONE_FAILED_MARKER_DIR}/$dir"
+errors="$failed.err"
+delay=\${MASTRA_REPO_RETRY_DELAY:-5}
+mkdir -p "${CLONE_FAILED_MARKER_DIR}"
+
+url=
+exit_code=
+result() {
+  where=',"path":"'"$PWD/$dir"'"'
+  if [ -n "\${exit_code:-}" ]; then where="$where"',"exitCode":'"$exit_code"; fi
+  if [ -n "$url" ]; then where="$where"',"url":"'"$(printf '%s' "$url" | tr -d '"\\\\')"'"'; fi
+  if [ $# -gt 2 ]; then
+    printf '${REPO_RESULT_PREFIX}{"repo":"%s","step":"%s","status":"%s"%s,"error":"%s"}\\n' "$dir" "$1" "$2" "$where" "$(tail -c 500 "$3" | tr '\\n\\r\\t' '   ' | tr -d '"\\\\\\000-\\037\\177')"
+  else
+    printf '${REPO_RESULT_PREFIX}{"repo":"%s","step":"%s","status":"%s"%s}\\n' "$dir" "$1" "$2" "$where"
+  fi
+}
+
+# git, sending the token in the build env var named by $1 as a per-call header.
+authed_git() {
+  token_env=$1
+  shift
+  if [ -n "$token_env" ]; then
+    git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$(printenv "$token_env")" | base64 | tr -d '\\n')" "$@"
+  else
+    git "$@"
+  fi
+}
+
+# Fetches one commit onto the shallow clone and checks it out.
+fetch_checkout() {
+  authed_git "$1" -C "$dir" fetch origin "$2" && git -C "$dir" checkout "$2"
+}
+
+cleanup() { :; }
+
+recorded() {
+  step=$1
+  shift
+  if { "$@" || { sleep "$delay"; cleanup; "$@"; }; } 2>"$errors"; then
+    rm -f "$errors"
+    result "$step" ok
+  else
+    cat "$errors" >&2
+    cleanup
+    mv "$errors" "$failed"
+    result "$step" failed "$failed"
+  fi
+}
+
+clone() {
+  rm -f "$failed"
+  url=$1
+  cleanup() { rm -rf "$dir"; }
+  recorded clone authed_git "$2" clone --depth=1 --single-branch "$1" "$dir"
+  cleanup() { :; }
+  url=
+}
+
+case "$action" in
+  clone) clone "$1" "\${2:-}" ;;
+  checkout)
+    # A cached clone step that failed: clone again, so access granted since is picked up.
+    if [ -e "$failed" ]; then clone "$1" "\${3:-}"; fi
+    [ -e "$failed" ] || recorded checkout fetch_checkout "\${3:-}" "$2" ;;
+  setup)
+    [ -e "$failed" ] && exit 0
+    if ( cd "$dir" && sh -c "$1" ); then
+      result setup ok
+    else
+      exit_code=$?
+      result setup failed
+      grep -qxF -- "$dir" "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' "$dir" >> "${SETUP_FAILED_MARKER_PATH}"
+    fi ;;
+  done)
+    [ -e "$failed" ] && exit 0
+    mkdir -p "$(dirname "$1")" && printf '%s' "$2" > "$1" ;;
+  *)
+    echo "mastra-repo: unknown step $action" >&2
+    exit 2 ;;
+esac
+`;
+}
+
+/**
+ * The build step that installs the build helper. It goes once before the
+ * first repository's steps, after the working directory is set: the steps
+ * find the helper relative to the build cwd. It starts with a no-op that names
+ * it, so the build log reads what the step does before the script's lines.
+ */
+export function repoHelperInstallCommand(): string {
+  // Each script line is its own quoted argument, so the step stays on one line and reads as plain text.
+  const lines = repoHelperScript()
+    .replace(/\n$/, '')
+    .split('\n')
+    .map(line => shellQuote(line))
+    .join(' ');
+  return `: install the mastra-repo build helper && mkdir -p "${SETUP_MARKER_DIR}" && printf '%s\\n' ${lines} > "${REPO_HELPER_PATH}"`;
+}
+
+/**
+ * One repository's build steps in three phases. A template runs every
+ * repository's `clone` steps, then every `checkout` step, then every `setup`
+ * step: build steps cache in a chain, and a clone names no commit, so a push
+ * reruns only checkouts and setups, and an edited setup command reruns only
+ * setups. Every repository is on disk when the setups run.
+ */
+export interface GuardedRepoSteps {
+  /** Clone the default branch. */
+  clone: string[];
+  /** Fetch and check out the commit. Empty when no commit is pinned. */
+  checkout: string[];
+  /** Each setup command, then the step that writes the setup marker. */
+  setup: string[];
+}
+
+/**
+ * Every build step of one repository: clone, checkout of the
+ * commit, setup, marker.
  *
  * Without the guard these are the plain steps and any failure fails the
- * build. With it, a repository that can't be cloned (no access, deleted, a
- * bad commit) fails on its own. The first pin step clones again when the
- * cached clone step failed, so access granted later is picked up by the next
- * build of a new commit; an unpinned repository retries only when the clone
- * step itself reruns.
+ * build. With it, each step is a call to the build helper and a repository
+ * that can't be cloned (no access, deleted, a bad commit) fails on its own.
+ * The checkout step clones again when the cached clone step failed, so access
+ * granted later is picked up by the next build of a new commit; an unpinned
+ * repository retries only when the clone step itself reruns.
  */
 export function guardedRepoSteps({
   repoDir,
-  cloneCommand,
-  pinCommands,
+  cloneUrl,
+  tokenEnv,
+  sha,
   setupCommands,
-  markerCommand,
+  marker,
   continueOnFailure,
   retryDelaySeconds = 5,
-}: GuardedRepoStepsOptions): string[] {
+}: GuardedRepoStepsOptions): GuardedRepoSteps {
   if (!REPO_DIR_PATTERN.test(repoDir)) {
     throw new TypeError(`Repository directory "${repoDir}" must match ${REPO_DIR_PATTERN}.`);
   }
-  const setup = setupCommands.map(command => guardedSetupCommand({ repoDir, command, continueOnFailure }));
-  if (!continueOnFailure) return [cloneCommand, ...pinCommands, ...setup, markerCommand];
-  const failed = repoCloneFailedPath(repoDir);
-  const errors = `${failed}.err`;
-  // git's stderr lands in a scratch file that becomes the failure file only
-  // when the command fails; the build log still gets it on failure.
-  // A failing clone or pin is tried once more, so a network blip doesn't fail
-  // the repository; the second attempt's error is the one at the end of the file.
-  const recorded = (command: string, cleanup = '') =>
-    `mkdir -p "${CLONE_FAILED_MARKER_DIR}" && { ( ${command} || { sleep ${retryDelaySeconds}; ${cleanup}${command}; } ) 2> "${errors}" && rm -f "${errors}" || { cat "${errors}" >&2; ${cleanup}mv "${errors}" "${failed}"; }; }`;
-  const clone = `rm -f "${failed}" && ${recorded(cloneCommand, `rm -rf "${repoDir}"; `)}`;
-  const skipIfFailed = (step: string) => `[ -e "${failed}" ] || { ${step}; }`;
-  const pins = pinCommands.map((command, index) =>
-    index === 0
-      ? `if [ -e "${failed}" ]; then ${clone}; fi; ${skipIfFailed(recorded(command))}`
-      : skipIfFailed(recorded(command)),
-  );
-  return [clone, ...pins, ...setup.map(skipIfFailed), skipIfFailed(markerCommand)];
+  if (!continueOnFailure) {
+    const auth = tokenEnv ? `${gitAuthFlag(tokenEnv)} ` : '';
+    return {
+      clone: [repoCloneCommand({ cloneUrl, destination: repoDir, ...(tokenEnv ? { tokenEnv } : {}) })],
+      checkout: [
+        ...(sha ? [`git -C "${repoDir}" ${auth}fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`] : []),
+      ],
+      setup: [
+        ...setupCommands.map(command => guardedSetupCommand({ repoDir, command, continueOnFailure })),
+        setupMarkerCommand(marker.content, marker.path),
+      ],
+    };
+  }
+  const delay = retryDelaySeconds === 5 ? '' : `MASTRA_REPO_RETRY_DELAY=${retryDelaySeconds} `;
+  const helper = (...args: string[]) => `${delay}sh ${REPO_HELPER_PATH} ${args.join(' ')}`;
+  const token = tokenEnv ? [tokenEnv] : [];
+  return {
+    clone: [helper('clone', repoDir, shellQuote(cloneUrl), ...token)],
+    checkout: [...(sha ? [helper('checkout', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token)] : [])],
+    setup: [
+      ...setupCommands.map(command => helper('setup', repoDir, shellQuote(command))),
+      helper('done', repoDir, `"${marker.path}"`, `'${marker.content}'`),
+    ],
+  };
+}
+
+/**
+ * Prefix of the line a guarded build step prints for each repository step it
+ * ran, so a reader of the build log learns which repositories cloned and set
+ * up. A cached step prints nothing: it did not run in this build.
+ */
+export const REPO_RESULT_PREFIX = '::mastra-repo-result ';
+
+export type RepoResultStep = 'clone' | 'checkout' | 'setup';
+
+/** One repository step's outcome, as printed in the build log. */
+export interface RepoResult {
+  /** The repository's clone directory. */
+  repo: string;
+  step: RepoResultStep;
+  status: 'ok' | 'failed';
+  /** The end of git's error output, for a failed clone or checkout. */
+  error?: string;
+  /** Where the repository was cloned, as an absolute path. */
+  path?: string;
+  /** The URL a clone step cloned from. */
+  url?: string;
+  /** The exit code of a failed setup command. */
+  exitCode?: number;
+}
+
+/** Shell that prints one setup result line, for the setup step outside the build helper. */
+function repoResultCommand(repoDir: string, step: RepoResultStep, status: RepoResult['status']) {
+  return `printf '%s\\n' '${REPO_RESULT_PREFIX}{"repo":"${repoDir}","step":"${step}","status":"${status}"}'`;
+}
+
+const REPO_RESULT_STEPS = new Set<string>(['clone', 'checkout', 'setup']);
+
+/** The repository result in a build log line, wherever the provider put it in the line. */
+export function parseRepoResult(line: string): RepoResult | undefined {
+  const start = line.indexOf(REPO_RESULT_PREFIX);
+  if (start < 0) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(line.slice(start + REPO_RESULT_PREFIX.length).trim());
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { repo, step, status, error, path, url, exitCode } = value as Record<string, unknown>;
+  if (typeof repo !== 'string' || typeof step !== 'string' || !REPO_RESULT_STEPS.has(step)) return undefined;
+  if (status !== 'ok' && status !== 'failed') return undefined;
+  return {
+    repo,
+    step: step as RepoResultStep,
+    status,
+    ...(typeof error === 'string' && error.trim() ? { error: error.trim() } : {}),
+    ...(typeof path === 'string' && path ? { path } : {}),
+    ...(typeof url === 'string' && url ? { url } : {}),
+    ...(typeof exitCode === 'number' ? { exitCode } : {}),
+  };
 }
 
 function shellQuote(value: string): string {

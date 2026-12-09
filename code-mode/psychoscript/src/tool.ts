@@ -572,7 +572,7 @@ export function stripCodeFence(code: string): string {
 }
 
 /**
- * The `execute` tool over an explicit tool record. The program calls `tools["<name>"](input)`, which
+ * The `execute` tool over an explicit tool record. The program calls `tools.<name>(input)`, which
  * runs the tool through its full execute path with the outer call's context.
  *
  * Programs are checkpointed to `cache`, else the Mastra server cache. With the default
