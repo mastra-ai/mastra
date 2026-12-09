@@ -364,6 +364,23 @@ describe('guardedRepoSteps', () => {
       expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(true);
     });
 
+    it("keeps a clone's error readable when git prints control characters", () => {
+      setup();
+      // A git whose error carries an escape sequence, a form feed and a quote, then fails every clone.
+      const bin = join(tmp, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(bin, 'git'), `#!/bin/sh\nprintf 'fatal: \\033[31mno\\033[0m "access"\\f\\n' >&2\nexit 1\n`, {
+        mode: 0o755,
+      });
+      path = `${bin}:${path}`;
+      expect(runAll(repoSteps('widgets', `file://${origin}`, undefined))[0]).toMatchObject({
+        repo: 'widgets',
+        step: 'clone',
+        status: 'failed',
+        error: expect.stringContaining('fatal: [31mno[0m access'),
+      });
+    });
+
     it('sends the token named by the step as a header, never in the URL or the checkout', () => {
       setup();
       const bin = join(tmp, 'bin');

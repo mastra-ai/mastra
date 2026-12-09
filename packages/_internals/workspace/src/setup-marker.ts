@@ -171,7 +171,7 @@ result() {
   if [ -n "\${exit_code:-}" ]; then where="$where"',"exitCode":'"$exit_code"; fi
   if [ -n "$url" ]; then where="$where"',"url":"'"$(printf '%s' "$url" | tr -d '"\\\\')"'"'; fi
   if [ $# -gt 2 ]; then
-    printf '${REPO_RESULT_PREFIX}{"repo":"%s","step":"%s","status":"%s"%s,"error":"%s"}\\n' "$dir" "$1" "$2" "$where" "$(tail -c 500 "$3" | tr '\\n\\r\\t' '   ' | tr -d '"\\\\')"
+    printf '${REPO_RESULT_PREFIX}{"repo":"%s","step":"%s","status":"%s"%s,"error":"%s"}\\n' "$dir" "$1" "$2" "$where" "$(tail -c 500 "$3" | tr '\\n\\r\\t' '   ' | tr -d '"\\\\\\000-\\037\\177')"
   else
     printf '${REPO_RESULT_PREFIX}{"repo":"%s","step":"%s","status":"%s"%s}\\n' "$dir" "$1" "$2" "$where"
   fi
