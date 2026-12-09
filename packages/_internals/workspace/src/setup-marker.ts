@@ -22,8 +22,8 @@ export const SETUP_MARKER_PATH = '.mastra-sandbox/setup';
 /**
  * Marker for the workspace-level setup of a multi-repository template: the
  * commands that ran at the working directory after every repository was set
- * up. Written even when there were no such commands, so a consumer can tell
- * "ran nothing" from "never built".
+ * up. Written by the last of those commands, so a template without any has no
+ * workspace marker.
  */
 export const WORKSPACE_SETUP_MARKER_PATH = '.mastra-sandbox/workspace-setup';
 

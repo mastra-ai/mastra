@@ -103,7 +103,7 @@ export interface PlatformRepoTemplateOptions {
   /**
    * Command(s) run once at the working directory after every repository is
    * set up (`repos` only). Failures fail the build. Writes
-   * `.mastra-sandbox/workspace-setup` afterwards, even for an empty list.
+   * `.mastra-sandbox/workspace-setup` with the last command; an empty list writes nothing.
    */
   workspaceSetupCommand?: string | string[];
   /**
