@@ -68,12 +68,24 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
         'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Set `final` on the message that ends your turn; nothing more is posted after it. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no final post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
       inputSchema: replyInput,
       execute: async (input, context) => {
-        // Built before the claim, so a link callback that throws leaves nothing claimed.
-        const url = sessionLink(requestContext, options.link);
+        // Built before the claim, which takes the link in the same update. A callback that
+        // throws fails the call only once the claim shows it is new: a retry of a call that
+        // already posted is still skipped.
+        let url: string | undefined;
+        let linkError: unknown;
+        try {
+          url = sessionLink(requestContext, options.link);
+        } catch (error) {
+          linkError = error;
+        }
         // A tool step can run again after its post went out: its worker died, or the
         // step was retried, before the result was saved. Claim the call first so the
         // retry, here or on another process, doesn't post the reply a second time.
         const claim = await claimReply(context, url);
+        if (linkError && claim !== 'taken') {
+          await claim?.release();
+          throw linkError;
+        }
         // A final reply is the answer: once it is out, the run doesn't call the model again. Only
         // in a run the thread started; one from outside it (a web prompt on a linked thread)
         // still answers where it came from.
@@ -237,16 +249,17 @@ async function claimReply(
 }
 
 /**
- * The session link the first reply of a new session ends with, unless this
- * request context's own replies already carry it. With reply text hidden, the
- * session-link processor's text delta never reaches the thread, so the tool
- * carries the link instead.
+ * The session link the first reply of a new session ends with, unless a reply
+ * from this request context already posted it. Still built while one is posting
+ * with it: that reply may fail and hand the link back before this one claims.
+ * With reply text hidden, the session-link processor's text delta never reaches
+ * the thread, so the tool carries the link instead.
  */
 function sessionLink(
   requestContext: RequestContext,
   link: ChannelThreadLinkProcessorOptions | undefined,
 ): string | undefined {
-  if (!link || !requestContext.get(NEW_CHANNEL_THREAD_KEY) || (requestContext.get(LINKED_KEY) as LinkState)) {
+  if (!link || !requestContext.get(NEW_CHANNEL_THREAD_KEY) || requestContext.get(LINKED_KEY) === 'posted') {
     return undefined;
   }
   const memory = parseMemoryRequestContext(requestContext);

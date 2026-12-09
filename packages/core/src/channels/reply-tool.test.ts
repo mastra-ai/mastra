@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { takeEndRunAfterStep } from '../loop/shared/tool-ended-run';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
 import { RunFenceConflictError } from '../storage/run-fencing';
@@ -533,6 +534,55 @@ describe('reply_in_thread run again for the same call', () => {
 
       expect(first.post.mock.calls).toEqual([[withLink('On it.')]]);
       expect(later.post.mock.calls).toEqual([[{ markdown: 'Again.' }]]);
+    });
+
+    // The link is built before the call is recorded, so a retry reaches the link callback before it
+    // learns the call already posted. A callback that throws there failed a reply that was out,
+    // and a final one no longer ended the run.
+    it('skips a retry of a posted final reply even when the link cannot be built', async () => {
+      const { call } = await sharedThread();
+      const first = newThreadRun();
+      await (await replyTool(first.requestContext)).execute({ text: 'Done.', final: true }, call('call-1'));
+      const retry = newThreadRun();
+      const broken = createChannelReplyTool(retry.requestContext, {
+        link: {
+          link: () => {
+            throw new Error('link failed');
+          },
+        },
+        resolveRender: stashed,
+      })[REPLY_TOOL_NAME] as unknown as ReplyTool;
+
+      await expect(
+        broken.execute({ text: 'Done.', final: true }, { ...call('call-1'), requestContext: retry.requestContext }),
+      ).resolves.toEqual({ posted: true });
+
+      expect(retry.post).not.toHaveBeenCalled();
+      expect(takeEndRunAfterStep(retry.requestContext)).toBe(true);
+    });
+
+    it('goes on a reply that started while the reply holding it was still posting, once that one fails', async () => {
+      const { call, memory } = await sharedThread();
+      let fail!: () => void;
+      const post = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(new Error('rate_limited')))))
+        .mockResolvedValue({});
+      const { requestContext } = newThreadRun(post);
+      const tool = await replyTool(requestContext);
+
+      const first = tool.execute({ text: 'On it.' }, call('call-1'));
+      await vi.waitFor(() => expect(post).toHaveBeenCalled());
+      // The first reply fails after the second started and before the second's call is recorded.
+      const update = memory.updateThreadMetadata.bind(memory);
+      vi.spyOn(memory, 'updateThreadMetadata').mockImplementationOnce(async args => {
+        fail();
+        await expect(first).rejects.toThrow('rate_limited');
+        return update(args);
+      });
+      await tool.execute({ text: 'Done.' }, call('call-2'));
+
+      expect(post).toHaveBeenLastCalledWith(withLink('Done.'));
     });
   });
 });
