@@ -38,7 +38,7 @@ export const mastra = new Mastra({
 })
 ```
 
-Mastra calls `init()` when the store is registered. If you use the store directly without Mastra, call `await storage.init()` first.
+Mastra calls `init()` on a registered store before it uses it. If you use the store directly without Mastra, call `await storage.init()` first.
 
 ### Using connection string
 
@@ -144,7 +144,7 @@ const stream = await agent.stream("What's my name?", {
     thread: threadId,
     resource: resourceId,
     options: {
-      lastMessages: 5,
+      messageHistory: { maxTokens: 8000 },
     },
   },
 })

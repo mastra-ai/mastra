@@ -485,12 +485,13 @@ try {
     queryVector: queryVector,
   })
 } catch (error) {
-  if (error.message.includes('does not exist')) {
+  const message = error instanceof Error ? error.message : String(error)
+  if (message.includes('does not exist')) {
     console.error('The specified index does not exist')
-  } else if (error.message.includes('Invalid identifier')) {
+  } else if (message.includes('Invalid identifier')) {
     console.error('Index name contains invalid characters')
   } else {
-    console.error('Vector store error:', error.message)
+    console.error('Vector store error:', message)
   }
 }
 ```

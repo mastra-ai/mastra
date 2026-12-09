@@ -526,9 +526,9 @@ await vectorStore.upsert({
   },
   {
     name: 'filter',
-    type: 'Record<string, any>',
+    type: '{ metadata?: Record<string, any> }',
     isOptional: true,
-    description: 'Metadata filters',
+    description: 'Metadata filter conditions, nested under `metadata`',
   },
   {
     name: 'includeVector',
@@ -545,7 +545,7 @@ const results = await vectorStore.query({
   indexName: "my_vectors",
   queryVector: [0.1, 0.2, 0.3, ...],
   topK: 5,
-  filter: { category: "documents" },
+  filter: { metadata: { category: "documents" } },
 });
 ```
 
@@ -635,7 +635,7 @@ Update a single vector by ID or by metadata filter. Either `id` or `filter` must
   },
   {
     name: 'filter',
-    type: 'Record<string, any>',
+    type: '{ metadata?: Record<string, any> }',
     isOptional: true,
     description: 'Metadata filter to identify vector(s) to update (mutually exclusive with id)',
   },
@@ -661,7 +661,7 @@ await vectorStore.updateVector({
 // Update by filter
 await vectorStore.updateVector({
   indexName: 'my_vectors',
-  filter: { category: 'product' },
+  filter: { metadata: { category: 'product' } },
   update: {
     metadata: { status: 'reviewed' },
   },
@@ -708,7 +708,7 @@ Delete multiple vectors by IDs or by metadata filter. Either `ids` or `filter` m
   },
   {
     name: 'filter',
-    type: 'Record<string, any>',
+    type: '{ metadata?: Record<string, any> }',
     isOptional: true,
     description: 'Metadata filter to identify vectors to delete (mutually exclusive with ids)',
   },
@@ -725,7 +725,7 @@ await vectorStore.deleteVectors({
 // Delete by filter
 await vectorStore.deleteVectors({
   indexName: 'my_vectors',
-  filter: { status: 'archived' },
+  filter: { metadata: { status: 'archived' } },
 })
 ```
 
@@ -744,14 +744,14 @@ interface QueryResult {
 
 ## Metadata filtering
 
-`ConvexVector` supports metadata filtering with operators. These filters are applied by the adapter after vectors are loaded from Convex.
+`ConvexVector` supports metadata filtering with operators. These filters are applied by the adapter after vectors are loaded from Convex. Put the filter conditions under `metadata`, which matches the `filter` type that `ConvexVector` declares.
 
 ```typescript
 // Simple equality
 const results = await vectorStore.query({
   indexName: 'my_vectors',
   queryVector: embedding,
-  filter: { category: 'documents' },
+  filter: { metadata: { category: 'documents' } },
 })
 
 // Comparison operators
@@ -759,8 +759,10 @@ const results = await vectorStore.query({
   indexName: 'my_vectors',
   queryVector: embedding,
   filter: {
-    price: { $gt: 100 },
-    status: { $in: ['active', 'pending'] },
+    metadata: {
+      price: { $gt: 100 },
+      status: { $in: ['active', 'pending'] },
+    },
   },
 })
 
@@ -769,7 +771,9 @@ const results = await vectorStore.query({
   indexName: 'my_vectors',
   queryVector: embedding,
   filter: {
-    $and: [{ category: 'electronics' }, { price: { $lte: 500 } }],
+    metadata: {
+      $and: [{ category: 'electronics' }, { price: { $lte: 500 } }],
+    },
   },
 })
 ```

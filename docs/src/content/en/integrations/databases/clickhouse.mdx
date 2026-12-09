@@ -409,7 +409,7 @@ Don't set `replication` on ClickHouse Cloud. Cloud rewrites `MergeTree` to `Shar
 
 ## Initialization
 
-When passed to the `Mastra` class, `ClickhouseStore` calls `init()` automatically to create the schema and run any pending migrations. The same applies to `ObservabilityStorageClickhouseVNext` when used through `MastraCompositeStore`.
+When `ClickhouseStore` is passed to the `Mastra` class, Mastra calls `init()` before it uses the store. `init()` creates the schema and runs any pending migrations. The same applies to `ObservabilityStorageClickhouseVNext` when used through `MastraCompositeStore`.
 
 If you manage storage outside of `Mastra`, call `init()` explicitly:
 
