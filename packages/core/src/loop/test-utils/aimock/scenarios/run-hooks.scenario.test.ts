@@ -185,6 +185,31 @@ describeForAllEngines(
       expect(log[0]!.event.totalUsage).toEqual({});
     });
 
+    it('report a run that fails outside a model call once, with the error', async () => {
+      const log: Logged[] = [];
+      const onError = vi.fn();
+
+      await runLoopScenario({
+        engine,
+        llm: getMock(),
+        prompt: 'What is the status of alpha?',
+        tools: { lookup: lookupTool() },
+        stopWhen: () => {
+          throw new Error('stop condition broke');
+        },
+        runHooks: recordingHooks('agent', log),
+        onError,
+        expectStreamError: true,
+        fixtures: toolThenAnswer,
+      });
+
+      await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'));
+      expect(sequence(log).filter(entry => entry !== 'agent:onStepFinish')).toEqual(['agent:onError']);
+      expect(log.find(entry => entry.hook === 'onError')!.event.error.message).toContain('stop condition broke');
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError.mock.calls[0]![0].error.message).toContain('stop condition broke');
+    });
+
     it('report a tool call waiting for approval, then the steps after it is approved', async () => {
       const log: Logged[] = [];
 
