@@ -83,7 +83,8 @@ export function repositoryOutcomes(
 /**
  * Reads a finished build's log and sets each environment repository's build
  * badge from the result lines its steps printed. Best effort: a log that
- * can't be read leaves the badges as they were.
+ * can't be read leaves the badges as they were, and a log too long to read to
+ * the end only records failures, since a later step may have failed unseen.
  */
 export async function recordBuildRepositoryResults(args: {
   builds: NonNullable<FactorySandbox['builds']>;
@@ -96,16 +97,20 @@ export async function recordBuildRepositoryResults(args: {
 }): Promise<void> {
   const { builds, ctx, settings, buildId, orgId, environment, storage } = args;
   const lines: string[] = [];
+  let complete = false;
   for (let page = 0; page < MAX_RESULT_LOG_PAGES; page++) {
     const read = await builds.get(ctx, settings, buildId, { logsOffset: lines.length });
     const logs = read.logs ?? [];
-    if (logs.length === 0) break;
+    if (logs.length === 0) {
+      complete = true;
+      break;
+    }
     lines.push(...logs);
   }
   const outcomes = repositoryOutcomes(lines);
   for (const repo of environment.repos) {
     const outcome = outcomes.get(repositoryDirectoryName(repo.slug));
-    if (!outcome) continue;
+    if (!outcome || (!complete && outcome.status !== 'failed')) continue;
     await storage.projectRepositories.setBuildStatus({
       orgId,
       id: repo.projectRepositoryId,
