@@ -3,10 +3,9 @@
  * CreateMicrovmAuthToken token for this VM and port (X-aws-proxy-auth, X-aws-proxy-port).
  *
  * The proxy's own refusals carry no sandboxd error code, which tells them apart from sandboxd's answers: a 403 gets a
- * fresh token, a 429 a pause, and a 502/503 or refused connection on a suspended VM a resume, each then sent again.
- * Only a 502/503 may have reached sandboxd (AWS doesn't say), so a change that then finds the VM gone is reported as
- * maybe delivered rather than sent to a new VM; a repeat on the same VM runs once (its request id). A VM AWS reports
- * RUNNING that answers nothing for `unresponsiveTimeoutMs` is ended, and the request fails as for a VM that ended.
+ * fresh token, a 429 a pause, and a 502/503 or refused connection on a suspended VM a resume, each then sent again. None
+ * reached sandboxd, so nothing runs twice. A VM AWS reports RUNNING that answers nothing for `unresponsiveTimeoutMs` is
+ * ended, and the request fails as for a VM that ended (MicrovmGoneError).
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -368,14 +367,11 @@ export class Endpoint {
         clearTimeout(timer);
         await res.body?.cancel().catch(() => {});
         resumed = true;
-        // AWS doesn't say a 502/503 means sandboxd never got the request, so a VM found gone may have run it.
-        if (await this.resumeIfSuspended(opts.signal).catch(err => Promise.reject(maybeDelivered(err)))) {
+        if (await this.resumeIfSuspended(opts.signal)) {
           await this.onResumed?.();
           continue;
         }
-        throw maybeDelivered(
-          await this.unanswered(new SandboxdError(res.status, `MicroVM endpoint answered ${res.status}`)),
-        );
+        throw await this.unanswered(new SandboxdError(res.status, `MicroVM endpoint answered ${res.status}`));
       }
       if (res.status === 403 && !fromSandboxd) {
         clearTimeout(timer);
@@ -401,9 +397,7 @@ export class Endpoint {
           .finally(() => clearTimeout(timer))) as { error?: string; code?: string };
         const err = new SandboxdError(res.status, j.error ?? `sandboxd answered ${res.status}`, j.code);
         // The endpoint's own 502/503: the VM behind it did not answer.
-        throw !fromSandboxd && (res.status === 502 || res.status === 503)
-          ? maybeDelivered(await this.unanswered(err))
-          : err;
+        throw !fromSandboxd && (res.status === 502 || res.status === 503) ? await this.unanswered(err) : err;
       }
       if (opts.bodyIdleTimeoutMs === undefined || !res.body) return res;
       clearTimeout(timer);
