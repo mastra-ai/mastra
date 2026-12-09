@@ -27,12 +27,16 @@ function stream(parts: any[]) {
   };
 }
 
-/** Calls `lookup` once, then answers. */
-function actorModel() {
+/**
+ * Calls `lookup` `toolCalls` times, one call per step, then answers. Counts its own calls: observational
+ * memory removes observed tool results from the prompt.
+ */
+function actorModel(toolCalls = 1) {
+  let calls = 0;
   return new MockLanguageModelV2({
-    doStream: async ({ prompt }) =>
+    doStream: async () =>
       stream(
-        prompt.some(message => message.role === 'tool')
+        calls++ >= toolCalls
           ? [
               { type: 'text-start', id: 't' },
               { type: 'text-delta', id: 't', delta: 'Done.' },
@@ -43,7 +47,7 @@ function actorModel() {
               {
                 type: 'tool-call',
                 toolCallType: 'function',
-                toolCallId: 'call-1',
+                toolCallId: `call-${calls}`,
                 toolName: 'lookup',
                 input: '{}',
                 providerExecuted: false,
@@ -170,5 +174,141 @@ describe.each(['default', 'evented'] as const)('observational memory spans (%s a
     for (const phases of [phases0, phases1]) {
       for (const ms of Object.values(phases)) expect(ms).toBeGreaterThanOrEqual(0);
     }
+  });
+
+  /** Runs the agent over observational memory and returns the exported memory spans. */
+  async function run(options: {
+    observation: Record<string, unknown>;
+    observer?: MockLanguageModelV2;
+    toolCalls?: number;
+    /** Added to every message write, so the time a save takes is measurable. */
+    writeMs?: number;
+  }) {
+    const exporter = new TestExporter();
+    const storage = new InMemoryStore();
+    const memoryStore = (await storage.getStore('memory'))!;
+    if (options.writeMs) {
+      const write = memoryStore.saveMessages.bind(memoryStore);
+      memoryStore.saveMessages = async (...args) => {
+        await new Promise(resolve => setTimeout(resolve, options.writeMs));
+        return write(...args);
+      };
+    }
+    const memory = new Memory({
+      storage,
+      options: {
+        observationalMemory: {
+          scope: 'thread',
+          observation: { model: options.observer ?? observerModel(), ...options.observation },
+          reflection: { model: observerModel(), observationTokens: 50_000 },
+        },
+      },
+    });
+    const mastra = new Mastra({
+      agents: {
+        om: new Agent({
+          id: 'om',
+          name: 'om',
+          instructions: 'use the tool',
+          model: actorModel(options.toolCalls),
+          memory,
+          tools: {
+            lookup: createTool({
+              id: 'lookup',
+              description: 'Look it up',
+              inputSchema: z.object({}),
+              execute: async () => ({ found: 'a long finding to read through. '.repeat(12) }),
+            }),
+          },
+          ...(variant === 'evented' ? { durable: { executionEngine: 'evented' as const } } : {}),
+        }),
+      },
+      storage,
+      logger: false,
+      observability: new Observability({
+        configs: { test: { serviceName: 'om-tracing-it', exporters: [exporter] } },
+      }),
+    });
+    hosts.push(mastra);
+    if (variant === 'evented') await mastra.startWorkers();
+
+    // Buffering keeps per-thread boundaries for the process, so each run gets its own thread.
+    const output = await mastra.getAgent('om').stream('Please look this up for me.', {
+      memory: { thread: `om-tracing-${crypto.randomUUID()}`, resource: 'user-1' },
+      maxSteps: (options.toolCalls ?? 1) + 2,
+    });
+    const text = await output.text.catch(() => undefined);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const operations = exporter.getSpansByType(SpanType.MEMORY_OPERATION) as any[];
+    return {
+      text,
+      operations,
+      recalls: byStart(operations.filter(span => span.name === 'memory: recall')),
+      savesUnder: (recall: any) =>
+        operations.filter(span => span.name === 'memory: save' && span.parentSpanId === idOf(recall)),
+    };
+  }
+
+  const duration = (span: any) => +new Date(span.endTime) - +new Date(span.startTime);
+
+  // With buffering on, each step after the first crosses a buffer interval here: it seals the messages it
+  // buffers and saves them through `Memory.persistMessages`, which writes no vectors. Sealed messages are
+  // then left out of the step's own save, so that seal save is the step's only save.
+  it('shows the buffer seal save as a `memory: save` child of that step recall', async () => {
+    const { text, recalls, savesUnder } = await run({
+      observation: { messageTokens: 100_000, bufferTokens: 60 },
+      toolCalls: 3,
+    });
+    expect(text).toBe('Done.');
+
+    expect(recalls).toHaveLength(4);
+    for (const recall of recalls.slice(1)) {
+      const saves = savesUnder(recall);
+      expect(saves).toHaveLength(1);
+      expect(saves[0].traceId).toBe(recall.traceId);
+      expect(Object.keys(saves[0].metadata.phasesMs).sort()).toEqual(['mutationChecks', 'validate', 'write']);
+      expect(recall.metadata.phasesMs).not.toHaveProperty('observe');
+    }
+  });
+
+  // A synchronous observation seals the newest observed reply and saves it. That save is a `memory: save`
+  // child of the step's recall, and its time counts under `save`, not also under `observe`.
+  it('shows the observation seal save under recall and counts it once', async () => {
+    const writeMs = 30;
+    const { text, recalls, savesUnder } = await run({
+      observation: { messageTokens: 150, bufferTokens: false },
+      toolCalls: 3,
+      writeMs,
+    });
+    expect(text).toBe('Done.');
+
+    // A step that observes after step 0 saves the previous step's output, then the sealed reply.
+    const sealing = recalls.filter(
+      (recall, index) => index > 0 && 'observe' in recall.metadata.phasesMs && savesUnder(recall).length === 2,
+    );
+    expect(sealing.length).toBeGreaterThan(0);
+    for (const recall of sealing) {
+      for (const save of savesUnder(recall)) expect(save.traceId).toBe(recall.traceId);
+      const phases = recall.metadata.phasesMs as Record<string, number>;
+      expect(phases.save).toBeGreaterThanOrEqual(2 * writeMs - 4);
+      expect(phases.observe + phases.save).toBeLessThanOrEqual(duration(recall) + 2);
+    }
+  });
+
+  // An observation that fails stops the step. Its recall span still says where the time went.
+  it('records the phases of a step whose preparation fails', async () => {
+    const failingObserver = new MockLanguageModelV2({
+      doStream: async () => {
+        throw new Error('observer unreachable');
+      },
+    });
+    const { recalls } = await run({
+      observation: { messageTokens: 1, bufferTokens: false },
+      observer: failingObserver,
+    });
+
+    const failed = recalls.find(recall => recall.errorInfo);
+    expect(failed).toBeDefined();
+    expect(Object.keys(failed.metadata.phasesMs)).toEqual(expect.arrayContaining(['turnStart', 'observe']));
   });
 });
