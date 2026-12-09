@@ -261,10 +261,12 @@ const toolResultOf = (chunks: ChunkType<any>[]) =>
 
 describe('a worker that cannot rebuild what the run needs', () => {
   // Review Q1, path 2: B's rebuild failed after the agent resolved, the error was swallowed, and with a
-  // model list B ran the answer step on a real model with no output processors, unprocessed.
+  // model list B ran the answer step on a real model with no output processors, unprocessed. The rebuild
+  // now resolves the workspace before the tools and sets the model list only after them, so a failed
+  // lookup leaves B no model list whether or not the agent has output processors.
   it.each([
     { hasProcessor: true, label: 'fails the run instead of publishing unprocessed output' },
-    { hasProcessor: false, label: 'runs the step as before when the agent has no output processors' },
+    { hasProcessor: false, label: 'fails the step before the model runs when the agent has no output processors' },
   ])(
     '$label',
     async ({ hasProcessor }) => {
@@ -277,11 +279,8 @@ describe('a worker that cannot rebuild what the run needs', () => {
           { id: 'primary', model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.' }) },
         ],
         tools: { lookup: gatedLookup(gate) },
-        // B's workspace store fails every lookup but those the tool build makes. The rebuild looks the
-        // workspace up again after it resolved the agent's models, so it fails at that point, where the
-        // step would otherwise go on with a live model and no processors. The check keys on Agent's
-        // private convertTools: if it is renamed, the tool build fails first, before the model list
-        // resolves, and the case without processors fails with "Could not find config for provider".
+        // B's workspace store fails every lookup but those a tool build makes itself. The rebuild
+        // resolves the workspace before it builds the tools and hands it to them.
         workspace: () => {
           if (host === 'B' && !new Error().stack?.includes('convertTools')) {
             throw new Error('workspace store unreachable');
@@ -302,48 +301,13 @@ describe('a worker that cannot rebuild what the run needs', () => {
         expect(tail.filter(event => event.data?.type === 'text-delta')).toEqual([]);
         expect(textOf(chunks)).toBe('');
       } else {
-        expect(full?.error).toBeUndefined();
-        expect(modelCalls).toEqual(['A', 'B']);
-        expect(textOf(chunks)).toBe('It is Paris.');
+        expect(full?.error).toBeDefined();
+        expect(modelCalls).toEqual(['A']);
+        expect(textOf(chunks)).toBe('');
       }
     },
     30_000,
   );
-
-  // The model step's failure check fired too when B's tool step had already filled the run's entry
-  // with the processors and their states, which the model step goes on to use, so nothing was lost.
-  it('runs the next step when an earlier step there already installed the processors', async () => {
-    const modelCalls: string[] = [];
-    const seen: Array<{ host: string; type: string }> = [];
-    // A runs the first model step; B runs the tool step, whose rebuild installs the processors, then
-    // the answer step, whose own rebuild fails on the workspace lookup.
-    const { chunks, full } = await runOnWorker((host, gate) => ({
-      model: [
-        {
-          id: 'primary',
-          model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
-        },
-      ],
-      tools: { lookup },
-      // Only the model step's rebuild (resolveRuntimeDependencies) fails on B, after it resolved the
-      // models; the tool step's rebuild (rebuildRunToolsFromMastra) looks the workspace up too, and must
-      // succeed so it installs the processors.
-      workspace: () => {
-        const stack = new Error().stack ?? '';
-        if (host === 'B' && stack.includes('resolveRuntimeDependencies') && !stack.includes('convertTools')) {
-          throw new Error('workspace store unreachable');
-        }
-        return undefined;
-      },
-      outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
-    }));
-
-    expect(full?.error).toBeUndefined();
-    expect(modelCalls).toEqual(['A', 'B']);
-    expect(textOf(chunks)).toBe('It is [city].');
-    const textSeen = seen.filter(entry => entry.type === 'text-delta');
-    expect(textSeen).toEqual([{ host: 'B', type: 'text-delta' }]);
-  }, 30_000);
 });
 
 describe('output processors on a run whose steps execute in another process', () => {

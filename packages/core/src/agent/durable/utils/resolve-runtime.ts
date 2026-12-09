@@ -520,6 +520,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       globalEntry.toolsSegment = stepSegment;
     }
   } else if (mastra) {
+    let closeScope: (() => void) | undefined;
     try {
       const agent = await resolveRunAgent(mastra, agentId, runId, input.agentVersionId);
       rebuiltAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
@@ -535,6 +536,14 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         input.state?.scopeGrant,
       );
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
+      // As in preparation: the processor pipeline rebuilt below reuses these resolutions while the
+      // restored context is unchanged. Closed before the context is parked on the registry.
+      closeScope = agent.__openPreparationScope?.(resolveRequestContext);
+
+      // Resolved before the tools, which close over the same instances the registry entry holds.
+      const resolvedModel = await (agent as any).getModel?.({ requestContext: resolveRequestContext });
+      const rebuiltMemory = await (agent as any).getMemory?.({ requestContext: resolveRequestContext });
+      const rebuiltWorkspace = await (agent as any).getWorkspace?.({ requestContext: resolveRequestContext });
 
       tools = await agent.getToolsForExecution({
         runId,
@@ -547,12 +556,13 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         clientTools: input.options?.clientTools as ToolsInput | undefined,
         backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
         backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
+        ...(resolvedModel ? { model: resolvedModel } : {}),
+        resolvedRuntime: { memory: rebuiltMemory, workspace: rebuiltWorkspace },
       });
       assertToolsetToolsAvailable(tools, input.options?.toolsetToolNames, agentId, runId);
 
-      model =
-        (await (agent as any).getModel?.({ requestContext: resolveRequestContext })) ??
-        resolveModel(input.modelConfig, mastra);
+      // Set only once the tools are built: a rebuild that fails before that leaves the step no model list.
+      model = resolvedModel ?? resolveModel(input.modelConfig, mastra);
 
       const rawModelList = await (agent as any).getModelList?.(resolveRequestContext);
       if (rawModelList && Array.isArray(rawModelList)) {
@@ -565,8 +575,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         }));
       }
 
-      memory = await (agent as any).getMemory?.({ requestContext: resolveRequestContext });
-      workspace = await (agent as any).getWorkspace?.({ requestContext: resolveRequestContext });
+      memory = rebuiltMemory;
+      workspace = rebuiltWorkspace;
 
       // Rebuild the per-request processor pipeline. `listInputProcessors` /
       // `listOutputProcessors` already inject the SkillsProcessor and
@@ -607,6 +617,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         await assertNoOutputProcessorsLost(rebuiltAgent, agentId, input, options.requestContext, error);
       logger?.debug?.(`[DurableAgent:${agentId}] Failed to get agent from Mastra: ${error}`);
       model = resolveModel(input.modelConfig, mastra);
+    } finally {
+      closeScope?.();
     }
   } else {
     logger?.debug?.(`[DurableAgent:${agentId}] No Mastra instance available, using fallback model`);
@@ -753,6 +765,7 @@ export async function rebuildRunToolsFromMastra(options: {
   if (!mastra) return undefined;
 
   let agentResolved = false;
+  let closeScope: (() => void) | undefined;
   try {
     const agent = await resolveRunAgent(mastra, agentId, runId, options.agentVersionId);
     agentResolved = true;
@@ -766,6 +779,13 @@ export async function rebuildRunToolsFromMastra(options: {
       state.scopeGrant,
     );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
+    // As in preparation: the processor pipeline rebuilt below reuses these resolutions while the
+    // restored context is unchanged. Closed before the context is parked on the registry.
+    closeScope = agent.__openPreparationScope?.(resolveRequestContext);
+
+    // Resolved before the tools, which close over the same instances the registry entry holds.
+    const memory = await (agent as any).getMemory?.({ requestContext: resolveRequestContext });
+    const workspace = await (agent as any).getWorkspace?.({ requestContext: resolveRequestContext });
 
     const tools = await agent.getToolsForExecution({
       runId,
@@ -778,6 +798,7 @@ export async function rebuildRunToolsFromMastra(options: {
       clientTools: execOptions?.clientTools as ToolsInput | undefined,
       backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
       backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
+      resolvedRuntime: { memory, workspace },
     });
 
     // A hydrated entry means the caller's process still holds the toolset tools
@@ -785,8 +806,6 @@ export async function rebuildRunToolsFromMastra(options: {
     const toolsetsLocal = isHydratedRegistryEntry(getRunRegistryEntry(runId, mastra as Mastra | undefined));
     if (!toolsetsLocal) assertToolsetToolsAvailable(tools, execOptions?.toolsetToolNames, agentId, runId);
 
-    const memory = await (agent as any).getMemory?.({ requestContext: resolveRequestContext });
-    const workspace = await (agent as any).getWorkspace?.({ requestContext: resolveRequestContext });
     const saveQueueManager = makeSaveQueueManager(memory, runId, mastra);
     let existing = getRunRegistryEntry(runId, mastra as Mastra | undefined);
     const rebuiltProcessors: Partial<Awaited<ReturnType<typeof rebuildProcessorPipeline>>> =
@@ -808,6 +827,7 @@ export async function rebuildRunToolsFromMastra(options: {
               processorStates: existing?.processorStates,
               logger,
             });
+    closeScope?.();
 
     // Write back so sibling steps in this process reuse the rebuilt tools and
     // processor pipeline. Only fill fields the entry is missing — never clobber
@@ -877,6 +897,8 @@ export async function rebuildRunToolsFromMastra(options: {
     }
     logger?.debug?.(`[DurableAgent:${agentId}] Failed to rebuild tools from Mastra for run ${runId}: ${error}`);
     return undefined;
+  } finally {
+    closeScope?.();
   }
 }
 

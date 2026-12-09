@@ -8312,6 +8312,11 @@ export class Agent<
     runMessages?: MastraDBMessage[];
     /** @internal Defaults already evaluated for this invocation. */
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
+    /**
+     * @internal Memory and workspace the caller resolved for `requestContext` with nothing run
+     * since (cold rebuilds, recovery). Tool assembly uses them instead of resolving them again.
+     */
+    resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
     /** Parent of the `agent:prepare-tools` span. Without it, tool assembly is not traced. */
     tracingContext?: TracingContext;
   }): Promise<Record<string, CoreTool>> {
@@ -8354,6 +8359,7 @@ export class Agent<
       backgroundTaskPolicy: mergedOptions.backgroundTaskPolicy,
       model: options.model,
       runMessages: options.runMessages,
+      resolvedRuntime: options.resolvedRuntime,
       tracingContext: options.tracingContext,
     });
   }
@@ -8380,6 +8386,7 @@ export class Agent<
     hooks,
     model,
     runMessages,
+    resolvedRuntime,
     ...rest
   }: {
     toolsets?: ToolsetsInput;
@@ -8402,6 +8409,7 @@ export class Agent<
     hooks?: ToolHooks;
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     runMessages?: MastraDBMessage[];
+    resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
   } & Partial<ObservabilityContext>): Promise<Record<string, CoreTool>> {
     const observabilityContext = resolveObservabilityContext(rest);
     let mastraProxy = undefined;
@@ -8420,9 +8428,9 @@ export class Agent<
     // Workspace and memory follow the same rule: resolved at first use, where the sources
     // resolved them before, and shared by every later source of this assembly even if the
     // request context changes in between. The first call returns the getter's own promise.
-    let workspaceSnapshot: Promise<AnyWorkspace | undefined> | undefined;
+    let workspaceSnapshot = resolvedRuntime && Promise.resolve(resolvedRuntime.workspace);
     const getAssemblyWorkspace = () => (workspaceSnapshot ??= this.getWorkspace({ requestContext }));
-    let memorySnapshot: Promise<MastraMemory | undefined> | undefined;
+    let memorySnapshot = resolvedRuntime && Promise.resolve(resolvedRuntime.memory);
     const getAssemblyMemory = () => (memorySnapshot ??= this.getMemory({ requestContext }));
 
     // Tool sources resolve before the first model call; name the slow ones so a trace shows what held the run up.
@@ -14239,11 +14247,16 @@ export class Agent<
     let tools: Record<string, CoreTool> = {};
     let workspace;
     try {
+      // Nothing runs between these resolutions and tool assembly, so the tools close over the
+      // same instances the registry entry below holds.
+      workspace = await wrapped.getWorkspace({ requestContext });
       tools = await wrapped.getToolsForExecution({
         runId,
         threadId,
         resourceId,
         requestContext,
+        ...(model ? { model } : {}),
+        resolvedRuntime: { memory, workspace },
         memoryConfig: workflowInput.state?.memoryConfig,
         autoResumeSuspendedTools: workflowInput.options?.autoResumeSuspendedTools,
         clientTools: workflowInput.options?.clientTools as ToolsInput | undefined,
@@ -14254,7 +14267,6 @@ export class Agent<
               .get.all.db()
           : undefined,
       });
-      workspace = await wrapped.getWorkspace({ requestContext });
     } catch (error) {
       this.#mastra?.getLogger?.()?.warn?.(`[DurableAgent] recover(${runId}) tool resolution failed: ${error}`);
     }

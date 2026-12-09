@@ -823,6 +823,41 @@ describe('durable preparation', () => {
       expect(calls()).toBe(1);
     });
 
+    // A resolver that records something in the context, as Factory's workspace resolver records the
+    // GitHub refresh target, makes the memo hit only if it skips the write when the value is there.
+    it.each([
+      { writer: 'writes only when the value changed', writesOnlyOnChange: true, expected: 2 },
+      { writer: 'writes on every resolution', writesOnlyOnChange: false, expected: 3 },
+    ])('reuses a resolution of a resolver that $writer: $expected calls', async ({ writesOnlyOnChange, expected }) => {
+      let calls = 0;
+      const workspace = new Workspace({ id: 'recording-workspace', filesystem: new LocalFilesystem({ basePath }) });
+      const target = { repository: 'repo-1' };
+      const agent = new Agent({
+        id: 'recording-agent',
+        name: 'Recording Agent',
+        instructions: 'You are a helpful assistant.',
+        model: createTextModel() as LanguageModelV2,
+        workspace: ({ requestContext }) => {
+          calls++;
+          if (!writesOnlyOnChange || requestContext.get('refresh-target') !== target) {
+            requestContext.set('refresh-target', target);
+          }
+          return workspace;
+        },
+      });
+      const requestContext = new RequestContext();
+      const close = agent.__openPreparationScope(requestContext);
+      try {
+        // The first resolution writes, so it is not kept; the second finds the value in place.
+        await agent.getWorkspace({ requestContext });
+        await agent.getWorkspace({ requestContext });
+        await agent.getWorkspace({ requestContext });
+      } finally {
+        close();
+      }
+      expect(calls).toBe(expected);
+    });
+
     // Known limit, outside input processors (where the memo is paused): entries are compared by
     // identity, so an object changed in place, for example by an `outputProcessors` function, is
     // not seen.
