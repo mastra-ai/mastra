@@ -20,10 +20,16 @@ import type { FactoryCardRunRecord } from '../board-engine/board-workflow.js';
 import { DEFAULT_BOARD_ID, REVIEW_CONTEXT } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
 import { autoApprovedExitTool, exitToolSucceeded } from '../boards/phase-automation.js';
+import {
+  exitResultOutcome,
+  OUTCOME_COUNTS_METADATA_KEY,
+  reportedPhaseOutcome,
+  storedOutcomeCounts,
+} from '../boards/phase-outcomes.js';
 import { phaseRunDecision } from '../boards/phase-runner.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { boardFlow, boardForWorkItem, hasPullRequest, pullRequestCardRejection } from '../boards/semantics.js';
+import { awaitsAcceptance, boardForWorkItem, hasPullRequest, pullRequestCardRejection } from '../boards/semantics.js';
 import { boardTransitionPolicyResultSchema, immutablePolicySnapshot } from '../boards/transition-policy.js';
 import type { AuditActorProfileInput, AuditActorType } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
@@ -243,26 +249,28 @@ export function currentStage(stages: readonly string[]): FactoryRuleStage | unde
 interface TransitionConsentOptions {
   autonomy?: 'arm' | 'disarm';
   consentedBy?: string;
-  /** A person moved a card into its board's build seat from before it (see {@link acceptsWork}): that move approves the work. */
+  /** A person handed the card's work to an agent (see {@link acceptsWork}): that move approves the work. */
   accepted?: boolean;
+  /** Card metadata the move writes with it. */
+  metadata?: Record<string, unknown>;
 }
 
 /**
- * Whether moving a card from `from` to `to` hands it to the board's builder for the first time: `to`
- * runs in the seat of the board's build phase ({@link boardFlow}), and `from` is a resting phase or a
- * working phase of another seat that is no review (Work: Intake or Triage into Planning or Building).
- * On a cross-board move `from` is the source board's phase — a same-named destination phase is a
- * different one — while the build seat is always the destination board's. Roles compare across
- * boards because they are names.
+ * Whether a person's move from `from` to `to` hands the card's work to an agent for the first time:
+ * `to` is a working phase whose runner is no review and that no longer waits for acceptance (so not
+ * triage), and `from` is a resting phase or a working phase running in another context that is no
+ * review (Work: Intake into Planning or Building, Triage into Building). On a
+ * cross-board move `from` is the source board's phase — a same-named destination phase is a
+ * different one.
  */
 function acceptsWork(board: InstalledBoard, fromBoard: InstalledBoard, from: string, to: string): boolean {
-  const buildRole = boardFlow(board).buildRole;
-  if (!buildRole || board.roleForPhase(to) !== buildRole) return false;
+  const toContext = board.contextForPhase(to);
+  if (toContext === undefined || toContext === REVIEW_CONTEXT || awaitsAcceptance(board, to)) return false;
   const fromPhase = fromBoard.phases[from];
   if (!fromPhase || fromPhase.kind === 'terminal') return false;
   if (fromPhase.kind === 'resting') return true;
-  const fromRole = fromPhase.runner.context;
-  return fromRole !== buildRole && fromRole !== REVIEW_CONTEXT;
+  const fromContext = fromPhase.runner.context;
+  return fromContext !== toContext && fromContext !== REVIEW_CONTEXT;
 }
 
 // Entering a resting lane disarms whoever rests it; only a person's move into a working lane arms.
@@ -330,6 +338,15 @@ const interruptedRuns = new WeakSet<FactoryTransitionRequest>();
 export function markRunInterrupted(request: FactoryTransitionRequest): FactoryTransitionRequest {
   interruptedRuns.add(request);
   return request;
+}
+
+/** Whether the card holds outcome counts, or the self-review rounds counted before them. */
+function countsOutcomes(metadata: Record<string, unknown> | null | undefined): boolean {
+  const counts = storedOutcomeCounts(metadata);
+  return (
+    (counts !== undefined && Object.values(counts).some(phase => Object.keys(phase).length > 0)) ||
+    typeof metadata?.selfReviewRounds === 'number'
+  );
 }
 
 function isHumanTransition(request: FactoryTransitionRequest): boolean {
@@ -700,7 +717,7 @@ export class FactoryTransitionService {
       request.actor.type === 'human' && (fromStage !== request.stage || crossesBoards) && request.cause !== 'run_start';
     // The board, not the phase name, says whether a seat is engaged on either side of this move.
     const entersWorking = board.isWorking(request.stage);
-    const seatRole = board.roleForPhase(request.stage);
+    const seatRole = board.contextForPhase(request.stage);
 
     const contextBase = {
       tenant: { orgId: request.orgId, projectId: request.factoryProjectId },
@@ -738,12 +755,19 @@ export class FactoryTransitionService {
         (async () => {
           // Plans are approved without a person only where the card's phase auto-approves submit_plan.
           const plansAutoApproved = autoApprovedExitTool(boards, item) === 'submit_plan';
-          // A phase with an exit tool holds the card until the tool succeeds (for submit_plan, with
-          // an approved plan; autoApprove only decides whether it approves itself). Then the agent,
-          // or the board's own rule for the tool, moves the card. A person can move it any time.
+          // A phase with an exit tool holds the move its approved result reports until the tool
+          // approved (for submit_plan, the plan's answer; autoApprove only decides who answers).
+          // Then the agent, or the board's own rule for the tool, moves the card. Sending the card
+          // back, where a refusal goes, is never held. A person can move it any time. Where the
+          // tool's approval maps to no outcome, its call names the outcome or approves for the
+          // agent to report one: the agent's own moves, and a tool rule's moves on a call that
+          // didn't end the phase, into a working phase wait for either.
           const fromPhase = fromBoard.phases[fromStage];
           const exitTool = fromPhase?.kind === 'working' ? fromPhase.exitTool : undefined;
           if (
+            (exitTool?.approved === undefined
+              ? request.actor.type === 'agent' || request.cause === 'tool_result_rule'
+              : exitResultOutcome(fromBoard, fromStage, 'approved')?.to === request.stage) &&
             request.actor.type !== 'human' &&
             // A start lands the card where its run already is; it is not the agent leaving a phase.
             request.cause !== 'run_start' &&
@@ -752,7 +776,8 @@ export class FactoryTransitionService {
             fromStage !== request.stage &&
             entersWorking &&
             !(exitTool.id === 'submit_plan' ? request.planApproved === true : request.completedTool === exitTool.id) &&
-            !exitToolSucceeded(item, fromStage, exitTool.id)
+            !exitToolSucceeded(item, fromStage, exitTool.id) &&
+            reportedPhaseOutcome(item, fromStage)?.to !== request.stage
           ) {
             return {
               outcome: 'rejected' as const,
@@ -835,7 +860,13 @@ export class FactoryTransitionService {
       transitionId,
       evaluation,
       evaluation.outcome === 'accepted'
-        ? { ...(reachedTarget ? {} : consentEffect(request, entersWorking, humanMove)), ...evaluation.intents }
+        ? {
+            ...(reachedTarget ? {} : consentEffect(request, entersWorking, humanMove)),
+            ...evaluation.intents,
+            // A person's move starts the card's loops over: the outcomes counted so far no longer
+            // count toward any limit a skill keeps.
+            ...(humanMove && countsOutcomes(item.metadata) ? { metadata: { [OUTCOME_COUNTS_METADATA_KEY]: {} } } : {}),
+          }
         : {},
       // The card stays put, so the move it lost to already released what it left.
       reachedTarget ? undefined : boards,
@@ -882,6 +913,7 @@ export class FactoryTransitionService {
     const committed = await this.#storage.commitTransition({
       autonomy: options.autonomy,
       consentedBy: options.consentedBy,
+      ...(options.metadata ? { metadata: options.metadata } : {}),
       orgId: request.orgId,
       factoryProjectId: request.factoryProjectId,
       workItemId: request.workItemId,
@@ -938,8 +970,8 @@ export class FactoryTransitionService {
         const onTerminalStage = this.#onTerminalStage;
         if (onTerminalStage) await this.#bounded(() => onTerminalStage({ ...hooks, stage: result.stage }));
       } else if (fromStage !== undefined && this.#onContextLeft) {
-        const context = boards?.get(request.board)?.roleForPhase(fromStage);
-        const toContext = board.roleForPhase(result.stage);
+        const context = boards?.get(request.board)?.contextForPhase(fromStage);
+        const toContext = board.contextForPhase(result.stage);
         const onContextLeft = this.#onContextLeft;
         // Leaving the board leaves its context even under the same role name; the hook keeps a
         // session the card's new phase still holds.

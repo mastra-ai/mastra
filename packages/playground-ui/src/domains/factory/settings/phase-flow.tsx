@@ -1,5 +1,5 @@
 import type { InstalledBoardInfo, IntakeOrderResponse } from '@mastra/client-js';
-import { keyFromName, keyProblem, nextPhasesOf, approvalText, toolLabel } from '..';
+import { keyFromName, keyProblem, nextPhasesOf, approvalText } from '..';
 import type { PhaseFlowModel } from '..';
 
 import { PhaseFlow as SharedPhaseFlow } from '../canvas';
@@ -103,7 +103,6 @@ export function BoardSettingsPhaseFlow({
                 autoStart: Boolean(phase.autoStart),
                 exit: phase.exitTool ? { id: phase.exitTool.id, approval: approvalText(phase.exitTool) } : undefined,
                 goal: phase.runner?.goal,
-                tools: (phase.tools ?? []).map(toolLabel).join(', '),
               }
             : undefined,
         href: host.configHref(boardId, phase.key),

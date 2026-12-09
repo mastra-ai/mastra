@@ -11,6 +11,7 @@ import {
   outcomeProblems,
   withAutoStart,
   withKind,
+  withExitOutcome,
   withNextPhases,
   CARD_FACTS,
 } from '..';
@@ -109,11 +110,11 @@ export function PhasePanel({
         defaults,
         problems: own ? outcomeProblems(own) : [],
         added: own ? newOutcome(phase, phases, own) : undefined,
-        exitToolPick: exitToolOutcome(own ?? defaults, phases),
+        exitToolPick: exitToolOutcome(own ?? defaults, phase.exitTool?.approved),
         max: MAX_OUTCOMES,
       }}
-      defaultSession={DEFAULT_SESSION}
       phaseTools={PHASE_TOOLS}
+      defaultSession={DEFAULT_SESSION}
       boardId={boardId}
       disabled={disabled}
       total={total}
@@ -162,7 +163,6 @@ export function PhasePanel({
       onKind={kind => onChange(withKind(phase, kind, phases))}
       onAutoStart={checked => onChange(withAutoStart(phase, checked))}
       onRunner={setRunner}
-      onTools={tools => onChange({ ...phase, tools })}
       onExitTool={value => onChange({ ...phase, exitTool: value ? { ...phase.exitTool, id: value } : null })}
       onAutoApprove={checked =>
         onChange({
@@ -175,11 +175,34 @@ export function PhasePanel({
           },
         })
       }
-      onNextPhases={nextPhases => onChange(withNextPhases(phase, nextPhases))}
-      onOutcomes={outcomes => onChange({ ...phase, outcomes })}
+      onExitOutcome={(result, outcome) =>
+        onChange({ ...phase, exitTool: { ...phase.exitTool, id: exitToolId, [result]: outcome } })
+      }
+      onTools={tools => {
+        const granted = PHASE_TOOLS.filter(tool => tools.includes(tool.id)).map(tool => tool.id);
+        onChange({ ...phase, tools: granted.length > 0 ? granted : null });
+      }}
+      onNextPhases={nextPhases => onChange(withExitOutcome(withNextPhases(phase, nextPhases), phases))}
+      onOutcomes={outcomes => onChange(withExitOutcome(renamedExitOutcome(phase, outcomes), phases))}
       onUnfinished={onUnfinished}
       onRemove={onRemove}
       onClose={onClose}
     />
   );
+}
+
+/** The phase with new outcomes. An exit tool naming an outcome whose key a person retyped follows it to the new key. */
+function renamedExitOutcome(phase: StoredPhaseInfo, outcomes: StoredPhaseInfo['outcomes']): StoredPhaseInfo {
+  if (!phase.exitTool) return { ...phase, outcomes };
+  const before = phase.outcomes ?? [];
+  const renamed = (named: string | undefined) => {
+    const at = before.findIndex(outcome => outcome.key === named);
+    return at >= 0 && outcomes?.length === before.length ? (outcomes[at]?.key ?? named) : named;
+  };
+  const exitTool = { ...phase.exitTool };
+  for (const result of ['approved', 'refused'] as const) {
+    const key = renamed(exitTool[result]);
+    if (key !== undefined) exitTool[result] = key;
+  }
+  return { ...phase, outcomes, exitTool };
 }
