@@ -229,6 +229,9 @@ const NOT_ELIGIBLE = { kind: 'not-eligible' } as const;
 /** A thread a batch writes to, with the resource its messages claim for it. */
 type ClaimedOwner = { id: string; resourceId: string };
 
+/** What chooses a mutation's locks: the stored rows, the threads it touches, and whether any is in a branch tree. */
+type LockScope = { existingMessages: MastraDBMessage[]; ownerThreadIds: string[]; touchesBranchTree: boolean };
+
 /*
  * Compatibility note: the working-memory and system-reminder helpers below are
  * intentionally copied from @mastra/core instead of imported from
@@ -1342,12 +1345,13 @@ export class Memory extends MastraMemory {
   private async withValidatedMessageMutation<T>(
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
-    operation: (validatedMessages: MastraDBMessage[], existingMessagesById: Map<string, MastraDBMessage>) => Promise<T>,
+    operation: MessageMutationOperation<T>,
     generatedMessageIds: readonly string[] = [],
     threadToCreate?: StorageThreadType,
     requireThreadCreation = false,
   ): Promise<T> {
-    // Creating a thread always takes the branch-tree path below, which creates it under its locks.
+    // Everything the attempt outside the branch tree does not apply takes the general path below: batches
+    // in a branch tree, batches that do not fit that attempt, and thread creation, done under the locks.
     let foundBranchTree: { existingMessages: MastraDBMessage[] } | undefined;
     if (!threadToCreate) {
       const attempt = await this.mutateThreadsOutsideBranchTree(memoryStore, messages, operation, generatedMessageIds);
@@ -1355,7 +1359,15 @@ export class Memory extends MastraMemory {
       if (attempt.kind === 'found-branch-tree') foundBranchTree = attempt;
     }
 
-    const lockScope = await this.readLockScope(memoryStore, messages, threadToCreate, foundBranchTree);
+    let lockScope: LockScope;
+    if (foundBranchTree) {
+      // The attempt read the stored rows under its locks and saw the branch tree, so nothing is read again here.
+      const { existingMessages } = foundBranchTree;
+      const ownerThreadIds = this.ownerThreadIds(messages, existingMessages, threadToCreate);
+      lockScope = { existingMessages, ownerThreadIds, touchesBranchTree: true };
+    } else {
+      lockScope = await this.readLockScope(memoryStore, messages, threadToCreate);
+    }
     const branchTreeLockKeys = lockScope.touchesBranchTree
       ? await this.getBranchMutationThreadLockKeys(memoryStore, lockScope.ownerThreadIds)
       : [];
@@ -1465,19 +1477,13 @@ export class Memory extends MastraMemory {
 
   /**
    * The unlocked reads that choose a mutation's locks: the stored rows, the threads the mutation touches, and
-   * whether any of them is in a branch tree. A first attempt that found a branch tree has read the rows already.
+   * whether any of them is in a branch tree.
    */
   private async readLockScope(
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
     threadToCreate: StorageThreadType | undefined,
-    foundBranchTree: { existingMessages: MastraDBMessage[] } | undefined,
-  ): Promise<{ existingMessages: MastraDBMessage[]; ownerThreadIds: string[]; touchesBranchTree: boolean }> {
-    if (foundBranchTree) {
-      const { existingMessages } = foundBranchTree;
-      const ownerThreadIds = this.ownerThreadIds(messages, existingMessages, threadToCreate);
-      return { existingMessages, ownerThreadIds, touchesBranchTree: true };
-    }
+  ): Promise<LockScope> {
     const stored = await memoryStore.listMessagesById({ messageIds: messages.map(message => message.id) });
     const ownerThreadIds = this.ownerThreadIds(messages, stored.messages, threadToCreate);
     const owners = await this.loadThreadsById(memoryStore, ownerThreadIds);
@@ -1523,10 +1529,12 @@ export class Memory extends MastraMemory {
   }
 
   private messageLockKeys(messages: MastraDBMessage[]): string[] {
-    return messages.flatMap(message => [
-      `message:${message.id}`,
-      ...(message.threadId ? [`thread:${message.threadId}`] : []),
-    ]);
+    const keys: string[] = [];
+    for (const message of messages) {
+      keys.push(`message:${message.id}`);
+      if (message.threadId) keys.push(`thread:${message.threadId}`);
+    }
+    return keys;
   }
 
   /**
@@ -1595,19 +1603,18 @@ export class Memory extends MastraMemory {
     owners: ClaimedOwner[],
     messages: MastraDBMessage[],
   ) {
+    const readOwner = async (owner: ClaimedOwner) => {
+      const [thread, hasBranches] = await Promise.all([
+        memoryStore.getThreadById({ threadId: owner.id }),
+        hasChildThread(memoryStore, owner),
+      ]);
+      return { ...owner, thread, hasBranches };
+    };
     const [ownerStates, stored] = await Promise.all([
-      Promise.all(owners.map(owner => this.readOwnerState(memoryStore, owner))),
+      Promise.all(owners.map(readOwner)),
       memoryStore.listMessagesById({ messageIds: messages.map(message => message.id) }),
     ]);
     return { ownerStates, storedRows: stored.messages };
-  }
-
-  private async readOwnerState(memoryStore: MemoryStorage, owner: ClaimedOwner) {
-    const [thread, hasBranches] = await Promise.all([
-      memoryStore.getThreadById({ threadId: owner.id }),
-      hasChildThread(memoryStore, owner),
-    ]);
-    return { ...owner, thread, hasBranches };
   }
 
   /**
