@@ -8,6 +8,6 @@ The environment build detail route, `GET …/environment/builds/:buildId`, takes
 // Before: GET …/environment/builds/:buildId returned the whole log.
 // After: ask for a page and keep reading from the lines you got.
 let offset = 0;
-const page = await fetch(`${base}/environment/builds/${buildId}?logsOffset=${offset}`).then(r => r.json());
-offset += page.logs?.length ?? 0;
+const { build } = await fetch(`${base}/environment/builds/${buildId}?logsOffset=${offset}`).then(r => r.json());
+offset += build.logs?.length ?? 0;
 ```
