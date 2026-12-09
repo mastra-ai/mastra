@@ -464,6 +464,7 @@ export function EnvironmentBuildLog({
   caughtUp,
   error,
   onLoadMore,
+  focusRepo,
 }: {
   /** The latest read of the build, for its failure reason. */
   build: EnvironmentBuild | undefined;
@@ -475,6 +476,8 @@ export function EnvironmentBuildLog({
   caughtUp: boolean;
   error: string | undefined;
   onLoadMore: () => Promise<unknown> | void;
+  /** A repository's clone directory: the log opens at that repository's failed step, or else its setup step. */
+  focusRepo?: string;
 }) {
   const listRef = useRef<LogViewListHandle>(null);
   const buildFailed = build?.status === 'failed';
@@ -484,8 +487,8 @@ export function EnvironmentBuildLog({
     defaultValue: ['info', 'warn', 'error'],
     schema: z.array(z.enum(LEVELS)),
   });
-  const viewLines = useMemo(() => {
-    if (!lines) return undefined;
+  const { viewLines, focusId, focusFailed } = useMemo(() => {
+    if (!lines) return { viewLines: undefined, focusId: undefined, focusFailed: false };
     const parsed = pairRepoResults(lines.map(parseBuildLogLine));
     const lastStep = parsed.findLast(line => line.kind === 'step');
     const running = live ? lastStep : undefined;
@@ -519,7 +522,17 @@ export function EnvironmentBuildLog({
       if (line.kind === 'step') return !line.step && line.label === previous?.label;
       return line.kind === 'plain' && line.text.toLowerCase().startsWith(`${name}:`);
     });
-    return parsed
+    // Line ids are 1-based positions in `parsed`.
+    const repoSteps = focusRepo
+      ? parsed.flatMap((line, index) =>
+          line.kind === 'step' && line.repoStep?.repo === focusRepo ? [{ line, id: String(index + 1) }] : [],
+        )
+      : [];
+    const focus =
+      repoSteps.find(({ line }) => line.outcome?.status === 'failed') ??
+      repoSteps.find(({ line }) => line.repoStep?.action === 'setup') ??
+      repoSteps[0];
+    const view = parsed
       .map((line, index) => ({
         line,
         view: toViewLine(
@@ -538,7 +551,8 @@ export function EnvironmentBuildLog({
           (line.result?.status === 'failed' && (line.result.error || line.result.exitCode !== undefined)),
       )
       .map(({ view }) => view);
-  }, [lines, live, buildFailed, reportedStep]);
+    return { viewLines: view, focusId: focus?.id, focusFailed: focus?.line.outcome?.status === 'failed' };
+  }, [lines, live, buildFailed, reportedStep, focusRepo]);
   // Times read as seconds since the log's first line, like the build's own clock.
   const startedAt = useMemo(() => {
     const first = viewLines?.find(line => line.timestamp)?.timestamp;
@@ -551,16 +565,26 @@ export function EnvironmentBuildLog({
   const logIdMap = useMemo(() => new Map(shown?.map(line => [line, line.id])), [shown]);
 
   const failedStep = build?.status === 'failed' ? build.failedStep : undefined;
-  // A finished failed build opens at its failed step.
+  // A finished log opens at the repository it was asked for, or else a failed build's failed step.
+  const canLoadMore = !live && !caughtUp && lines !== undefined;
+  // A repository's later steps may be on a later page: read on until its failure turns up or the log ends.
+  const readingForRepo = focusRepo !== undefined && !focusFailed && canLoadMore;
   const scrolledToFailure = useRef(false);
   useEffect(() => {
-    if (live || !failedStep || scrolledToFailure.current) return;
-    const failedIndex = failedStep.split('/')[0];
-    const line = shown?.find(candidate => candidate.step?.split('/')[0] === failedIndex);
+    if (live || readingForRepo || scrolledToFailure.current) return;
+    const failedIndex = failedStep?.split('/')[0];
+    const line = focusId
+      ? shown?.find(candidate => candidate.id === focusId)
+      : failedIndex
+        ? shown?.find(candidate => candidate.step?.split('/')[0] === failedIndex)
+        : undefined;
     if (!line) return;
     scrolledToFailure.current = true;
     listRef.current?.scrollToLog(line.id);
-  }, [shown, live, failedStep]);
+  }, [shown, live, readingForRepo, failedStep, focusId]);
+  useEffect(() => {
+    if (readingForRepo) void onLoadMore();
+  }, [readingForRepo, lines?.length, onLoadMore]);
 
   const failure =
     build?.status === 'failed' && build.error
@@ -568,7 +592,6 @@ export function EnvironmentBuildLog({
         ? `Step ${build.failedStep} failed: ${build.error}`
         : build.error
       : undefined;
-  const canLoadMore = !live && !caughtUp && lines !== undefined;
 
   return (
     <div className="flex flex-col gap-2">

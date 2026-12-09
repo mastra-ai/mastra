@@ -2,6 +2,8 @@ import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { SettingsContainer, SettingsRow, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
+import { useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router';
 
 import {
   useEnvironmentBuildLog,
@@ -151,30 +153,57 @@ function BuildHistory({ factoryId, environment }: { factoryId: string; environme
       : [];
   const query = history ? buildsQuery : lastBuildQuery;
   const title = history ? 'Build history' : 'Latest build';
+  // `?repo=<dir>` (from a repository's build error) opens the latest build's log at that repository.
+  const focusRepo = useSearchParams()[0].get('repo') ?? undefined;
+  const latestBuildId = builds?.[0]?.buildId;
   return (
     <SettingsSubsection scope="factory" title={title}>
       <EnvironmentBuildHistory
         label={title}
         builds={builds}
+        openLatest={focusRepo !== undefined}
         error={
           query.isError ? (query.error instanceof Error ? query.error.message : 'Failed to load builds') : undefined
         }
-        renderDetail={build => <BuildDetail key={build.buildId} factoryId={factoryId} build={build} />}
+        renderDetail={build => (
+          <BuildDetail
+            key={build.buildId}
+            factoryId={factoryId}
+            build={build}
+            focusRepo={build.buildId === latestBuildId ? focusRepo : undefined}
+          />
+        )}
       />
     </SettingsSubsection>
   );
 }
 
-function BuildDetail({ factoryId, build }: { factoryId: string; build: EnvironmentBuild }) {
+function BuildDetail({
+  factoryId,
+  build,
+  focusRepo,
+}: {
+  factoryId: string;
+  build: EnvironmentBuild;
+  focusRepo?: string;
+}) {
   const log = useEnvironmentBuildLog(factoryId, build);
+  // Opened from a link at a repository: bring the log into view, since it sits below the settings.
+  const container = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusRepo) container.current?.scrollIntoView?.({ block: 'start' });
+  }, [focusRepo]);
   return (
-    <EnvironmentBuildLog
-      build={log.latest ?? build}
-      lines={log.lines}
-      live={log.live}
-      caughtUp={log.caughtUp}
-      error={log.error}
-      onLoadMore={log.loadMore}
-    />
+    <div ref={container} className="scroll-mt-4">
+      <EnvironmentBuildLog
+        build={log.latest ?? build}
+        lines={log.lines}
+        live={log.live}
+        caughtUp={log.caughtUp}
+        error={log.error}
+        onLoadMore={log.loadMore}
+        focusRepo={focusRepo}
+      />
+    </div>
   );
 }
