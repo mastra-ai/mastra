@@ -30,6 +30,7 @@ export function TableView(props: TableTabProps & { index: number; page: Dashboar
     onRetry,
     sessionExpired,
     projectLabel,
+    columnActions,
   } = props;
   const { options, queries } = view;
   const onClick = useDrilldown(widget, view, onDrilldown);
@@ -98,7 +99,9 @@ export function TableView(props: TableTabProps & { index: number; page: Dashboar
         <ChartArea>
           <MetricsTable
             aria-label={options.ariaLabel}
-            columns={columns.map(c => tableColumn(c, page.window, comparedColumn, changeOf, projectLabel))}
+            columns={columns.map(c =>
+              tableColumn(c, page.window, comparedColumn, changeOf, projectLabel, columnActions),
+            )}
             rows={content?.rows ?? []}
             getRowKey={row => row.key}
             sort={sort}

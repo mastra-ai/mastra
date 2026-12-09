@@ -7,6 +7,7 @@ import type { StandardSchemaWithJSON } from '@mastra/schema-compat/schema';
 import type { JSONSchema7 } from 'json-schema';
 import { z } from 'zod/v4';
 import type { MastraPrimitives, MastraUnion } from '../action';
+import { controllerRunRequestContext } from '../agent-controller/worker-run-binding';
 import type { ActorSignal } from '../auth/ee';
 import { MastraFGAPermissions } from '../auth/ee';
 import type { AgentBackgroundConfig, ToolBackgroundConfig } from '../background-tasks';
@@ -190,7 +191,7 @@ import type {
 import { validateToolInput } from '../tools/validation';
 import type { DynamicArgument } from '../types';
 import type { ToolOptions } from '../utils';
-import { makeCoreTool, createMastraProxy, ensureToolProperties, deepMerge, rebindProcessorTools } from '../utils';
+import { makeCoreTool, createMastraProxy, ensureToolProperties, deepMerge, refreshStepToolsForCaller } from '../utils';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
 import { slugify } from '../utils/slugify';
 import type { IMastraVoice } from '../voice';
@@ -367,7 +368,7 @@ import { buildResumeSpanInput } from './resume-span-input';
 import { whenRunStepsSettle } from './run-lease-fence';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { SaveQueueManager } from './save-queue';
-import type { AgentScopesConfig, AgentScopesSnapshot, ResolvedAgentScopes } from './scopes';
+import type { AgentScopesConfig, AgentScopesSnapshot, DurableRunScopeGrant, ResolvedAgentScopes } from './scopes';
 import {
   applyAgentScopesConfig,
   applyResolvedAgentScopes,
@@ -377,6 +378,8 @@ import {
   setRunAgentScopes,
   withoutIdentityAgentScopes,
   restoreRunAgentScopes,
+  getRunAgentScopes,
+  readDurableRunScopeGrant,
 } from './scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from './signals';
 import { signalSpanAttributes } from './signals';
@@ -7670,7 +7673,8 @@ export class Agent<
                     prompt: effectivePrompt,
                     result,
                     duration: Date.now() - startTime,
-                    success: result.finishReason !== 'error',
+                    // A cancelled child did not complete its work (#32324).
+                    success: result.finishReason !== 'error' && result.finishReason !== 'aborted',
                     iteration: derivedIteration,
                     runId: runId || globalThis.crypto.randomUUID(),
                     toolCallId,
@@ -11649,6 +11653,11 @@ export class Agent<
     // A published run may be executing in another process; it listens on its
     // control topic.
     void this.requestRemoteAbort(runId);
+    // A native evented worker may be saving a suspension of a run this process holds, whose prompt only shows once
+    // saved. The workers are stopped, and a run that parked anyway is canceled, as the lease owner's stop does.
+    if (agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()) && this.#producesThreadStream(false)) {
+      void this.#stopParkedProducedRun(runId);
+    }
     return (
       this.__hasDurableExecution() &&
       (this.executionRunRegistry.has(runId) ||
@@ -14036,6 +14045,7 @@ export class Agent<
     originalSpansEnded,
     openStepsOf,
     latestMessageListState,
+    checkpointScopeGrant,
   }: {
     runId: string;
     workflowInput: DurableAgenticWorkflowInput;
@@ -14048,11 +14058,12 @@ export class Agent<
     openStepsOf?: string[];
     /** The transcript as of the crash; `workflowInput` only has the one the run started with. */
     latestMessageListState?: unknown;
+    checkpointScopeGrant: DurableRunScopeGrant;
   }): Promise<RehydratedRecoveryState> {
     const requestContext: RequestContext = workflowInput.requestContextEntries
       ? new RequestContext(Object.entries(workflowInput.requestContextEntries) as Iterable<readonly [string, unknown]>)
       : new RequestContext();
-    restoreRunAgentScopes(requestContext);
+    restoreRunAgentScopes(requestContext, checkpointScopeGrant);
 
     const messageListMemoryInfo = (
       workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
@@ -14371,6 +14382,7 @@ export class Agent<
     // The recovered run's deadline saves the turn as of the crash, until its first step snapshots it.
     this.#runInputs.set(executionFence, {
       ...workflowInput,
+      state: { ...workflowInput.state, scopeGrant: checkpointScopeGrant },
       messageListState:
         (latestMessageListState as DurableAgenticWorkflowInput['messageListState'] | undefined) ??
         workflowInput.messageListState,
@@ -14883,6 +14895,7 @@ export class Agent<
         originalSpansEnded: loaded.originalSpansEnded,
         openStepsOf: loaded.openStepsOf,
         latestMessageListState: await this.loadLatestMessageListState(workflowsStore, runId, loaded.snapshot),
+        checkpointScopeGrant: await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, loaded.snapshot),
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.coverMemory(executionFence, recoveryState.requestContext, true);
@@ -15655,7 +15668,10 @@ export class Agent<
     return !!runBus && !!threadBus && threadBus.__rawBus() === runBus.__rawBus() && reachesOtherProcesses(runBus);
   }
 
-  async #executeBackgroundWorkflow(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
+  async #executeBackgroundWorkflow(
+    runId: string,
+    workflowInput: DurableAgenticWorkflowInput,
+  ): Promise<{ status?: string } | undefined> {
     // Captured now: a later resume() replaces the registry's fence before this
     // segment's background promise settles.
     const entry = getRunRegistryEntry(runId, this.#mastra);
@@ -15728,16 +15744,21 @@ export class Agent<
       });
       // A start that failed before its dispatch reached no worker, so none will end a produced thread stream.
       let ran = true;
+      let result: { status?: string } | undefined;
       // Track completion so an immediate resume waits for suspension persistence.
-      await this.executionEngine
-        .startRun(
+      await this.#withSuspensionAfterPersist(runId, () =>
+        this.executionEngine.startRun(
           run,
           workflowInput,
           entry?.requestContext,
           createObservabilityContext({ currentSpan: entry?.agentSpan }),
-        )
+        ),
+      )
         .then(
-          result => this.executionEngine.finishExecution(runId, executionFence, sharedExecution, { result }),
+          runResult => {
+            result = runResult;
+            return this.executionEngine.finishExecution(runId, executionFence, sharedExecution, { result: runResult });
+          },
           async error => {
             ran = !isUndispatched(error);
             await this.#discardRestartableStart(runId, workflowInput.agentId);
@@ -15752,6 +15773,7 @@ export class Agent<
             );
           }
         });
+      return result;
     } catch (error) {
       await this.#discardRestartableStart(runId, workflowInput.agentId);
       await this.settleExecution(runId, executionFence, {
@@ -15924,7 +15946,11 @@ export class Agent<
     validateModelTimeoutSettings(options?.modelSettings?.timeout);
 
     const runId = resolveRunId(options?.runId);
-    const requestContext = options?.requestContext ?? new RequestContext();
+    // A run started from another run's context reads its own model and pins, not that run's.
+    const requestContext = controllerRunRequestContext(options?.requestContext ?? new RequestContext(), runId);
+    if (options?.requestContext && requestContext !== options.requestContext) {
+      options = { ...options, requestContext: requestContext as typeof options.requestContext };
+    }
     return this.#onReservedThread(runId, options, holdsThread =>
       this.#prepareAndStartDurableRun(messages, options, methodType, runId, requestContext, holdsThread),
     );
@@ -16537,27 +16563,9 @@ export class Agent<
       const snapshotRequestContext = workflowInput.requestContextEntries
         ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
         : undefined;
-      if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext);
-      const persistedScopes = workflowInput.requestContextEntries?.[MASTRA_SCOPES_KEY];
-      if (
-        persistedScopes !== undefined &&
-        (!Array.isArray(persistedScopes) || persistedScopes.some(scope => typeof scope !== 'string'))
-      ) {
-        // A malformed persisted set must not be coerced to "no scopes": that would both
-        // drop the run's scopes and falsely reject re-supplied ones as additions.
-        throw new MastraError({
-          id: 'AGENT_SCOPES_INVALID',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.SYSTEM,
-          // Corrupted persisted state is a system fault, not a caller error: no
-          // `details.status`, so server handlers surface it as HTTP 500.
-          text: `DurableAgent "${this.name}" resume(${runId}): persisted run scopes are malformed; expected an array of strings.`,
-          details: { agentName: this.name, runId },
-        });
-      }
-      // Absent (vs recorded []) marks a run suspended before the scopes upgrade; the resume
-      // adopts the supplied scopes with the same trust posture as a fresh run.
-      rehydratedScopes = persistedScopes;
+      const checkpointScopeGrant = await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, snapshot);
+      if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext, checkpointScopeGrant);
+      rehydratedScopes = readDurableRunScopeGrant(checkpointScopeGrant);
       // A resume can override the value the run started with, so the one persisted with its latest suspension comes first.
       coldRunAutoResume = findLatestSuspendedAutoResume(snapshot) ?? workflowInput.options?.autoResumeSuspendedTools;
       const memory = threadId
@@ -16603,12 +16611,8 @@ export class Agent<
     // The suspended run's non-identity scopes live on its persisted request context;
     // its identity is the registered memory. A resume keeps that set (rule: re-supplied
     // scopes may only be a subset of it).
-    // A recorded set — [] included — is authoritative: a resume may not add scopes.
-    // Cold resumes read the persisted entries, which preparation stamps unconditionally,
-    // so an absent value there marks a pre-upgrade snapshot whose resume adopts the
-    // supplied scopes. Warm registry entries only exist for runs this (post-upgrade)
-    // process started, so an absent live value simply means the run held no scopes.
-    const snapshotScopes = coldSnapshot ? rehydratedScopes : (entry.requestContext?.get(MASTRA_SCOPES_KEY) ?? []);
+    // Missing durable provenance and unverified live entries both confer no scopes.
+    const snapshotScopes = coldSnapshot ? (rehydratedScopes ?? []) : getRunAgentScopes(entry.requestContext);
     const resumeScopesSnapshot: AgentScopesSnapshot = {
       resourceId: memoryInfo?.resourceId,
       threadId: memoryInfo?.threadId,
@@ -16723,19 +16727,6 @@ export class Agent<
     const executionFence = await this.#claimExecution(runId, 'acquire');
     let requestTools: Record<string, CoreTool> | undefined;
     const rebuiltTools = new Map<RunRegistryEntry, Record<string, CoreTool>>();
-    const refresh = (
-      built: Record<string, CoreTool>,
-      current: Record<string, CoreTool>,
-      previous: Record<string, CoreTool> | undefined,
-    ) => {
-      const next = { ...current };
-      for (const [name, tool] of Object.entries(built)) {
-        // A name missing from current but present in previous was withheld by a processor.
-        const configured = name in current ? current[name] === previous?.[name] : !previous || !(name in previous);
-        if (configured) next[name] = tool;
-      }
-      return next;
-    };
     let initialToolCalls: ToolCallChunk[];
     let resumedText: { priorText: string; stepText: string } | undefined;
     let resumeOffset: number | 'latest';
@@ -16836,10 +16827,7 @@ export class Agent<
         }
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
           if (reg)
-            rebuiltTools.set(
-              reg,
-              rebindProcessorTools(refresh(requestTools, reg.tools ?? {}, reg.requestTools), resumeRequestContext),
-            );
+            rebuiltTools.set(reg, refreshStepToolsForCaller(reg.tools ?? {}, requestTools, resumeRequestContext));
         }
       }
       // Checked against the tools the suspended call will execute: this call's build for a warm resume, the tools
@@ -16867,18 +16855,6 @@ export class Agent<
           throw error;
         }
       }
-      // Later steps of a warm resume use the tools built for this call (#31588). Cold resumes already
-      // rebuilt everything in prepare() above.
-      for (const [reg, tools] of rebuiltTools) {
-        reg.tools = tools;
-        // Later steps start from this caller's build alone. Processors add or withhold tools
-        // again on every step, so nothing from the earlier build needs carrying over.
-        reg.baseTools = requestTools;
-        // Tools this rebuild did not produce still hold their earlier build, so
-        // keep that as their baseline; otherwise a later resume can never refresh them.
-        reg.requestTools = { ...reg.requestTools, ...requestTools };
-        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
-      }
       if (resumeRequestContext) await this.coverMemory(executionFence, resumeRequestContext);
       ({ toolCalls: initialToolCalls, resumedText } = await this.#loadSuspendedIteration(runId));
       // Skip events already broadcast by the original run (e.g. the SUSPENDED
@@ -16898,6 +16874,15 @@ export class Agent<
       await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
 
       await this.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
+      // Publish a warm resume's tools only after setup succeeds, so a rejected attempt
+      // cannot change the paused step's tool map for the next caller.
+      for (const [reg, tools] of rebuiltTools) {
+        reg.tools = tools;
+        // Later steps start from this caller's build alone; processors run again on each step.
+        reg.baseTools = requestTools;
+        reg.requestTools = requestTools;
+        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
+      }
       // A rejected resume must not replace the context of the active segment.
       entry.requestContext = resumeRequestContext;
       entry.requestContextRebuilt = false;
@@ -16921,7 +16906,10 @@ export class Agent<
       reg.resumeToolCallId = resolvedOptions.toolCallId;
       // This process holds the resume's live request, so its steps adopt the tools built here
       // instead of rebuilding them from the snapshot.
-      if (!coldSnapshot) reg.toolsSegment = undefined;
+      if (!coldSnapshot) {
+        reg.toolsSegment = undefined;
+        reg.toolsRequestContext = undefined;
+      }
     }
 
     // Install a fresh abort controller for the resumed segment. The original

@@ -13,20 +13,14 @@ type ThreadProps = Pick<FeedbackThreadProps, 'variant'> &
   FeedbackThreadComposerProps &
   Omit<FeedbackThreadItemsProps, 'items'> & {
     feedbackData: FeedbackListResponse;
-    onPageChange?: (page: number) => void;
   };
 
-/** The thread with a loaded page: the composer, the page's feedback and its paging, as a host composes them. */
-function Thread({ variant, onSubmit, feedbackData, onPageChange = () => {}, onDelete, onMarkReviewed }: ThreadProps) {
+/** The thread with a loaded page: the composer and the page's feedback, as a host composes them. */
+function Thread({ variant, onSubmit, feedbackData, onDelete, onMarkReviewed }: ThreadProps) {
   return (
     <FeedbackThread variant={variant}>
       <FeedbackThread.Composer onSubmit={onSubmit} />
       <FeedbackThread.Items items={feedbackData.feedback} onDelete={onDelete} onMarkReviewed={onMarkReviewed} />
-      <FeedbackThread.Pagination
-        page={feedbackData.pagination.page}
-        hasMore={feedbackData.pagination.hasMore}
-        onPageChange={onPageChange}
-      />
     </FeedbackThread>
   );
 }
@@ -143,21 +137,6 @@ describe('FeedbackThread', () => {
     expect(getSubmit().disabled).toBe(true);
     type('   ');
     expect(getSubmit().disabled).toBe(true);
-  });
-
-  it('pages through feedback when there is more than one page', () => {
-    const onPageChange = vi.fn();
-    render(
-      <Thread
-        feedbackData={{ ...feedbackData, pagination: { page: 0, perPage: 10, total: 20, hasMore: true } }}
-        onPageChange={onPageChange}
-        onSubmit={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-
-    expect(onPageChange).toHaveBeenCalledWith(1);
   });
 
   describe('when a submission succeeds', () => {

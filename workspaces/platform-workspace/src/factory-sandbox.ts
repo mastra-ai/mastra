@@ -8,11 +8,12 @@ import type {
   FactorySandboxContext,
 } from '@mastra/core/workspace';
 
+import { PlatformApiError } from './client.js';
 import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
 import type { PlatformSandboxOptions } from './sandbox.js';
-import { getSandboxTemplateBuild } from './template.js';
+import { Template } from './template.js';
 import type { SandboxTemplateBuilder, SandboxTemplateBuildResult } from './template.js';
 
 /** User-tunable settings of a platform factory sandbox. Every field is optional; absent means the provider default. */
@@ -153,7 +154,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   readonly builds: FactorySandboxBuilds<PlatformFactorySandboxSettings> = {
     start: (ctx, settings) => this.#startBuild(ctx, settings),
-    get: (_ctx, _settings, buildId) => this.#getBuild(buildId),
+    get: (_ctx, _settings, buildId, options) => this.#getBuild(buildId, options?.logsOffset),
   };
 
   constructor(options: PlatformFactorySandboxOptions = {}) {
@@ -192,6 +193,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       id: ctx.sessionId,
       sessionId: ctx.sessionId,
       sandboxId: ctx.sandboxId,
+      reattach: ctx.reattach ?? options.reattach,
       template: this.template(ctx, settings),
       // The template clones under this directory; the session looks for the
       // checkouts there instead of probing the VM's home.
@@ -214,15 +216,33 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
     return { buildId: result.templateId, templateId: result.templateId, status: mapStatus(result.status) };
   }
 
-  /** Reads the build by id; never submits a definition, so a read cannot start a build. */
-  async #getBuild(buildId: string): Promise<FactorySandboxBuild> {
-    const found = await getSandboxTemplateBuild(buildId, this.#buildOptions());
-    if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+  /**
+   * Reads the build by id; never submits a definition, so a read cannot start
+   * a build. With an offset, returns one page of the log from there; the
+   * caller reads further pages.
+   */
+  async #getBuild(buildId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
+    const options = this.#buildOptions();
+    let found: Awaited<ReturnType<typeof Template.getBuildStatus>>;
+    try {
+      found = await Template.getBuildStatus(
+        { templateId: buildId },
+        logsOffset === undefined ? options : { ...options, logsOffset },
+      );
+    } catch (error) {
+      if (error instanceof PlatformApiError && error.status === 404) {
+        return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+      }
+      throw error;
+    }
+    const logs = found.logEntries?.map(entry => `[${entry.timestamp}] [${entry.level}] ${entry.message}`) ?? [];
     return {
       buildId,
       templateId: found.templateId,
       status: found.status,
       ...(found.error ? { error: found.error } : {}),
+      ...(found.failedStep ? { failedStep: found.failedStep } : {}),
+      ...(logs.length ? { logs } : {}),
     };
   }
 

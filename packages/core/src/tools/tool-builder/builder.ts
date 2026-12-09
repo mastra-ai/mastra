@@ -16,6 +16,7 @@ import type { SchemaCompatLayer } from '@mastra/schema-compat';
 import type { JSONSchema7Definition } from 'json-schema';
 import { z } from 'zod/v4';
 import { verifyRunLease } from '../../agent/run-lease-fence';
+import { CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT } from '../../agent/scopes';
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { ActorSignal } from '../../auth/ee';
 import {
@@ -770,6 +771,12 @@ export class CoreToolBuilder extends MastraBase {
               : cleanedArgs;
           }
 
+          const requestContext = mergeRequestContexts(options.requestContext, execOptions.requestContext);
+          (
+            execOptions as MastraToolInvocationOptions & {
+              [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?: (context: RequestContext) => void;
+            }
+          )[CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?.(requestContext);
           // Pass sanitized args as first parameter, context as second
           // Properly structure context based on execution source
           const baseContext = {
@@ -778,7 +785,7 @@ export class CoreToolBuilder extends MastraBase {
             mastra: wrappedMastra,
             memory: options.memory,
             runId: options.runId,
-            requestContext: mergeRequestContexts(options.requestContext, execOptions.requestContext),
+            requestContext,
             actor: execOptions.actor,
             // Workspace for file operations and command execution
             // Execution-time workspace (from prepareStep/processInputStep) takes precedence over build-time workspace

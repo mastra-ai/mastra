@@ -710,8 +710,29 @@ export class Memory extends MastraMemory {
     }
   }
 
+  // Undefined while the base constructor runs getMergedThreadConfig to build threadConfig;
+  // true once this class's field initializers have run.
+  private readonly derivedFieldsInitialized = true;
+  private warnedIgnoredCallObservationalMemory = false;
+
   public override getMergedThreadConfig(config?: MemoryConfigInternal): MemoryConfigInternal {
     const merged = super.getMergedThreadConfig(config);
+    // The OM engine is built from the instance config only (_initOMEngine), so a per-call
+    // opt-in on an instance without OM has nothing to observe or save the turn. Treat it as off
+    // so message history keeps saving instead of every engine skipping persistence.
+    if (
+      this.derivedFieldsInitialized &&
+      !normalizeObservationalMemoryConfig(this.threadConfig.observationalMemory) &&
+      normalizeObservationalMemoryConfig(merged.observationalMemory)
+    ) {
+      if (!this.warnedIgnoredCallObservationalMemory) {
+        this.warnedIgnoredCallObservationalMemory = true;
+        this.logger.warn(
+          'observationalMemory is enabled in call options but not on the Memory instance; it is ignored and message history is used instead. Configure observationalMemory on new Memory({ options }).',
+        );
+      }
+      return this.applyManagedWorkingMemoryDefaults({ ...merged, observationalMemory: false });
+    }
     return this.applyManagedWorkingMemoryDefaults(merged);
   }
 
@@ -877,6 +898,7 @@ export class Memory extends MastraMemory {
       hideSignals,
       filter,
       includeTotal,
+      include: callerInclude,
     } = args;
     const config = this.getMergedThreadConfig(threadConfig || {});
     const semanticRecallEnabled = Boolean(config.semanticRecall);
@@ -1161,6 +1183,12 @@ export class Memory extends MastraMemory {
             (!!message.threadId && reachableThreadIds?.has(message.threadId)) ||
             (resourceScope && message.resourceId === resourceId),
         );
+      }
+
+      if (callerInclude?.length) {
+        const known = new Set(rawMessages.map(message => message.id));
+        const included = await this.readCallerIncludedMessages(memoryStore, threadId, resourceId, callerInclude);
+        rawMessages = [...rawMessages, ...included.filter(message => !known.has(message.id))];
       }
 
       const list = new MessageList({ threadId, resourceId }).add(rawMessages, 'memory');
@@ -5372,6 +5400,31 @@ Notes:
 
   protected override getMessageHistoryReader() {
     return async (input: StorageListMessagesInput) => queryThreadMessages(await this.getMemoryStore(), input);
+  }
+
+  /**
+   * Reads the messages a `recall` caller asked for by id, with the context around them.
+   *
+   * Storage resolves an include by message id, so it can name a message on any thread of the
+   * resource. The caller is authorized for the recalled thread only, so whatever the semantic
+   * recall scope, only messages on that thread or on its branch path are kept.
+   */
+  private async readCallerIncludedMessages(
+    memoryStore: MemoryStorage,
+    threadId: string,
+    resourceId: string | undefined,
+    include: NonNullable<StorageListMessagesInput['include']>,
+  ): Promise<MastraDBMessage[]> {
+    const { messages } = await queryThreadMessages(memoryStore, {
+      threadId,
+      resourceId,
+      perPage: 0,
+      include,
+      includeTotal: false,
+    });
+    const segments = await this.resolveSemanticBranchSegments(memoryStore, threadId, undefined);
+    const readable = new Set([threadId, ...(segments ?? []).map(segment => segment.thread.id)]);
+    return messages.filter(message => !!message.threadId && readable.has(message.threadId));
   }
 
   /**

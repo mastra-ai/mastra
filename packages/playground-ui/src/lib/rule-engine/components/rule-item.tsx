@@ -6,6 +6,7 @@ import { DropZone } from './rule-drop-zone';
 import { RuleGrip } from './rule-grip';
 import { RuleGroupView } from './rule-group-view';
 import { InsertHere } from './rule-insert-here';
+import { isElementRuleGroup } from './rule-operator-change';
 import { RuleRow } from './rule-row';
 import {
   getNode,
@@ -47,9 +48,13 @@ export function RuleItem({
   };
 
   const changeRule = (previous: Rule, next: Rule) => {
-    // Typing a value is one change to undo, not one per keystroke.
+    // Typing into one value is one change to undo, not one per keystroke. Adding or picking item conditions is a step
+    // each, and so is typing into another item condition.
     const onlyValue = previous.field === next.field && previous.operator === next.operator;
-    commit(replaceNode(root, path, next), { coalesce: onlyValue ? `value:${id}` : undefined });
+    const typedInto = onlyValue ? typedItemCondition(previous.value, next.value) : null;
+    const coalesce =
+      !onlyValue || typedInto === null ? undefined : `value:${id}${typedInto < 0 ? '' : `:${typedInto}`}`;
+    commit(replaceNode(root, path, next), { coalesce });
   };
 
   const insertHere = () => {
@@ -89,4 +94,21 @@ export function RuleItem({
       )}
     </div>
   );
+}
+
+/**
+ * For a value that only had something typed into it: -1 for a plain value, else the index of the item condition typed
+ * into. Null when item conditions were added, removed or re-picked.
+ */
+function typedItemCondition(previous: unknown, next: unknown): number | null {
+  if (!isElementRuleGroup(previous) || !isElementRuleGroup(next)) return -1;
+  const sameShape =
+    previous.operator === next.operator &&
+    previous.conditions.length === next.conditions.length &&
+    previous.conditions.every(
+      (rule, i) => rule.field === next.conditions[i]?.field && rule.operator === next.conditions[i]?.operator,
+    );
+  if (!sameShape) return null;
+  const changed = next.conditions.findIndex((rule, i) => rule !== previous.conditions[i]);
+  return changed < 0 ? null : changed;
 }

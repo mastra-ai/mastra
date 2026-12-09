@@ -516,6 +516,11 @@ const sidebars = {
               id: 'observability/metrics/automatic-metrics',
               label: 'Automatic Metrics',
             },
+            {
+              type: 'doc',
+              id: 'observability/metrics/estimate-model-cost',
+              label: 'estimateModelCost()',
+            },
             { type: 'doc', id: 'observability/metrics/queries', label: 'Metric queries' },
             { type: 'doc', id: 'observability/metrics/metrics-context', label: 'MetricsContext' },
           ],

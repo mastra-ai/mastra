@@ -11,7 +11,7 @@ import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import { inspectPgKnowledgePagesSchema, initPgKnowledgePagesSchema, resetPgKnowledgePagesSchema } from './pages-schema';
-import { PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
+import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
@@ -184,6 +184,15 @@ export class KnowledgePG extends KnowledgeStorage {
       },
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      ...(coreFeatures.has('knowledge-sequences')
+        ? {
+            itemLinks: {
+              links: PG_KNOWLEDGE_SEQUENCE_TABLES.itemLinks,
+              items: PG_KNOWLEDGE_SEQUENCE_TABLES.items,
+              sequences: PG_KNOWLEDGE_SEQUENCE_TABLES.sequences,
+            },
+          }
+        : {}),
     });
     if (coreFeatures.has('knowledge-sequences')) {
       this.#sequences = new PgKnowledgeSequences({
@@ -237,6 +246,7 @@ export class KnowledgePG extends KnowledgeStorage {
             schemaName: this.#schemaName,
             storageIsolationKey: this.getStorageIsolationKey(),
           });
+          if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
           transactionClients.set(view, tx);
           return operation(view);
         },
@@ -264,7 +274,7 @@ export class KnowledgePG extends KnowledgeStorage {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
       const sequences = this.#sequences
-        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName })
+        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName }).sharesTablesWith(this.#sequences)
         : undefined;
       await sequences?.dropOnReset();
       await resetPgKnowledgePagesSchema(client, this.#schemaName);
@@ -493,6 +503,18 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return this.#pages.listPageLinks(input);
+  }
+
+  override listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return this.#pages.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
   }
 
   override countNotes(

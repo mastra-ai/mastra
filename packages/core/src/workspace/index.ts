@@ -13,6 +13,7 @@ export {
   type FactorySandboxBuilds,
   type FactorySandboxBuild,
   type FactorySandboxBuildStart,
+  type FactorySandboxBuildReadOptions,
   type FactorySandboxBuildStatus,
   type FactorySandboxDescription,
 } from './factory-sandbox';

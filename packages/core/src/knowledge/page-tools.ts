@@ -2,6 +2,7 @@ import { knowledgePageKeyProblem, knowledgeSearchWords } from '@internal/core/kn
 import type { JSONSchema7 } from 'json-schema';
 import { estimateTokenCount } from 'tokenx';
 import type {
+  KnowledgeItemLinkEnd,
   KnowledgeNote,
   KnowledgePage,
   KnowledgePageActivityEvent,
@@ -38,13 +39,18 @@ import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
+import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
   knowledgeBodyLinkRefs,
+  knowledgeItemBodyLinks,
   knowledgeSubtree,
+  refreshKnowledgeItemLinks,
   refreshKnowledgeLinksTo,
+  resolveKnowledgeBodyKeyRefs,
   syncKnowledgePageBodyLinks,
   updateKnowledgeLinks,
 } from './links';
+import type { KnowledgeWrittenBodyLinks } from './links';
 import {
   KNOWLEDGE_READ_BODY_TOKENS,
   KNOWLEDGE_READ_INLINE_TOKENS,
@@ -224,6 +230,111 @@ function itemSummary(item: KnowledgeSequenceItemRecord, pageRef: string, childRe
     ...(item.body !== null ? { body: item.body } : {}),
     ...(item.links.length > 0 ? { links: item.links } : {}),
     ...(item.properties !== null ? { properties: item.properties } : {}),
+  };
+}
+
+/** Links a read shows per list: an item's links in, its links out, or the items linking a page. */
+const LINK_READ_EDGES = 20;
+
+/** Which list a `linksCursor` continues: links into or out of an item, or items linking a page. */
+type LinksCursorKind = 'in' | 'out' | 'to';
+
+function linksCursorOf(kind: LinksCursorKind, at: string, end: KnowledgeItemLinkEnd): string {
+  return Buffer.from(JSON.stringify({ kind, at, end }), 'utf8').toString('base64url');
+}
+
+/** The end a `linksCursor` continues after, refused unless it came from a `kind` read of `at`. */
+function linksCursorAfter(
+  value: string,
+  kinds: LinksCursorKind[],
+  at: string,
+): { kind: LinksCursorKind; end: KnowledgeItemLinkEnd } {
+  let cursor: { kind?: unknown; at?: unknown; end?: { pageId?: unknown; itemId?: unknown } } | undefined;
+  try {
+    cursor = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+  } catch {
+    cursor = undefined;
+  }
+  const end = cursor?.end;
+  if (
+    !cursor ||
+    !kinds.includes(cursor.kind as LinksCursorKind) ||
+    cursor.at !== at ||
+    typeof end?.pageId !== 'string' ||
+    (end.itemId !== null && typeof end.itemId !== 'string')
+  ) {
+    throw new Error('knowledge_read: this linksCursor belongs to another read; pass it with the ref it came from.');
+  }
+  return { kind: cursor.kind as LinksCursorKind, end: { pageId: end.pageId, itemId: end.itemId as string | null } };
+}
+
+/** Refs for link ends: a page's ref, or `<page ref>@<item id>` for an item. Ends on pages now gone drop out. */
+async function linkEndRefs(run: KnowledgeRun, ends: KnowledgeItemLinkEnd[]): Promise<string[]> {
+  if (ends.length === 0) return [];
+  const pages = await run.storage.getPages({ ids: [...new Set(ends.map(end => end.pageId))], read: run.read });
+  const { refs } = await pageRefs(run, pages);
+  return ends.flatMap(end => {
+    const ref = refs.get(end.pageId) ?? (pages.some(page => page.id === end.pageId) ? end.pageId : undefined);
+    if (!ref) return [];
+    return [end.itemId ? `${ref}@${end.itemId}` : ref];
+  });
+}
+
+/** Null when the store keeps no item links. */
+async function unlessUnsupported<T>(read: Promise<T>): Promise<T | null> {
+  try {
+    return await read;
+  } catch (error) {
+    if (error instanceof KnowledgeUnsupportedCapabilityError) return null;
+    throw error;
+  }
+}
+
+/** One item's links in and out, {@link LINK_READ_EDGES} each, or one list on from `after`. */
+async function itemLinks(
+  run: KnowledgeRun,
+  sequenceId: string,
+  itemId: string,
+  after?: { kind: LinksCursorKind; end: KnowledgeItemLinkEnd },
+) {
+  const [window] =
+    (await unlessUnsupported(
+      run.storage.listItemLinkWindow({
+        pageId: sequenceId,
+        itemIds: [itemId],
+        read: run.read,
+        limit: LINK_READ_EDGES,
+        ...(after ? { after: { [itemId]: { [after.kind]: after.end } } } : {}),
+      }),
+    )) ?? [];
+  if (!window) return undefined;
+  const list = async (kind: 'in' | 'out') => {
+    const { edges, more } = window[kind];
+    const ends = edges.map(edge => (kind === 'in' ? edge.from : edge.to));
+    const last = ends.at(-1);
+    return {
+      [kind]: await linkEndRefs(run, ends),
+      ...(more && last ? { [`${kind}Cursor`]: linksCursorOf(kind, itemId, last) } : {}),
+    };
+  };
+  if (after) return await list(after.kind as 'in' | 'out');
+  return { ...(await list('in')), ...(await list('out')) };
+}
+
+/** The timeline items linking the page, {@link LINK_READ_EDGES} at a time. */
+async function itemsLinking(run: KnowledgeRun, pageId: string, after?: KnowledgeItemLinkEnd) {
+  if (!run.storage.sequences) return undefined;
+  const page = await unlessUnsupported(
+    run.storage.listItemLinksTo({ pageId, read: run.read, limit: LINK_READ_EDGES, ...(after ? { after } : {}) }),
+  );
+  if (!page || page.edges.length === 0) return undefined;
+  const last = page.edges.at(-1)!.from;
+  return {
+    linkedFromItems: await linkEndRefs(
+      run,
+      page.edges.map(edge => edge.from),
+    ),
+    ...(page.more ? { linkedFromItemsCursor: linksCursorOf('to', pageId, last) } : {}),
   };
 }
 
@@ -1064,7 +1175,8 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       'Those part reads return just that part of the body. ' +
       (canEdit ? 'To edit part of a long body, pass the `range` a read gave you to knowledge_page. ' : '') +
       `A sequence page (ordered items: dated ones such as events or messages, or ones in a set order such as runbook steps) comes with its first ${SEQUENCE_READ_ITEMS} items: newest first when dated, first by position otherwise. Its child pages are items too. Read more of them with \`sequence\`: a \`cursor\`, a time range (dated sequences), the other order, or some types. ` +
-      'An item ref (`<page ref>@<item id>`, from a read or a search) reads that one item.',
+      `An item ref (\`<page ref>@<item id>\`, from a read or a search) reads that one item, with the refs of what links to it (\`links.in\`) and what it links to (\`links.out\`), ${LINK_READ_EDGES} of each at a time. ` +
+      `A page read lists the timeline items whose bodies link it in \`linkedFromItems\`, ${LINK_READ_EDGES} at a time. Read on with the \`linksCursor\` a read gives.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1121,6 +1233,12 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           description:
             'Maximum notes, children and mentioning notes. Defaults to 10. Not a line count: how much of the body comes back is set by the token cap.',
         },
+        linksCursor: {
+          type: 'string',
+          minLength: 1,
+          description:
+            "A previous read's links.inCursor, links.outCursor or linkedFromItemsCursor, with the same page: returns only the next links of that list.",
+        },
         sequence: {
           type: 'object',
           description:
@@ -1175,6 +1293,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         context: matchContext = KNOWLEDGE_READ_MATCH_CONTEXT,
         from,
         limit: requested,
+        linksCursor,
         sequence: sequenceArgs,
       } = input as {
         page?: string;
@@ -1188,6 +1307,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         context?: number;
         from?: KnowledgeLinePosition;
         limit?: number;
+        linksCursor?: string;
         sequence?: {
           since?: string;
           until?: string;
@@ -1214,6 +1334,11 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       if (sequenceArgs && (outline || section || match || from || wantNotes || wantMentions)) {
         throw new Error(
           'knowledge_read: read a sequence on its own, without outline, section, match, from, notes or mentionedIn.',
+        );
+      }
+      if (linksCursor && (outline || section || match || from || wantNotes || wantMentions || sequenceArgs)) {
+        throw new Error(
+          'knowledge_read: read on with linksCursor on its own, without outline, section, match, from, notes, mentionedIn or sequence.',
         );
       }
       const sequenceSince = sequenceTime('knowledge_read', 'sequence.since', sequenceArgs?.since);
@@ -1248,19 +1373,35 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           // No such item: the whole ref may still name a page, so it resolves as one below.
           if (item) {
             const addresses = await pageRefs(run, [sequencePage]);
+            const ownRef = addresses.refs.get(sequencePage.id) ?? sequencePage.id;
+            const after = linksCursor ? linksCursorAfter(linksCursor, ['in', 'out'], item.id) : undefined;
+            const links = item.deletedAt ? undefined : await itemLinks(run, sequencePage.id, item.id, after);
+            if (after) return { page: pageSummary(sequencePage, addresses), links: links ?? {} };
+            const more: string[] = [];
+            if (links?.inCursor) {
+              more.push(`links.in: more than ${LINK_READ_EDGES}. Read again with linksCursor: "${links.inCursor}".`);
+            }
+            if (links?.outCursor) {
+              more.push(`links.out: more than ${LINK_READ_EDGES}. Read again with linksCursor: "${links.outCursor}".`);
+            }
             return {
               page: pageSummary(sequencePage, addresses),
-              item: itemSummary(
-                item,
-                addresses.refs.get(sequencePage.id) ?? sequencePage.id,
-                await childPageRefs(run, [item]),
-              ),
+              item: itemSummary(item, ownRef, await childPageRefs(run, [item])),
+              ...(links ? { links } : {}),
+              ...(more.length ? { more } : {}),
             };
           }
         }
       }
 
       const page = await run.pageOrCloseMatches(ref);
+      if (linksCursor) {
+        const { end } = linksCursorAfter(linksCursor, ['to'], page.id);
+        return {
+          page: pageSummary(page, await pageRefs(run, [page])),
+          ...((await itemsLinking(run, page.id, end)) ?? { linkedFromItems: [] }),
+        };
+      }
       const sequence = await sequenceOf(run, page);
       const readItems = (args: NonNullable<typeof sequenceArgs>, items: number) =>
         run.storage.sequences!.listItems({
@@ -1351,11 +1492,12 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           ...(more.length ? { more } : {}),
         };
       }
-      const [notes, children, mentioning, latest] = await Promise.all([
+      const [notes, children, mentioning, latest, linking] = await Promise.all([
         run.storage.listNotes({ pageId: page.id, read: run.read, limit }),
         run.storage.listChildPages({ parentId: page.id, read: run.read, limit }),
         run.storage.listNotesMentioning({ pageId: page.id, read: run.read, limit }),
         sequence ? readItems({}, SEQUENCE_READ_ITEMS) : undefined,
+        itemsLinking(run, page.id),
       ]);
       const latestChildRefs = latest ? await childPageRefs(run, latest.items) : undefined;
       let childScopesCut = false;
@@ -1419,6 +1561,11 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       } else if (mentioning.nextCursor) {
         more.push(`mentionedIn: more than ${limit}. Read again with mentionedInCursor: "${mentioning.nextCursor}".`);
       }
+      if (linking?.linkedFromItemsCursor) {
+        more.push(
+          `linkedFromItems: more than ${LINK_READ_EDGES}. Read again with linksCursor: "${linking.linkedFromItemsCursor}".`,
+        );
+      }
       if (latest) {
         const dated = sequence!.orderBy === 'timeline';
         const narrow = dated ? 'sequence: { since, until, order, types }' : 'sequence: { order, types }';
@@ -1455,6 +1602,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
               ...(mentioning.nextCursor ? { mentionedInCursor: mentioning.nextCursor } : {}),
             }
           : { mentionedInLeftOut: mentionList.length }),
+        ...(linking ?? {}),
         ...(more.length ? { more } : {}),
       };
     },
@@ -1788,7 +1936,12 @@ const NUMBERED_LINE = /^\s*\d+\u2502/;
  * Without one, a body longer than one read returns is refused: the writer can only have seen part
  * of it, and writing that part back would drop the rest.
  */
-function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, canRead: boolean): string | undefined {
+function writtenBody(
+  args: PageInput,
+  page: KnowledgePage,
+  maxTokens: number,
+  canRead: boolean,
+): { body: string | undefined; span?: { start: number; end: number } } {
   const read = canRead ? 'knowledge_read' : 'read';
   const stored = page.body ?? '';
   if (args.body !== undefined) {
@@ -1805,7 +1958,7 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
       throw new Error('A range write needs expectedVersion, the version the range was read at.');
     }
     // At another version the store refuses the write anyway; the range only means something at this one.
-    if (args.expectedVersion !== page.version) return args.body;
+    if (args.expectedVersion !== page.version) return { body: args.body };
     const lines = new KnowledgeBodyLines(stored);
     let start = lines.startOffset(args.range.start);
     let end = lines.endOffset(args.range.end);
@@ -1825,7 +1978,11 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
       if (end < stored.length) end++;
       else if (start > 0) start--;
     }
-    return stored.slice(0, start) + args.body + stored.slice(end);
+    // The span is the text this write brings; links outside it were written before and stay as they are.
+    return {
+      body: stored.slice(0, start) + args.body + stored.slice(end),
+      span: { start, end: start + args.body.length },
+    };
   }
   if (args.body !== undefined && estimateTokenCount(stored) > maxTokens) {
     throw new Error(
@@ -1836,7 +1993,7 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
           : 'Without a read there is no range to write it back with, so leave this page unchanged.'),
     );
   }
-  return args.body;
+  return { body: args.body };
 }
 
 type PageInput = {
@@ -1901,7 +2058,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         body: {
           type: 'string',
           description:
-            'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines.',
+            'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines. ' +
+            `${KNOWLEDGE_LINK_INSTRUCTION} ` +
+            'A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`; when the nearby search stops at its budget, the entry carries `incomplete: true` and the page may still exist.',
         },
         range: {
           type: 'object',
@@ -1968,15 +2127,47 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
+      // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
+      let links: KnowledgeWrittenBodyLinks | undefined;
+      const linkBody = async (
+        written: { body: string | undefined; span?: { start: number; end: number } },
+        scopeId: string,
+        parentId: string,
+        self?: { id?: string; key?: string; name: string; was?: string },
+      ) => {
+        const { body, span } = written;
+        if (body === undefined) return body;
+        links = await resolveKnowledgeBodyKeyRefs(storage, run.read, {
+          body,
+          scopeId,
+          parentId,
+          span,
+          self,
+        });
+        return links.body;
+      };
       // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
       const bodyLinks = (page: KnowledgePage) =>
         bestEffort(host, 'link', () =>
           checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
         );
-      const done = async (page: KnowledgePage, feedback?: { links?: Awaited<ReturnType<typeof checkLinks>> }) => ({
-        page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
-        ...linkFeedbackResult(feedback?.links),
-      });
+      const done = async (page: KnowledgePage, feedback?: { links?: Awaited<ReturnType<typeof checkLinks>> }) => {
+        // A bare key's nearby candidates, or a search cut short, say more than the saved-body check can.
+        const keyRefs = new Map(
+          (links?.unresolved ?? [])
+            .filter(entry => entry.candidates.length || entry.incomplete)
+            .map(entry => [entry.ref, entry]),
+        );
+        const checked = feedback?.links && {
+          ...feedback.links,
+          unresolved: feedback.links.unresolved.map(entry => keyRefs.get(entry.ref) ?? entry),
+        };
+        return {
+          page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
+          ...(links?.rewritten.length ? { rewrittenLinks: links.rewritten } : {}),
+          ...linkFeedbackResult(checked),
+        };
+      };
 
       if (args.op === 'write') {
         if (args.page) {
@@ -1998,7 +2189,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             expectedVersion: args.expectedVersion ?? page.version,
             name: args.name,
             description: args.description,
-            body: writtenBody(args, page, maxTokensOf(host), canRead),
+            body: await linkBody(
+              writtenBody(args, page, maxTokensOf(host), canRead),
+              page.scopeId,
+              page.isScope ? page.id : (page.parentId ?? page.scopeId),
+              { id: page.id, key: page.key ?? undefined, name: args.name ?? page.name, was: page.name },
+            ),
             provenance,
           });
           await embed(host, index => index.indexPage(updated), pageEmbedFailed(storage, updated));
@@ -2039,14 +2235,21 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           }
         }
         const sequence = orderBy ? { orderBy, itemSchema } : undefined;
-        const pageInput = parent && {
-          parentId: parent.id,
-          key: args.key,
-          name: args.name,
-          description: args.description,
-          body: args.body,
-          provenance,
-        };
+        // A path create's leaf sits under pages it may create itself, so its bare keys are only checked once saved.
+        const pageInput =
+          parent && !isPath
+            ? {
+                parentId: parent.id,
+                key: args.key,
+                name: args.name,
+                description: args.description,
+                body: await linkBody({ body: args.body }, parent.isScope ? parent.id : parent.scopeId, parent.id, {
+                  key: args.key,
+                  name: args.name,
+                }),
+                provenance,
+              }
+            : undefined;
         // The page and its sequence mark commit together.
         const { created, made } = isPath
           ? await createKnowledgePageAtPath(run, parent ?? args.scope, args as typeof args & { name: string }, sequence)
@@ -2190,7 +2393,8 @@ function noteTool(host: KnowledgePageToolHost) {
     description:
       'Add a discrete, durable piece of knowledge to a page: something true or useful that someone else should be able to rely on later. Not for scratch work, to-dos, or comments about the page itself. ' +
       'Good, on "Refund Policy": "Refunds over $500 need a manager\'s approval (confirmed with finance, May 2026)." Bad: "Need to look into refunds later." ' +
-      'Link other pages with [[ref]], using the ref a Knowledge result or pinned page shows (e.g. [[org:acme#policies/refund]]). `scope` lists the stamp scopes that may see the note (any of them); a note on a shared page stamped with a narrower scope stays private to that scope. ' +
+      `${KNOWLEDGE_LINK_INSTRUCTION} ` +
+      '`scope` lists the stamp scopes that may see the note (any of them); a note on a shared page stamped with a narrower scope stays private to that scope. ' +
       'op "add": adds `text` to `page`, stamped with the page\'s own scope unless `scope` is given. op "restamp": replaces a note\'s stamp scopes. op "remove": removes a note. Removing then re-adding creates a new note id and resets its history.',
     inputSchema: {
       type: 'object',
@@ -2848,7 +3052,8 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'append') {
         const { page, sequence } = await sequencePage(args.in!);
-        await run.require(await run.scopeOf(page), 'contributor', 'Appending an item');
+        const home = await run.scopeOf(page);
+        await run.requireItemWrite(home, args.type, 'Appending');
         const resolvedSchema = await itemWriteSchema(host, sequence);
         if (occurredAt) {
           const now = Date.now();
@@ -2857,6 +3062,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         } else if (sequence.orderBy === 'timeline') occurredAt = new Date();
         const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
         const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
+        const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
         const { result, ref } = await bound(page, async (tx, locked) => {
           sameSchema(locked, sequence);
           const [one] = await tx.upsertItems({
@@ -2871,30 +3077,46 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
                 ...(before !== undefined ? { before } : {}),
                 writtenBy: writer,
                 resolvedSchema,
+                bodyLinks,
               },
             ],
             activity,
           });
           return one!;
         });
+        // The item is saved: a failed refresh only leaves its links stale, so it warns.
+        const saved = result.item;
+        let warning: string | undefined;
+        if (saved)
+          await updateKnowledgeLinks(
+            message => {
+              warning = message;
+              host.warn?.(message);
+            },
+            () => refreshKnowledgeItemLinks(run.storage, [{ sequenceId: page.id, itemId: saved.id }]),
+          );
         await embedItem(page.id, result.item);
-        return { item: itemSummary(result.item, ref) };
+        return { item: itemSummary(result.item, ref), ...(warning ? { warning } : {}) };
       }
 
       const itemRef = args.item!;
       const { page, sequence, item } = await itemAt(itemRef);
       const home = await run.scopeOf(page);
       const own = item.writtenBy === writer && item.externalId.startsWith(`agent:${encodeKnowledgeScopeId(agentId)}/`);
-      // An owner of the scope may remove anyone's item.
-      const moderating = args.op === 'remove' && knowledgeRoleAtLeast(await run.roleOn(home), 'owner');
+      const verb = args.op === 'edit' ? 'Editing' : 'Removing';
+      // An owner of the scope, or of the item's type where `itemTypeAccess` lists it, may remove anyone's item.
+      const moderating =
+        args.op === 'remove' && knowledgeRoleAtLeast((await run.itemRole(home, item.type)).role, 'owner');
       // Not yours (and, to remove, not an owner here): reads as if it weren't there.
       if (!own && !moderating) throw new KnowledgeNotFoundError(itemRef);
-      await run.require(home, 'contributor', args.op === 'edit' ? 'Editing an item' : 'Removing an item');
       if (item.deletedAt) throw new KnowledgeNotFoundError(itemRef);
-      // Ownership again on the locked record: the write must change the item the check passed.
+      if (!moderating) await run.requireItemWrite(home, item.type, verb);
+      if (args.op === 'edit' && (args.type ?? null) !== item.type) await run.requireItemWrite(home, args.type, verb);
+      // Ownership and type again on the locked record: the write must change the item the checks passed.
       const stillYours = async (tx: KnowledgeSequencesStorage) => {
         const now = await liveItem(tx, page.id, item.externalId);
         if (!now || (now.writtenBy !== writer && !moderating)) throw new KnowledgeNotFoundError(itemRef);
+        if (now.type !== item.type) throw new KnowledgeNotFoundError(itemRef);
         return now;
       };
 
@@ -2913,6 +3135,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const resolvedSchema = await itemWriteSchema(host, sequence);
       const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
       const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
+      const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
       const { result, ref } = await bound(page, async (tx, locked) => {
         const now = await stillYours(tx);
         sameSchema(locked, sequence);
@@ -2930,6 +3153,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
               writtenBy: writer,
               expectedVersion: args.version,
               resolvedSchema,
+              bodyLinks,
             },
           ],
           activity,
@@ -2938,8 +3162,18 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       });
       // A version-checked edit is never ignored as stale (see the planner); one that raced a removal is.
       if (result.status === 'ignored') throw new KnowledgeNotFoundError(itemRef);
+      const saved = result.item;
+      let warning: string | undefined;
+      if (saved)
+        await updateKnowledgeLinks(
+          message => {
+            warning = message;
+            host.warn?.(message);
+          },
+          () => refreshKnowledgeItemLinks(run.storage, [{ sequenceId: page.id, itemId: saved.id }]),
+        );
       await embedItem(page.id, result.item);
-      return { item: itemSummary(result.item, ref) };
+      return { item: itemSummary(result.item, ref), ...(warning ? { warning } : {}) };
     },
   });
 }

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BoardTransitionPolicy } from '../boards/index.js';
 import { boardRegistryOf, defineBoard, workBoard } from '../boards/index.js';
 import { createPolicyTestRegistry, selfReviewWorkBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
+import { FactoryRunBindingRevokedError } from '../storage/domains/work-items/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
@@ -94,6 +95,70 @@ async function inPhase(storage: WorkItemsStorage, id: string, stage: string, boa
 }
 
 describe('factory_report_outcome', () => {
+  it('accepts repeated hosted reports after unrelated edits but rejects a foreign binding', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, binding } = await prepareBoundItem(storage);
+    await inPhase(storage, item.id, 'planning');
+    const context = requestContext();
+    const resolveBoundRun = vi.fn().mockResolvedValue({ binding, phase: 'planning' });
+    const tool = (await createFactoryOutcomeTools({ requestContext: context, storage, resolveBoundRun }))
+      .factory_report_outcome as ExecutableTool;
+    await storage.update({ orgId: binding.orgId, id: item.id, userId: 'user-1', patch: { title: 'Edited' } });
+    await execute(tool, context, { outcome: 'advance', reason: 'Ready.' });
+    await execute(tool, context, { outcome: 'rest', reason: 'Wait.' });
+    expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.metadata?.phaseOutcome).toMatchObject({
+      outcome: 'rest',
+      bindingId: binding.id,
+    });
+    resolveBoundRun.mockResolvedValue({ binding: { ...binding, id: 'foreign' }, phase: 'planning' });
+    await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(
+      'bound run and phase',
+    );
+  });
+
+  it('rejects a report when a replacement binding is installed immediately before the write', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, binding } = await prepareBoundItem(storage);
+    await inPhase(storage, item.id, 'planning');
+    const context = requestContext();
+    const tool = (
+      await createFactoryOutcomeTools({
+        requestContext: context,
+        storage,
+        resolveBoundRun: async () => ({ binding, phase: 'planning' }),
+      })
+    ).factory_report_outcome as ExecutableTool;
+    const update = storage.update.bind(storage);
+    vi.spyOn(storage, 'update').mockImplementationOnce(async input => {
+      await storage.revokeRunBinding({
+        orgId: binding.orgId,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        revokedAt: new Date(),
+      });
+      const replacement = await storage.prepareRunStart({
+        orgId: binding.orgId,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: { id: item.id, input: { title: item.title, stages: ['planning'], sessions: {}, metadata: {} } },
+        role: 'work',
+        session: { sessionId: 'resource-2', branch: 'factory/item', threadId: 'thread-2' },
+        resourceId: 'resource-2',
+        kickoffKey: 'kickoff-2',
+        kickoffMessage: null,
+      });
+      expect(replacement.binding).toMatchObject({ status: 'active', workItemId: item.id });
+      expect(replacement.binding.id).not.toBe(binding.id);
+      // Model the card read seeing the replacement's revision after binding resolution.
+      return update({ ...input, expectedRevision: replacement.item.revision });
+    });
+
+    await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(
+      FactoryRunBindingRevokedError,
+    );
+    expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.metadata?.phaseOutcome).toBeUndefined();
+  });
+
   it('records one of the outcomes of the phase the card is in, and moves nothing', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const prepared = await prepareBoundItem(storage);

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { spacingScale } from '../../../oxlint/index.js';
+import { spacingScale } from '../../../oxlint/spacing-scale.js';
 import { Txt } from '../components/Txt/Txt';
 import { BorderRadius } from './borders';
 import { FoundationPage, FoundationSection, Specimen, SpecimenGroup } from './foundations-layout';

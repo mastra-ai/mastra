@@ -2,11 +2,17 @@
  * @vitest-environment jsdom
  */
 import type { DashboardWidget } from '@mastra/core/storage/dashboards';
+import {
+  countTraceAggregateBuckets,
+  TRACE_AGGREGATE_INTERVALS,
+  TRACE_AGGREGATE_MAX_ROWS,
+} from '@mastra/core/storage/trace-aggregate-limits';
 import type { DashboardRequest } from '@mastra/playground-ui/domains/dashboards';
 import type { Client, Transport } from '@modelcontextprotocol/client';
 import { AppBridge } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
 import { ObservabilityWidget } from '../apps/observability-widget/observability-widget';
 import type { ObservabilityReadAction } from '../apps/observability-widget/tool';
 import {
@@ -168,6 +174,72 @@ it('shows the widget as failed, without retrying, when the tool fails the read',
 
   expect(await screen.findByText("Couldn't load")).toBeTruthy();
   expect(mcp.calls).toHaveLength(1);
+});
+
+/** A chart of model cost per agent, written as the model writes it: no limit of its own. */
+const costByAgent: ObservabilityDashboardInput['dashboard'] = {
+  rows: [
+    {
+      widgets: [
+        {
+          title: 'Cost by agent',
+          timeseries: {
+            chart: 'stackedBar',
+            format: 'usd',
+            series: [{ label: 'Cost', value: { traceAggregate: { measure: 'cost.sum', groupBy: ['entityName'] } } }],
+          },
+        },
+      ],
+    },
+  ],
+};
+
+/** The arguments of a bucketed trace read. */
+const seriesArgs = z.object({
+  limit: z.number(),
+  interval: z.enum(TRACE_AGGREGATE_INTERVALS),
+  timeRange: z.object({ from: z.string(), to: z.string() }),
+});
+
+/** The rows `call` can return: its `limit` times the buckets of its window. */
+const rowsAsked = (call: { args: Record<string, unknown> } | undefined) => {
+  const { limit, interval, timeRange } = seriesArgs.parse(call?.args);
+  return limit * countTraceAggregateBuckets(Date.parse(timeRange.from), Date.parse(timeRange.to), interval);
+};
+
+it.each(['7d', '14d'] as const)("reads a %s trace chart within the server's row cap, so it draws", async datePreset => {
+  const mcp = observabilityServer({ answers: { aggregateTraces: { data: { rows: [], truncated: false } } } });
+
+  await openWidget(mcp, { dashboard: costByAgent, datePreset });
+
+  expect(await screen.findByText('Cost by agent')).toBeTruthy();
+  await waitFor(() => expect(mcp.calls).toHaveLength(1));
+  expect(mcp.calls[0]).toMatchObject({ action: 'aggregateTraces', args: { interval: '1h' } });
+  expect(rowsAsked(mcp.calls[0])).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
+  expect(await screen.findByText('No data in this range')).toBeTruthy();
+  expect(screen.queryByText("Couldn't load")).toBeNull();
+});
+
+it('shows why the server refused a read, without offering a retry', async () => {
+  const reason = 'The query is invalid: limit: limit × buckets cannot exceed 10000 rows; lower limit or widen interval';
+  const mcp = observabilityServer({ answers: { aggregateTraces: { refused: reason } } });
+
+  await openWidget(mcp, { dashboard: costByAgent, datePreset: '7d' });
+
+  expect(await screen.findByText(reason)).toBeTruthy();
+  expect(screen.queryByText("Couldn't load this data. Try again in a moment.")).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+});
+
+it('offers a retry when the read fails for any other reason', async () => {
+  const mcp = observabilityServer({
+    answers: { aggregateTraces: { error: 'Observability data is temporarily unavailable; try again' } },
+  });
+
+  await openWidget(mcp, { dashboard: costByAgent, datePreset: '7d' });
+
+  expect(await screen.findByText("Couldn't load this data. Try again in a moment.")).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
 });
 
 /** Whether `call` reads the window before the page's, which ends where the page's starts. */

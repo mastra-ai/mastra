@@ -32,6 +32,12 @@ const PROGRAM = [
   'const reply = await tools.askHuman({ question: "Which size?" });',
   'return [issue.id, reply.size];',
 ].join('\n');
+const ASK_USER_PROGRAM =
+  'const reply = await tools.ask_user({ question: "Which team?", options: [{ label: "Platform" }, { label: "Growth" }] });\nreturn reply.content;';
+const askUserQuestion = z.object({
+  question: z.string(),
+  options: z.array(z.object({ label: z.string() })).optional(),
+});
 
 afterEach(cleanup);
 
@@ -48,7 +54,7 @@ const latch = () => {
 };
 
 /** A model that runs the program once, then answers with what it returned. */
-function modelRunningProgram() {
+function modelRunningProgram(program: string) {
   let calls = 0;
   const finish = (finishReason: 'tool-calls' | 'stop') => ({
     type: 'finish' as const,
@@ -67,7 +73,7 @@ function modelRunningProgram() {
                   type: 'tool-call' as const,
                   toolCallId: 'call-1',
                   toolName: 'execute',
-                  input: JSON.stringify({ code: PROGRAM }),
+                  input: JSON.stringify({ code: program }),
                 },
                 finish('tool-calls'),
               ]
@@ -104,7 +110,7 @@ const sse = (stream: { fullStream: AsyncIterable<unknown> }) => {
  * answer, the way a human-in-the-loop tool does. Once answered, it waits on `answered` so the test
  * sees the call running again before the program finishes.
  */
-function serveAgent() {
+function serveAgent(program = PROGRAM) {
   const answered = latch();
   const storage = new InMemoryStore();
   const memory = new Memory({ storage });
@@ -129,13 +135,25 @@ function serveAgent() {
           return { size: resumeData.size };
         },
       }),
+      ask_user: createTool({
+        id: 'ask_user',
+        description: 'Ask the user a question with suggested answers',
+        inputSchema: askUserQuestion,
+        suspendSchema: askUserQuestion,
+        resumeSchema: z.union([z.string(), z.array(z.string())]),
+        execute: async (question, context) => {
+          const answer = context.agent?.resumeData;
+          if (answer === undefined) return context.agent?.suspend(question);
+          return { content: String(answer) };
+        },
+      }),
     },
   });
   const agent = new Agent({
     id: AGENT_ID,
     name: AGENT_ID,
     instructions: 'Use code.',
-    model: modelRunningProgram(),
+    model: modelRunningProgram(program),
     tools: { execute },
     memory,
   });
@@ -279,4 +297,22 @@ describe('a Code Mode call parked on a nested suspend', () => {
 
     await answerAndFinish(await sizeForm(), backend);
   });
+
+  it(
+    "asks a nested ask_user through ask_user's own card and resumes with the picked answer",
+    { timeout: 30_000 },
+    async () => {
+      const { resumes } = serveAgent(ASK_USER_PROGRAM);
+      renderChat();
+      fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+
+      const options = await screen.findByRole('radiogroup', { name: 'Which team?' }, TURN);
+      expect(screen.queryByTestId('tool-resume')).toBeNull();
+      fireEvent.click(within(options).getByRole('radio', { name: 'Platform' }));
+
+      await waitFor(() => expect(resumes).toHaveLength(1), TURN);
+      expect(resumes[0]).toMatchObject({ resumeData: 'Platform', toolCallId: 'call-1' });
+      await waitFor(() => expect(screen.getByTestId('code-mode-result').textContent).toContain('Platform'), TURN);
+    },
+  );
 });

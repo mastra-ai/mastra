@@ -695,7 +695,7 @@ export class ObservationStep {
     }
 
     if (obsResult.observed) {
-      const observedMessageIds = new Set(obsResult.record.observedMessageIds ?? []);
+      const observedMessageIds = new Set(observedIdsOf(obsResult.record));
       const liveMessages = getObservableMessages(messageList);
       let latestObservedIndex = -1;
 
@@ -748,10 +748,7 @@ export class ObservationStep {
       record: obsResult.record,
       activatedMessageIds: activated ? activatedMessageIds : undefined,
       cleanupMessageIds: [
-        ...new Set([
-          ...activatedMessageIds,
-          ...(obsResult.observed ? (obsResult.record.observedMessageIds ?? []) : []),
-        ]),
+        ...new Set([...activatedMessageIds, ...(obsResult.observed ? observedIdsOf(obsResult.record) : [])]),
       ],
       observerExchange: om.observer.lastExchange,
     };
@@ -823,4 +820,9 @@ function toolPartIdentity(invocation: ToolInvocation): string {
   const identity = JSON.stringify(['tool-invocation', invocation.toolCallId, invocation.state, result]);
   toolPartIdentityCache.set(invocation, { state: invocation.state, result, identity });
   return identity;
+}
+
+/** Storage that predates observedMessageIds can hand back a non-array value; treat it as none. */
+function observedIdsOf(record: { observedMessageIds?: unknown }): string[] {
+  return Array.isArray(record.observedMessageIds) ? record.observedMessageIds : [];
 }

@@ -78,6 +78,7 @@ import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
 import { startRunStep } from '../../../run-lease-fence';
+import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
 import { createSignal } from '../../../signals';
 import type { AgentSignalInput } from '../../../signals';
 import type { ChunkEventStructuredOutputMarks } from '../../../streams/events';
@@ -102,7 +103,12 @@ import {
   publishStepStartChunk,
 } from '../../stream-adapter';
 import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
-import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput } from '../../types';
+import type {
+  DurableAgenticWorkflowInput,
+  DurableLLMStepOutput,
+  DurableToolCallInput,
+  SerializableDurableState,
+} from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
@@ -110,6 +116,7 @@ import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
 import { reportedCost } from '../shared/reported-cost';
+import { loadRunConstants } from '../shared/run-constants';
 import { baseIterationStateSchema, durableOptionsSchema, responseRecordSchema } from '../shared/schemas';
 
 /**
@@ -154,7 +161,6 @@ const durableLLMInputSchema = z.object({
   signalsStored: z.boolean().optional(),
   messageListState: z.any(), // SerializedMessageListState
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
-  toolsMetadata: z.array(z.any()),
   modelConfig: z.object({
     provider: z.string(),
     modelId: z.string(),
@@ -282,14 +288,23 @@ type LLMExecutionParams = ExecuteFunctionParams<
   DefaultEngineType
 >;
 
-type StepLifetime = { closed: boolean; onClose?: () => void };
+type StepLifetime = {
+  closed: boolean;
+  onClose?: () => void;
+  scopeGrant?: () => SerializableDurableState['scopeGrant'];
+};
 
 /** Close on failure too, so retained callbacks never write to an abandoned step. */
-function withStepLifetime<Params, Result>(execute: (params: Params, lifetime: StepLifetime) => Promise<Result>) {
+function withStepLifetime<Params, Result extends { state?: SerializableDurableState }>(
+  execute: (params: Params, lifetime: StepLifetime) => Promise<Result>,
+) {
   return async (params: Params): Promise<Result> => {
     const lifetime: StepLifetime = { closed: false };
     try {
-      return await execute(params, lifetime);
+      const result = await execute(params, lifetime);
+      return lifetime.scopeGrant && result.state
+        ? { ...result, state: { ...result.state, scopeGrant: lifetime.scopeGrant() } }
+        : result;
     } finally {
       lifetime.closed = true;
       lifetime.onClose?.();
@@ -326,12 +341,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       const typedInput = inputData as DurableAgenticWorkflowInput & z.infer<typeof durableLLMInputSchema>;
       const { agentId, messageId, options: execOptions } = typedInput;
       const runId = typedInput.runId;
-      const requestContext =
-        getLiveRunRequestContext(
-          getRunRegistryEntry(runId, mastra as Mastra | undefined),
-          runId,
-          params.requestContext,
-        ) ?? params.requestContext;
+      const liveRequestContext = getLiveRunRequestContext(
+        getRunRegistryEntry(runId, mastra as Mastra | undefined),
+        runId,
+        params.requestContext,
+      );
+      const requestContext = liveRequestContext ?? params.requestContext;
+      const scopeGrant = typedInput.state?.scopeGrant;
+      restoreRunAgentScopes(requestContext, scopeGrant, Boolean(liveRequestContext));
+      stepLifetime.scopeGrant = () => narrowDurableRunScopeGrant(scopeGrant, requestContext);
       const logger = mastra?.getLogger?.();
       if (pubsub) await emitIterationStartEvent(pubsub, runId, inputData.stepIndex ?? 0);
 
@@ -471,7 +489,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       // The previous iteration's step has ended, maybe on another worker.
       const runEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-      if (runEntry) runEntry.openStepSpan = undefined;
+      if (runEntry) runEntry.openStepSpan = runEntry.openStepSpanData = undefined;
 
       let request: any = {};
 
@@ -878,6 +896,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // finishReason 'retry' and the tripwire that rejected it. Only consecutive retries count.
       // API-error retries happen inside this step and add to the same count, as in Agent.
       const previousSteps = await loadAccumulatedSteps(params, inputData);
+      const runConstants = await loadRunConstants(params, inputData);
       let processorRetryCount = 0;
       for (let i = previousSteps.length - 1; i >= 0 && previousSteps[i]?.finishReason === 'retry'; i--) {
         processorRetryCount++;
@@ -948,7 +967,11 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         ...(signalRegistry?.pendingProcessorSignals?.splice(0) ?? []),
       ];
       if (queuedSignals.length) rotateResponseMessageId();
-      const admittedSignals = queuedSignals.map(signal => messageList.addSignal(signal));
+      // Later requests keep arrival order: observational memory may already have read past the input a message
+      // would be placed before, and would then never show that message to a later turn.
+      const admittedSignals = isFirstRequest
+        ? messageList.addSignalsInSendOrder(queuedSignals)
+        : queuedSignals.map(signal => messageList.addSignal(signal));
       // Subscribed before the drain above, so nothing queued in between is missed.
       interruptible = true;
       // A hint no claim above looked for, such as one heard during the one more claim, names a row they may have
@@ -1092,10 +1115,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // and passed through each iteration. This ensures all steps are children of the same span.
             const observability = mastra?.observability?.getSelectedInstance({ requestContext });
 
-            // The run's first pair is threaded through the iteration state (seeded in preparation.ts);
-            // a resume or recovery carries its own pair on the request context.
+            // The run's first pair comes from the run's constants and the iteration state (seeded in
+            // preparation.ts); a resume or recovery carries its own pair on the request context.
             const resumeRegistry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-            const segment = segmentSpanData(requestContext, runId, inputData, resumeRegistry);
+            const segment = segmentSpanData(
+              requestContext,
+              runId,
+              { ...inputData, agentSpanData: runConstants.agentSpanData },
+              resumeRegistry,
+            );
             const inputModelSpanData = segment.modelSpanData;
             // Rebuilt spans come from the run-start snapshot, so re-apply the carried
             // first-chunk clocks before the tracker sees them; otherwise a later
@@ -1307,7 +1335,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Match the plain loop: per-step system-message overrides are scoped
             // to one model attempt, while tagged processor-owned buckets remain.
             messageList.replaceAllSystemMessages(
-              typedInput.initialUntaggedSystemMessages ?? messageList.getSystemMessages(),
+              runConstants.initialUntaggedSystemMessages ?? messageList.getSystemMessages(),
             );
 
             if (needsTrailingAssistantGuard(currentModel, stepInputProcessors)) {
@@ -3585,7 +3613,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Don't end the spans yet - they will be ended after tool execution
             const stepSpanData =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.exportCurrentStep() : undefined;
-            if (registryEntry && stepSpanData) registryEntry.openStepSpan = observability?.rebuildSpan(stepSpanData);
+            if (registryEntry && stepSpanData) {
+              registryEntry.openStepSpan = observability?.rebuildSpan(stepSpanData);
+              registryEntry.openStepSpanData = stepSpanData;
+            }
             const stepFinishPayload =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.getPendingStepFinishPayload() : undefined;
 
