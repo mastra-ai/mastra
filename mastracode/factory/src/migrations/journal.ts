@@ -18,7 +18,6 @@ export const FACTORY_MIGRATIONS_SCHEMA: CollectionSchema = {
     started_at: { type: 'timestamp', nullable: true },
     finished_at: { type: 'timestamp', nullable: true },
     cursor: { type: 'json', nullable: true },
-    scan_bound: { type: 'json', nullable: true },
     error: { type: 'text', nullable: true },
     lease_owner: { type: 'text', nullable: true },
     lease_expires_at: { type: 'timestamp', nullable: true },
@@ -48,7 +47,6 @@ export interface MigrationScopeState {
   started_at: Date | null;
   finished_at: Date | null;
   cursor: FactoryMigrationCursor | null;
-  scan_bound: FactoryMigrationCursor | null;
   error: string | null;
 }
 
@@ -235,7 +233,6 @@ export function emptyScopeRow(migrationId: string, scopeKey: string): MigrationS
     started_at: null,
     finished_at: null,
     cursor: null,
-    scan_bound: null,
     error: null,
   };
 }

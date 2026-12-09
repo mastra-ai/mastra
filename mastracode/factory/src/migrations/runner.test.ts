@@ -74,6 +74,28 @@ function deferred() {
   return { promise, resolve };
 }
 
+async function sql(storage: FactoryStorage, text: string): Promise<Record<string, unknown>[]> {
+  const database = storage.authDatabase!();
+  if (database.dialect === 'postgres') {
+    return (await (database.pool as { query: (q: string) => Promise<{ rows: Record<string, unknown>[] }> }).query(text))
+      .rows;
+  }
+  const { rows } = await (database.client as { execute: (q: string) => Promise<{ rows: unknown[] }> }).execute(text);
+  return rows.map(row => ({ ...(row as Record<string, unknown>) }));
+}
+
+/** The live columns of a table with whether each is NOT NULL, read from the catalog. */
+async function liveColumns(storage: FactoryStorage, table: string): Promise<Map<string, boolean>> {
+  const postgres = storage.authDatabase!().dialect === 'postgres';
+  const rows = postgres
+    ? await sql(
+        storage,
+        `SELECT column_name AS name, is_nullable = 'NO' AS not_null FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = '${table}'`,
+      )
+    : await sql(storage, `SELECT name, "notnull" AS not_null FROM pragma_table_info('${table}')`);
+  return new Map(rows.map(row => [String(row.name), row.not_null === true || Number(row.not_null) === 1]));
+}
+
 describe('migration runner', () => {
   it('runs every entry in order for every project in every org, and a second run changes nothing', async () => {
     const storage = await store();
@@ -385,27 +407,9 @@ describe('migration runner', () => {
   it('blocks a migration whose used table differs from its declared shape instead of altering it', async () => {
     const storage = await store();
     const seed = await seedTestStore(storage);
-    const database = storage.authDatabase!();
-    const sql = async (text: string) =>
-      database.dialect === 'postgres'
-        ? (await (database.pool as { query: (q: string) => Promise<{ rows: Record<string, unknown>[] }> }).query(text))
-            .rows
-        : (await (database.client as { execute: (q: string) => Promise<{ rows: unknown[] }> }).execute(text)).rows.map(
-            row => ({ ...(row as Record<string, unknown>) }),
-          );
     // A column the descriptor's copy of the table does not declare, as a newer release might add.
-    await sql(`ALTER TABLE "migration_test_cards" ADD COLUMN "legacy_flag" TEXT NOT NULL DEFAULT 'x'`);
-    const legacyFlagNotNull = async () => {
-      const rows =
-        database.dialect === 'postgres'
-          ? await sql(
-              `SELECT is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'migration_test_cards' AND column_name = 'legacy_flag'`,
-            )
-          : await sql(
-              `SELECT "notnull" AS is_nullable FROM pragma_table_info('migration_test_cards') WHERE name = 'legacy_flag'`,
-            );
-      return String(rows[0]?.is_nullable) === (database.dialect === 'postgres' ? 'NO' : '1');
-    };
+    await sql(storage, `ALTER TABLE "migration_test_cards" ADD COLUMN "legacy_flag" TEXT NOT NULL DEFAULT 'x'`);
+    const legacyFlagNotNull = async () => (await liveColumns(storage, 'migration_test_cards')).get('legacy_flag');
     expect(await legacyFlagNotNull()).toBe(true);
 
     const report = await apply(storage);
@@ -419,6 +423,79 @@ describe('migration runner', () => {
     expect(await legacyFlagNotNull()).toBe(true);
     expect(await copiedCards(storage)).toEqual([]);
     expect((await scopeRows(storage, '0003_test_global')).size).toBe(0);
+  });
+
+  it('adds columns and indexes a used table is missing, as the release that declares them would', async () => {
+    const storage = await store();
+    const seed = await seedTestStore(storage);
+    const widened = {
+      ...TEST_CARDS_SCHEMA,
+      columns: { ...TEST_CARDS_SCHEMA.columns, priority: { type: 'text' as const, nullable: true } },
+      indexes: [{ name: 'migration_test_cards_priority_idx', columns: ['priority'] }],
+    };
+    const migrations = testMigrations().map(migration =>
+      migration.id === '0002_test_backfill' && migration.kind === 'data'
+        ? { ...migration, uses: migration.uses.map(used => (used.name === widened.name ? widened : used)) }
+        : migration,
+    );
+    expect((await liveColumns(storage, 'migration_test_cards')).has('priority')).toBe(false);
+
+    const report = await runMigrations({ storage, migrations, mode: 'apply', owner: 'runner-a' });
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    expect((await liveColumns(storage, 'migration_test_cards')).get('priority')).toBe(false);
+    const backfill = await scopeRows(storage, '0002_test_backfill');
+    for (const project of seed.projects) expect(backfill.get(keyOf(project))).toMatchObject({ status: 'done' });
+    expect(await copiedCards(storage)).toEqual(expectedCards(seed));
+  });
+
+  it('lists projects without altering the projects table, even where a newer release added to it', async () => {
+    const storage = await store();
+    const seed = await seedTestStore(storage);
+    await sql(storage, `ALTER TABLE "factory_projects" ADD COLUMN "legacy_flag" TEXT NOT NULL DEFAULT 'x'`);
+    const before = await liveColumns(storage, 'factory_projects');
+
+    const report = await apply(storage);
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    expect(await liveColumns(storage, 'factory_projects')).toEqual(before);
+    expect(before.get('legacy_flag')).toBe(true);
+    const backfill = await scopeRows(storage, '0002_test_backfill');
+    for (const project of seed.projects) expect(backfill.get(keyOf(project))).toMatchObject({ status: 'done' });
+  });
+
+  it('marks a scope failed when its residual check throws, and lets other projects finish', async () => {
+    const storage = await store();
+    const seed = await seedTestStore(storage);
+    const broken = seed.projects[1]!;
+    const migrations = testMigrations().map(migration =>
+      migration.id === '0002_test_backfill' && migration.kind === 'data'
+        ? {
+            ...migration,
+            residual: async (ctx: FactoryMigrationContext) => {
+              if (ctx.target.scope === 'project' && ctx.target.factoryProjectId === broken.factoryProjectId) {
+                throw new Error('Residual query failed.');
+              }
+              return migration.residual(ctx);
+            },
+          }
+        : migration,
+    );
+
+    const report = await runMigrations({ storage, migrations, mode: 'apply', owner: 'runner-a' });
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: false });
+    const backfill = await scopeRows(storage, '0002_test_backfill');
+    for (const project of seed.projects) {
+      expect(backfill.get(keyOf(project))).toMatchObject(
+        project === broken ? { status: 'failed', error: 'Residual query failed.' } : { status: 'done' },
+      );
+    }
+    expect((await scopeRows(storage, '0003_test_global')).size).toBe(0);
+    const control = await storage.ops.findOne<MigrationScopeRow>(FACTORY_MIGRATIONS_SCHEMA.name, {
+      migration_id: CONTROL_MIGRATION_ID,
+    });
+    expect(control?.lease_owner).toBeNull();
   });
 
   it('runs only the filtered project, reports partial, and never crosses a global entry', async () => {

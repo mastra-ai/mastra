@@ -4,11 +4,14 @@ import type { CollectionSchema, FactoryStorage } from '@mastra/core/storage';
  * Whether a collection can be registered without changing the store. Registering runs the
  * adapter's additive DDL, which adds missing columns or indexes, drops stale NOT NULLs, widens
  * integer columns, and on LibSQL can rebuild the table. Read-only modes register a collection only
- * once its live shape already matches the declared one, so that DDL has nothing to change.
+ * once its live shape already matches the declared one, so that DDL has nothing to change. Apply
+ * also registers a collection whose only differences are missing columns or indexes (`additive`),
+ * since adding them is the expand step a release needs; it never relaxes or rebuilds a table.
  */
 export type CollectionCheck =
   | { state: 'ready' }
   | { state: 'missing' }
+  | { state: 'additive'; additions: string[] }
   | { state: 'drift'; problems: string[] }
   | { state: 'unverifiable'; reason: string };
 
@@ -28,11 +31,11 @@ interface LiveShape {
   indexes: Set<string>;
 }
 
-interface PgQueryable {
+export interface PgQueryable {
   query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
 }
 
-interface LibSQLExecutable {
+export interface LibSQLExecutable {
   execute(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
 }
 
@@ -79,14 +82,15 @@ async function readLibSQLShape(client: LibSQLExecutable, table: string): Promise
   };
 }
 
-/** What registering `schema` over this live table would change. Empty when nothing. */
-function driftOf(schema: CollectionSchema, live: LiveShape): string[] {
+/** What registering `schema` over this live table would change, split into additions and everything else. */
+function driftOf(schema: CollectionSchema, live: LiveShape): { additions: string[]; problems: string[] } {
+  const additions: string[] = [];
   const problems: string[] = [];
   const byName = new Map(live.columns.map(column => [column.name, column]));
   for (const [name, spec] of Object.entries(schema.columns)) {
     const column = byName.get(name);
     if (!column) {
-      problems.push(`column ${name} is missing`);
+      additions.push(`column ${name} is missing`);
       continue;
     }
     const keyColumn = spec.type === 'uuid-pk' || spec.primaryKey === true;
@@ -98,9 +102,9 @@ function driftOf(schema: CollectionSchema, live: LiveShape): string[] {
     if (column.notNull && !column.primaryKey) problems.push(`undeclared column ${column.name} is NOT NULL`);
   }
   for (const index of [...(schema.uniqueIndexes ?? []), ...(schema.indexes ?? [])]) {
-    if (!live.indexes.has(index.name)) problems.push(`index ${index.name} is missing`);
+    if (!live.indexes.has(index.name)) additions.push(`index ${index.name} is missing`);
   }
-  return problems;
+  return { additions, problems };
 }
 
 /** Reads a collection's live shape and says whether registering it would change the store. */
@@ -121,8 +125,9 @@ export async function checkCollection(storage: FactoryStorage, schema: Collectio
   } else {
     return { state: 'unverifiable', reason: 'this storage backend cannot list the columns of a table' };
   }
-  const problems = driftOf(schema, live);
-  return problems.length === 0 ? { state: 'ready' } : { state: 'drift', problems };
+  const { additions, problems } = driftOf(schema, live);
+  if (problems.length > 0) return { state: 'drift', problems: [...problems, ...additions] };
+  return additions.length === 0 ? { state: 'ready' } : { state: 'additive', additions };
 }
 
 /** Registers a collection only when that changes nothing in the store. */
@@ -132,11 +137,25 @@ export async function registerIfUnchanged(storage: FactoryStorage, schema: Colle
   return check;
 }
 
+/**
+ * Registers a collection for apply: one that matches, or whose only differences are missing
+ * columns or indexes, which registering adds. Anything else is returned unregistered. A missing
+ * collection is left to the schema migration that creates it.
+ */
+export async function registerAdditively(storage: FactoryStorage, schema: CollectionSchema): Promise<CollectionCheck> {
+  const check = await checkCollection(storage, schema);
+  if (check.state !== 'ready' && check.state !== 'additive') return check;
+  await storage.ensureCollections([schema]);
+  return { state: 'ready' };
+}
+
 /** A one-line reason a collection cannot be read without changing the store. */
 export function describeCheck(collection: string, check: Exclude<CollectionCheck, { state: 'ready' }>): string {
   switch (check.state) {
     case 'missing':
       return `${collection} does not exist`;
+    case 'additive':
+      return `${collection} needs ${check.additions.join('; ')}`;
     case 'drift':
       return `${collection} differs from its declared schema (${check.problems.join('; ')})`;
     case 'unverifiable':

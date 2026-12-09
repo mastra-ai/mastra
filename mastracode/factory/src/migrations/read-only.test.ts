@@ -5,8 +5,15 @@ import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createFactoryStorageForTests, isolatedPostgresSchemaForTests } from '../storage/test-utils.js';
-import { readSettings, seedTestStore, TEST_MARKERS_SCHEMA, testMigrations } from './__tests__/test-fixtures.js';
+import {
+  readSettings,
+  seedTestStore,
+  TEST_CARDS_SCHEMA,
+  TEST_MARKERS_SCHEMA,
+  testMigrations,
+} from './__tests__/test-fixtures.js';
 import type { TestSeed } from './__tests__/test-fixtures.js';
+import type { FactoryMigrationContext } from './define.js';
 import { bootstrapJournal, claimLease, FACTORY_MIGRATIONS_SCHEMA, projectScopeKey } from './journal.js';
 import { runMigrations } from './runner.js';
 import type { MigrationRunReport } from './runner.js';
@@ -267,6 +274,80 @@ describe('read-only migration modes', () => {
       }),
     ]);
     expect(dryRun.entries[1]!.estimate).toBeUndefined();
+  });
+
+  it('inspect a store whose projects table a newer release changed, without altering it', async () => {
+    const store = await openStore();
+    await partlyMigrated(store);
+    // Registering factory_projects here would drop this NOT NULL (Postgres) or rebuild the table (LibSQL).
+    await raw(store.app, `ALTER TABLE "factory_projects" ADD COLUMN "legacy_flag" TEXT NOT NULL DEFAULT 'x'`);
+
+    const { status, dryRun } = await inspectUnchanged(store);
+
+    for (const report of [status, dryRun]) {
+      expect(report.outcome).toBe('inspected');
+      expect(report.entries[1]).toMatchObject({ id: '0002_test_backfill', scopes: { done: 1, pending: 2 } });
+    }
+  });
+
+  it('report columns a release would add to a used table, without adding them', async () => {
+    const store = await openStore();
+    await partlyMigrated(store);
+    const widened = {
+      ...TEST_CARDS_SCHEMA,
+      columns: { ...TEST_CARDS_SCHEMA.columns, priority: { type: 'text' as const, nullable: true } },
+    };
+    const withNewColumn = migrations.map(migration =>
+      migration.id === '0002_test_backfill' && migration.kind === 'data'
+        ? { ...migration, uses: migration.uses.map(used => (used.name === widened.name ? widened : used)) }
+        : migration,
+    );
+    const before = await snapshot(store.app);
+
+    const dryRun = await runMigrations({
+      storage: store.inspector(),
+      migrations: withNewColumn,
+      mode: 'dry-run',
+      owner: 'inspector',
+    });
+
+    expect(await snapshot(store.app)).toEqual(before);
+    expect(dryRun.entries[1]!.missing).toEqual([
+      expect.objectContaining({
+        collection: 'migration_test_cards',
+        reason: 'migration_test_cards needs column priority is missing',
+      }),
+    ]);
+  });
+
+  it('report a residual check that throws as an entry error, and still estimate the other scopes', async () => {
+    const store = await openStore();
+    const seed = await partlyMigrated(store);
+    const broken = seed.projects[1]!;
+    const throwing = migrations.map(migration =>
+      migration.id === '0002_test_backfill' && migration.kind === 'data'
+        ? {
+            ...migration,
+            residual: async (ctx: FactoryMigrationContext) => {
+              if (ctx.target.scope === 'project' && ctx.target.factoryProjectId === broken.factoryProjectId) {
+                throw new Error('Residual query failed.');
+              }
+              return migration.residual(ctx);
+            },
+          }
+        : migration,
+    );
+
+    const dryRun = await runMigrations({
+      storage: store.inspector(),
+      migrations: throwing,
+      mode: 'dry-run',
+      owner: 'inspector',
+    });
+
+    expect(dryRun.outcome).toBe('inspected');
+    expect(dryRun.entries[1]!.errors).toEqual([{ scopeKey: keyOf(broken), error: 'Residual query failed.' }]);
+    expect(Object.keys(dryRun.entries[1]!.estimate!.byScope)).toEqual([keyOf(seed.projects[2]!)]);
   });
 
   it('report an error instead of guessing when the backend cannot list tables', async () => {

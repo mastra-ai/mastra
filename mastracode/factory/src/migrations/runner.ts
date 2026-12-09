@@ -1,5 +1,5 @@
 import type { FactoryStorage } from '@mastra/core/storage';
-import { describeCheck, registerIfUnchanged } from './catalog.js';
+import { describeCheck, registerAdditively } from './catalog.js';
 import type {
   FactoryDataMigration,
   FactoryMigration,
@@ -226,7 +226,11 @@ class MigrationRun {
     await this.renew();
     const startedAt = this.now();
     try {
-      await this.storage.ensureCollections([...migration.collections]);
+      for (const collection of migration.collections) {
+        const check = await registerAdditively(this.storage, collection);
+        if (check.state === 'missing') await this.storage.ensureCollections([collection]);
+        else if (check.state !== 'ready') throw new Error(`${describeCheck(collection.name, check)}.`);
+      }
       for (const collection of migration.collections) {
         if (!(await this.storage.collectionExists?.(collection.name))) {
           throw new Error(`Collection ${collection.name} could not be confirmed after it was created.`);
@@ -255,18 +259,22 @@ class MigrationRun {
   }
 
   /**
-   * Registers what the migration uses, or blocks its scope while a collection is missing or differs
-   * from its declared shape. Registering a drifted table would alter it (for example, relax NOT NULL
-   * on columns the descriptor does not declare), so only tables that already match are registered.
+   * Registers what the migration uses, adding columns or indexes a release declared, or stops the
+   * scope while a collection is missing or differs in a way registering would relax or rebuild
+   * (for example, NOT NULL on a column the descriptor does not declare). Those are left untouched.
    */
-  private async registerUses(migration: FactoryDataMigration, scopeKey: string): Promise<boolean> {
-    if (!this.storage.collectionExists) throw new Error('This storage backend cannot report which tables exist.');
+  private async registerUses(migration: FactoryDataMigration, scopeKey: string): Promise<ScopeResult | undefined> {
     const missing: string[] = [];
     const other: string[] = [];
-    for (const collection of migration.uses) {
-      const check = await registerIfUnchanged(this.storage, collection);
-      if (check.state === 'missing') missing.push(collection.name);
-      else if (check.state !== 'ready') other.push(`${describeCheck(collection.name, check)}.`);
+    try {
+      for (const collection of migration.uses) {
+        const check = await registerAdditively(this.storage, collection);
+        if (check.state === 'missing') missing.push(collection.name);
+        else if (check.state !== 'ready') other.push(`${describeCheck(collection.name, check)}.`);
+      }
+    } catch (error) {
+      await this.record(migration.id, scopeKey, current => ({ ...current, status: 'failed', error: errorText(error) }));
+      return 'failed';
     }
     if (missing.length > 0 || other.length > 0) {
       const problems = [...(missing.length > 0 ? [`Missing collections: ${missing.join(', ')}.`] : []), ...other];
@@ -275,9 +283,9 @@ class MigrationRun {
         status: 'blocked',
         error: problems.join(' '),
       }));
-      return false;
+      return 'blocked';
     }
-    return true;
+    return undefined;
   }
 
   private async runData(
@@ -288,7 +296,8 @@ class MigrationRun {
     const { storage, options } = this;
     const lease = this.lease;
     if ((await readScopeRow(storage.ops, migration.id, scopeKey))?.status === 'done') return 'done';
-    if (!(await this.registerUses(migration, scopeKey))) return 'blocked';
+    const unusable = await this.registerUses(migration, scopeKey);
+    if (unusable) return unusable;
     const retries = options.maxBatchRetries ?? DEFAULT_BATCH_RETRIES;
     const maxPasses = options.maxResidualPasses ?? DEFAULT_RESIDUAL_PASSES;
     let cursor = (await readScopeRow(storage.ops, migration.id, scopeKey))?.cursor ?? undefined;
@@ -343,18 +352,34 @@ class MigrationRun {
       }
 
       // The scan reached the end. A cursor is progress, not proof: count what is still left.
-      const remaining = await storage.withTransaction(async ops => {
-        await fenced(ops, lease);
-        const left = await migration.residual({ ops, target });
-        const current = (await readScopeRow(ops, migration.id, scopeKey)) ?? emptyScopeRow(migration.id, scopeKey);
-        await saveScopeRow(
-          ops,
-          left === 0
-            ? { ...current, status: 'done', cursor: null, finished_at: this.now(), error: null }
-            : { ...current, cursor: null },
-        );
-        return left;
-      });
+      let remaining: number | undefined;
+      for (let attempt = 0; attempt <= retries && remaining === undefined; attempt++) {
+        try {
+          remaining = await storage.withTransaction(async ops => {
+            await fenced(ops, lease);
+            const left = await migration.residual({ ops, target });
+            const current = (await readScopeRow(ops, migration.id, scopeKey)) ?? emptyScopeRow(migration.id, scopeKey);
+            await saveScopeRow(
+              ops,
+              left === 0
+                ? { ...current, status: 'done', cursor: null, finished_at: this.now(), error: null }
+                : { ...current, cursor: null },
+            );
+            return left;
+          });
+        } catch (error) {
+          if (error instanceof MigrationLeaseLost) throw error;
+          failure = error;
+        }
+      }
+      if (remaining === undefined) {
+        await this.record(migration.id, scopeKey, current => ({
+          ...current,
+          status: 'failed',
+          error: errorText(failure),
+        }));
+        return 'failed';
+      }
       if (remaining === 0) return 'done';
       passes++;
       if (passes >= maxPasses) {
@@ -387,7 +412,7 @@ class MigrationRun {
   }
 }
 
-/** Where each entry stands, from the journal and a fresh project inventory. Apply mode only: it registers tables. */
+/** Where each entry stands, from the journal and a fresh project inventory. Apply mode only: the journal must be registered. */
 export async function summarizeMigrations(
   storage: FactoryStorage,
   migrations: readonly FactoryMigration[],

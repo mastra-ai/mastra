@@ -3,7 +3,14 @@ import { checkCollection, describeCheck, registerIfUnchanged } from './catalog.j
 import type { FactoryMigration, FactoryMigrationTarget } from './define.js';
 import { listProjectScopes } from './inventory.js';
 import type { ProjectScope } from './inventory.js';
-import { FACTORY_MIGRATIONS_SCHEMA, GLOBAL_SCOPE_KEY, projectScopeKey, readLease, readScopeRows } from './journal.js';
+import {
+  boundError,
+  FACTORY_MIGRATIONS_SCHEMA,
+  GLOBAL_SCOPE_KEY,
+  projectScopeKey,
+  readLease,
+  readScopeRows,
+} from './journal.js';
 import type { MigrationScopeRow } from './journal.js';
 import { filterProjects, summarize } from './report.js';
 import type { MigrationEntryReport, MigrationMissingCollection, MigrationRunReport } from './report.js';
@@ -55,7 +62,7 @@ export async function inspectMigrations(options: InspectMigrationsOptions): Prom
     journal = journalCheck.state === 'ready' ? 'bootstrapped' : 'missing';
     // Only project entries need the inventory; skipping it keeps a boot report off every project row.
     if (migrations.some(migration => migration.scope === 'project')) {
-      projects = await listProjectScopes(storage, { readOnly: true });
+      projects = await listProjectScopes(storage);
     }
     if (journal === 'bootstrapped') {
       rows = await readScopeRows(
@@ -136,9 +143,13 @@ async function planEntry(
   let total = 0;
   for (const { scopeKey, target } of targets) {
     if (done.has(scopeKey)) continue;
-    const left = await migration.residual({ ops: storage.ops, target });
-    byScope[scopeKey] = left;
-    total += left;
+    try {
+      const left = await migration.residual({ ops: storage.ops, target });
+      byScope[scopeKey] = left;
+      total += left;
+    } catch (error) {
+      entry.errors.push({ scopeKey, error: boundError(error instanceof Error ? error.message : String(error)) });
+    }
   }
   entry.estimate = { rows: total, byScope };
 }

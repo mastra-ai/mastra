@@ -21,6 +21,8 @@ Factory records progress in a `factory_migrations` table in the same database, c
 
 A migration is marked `done` only after Factory checks that no rows still need it. When a project fails, Factory continues with the other projects but doesn't start later migrations that apply to the whole database.
 
+Before a migration changes rows, Factory adds any columns or indexes the migration's tables are missing. It never relaxes or rebuilds an existing table. If a table differs in another way, for example a column Factory doesn't know is `NOT NULL`, the migration is `blocked` and the table is left as it is.
+
 The lease covers migration runs only. A running Factory Server keeps serving requests while a migration runs.
 
 ## Add a migrate script
@@ -81,7 +83,7 @@ The run ends with `Store is up to date.` when every migration is `done` for the 
 | None | Apply pending migrations. |
 | `--status` | Report where each migration stands. Changes nothing. |
 | `--dry-run` | Report status, plus an estimate of the rows each pending migration would change and any table it needs that doesn't exist yet. Changes nothing. |
-| `--project <orgId>/<projectId>` | Limit per-project migrations to one project. Such a run never marks the whole database as up to date and doesn't start later database-wide migrations. |
+| `--project <orgId>/<projectId>` | Limit per-project migrations to one project. Such a run never marks the whole database as up to date and stops at the first database-wide migration that a full run hasn't finished yet. |
 | `--json` | Print the full report as JSON instead of the summary. |
 
 `--status` and `--dry-run` don't create the journal, take the lease, or change any table or row. When they can't read a table without changing it, for example because its columns differ from what Factory expects, they report the problem instead.
