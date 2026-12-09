@@ -47,7 +47,7 @@ function useToolApproval(request: ToolApprovalRequest) {
     } else if (isGenerateMode) {
       approveToolcallGenerate(toolCallId);
     } else {
-      approveToolcall(toolCallId);
+      void approveToolcall(toolCallId);
     }
   };
 
@@ -68,9 +68,9 @@ function useToolApproval(request: ToolApprovalRequest) {
     setSavingAlwaysAllow(true);
     try {
       await alwaysAllow.alwaysAllow(toolName);
-      approveToolcall(toolCallId);
+      await approveToolcall(toolCallId);
     } catch {
-      // The host reports the failure; the call stays pending so the person can choose again.
+      // The host reports a failed save, and a failed approval rolls its status back: the call stays pending.
     } finally {
       setSavingAlwaysAllow(false);
     }

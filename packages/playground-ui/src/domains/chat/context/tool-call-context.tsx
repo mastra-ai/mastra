@@ -20,7 +20,7 @@ export interface ToolApprovalOptions {
 }
 
 export interface ToolCallContextValue {
-  approveToolcall: (toolCallId: string, resumeData?: unknown) => void;
+  approveToolcall: (toolCallId: string, resumeData?: unknown) => void | Promise<void>;
   declineToolcall: (toolCallId: string) => void;
   approveToolcallGenerate: (toolCallId: string) => void;
   declineToolcallGenerate: (toolCallId: string) => void;

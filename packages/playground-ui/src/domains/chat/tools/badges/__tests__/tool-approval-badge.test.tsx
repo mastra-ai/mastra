@@ -164,6 +164,20 @@ describe('ToolApprovalBadge', () => {
       expect(callbacks.approveToolcall).not.toHaveBeenCalled();
     });
 
+    it('keeps the call pending when the approval request fails after the save', async () => {
+      const options = host();
+      const approveToolcall = vi.fn(async () => Promise.reject(new Error('Network error')));
+      renderApproval({}, { approvalOptions: options, approveToolcall });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
+
+      await waitFor(() => expect(approveToolcall).toHaveBeenCalledExactlyOnceWith('call-1'));
+      await waitFor(() =>
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Allow write_file' }).disabled).toBe(false),
+      );
+      expect(options.alwaysAllow.alwaysAllow).toHaveBeenCalledOnce();
+    });
+
     it.each([
       ['a tool the host does not accept', { toolName: 'read_file' }],
       ['a generate call', { isGenerateMode: true }],
