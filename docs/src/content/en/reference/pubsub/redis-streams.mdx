@@ -78,6 +78,8 @@ const pubsub = new RedisStreamsPubSub({
 })
 ```
 
+The client must come from `redis` 6, the version `@mastra/redis-streams` depends on, and can use either protocol version (`RESP: 2` or `RESP: 3`). The pubsub uses the client's options unchanged, including its [command timeout](#command-timeout).
+
 ## Constructor parameters
 
 <PropertiesTable
@@ -106,7 +108,8 @@ const pubsub = new RedisStreamsPubSub({
   {
     name: 'redisOptions',
     type: 'RedisClientOptions',
-    description: 'Options passed to the underlying `redis` client for advanced configuration.',
+    description:
+      'Options passed to the underlying `redis` client for advanced configuration. The client connects with protocol version 3 (RESP3); set `RESP: 2` for a Redis-compatible server or proxy that rejects the `HELLO 3` handshake. See [command timeout](#command-timeout) for `commandOptions.timeout`.',
     isOptional: true,
   },
   {
@@ -120,7 +123,7 @@ const pubsub = new RedisStreamsPubSub({
     name: 'client',
     type: 'RedisClientType | RedisClusterType',
     description:
-      'A pre-configured, unconnected `redis` client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
+      'A pre-configured, unconnected `redis` 6 client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
     isOptional: true,
   },
   {
@@ -280,6 +283,30 @@ When `maxmemory` is set and the policy isn't `noeviction`, `RedisStreamsPubSub` 
 
 ```bash
 redis-server --maxmemory-policy noeviction
+```
+
+### Command timeout
+
+The pubsub creates its `redis` clients without a command timeout. A command issued while the client reconnects, for example during a Redis restart or failover, waits and runs once the connection is back. Only `publish` gives up, after `publishRetryBudgetMs`. To set a timeout on these clients, pass `commandOptions` in `redisOptions` or `cluster`.
+
+A `client` you pass keeps its own options, and the `redis` default rejects a command that waits more than 5 seconds to be sent (`commandOptions.timeout`). When Redis stays unreachable for longer than that:
+
+- `publish` retries the command for up to `publishRetryBudgetMs`.
+- `subscribe` and the lease methods reject. A durable agent execution that can't renew its lease stops.
+- An acknowledgement is dropped. With a `group` and `reclaimIntervalMs` above `0`, the event is delivered again after `reclaimIdleMs`. Otherwise it isn't delivered again.
+
+Create your client without the timeout to match the clients the pubsub creates:
+
+```typescript
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { createClient } from 'redis'
+
+const pubsub = new RedisStreamsPubSub({
+  client: createClient({
+    url: process.env.REDIS_URL,
+    commandOptions: { timeout: undefined },
+  }),
+})
 ```
 
 ### Reclaim streams created without a TTL
