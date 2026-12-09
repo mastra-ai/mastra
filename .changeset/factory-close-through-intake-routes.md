@@ -39,5 +39,16 @@ After, add intake routes on the project:
     when: { operator: 'AND', conditions: [{ field: 'event.reason', operator: 'equals', value: 'canceled' }] },
     target: { boardKey: 'release', phaseKey: 'dropped' },
   },
+  {
+    name: 'Merged pull requests ship',
+    on: ['pull_request.merged'],
+    target: { boardKey: 'release', phaseKey: 'shipped' },
+  },
+  {
+    name: 'Closed pull requests drop',
+    on: ['pull_request.closed'],
+    when: { operator: 'AND', conditions: [{ field: 'source.kind', operator: 'equals', value: 'pull_request' }] },
+    target: { boardKey: 'release', phaseKey: 'dropped' },
+  },
 ];
 ```
