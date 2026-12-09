@@ -555,8 +555,15 @@ async function fsOp(b) {
     case 'rmdir':
       return fsCall(async () => {
         const p = abs(b.path);
-        if (b.recursive) await fs.promises.rm(p, { recursive: true, force: b.force === true });
-        else await fs.promises.rmdir(p);
+        if (b.recursive) {
+          // A file is refused here too, as a non-recursive rmdir refuses it; `force` covers only a missing path.
+          const st = await fs.promises.lstat(p).catch(e => {
+            if (b.force === true && e.code === 'ENOENT') return undefined;
+            throw e;
+          });
+          if (st && !st.isDirectory()) throw new HttpError(400, 'not a directory', 'ENOTDIR');
+          if (st) await fs.promises.rm(p, { recursive: true });
+        } else await fs.promises.rmdir(p);
         return { ok: true };
       });
     case 'delete':

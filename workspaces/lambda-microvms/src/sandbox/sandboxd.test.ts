@@ -392,6 +392,26 @@ describe('sandboxd over HTTP', () => {
     expect(fs.existsSync(link)).toBe(false);
   });
 
+  it('refuses a recursive rmdir of a file, and leaves the file in place', async () => {
+    const f = path.join(tmp, 'report.txt');
+    fs.writeFileSync(f, 'x');
+    for (const force of [false, true]) {
+      const r = await api('/v1/fs/op', {
+        method: 'POST',
+        body: JSON.stringify({ op: 'rmdir', path: f, recursive: true, force }),
+      });
+      expect(r.status).toBe(400);
+      expect(await r.json()).toMatchObject({ code: 'ENOTDIR' });
+    }
+    expect(fs.existsSync(f)).toBe(true);
+    // A missing path is still fine with force.
+    const missing = await api('/v1/fs/op', {
+      method: 'POST',
+      body: JSON.stringify({ op: 'rmdir', path: path.join(tmp, 'gone'), recursive: true, force: true }),
+    });
+    expect(missing.status).toBe(200);
+  });
+
   it('keeps a relative symlink relative when it moves a directory without overwriting', async () => {
     const src = path.join(tmp, 'src');
     fs.mkdirSync(src);
