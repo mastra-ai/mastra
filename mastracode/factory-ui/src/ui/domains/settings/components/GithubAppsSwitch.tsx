@@ -10,7 +10,8 @@ import {
   DialogTitle,
 } from '@mastra/playground-ui/components/Dialog';
 import { toast } from '@mastra/playground-ui/components/Toaster';
-import { useState } from 'react';
+import { SettingsSkeleton } from '@mastra/playground-ui/new/settings';
+import { useEffect, useRef, useState } from 'react';
 
 import {
   useGithubSwitchQuery,
@@ -25,6 +26,7 @@ import type {
   GithubSwitchMissing,
   GithubSwitchStatus,
 } from '../../workspaces/services/githubApps';
+import { RetryRow } from './common/ConnectionStateRows';
 import { IntegrationItem } from './IntegrationItem';
 import { PlatformConnectButton, PlatformReconnectButton } from './PlatformProviderConnections';
 import { IconArrowRightLeft } from '@mastra/playground-ui/icons/central/IconArrowRightLeft';
@@ -40,6 +42,9 @@ export const FACTORY_GITHUB_APP_ROLE = 'Pushes branches, opens pull requests and
 /** Why an org on the legacy app should switch. */
 export const FACTORY_GITHUB_APP_REASON =
   'Factory now works with GitHub through one app on Mastra Connect. Switching moves your linked repositories, cards and open pull requests over.';
+
+/** What someone who isn't an org admin sees: only admins install the app. */
+export const GITHUB_ADMIN_REQUIRED = 'An organization admin connects GitHub for Factory.';
 
 /** Why an existing connection can be used instead of installing the app. */
 export const EXISTING_GITHUB_CONNECTION_DESCRIPTION =
@@ -90,16 +95,46 @@ export function describeMissing(missing: GithubSwitchMissing): string[] {
 }
 
 /**
- * Moves an org from the legacy GitHub App to the GitHub app on Mastra Connect:
- * install the app, check every linked repository is reachable, then switch.
- * Shown only to org admins, and only until the org has switched. Servers
- * without the switch don't report a mode, so nothing is asked of them.
+ * Switches to the GitHub app once it reaches everything, for an org with nothing on the legacy app to move,
+ * so it never has to choose to switch. Runs once; a failure can be retried from the mutation.
+ */
+export function useSwitchWhenReady(ready: boolean) {
+  const switchApps = useSwitchGithubAppsMutation();
+  const switchedOnce = useRef(false);
+  useEffect(() => {
+    if (!ready || switchedOnce.current) return;
+    switchedOnce.current = true;
+    switchApps.mutate();
+  }, [ready, switchApps]);
+  return switchApps;
+}
+
+/**
+ * GitHub for an org that hasn't switched to the GitHub app on Mastra Connect. The legacy app isn't shown or
+ * offered: an admin installs the GitHub app, and Factory switches to it, on its own when there is nothing on the
+ * legacy app to move, otherwise when the admin confirms. Anyone else is told an admin sets it up. Servers without
+ * the switch don't report a mode, so nothing is asked of them.
  */
 export function GithubAppsSwitchRows() {
-  const legacy = useGithubStatusQuery().data?.mode === 'legacy';
+  const github = useGithubStatusQuery().data;
+  const legacy = github?.mode === 'legacy';
   const query = useGithubSwitchQuery(legacy);
+  if (!legacy) return null;
+  if (query.isPending) return <SettingsSkeleton variant="item" label="Loading the GitHub app" rows={1} />;
+  if (query.isError) {
+    return (
+      <RetryRow
+        label="GitHub"
+        provider="github"
+        errorMsg={`Couldn't load the ${FACTORY_GITHUB_APP_NAME}.`}
+        onRetry={() => void query.refetch()}
+      />
+    );
+  }
   const status = query.data;
-  if (!status || status.mode !== 'legacy') return null;
+  if (!status) return <IntegrationItem provider="github" name="GitHub" description={GITHUB_ADMIN_REQUIRED} />;
+  if (status.mode !== 'legacy') return null;
+  const moving = github.installations.length > 0;
   return (
     <>
       <GithubAppRow status={status} />
@@ -113,9 +148,36 @@ export function GithubAppsSwitchRows() {
           <UseExistingGithubConnectionButton connection={connection} />
         </IntegrationItem>
       ))}
-      <SwitchRow status={status} />
+      {moving ? <SwitchRow status={status} /> : <SwitchWhenReadyRow status={status} />}
     </>
   );
+}
+
+function SwitchWhenReadyRow({ status }: { status: GithubSwitchStatus }) {
+  const switchApps = useSwitchWhenReady(status.plan?.ready === true);
+  if (switchApps.isPending) {
+    return (
+      <IntegrationItem
+        provider="github"
+        name="GitHub"
+        description={`Setting up GitHub on the ${FACTORY_GITHUB_APP_NAME}…`}
+      />
+    );
+  }
+  if (switchApps.isError) {
+    return (
+      <IntegrationItem
+        provider="github"
+        name="GitHub"
+        error={`Couldn't set up GitHub on the app: ${switchApps.error.message}`}
+      >
+        <Button size="sm" onClick={() => switchApps.mutate()}>
+          Try again
+        </Button>
+      </IntegrationItem>
+    );
+  }
+  return null;
 }
 
 function GithubAppRow({ status }: { status: GithubSwitchStatus }) {
@@ -126,7 +188,7 @@ function GithubAppRow({ status }: { status: GithubSwitchStatus }) {
   return (
     <IntegrationItem
       provider="github"
-      name={FACTORY_GITHUB_APP_NAME}
+      name="GitHub"
       description={`${FACTORY_GITHUB_APP_ROLE} ${accounts.length > 0 ? `Installed on ${accounts.join(', ')}.` : 'Not installed.'}`}
       error={expired ? 'Needs reauthorization' : undefined}
     >
@@ -137,8 +199,6 @@ function GithubAppRow({ status }: { status: GithubSwitchStatus }) {
 }
 
 function SwitchRow({ status }: { status: GithubSwitchStatus }) {
-  const [confirming, setConfirming] = useState(false);
-  const switchApps = useSwitchGithubAppsMutation();
   const plan = status.plan;
   const blockers = plan ? describeMissing(plan.missing) : [];
   const ready = plan?.ready === true;
@@ -161,6 +221,27 @@ function SwitchRow({ status }: { status: GithubSwitchStatus }) {
     'Checking…'
   );
 
+  return (
+    <IntegrationItem
+      provider="github"
+      name={`Switch to the ${FACTORY_GITHUB_APP_NAME}`}
+      description={
+        <>
+          <span className="block">{FACTORY_GITHUB_APP_REASON}</span>
+          <span className="mt-1 block">{description}</span>
+        </>
+      }
+    >
+      <SwitchGithubAppsButton ready={ready} />
+    </IntegrationItem>
+  );
+}
+
+/** Switches the org to the GitHub app after the admin confirms moving every project. */
+export function SwitchGithubAppsButton({ ready, size = 'sm' }: { ready: boolean; size?: 'sm' | 'md' }) {
+  const [confirming, setConfirming] = useState(false);
+  const switchApps = useSwitchGithubAppsMutation();
+
   const confirm = () => {
     switchApps.mutate(undefined, {
       onSuccess: () => {
@@ -179,17 +260,8 @@ function SwitchRow({ status }: { status: GithubSwitchStatus }) {
   };
 
   return (
-    <IntegrationItem
-      provider="github"
-      name={`Switch to the ${FACTORY_GITHUB_APP_NAME}`}
-      description={
-        <>
-          <span className="block">{FACTORY_GITHUB_APP_REASON}</span>
-          <span className="mt-1 block">{description}</span>
-        </>
-      }
-    >
-      <Button size="sm" icon={<IconArrowRightLeft />} disabled={!ready} onClick={() => setConfirming(true)}>
+    <>
+      <Button size={size} icon={<IconArrowRightLeft />} disabled={!ready} onClick={() => setConfirming(true)}>
         Switch
       </Button>
       {confirming && (
@@ -209,6 +281,6 @@ function SwitchRow({ status }: { status: GithubSwitchStatus }) {
           </DialogContent>
         </Dialog>
       )}
-    </IntegrationItem>
+    </>
   );
 }

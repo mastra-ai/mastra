@@ -46,8 +46,8 @@ const legacyStatus: GithubStatus = {
 interface World {
   githubStatus: GithubStatus;
   switchStatus: GithubSwitchStatus | 'forbidden';
-  /** Answers the switch POST; defaults to switching. */
-  onSwitch?: () => Response;
+  /** Answers the switch POST; switches when it's absent or returns nothing. */
+  onSwitch?: () => Response | undefined;
   /** Answers using an existing connection; defaults to linking it. */
   onUse?: () => Response;
 }
@@ -67,11 +67,13 @@ function serve(world: World) {
     }),
     http.post(SWITCH_URL, () => {
       calls.switches += 1;
-      if (world.onSwitch) return world.onSwitch();
+      const answer = world.onSwitch?.();
+      if (answer) return answer;
       world.switchStatus = { mode: 'connect', switchedAt: 1, connections: [], available: [] };
       world.githubStatus = {
         ...world.githubStatus,
         mode: 'connect',
+        connected: true,
         platformProjectId: 'proj_1',
         installations: [
           { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-github' },
@@ -145,12 +147,16 @@ describe('Switching GitHub to the GitHub app', () => {
     );
   });
 
-  it('shows nothing to a member who may not switch the org', async () => {
+  it('tells a member who may not switch the org that an admin connects GitHub, and never shows the legacy app', async () => {
     const calls = serve({ githubStatus: legacyStatus, switchStatus: 'forbidden' });
     renderSourceControl();
 
-    expect(await within(sourceControl()).findByText('acme')).toBeInTheDocument();
-    await waitFor(() => expect(calls.switchReads).toBe(1));
+    expect(
+      await within(sourceControl()).findByText('An organization admin connects GitHub for Factory.'),
+    ).toBeInTheDocument();
+    expect(calls.switchReads).toBe(1);
+    expect(within(sourceControl()).queryByText('acme')).not.toBeInTheDocument();
+    expect(within(sourceControl()).queryByRole('button', { name: 'Manage GitHub connection' })).not.toBeInTheDocument();
     expect(within(sourceControl()).queryByText('Switch to the GitHub app')).not.toBeInTheDocument();
   });
 
@@ -186,7 +192,7 @@ describe('Switching GitHub to the GitHub app', () => {
     ).toBeInTheDocument();
     expect(within(switchRow).getByRole('button', { name: 'Switch' })).toBeDisabled();
 
-    const appRow = rowOf('GitHub app');
+    const appRow = rowOf('GitHub');
     expect(
       within(appRow).getByText('Pushes branches, opens pull requests and reviews them. Not installed.'),
     ).toBeInTheDocument();
@@ -243,9 +249,7 @@ describe('Switching GitHub to the GitHub app', () => {
     const switchRow = rowOf('Switch to the GitHub app');
     expect(within(switchRow).getByText('The app reaches every repository linked to a project.')).toBeInTheDocument();
     expect(
-      within(rowOf('GitHub app')).getByText(
-        'Pushes branches, opens pull requests and reviews them. Installed on acme.',
-      ),
+      within(rowOf('GitHub')).getByText('Pushes branches, opens pull requests and reviews them. Installed on acme.'),
     ).toBeInTheDocument();
     await userEvent.click(within(switchRow).getByRole('button', { name: 'Switch' }));
 
@@ -310,8 +314,74 @@ describe('Switching GitHub to the GitHub app', () => {
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Switch' }));
 
     await waitFor(() => expect(calls.switches).toBe(1));
+    expect(await screen.findByText("Couldn't switch yet. Check what's still missing.")).toBeInTheDocument();
     expect(within(sourceControl()).getByText('Switch to the GitHub app')).toBeInTheDocument();
-    expect(within(rowOf('acme')).getByRole('button', { name: 'Manage GitHub connection' })).toBeInTheDocument();
+    // Still on the legacy app, which Factory no longer shows or manages.
+    expect(within(sourceControl()).queryByText('acme')).not.toBeInTheDocument();
+    expect(within(sourceControl()).queryByRole('button', { name: 'Manage GitHub connection' })).not.toBeInTheDocument();
+  });
+
+  describe('for an org with nothing on the legacy app to move', () => {
+    const fresh: GithubStatus = { ...legacyStatus, connected: false, installations: [] };
+
+    it('switches on its own once the app is installed, without asking', async () => {
+      const world: World = {
+        githubStatus: fresh,
+        switchStatus: {
+          mode: 'legacy',
+          switchedAt: null,
+          connections: [],
+          available: [],
+          plan: { ready: false, missing: { ...noneMissing(), app: true } },
+        },
+      };
+      const calls = serve(world);
+      renderSourceControl();
+
+      const appRow = await waitFor(() => rowOf('GitHub'));
+      expect(within(sourceControl()).queryByText('Switch to the GitHub app')).not.toBeInTheDocument();
+      expect(calls.switches).toBe(0);
+
+      // The admin installs the app; the next read finds it reaching everything.
+      world.switchStatus = {
+        mode: 'legacy',
+        switchedAt: null,
+        connections: [{ id: 'conn-github', status: 'active', accountLogin: 'acme' }],
+        available: [],
+        plan: { ready: true, missing: noneMissing() },
+      };
+      await userEvent.click(within(appRow).getByRole('button', { name: 'Connect GitHub app' }));
+
+      await waitFor(() => expect(calls.switches).toBe(1));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      await waitFor(() =>
+        expect(within(rowOf('acme')).getByRole('link', { name: 'Manage GitHub app connection' })).toBeInTheDocument(),
+      );
+      expect(calls.switches).toBe(1);
+    });
+
+    it('offers to try again when switching fails', async () => {
+      let refuse = true;
+      const calls = serve({
+        githubStatus: fresh,
+        switchStatus: {
+          mode: 'legacy',
+          switchedAt: null,
+          connections: [{ id: 'conn-github', status: 'active', accountLogin: 'acme' }],
+          available: [],
+          plan: { ready: true, missing: noneMissing() },
+        },
+        onSwitch: () => (refuse ? HttpResponse.json({ error: 'switch_failed' }, { status: 500 }) : undefined),
+      });
+      renderSourceControl();
+
+      const retry = await within(sourceControl()).findByRole('button', { name: 'Try again' });
+      expect(calls.switches).toBe(1);
+      expect(within(sourceControl()).getByText(/Couldn't set up GitHub on the app/)).toBeInTheDocument();
+      refuse = false;
+      await userEvent.click(retry);
+      await waitFor(() => expect(calls.switches).toBe(2));
+    });
   });
 
   describe('with an app connection the organization already has', () => {
@@ -346,9 +416,7 @@ describe('Switching GitHub to the GitHub app', () => {
       expect(calls.uses).toEqual([{ connectionId: 'conn-org' }]);
       expect(calls.sessions).toEqual([]);
       expect(
-        within(rowOf('GitHub app')).getByText(
-          'Pushes branches, opens pull requests and reviews them. Installed on acme.',
-        ),
+        within(rowOf('GitHub')).getByText('Pushes branches, opens pull requests and reviews them. Installed on acme.'),
       ).toBeInTheDocument();
       expect(within(rowOf('Switch to the GitHub app')).getByRole('button', { name: 'Switch' })).toBeEnabled();
       expect(calls.switches).toBe(0);
@@ -366,7 +434,7 @@ describe('Switching GitHub to the GitHub app', () => {
 
       expect(await screen.findByText('That connection is no longer available.')).toBeInTheDocument();
       expect(calls.uses).toEqual([{ connectionId: 'conn-org' }]);
-      expect(within(rowOf('GitHub app')).getByText(/Not installed\./)).toBeInTheDocument();
+      expect(within(rowOf('GitHub')).getByText(/Not installed\./)).toBeInTheDocument();
       expect(within(rowOf('Switch to the GitHub app')).getByRole('button', { name: 'Switch' })).toBeDisabled();
     });
   });

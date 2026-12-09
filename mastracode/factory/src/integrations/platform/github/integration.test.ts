@@ -1775,13 +1775,14 @@ describe('PlatformGithubIntegration', () => {
       expect.objectContaining({ externalId: '7', accountName: 'acme' }),
     ]);
 
-    const connect = await app.request('/auth/github/connect');
-    expect(connect.status).toBe(302);
-    expect(connect.headers.get('location')).toBe(
-      'https://github.com/apps/mastra/installations/new?state=platform-state',
-    );
-    expect(fetchImpl).toHaveBeenCalledWith(
-      'https://platform.example.com/v1/server/github-app/install-url?action=install&redirectTo=%2F&originator=https%3A%2F%2Ffactory.example',
+    // Factory offers the GitHub app on Connect here, so the legacy app can't be installed or managed from it.
+    for (const path of ['/auth/github/connect', '/auth/github/connect?manage=1&redirectTo=%2Fsettings']) {
+      const connect = await app.request(path);
+      expect(connect.status).toBe(410);
+      expect(await connect.json()).toMatchObject({ error: 'legacy_github_app_retired' });
+    }
+    expect(fetchImpl).not.toHaveBeenCalledWith(
+      expect.stringContaining('/v1/server/github-app/install-url'),
       expect.anything(),
     );
 

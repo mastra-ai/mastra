@@ -1,36 +1,30 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { GithubIcon } from '@mastra/playground-ui/icons/GithubIcon';
-import { useEffect, useRef } from 'react';
-
-import { useSwitchGithubAppsMutation } from '../../../../../hooks/useGithubApps';
 import {
   EXISTING_GITHUB_CONNECTION_DESCRIPTION,
   FACTORY_GITHUB_APP,
   FACTORY_GITHUB_APP_NAME,
+  FACTORY_GITHUB_APP_REASON,
   FACTORY_GITHUB_APP_ROLE,
+  SwitchGithubAppsButton,
   UseExistingGithubConnectionButton,
   describeMissing,
   existingGithubConnectionName,
+  useSwitchWhenReady,
 } from '../../../settings/components/GithubAppsSwitch';
 import { ProviderConnectControl } from '../../../settings/components/PlatformProviderConnections';
 import type { GithubSwitchStatus } from '../../services/githubApps';
 import { OnboardingConnectionRow } from './OnboardingConnectionRow';
 
 /**
- * GitHub for an org that hasn't switched yet: install the GitHub app on Mastra
- * Connect, then the org switches to it on its own, so it never starts on the legacy app.
+ * GitHub for an org that hasn't switched yet: install the GitHub app on Mastra Connect. With nothing on the
+ * legacy app to move, the org switches to it on its own; otherwise the admin confirms moving every project.
+ * The legacy app itself isn't offered.
  */
-export function OnboardingGithubAppsRows({ status }: { status: GithubSwitchStatus }) {
-  const switchApps = useSwitchGithubAppsMutation();
+export function OnboardingGithubAppsRows({ status, moving }: { status: GithubSwitchStatus; moving: boolean }) {
   const ready = status.plan?.ready === true;
-  const switchedOnce = useRef(false);
-
-  useEffect(() => {
-    if (!ready || switchedOnce.current) return;
-    switchedOnce.current = true;
-    switchApps.mutate();
-  }, [ready, switchApps]);
+  const switchApps = useSwitchWhenReady(ready && !moving);
 
   // A missing app shows on its row; anything else still in the way is listed.
   const blockers = status.plan ? describeMissing(status.plan.missing) : [];
@@ -53,6 +47,14 @@ export function OnboardingGithubAppsRows({ status }: { status: GithubSwitchStatu
             <li key={blocker}>{blocker}</li>
           ))}
         </ul>
+      )}
+      {moving && (
+        <OnboardingConnectionRow
+          name={`Switch to the ${FACTORY_GITHUB_APP_NAME}`}
+          icon={<GithubIcon />}
+          description={FACTORY_GITHUB_APP_REASON}
+          action={<SwitchGithubAppsButton ready={ready} size="md" />}
+        />
       )}
       {switchApps.isPending && (
         <Txt as="p" variant="meta" tone="muted" role="status" className="px-3 pb-2">

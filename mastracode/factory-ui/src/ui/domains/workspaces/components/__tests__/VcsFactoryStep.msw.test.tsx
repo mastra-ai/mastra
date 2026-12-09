@@ -738,7 +738,7 @@ describe('VCS Factory step', () => {
     const onDismissGithubCallback = vi.fn();
     const { client } = renderStep({ githubCallback: { kind: 'requested' }, onDismissGithubCallback });
 
-    expect(await screen.findByText(/No repositories are shared with the Mastra GitHub App yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/No repositories are shared with Factory's GitHub app yet/)).toBeInTheDocument();
     expect(screen.getByText('GitHub App installation requested')).toBeInTheDocument();
     await waitForMutationsIdle(client);
     const before = statusCalls;

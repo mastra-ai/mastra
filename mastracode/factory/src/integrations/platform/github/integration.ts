@@ -823,6 +823,17 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         await ctx.auth.ensureUser(loose(c));
         const tenant = ctx.auth.tenant(loose(c));
         if (!tenant?.orgId) return c.json({ error: 'unauthorized' }, 401);
+        // Where Factory offers the GitHub app on Connect, GitHub is set up on it; the legacy app isn't installed or
+        // managed from Factory any more.
+        if (this.#integrationStorage) {
+          return c.json(
+            {
+              error: 'legacy_github_app_retired',
+              message: 'Factory uses the GitHub app on Mastra Connect. Connect it from Settings → Source control.',
+            },
+            410,
+          );
+        }
 
         const redirectTo = c.req.query('redirectTo') || c.req.query('return_to') || '/';
         const originator = routeBaseUrl(ctx, c.req.url);
