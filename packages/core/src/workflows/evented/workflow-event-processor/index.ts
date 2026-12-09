@@ -1495,10 +1495,21 @@ export class WorkflowEventProcessor extends EventProcessor {
         ...(tracingContext ? { tracingContext } : {}),
       };
       const pruneSnapshot = this.#pruneSnapshotOf(workflow);
-      await runStorage.writeSnapshot(
+      // Written only while the run's last applied trigger is still the one read above: another
+      // delivery of this event may have applied it and moved the run on since.
+      const written = await runStorage.writeSnapshot(
         pruneSnapshot ? pruneSnapshot({ snapshot: runningSnapshot, workflowStatus: 'running' }) : runningSnapshot,
         resourceId,
+        trigger ? { expectedLastTriggerEventId: appliedTriggerEventIds.at(-1) ?? null } : undefined,
       );
+      if (!written) {
+        this.mastra.getLogger()?.debug('Ignoring a repeated workflow trigger: another delivery applied it first', {
+          workflowId,
+          runId,
+          eventId,
+        });
+        return;
+      }
 
       if (parentWorkflow) {
         const parentStorage = this.#runStorage(parentWorkflow.workflowId, parentWorkflow.runId);
