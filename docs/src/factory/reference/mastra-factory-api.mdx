@@ -379,7 +379,6 @@ Boards live in each Factory project's storage, so the UI is the usual place to m
 | `name` | Yes | Display name in the UI. |
 | `description` | No | Text shown with the board. |
 | `phases` | Yes | Ordered list of phases. The first phase is where cards start. |
-| `sourceClosed` | No | Phases a card moves to when its source closes: `{ completed, canceled }`. Without it, a closed source leaves the card in place. |
 
 A board with a key that has no code definition gets no code behavior, which means its tool results and integration events have no handlers.
 
@@ -437,7 +436,7 @@ The former `defaultFactoryRules()` API, the `MastraFactory.rules` constructor op
 
 A handler receives a read-only context and returns one decision or `undefined`, synchronously or through a promise. Common context fields include `tenant`, `actor`, `ingress`, `cause`, `causalChain`, and `configVersion`. Board-bound contexts also include `item`, `board`, and `itemRevision`.
 
-Tool-result handlers add `toolName`, `threadId`, `assistantMessageId`, `toolCallId`, and `result`. Event handlers add `boardEvent`, and, when the event concerns a card, `item`, `board`, `itemRevision`, `phase`, and `boardClosure`. GitHub and GitLab event handlers also get `pullRequestLoop`: the phases that review, author, and close the card's pull request, read from the board's phases and outcomes. A field is absent when the board has no such phase. Factory no longer infers board roles, so there is no `flow` field.
+Tool-result handlers add `toolName`, `threadId`, `assistantMessageId`, `toolCallId`, and `result`. Event handlers add `boardEvent`, and, when the event concerns a card, `item`, `board`, `itemRevision`, and `phase`. GitHub and GitLab event handlers also get `pullRequestLoop`: the phases that review and author the card's pull request, read from the board's phases and outcomes. A field is absent when the board has no such phase. Factory no longer infers board roles, so there is no `flow` field.
 
 | Decision type | Effect |
 | - | - |

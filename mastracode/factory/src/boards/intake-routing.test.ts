@@ -327,4 +327,21 @@ describe('card-move traces', () => {
     });
     expect(seen).toEqual(logged);
   });
+
+  // The tester answers what the dispatcher does: with no route and no queued move of the
+  // integration's own, nothing moves the card.
+  it.each([
+    { fallback: undefined, plan: { outcome: 'stays' } },
+    { fallback: { stage: 'done' }, plan: { outcome: 'rule_default', phase: 'done' } },
+  ])('leaves a closed card put when no route takes the close: queued move $fallback', ({ fallback, plan }) => {
+    expect(
+      planEventMove({
+        routes: [toShip],
+        event: { type: 'work_item.closed', reason: 'completed' },
+        item: card,
+        registry: twoBoards,
+        ...(fallback && { fallback }),
+      }),
+    ).toEqual({ ...plan, rules: [] });
+  });
 });

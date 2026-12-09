@@ -392,7 +392,6 @@ describe('stored boards with code behaviour', () => {
       skillName: 'factory-plan',
     });
     expect(edited.tools).toEqual({});
-    expect(edited.sourceClosed).toEqual({ completed: 'done', canceled: 'canceled' });
     expect(codeBoardOf(edited)).toBe(workBoard);
   });
 
@@ -638,7 +637,6 @@ describe('serving a stored row that fell out of step with code', () => {
     expect(board.transitions).toEqual(strict.transitions);
     expect(board.tools).toEqual(strict.tools);
     expect(board.events).toEqual(strict.events);
-    expect(board.sourceClosed).toEqual(strict.sourceClosed);
     expect(codeBoardOf(board)).toBe(workBoard);
     // #28876: the row's runner instructions reach the run Triage starts.
     const triage = phaseRunDecision(board, 'triage', entering(board, 'triage'));
@@ -677,7 +675,6 @@ describe('serving a stored row that fell out of step with code', () => {
       id: 'submit_plan',
     });
     expect(board.phases).not.toHaveProperty('testing');
-    expect(board.sourceClosed).toEqual({ completed: 'done', canceled: 'canceled' });
     expect(phaseRunDecision(board, 'planning', entering(board, 'planning'))).toMatchObject({
       type: 'invokeSkill',
       role: 'work',
@@ -742,16 +739,14 @@ describe('serving a stored row that fell out of step with code', () => {
     });
   });
 
-  it("serves a board whose Done is no longer terminal without sourceClosed, and keeps Work's other behaviour", () => {
+  it("serves a board whose Done is no longer terminal with all of Work's behaviour: closes go where its routes say", () => {
     const row = editWork('done', phase => ({ ...phase, kind: 'resting', nextPhases: ['pr-review'] }));
 
     const { board, problems } = mergeCodeBehaviour(row, workBoard);
 
-    expect(problems).toEqual([
-      'Board "work" doesn\'t move cards when their source closes: phase "done" isn\'t terminal.',
-    ]);
+    expect(problems).toEqual([]);
     expect(board.phaseKind('done')).toBe('resting');
-    expect(board.sourceClosed).toBeUndefined();
+    expect('sourceClosed' in board).toBe(false);
     expect(phaseRunDecision(board, 'planning', entering(board, 'planning'))).toMatchObject({
       type: 'invokeSkill',
       role: 'work',

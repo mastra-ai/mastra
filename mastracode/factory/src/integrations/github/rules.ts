@@ -35,7 +35,6 @@ import {
   isPullRequestCard,
   trustedPullRequestSource,
   rulePhaseField,
-  withBoardClosure,
   withPullRequestLoop,
   workingPullRequest,
   workItemPhaseSemantics,
@@ -1319,7 +1318,6 @@ export class GithubRules {
               },
               board: boardForWorkItem(item),
               itemRevision: item.revision,
-              ...withBoardClosure(this.#boards(project), item),
               ...rulePhaseField(this.#boards(project), item),
               ...withPullRequestLoop(this.#boards(project), item),
             }

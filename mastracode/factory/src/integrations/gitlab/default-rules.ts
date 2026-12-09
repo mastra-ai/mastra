@@ -16,7 +16,6 @@ import {
   sourceExternalId,
 } from '../../boards/index.js';
 import {
-  closedByRoutes,
   pullRequestMoveByRoutes,
   routedOnly,
   unreviewedPullRequestCard,
@@ -102,24 +101,6 @@ function issueOpened(context: FactoryGitLabRuleContext) {
       labelColors: context.issue.labelColors ?? {},
     },
   } as const;
-}
-
-function issueClosed(context: FactoryGitLabRuleContext) {
-  if (!context.item || context.item.source !== 'gitlab-issue') return;
-  // The project's intake routes decide where a closed source sends the card. The board's
-  // `sourceClosed` mapping applies only when no route on the board handles closes; without
-  // one the close goes to the routes alone (see `routeEventDecision`).
-  const closure = context.boardClosure;
-  if (!context.board || !closure || closure.itemTerminal) return;
-  // GitLab reports no close reason, so every closure counts as completed.
-  return closedByRoutes(false, {
-    idempotencyKey: `${context.ingress.id}:issue-closed`,
-    board: context.board,
-    stage: closure.completed.phase,
-    message: {
-      text: `GitLab issue #${context.issue?.number ?? ''} was closed; this ${closure.boardTitle} card was moved to ${closure.completed.title}.`,
-    },
-  });
 }
 
 /**
@@ -230,18 +211,8 @@ function mergeRequestCommented(context: FactoryGitLabRuleContext) {
 function mergeRequestMerged(context: FactoryGitLabRuleContext) {
   if (!context.item || !context.board || !context.mergeRequest?.merged) return;
   if (unreviewedPullRequestCard(context)) return routedOnly(context, 'pull_request.merged');
-  const done = context.boardClosure?.completed ?? context.pullRequestLoop?.completed;
-  if (isPullRequestCard(context.item) && reviewsPullRequest(context)) {
-    if (!done) return;
-    return pullRequestMoveByRoutes('pull_request.merged', {
-      idempotencyKey: `${context.ingress.id}:merge-request-merged`,
-      board: context.board,
-      stage: done.phase,
-      message: {
-        text: `GitLab merge request !${context.mergeRequest.number} merged; this merge request card was moved to ${done.title}.`,
-      },
-    });
-  }
+  // The merge request's own card, once reviewed, is done with: the project's routes decide where it goes.
+  if (isPullRequestCard(context.item) && reviewsPullRequest(context)) return routedOnly(context, 'pull_request.merged');
   if (!authoringCard(context)) return;
   const role = context.pullRequestLoop?.authorContext;
   // A merge request on the card itself finishes the work, unless another one it carries is still out.
@@ -265,15 +236,7 @@ function mergeRequestMerged(context: FactoryGitLabRuleContext) {
           'so this card stays where it is until it merges.',
       } as const;
     }
-    if (!done) return;
-    return pullRequestMoveByRoutes('pull_request.merged', {
-      idempotencyKey: `${context.ingress.id}:work-merged`,
-      board: context.board,
-      stage: done.phase,
-      message: {
-        text: `GitLab merge request !${context.mergeRequest.number} merged; this card was moved to ${done.title}.`,
-      },
-    });
+    return routedOnly(context, 'pull_request.merged');
   }
   if (!role) return;
   return {
@@ -290,34 +253,13 @@ function mergeRequestClosed(context: FactoryGitLabRuleContext) {
   if (!context.item || !context.board || !context.mergeRequest || context.mergeRequest.merged) return;
   if (unreviewedPullRequestCard(context)) return routedOnly(context, 'pull_request.closed');
   if (!reviewsPullRequest(context)) return;
+  // An issue card waiting in pull request review goes to the routes only on its last open merge request.
   if (!isPullRequestCard(context.item)) {
-    // An issue card waiting in pull request review on its last open merge request goes back to
-    // where its board's cards rest.
-    const initialPhase = context.pullRequestLoop?.initialPhase;
-    if (!initialPhase || !attachedMergeRequest(context) || !inPullRequestReview(context)) return;
+    if (!attachedMergeRequest(context) || !inPullRequestReview(context)) return;
     const other = workingPullRequest(context.item, context.mergeRequest.number);
     if (other && isOpenPullRequestSource(other)) return;
-    return pullRequestMoveByRoutes('pull_request.closed', {
-      idempotencyKey: `${context.ingress.id}:merge-request-closed`,
-      board: context.board,
-      stage: initialPhase,
-      message: {
-        text: `GitLab merge request !${context.mergeRequest.number} was closed without merging; this card was moved back to ${initialPhase}.`,
-      },
-    });
   }
-  const canceled = context.boardClosure?.canceled ?? context.pullRequestLoop?.canceled;
-  if (!canceled) return;
-  return pullRequestMoveByRoutes('pull_request.closed', {
-    idempotencyKey: `${context.ingress.id}:merge-request-closed`,
-    board: context.board,
-    stage: canceled.phase,
-    message: {
-      text:
-        `GitLab merge request !${context.mergeRequest.number} was closed without merging; ` +
-        `this merge request card was moved to ${canceled.title}.`,
-    },
-  });
+  return routedOnly(context, 'pull_request.closed');
 }
 
 export const defaultGitLabRules = Object.freeze({
@@ -325,7 +267,7 @@ export const defaultGitLabRules = Object.freeze({
   // Triage runs once, when a person moves the card into Triage or starts the run; later edits and
   // comments on the issue don't run it again.
   issueUpdated: null,
-  issueClosed,
+  issueClosed: null,
   // A reopen files a card when the issue has none, as an open does. A card the issue already has
   // is left to the project's intake routes.
   issueReopened: context => (context.item ? undefined : issueOpened(context)),
