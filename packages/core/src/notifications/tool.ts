@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { mastraDBMessageToSignal } from '../agent/signals';
 import { createTool } from '../tools';
 import type { ToolExecutionContext } from '../tools';
 import { createNotificationSignal } from './signals';
@@ -54,6 +55,40 @@ const isUnseen = (notification: NotificationRecord) => isReadable(notification) 
 
 const DEFAULT_LIST_LIMIT = 20;
 
+const isUnexpandedSummary = (notification: NotificationRecord) =>
+  notification.status === 'seen' && Boolean(notification.summarySignalId) && !notification.deliveredSignalId;
+
+async function readLatestSummary(
+  threadId: string,
+  input: NotificationInboxAction,
+  context: ToolExecutionContext,
+  storage: NotificationsStorage,
+): Promise<NotificationRecord[] | undefined> {
+  const messages = context?.agent?.getMessages?.() ?? [];
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!;
+    if (message.role !== 'signal' || message.threadId !== threadId) continue;
+    const signal = mastraDBMessageToSignal(message);
+    if (signal.tagName !== 'notification-summary') continue;
+    const ids = signal.metadata?.notificationIds;
+    // A summary with missing metadata must not fall through to the thread's historical backlog.
+    if (!Array.isArray(ids)) return [];
+    const records: NotificationRecord[] = [];
+    for (const id of new Set(ids)) {
+      if (typeof id !== 'string') continue;
+      const record = await storage.getNotification({ threadId, id });
+      if (!record || record.summarySignalId !== signal.id || record.deliveredSignalId) continue;
+      if (!isReadable(record) && !isUnexpandedSummary(record)) continue;
+      if (input.priority && record.priority !== input.priority) continue;
+      if (input.source && record.source !== input.source) continue;
+      records.push(record);
+      if (records.length >= (input.limit ?? DEFAULT_LIST_LIMIT)) break;
+    }
+    return records;
+  }
+  return undefined;
+}
+
 /**
  * Agent-facing projection for list/search results. `metadata` and `payload` are internal
  * bookkeeping (content hashes, raw source payloads) that can be several KB per record and
@@ -106,7 +141,7 @@ async function deliverNotifications({
   let alreadyRead = 0;
 
   for (const notification of notifications) {
-    if (!isReadable(notification)) {
+    if (!isReadable(notification) && !isUnexpandedSummary(notification)) {
       alreadyRead += 1;
       continue;
     }
@@ -156,7 +191,7 @@ export function createNotificationInboxTool({ storage }: { storage: Notification
   return createTool({
     id: 'notification-inbox',
     description:
-      'Inspect and manage the current thread notification inbox. Use this to list unread notifications, read full details after a summary, mark notifications seen, dismiss, archive, or search old notifications. Listing, reading, or searching automatically marks the returned unread notifications as seen; list defaults to unread and failed-delivery notifications unless a status is given.',
+      'Inspect and manage the current thread notification inbox. Use this to list unread notifications, read full details after a summary, mark notifications seen, dismiss, archive, or search old notifications. Read without id or status expands only the latest summary in context; use id or status to select other records. Listing, reading, or searching automatically marks the returned unread notifications as seen; list defaults to unread and failed-delivery notifications unless a status is given.',
     inputSchema: notificationActionSchema,
     execute: async (input: NotificationInboxAction, context) => {
       const threadId = input.threadId ?? context?.agent?.threadId;
@@ -193,15 +228,18 @@ export function createNotificationInboxTool({ storage }: { storage: Notification
       }
 
       if (input.action === 'read') {
+        const summaryRecords =
+          !input.id && !input.status ? await readLatestSummary(threadId, input, context, storage) : undefined;
         const notifications = input.id
           ? [await storage.getNotification({ threadId, id: input.id })]
-          : await storage.listNotifications({
+          : (summaryRecords ??
+            (await storage.listNotifications({
               threadId,
               status: input.status ?? ['pending', 'delivered'],
               priority: input.priority,
               source: input.source,
               limit: input.limit ?? DEFAULT_LIST_LIMIT,
-            });
+            })));
         if (input.id && !notifications[0])
           throw new Error(`Notification ${input.id} was not found for thread ${threadId}`);
         return deliverNotifications({

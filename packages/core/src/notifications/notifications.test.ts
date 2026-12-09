@@ -1229,8 +1229,8 @@ describe('notification inbox', () => {
 
     expect(result.failed).toEqual([]);
     expect(result.delivered).toMatchObject([
-      { id: 'n1', status: 'pending', summarySignalId: result.signals[0]?.id },
-      { id: 'n2', status: 'pending', summarySignalId: result.signals[0]?.id },
+      { id: 'n1', status: 'seen', summarySignalId: result.signals[0]?.id },
+      { id: 'n2', status: 'seen', summarySignalId: result.signals[0]?.id },
     ]);
     expect(result.signals).toHaveLength(1);
     expect(result.signals[0]).toMatchObject({ type: 'notification', tagName: 'notification-summary' });
@@ -1243,7 +1243,7 @@ describe('notification inbox', () => {
       },
     );
     await expect(storage.getNotification({ threadId: 'thread-1', id: 'n1' })).resolves.toMatchObject({
-      status: 'pending',
+      status: 'seen',
       summaryAt: undefined,
       summarySignalId: result.signals[0]?.id,
     });
@@ -1430,7 +1430,7 @@ describe('notification inbox', () => {
       { resourceId: 'resource-1', threadId: 'thread-1', ifIdle: { behavior: 'persist' } },
     );
     await expect(storage.getNotification({ threadId: 'thread-1', id: 'n1' })).resolves.toMatchObject({
-      status: 'pending',
+      status: 'seen',
       summaryAt: undefined,
       summarySignalId: result.signals[0]?.id,
     });
