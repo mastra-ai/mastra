@@ -3312,7 +3312,7 @@ ${formattedMessages}
     record?: ObservationalMemoryRecord | null;
     unobservedContextBlocks?: string;
     currentDate?: Date;
-    /** The stored thread when the caller already read it; read here when omitted. */
+    /** @internal The stored thread when the caller already read it; read here when omitted. */
     thread?: StorageThreadType | null;
   }): Promise<string[] | undefined> {
     const { threadId, resourceId, unobservedContextBlocks } = opts;
