@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { estimateModelCost } from '../index';
 import { estimateCosts } from './estimator';
+import { pickModelsDevCosts } from './models-dev';
 import { PricingRegistry } from './pricing-registry';
 import { TokenMetrics } from './types';
 
@@ -409,6 +410,51 @@ describe('estimateCosts', () => {
       pricing_id: 'openai/without-rate',
       tier_index: 0,
     });
+  });
+
+  it('prices fast mode calls at the fast mode price that models.dev lists', () => {
+    const registry = PricingRegistry.fromModelsDev(
+      pickModelsDevCosts({
+        anthropic: {
+          models: {
+            'claude-opus-5-5': {
+              cost: { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+              experimental: {
+                modes: {
+                  fast: {
+                    cost: { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+                    provider: { body: { speed: 'fast' } },
+                  },
+                },
+              },
+            },
+            'no-fast-price': { cost: { input: 4, output: 20 } },
+          },
+        },
+      }),
+    );
+    const usage = {
+      inputTokens: 1_100,
+      outputTokens: 100,
+      inputDetails: { text: 100, cacheRead: 1_000 },
+      outputDetails: { text: 100 },
+    };
+
+    const fast = estimateCosts({ provider: 'anthropic', model: 'claude-opus-5-5', usage, fastMode: true }, registry);
+    expect(fast.get(TokenMetrics.TOTAL_INPUT)?.estimatedCost).toBeCloseTo(100 * 8e-6 + 1_000 * 0.4e-6, 12);
+    expect(fast.get(TokenMetrics.TOTAL_OUTPUT)?.estimatedCost).toBeCloseTo(100 * 40e-6, 12);
+    expect(fast.get(TokenMetrics.TOTAL_OUTPUT)?.costMetadata).toEqual({
+      pricing_id: 'anthropic/claude-opus-5-5',
+      mode: 'fast',
+      tier_index: 0,
+    });
+
+    // Without a fast price, the standard price applies, as before.
+    const noFastPrice = estimateCosts(
+      { provider: 'anthropic', model: 'no-fast-price', usage: { inputTokens: 100, outputTokens: 100 }, fastMode: true },
+      registry,
+    );
+    expect(noFastPrice.get(TokenMetrics.TOTAL_OUTPUT)?.estimatedCost).toBeCloseTo(100 * 20e-6, 12);
   });
 
   it('sums successfully priced detail rows onto totals and marks partial coverage', () => {
@@ -963,6 +1009,15 @@ describe('estimateModelCost', () => {
     expect(estimateModelCost({ provider, model, usage, providerMetadata })).toEqual(
       estimateModelCost({ provider, model, usage: spanUsage }),
     );
+  });
+
+  it('prices a result that Anthropic ran in fast mode at the fast price', () => {
+    const args = { provider: 'anthropic', model: 'claude-opus-5-5', usage: { inputTokens: 1_000, outputTokens: 100 } };
+    const standard = estimateModelCost(args)!;
+    const fast = estimateModelCost({ ...args, providerMetadata: { anthropic: { usage: { speed: 'fast' } } } })!;
+
+    // The bundled models.dev prices list Claude Opus 5.5 fast mode at two times the standard price.
+    expect(fast.totalCost).toBeCloseTo(standard.totalCost * 2, 12);
   });
 
   it('prices the text tokens that the usage details leave out', () => {

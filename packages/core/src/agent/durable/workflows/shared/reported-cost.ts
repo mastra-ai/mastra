@@ -7,9 +7,16 @@ import type { ProviderMetadata } from '../../../../stream/types';
 export function reportedCost(metadata: ProviderMetadata | undefined): ProviderMetadata | undefined {
   const cost = metadata?.gateway?.cost;
   const usage = metadata?.openrouter?.usage;
-  if (cost === undefined && usage === undefined) return undefined;
+  // Anthropic fast mode costs more; the speed comes in the raw usage.
+  const anthropicUsage = metadata?.anthropic?.usage;
+  const speed =
+    anthropicUsage && typeof anthropicUsage === 'object' && !Array.isArray(anthropicUsage)
+      ? anthropicUsage.speed
+      : undefined;
+  if (cost === undefined && usage === undefined && speed === undefined) return undefined;
   return {
     ...(cost === undefined ? {} : { gateway: { cost } }),
     ...(usage === undefined ? {} : { openrouter: { usage } }),
+    ...(speed === undefined ? {} : { anthropic: { usage: { speed } } }),
   };
 }

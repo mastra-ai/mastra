@@ -55,7 +55,7 @@ function tracesSuspendedCallBeforeResume(): boolean {
 }
 
 import type { EndSpanOptionsWithTime } from './spans/default';
-import { extractOpenRouterCost, extractUsageMetrics } from './usage';
+import { extractOpenRouterCost, extractUsageMetrics, isFastMode } from './usage';
 import type { OpenRouterCostResult } from './usage';
 
 // Run cancellation/deadlines interrupt work inside the model generation.
@@ -591,6 +591,10 @@ export class ModelSpanTracker {
         spanOptions.attributes.timeToFirstTokenMs = this.#timeToFirstTokenMs;
       }
       spanOptions.attributes.usage = extractUsageMetrics(usage, providerMetadata);
+      // Usage is summed over the generation, so it gets the fast price only when every call ran
+      // fast. A mix of speeds keeps the standard price.
+      const callMetadata = stepProviderMetadata ?? [providerMetadata];
+      if (callMetadata.length > 0 && callMetadata.every(isFastMode)) spanOptions.attributes.fastMode = true;
       spanOptions.attributes.costContext = providerCostContext ?? spanOptions.attributes.costContext;
       if (!spanOptions.attributes.costContext) {
         spanOptions.attributes.costContext = getGatewayCostContext({ stepProviderMetadata });
