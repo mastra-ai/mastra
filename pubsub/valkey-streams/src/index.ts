@@ -1475,11 +1475,14 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       if (!entry || entry.expire !== expire) return;
       entry.since = Date.now();
       if (sub.isGrouped) {
-        await this.#writeClient.eval(EXTEND_IF_OWNED_SCRIPT, {
+        // 0: a sibling reclaimed the entry, so this handler no longer owns it.
+        const owned = await this.#writeClient.eval(EXTEND_IF_OWNED_SCRIPT, {
           keys: [sub.streamKey],
           arguments: [sub.group, sub.consumer, streamId],
         });
+        return owned !== 0;
       }
+      return true;
     };
 
     // The entry is settled in Valkey once, after every member it was handed to
@@ -1542,7 +1545,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     event: Event,
     ack: () => Promise<void>,
     nack: () => Promise<void>,
-    extend?: () => Promise<void>,
+    extend?: () => Promise<boolean | void>,
   ): void {
     try {
       const result: unknown = cb(event, ack, nack, extend);
