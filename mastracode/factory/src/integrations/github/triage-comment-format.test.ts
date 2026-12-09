@@ -100,6 +100,14 @@ describe('triageCommentFormatProblems', () => {
     ).toHaveLength(1);
   });
 
+  it('allows a pending summary that starts with an issue reference', () => {
+    expect(
+      triageCommentFormatProblems(
+        '<!-- mastra-factory-triage -->\n\n### Triage in progress\n\n#30604 reports a crash when aborting a run.',
+      ),
+    ).toEqual([]);
+  });
+
   it('rejects extra rows in the ratings table', () => {
     const row = '| Bug | ●●●○ high | ●●● high | ●○○ low | ●●● high | Plan fix |';
     expect(
