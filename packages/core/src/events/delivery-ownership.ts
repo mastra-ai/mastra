@@ -28,13 +28,17 @@ export function createDeliveryOwnership(extend: () => Promise<boolean | void>): 
 } {
   let lost = false;
   let settled = false;
-  let confirmedAt = Date.now();
+  // Only a broker reply confirms the delivery; the consumer may have paused between delivery and handling.
+  let confirmedAt = 0;
   let inFlight: Promise<void> | undefined;
+  const isFresh = () => Date.now() - confirmedAt < CONFIRMATION_WINDOW_MS;
   const renew = () => {
+    // A reply proves ownership as of the request, not as of when this consumer got to process it.
+    const requestedAt = Date.now();
     inFlight ??= extend()
       .then(held => {
         if (held === false) lost = true;
-        else confirmedAt = Date.now();
+        else confirmedAt = requestedAt;
       })
       .finally(() => {
         inFlight = undefined;
@@ -45,9 +49,13 @@ export function createDeliveryOwnership(extend: () => Promise<boolean | void>): 
     isLost: () => lost,
     async verify() {
       if (lost) return false;
-      if (settled || Date.now() - confirmedAt < CONFIRMATION_WINDOW_MS) return true;
+      if (settled || isFresh()) return true;
       // A broker that can't be reached does not prove another consumer holds the delivery.
+      const before = confirmedAt;
       await renew().catch(() => {});
+      // A reply that arrived late (for example the consumer paused while it was in flight) is no longer
+      // current; ask once more rather than trust it.
+      if (!lost && !settled && confirmedAt !== before && !isFresh()) await renew().catch(() => {});
       return !lost;
     },
     renew,

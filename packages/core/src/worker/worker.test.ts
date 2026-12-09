@@ -419,10 +419,11 @@ describe('OrchestrationWorker', () => {
       });
       const { route, restore } = await startWith(async () => ({ mastra: a }), { leaseRenewIntervalMs: 60_000 });
       const ack = vi.fn().mockResolvedValue(undefined);
-      const extend = vi.fn().mockResolvedValue(false);
+      const extend = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
       await route(event('x'), ack, vi.fn(), extend);
       await vi.waitFor(() => expect(checks).toEqual([true]));
-      expect(extend).not.toHaveBeenCalled();
+      // The first check asks the broker: being handed the event is not a broker confirmation.
+      expect(extend).toHaveBeenCalledTimes(1);
       proceed();
       await vi.waitFor(() => expect(ack).toHaveBeenCalledTimes(1), { timeout: 3_000 });
       expect(checks).toEqual([true, false]);
