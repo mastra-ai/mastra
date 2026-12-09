@@ -22,7 +22,7 @@ import { IconUserAdd } from '@/ds/icons/central/IconUserAdd';
 import { IconUserDuo } from '@/ds/icons/central/IconUserDuo';
 
 const meta: Meta<typeof DropdownMenu> = {
-  title: 'Elements/DropdownMenu',
+  title: 'Design System/Elements/DropdownMenu',
   component: DropdownMenu,
   parameters: {
     layout: 'centered',

@@ -1,6 +1,6 @@
 {
   "name": "@mastra/core",
-  "version": "1.88.0-alpha.0",
+  "version": "1.88.0-alpha.3",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
@@ -530,6 +530,16 @@
       "require": {
         "types": "./dist/storage/index.d.ts",
         "default": "./dist/storage/index.cjs"
+      }
+    },
+    "./storage/trace-query-text": {
+      "import": {
+        "types": "./dist/storage/trace-query-text.d.ts",
+        "default": "./dist/storage/trace-query-text.js"
+      },
+      "require": {
+        "types": "./dist/storage/trace-query-text.d.ts",
+        "default": "./dist/storage/trace-query-text.cjs"
       }
     },
     "./stream": {

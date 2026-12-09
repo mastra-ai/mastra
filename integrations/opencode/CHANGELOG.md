@@ -1,5 +1,30 @@
 # @mastra/opencode
 
+## 0.1.47-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`990db0d`](https://github.com/mastra-ai/mastra/commit/990db0d005468d803994c1f5ff999439b4fc6d65), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/memory@1.42.1-alpha.2
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/libsql@1.33.1-alpha.1
+
+## 0.1.47-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+
+## 0.1.47-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`071e8c9`](https://github.com/mastra-ai/mastra/commit/071e8c96a84c8e13e53aac8ca4ff3c34b21f5d4c), [`7f5453c`](https://github.com/mastra-ai/mastra/commit/7f5453cedc692acb16333ba5e665d7c058d702e1), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`32b283c`](https://github.com/mastra-ai/mastra/commit/32b283c1dc73bd8381381ffeecde82a2d2a28b17), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/libsql@1.33.1-alpha.1
+  - @mastra/memory@1.42.1-alpha.1
+
 ## 0.1.47-alpha.0
 
 ### Patch Changes

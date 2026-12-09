@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TRACE_COLUMN_CATALOGS } from '../../../trace-list-columns';
 import type { TraceColumnPreferences } from '../../../trace-list-columns';
+import { renderRecordedToolCall } from '../../__tests__/recorded-tool-call';
 import type { FeedbackOptions } from '../../feedback-options';
 import { SpanDataPanel } from '../../span-data-panel';
 import type { TraceNavigation } from '../../trace-navigation';
@@ -248,7 +249,7 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
                 }
               >
                 <TracePanel.SideView value="messages">
-                  <TracePanel.Messages spans={openTrace.fullTraceSpans} />
+                  <TracePanel.Messages renderToolCall={renderRecordedToolCall} spans={openTrace.fullTraceSpans} />
                 </TracePanel.SideView>
                 {selection.traceId && options.renderFeedback && (
                   <TracePanel.SideView value="feedback">
@@ -272,7 +273,7 @@ function AppTracePanel({ openTrace, options }: { openTrace: AppData['openTrace']
                   <SpanDataPanel.Input />
                 </SpanDataPanel.Tab>
                 <SpanDataPanel.Tab value="output">
-                  <SpanDataPanel.Output traceSpans={openTrace.fullTraceSpans} />
+                  <SpanDataPanel.Output renderToolCall={renderRecordedToolCall} traceSpans={openTrace.fullTraceSpans} />
                 </SpanDataPanel.Tab>
                 {options.renderSpanFeedback && selection.traceId && selection.spanId && (
                   <SpanDataPanel.Tab value="feedback">

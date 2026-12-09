@@ -12,7 +12,7 @@ import {
 import { getPaginationRange } from './pagination-range';
 
 const meta: Meta<typeof Pagination> = {
-  title: 'Navigation/Pagination',
+  title: 'Design System/Navigation/Pagination',
   component: Pagination,
   parameters: {
     layout: 'centered',

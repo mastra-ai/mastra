@@ -257,10 +257,7 @@ The storage implementation uses typed Convex tables for each Mastra domain:
 
 ### Architecture
 
-All typed tables include:
-
-- An `id` field for Mastra's record ID (distinct from Convex's auto-generated `_id`)
-- A `by_record_id` index for efficient lookups by Mastra ID
+All typed tables include an `id` field for Mastra's record ID (distinct from Convex's auto-generated `_id`). Most also have a `by_record_id` index for efficient lookups by Mastra ID. `mastraVectorsTable` instead uses a `by_index_id` index on the index name and record ID.
 
 The adapter stores data in a layout compatible with Mastra's storage contract and uses Convex's automatic indexing and real-time capabilities.
 

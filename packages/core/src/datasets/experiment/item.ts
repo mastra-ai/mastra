@@ -154,11 +154,8 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
 
   const startedAt = new Date();
 
-  const mergedRequestContext =
-    args.requestContext || item.requestContext ? { ...args.requestContext, ...item.requestContext } : undefined;
-
   const targetType = experiment.targetType;
-  const isAgent = targetType === 'agent';
+  const usesToolMocks = targetType === 'agent' || targetType === 'agent-controller';
   const signal = args.itemTimeout ? AbortSignal.timeout(args.itemTimeout) : undefined;
   const { execResult, retryCount } = scorerConfigError
     ? { execResult: { output: null, error: scorerConfigError, traceId: null }, retryCount: 0 }
@@ -166,12 +163,15 @@ export async function executeExperimentItem(args: ExecuteExperimentItemArgs): Pr
         () =>
           executeTarget(resolved.target, targetType, item, {
             signal,
-            requestContext: mergedRequestContext,
+            requestContext: args.requestContext,
+            itemRequestContext: item.requestContext,
             experimentId: experiment.id,
             versions: args.versions,
             agentModel: args.agentModel,
-            toolMocks: isAgent ? item.toolMocks : undefined,
-            unmockedToolPolicy: isAgent ? (item.unmockedToolPolicy ?? args.unmockedToolPolicy ?? 'allow') : undefined,
+            toolMocks: usesToolMocks ? item.toolMocks : undefined,
+            unmockedToolPolicy: usesToolMocks
+              ? (item.unmockedToolPolicy ?? args.unmockedToolPolicy ?? 'allow')
+              : undefined,
           }),
         { maxRetries: args.maxRetries ?? 0, timeoutSignal: signal },
       );

@@ -5,7 +5,7 @@ import { Column, Columns } from './index';
 import { IconSettingsSliderHor } from '@/ds/icons/central/IconSettingsSliderHor';
 
 const meta: Meta<typeof Columns> = {
-  title: 'Layout/Columns',
+  title: 'Design System/Layout/Columns',
   component: Columns,
   parameters: { layout: 'fullscreen' },
 };
