@@ -14,6 +14,7 @@ async function setup(id: string) {
   const storage = new LibSQLStore({ id, url: `file:${join(dir, `${id}.db`)}` });
   const knowledge = new Knowledge({
     storage,
+    tools: true,
     scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
   });
   const { page } = await knowledge.upsertPage({
@@ -30,6 +31,19 @@ async function setup(id: string) {
 }
 
 describe('host-only Knowledge scope deletion on LibSQL', () => {
+  it('keeps scope deletion out of agent tools even for an owner', async () => {
+    const { knowledge, store, scope, page } = await setup('agent-refusal');
+    const tools = knowledge.createTools({ principals: ['docs:acme'] });
+    expect(Object.keys(tools)).not.toContain('knowledge_delete_scope');
+    await expect(
+      tools.knowledge_page!.execute!({ op: 'delete', page: scope.id } as never, {} as never),
+    ).rejects.toThrow(/scope/i);
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeFalsy();
+    expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
+    await expect(
+      knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:test' }),
+    ).resolves.toMatchObject({ deleted: 3 });
+  });
   it('retires the scope identity and records the original deletion target', async () => {
     const { knowledge, store, scope, page } = await setup('retire');
     const result = await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:test' });

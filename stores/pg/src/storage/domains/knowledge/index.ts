@@ -92,6 +92,18 @@ class TransactionDbClient implements DbClient {
   readonly #raw: TxClient;
   readonly #tx: TxClient;
   #savepoints = 0;
+  #savepointDepth = 0;
+  #structureHeld: 'shared' | 'exclusive' | undefined;
+
+  async lockStructure(key: string, exclusive: boolean): Promise<void> {
+    if (this.#structureHeld === 'exclusive' || (this.#structureHeld === 'shared' && !exclusive)) return;
+    await this.#tx.query(
+      `SELECT ${exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared'}(hashtext($1)::bigint)`,
+      [key],
+    );
+    // Locks acquired within a savepoint can disappear on rollback.
+    if (this.#savepointDepth === 0) this.#structureHeld = exclusive ? 'exclusive' : 'shared';
+  }
 
   constructor(tx: TxClient) {
     this.#raw = tx;
@@ -121,7 +133,14 @@ class TransactionDbClient implements DbClient {
         new Error('Knowledge transactions need a client from @mastra/pg (a pool, connection string or PoolAdapter).'),
       );
     }
-    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, () => callback(this.#tx));
+    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, async () => {
+      this.#savepointDepth++;
+      try {
+        return await callback(this.#tx);
+      } finally {
+        this.#savepointDepth--;
+      }
+    });
   }
 }
 
@@ -175,6 +194,8 @@ export class KnowledgePG extends KnowledgeStorage {
     this.#pages = new PgKnowledgePages({
       client,
       schemaName,
+      lockStructure:
+        client instanceof TransactionDbClient ? (key, exclusive) => client.lockStructure(key, exclusive) : undefined,
       bounds: async () => {
         const core = await loadKnowledgePagesCore();
         return {

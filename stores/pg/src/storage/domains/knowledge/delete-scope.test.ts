@@ -30,10 +30,41 @@ async function setup(id: string) {
   const [scope] = await store.getScopesByAddress(['docs:acme']);
   expect(scope).toBeDefined();
   expect(page.scopeId).toBe(scope!.id);
-  return { knowledge, store, scope: scope!, page };
+  return { knowledge, store, scope: scope!, page, schemaName };
 }
 
 describe('host-only Knowledge scope deletion on PostgreSQL', () => {
+  it.each([false, true])(
+    'keeps structural lock state correct after savepoint rollback (outer lock: %s)',
+    async outerLock => {
+      const { store, page, scope, schemaName } = await setup(`savepoint_${outerLock}`);
+      const key = `"${schemaName}"."mastra_knowledge_pages":structure`;
+      const canDelete = async () => {
+        const { rows } = await pool.query('SELECT pg_try_advisory_xact_lock(hashtext($1)::bigint) AS acquired', [key]);
+        return rows[0].acquired;
+      };
+      await store.transaction(async tx => {
+        if (outerLock) await tx.lockStructure();
+        await expect(
+          tx.transaction(async nested => {
+            await nested.movePage({
+              id: page.id,
+              expectedVersion: page.version,
+              parentId: scope.id,
+              provenance: { author: 'host:test' },
+            });
+            throw new Error('roll back nested move');
+          }),
+        ).rejects.toThrow('roll back nested move');
+        expect(await canDelete()).toBe(!outerLock);
+        await tx.lockStructure();
+        expect(await canDelete()).toBe(false);
+        expect((await tx.getPage({ id: page.id, read: 'all' }))?.parentId).toBe(page.parentId);
+      });
+      expect(await canDelete()).toBe(true);
+    },
+  );
+
   it('retires the scope identity and records the original deletion target', async () => {
     const { knowledge, store, scope, page } = await setup('retire');
     const result = await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:test' });

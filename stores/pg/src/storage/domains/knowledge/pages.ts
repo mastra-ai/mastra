@@ -578,12 +578,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
   readonly #q: (table: string) => string;
   /** Keeps sequence page items in step with a child page, in the page's write transaction. */
   readonly #placed?: PgPagePlaced;
+  readonly #lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
 
   constructor(options: {
     client: DbClient;
     schemaName?: string;
     bounds: () => Promise<PgKnowledgePagesBounds>;
     placed?: PgPagePlaced;
+    lockStructure?: (key: string, exclusive: boolean) => Promise<void>;
     itemLinks?: { links: string; items: string; sequences: string };
   }) {
     this.#client = options.client;
@@ -591,6 +593,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     this.#bounds = options.bounds;
     this.#q = qualifier(options.schemaName);
     this.#placed = options.placed;
+    this.#lockStructure = options.lockStructure;
     this.#itemLinks = options.itemLinks;
   }
 
@@ -687,7 +690,11 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   async #structuralFence(db: Queryable, exclusive = false): Promise<void> {
-    await this.#advisory(db, [`${this.#pages}:structure`], !exclusive);
+    if (this.#lockStructure) return this.#lockStructure(`${this.#pages}:structure`, exclusive);
+    await db.query(
+      `SELECT ${exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared'}(hashtext($1)::bigint)`,
+      [`${this.#pages}:structure`],
+    );
   }
 
   async lockStructure(): Promise<void> {

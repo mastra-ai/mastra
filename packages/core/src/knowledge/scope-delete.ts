@@ -1,5 +1,5 @@
 import { KnowledgeConflictError, KnowledgeNotFoundError } from '../storage/domains/knowledge/base';
-import { MAX_KNOWLEDGE_DELETE_CHUNK_PAGES, MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
+import { MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
 import type { KnowledgePage } from '../storage/domains/knowledge/pages';
 import type { KnowledgePageTreeHost } from './page-trees';
 
@@ -48,7 +48,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
   }
   let deleted = 0;
   while (remaining.length) {
-    const chunk = remaining.slice(0, MAX_KNOWLEDGE_DELETE_CHUNK_PAGES);
+    const chunk = remaining.slice(0, 500);
     const noteIds = await storage.transaction(async tx => {
       await tx.lockScopeDeletion({ address: input.scope, scopeId: scope.id });
       await tx.lockPages(remaining.map(page => page.id));
