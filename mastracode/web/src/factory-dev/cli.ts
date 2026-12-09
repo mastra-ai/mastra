@@ -70,6 +70,9 @@ async function deleteOrgApiKey(token: string, orgId: string, tokenId: string): P
 // (sandboxes, GitHub installation tokens) needs `org:write`, and minting a GitHub token
 // also needs `integrations:write`.
 const DEV_KEY_PERMISSIONS = ['org:read', 'org:write', 'integrations:write'];
+// Platform's WorkOS environment only accepts permissions registered there, and
+// `integrations:write` isn't yet. Without it everything but GitHub token minting works.
+const DEV_KEY_FALLBACK_PERMISSIONS = ['org:read', 'org:write'];
 
 async function mintOrgApiKey(
   token: string,
@@ -77,11 +80,27 @@ async function mintOrgApiKey(
   projectName: string,
 ): Promise<{ id: string; secret: string }> {
   const name = `factory-dev: ${projectName}`;
-  const response = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
-    method: 'POST',
-    headers: { ...authHeaders(token, orgId), 'content-type': 'application/json' },
-    body: JSON.stringify({ name, permissions: DEV_KEY_PERMISSIONS }),
-  });
+  const create = (permissions: string[]) =>
+    platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
+      method: 'POST',
+      headers: { ...authHeaders(token, orgId), 'content-type': 'application/json' },
+      body: JSON.stringify({ name, permissions }),
+    });
+  let response = await create(DEV_KEY_PERMISSIONS);
+  if (response.status === 400) {
+    const body = await response
+      .clone()
+      .json()
+      .catch(() => ({}));
+    if (extractApiErrorDetail(body)?.includes('WorkOS rejected the API key permissions')) {
+      p.log.warn(
+        `Platform can't mint ${DEV_KEY_PERMISSIONS.join(', ')} yet; creating the key with ` +
+          `${DEV_KEY_FALLBACK_PERMISSIONS.join(', ')}. Connecting GitHub won't work until ` +
+          '`integrations:write` is registered as a WorkOS Organization API key permission.',
+      );
+      response = await create(DEV_KEY_FALLBACK_PERMISSIONS);
+    }
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     const detail = extractApiErrorDetail(body) || `Failed to create platform API key (${response.status})`;
