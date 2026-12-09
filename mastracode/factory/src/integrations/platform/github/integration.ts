@@ -319,12 +319,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   readonly #collaboratorPermissionInFlight = new Map<string, Promise<GithubRepositoryPermission | undefined>>();
   /**
    * Factory user id → linked GitHub account, for the assignee hint in tool
-   * descriptions. A link or unlink shows there within `freshMs` plus one
-   * refresh; creating a pull request reads it fresh.
+   * descriptions. A link or unlink reaches the hint at most 10 minutes later
+   * while the Platform answers; while it fails, the last answer is used for up
+   * to 15 minutes. Creating a pull request reads it fresh.
    */
   readonly #userConnections = new RefreshingCache<string, PlatformGithubUserConnection>({
-    freshMs: 5 * 60_000,
-    maxAgeMs: 15 * 60_000,
+    freshUntilAgeMs: 5 * 60_000,
+    revalidateUntilAgeMs: 10 * 60_000,
+    staleIfErrorUntilAgeMs: 15 * 60_000,
     maxEntries: MAX_CACHE_ENTRIES,
   });
 

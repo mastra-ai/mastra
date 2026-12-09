@@ -27,12 +27,17 @@ import type { PlatformConnectOption } from '../platform-connect.js';
 const API_PREFIX = '/v1/server/alerts';
 const DEFAULT_ALERT_POLL_INTERVAL_MS = 20_000;
 /**
- * The connection tool assembly reads. One value per process is enough: the credential comes from the
- * environment and a connection always belongs to that credential's own org. A connect on this
- * process drops it; a change made elsewhere shows on the first tool assembly after the refresh that
- * follows `freshMs`. While the Platform keeps failing, the last answer is served up to `maxAgeMs`.
+ * The connection tool assembly reads. One value per integration instance is enough: the instance's
+ * credential is fixed and a connection always belongs to that credential's own org. A connect
+ * through this instance drops it. A change made elsewhere reaches runs at most 2 minutes later
+ * while the Platform answers; while it fails, the last answer is served for up to 10 minutes.
  */
-const AGENT_CONNECTION_CACHE = { freshMs: 60_000, maxAgeMs: 10 * 60_000, maxEntries: 1 };
+const AGENT_CONNECTION_CACHE = {
+  freshUntilAgeMs: 60_000,
+  revalidateUntilAgeMs: 2 * 60_000,
+  staleIfErrorUntilAgeMs: 10 * 60_000,
+  maxEntries: 1,
+};
 const CURSOR_ORG_ID = '__platform_alerts_event_worker__';
 const CURSOR_USER_ID = 'worker';
 export const MASTRA_ALERTS_SOURCE_ID = 'alerts';
