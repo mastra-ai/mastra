@@ -99,7 +99,7 @@
  * id or a duration in a table cell sat above the row's other text. A line's baseline depends only on ascent minus
  * descent, so the overrides match Mona Sans's (0.77 em of body text, at the size `--font-mono-size-adjust` draws mono:
  * 0.508 / 0.546875 of the font size) and keep the font's own total of 1.1 em, so inline code chips keep their height.
- * Their box moves 0.06em up with it; InlineCode and the Markdown chip pad it back down.
+ * Their box moves 0.06em up with it: `--font-mono-box-shift`, which InlineCode and the Markdown chip pad back down.
  */
 
 /* commit-mono-latin-400-normal */
@@ -136,6 +136,8 @@
     'Commit Mono', ui-monospace, sfmono-regular, menlo, monaco, consolas, 'Liberation Mono', 'Courier New', monospace;
   /* Commit Mono's lowercase is taller than Mona Sans's; scale mono text to Mona Sans's x-height. */
   --font-mono-size-adjust: ex-height 0.508;
+  /* How far the overrides on Commit Mono move its box up; chips with a background pad it back (see the @font-face). */
+  --font-mono-box-shift: 0.06em;
   /* Mona Sans joins "tt", "ti" and "ff" only where letter-spacing is 0, so the same word looked different from one
      text role to the next. Not `none`, which would also turn off Commit Mono's contextual spacing. */
   font-variant-ligatures: no-common-ligatures;
