@@ -221,13 +221,14 @@ case "$action" in
       result setup failed
       grep -qxF -- "$dir" "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' "$dir" >> "${SETUP_FAILED_MARKER_PATH}"
     fi ;;
-  done)
-    [ -e "$failed" ] && exit 0
-    mkdir -p "$(dirname "$1")" && printf '%s' "$2" > "$1" ;;
   *)
     echo "mastra-repo: unknown step $action" >&2
     exit 2 ;;
 esac
+# The repository's last step writes its setup marker, unless the repository failed to clone.
+if [ -n "\${MASTRA_REPO_MARKER_PATH:-}" ] && [ ! -e "$failed" ]; then
+  mkdir -p "$(dirname "$MASTRA_REPO_MARKER_PATH")" && printf '%s' "$MASTRA_REPO_MARKER" > "$MASTRA_REPO_MARKER_PATH"
+fi
 `;
 }
 
@@ -301,15 +302,29 @@ export function guardedRepoSteps({
     };
   }
   const delay = retryDelaySeconds === 5 ? '' : `MASTRA_REPO_RETRY_DELAY=${retryDelaySeconds} `;
-  const helper = (...args: string[]) => `${delay}sh ${REPO_HELPER_PATH} ${args.join(' ')}`;
+  const helper = (env: string, ...args: string[]) => `${env}${delay}sh ${REPO_HELPER_PATH} ${args.join(' ')}`;
   const token = tokenEnv ? [tokenEnv] : [];
+  // The repository's last step also writes its setup marker, so the marker costs no build step of its own.
+  const markerEnv = `MASTRA_REPO_MARKER_PATH="${marker.path}" MASTRA_REPO_MARKER='${marker.content}' `;
+  const lastSetup = setupCommands.length - 1;
+  const lastPhase = setupCommands.length > 0 ? 'setup' : sha ? 'checkout' : 'clone';
   return {
-    clone: [helper('clone', repoDir, shellQuote(cloneUrl), ...token)],
-    checkout: [...(sha ? [helper('checkout', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token)] : [])],
-    setup: [
-      ...setupCommands.map(command => helper('setup', repoDir, shellQuote(command))),
-      helper('done', repoDir, `"${marker.path}"`, `'${marker.content}'`),
-    ],
+    clone: [helper(lastPhase === 'clone' ? markerEnv : '', 'clone', repoDir, shellQuote(cloneUrl), ...token)],
+    checkout: sha
+      ? [
+          helper(
+            lastPhase === 'checkout' ? markerEnv : '',
+            'checkout',
+            repoDir,
+            shellQuote(cloneUrl),
+            shellQuote(sha),
+            ...token,
+          ),
+        ]
+      : [],
+    setup: setupCommands.map((command, index) =>
+      helper(index === lastSetup ? markerEnv : '', 'setup', repoDir, shellQuote(command)),
+    ),
   };
 }
 
