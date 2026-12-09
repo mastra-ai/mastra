@@ -1216,7 +1216,10 @@ export interface AgentControllerRequestSession<TState = unknown> {
   ownerId: string;
   /** Currently-selected mode ID */
   modeId: string;
-  /** Currently-selected model ID ('' when none selected yet) */
+  /**
+   * Selected model ID ('' when none selected yet). For a request that belongs to a run, this is
+   * the model selected when the run started: a switch made during the run applies from the next run.
+   */
   modelId: string;
   /**
    * Live session-owned controller state accessors.
@@ -1289,4 +1292,18 @@ export interface AgentControllerRequestContext<TState = unknown> {
 
   /** Get the configured subagent model ID for a specific agent type */
   getSubagentModelId?: (params?: { agentType?: string }) => string | null;
+
+  /**
+   * Values resolved once for the run this request belongs to. A server that runs a later step of
+   * the run, or resumes it, reads back what was set here, so a setting changed while the run is in
+   * progress cannot give its steps different answers. `set` stores the value's JSON copy and throws
+   * for a value that has none. Pins are saved with the run only when set before its first step, for
+   * example from the agent's `model` function. Another run that starts from this run's request
+   * context, such as a woken thread or a subagent run, gets pins of its own. Absent when the request
+   * is not tied to a run, and for runs started before pins were recorded.
+   */
+  runPins?: {
+    get: (key: string) => unknown;
+    set: (key: string, value: unknown) => void;
+  };
 }

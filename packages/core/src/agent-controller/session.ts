@@ -62,6 +62,8 @@ import type {
   TokenUsage,
   ToolCategory,
 } from './types';
+import { CONTROLLER_RUN_BINDING_KEY, readControllerRunPins } from './worker-run-binding';
+import type { ControllerRunPins } from './worker-run-binding';
 
 export const SUSPENDED_RUN_AGENT_KEY = createRunScopeKey<Agent>('agent-controller.suspendedRunAgent');
 export const SOURCE_APPROVAL_CALLS_KEY = createRunScopeKey<Set<string>>('agent-controller.sourceApprovalCalls');
@@ -593,6 +595,8 @@ export interface SessionMachinery {
       modeId?: string;
       runId?: string;
       execution?: boolean;
+      /** The run's own model and host pins, when the context continues an existing run. */
+      run?: ControllerRunPins;
     },
   ): Promise<RequestContext>;
   /** Authorize an actor-driven operation before it changes session state. */
@@ -6731,6 +6735,18 @@ export class Session<TState = unknown> {
     return modeId;
   }
 
+  /**
+   * The model and the host pins the suspended run started with, read from its saved binding.
+   * The continuation is built with them, so a switch made while the run waited does not change
+   * it, and the server that resumes the run resolves what a server rebuilding one of its steps
+   * resolves. Empty for a run started without a binding or before these were recorded.
+   */
+  private async resolveSuspendedRunPins(agent: Agent, runId: string): Promise<ControllerRunPins> {
+    return readControllerRunPins(
+      await agent.__getSuspendedRunRequestContextValue({ runId, key: CONTROLLER_RUN_BINDING_KEY }),
+    );
+  }
+
   private async resolveSuspendedThreadOwnerId(
     agent: Agent,
     { runId, threadId, resourceId }: Pick<SuspensionAddress, 'runId' | 'threadId' | 'resourceId'>,
@@ -7137,6 +7153,7 @@ export class Session<TState = unknown> {
       threadOwnerId,
       abortSignal,
       execution: true,
+      run: await this.resolveSuspendedRunPins(agent, runId),
     });
     const runModeId = await this.resolveSuspendedRunModeId(agent, runId, requestContext);
     const toolsets = await this.machinery.buildToolsets(requestContext);
@@ -7228,6 +7245,7 @@ export class Session<TState = unknown> {
       threadOwnerId,
       abortSignal,
       execution: true,
+      run: await this.resolveSuspendedRunPins(agent, runId),
     });
     const runModeId = await this.resolveSuspendedRunModeId(agent, runId, requestContext);
     const toolsets = await this.machinery.buildToolsets(requestContext);
@@ -7538,6 +7556,7 @@ export class Session<TState = unknown> {
       threadOwnerId,
       abortSignal,
       execution: true,
+      run: await this.resolveSuspendedRunPins(agent, address.runId),
     });
     if (inputModeId) requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, inputModeId);
     const modeId = inputModeId ?? (await this.resolveSuspendedRunModeId(agent, address.runId, requestContext));
