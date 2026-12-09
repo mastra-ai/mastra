@@ -183,6 +183,12 @@ describe('noteMentionTarget', () => {
 });
 
 describe('bodyLinkRefs', () => {
+  it('extracts trimmed references without display labels or empty references', () => {
+    expect(bodyLinkRefs('[[ docs:mastra#target |Visible title|extra]] [[ |empty]] [[   ]]')).toEqual([
+      'docs:mastra#target',
+    ]);
+  });
+
   it('finds refs in prose but not in inline code or fenced code', () => {
     const body = 'See [[a]] and `[[b]]`.\n\n```ts\n[[c]]\n```\n\n~~~\n[[d]]\n~~~\nThen [[e]].';
     expect(bodyLinkRefs(body)).toEqual(['a', 'e']);
@@ -190,6 +196,15 @@ describe('bodyLinkRefs', () => {
 });
 
 describe('bodyLinkEdges', () => {
+  it('counts labeled and unlabeled references to the same target together', () => {
+    const overview = page('overview', 'docs', {
+      body: '[[ docs:mastra#workflows |First|label]] [[workflows|Second]] [[workflows]]',
+    });
+    expect(bodyLinkEdges([docs, workflows, overview])).toEqual([
+      { source: 'overview', target: 'workflows', kind: 'link', count: 3 },
+    ]);
+  });
+
   it('draws one counted edge per linked page, dropping self links and unresolved refs', () => {
     const overview = page('overview', 'docs', {
       key: 'overview',

@@ -245,11 +245,11 @@ describe('Knowledge guidance for an agent without write tools', () => {
     expect(pinnedGuidance(new PinnedStateProcessor({ ...deps, write: true }))).toContain('To edit it, write');
   });
 
-  it('keeps write-enabled guidance byte-identical, with and without the write flag', () => {
+  it('pins write-enabled guidance, with and without the write flag', () => {
     const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
-    expect(sha(knowledge.getInstructions())).toBe('8a3b0141728e7ef62d246f9893d8aa2f5607d16353d77734b4ce1f8e924dde72');
+    expect(sha(knowledge.getInstructions())).toBe('8018667afe2e51e2ad540c693e4f9f0c1327a3fef799a2c053093f3b85ebff38');
     expect(sha(knowledge.getInstructions({ pinnedContext: false }))).toBe(
-      'ce07e7d19cc83cd42a469dbb717c6e7927f4bb22fe51439890842e0270edee51',
+      '585591143e39809bbd2e81b8fa014dff67dff7eaa201d29dd41f925ef4f7a596',
     );
     const preamble = '916ebf0f1ebead5a7eda8a76cafae9f44afacf47cad0af8dadf012befb950326';
     expect(sha(pinnedGuidance(new PinnedStateProcessor(deps)))).toBe(preamble);
@@ -264,7 +264,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
     );
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
-    ).toBe('ab0a0aaa9defbed865a43ffcb52647770caf59a3cf9b8c79a4892feb6b1c3c36');
+    ).toBe('68f04b0489485bb178df91e784aaf789ff8c299f84d3699e1e6513f90d3005a2');
     expect(sha(tools.knowledge_pin!.description!)).toBe(
       '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
     );
@@ -277,6 +277,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
       'To nest a new page, put a path in `name` (`runbooks/deploy`): its parents are reused or created.',
     );
     expect(instructions).toContain('Link a page with the `ref` a Knowledge result or pinned page shows for it');
+    expect(instructions).toContain('[[org:acme#policies/refund|refund policy]] with a display label');
     expect(instructions).toContain('never invent a scope address or write a bare [[a/b]] path');
     const tools = knowledge.createTools();
     expect(tools.knowledge_note!.description).toContain(

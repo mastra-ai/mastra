@@ -67,11 +67,11 @@ describe('Knowledge page link index', () => {
     expect([...knowledgeBodyLinkRefs('[[ customers:org_example#feedback/saved-views |saved-views|details]]')]).toEqual([
       ['customers:org_example#feedback/saved-views', 1],
     ]);
-    const { write, out } = setup();
+    const { write, out, store } = setup();
     const target = await write('Saved views', 'Saved filters.', { key: 'saved-views' });
     const hub = await write('Hub', '[[ org:acme#saved-views |saved-views|details]]');
     expect(await out(hub.id)).toEqual([target.id]);
-    expect(hub.body).toContain('|saved-views|details]]');
+    expect((await (await store()).getPage({ id: hub.id }))?.body).toContain('|saved-views|details]]');
   });
 
   it('indexes body links by id, path, scope address and name, and skips code', async () => {

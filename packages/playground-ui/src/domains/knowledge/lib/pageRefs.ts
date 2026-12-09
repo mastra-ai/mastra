@@ -139,7 +139,7 @@ const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 /** The `[[ref]]`s in a markdown body, outside code. */
 export function bodyLinkRefs(body: string): string[] {
   const prose = body.replace(FENCED_CODE, '').replace(INLINE_CODE, '');
-  return [...prose.matchAll(WIKILINK)].map(match => match[1] ?? '');
+  return [...prose.matchAll(WIKILINK)].map(match => (match[1] ?? '').split('|', 1)[0].trim()).filter(Boolean);
 }
 
 /** One `link` edge per page whose body links another loaded page; `count` is how many times. */
