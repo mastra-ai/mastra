@@ -34,7 +34,7 @@ export class KnowledgeNotFoundError extends Error {
   constructor(ref: string, closeMatches: string[] = []) {
     super(
       `Knowledge page "${ref}" not found or not readable. ` +
-        'Check the reference and use knowledge_read without a page to list your held scopes and access.' +
+        'Check the reference and your held scopes and access.' +
         (closeMatches.length ? ` Close matches: ${closeMatches.join('; ')}.` : ''),
     );
     this.name = 'KnowledgeNotFoundError';
