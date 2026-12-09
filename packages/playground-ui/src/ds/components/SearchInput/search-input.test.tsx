@@ -279,23 +279,69 @@ describe('SearchInput controlled and debounced', () => {
     vi.useRealTimers();
   });
 
-  it('keeps typing that continues while the parent is still applying an earlier search', () => {
+  // Applies the search a moment later, like a URL update through the router.
+  function SlowParent() {
+    const [value, setValue] = useState('');
+    return (
+      <>
+        <SearchInput
+          label="Search agents"
+          value={value}
+          onValueChange={next => setTimeout(() => setValue(next), 50)}
+          debounceMs={300}
+        />
+        <output>{value}</output>
+      </>
+    );
+  }
+
+  it('keeps showing the typed text while the parent applies the search', () => {
     vi.useFakeTimers();
-    // Applies the search a moment later, like a URL update.
-    function SlowParent() {
-      const [value, setValue] = useState('');
+    render(<SlowParent />);
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
+
+    fireEvent.change(input, { target: { value: 'mast' } });
+    act(() => vi.advanceTimersByTime(300));
+    expect(input.value).toBe('mast');
+
+    act(() => vi.advanceTimersByTime(50));
+    expect(screen.getByRole('status').textContent).toBe('mast');
+    expect(input.value).toBe('mast');
+    vi.useRealTimers();
+  });
+
+  it('keeps a typed space when the parent trims the search', () => {
+    vi.useFakeTimers();
+    function TrimmingParent() {
+      const [value, setValue] = useState('foo');
       return (
         <>
           <SearchInput
             label="Search agents"
             value={value}
-            onValueChange={next => setTimeout(() => setValue(next), 50)}
+            onValueChange={next => setValue(next.trim())}
             debounceMs={300}
           />
           <output>{value}</output>
         </>
       );
     }
+    render(<TrimmingParent />);
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
+
+    fireEvent.change(input, { target: { value: 'foo ' } });
+    act(() => vi.advanceTimersByTime(300));
+    expect(input.value).toBe('foo ');
+
+    fireEvent.change(input, { target: { value: 'foo b' } });
+    act(() => vi.advanceTimersByTime(300));
+    expect(screen.getByRole('status').textContent).toBe('foo b');
+    expect(input.value).toBe('foo b');
+    vi.useRealTimers();
+  });
+
+  it('keeps typing that continues while the parent is still applying an earlier search', () => {
+    vi.useFakeTimers();
     render(<SlowParent />);
     const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
 
@@ -305,7 +351,10 @@ describe('SearchInput controlled and debounced', () => {
     act(() => vi.advanceTimersByTime(50));
     expect(input.value).toBe('foobar');
 
-    act(() => vi.advanceTimersByTime(350));
+    act(() => vi.advanceTimersByTime(250));
+    expect(input.value).toBe('foobar');
+
+    act(() => vi.advanceTimersByTime(100));
     expect(screen.getByRole('status').textContent).toBe('foobar');
     expect(input.value).toBe('foobar');
     vi.useRealTimers();
