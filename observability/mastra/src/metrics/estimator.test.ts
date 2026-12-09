@@ -440,18 +440,26 @@ describe('estimateCosts', () => {
       outputDetails: { text: 100 },
     };
 
-    const fast = estimateCosts({ provider: 'anthropic', model: 'claude-opus-5-5', usage, fastMode: true }, registry);
+    const fast = estimateCosts(
+      { provider: 'anthropic', model: 'claude-opus-5-5', usage, serviceTier: 'fast' },
+      registry,
+    );
     expect(fast.get(TokenMetrics.TOTAL_INPUT)?.estimatedCost).toBeCloseTo(100 * 8e-6 + 1_000 * 0.4e-6, 12);
     expect(fast.get(TokenMetrics.TOTAL_OUTPUT)?.estimatedCost).toBeCloseTo(100 * 40e-6, 12);
     expect(fast.get(TokenMetrics.TOTAL_OUTPUT)?.costMetadata).toEqual({
       pricing_id: 'anthropic/claude-opus-5-5',
-      mode: 'fast',
+      serviceTier: 'fast',
       tier_index: 0,
     });
 
     // Without a fast price, the standard price applies, as before.
     const noFastPrice = estimateCosts(
-      { provider: 'anthropic', model: 'no-fast-price', usage: { inputTokens: 100, outputTokens: 100 }, fastMode: true },
+      {
+        provider: 'anthropic',
+        model: 'no-fast-price',
+        usage: { inputTokens: 100, outputTokens: 100 },
+        serviceTier: 'fast',
+      },
       registry,
     );
     expect(noFastPrice.get(TokenMetrics.TOTAL_OUTPUT)?.estimatedCost).toBeCloseTo(100 * 20e-6, 12);
@@ -1018,6 +1026,20 @@ describe('estimateModelCost', () => {
 
     // The bundled models.dev prices list Claude Opus 5.5 fast mode at two times the standard price.
     expect(fast.totalCost).toBeCloseTo(standard.totalCost * 2, 12);
+  });
+
+  it('prices a result that OpenAI ran in the flex or fast tier at that tier price', () => {
+    const args = { provider: 'openai', model: 'gpt-5-mini', usage: { inputTokens: 1_000, outputTokens: 100 } };
+    const standard = estimateModelCost(args)!;
+    const inTier = (serviceTier: string) =>
+      estimateModelCost({ ...args, providerMetadata: { openai: { serviceTier } } })!.totalCost;
+
+    // The bundled models.dev prices list GPT-5 mini flex at half the standard price, and fast at 1.8 times.
+    expect(inTier('flex')).toBeCloseTo(standard.totalCost / 2, 12);
+    expect(inTier('fast')).toBeCloseTo(standard.totalCost * 1.8, 12);
+    // OpenAI renamed priority to fast. GPT-5 models still report `priority`.
+    expect(inTier('priority')).toBeCloseTo(standard.totalCost * 1.8, 12);
+    expect(inTier('default')).toBeCloseTo(standard.totalCost, 12);
   });
 
   it('prices the text tokens that the usage details leave out', () => {

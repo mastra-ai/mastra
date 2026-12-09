@@ -61,7 +61,7 @@ export function emitTokenMetrics(span: AnySpan, metrics: MetricsContext): void {
  */
 export function emitTokenMetricsForUsage(
   usage: UsageStats,
-  attrs: { provider?: string; model?: string; usageIncomplete?: boolean; fastMode?: boolean },
+  attrs: { provider?: string; model?: string; usageIncomplete?: boolean; serviceTier?: string },
   metrics: MetricsContext,
 ): void {
   emitUsageMetrics(attrs, usage, metrics);
@@ -93,7 +93,7 @@ function emitUsageMetrics(
           provider,
           model,
           usage,
-          fastMode: attrs.fastMode,
+          serviceTier: attrs.serviceTier,
         });
 
         if (isNoMatchingModelResult(metricCosts) && attrs.model && attrs.model !== model) {
@@ -101,7 +101,7 @@ function emitUsageMetrics(
             provider,
             model: attrs.model,
             usage,
-            fastMode: attrs.fastMode,
+            serviceTier: attrs.serviceTier,
           });
 
           if (!isNoMatchingModelResult(configuredModelCosts)) {

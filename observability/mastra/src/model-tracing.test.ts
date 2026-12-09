@@ -2424,8 +2424,10 @@ describe('ModelSpanTracker', () => {
       modelSpan.end();
     });
 
-    describe('Anthropic fast mode costs', () => {
+    describe('Service tier costs', () => {
       function outputCost(
+        provider: string,
+        model: string,
         stepProviderMetadata: NonNullable<Parameters<ModelSpanTracker['endGeneration']>[0]>['stepProviderMetadata'],
       ) {
         onTestFinished(() => vi.restoreAllMocks());
@@ -2439,25 +2441,40 @@ describe('ModelSpanTracker', () => {
                 },
               },
             },
+            openai: {
+              models: {
+                'gpt-5-mini': {
+                  cost: { input: 0.25, output: 2 },
+                  experimental: { modes: { flex: { cost: { input: 0.125, output: 1 } } } },
+                },
+              },
+            },
           }),
         );
         const modelSpan = tracing.startSpan({ type: SpanType.MODEL_GENERATION, name: 'test-generation' });
         new ModelSpanTracker(modelSpan).endGeneration({
-          attributes: { model: 'claude-opus-5-5', provider: 'anthropic' },
+          attributes: { model, provider },
           usage: { inputTokens: 1_000, outputTokens: 100 },
           stepProviderMetadata,
         });
-        return testExporter.getMetricsByName('mastra_model_total_output_tokens')[0]?.costContext?.estimatedCost;
+        return testExporter.getMetricsByName('mastra_model_total_output_tokens').at(-1)?.costContext?.estimatedCost;
       }
 
-      it('prices the generation at the fast price when every call ran in fast mode', () => {
+      it('prices the generation at the fast price when every call ran in Anthropic fast mode', () => {
         const fast = { anthropic: { usage: { speed: 'fast' } } };
-        expect(outputCost([fast, fast])).toBeCloseTo(100 * 40e-6, 12);
+        expect(outputCost('anthropic', 'claude-opus-5-5', [fast, fast])).toBeCloseTo(100 * 40e-6, 12);
       });
 
-      it('keeps the standard price when only some calls ran in fast mode', () => {
+      it('prices the generation at the flex price when every call ran in the OpenAI flex tier', () => {
+        const flex = { openai: { serviceTier: 'flex' } };
+        expect(outputCost('openai', 'gpt-5-mini', [flex, flex])).toBeCloseTo(100 * 1e-6, 12);
+      });
+
+      it('keeps the standard price when the calls ran in different tiers', () => {
         const speeds = [{ anthropic: { usage: { speed: 'fast' } } }, { anthropic: { usage: { speed: 'standard' } } }];
-        expect(outputCost(speeds)).toBeCloseTo(100 * 20e-6, 12);
+        expect(outputCost('anthropic', 'claude-opus-5-5', speeds)).toBeCloseTo(100 * 20e-6, 12);
+        const tiers = [{ openai: { serviceTier: 'flex' } }, { openai: { serviceTier: 'default' } }];
+        expect(outputCost('openai', 'gpt-5-mini', tiers)).toBeCloseTo(100 * 2e-6, 12);
       });
     });
 

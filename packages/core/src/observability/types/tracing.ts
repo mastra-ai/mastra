@@ -337,8 +337,11 @@ export interface ModelGenerationAttributes extends AIBaseAttributes {
   usage?: UsageStats;
   /** Whether one or more model steps omitted a primary token count */
   usageIncomplete?: boolean;
-  /** Whether every model call in this generation ran in Anthropic fast mode (`speed: "fast"`), which costs more */
-  fastMode?: boolean;
+  /**
+   * The service tier that every model call in this generation ran in, when it is not the standard one:
+   * `fast` for Anthropic or OpenAI fast mode, or another tier OpenAI reports, such as `flex`. Tiers change the price.
+   */
+  serviceTier?: string;
   /** Estimated cost context, when provided directly by an SDK or provider */
   costContext?: CostContext;
   /** Model parameters */
