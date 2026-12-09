@@ -301,6 +301,13 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   }
 
   postProcessJSONNode(schema: JSONSchema7): void {
+    // OpenAI supports anyOf but not oneOf. Zod 4 emits a typeless oneOf for discriminated unions and z.xor;
+    // without this it would be wrapped in a nullable anyOf below, even when the field is required.
+    if (schema.type === undefined && Array.isArray(schema.oneOf) && !schema.anyOf) {
+      schema.anyOf = schema.oneOf;
+      delete schema.oneOf;
+    }
+
     // Handle union schemas in post-processing (after children are processed)
     if (isUnionSchema(schema)) {
       this.defaultUnionHandler(schema);
@@ -563,6 +570,15 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (valueType) {
         const hasType = (variant: Record<string, unknown>, type: string) =>
           (Array.isArray(variant.type) ? (variant.type as string[]) : [variant.type]).includes(type);
+        if (valueType === 'object') {
+          const objectMatch = this.#matchObjectVariant(
+            nonNullVariants.filter(variant => hasType(variant, 'object')),
+            value as Record<string, unknown>,
+          );
+          if (objectMatch) {
+            return { ...schema, ...objectMatch };
+          }
+        }
         const exactMatch = nonNullVariants.find(variant => hasType(variant, valueType));
         if (exactMatch) {
           return { ...schema, ...exactMatch };
@@ -581,6 +597,32 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
     }
 
     return schema;
+  }
+
+  /**
+   * With several object variants (e.g. a discriminated union), pick the one whose `const` properties
+   * (the discriminator) match the value, then one whose properties cover every key of the value.
+   * Returns undefined when there are fewer than two object variants or nothing matches.
+   */
+  #matchObjectVariant(
+    objectVariants: Record<string, unknown>[],
+    value: Record<string, unknown>,
+  ): Record<string, unknown> | undefined {
+    if (objectVariants.length < 2) return undefined;
+
+    const propertiesOf = (variant: Record<string, unknown>) =>
+      (variant.properties ?? {}) as Record<string, Record<string, unknown>>;
+
+    const discriminatorMatch = objectVariants.find(variant => {
+      const constEntries = Object.entries(propertiesOf(variant)).filter(([, prop]) => prop && 'const' in prop);
+      return constEntries.length > 0 && constEntries.every(([key, prop]) => jsonValuesEqual(value[key], prop.const));
+    });
+    if (discriminatorMatch) return discriminatorMatch;
+
+    return objectVariants.find(variant => {
+      const properties = propertiesOf(variant);
+      return Object.keys(value).every(key => key in properties);
+    });
   }
 }
 
