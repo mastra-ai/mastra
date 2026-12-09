@@ -153,9 +153,15 @@ export function movesOnItsOwn(phase: StoredPhaseInfo, phases: readonly StoredPha
   if (phase.kind !== 'working') return new Set();
   const outcomes = phase.outcomes ?? defaultOutcomes(phase, phases);
   if (!phase.exitTool) return new Set(outcomes.map(outcome => outcome.to));
-  if (!phase.exitTool.autoApprove) return new Set();
-  const exit = exitToolOutcome(outcomes, phases);
-  return new Set(exit ? [exit.to] : []);
+  const exit = exitToolOutcome(outcomes, phase.exitTool.approved);
+  const autoApprove = phase.exitTool.autoApprove === true;
+  // An approval that maps to no outcome holds every outcome the agent reports until the call is approved.
+  if (!exit) return new Set(autoApprove ? outcomes.map(outcome => outcome.to) : []);
+  // The exit tool holds its approved move and keeps its refusal's to itself; the phase's other outcomes are the agent's.
+  const others = outcomes
+    .filter(outcome => outcome.key !== exit.key && outcome.key !== phase.exitTool?.refused)
+    .map(outcome => outcome.to);
+  return new Set([...others, ...(autoApprove ? [exit.to] : [])]);
 }
 
 export interface SessionSpan {
