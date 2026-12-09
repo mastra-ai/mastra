@@ -12,7 +12,9 @@ export function TableRowButton({ className, ...props }: TableRowButtonProps) {
       type="button"
       data-slot="table-row-button"
       data-row-target=""
-      className={cn('cursor-pointer text-left', ...tableRowTargetStyles(variant), className)}
+      // `align-top`: a button is inline-block, and one whose content clips (a `truncate` label) takes its bottom edge
+      // as its baseline, which lifted it above the cell's middle by the font's descent.
+      className={cn('cursor-pointer text-left align-top', ...tableRowTargetStyles(variant), className)}
       {...props}
     />
   );

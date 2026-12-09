@@ -93,6 +93,14 @@
     U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
+/*
+ * Commit Mono's own ascent and descent (0.90 and 0.20 em) are shorter and less bottom-heavy than Mona Sans's (1.09 and
+ * 0.32 em), so a line of mono text set its baseline higher than a line of body text with the same line height: an id
+ * or a duration in a table cell sat about a pixel above the row's other text. The overrides give Commit Mono Mona
+ * Sans's ascent and descent at the size `--font-mono-size-adjust` draws it (0.508 / 0.546875 of the font size, from
+ * Commit Mono's x-height), so mono and body text share a baseline wherever they share a line height.
+ */
+
 /* commit-mono-latin-400-normal */
 @font-face {
   font-family: 'Commit Mono';
@@ -100,6 +108,9 @@
   font-display: swap;
   font-weight: 400;
   src: url('./fonts/commit-mono-latin-400-normal.woff2') format('woff2');
+  ascent-override: 117.34%;
+  descent-override: 34.45%;
+  line-gap-override: 0%;
 }
 
 /* commit-mono-latin-700-normal */
@@ -109,6 +120,9 @@
   font-display: swap;
   font-weight: 700;
   src: url('./fonts/commit-mono-latin-700-normal.woff2') format('woff2');
+  ascent-override: 117.34%;
+  descent-override: 34.45%;
+  line-gap-override: 0%;
 }
 
 /* Unlayered, so these win over the system-stack defaults in theme/typography.css. */
