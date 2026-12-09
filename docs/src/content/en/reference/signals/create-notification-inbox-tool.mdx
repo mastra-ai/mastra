@@ -121,7 +121,7 @@ The generated tool has the id `notification-inbox` and accepts these input field
 | Action | Description |
 | - | - |
 | `list` | Returns matching notifications. Without `status`, returns pending, delivered, and failed notifications and marks them seen. |
-| `read` | Delivers readable notification contents as signals and marks delivered records as seen. |
+| `read` | Expands the latest summary in context unless `id` or `status` selects other records. Delivers readable contents as signals and marks delivered records as seen. |
 | `markSeen` | Marks one notification as seen. |
 | `dismiss` | Marks one notification as dismissed. |
 | `archive` | Marks one notification as archived. |
@@ -129,4 +129,8 @@ The generated tool has the id `notification-inbox` and accepts these input field
 
 A notification is `failed` when Mastra ran out of delivery attempts for it. The default `list` includes failed notifications. Any `list` or `search` that returns a failed notification shows it with `status: 'failed'` and its `lastDeliveryError`, then marks it seen, so later lists don't repeat it. Filtering by `status: 'failed'` finds the notification only until it's first returned; after that it's `seen`, and `deliveryAttempts` and `lastDeliveryError` stay on the record.
 
-When `read` finds pending or delivered notifications, the tool delivers their contents as notification signals instead of returning the full contents as normal tool output. Use this after a `<notification-summary>` signal when the agent needs the full records behind the summary.
+Summary-only low/medium records become `seen` once their summary is accepted and persisted. High-priority records and records scheduled for full delivery stay `pending`. The default `list` excludes summarized records already marked `seen`. Use `status: 'seen'` to find them.
+
+After a `<notification-summary>`, `read` without `id` or `status` expands only the latest summary in context, including its unexpanded `seen` records. Repeated reads page through that summary and stop when it's exhausted. They don't fall back to unrelated unread records. With no summary in context, the default read selects pending and delivered records.
+
+Supply `id` or `status` to select other records. Pending, delivered, and unexpanded summarized `seen` records are readable. Their contents arrive as notification signals instead of normal tool output. Failed records aren't readable.

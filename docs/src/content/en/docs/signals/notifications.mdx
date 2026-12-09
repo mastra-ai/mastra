@@ -85,7 +85,7 @@ When a notification arrives, `sendNotificationSignal()` creates a record or merg
 
 The stored record includes routing, priority, status, delivery attempts, and the original `payload`. The model receives an XML element built from `summary` and attributes. It doesn't receive `payload` automatically.
 
-A record's status can be `pending`, `delivered`, `seen`, `dismissed`, `archived`, `discarded`, or `failed`. A summarized record stays `pending`, because a summary tells the model that records exist without marking them delivered. The reference lists every [record field](/reference/signals/notifications#notification-records) and [status](/reference/signals/notifications#priorities-and-statuses).
+A record's status can be `pending`, `delivered`, `seen`, `dismissed`, `archived`, `discarded`, or `failed`. Summary-only low/medium records become `seen` once their summary is accepted and persisted. High-priority records and records scheduled for full delivery stay `pending` until full delivery. The reference lists every [record field](/reference/signals/notifications#notification-records) and [status](/reference/signals/notifications#priorities-and-statuses).
 
 ## Create and coalesce records
 
@@ -196,9 +196,9 @@ A full notification delivers the record's summary as its contents:
 <notification source="github" kind="ci-status" priority="high" status="delivered">CI failed on main: 3 tests failed in the API suite.</notification>
 ```
 
-A summary clears `summaryAt` and sets `summarySignalId`. The records stay `pending` and readable. A full notification sets `deliveredSignalId` and marks the record `delivered`.
+An accepted, persisted summary clears `summaryAt` and sets `summarySignalId`. Summary-only low/medium records become `seen` but remain available for expansion. High-priority records and records scheduled for full delivery stay `pending`. A full notification sets `deliveredSignalId` and marks the record `delivered`.
 
-Summaries don't mark records delivered. When the agent needs the full content, it reads the records through the inbox; reading can inject the full signal and mark the record `seen`, preventing duplicate delivery later.
+When the agent needs the full content, it expands the summary through the inbox. This injects the full signals, sets `deliveredSignalId`, and marks the records `seen`, preventing duplicate delivery later.
 
 ### Retries and failures
 
@@ -226,9 +226,11 @@ export const ciAgent = new Agent({
 })
 ```
 
-The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`. Listing and searching mark returned unread records `seen`, including `failed` records so the agent learns delivery gave up. `list` defaults to pending, delivered, and failed records. `search` spans all statuses. `read` only acts on pending and delivered records, so it skips `failed` ones. A record `read` can't deliver, because neither the record nor the calling agent supplies a `resourceId`, stays pending.
+The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`. Listing and searching mark returned unread records `seen`, including `failed` records so the agent learns delivery gave up. `list` defaults to pending, delivered, and failed records, so it excludes summary-only records already marked `seen`. Use `status: 'seen'` to list those records. `search` spans all statuses.
 
-`read` matters after a summary. It delivers the selected records' full contents as notification signals rather than ordinary tool output. The agent sees the context on the thread even though the call returned a short status message.
+After a summary, `read` without `id` or `status` expands only the latest `<notification-summary>` in context, including its unexpanded `seen` records. Repeated reads page through that summary, then stop without reading unrelated backlog. With no summary in context, the default read selects pending and delivered records. Supply `id` or `status` to select other records; pending, delivered, and unexpanded summarized `seen` records are readable, but failed records aren't.
+
+Reading delivers the selected records' full contents as notification signals rather than ordinary tool output. The agent sees the context on the thread even though the call returns a short status message. If neither the record nor the calling agent supplies a `resourceId`, the record can't be delivered and its status stays unchanged.
 
 ## Agent and client surfaces
 
