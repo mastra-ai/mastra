@@ -238,6 +238,90 @@ describe('credential store provider registry', () => {
     expect(resolveTenantFromRequestContext(child)).toEqual(tenant);
   });
 
+  function deferred<T>() {
+    let settle!: { resolve: (value: T) => void; reject: (error: unknown) => void };
+    const promise = new Promise<T>((resolve, reject) => {
+      settle = { resolve, reject };
+    });
+    return { promise, ...settle };
+  }
+
+  it.each([
+    [0, 1],
+    [1, 0],
+  ])('keeps the newest successful tenant policy when lookups finish %i then %i', async (first, second) => {
+    const tenants = [
+      { orgId: 'org_1', userId: 'owner_1', credentialScope: 'user' as const },
+      { orgId: 'org_2', userId: 'owner_2', credentialScope: 'user' as const },
+    ];
+    const stores = [
+      fakeStore({ openai: { type: 'api_key', key: 'tenant-1-key' } }),
+      fakeStore({ openai: { type: 'api_key', key: 'tenant-2-key' } }),
+    ];
+    type Tenant = (typeof tenants)[number];
+    const lookups: Array<ReturnType<typeof deferred<Tenant>>> = [];
+    setCredentialStoreProvider(
+      tenant =>
+        stores[tenants.findIndex(candidate => candidate.orgId === tenant.orgId && candidate.userId === tenant.userId)],
+      async () => {
+        const lookup = deferred<Tenant>();
+        lookups.push(lookup);
+        return lookup.promise;
+      },
+    );
+    const readStore = withCredentialTenantPreparation(({ requestContext }) => resolveCredentialStore(requestContext));
+    const ctx = new RequestContext();
+    const reads = [readStore({ requestContext: ctx }), readStore({ requestContext: ctx })];
+    await vi.waitFor(() => expect(lookups).toHaveLength(2));
+    let newest = -1;
+    for (const index of [first, second]) {
+      lookups[index]!.resolve(tenants[index]!);
+      newest = Math.max(newest, index);
+      await expect(reads[index]).resolves.toBe(stores[newest]);
+      expect(resolveTenantFromRequestContext(ctx)).toEqual(tenants[newest]);
+      expect(resolveCredentialStore(ctx)).toBe(stores[newest]);
+      await expect(resolveCredentialStore(ctx)?.getApiKey('openai')).resolves.toBe(`tenant-${newest + 1}-key`);
+    }
+    expect(resolveTenantFromRequestContext(ctx)).toEqual(tenants[1]);
+    expect(resolveCredentialStore(ctx)).toBe(stores[1]);
+  });
+
+  // Guard, not a regression test: it passes on main, which never installs on failure. It stops a fix
+  // that installs a failed lookup's outcome unconditionally (the patch proposed in #32061) from
+  // letting an older failure revoke a newer success.
+  it('keeps a newer successful preparation when an older overlapping one fails afterwards', async () => {
+    const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'user' as const };
+    const store = fakeStore({});
+    const lookups: Array<ReturnType<typeof deferred<typeof tenant | undefined>>> = [];
+    setCredentialStoreProvider(
+      () => store,
+      async () => {
+        const lookup = deferred<typeof tenant | undefined>();
+        lookups.push(lookup);
+        return lookup.promise;
+      },
+    );
+    const readStore = withCredentialTenantPreparation(({ requestContext }) => resolveCredentialStore(requestContext));
+    const ctx = new RequestContext();
+    const older = readStore({ requestContext: ctx });
+    const newer = readStore({ requestContext: ctx });
+    await vi.waitFor(() => expect(lookups).toHaveLength(2));
+
+    lookups[1]!.resolve(tenant);
+    await expect(newer).resolves.toBe(store);
+    lookups[0]!.reject(new Error('database unavailable'));
+    await expect(older).rejects.toThrow('database unavailable');
+    expect(resolveCredentialStore(ctx)).toBe(store);
+
+    // A preparation that starts after the success is newer, so its failure still revokes it.
+    const latest = readStore({ requestContext: ctx });
+    await vi.waitFor(() => expect(lookups).toHaveLength(3));
+    expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
+    lookups[2]!.resolve(undefined);
+    await expect(latest).rejects.toThrow('could not be resolved');
+    expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
+  });
+
   it('fails closed when required host policy is absent, even with a valid principal', async () => {
     const provider = vi.fn(() => fakeStore({}));
     setCredentialStoreProvider(provider, async () => undefined);

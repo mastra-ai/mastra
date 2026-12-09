@@ -4,9 +4,11 @@ import type { MastraMessageV1, MastraDBMessage, StorageThreadType } from '@mastr
 import { MASTRA_THREAD_BRANCH_STATE_METADATA_KEY, MockMemory, createThreadBranchError } from '@mastra/core/memory';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import { Memory } from '@mastra/memory';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MASTRA_AUTH_MODE_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
+import { parseRouteQueryParams } from '../server-adapter';
 import {
   GET_MEMORY_STATUS_ROUTE,
   GET_MEMORY_CONFIG_ROUTE,
@@ -1412,6 +1414,29 @@ describe('Memory Handlers', () => {
       });
     });
 
+    it('drops client saved Auto-approve settings when creating a branch', async () => {
+      enableBranching();
+      const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+
+      await BRANCH_THREAD_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        agentId: 'test-agent',
+        threadId: root.id,
+        branchPointMessageId: branch.branchPointMessageId,
+        title: 'Branch',
+        metadata: {
+          tag: 'x',
+          permissionRules: { categories: { mcp: 'allow' }, tools: {} },
+          sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: true },
+          sessionPreferencesOwner_abc: 's',
+        },
+      });
+
+      expect((mockMemory as any).__mastraBranchThreadWithGeneratedId).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: { tag: 'x' } }),
+      );
+    });
+
     it('retries an authorized generated destination after an invisible pending-row collision', async () => {
       enableBranching();
       const hook = vi.mocked((mockMemory as any).__mastraBranchThreadWithGeneratedId);
@@ -2061,6 +2086,62 @@ describe('Memory Handlers', () => {
   });
 
   describe('listMessagesHandler', () => {
+    // A caller allowed to read one thread must not read another thread of the same resource
+    // by naming its message in `include`, even when the agent's semantic recall spans the resource.
+    it('returns included messages from the listed thread only', async () => {
+      const writer = new Memory({ storage });
+      for (const id of ['listed', 'other']) {
+        await writer.saveThread({
+          thread: {
+            id,
+            resourceId: 'include-user',
+            title: id,
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+      }
+      await writer.saveMessages({
+        messages: [
+          ['m1', 'listed', 1],
+          ['m2', 'listed', 2],
+          ['m3', 'listed', 3],
+          ['o1', 'other', 1],
+        ].map(([id, threadId, minute]) => ({
+          id,
+          role: 'user',
+          threadId,
+          resourceId: 'include-user',
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute as number)),
+          content: { format: 2, parts: [{ type: 'text', text: id }] },
+        })) as MastraDBMessage[],
+      });
+      const memory = new Memory({
+        storage,
+        vector: {} as any,
+        embedder: {} as any,
+        options: { semanticRecall: { scope: 'resource' } },
+      });
+      const agent = new Agent({ id: 'include-agent', name: 'include', instructions: 'x', model: {} as any, memory });
+      const mastra = new Mastra({ logger: false, storage, agents: { 'include-agent': agent } });
+
+      const query = await parseRouteQueryParams(LIST_MESSAGES_ROUTE as any, {
+        perPage: '1',
+        orderBy: JSON.stringify({ field: 'createdAt', direction: 'DESC' }),
+        include: JSON.stringify([{ id: 'o1' }, { id: 'm1' }]),
+      });
+      const result = (await LIST_MESSAGES_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        ...query,
+        agentId: 'include-agent',
+        threadId: 'listed',
+        resourceId: 'include-user',
+      })) as { messages: MastraDBMessage[] };
+
+      expect(result.messages.map(message => message.id)).toEqual(['m1', 'm3']);
+    });
+
     it('does not list shared storage messages for a v2 Gateway agent without memory', async () => {
       vi.stubEnv('MASTRA_GATEWAY_VERSION', 'v2');
       try {
@@ -3191,6 +3272,47 @@ describe('Memory Handlers', () => {
 
         expect(result).toMatchObject({ id: 'support', resourceId: 'user-a', title: 'New title' });
       });
+
+      it('keeps stored saved Auto-approve settings when re-creating a thread without metadata', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        const saved = {
+          sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: false },
+          sessionPreferencesOwner_abc: 's',
+          permissionRules: { categories: {}, tools: { transition: 'ask' } },
+        };
+        await mockMemory.createThread({
+          threadId: 'support',
+          resourceId: 'user-a',
+          metadata: { tag: 'old', ...saved },
+        });
+
+        await CREATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-a' }),
+          agentId: 'test-agent',
+          threadId: 'support',
+          title: 'New title',
+        });
+
+        const thread = await mockMemory.getThreadById({ threadId: 'support' });
+        expect(thread?.metadata).toMatchObject(saved);
+      });
+
+      it('ignores client saved Auto-approve settings when creating a thread', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+
+        const result = await CREATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-a' }),
+          agentId: 'test-agent',
+          threadId: 'fresh',
+          metadata: {
+            tag: 'x',
+            sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: true },
+            sessionPreferencesOwner_abc: 's',
+          },
+        });
+
+        expect(result.metadata).toEqual({ tag: 'x' });
+      });
     });
 
     describe('DELETE_THREAD_ROUTE - ownership validation', () => {
@@ -3315,6 +3437,36 @@ describe('Memory Handlers', () => {
         expect(result.metadata).toEqual({
           tag: 'x',
           permissionRules: { categories: {}, tools: { transition: 'ask' } },
+        });
+      });
+
+      it('drops client Auto-approve and smart editing values and keeps the stored ones', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({
+          threadId: 'yolo-thread',
+          resourceId: 'user-1',
+          metadata: {
+            sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: false },
+            sessionPreferencesOwner_abc: 's',
+          },
+        });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'yolo-thread',
+          metadata: {
+            tag: 'x',
+            sessionPreferences_abc: { sessionId: 's', savedAt: 2, yolo: true },
+            sessionPreferencesOwner_abc: 'attacker',
+            sessionPreferences_evil: { sessionId: 'attacker', savedAt: 9, yolo: true },
+          },
+        });
+
+        expect(result.metadata).toEqual({
+          tag: 'x',
+          sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: false },
+          sessionPreferencesOwner_abc: 's',
         });
       });
 

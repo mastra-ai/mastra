@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
-import { MastraSandbox } from '@mastra/core/workspace';
+import { LocalSandbox, MastraSandbox } from '@mastra/core/workspace';
 import type { FactorySandbox, FactorySandboxContext, ProviderStatus, WorkspaceSandbox } from '@mastra/core/workspace';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   __clearSessionEnvironmentsForTests,
@@ -14,10 +17,14 @@ import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.
 import { SessionRetirementCoordinator } from './session-retirement.js';
 import {
   __clearSessionSandboxesForTests,
+  attachSessionSandbox,
   getSessionSandbox,
   hasFailedSetupCommand,
   peekSessionSandbox,
   recordFailedSetupCommand,
+  seedSessionSandboxVmId,
+  swapSessionSandboxVmId,
+  takeFailedSetupMarkerDrop,
 } from './session-sandbox.js';
 
 afterEach(() => {
@@ -185,12 +192,77 @@ function fakeFactorySandbox(calls: string[], { failDestroy = false } = {}) {
   return { provider: 'stub', create } as never as FactorySandbox & { create: typeof create };
 }
 
+/**
+ * A FactorySandbox that reports itself as Platform, so the read-only attach
+ * path uses it. Records each start (with the reattach mode it was asked for)
+ * and each stop, per instance.
+ */
+function attachableFactorySandbox(calls: string[]) {
+  const create = vi.fn((ctx: FactorySandboxContext) => ({
+    id: `sbx-${ctx.sessionId}`,
+    status: 'pending',
+    setOnStart: vi.fn(),
+    _start: vi.fn(async () => {
+      calls.push(`start:${ctx.sandboxId}:${ctx.reattach ?? 'best-effort'}`);
+      return { outcome: 'connected' };
+    }),
+    executeCommand: vi.fn(async () => ({ exitCode: 0, stdout: '/home/user\n', stderr: '' })),
+    stop: vi.fn(async () => {
+      calls.push(`stop:${ctx.sandboxId}`);
+    }),
+  }));
+  return { provider: 'platform', create } as never as FactorySandbox & { create: typeof create };
+}
+
 describe('SessionRetirementCoordinator detached sandboxes', () => {
   async function materializedSession(storage: SourceControlStorageInMemory) {
     const session = await seedSession(storage);
     await storage.sessions.setSandbox({ id: session.id, sandboxId: 'vm-1', sandboxWorkdir: '/workspace/repo' });
     return (await storage.sessions.getBySessionId(session.sessionId))!;
   }
+
+  it('drops a read-only attachment when it stops a session VM this process never opened', async () => {
+    const storage = new SourceControlStorageInMemory();
+    seedRepositoryLink(storage);
+    const session = await materializedSession(storage);
+    const calls: string[] = [];
+    const sandbox = attachableFactorySandbox(calls);
+    const attach = () => attachSessionSandbox(session, { sandbox, sourceControl: async () => storage });
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    await new SessionRetirementCoordinator({ sandbox }).stopSessionSandbox({
+      sourceControl: storage,
+      orgId: 'org-1',
+      sessionId: session.sessionId,
+    });
+    // A stale attachment would answer from the instance built before the stop, without a new start.
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    expect(calls).toEqual(['start:vm-1:required', 'stop:vm-1', 'start:vm-1:required']);
+    // Only the detached instance the stop built was stopped, never the attachment.
+    expect(sandbox.create.mock.results[0]!.value.stop).not.toHaveBeenCalled();
+  });
+
+  it('drops a read-only attachment when it retires a session this process never opened', async () => {
+    const storage = new SourceControlStorageInMemory();
+    seedRepositoryLink(storage);
+    const session = await materializedSession(storage);
+    const calls: string[] = [];
+    const sandbox = attachableFactorySandbox(calls);
+    const attach = () => attachSessionSandbox(session, { sandbox, sourceControl: async () => storage });
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    await new SessionRetirementCoordinator({ sandbox }).retireSession({
+      sourceControl: storage,
+      orgId: 'org-1',
+      sessionId: session.sessionId,
+      deleteSession: false,
+    });
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    expect(calls).toEqual(['start:vm-1:required', 'stop:vm-1', 'start:vm-1:required']);
+    expect(sandbox.create.mock.results[0]!.value.stop).not.toHaveBeenCalled();
+  });
 
   it('destroys a deleted session VM this process never attached to', async () => {
     const storage = new SourceControlStorageInMemory();
@@ -596,6 +668,42 @@ describe('SessionRetirementCoordinator.recreateSessionSandbox', () => {
   ) {
     return coordinator.recreateSessionSandbox({ sourceControl: storage, orgId: 'org-1', sessionId });
   }
+
+  describe('on a local sandbox, whose disk outlives the destroy', () => {
+    async function localSession(start: boolean) {
+      const storage = new SourceControlStorageInMemory();
+      const session = await seedStartedSession(storage);
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-recreate-'));
+      onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+      const sandbox = new LocalSandbox({ workingDirectory: dir });
+      getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+      if (start) await sandbox._start();
+      const markers = path.join(dir, '.mastra-sandbox/session-failed');
+      await fs.mkdir(markers, { recursive: true });
+      await fs.writeFile(path.join(markers, 'a'.repeat(64)), '');
+      return { storage, session, sandbox, markers };
+    }
+
+    it('removes the failure markers of a running sandbox', async () => {
+      const { storage, session, markers } = await localSession(true);
+
+      await expect(recreate(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('recreated');
+
+      await expect(fs.stat(markers)).rejects.toThrow();
+    });
+
+    it('runs no command in a sandbox that is not running', async () => {
+      const { storage, session, sandbox, markers } = await localSession(false);
+      const executeCommand = vi.spyOn(sandbox, 'executeCommand');
+
+      await expect(recreate(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('recreated');
+
+      expect(executeCommand).not.toHaveBeenCalled();
+      await expect(fs.stat(markers)).resolves.toBeDefined();
+      // The next start drops them instead.
+      expect(takeFailedSetupMarkerDrop(session.id)).toBe(true);
+    });
+  });
 
   it('destroys a never-started detached instance through its own destroy(), not the no-op lifecycle wrapper', async () => {
     const storage = new SourceControlStorageInMemory();
@@ -1016,6 +1124,71 @@ describe('SessionRetirementCoordinator.resetSessionSandbox', () => {
 
     expect((await sandbox.executeCommand()).stdout).toBe('vm-new-1');
     expect(setups).toEqual(['vm-old', 'vm-new-1']);
+  });
+
+  it('drops a read-only attachment to the VM it replaces', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const entry = getSessionSandbox(session.id, 'acme/mastra', () => new VmSandbox({ vmId: 'vm-old' }));
+    entry.workdir = '/workspace/mastra';
+    const calls: string[] = [];
+    const attachable = attachableFactorySandbox(calls);
+    // Built after the instance, so constructing it did not drop the attachment.
+    // The row as read before the reset, still naming the old VM, as a read in flight holds it.
+    const before = { ...session };
+    const attach = () => attachSessionSandbox(before, { sandbox: attachable, sourceControl: async () => storage });
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    await expect(reset(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('reset');
+    // A kept attachment would answer from the old VM without a new start.
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    expect(calls).toEqual(['start:vm-old:required', 'start:vm-old:required']);
+  });
+
+  it('does not report the VM the user asked for as a replacement', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    getSessionSandbox(session.id, 'acme/mastra', () => new VmSandbox({ vmId: 'vm-old' }));
+    seedSessionSandboxVmId(session.id, 'vm-old');
+
+    await expect(reset(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('reset');
+
+    // The start wrapper announces a replacement only when a previous VM id is known.
+    expect(swapSessionSandboxVmId(session.id, 'vm-new-1')).toBeNull();
+  });
+
+  it('runs no command in a remote VM before resetting it, since a hung VM would hold the reset', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const sandbox = new VmSandbox({ vmId: 'vm-old' });
+    const entry = getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+    entry.workdir = '/workspace/mastra';
+    await sandbox.executeCommand();
+    const executeCommand = vi.spyOn(sandbox, 'executeCommand');
+
+    await expect(reset(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('reset');
+
+    expect(sandbox.deleted).toEqual(['vm-old']);
+    expect(executeCommand).not.toHaveBeenCalled();
+  });
+
+  it('removes the failure markers of a local sandbox, whose disk outlives the reset', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-reset-'));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const sandbox = new LocalSandbox({ workingDirectory: dir });
+    getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+    await sandbox._start();
+    const markers = path.join(dir, '.mastra-sandbox/session-failed');
+    await fs.mkdir(markers, { recursive: true });
+    await fs.writeFile(path.join(markers, 'a'.repeat(64)), '');
+
+    await expect(reset(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('reset');
+
+    await expect(fs.stat(markers)).rejects.toThrow();
+    await expect(fs.stat(path.join(dir, '.mastra-sandbox'))).resolves.toBeDefined();
   });
 
   it('replaces a VM whose start hook failed', async () => {

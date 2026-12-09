@@ -70,7 +70,7 @@ export function FileFinderResults({ workspacePath, finder, changes }: FileFinder
   if (index.data && !index.data.available) {
     return (
       <Centered>
-        <WakeSandbox workspacePath={workspacePath} />
+        <WakeSandbox workspacePath={workspacePath} reason={index.data.reason} />
       </Centered>
     );
   }

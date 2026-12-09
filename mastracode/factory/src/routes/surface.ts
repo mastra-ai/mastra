@@ -970,6 +970,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
         sessions: sourceControlSessions,
         controller: deps.controller,
         ...(deps.factoryReady ? { workItems: deps.domains.workItems } : {}),
+        ...(deps.sandbox ? { sandbox: deps.sandbox } : {}),
+        projects: deps.domains.projects,
       },
     }),
     ...new ConfigRoutes({

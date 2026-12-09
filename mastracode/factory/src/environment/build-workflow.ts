@@ -19,6 +19,7 @@ import {
   runEnvironmentBuild,
 } from './build.js';
 import type { EnvironmentBuildDeps, EnvironmentBuildOutcome } from './build.js';
+import { recordBuildRepositoryResults } from './repository-results.js';
 import { resolveProjectEnvironment } from './session-environment.js';
 
 export const ENVIRONMENT_BUILD_WORKFLOW_ID = 'factory-environment-build';
@@ -139,17 +140,39 @@ export async function checkEnvironmentBuild(
 ): Promise<EnvironmentBuildWorkflowResult | { status: 'pending' }> {
   const builds = deps.sandbox?.builds;
   const project = await deps.projects.getById({ id: projectId });
-  if (!builds || !deps.sourceControl || !project) return { ...started, status: 'unknown' };
-  const environment = await resolveProjectEnvironment(deps.sourceControl.storage, project);
+  const sourceControl = deps.sourceControl;
+  if (!builds || !sourceControl || !project) return { ...started, status: 'unknown' };
+  const environment = await resolveProjectEnvironment(sourceControl.storage, project);
   const { ctx } = await environmentBuildContextWithEnv(
     project,
     environment,
     heads,
-    deps.sourceControl.versionControl,
+    sourceControl.versionControl,
     deps.sandboxEnvs,
   );
+  // Badges come from the steps that ran in this build; reading them never changes the build's outcome.
+  const recordRepositories = async () => {
+    try {
+      await recordBuildRepositoryResults({
+        builds,
+        ctx,
+        settings: environment.settings,
+        buildId: started.buildId,
+        orgId: project.orgId,
+        environment,
+        storage: sourceControl.storage,
+      });
+    } catch (error) {
+      deps.logger?.info('environment build repository results not recorded', {
+        factoryProjectId: project.id,
+        buildId: started.buildId,
+        reason: maskSandboxEnvValues(errorReason(error), ctx.buildEnv),
+      });
+    }
+  };
   try {
     const build = await builds.get(ctx, environment.settings, started.buildId);
+    if (build.status === 'ready' || build.status === 'failed') await recordRepositories();
     if (build.status === 'ready') {
       const templateId = build.templateId ?? started.templateId ?? started.buildId;
       const pinned = await deps.projects.pinActiveTemplate({

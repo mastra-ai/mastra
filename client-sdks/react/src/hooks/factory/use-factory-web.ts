@@ -293,6 +293,7 @@ export function useConnectMastraGateway() {
 /** A payment finished in another tab lands in the balance when the user comes back. */
 export function mastraGatewayCreditsQueryOptions(
   web: FactoryWeb,
+  factoryProjectId?: string,
 ): UseQueryOptions<
   MastraGatewayCredits,
   Error,
@@ -300,14 +301,15 @@ export function mastraGatewayCreditsQueryOptions(
   ReturnType<typeof factoryWebKeys.mastraGatewayCredits>
 > {
   return queryOptions({
-    queryKey: factoryWebKeys.mastraGatewayCredits(),
-    queryFn: () => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER),
+    queryKey: factoryWebKeys.mastraGatewayCredits(factoryProjectId),
+    queryFn: ({ signal }) => web.providerCredits(MASTRA_GATEWAY_CATALOG_PROVIDER, { signal, factoryProjectId }),
     refetchOnWindowFocus: 'always',
   });
 }
 
-export function useMastraGatewayCreditsQuery() {
-  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb()));
+/** A Factory's session passes its project, so the credits are those of the key its runs use. */
+export function useMastraGatewayCreditsQuery(factoryProjectId?: string) {
+  return useQuery(mastraGatewayCreditsQueryOptions(useFactoryWeb(), factoryProjectId));
 }
 
 export interface RemoveProviderKeyArgs {
