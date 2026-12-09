@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { buildSetupPrompt } from './build-setup-prompt'
-import type { ConnectMode, Family } from './families'
+import type { ConnectMode, Family, ProjectMode } from './families'
 
 const MD_URL = 'https://mastra.ai/integrations/vectors/pinecone.md'
 
-function build(family: Family, connect: ConnectMode = 'none', product = 'Acme') {
-  return buildSetupPrompt({ product, mdUrl: MD_URL, family, connect })
+function build(family: Family, connect: ConnectMode = 'none', product = 'Acme', project: ProjectMode = 'existing') {
+  return buildSetupPrompt({ product, mdUrl: MD_URL, family, connect, project })
 }
 
 function stepNumbers(paragraphs: string[]): number[] {
@@ -50,18 +50,33 @@ describe('buildSetupPrompt', () => {
       'connect',
     ]
     for (const family of families) {
-      for (const connect of ['none', 'additive', 'alternative', 'only'] as const) {
-        const text = buildSetupPrompt({ product: 'Acme', mdUrl: MD_URL, family, connect }).join('\n')
+      for (const [connect, project] of [
+        ['none', 'existing'],
+        ['additive', 'existing'],
+        ['alternative', 'existing'],
+        ['only', 'existing'],
+        ['none', 'new'],
+        ['additive', 'new'],
+      ] as const) {
+        const text = buildSetupPrompt({ product: 'Acme', mdUrl: MD_URL, family, connect, project }).join('\n')
         expect(text).not.toMatch(
           /mastra init|mastra@latest init|create mastra|create-mastra|scaffolding commands such as|--llm|Ask me for the values|ask me for a valid token|Don't pick `mastra`/,
         )
-        expect(text).toContain('https://mastra.ai/docs.md')
+        if (project === 'new') expect(text).not.toContain('https://mastra.ai/docs.md')
+        else expect(text).toContain('https://mastra.ai/docs.md')
         expect(text).toContain('print a secret')
         expect(text).toContain("Don't ask me to paste credentials into the chat")
         expect(text).toContain('MASTRA_GATEWAY_API_KEY')
         if (connect === 'additive' || connect === 'alternative') expect(text).toMatch(/recommend (it to me|Connect)/i)
       }
     }
+  })
+
+  it('lets guides that create their own project create it, without the getting started link', () => {
+    const paragraphs = build('agentic-ui', 'none', 'Assistant UI', 'new')
+    expect(paragraphs[0]).toBe('Set up Assistant UI with Mastra.')
+    expect(paragraphs[3]).toMatch(/^1\. This guide creates the project it uses\./)
+    expect(stepNumbers(build('deploy', 'additive', 'Render', 'new'))).toEqual([1, 2, 3, 4, 5, 6])
   })
 
   it('frames framework pages as adding Mastra to the app, not stopping without a Mastra project', () => {
@@ -299,6 +314,22 @@ describe('buildSetupPrompt', () => {
         "4. List the environment variables the guide needs that aren't set in .env yet, and ask me to add them to .env myself. Don't ask me to paste credentials into the chat, and never invent values. Wait until I confirm before continuing. If the project has no model provider key yet, suggest Mastra Gateway: one \`MASTRA_GATEWAY_API_KEY\` calls OpenAI, Anthropic, Google, and other providers through \`mastra/<provider>/<model>\` model IDs. It only needs one API key from the Mastra platform: https://mastra.ai/docs/mastra-platform/gateway/quickstart.md",
         "5. Register the auth provider under \`server.auth\` on the \`Mastra\` instance, as the guide shows.",
         "6. Verify the setup as the guide's verification section describes. Run the guide's verification step: confirm a request to a protected route such as /api/agents without credentials is rejected. Then ask me to send the same request with a valid token myself and tell you whether it succeeds.",
+        "Only make the changes the guide describes, adapted to the existing code. When you're done, list the files you changed and tell me how to check the result.",
+      ]
+    `)
+  })
+
+  it('new project (agentic-ui)', () => {
+    expect(build('agentic-ui', 'none', 'Assistant UI', 'new')).toMatchInlineSnapshot(`
+      [
+        "Set up Assistant UI with Mastra.",
+        "Read this guide first and follow it: https://mastra.ai/integrations/vectors/pinecone.md",
+        "If a command would prompt for input, open a browser sign-in, or print a secret such as an access token, ask me to run it myself.",
+        "1. This guide creates the project it uses. If I already have a Mastra project, ask me whether to add Assistant UI to it, adapting the guide's steps to the existing code, or to create the project the guide describes, and wait for my answer. When creating the project, run the guide's setup commands with the flags it shows.",
+        "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
+        "3. List the environment variables the guide needs that aren't set in .env yet, and ask me to add them to .env myself. Don't ask me to paste credentials into the chat, and never invent values. Wait until I confirm before continuing. If the project has no model provider key yet, suggest Mastra Gateway: one \`MASTRA_GATEWAY_API_KEY\` calls OpenAI, Anthropic, Google, and other providers through \`mastra/<provider>/<model>\` model IDs. It only needs one API key from the Mastra platform: https://mastra.ai/docs/mastra-platform/gateway/quickstart.md",
+        "4. Wire the UI to the Mastra agent as the guide shows.",
+        "5. Verify the setup as the guide's verification section describes. Typically: run the app and confirm agent responses stream into the UI.",
         "Only make the changes the guide describes, adapted to the existing code. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)

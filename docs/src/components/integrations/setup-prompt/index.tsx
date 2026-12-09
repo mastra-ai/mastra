@@ -2,7 +2,7 @@ import { useDoc } from '@docusaurus/plugin-content-docs/client'
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext'
 import { CopyPrompt } from '@site/src/components/copy-prompt'
 import { buildSetupPrompt } from './build-setup-prompt'
-import { connectMode, familyFor, integrationDirectory, productName, shouldRender } from './families'
+import { connectMode, familyFor, integrationDirectory, productName, projectMode, shouldRender } from './families'
 
 export function SetupPrompt() {
   const { metadata, frontMatter } = useDoc()
@@ -24,6 +24,7 @@ export function SetupPrompt() {
     mdUrl: `${siteConfig.url}${permalink}.md`,
     family,
     connect: mode,
+    project: projectMode(setupPrompt),
   })
 
   return (

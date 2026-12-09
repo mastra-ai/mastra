@@ -14,6 +14,8 @@ export type Family =
 
 export type ConnectMode = 'none' | 'additive' | 'alternative' | 'only'
 
+export type ProjectMode = 'existing' | 'new'
+
 export const FAMILY_BY_DIRECTORY: Record<string, Family> = {
   frameworks: 'framework',
   'agentic-ui': 'agentic-ui',
@@ -40,6 +42,12 @@ export function connectMode(setupPrompt: unknown): ConnectMode {
   if (typeof setupPrompt !== 'object' || setupPrompt === null || !('connect' in setupPrompt)) return 'none'
   const { connect } = setupPrompt
   return connect === 'only' || connect === 'additive' || connect === 'alternative' ? connect : 'none'
+}
+
+/** Reads `setup_prompt: { project: new }` from frontmatter, for guides that create their own Mastra project. */
+export function projectMode(setupPrompt: unknown): ProjectMode {
+  if (typeof setupPrompt !== 'object' || setupPrompt === null || !('project' in setupPrompt)) return 'existing'
+  return setupPrompt.project === 'new' ? 'new' : 'existing'
 }
 
 /** Returns the directory segment after `/integrations/`, or `null` for the root. */

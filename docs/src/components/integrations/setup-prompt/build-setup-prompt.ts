@@ -1,4 +1,4 @@
-import type { ConnectMode, Family } from './families'
+import type { ConnectMode, Family, ProjectMode } from './families'
 
 interface FamilyLines {
   register: string
@@ -119,19 +119,24 @@ export function buildSetupPrompt(input: {
   mdUrl: string
   family: Family
   connect: ConnectMode
+  project?: ProjectMode
 }): string[] {
-  const { product, mdUrl, family, connect } = input
+  const { product, mdUrl, family, connect, project = 'existing' } = input
   const lines = familyLines(family, product)
 
   const steps = [
-    family === 'framework'
-      ? `Find the ${product} app and check whether it already uses Mastra: a package.json with Mastra dependencies and a file that creates the \`Mastra\` instance (usually src/mastra/index.ts). ` +
-        "If it doesn't, add Mastra to the app yourself by making the changes the guide's setup steps produce, instead of running scaffolding commands. " +
-        `The getting started guide at ${GETTING_STARTED_URL} shows what a Mastra project contains.`
-      : 'Find the Mastra project: a package.json with Mastra dependencies and the file that creates the `Mastra` instance (usually src/mastra/index.ts). ' +
-        `Read it and the agents, and work out what to change to add ${product} to the existing code. ` +
-        'Make the edits yourself instead of running scaffolding commands. ' +
-        `If there's no Mastra project yet, stop and point me to the getting started guide at ${GETTING_STARTED_URL}.`,
+    project === 'new'
+      ? 'This guide creates the project it uses. If I already have a Mastra project, ask me whether to add ' +
+        `${product} to it, adapting the guide's steps to the existing code, or to create the project the guide describes, and wait for my answer. ` +
+        "When creating the project, run the guide's setup commands with the flags it shows."
+      : family === 'framework'
+        ? `Find the ${product} app and check whether it already uses Mastra: a package.json with Mastra dependencies and a file that creates the \`Mastra\` instance (usually src/mastra/index.ts). ` +
+          "If it doesn't, add Mastra to the app yourself by making the changes the guide's setup steps produce, instead of running scaffolding commands. " +
+          `The getting started guide at ${GETTING_STARTED_URL} shows what a Mastra project contains.`
+        : 'Find the Mastra project: a package.json with Mastra dependencies and the file that creates the `Mastra` instance (usually src/mastra/index.ts). ' +
+          `Read it and the agents, and work out what to change to add ${product} to the existing code. ` +
+          'Make the edits yourself instead of running scaffolding commands. ' +
+          `If there's no Mastra project yet, stop and point me to the getting started guide at ${GETTING_STARTED_URL}.`,
     ...(connect === 'none' ? [] : [CONNECT_TEXT[connect]]),
     "Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
     "List the environment variables the guide needs that aren't set in .env yet, and ask me to add them to .env myself. " +
@@ -145,7 +150,11 @@ export function buildSetupPrompt(input: {
   ]
 
   return [
-    family === 'framework' ? `Add Mastra to my ${product} app.` : `Add ${product} to my Mastra project.`,
+    project === 'new'
+      ? `Set up ${product} with Mastra.`
+      : family === 'framework'
+        ? `Add Mastra to my ${product} app.`
+        : `Add ${product} to my Mastra project.`,
     `Read this guide first and follow it: ${mdUrl}`,
     'If a command would prompt for input, open a browser sign-in, or print a secret such as an access token, ask me to run it myself.',
     ...steps.map((step, index) => `${index + 1}. ${step}`),

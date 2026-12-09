@@ -76,7 +76,7 @@ Compare new and edited pages against the gold standard for their category.
 
 ## Setup prompt
 
-Every integration page, unless it opts out, shows a generated "Copy prompt" callout before its first H2, after the intro and any callouts that precede the first section. Users paste the prompt into a coding agent, which reads the page's `.md` twin and follows it to add the integration to the user's existing Mastra project. For a project that doesn't exist yet, the prompt points to the getting started guide at `https://mastra.ai/docs.md` instead of scaffolding one. Framework pages are the exception: their prompt asks to add Mastra to the user's existing app. That only works when the page meets the [setup checklist](#setup-checklist).
+Every integration page, unless it opts out, shows a generated "Copy prompt" callout before its first H2, after the intro and any callouts that precede the first section. Users paste the prompt into a coding agent, which reads the page's `.md` twin and follows it to add the integration to the user's existing Mastra project. For a project that doesn't exist yet, the prompt points to the getting started guide at `https://mastra.ai/docs.md` instead of scaffolding one. Framework pages ask to add Mastra to the user's existing app instead, and pages that set `setup_prompt.project: new` follow their own project setup. That only works when the page meets the [setup checklist](#setup-checklist).
 
 - The remark plugin in `docs/src/plugins/remark-setup-prompt/` inserts `<SetupPrompt />` before the first H2 (directly after the H1 on a page without an H2). Keep the intro and any warnings a reader needs before starting above the first H2. It runs on the integrations docs instance only and skips `integrations/index.mdx`.
 - `docs/src/components/integrations/setup-prompt/` builds the text. `families.ts` maps each integrations directory to a template family, and `build-setup-prompt.ts` holds each family's registration and verification steps.
@@ -99,7 +99,14 @@ Every integration page, unless it opts out, shows a generated "Copy prompt" call
 - Except on Connect-generated pages, the last step tells the agent to follow the page's verification section and only gives the family's usual check as a hint. Keep the verification section specific to the integration, for example the speech-to-text call for a provider that only transcribes.
 - The prompt tells the agent to hand the user any command that prompts for input, opens a browser sign-in, or prints a secret such as `mastra auth tokens create`.
 - Don't hand-write prompts or `CopyPrompt` blocks on integration pages. Change the family text in `build-setup-prompt.ts` instead.
-- Set `setup_prompt: false` in the frontmatter only for a page that isn't a setup guide, such as a page that only links elsewhere. Don't combine it with `setup_prompt.connect`.
+- Set `setup_prompt.project: new` on a page whose own setup creates the Mastra project it uses, for example with `npm create mastra` or a separate app scaffold. The prompt then asks the user whether to add the integration to an existing Mastra project or create the one the guide describes, and doesn't point to the getting started guide. `families.test.ts` pins these pages, so update its list when you add one.
+
+  ```yaml
+  setup_prompt:
+    project: new
+  ```
+
+- Set `setup_prompt: false` in the frontmatter only for a page that isn't a setup guide, such as a page that only links elsewhere. Don't combine it with `setup_prompt.connect` or `setup_prompt.project`.
 
 ## Integration categories
 
