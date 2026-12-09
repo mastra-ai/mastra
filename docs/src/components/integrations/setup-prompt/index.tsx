@@ -5,15 +5,12 @@ import { buildSetupPrompt } from './build-setup-prompt'
 import { connectMode, familyFor, integrationDirectory, productName, shouldRender } from './families'
 
 export function SetupPrompt() {
-  const { metadata, frontMatter, toc } = useDoc()
+  const { metadata, frontMatter } = useDoc()
   const { siteConfig } = useDocusaurusContext()
 
   const permalink = metadata.permalink.replace(/\/$/, '')
   const setupPrompt = 'setup_prompt' in frontMatter ? frontMatter.setup_prompt : undefined
-  const mode = connectMode(
-    toc.filter(item => item.level === 2).map(item => item.id),
-    setupPrompt,
-  )
+  const mode = connectMode(setupPrompt)
   const family = familyFor(permalink, mode)
 
   if (!family || !shouldRender({ setupPrompt, family })) {

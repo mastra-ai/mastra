@@ -35,23 +35,11 @@ export const FAMILY_BY_DIRECTORY: Record<string, Family> = {
   other: 'connect',
 }
 
-export type DeclaredConnectMode = 'additive' | 'alternative'
-
-/** Reads `setup_prompt: { connect: additive | alternative }` from frontmatter. */
-export function declaredConnectMode(setupPrompt: unknown): DeclaredConnectMode | null {
-  if (typeof setupPrompt !== 'object' || setupPrompt === null || !('connect' in setupPrompt)) return null
+/** Reads `setup_prompt: { connect: only | additive | alternative }` from frontmatter. */
+export function connectMode(setupPrompt: unknown): ConnectMode {
+  if (typeof setupPrompt !== 'object' || setupPrompt === null || !('connect' in setupPrompt)) return 'none'
   const { connect } = setupPrompt
-  return connect === 'additive' || connect === 'alternative' ? connect : null
-}
-
-/**
- * Decides how the prompt handles Mastra Connect. Handwritten pages declare it in frontmatter;
- * Connect-generated pages are recognized by their single `## Connect` H2.
- */
-export function connectMode(h2Ids: string[], setupPrompt?: unknown): ConnectMode {
-  const declared = declaredConnectMode(setupPrompt)
-  if (declared) return declared
-  return h2Ids.length === 1 && h2Ids[0] === 'connect' ? 'only' : 'none'
+  return connect === 'only' || connect === 'additive' || connect === 'alternative' ? connect : 'none'
 }
 
 /** Returns the directory segment after `/integrations/`, or `null` for the root. */

@@ -81,14 +81,14 @@ Every integration page, unless it opts out, shows a generated "Copy prompt" call
 - The remark plugin in `docs/src/plugins/remark-setup-prompt/` inserts `<SetupPrompt />` after the H1. It runs on the integrations docs instance only and skips `integrations/index.mdx`.
 - `docs/src/components/integrations/setup-prompt/` builds the text. `families.ts` maps each integrations directory to a template family, and `build-setup-prompt.ts` holds each family's registration and verification steps.
 - The product name is the part of the frontmatter `title` before `|`.
-- A Connect-generated page, whose only H2 is `## Connect`, uses the `connect` family.
-- A handwritten page with a `## Connect` section declares how Connect relates to the rest of the page in frontmatter. A Vitest corpus test fails if a page with `## Connect` doesn't declare it, if a page without `## Connect` does, or if the value isn't one of the two below:
+- Every page with a `## Connect` section declares how Connect relates to the rest of the page in frontmatter. The Connect generator writes it on generated pages, and authors write it on handwritten ones. A Vitest corpus test fails if a page with `## Connect` doesn't declare it, if a page without `## Connect` does, or if the value isn't one of the three below:
 
   ```yaml
   setup_prompt:
-    connect: alternative # or: additive
+    connect: alternative # or: additive, only
   ```
 
+  - `only`: Connect is the whole setup. Connect-generated pages use it, and the prompt uses the `connect` family. `families.test.ts` pins the mode of every handwritten Connect page, so update its map when you add or change one.
   - `alternative`: the page offers Connect and its own setup (for example `## Connect` and `## Self-managed setup`) as two ways to set up the same integration, and the user picks one. Connect may cover more than the self-managed path, as on Slack, where Connect sets up tools and chat but the self-managed setup covers chat only. The prompt has the agent explain what each covers, as the page states it, and follow only the sections the user chooses. State on the page what each path covers.
   - `additive`: Connect adds a capability with a different purpose on top of the page's own setup, such as agent tools next to a storage adapter, exporter, or voice provider. The prompt asks whether the user wants it too.
 
