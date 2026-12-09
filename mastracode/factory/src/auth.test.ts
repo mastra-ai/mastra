@@ -829,6 +829,55 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
     const viewer = pinnedFactory(() => Response.json({ organizations: [{ id: 'org_pinned', role: 'viewer' }] }));
     expect((await viewer.request('POST')).status).toBe(403);
   });
+
+  it("caps a factory:write key by its owner's role, as Platform's verify names it", async () => {
+    const keyFactory = (ownerRole?: string) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (!url.endsWith('/auth/verify')) return new Response(null, { status: 404 });
+          // Platform's verify answer for a scoped key: every key is a `member`.
+          return Response.json({
+            user: { id: 'key_1', email: null, firstName: 'CI', lastName: null },
+            organizationId: 'org_1',
+            authType: 'api-key',
+            role: 'member',
+            permissions: ['factory:write'],
+            permissionsScoped: true,
+            memberOrgIds: ['org_1'],
+            apiKey: {
+              id: 'key_1',
+              scope: { projects: '*', permissions: ['factory:write'] },
+              ...(ownerRole ? { ownerRole } : {}),
+            },
+          });
+        }),
+      );
+      const app = new Hono();
+      mountFactoryAuth(app, { provider: new MastraAuthStudio({ sharedApiUrl: 'http://localhost:3010/v1' }) });
+      app.patch('/web/factory/projects/p1', c => c.json({ ok: true }));
+      app.post('/web/factory/projects/p1/work-items', c => c.json({ ok: true }));
+      return (method: string, path: string) =>
+        app.request(path, { method, headers: { Accept: 'application/json', Authorization: 'Bearer sk_factory' } });
+    };
+
+    const adminKey = keyFactory('admin');
+    expect((await adminKey('PATCH', '/web/factory/projects/p1')).status).toBe(200);
+
+    for (const ownerRole of ['member', undefined]) {
+      const key = keyFactory(ownerRole);
+      const refused = await key('PATCH', '/web/factory/projects/p1');
+      expect(refused.status, `owner ${ownerRole}`).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: 'organization_admin_required' });
+      expect((await key('POST', '/web/factory/projects/p1/work-items')).status).toBe(200);
+    }
+
+    const viewerKey = keyFactory('viewer');
+    expect(await (await viewerKey('POST', '/web/factory/projects/p1/work-items')).json()).toMatchObject({
+      error: 'read_only',
+    });
+  });
 });
 
 describe('mountFactoryAuth /auth routes (enabled)', () => {

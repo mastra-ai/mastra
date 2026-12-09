@@ -28,6 +28,7 @@ describe('factoryAccess', () => {
       // A key can't do more than the person who made it.
       expect(factoryAccess({ apiKeyPermissions: permissions, roles: ['admin'] })).toBe('admin');
       expect(factoryAccess({ apiKeyPermissions: permissions, roles: ['owner'] })).toBe('admin');
+      expect(factoryAccess({ apiKeyPermissions: permissions, roles: ['viewer'] })).toBe('read');
     }
     expect(factoryAccess({ apiKeyPermissions: ['factory:read'], roles: ['owner'] })).toBe('read');
   });

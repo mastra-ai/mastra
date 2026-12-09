@@ -3094,23 +3094,21 @@ describe('MastraFactory.prepare', () => {
   });
 
   it("keeps the Factory's settings to admins and their factory:write keys, and its work to everyone who writes", async () => {
+    const platformKey = (id: string, ownerRole: string) => ({
+      id,
+      organizationId: 'org_1',
+      role: 'member',
+      apiKey: { id, scope: { projects: '*', permissions: ['factory:write'] }, ownerRole },
+    });
     const users: Record<string, object> = {
       member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
       admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
       owner: { id: 'user_o', organizationId: 'org_1', role: 'owner' },
-      // A key can't do more than the person who made it.
-      adminKey: {
-        id: 'key_a',
-        organizationId: 'org_1',
-        role: 'admin',
-        apiKey: { scope: { permissions: ['factory:write'] } },
-      },
-      memberKey: {
-        id: 'key_m',
-        organizationId: 'org_1',
-        role: 'member',
-        apiKey: { scope: { permissions: ['factory:write'] } },
-      },
+      // A key can't do more than the person who made it. Platform calls every
+      // key a `member` and names the owner's role on the key.
+      adminKey: platformKey('key_a', 'admin'),
+      memberKey: platformKey('key_m', 'member'),
+      viewerKey: platformKey('key_v', 'viewer'),
     };
     const config = await prepareFactory({
       storage: fakeStorage(),
@@ -3152,6 +3150,14 @@ describe('MastraFactory.prepare', () => {
     for (const token of ['member', 'memberKey']) {
       expect((await call(token, 'POST', '/web/factory/projects/p1/work-items', { title: 'x' })).status).not.toBe(403);
     }
+    // A viewer's factory:write key only reads, as they do.
+    const viewerKeyWrite = await call('viewerKey', 'POST', '/web/factory/projects/p1/work-items', { title: 'x' });
+    expect(viewerKeyWrite.status).toBe(403);
+    expect(await viewerKeyWrite.json()).toMatchObject({ error: 'read_only' });
+    const viewerKeyRead = await app.request('http://localhost/web/factory/projects/p1/work-items', {
+      headers: { Authorization: 'Bearer viewerKey' },
+    });
+    expect(viewerKeyRead.status).not.toBe(403);
   });
 
   it("keeps read-only callers off the built-in MCP server, integration connects, and the Factory's config", async () => {

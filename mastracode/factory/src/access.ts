@@ -8,9 +8,10 @@
  *   integration settings).
  * `null` means the caller may not use the Factory at all.
  *
- * A Platform API key gets what its scope grants: `factory:read` reads,
- * `factory:write` is a master key. A key whose scope grants neither, or that has
- * no scope, is refused.
+ * A Platform API key gets what its scope grants, up to what the person who made
+ * it may do now: `factory:read` reads; `factory:write` writes, and an admin's
+ * is a master key that also administers. A key whose scope grants neither, or
+ * that has no scope, is refused.
  *
  * A person gets what their role in the org they act in allows: `viewer` reads,
  * `admin` and `owner` administer, any other role writes. When the sign-in
@@ -22,7 +23,7 @@ export type FactoryAccess = 'read' | 'write' | 'admin';
 
 /** The parts of a signed-in caller that decide their access. */
 export interface FactoryAccessSubject {
-  /** The caller's roles in the org they act in; absent when they aren't known. */
+  /** The caller's roles in the org they act in (for a key, its owner's); absent when they aren't known. */
   roles?: string[];
   /** Whether the sign-in reports roles, so an absent role means it couldn't tell. */
   rolesReported?: boolean;
@@ -35,9 +36,13 @@ const ADMIN_ROLES = new Set(['admin', 'owner']);
 export function factoryAccess(subject: FactoryAccessSubject): FactoryAccess | null {
   const key = subject.apiKeyPermissions;
   if (key) {
-    // A key can't do more than the person who made it: `factory:write` administers only for an admin.
-    if (grantsAny(key, ['factory:write']))
-      return subject.roles?.some(role => ADMIN_ROLES.has(role)) ? 'admin' : 'write';
+    // A key can't do more than the person who made it: `factory:write`
+    // administers for an admin, and only reads for a viewer.
+    const owner = subject.roles ?? [];
+    if (grantsAny(key, ['factory:write'])) {
+      if (owner.some(role => ADMIN_ROLES.has(role))) return 'admin';
+      return owner.length && owner.every(role => role === 'viewer') ? 'read' : 'write';
+    }
     if (grantsAny(key, ['factory:read'])) return 'read';
     return null;
   }

@@ -128,6 +128,17 @@ describe.each(['/v1', '/customer-cloud/v1'])('scoped key verifier contract at %s
     expect(await authenticate(provider('project-x', path))).toBeNull();
   });
 
+  it("carries the key owner's role on the key without granting it", async () => {
+    const scope = { projects: ['project-x'], permissions: ['agents:execute'] };
+    body = { ...identity, role: 'member', apiKey: { id: 'key-1', scope, ownerRole: 'admin' } };
+    const user = await authenticate(provider('project-x', path));
+    expect(user?.apiKey).toEqual({ id: 'key-1', scope, ownerRole: 'admin' });
+    expect(await rbac.getPermissions(user!)).toEqual(['agents:execute']);
+
+    body = { ...identity, apiKey: { id: 'key-1', scope, ownerRole: 7 } };
+    expect(await authenticate(provider('project-x', path), 'sk_test_bad_owner')).toBeNull();
+  });
+
   it.each([
     ['a scope without its permission list', { apiKey: { id: 'key-1', scope: { projects: ['project-x'] } } }],
     [

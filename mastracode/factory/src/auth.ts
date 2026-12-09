@@ -285,8 +285,12 @@ function toFactoryAuthUser(result: unknown): FactoryAuthUser | null {
     : [];
   const organizationMembershipIds = [...new Set([...membershipOrganizationIds, ...memberOrgIds])];
   const organizationId = typeof flat.organizationId === 'string' ? flat.organizationId : undefined;
-  const organizationRoles = userOrganizationRoles(flat, organizationId);
   const apiKeyPermissions = platformApiKeyPermissions(flat.apiKey);
+  // A key's `role` is Platform's stand-in for every key, not anyone's role; the
+  // role that caps it is its owner's, which Platform names on the key.
+  const organizationRoles = apiKeyPermissions
+    ? platformApiKeyOwnerRoles(flat.apiKey, organizationId)
+    : userOrganizationRoles(flat, organizationId);
   return {
     id,
     workosId,
@@ -379,9 +383,9 @@ async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, us
   const subject = factoryAccessSubject(user);
   const access = factoryAccess(subject);
   if (access === 'admin') return true;
-  // A person whose sign-in reports roles has none higher; a writing key or a
-  // sign-in without roles is an admin only when the provider says its owner is.
-  if (access !== 'write' || (subject.rolesReported && !subject.apiKeyPermissions)) return false;
+  // A caller whose role is known (a person's, or the owner's Platform names on a
+  // key) has none higher; otherwise the provider decides who's an admin.
+  if (access !== 'write' || subject.rolesReported) return false;
   const organizationId = user.organizationId;
   const userId = getFactoryAuthUserId(user);
   if (!organizationId || !userId || !provider || !isOrganizationsProvider(provider)) return false;
@@ -404,6 +408,12 @@ function platformApiKeyPermissions(apiKey: unknown): string[] | undefined {
   const permissions = (scope as { permissions?: unknown }).permissions;
   if (!Array.isArray(permissions)) return [];
   return permissions.filter((permission): permission is string => typeof permission === 'string');
+}
+
+/** The role in the key's org of the member who made a Platform API key, when Platform names one. */
+function platformApiKeyOwnerRoles(apiKey: unknown, organizationId: string | undefined) {
+  const ownerRole = (apiKey as { ownerRole?: unknown }).ownerRole;
+  return organizationId && typeof ownerRole === 'string' && ownerRole ? { [organizationId]: [ownerRole] } : undefined;
 }
 
 export interface FactoryAuthOptions {

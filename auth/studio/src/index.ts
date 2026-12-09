@@ -22,6 +22,13 @@ export interface StudioApiKey {
     projects?: '*' | string[];
     permissions: string[];
   } | null;
+  /**
+   * The role, in the key's organization, of the member who made the key, read
+   * when the key was verified. Absent for keys bound to no member and from older
+   * Platform versions. Lets a service cap the key by its owner; it is not the
+   * caller's `role`.
+   */
+  ownerRole?: string;
 }
 
 export interface StudioUser extends EEUser {
@@ -196,6 +203,7 @@ function isStudioApiKey(value: unknown): value is StudioApiKey {
   if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string' || !('scope' in value)) {
     return false;
   }
+  if ('ownerRole' in value && value.ownerRole !== undefined && typeof value.ownerRole !== 'string') return false;
   const scope = value.scope;
   if (scope === null) return true;
   if (!scope || typeof scope !== 'object' || Array.isArray(scope)) return false;

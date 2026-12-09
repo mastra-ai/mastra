@@ -405,16 +405,19 @@ describe('Factory route auth admin checks', () => {
     };
   }
 
-  it("makes an admin's factory:write key an admin, a member's one only when the provider says so, and a factory:read key never", async () => {
-    const key = (permissions: string[], role = 'member') => ({
+  it('caps a key by the owner role Platform names on it, and asks the provider only when it names none', async () => {
+    // Platform calls every key a `member`; the owner's role rides on the key.
+    const key = (permissions: string[], ownerRole?: string) => ({
       id: 'key_1',
       organizationId: 'org_1',
-      role,
-      apiKey: { id: 'key_1', scope: { permissions } },
+      role: 'member',
+      apiKey: { id: 'key_1', scope: { permissions }, ...(ownerRole ? { ownerRole } : {}) },
     });
     expect(await isAdmin(key(['factory:write'], 'admin'), false)).toEqual({ admin: true, askedProvider: false });
-    expect(await isAdmin(key(['factory:write']), false)).toEqual({ admin: false, askedProvider: true });
+    expect(await isAdmin(key(['factory:write'], 'member'))).toEqual({ admin: false, askedProvider: false });
     expect(await isAdmin(key(['factory:read'], 'admin'))).toEqual({ admin: false, askedProvider: false });
+    // An older Platform names no owner: the provider decides, as before.
+    expect(await isAdmin(key(['factory:write']), false)).toEqual({ admin: false, askedProvider: true });
   });
 
   it("decides a person by the role their sign-in reports, and doesn't ask the provider again", async () => {
