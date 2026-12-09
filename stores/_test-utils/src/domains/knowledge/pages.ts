@@ -51,6 +51,39 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       name: string,
       extra: Partial<{ key: string; description: string; body: string; position: string }> = {},
     ) => store.createPage({ parentId, name, provenance: alex, ...extra });
+    /**
+     * Seeds `count` children under `parent` (at `depth`) for the move-cap tests: in batches on stores
+     * with `applyPageWrites`, else as concurrent creates with positions worked out up front.
+     */
+    const seedChildren = async (
+      parent: { id: string; scopeId: string },
+      depth: number,
+      count: number,
+      prefix: string,
+    ) => {
+      const positions: string[] = [];
+      for (let i = 0; i < count; i++) positions.push(knowledgePositionBetween(positions[i - 1]));
+      const batch = store.applyPageWrites ? 1000 : 50;
+      for (let start = 0; start < count; start += batch) {
+        const chunk = positions.slice(start, start + batch).map((position, i) => ({ position, n: start + i }));
+        if (store.applyPageWrites) {
+          await store.applyPageWrites({
+            writes: chunk.map(({ position, n }) => ({
+              op: 'create' as const,
+              id: `${prefix}-${n}`,
+              scopeId: parent.scopeId,
+              parentId: parent.id,
+              name: `${prefix}${n}`,
+              position,
+              depth,
+              provenance: alex,
+            })),
+          });
+        } else {
+          await Promise.all(chunk.map(({ position, n }) => page(parent.id, `${prefix}${n}`, { position })));
+        }
+      }
+    };
 
     describe('scopes', () => {
       it('materializes a scope once, with its template children and keyed pages', async () => {
@@ -1680,7 +1713,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const acme = await scope('org:acme', ORG);
         const globex = await scope('org:globex', ORG);
         const root = await page(acme.id, 'root');
-        for (let i = 0; i < MAX_KNOWLEDGE_MOVE_PAGES; i++) await page(root.id, `c${i}`);
+        await seedChildren(root, 2, MAX_KNOWLEDGE_MOVE_PAGES, 'c');
         await rejectsNamed(
           store.movePage({ id: root.id, expectedVersion: 1, parentId: globex.id, provenance: host }),
           'KnowledgeMoveTooLargeError',
@@ -1854,7 +1887,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
 
         const big = await page(acme.id, 'Big');
         const shallow = await page(globex.id, 'Shallow');
-        for (let i = 0; i < MAX_KNOWLEDGE_MOVE_PAGES + 1; i++) await page(big.id, `b${i}`);
+        await seedChildren(big, 2, MAX_KNOWLEDGE_MOVE_PAGES + 1, 'b');
         await rejectsNamed(
           store.mergePages({ sourceId: big.id, sourceVersion: 1, targetId: shallow.id, provenance: host }),
           'KnowledgeMoveTooLargeError',
@@ -2309,6 +2342,47 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         });
         const hits = await store.searchPages({ query: 'checklist private', read: read(['org:acme']), limit: 1 });
         expect(hits.map(hit => (hit.type === 'note' ? hit.note.id : hit.page.id))).toEqual([visible.id]);
+      });
+
+      it('refuses a search word longer than 128 characters instead of dropping or cutting it', async () => {
+        const acme = await scope('org:acme', ORG);
+        const longest = 'a'.repeat(128);
+        const p = await page(acme.id, 'Long words', { body: `see ${longest}` });
+        const r = read(['org:acme']);
+        const hits = await store.searchPages({ query: longest, read: r });
+        expect(hits.map(hit => hit.page.id)).toEqual([p.id]);
+        for (const word of ['a'.repeat(129), 'é'.repeat(129), 'x'.repeat(8_000)]) {
+          await rejectsNamed(store.searchPages({ query: `long ${word}`, read: r }), 'KnowledgeInvalidSearchError');
+          await rejectsNamed(store.searchPages({ query: word, read: r }), /at most 128 characters/);
+        }
+      });
+
+      it('finds Chinese, Japanese and Korean pages from sentences written without spaces (#32361)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const invoice = await page(acme.id, 'client-a-invoice-spec', {
+          description: '客户 A 开票抬头与备注规范',
+          body: '在财务系统为客户 A 开具增值税专用发票时，抬头必须填写完整工商全称，备注栏必须填写合同编号，否则系统自动退单。',
+        });
+        const japanese = await page(acme.id, '請求書の発行手順', { body: '経理システムで請求書を発行します。' });
+        const korean = await page(acme.id, '환불 정책', { body: '환불은 구매 후 30일 이내에 요청해야 합니다.' });
+        const english = await page(acme.id, 'Invoice process', { body: 'How we send an invoice to a client.' });
+        const r = read(['org:acme']);
+        const ids = async (query: string) =>
+          (await store.searchPages({ query, read: r })).map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id));
+
+        expect((await ids('帮我给客户A开张专票'))[0]).toBe(invoice.id);
+        expect(await ids('发票为什么被退单了')).toEqual([invoice.id]);
+        expect(await ids('請求書を発行したい')).toEqual([japanese.id]);
+        expect(await ids('환불받으려면')).toEqual([korean.id]);
+        // A single CJK word still matches as before.
+        expect(await ids('开票')).toEqual([invoice.id]);
+        // English queries rank as before: the page named by the whole query first, then the page whose
+        // name has "invoice" in it.
+        expect(await ids('invoice process')).toEqual([english.id, invoice.id]);
+        // A mixed query finds both.
+        expect((await ids('invoice 退单')).sort()).toEqual([invoice.id, english.id].sort());
+        // Full-width punctuation next to a Latin word is not part of the word.
+        expect(await ids('说明（Process）')).toEqual([english.id]);
       });
 
       it('treats % and _ in the query as literal characters', async () => {
@@ -3102,6 +3176,29 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await store.listPageBodyLinkSources({ refs: [], toPageIds: [] })).toEqual([]);
       });
 
+      it('finds the source pages of links by a ref that resolved to given pages', async ctx => {
+        if (!store.listPageBodyLinkSourcesByRef) ctx.skip();
+        const acme = await scope('org:acme', ORG);
+        const home = await page(acme.id, 'home');
+        const other = await page(acme.id, 'other');
+        const byName = await page(acme.id, 'by name');
+        const byPath = await page(acme.id, 'by path');
+        const unresolved = await page(acme.id, 'unresolved');
+        const elsewhere = await page(acme.id, 'elsewhere');
+        await store.replacePageBodyLinks({ pageId: byName.id, links: [body(home.id, 'home')] });
+        await store.replacePageBodyLinks({ pageId: byPath.id, links: [body(home.id, 'org:acme#home')] });
+        await store.replacePageBodyLinks({ pageId: unresolved.id, links: [body(null, 'home')] });
+        await store.replacePageBodyLinks({ pageId: elsewhere.id, links: [body(other.id, 'home')] });
+
+        const byRef = store.listPageBodyLinkSourcesByRef!.bind(store);
+        expect(await byRef({ refs: ['home'], toPageIds: [home.id] })).toEqual([byName.id]);
+        expect(sorted(await byRef({ refs: ['home', 'org:acme#home'], toPageIds: [home.id, other.id] }))).toEqual(
+          sorted([byName.id, byPath.id, elsewhere.id]),
+        );
+        expect(await byRef({ refs: ['home'], toPageIds: [] })).toEqual([]);
+        expect(await byRef({ refs: [], toPageIds: [home.id] })).toEqual([]);
+      });
+
       it('caps listed edges at limit, in from, to, kind order', async () => {
         const acme = await scope('org:acme', ORG);
         const hub = await page(acme.id, 'hub');
@@ -3121,6 +3218,136 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         await store.dangerouslyClearAll();
         expect(await store.listPageBodyLinkSources({ refs: ['later'] })).toEqual([]);
       });
+    });
+  });
+}
+
+/**
+ * Keyword search folds stored capitals the way JavaScript lowercases them, non-ASCII ones included
+ * (#31774). Opt-in until every adapter passes: LibSQL and the in-memory reference run it today;
+ * PostgreSQL still misses capitals in page names and the Kelvin sign.
+ */
+export function createKnowledgeUnicodeCaseSearchTests(
+  createStore: () => Promise<KnowledgeStorage> | KnowledgeStorage,
+): void {
+  describe('knowledge search with non-ASCII capitals', () => {
+    let store: KnowledgeStorage;
+
+    beforeEach(async () => {
+      store = await createStore();
+      await store.init();
+      await store.dangerouslyClearAll();
+    });
+
+    const scope = async (address: string, declaration: string) =>
+      (await store.materializeScope({ address, declaration, name: address, provenance: host })).scope;
+    const page = (parentId: string, name: string, extra: Partial<{ description: string; body: string }> = {}) =>
+      store.createPage({ parentId, name, provenance: alex, ...extra });
+
+    it('matches stored words with non-ASCII capitals whatever case the query uses, in every field', async () => {
+      const acme = await scope('org:acme', ORG);
+      const area = await page(acme.id, 'Área financeira');
+      const refund = await page(acme.id, 'Возврат средств');
+      const greek = await page(acme.id, 'Επιστροφή χρημάτων');
+      const about = await page(acme.id, 'Erstattungen', { description: 'Über Erstattungen' });
+      const organs = await page(acme.id, 'Entidades', { body: 'ÓRGÃOS E ENTIDADES' });
+      const city = await page(acme.id, 'Reisen', { body: 'Flug nach İSTANBUL' });
+      const kelvin = await page(acme.id, 'Physik', { body: 'Gemessen in \u212Aelvin' });
+      const mixed = await page(acme.id, 'Relatório', { body: 'Relatório da ÁrEa' });
+      const lowercase = await page(acme.id, 'Gestão de riscos');
+      const notePage = await page(acme.id, 'Ohne Treffer');
+      const note = await store.addNote({
+        pageId: notePage.id,
+        text: 'Órgãos públicos',
+        stampScopeIds: [acme.id],
+        mentions: [],
+        provenance: alex,
+      });
+      const r = read(['org:acme']);
+      const ids = async (query: string) =>
+        (await store.searchPages({ query, read: r })).map(hit =>
+          hit.type === 'page' ? `page:${hit.page.id}` : `note:${hit.note.id}`,
+        );
+
+      // Lowercase non-ASCII letters already matched; this is the control.
+      expect(await ids('gestão')).toEqual([`page:${lowercase.id}`]);
+      // The query is lowercased in JS, so the stored capital decides the miss.
+      expect(await ids('área')).toEqual([`page:${area.id}`, `page:${mixed.id}`]);
+      expect(await ids('ÁREA')).toEqual([`page:${area.id}`, `page:${mixed.id}`]);
+      expect(await ids('возврат')).toEqual([`page:${refund.id}`]);
+      expect(await ids('ΕΠΙΣΤΡΟΦΉ')).toEqual([`page:${greek.id}`]);
+      expect(await ids('über')).toEqual([`page:${about.id}`]);
+      expect((await ids('órgãos')).sort()).toEqual([`page:${organs.id}`, `note:${note.id}`].sort());
+      // Capitals whose lowercase is ASCII, or more than one character, fold the way JS folds them.
+      expect(await ids('İstanbul')).toEqual([`page:${city.id}`]);
+      expect(await ids('kelvin')).toEqual([`page:${kelvin.id}`]);
+    });
+
+    it.each(['', 'x'])('finds every dotted-I combination beyond eight alternatives (separator %j)', async separator => {
+      const acme = await scope('org:acme', ORG);
+      const expected: string[] = [];
+      for (let mask = 0; mask < 16; mask++) {
+        const text = Array.from({ length: 4 }, (_, i) => (mask & (1 << i) ? 'İ' : 'i\u0307') + separator).join('');
+        const target = await page(acme.id, `Combination ${mask}`, { body: text });
+        const note = await store.addNote({
+          pageId: target.id,
+          text,
+          stampScopeIds: [acme.id],
+          mentions: [],
+          provenance: alex,
+        });
+        expected.push(target.id, note.id);
+      }
+      const r = read(['org:acme']);
+      const pair = 'i\u0307' + separator;
+      for (const query of [
+        ('İ' + separator).repeat(4),
+        pair.repeat(4),
+        '\u0307' + separator + pair.repeat(3),
+        pair.repeat(3) + 'i',
+      ]) {
+        const hits = await store.searchPages({ query, read: r, limit: 100 });
+        expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id)).sort(), query).toEqual(
+          [...expected].sort(),
+        );
+      }
+      expect(await store.searchPages({ query: 'i\u0307y'.repeat(4), read: r })).toEqual([]);
+    });
+
+    // Search words are capped at 128 characters (KNOWLEDGE_SEARCH_MAX_WORD_LENGTH), so the longest
+    // word a store ever turns into a pattern is 128 cased non-Latin letters; anything longer is refused.
+    it('finds a page using the longest allowed query word in a cased non-Latin script', async () => {
+      const acme = await scope('org:acme', ORG);
+      const word = 'ж'.repeat(128);
+      const target = await page(acme.id, 'Long identifier', { body: word.toUpperCase() });
+      const r = read(['org:acme']);
+      const hits = await store.searchPages({ query: word, read: r });
+      expect(hits.map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id))).toEqual([target.id]);
+      expect(await store.searchPages({ query: 'б'.repeat(128), read: r })).toEqual([]);
+      await rejectsNamed(store.searchPages({ query: 'ж'.repeat(9_000), read: r }), 'KnowledgeInvalidSearchError');
+    });
+
+    it('answers long queries in cased non-Latin scripts', async () => {
+      const acme = await scope('org:acme', ORG);
+      const russian = await page(acme.id, 'Политика возврата', {
+        body: 'ПОЛИТИКА ВОЗВРАТА СРЕДСТВ ДЛЯ КЛИЕНТОВ ЮРИДИЧЕСКИХ ЛИЦ В РУБЛЯХ И ЕВРО ПО ДОГОВОРУ ОФЕРТЫ',
+      });
+      const greek = await page(acme.id, 'Πολιτική επιστροφής', {
+        description: 'ΠΟΛΙΤΙΚΉ ΕΠΙΣΤΡΟΦΉΣ ΧΡΗΜΆΤΩΝ ΓΙΑ ΠΕΛΆΤΕΣ ΚΑΙ ΣΥΝΕΡΓΆΤΕΣ ΜΕ ΤΙΜΟΛΌΓΙΟ ΣΕ ΕΥΡΏ',
+      });
+      const r = read(['org:acme']);
+      const ids = async (query: string) =>
+        (await store.searchPages({ query, read: r })).map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id));
+
+      // 16 words, the most a search uses, with many distinct capitals across them.
+      expect(
+        await ids(
+          'Политика возврата средств для клиентов юридических лиц в рублях и евро по договору оферты Москва Жуковский',
+        ),
+      ).toContain(russian.id);
+      expect(await ids('Πολιτική επιστροφής χρημάτων για πελάτες και συνεργάτες με τιμολόγιο σε ευρώ')).toContain(
+        greek.id,
+      );
     });
   });
 }

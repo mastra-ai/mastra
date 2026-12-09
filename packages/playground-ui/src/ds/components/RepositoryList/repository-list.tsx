@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { HTMLAttributes } from 'react';
+import type { HTMLAttributes, ReactNode } from 'react';
 
 import { Badge } from '@/ds/components/Badge';
 import { Button, buttonVariants } from '@/ds/components/Button';
@@ -33,6 +33,8 @@ export interface RepositoryListItem {
   teardownCommand?: string | null;
   lastBuildFailed?: boolean;
   lastBuildError?: string | null;
+  /** Shown under the last build's error, e.g. a link to the build's log. */
+  lastBuildErrorLink?: ReactNode;
 }
 
 export type RepositoryCommands = { setupCommand?: string | null; teardownCommand?: string | null };
@@ -80,7 +82,7 @@ export function RepositoryList({
             if (disabled || order(next) === order(live)) return;
             onReorder([...next, ...dead].map(repository => repository.id));
           }}
-          className="flex min-w-0 flex-col divide-y divide-border *:py-3.25 *:first:pt-0 *:last:pb-0"
+          className="min-w-0 divide-y divide-border *:py-3 *:first:pt-0 *:last:pb-0"
         >
           {live.map((repository, index) => (
             <ContentBlock key={repository.id} draggableId={repository.id} index={index}>
@@ -263,7 +265,7 @@ function RepositoryRow({
       {expanded && (
         <div
           id={detailsId}
-          className="mt-1.25 flex flex-col divide-y divide-border border-t border-border *:py-3.25 *:last:pb-0"
+          className="mt-1 flex flex-col divide-y divide-border border-t border-border *:py-3 *:last:pb-0"
         >
           <SettingsRow
             label={
@@ -287,7 +289,7 @@ function RepositoryRow({
             {repository.defaultBranch ?? 'Unknown'}
           </SettingsRow>
           {repository.lastBuildFailed && repository.lastBuildError && (
-            <Notice variant="destructive">
+            <Notice variant="destructive" action={repository.lastBuildErrorLink}>
               <pre className="wrap-anywhere whitespace-pre-wrap">{repository.lastBuildError}</pre>
             </Notice>
           )}

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MastraGateway } from './mastra.js';
+import { gatewayChatModelCatalogs, MastraGateway } from './mastra.js';
 
 vi.mock('../provider-registry.js', () => ({
   PROVIDER_REGISTRY: { openrouter: { models: ['openai/test-model'] } },
@@ -10,6 +10,7 @@ describe('MastraGateway', () => {
   beforeEach(() => {
     delete process.env.MASTRA_GATEWAY_API_KEY;
     delete process.env.MASTRA_GATEWAY_VERSION;
+    gatewayChatModelCatalogs.clear();
   });
 
   afterEach(() => {
@@ -235,5 +236,62 @@ describe('MastraGateway', () => {
       expect(getHeaders()?.get('User-Agent')).toContain('custom-agent');
       expect(getHeaders()?.get(GATEWAY_AUTH_HEADER)).toBe('Bearer gateway-key');
     });
+  });
+});
+
+describe('MastraGateway.fetchCredits', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function answering(response: Response) {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response);
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+
+  it("reads the key's credits and its organization's add-credits page from the gateway", async () => {
+    const fetch = answering(
+      Response.json({
+        object: 'credits',
+        remaining_usd: 0,
+        byok: false,
+        out_of_credits: true,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_1',
+      }),
+    );
+    const gateway = new MastraGateway({ apiKey: 'msk-gateway-test', baseUrl: 'https://gateway.test/v1' });
+
+    await expect(gateway.fetchCredits()).resolves.toEqual({
+      outOfCredits: true,
+      remainingUsd: 0,
+      byok: false,
+      topUpUrl: 'https://projects.mastra.ai/add-credits/org_1',
+    });
+    expect(fetch.mock.calls[0]?.[0]).toBe('https://gateway.test/v1/credits');
+    expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-test' });
+  });
+
+  it('passes on a gateway that lets own provider keys (BYOK) serve a $0 balance', async () => {
+    answering(Response.json({ object: 'credits', remaining_usd: 0, byok: true, out_of_credits: false }));
+    const gateway = new MastraGateway({ apiKey: 'msk-gateway-test' });
+
+    await expect(gateway.fetchCredits()).resolves.toEqual({ outOfCredits: false, remainingUsd: 0, byok: true });
+  });
+
+  it('reads nothing without a v2 key', async () => {
+    const fetch = answering(Response.json({}));
+
+    await expect(new MastraGateway().fetchCredits()).resolves.toBeUndefined();
+    await expect(new MastraGateway({ apiKey: 'msk_v1_key' }).fetchCredits()).resolves.toBeUndefined();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('says nothing when the gateway refuses or answers something else', async () => {
+    const gateway = new MastraGateway({ apiKey: 'msk-gateway-test' });
+    answering(Response.json({ error: { code: 'key_revoked' } }, { status: 401 }));
+    await expect(gateway.fetchCredits()).resolves.toBeUndefined();
+    answering(Response.json({ object: 'list', data: [] }));
+    await expect(gateway.fetchCredits()).resolves.toBeUndefined();
   });
 });

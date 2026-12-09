@@ -375,6 +375,15 @@ export interface ProcessLLMRequestArgs<TTripwireMetadata = unknown> extends Proc
   messageList?: MessageList;
   /** The workspace of this step, the one the agent's tools use. Undefined when the agent has none. */
   workspace?: AnyWorkspace;
+  /**
+   * The tools of this call, after every `processInputStep` and `prepareStep` change. Empty when native structured
+   * output drops the tools under `toolChoice: 'none'`.
+   */
+  tools?: Record<string, unknown>;
+  /** The names of the tools this call sends, after every `processInputStep` and `prepareStep` change. Undefined means all of `tools`. */
+  activeTools?: string[];
+  /** The provider options of this call, after every `processInputStep` and `prepareStep` change. */
+  providerOptions?: SharedProviderOptions;
   /** The current step number (0-indexed) within the agentic loop. */
   stepNumber: number;
   /** All completed steps so far. */

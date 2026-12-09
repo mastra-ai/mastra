@@ -367,6 +367,16 @@ describe('Knowledge read routes', () => {
     ]);
   });
 
+  it('400s a search word over 128 characters', async () => {
+    const { mastra } = await setup();
+    await expect(
+      call(SEARCH_KNOWLEDGE_ROUTE, { mastra, knowledgeKey: 'main', q: `roadmap ${'x'.repeat(129)}` }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Knowledge search words can be at most 128 characters; one word has 129',
+    });
+  });
+
   it('400s a cursor the store cannot decode', async () => {
     const { mastra, acme } = await setup();
     const args = { mastra, knowledgeKey: 'main', cursor: 'not-a-cursor' };
@@ -555,6 +565,50 @@ describe('Knowledge read routes with app auth', () => {
 
     const search = await call(SEARCH_KNOWLEDGE_ROUTE, { mastra, requestContext, knowledgeKey: 'main', q: 'roadmap' });
     expect(search.results.map((hit: { page: { name: string } }) => hit.page.name)).not.toContain('Roadmap');
+  });
+
+  it("lists only the note stamp scopes the caller's principals can read", async () => {
+    const { mastra, support, eng, refunds } = await setupWithAuth();
+    const store = await (mastra.listKnowledge().main as any).getStorage();
+    const stampScopeIds = [support.id, eng.id];
+    const own = await store.addNote({
+      pageId: refunds.id,
+      text: 'Refunds close at 5pm',
+      stampScopeIds,
+      mentions: [],
+      provenance,
+    });
+    const macros = await store.createPage({ parentId: support.id, name: 'Macros', provenance });
+    const mentioning = await store.addNote({
+      pageId: macros.id,
+      text: 'See [[Refunds]]',
+      stampScopeIds,
+      mentions: [refunds.id],
+      provenance,
+    });
+
+    const read = (principals: unknown) =>
+      call(GET_KNOWLEDGE_PAGE_ROUTE, {
+        mastra,
+        requestContext: asCaller(principals),
+        knowledgeKey: 'main',
+        pageId: refunds.id,
+      });
+    const stampsOf = (notes: Array<{ id: string; stampScopeIds: string[] }>, id: string) =>
+      notes.find(note => note.id === id)?.stampScopeIds;
+    const page = await read(['team:acme:support']);
+    expect(stampsOf(page.notes, own.id)).toEqual([support.id]);
+    expect(stampsOf(page.mentionedBy, mentioning.id)).toEqual([support.id]);
+    const everything = await read('all');
+    expect(stampsOf(everything.notes, own.id)).toEqual(stampScopeIds);
+    expect(stampsOf(everything.mentionedBy, mentioning.id)).toEqual(stampScopeIds);
+
+    const search = (principals: unknown) =>
+      call(SEARCH_KNOWLEDGE_ROUTE, { mastra, requestContext: asCaller(principals), knowledgeKey: 'main', q: '5pm' });
+    const searchStamps = (results: Array<{ type: string; note?: { id: string; stampScopeIds: string[] } }>) =>
+      results.find(hit => hit.type === 'note' && hit.note?.id === own.id)?.note?.stampScopeIds;
+    expect(searchStamps((await search(['team:acme:support'])).results)).toEqual([support.id]);
+    expect(searchStamps((await search('all')).results)).toEqual(stampScopeIds);
   });
 
   it('404s a page outside what the caller can read', async () => {

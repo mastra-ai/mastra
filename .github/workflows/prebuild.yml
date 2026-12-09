@@ -236,13 +236,16 @@ jobs:
     outputs:
       run_full: ${{ steps.compute.outputs.run_full }}
       has_unit_tests: ${{ steps.compute.outputs.has_unit_tests }}
+      has_build_required_tests: ${{ steps.compute.outputs.has_build_required_tests }}
       unit_shards: ${{ steps.compute.outputs.unit_shards }}
       e2e_test_files: ${{ steps.compute.outputs.e2e_test_files }}
       e2e_changed: ${{ steps.compute.outputs.e2e_changed }}
+      studio_e2e_changed: ${{ steps.compute.outputs.studio_e2e_changed }}
       experiment_worker_e2e_changed: ${{ steps.compute.outputs.experiment_worker_e2e_changed }}
       mastracode_e2e_changed: ${{ steps.compute.outputs.mastracode_e2e_changed }}
       durable_streams_changed: ${{ steps.compute.outputs.durable_streams_changed }}
       stores_changed: ${{ steps.compute.outputs.stores_changed }}
+      selected_stores: ${{ steps.compute.outputs.selected_stores }}
       workspaces_changed: ${{ steps.compute.outputs.workspaces_changed }}
       memory_changed: ${{ steps.compute.outputs.memory_changed }}
       workspace_packages: ${{ steps.compute.outputs.workspace_packages }}
@@ -355,6 +358,7 @@ jobs:
       head_sha: ${{ needs.changes.outputs.head_sha }}
       has_code: ${{ needs.changes.outputs.has_code }}
       has_unit_tests: ${{ needs.affected-tests.outputs.has_unit_tests }}
+      has_build_required_tests: ${{ needs.affected-tests.outputs.has_build_required_tests }}
       unit_shards: ${{ needs.affected-tests.outputs.unit_shards || '[1]' }}
       e2e_test_files: ${{ needs.affected-tests.outputs.e2e_test_files }}
       run_full: ${{ needs.affected-tests.outputs.run_full }}
@@ -366,13 +370,15 @@ jobs:
   e2e-tests:
     name: E2E Tests
     needs: [changes, affected-tests, prebuild]
-    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && (needs.affected-tests.outputs.e2e_changed == 'true' || needs.affected-tests.outputs.experiment_worker_e2e_changed == 'true') && needs.prebuild.result == 'success' }}
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && (needs.affected-tests.outputs.e2e_changed == 'true' || needs.affected-tests.outputs.studio_e2e_changed == 'true' || needs.affected-tests.outputs.experiment_worker_e2e_changed == 'true') && needs.prebuild.result == 'success' }}
     uses: ./.github/workflows/e2e-tests.yml
     permissions:
       contents: read
       id-token: write
     with:
       head_sha: ${{ needs.changes.outputs.head_sha }}
+      run_registry_e2e: ${{ needs.affected-tests.outputs.e2e_changed == 'true' }}
+      run_studio_e2e: ${{ needs.affected-tests.outputs.studio_e2e_changed == 'true' }}
       experiment_worker_e2e_changed: ${{ needs.affected-tests.outputs.experiment_worker_e2e_changed == 'true' }}
       skip_jobs: ${{ needs.affected-tests.outputs.tier_skip_jobs || '[]' }}
     secrets:
@@ -404,6 +410,7 @@ jobs:
       id-token: write
     with:
       head_sha: ${{ needs.changes.outputs.head_sha }}
+      stores: ${{ needs.affected-tests.outputs.selected_stores || '' }}
       skip_jobs: ${{ needs.affected-tests.outputs.tier_skip_jobs || '[]' }}
     secrets:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}

@@ -5,9 +5,8 @@ import {
   useTracesList,
   useTracesSelection,
 } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
-import { useOpenTraceUsage } from '@mastra/playground-ui/domains/traces/hooks/use-open-trace-usage';
 import { useStudioTraceNavigation } from '@mastra/playground-ui/domains/traces/hooks/use-studio-trace-navigation';
-import { useTraceOrBranchSpans } from '@mastra/react/hooks/traces';
+import { useOpenTraceUsage, useTraceOrBranchSpans } from '@mastra/react/hooks/traces';
 import { memo } from 'react';
 import { TracesDatasetDialog } from './traces-dataset-dialog';
 import { TracesPanelSide } from './traces-panel-side';

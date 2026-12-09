@@ -1,24 +1,33 @@
-import type { KnowledgeLinkCountsResponse } from '@mastra/client-js';
+import type { KnowledgeItemLinksResponse, KnowledgeLinkCountsResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import KnowledgePage from '..';
 import {
   emptyKnowledgeGraph,
   knowledgeGraph,
   knowledgeGraphWithGrants,
+  knowledgeGraphWithTimeline,
+  knowledgeTreeLevelWithTimeline,
   knowledgeInstances,
+  noKnowledgeInstances,
   knowledgeTreeLevel,
   knowledgeTreeLevelWithChargebacks,
   paymentsActivity,
+  runbookTimelineItems,
+  paymentsPage,
   paymentsPageMarkdownView,
   paymentsPageView,
   paymentsPageViewAfterEdit,
   paymentsUpdatedNotice,
   runbookSearch,
+  runbookPage,
+  runbookPageView,
+  runbookOldItem,
+  noPageLinks,
   knowledgeGraphWithDisplayLabel,
 } from './fixtures/knowledge';
 import { Link } from '@/lib/link';
@@ -99,19 +108,31 @@ function withChangeStream() {
 }
 
 describe('Knowledge page', () => {
-  describe('when the server has no Knowledge instances', () => {
-    it('explains how to register one', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ instances: [] })));
-      renderPage();
-      expect(await screen.findByText('No Knowledge instances')).toBeTruthy();
-    });
-  });
+  describe.each([
+    [
+      'does not register the Knowledge routes',
+      () => HttpResponse.json({ error: 'Not found' }, { status: 404 }),
+      'Set up Knowledge',
+    ],
+    [
+      'lists no Knowledge instances the caller can read',
+      () => HttpResponse.json(noKnowledgeInstances),
+      'No Knowledge instances',
+    ],
+  ])('when the server %s', (_condition, respond, title) => {
+    const withoutKnowledge = () => server.use(http.get(api, respond));
 
-  describe('when the server does not register the Knowledge routes', () => {
-    it('explains how to opt into them', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ error: 'Not found' }, { status: 404 })));
+    it(`shows "${title}"`, async () => {
+      withoutKnowledge();
       renderPage();
-      expect(await screen.findByText('Knowledge browsing is not enabled')).toBeTruthy();
+      expect(await screen.findByText(title)).toBeTruthy();
+    });
+
+    it('links to the Knowledge docs', async () => {
+      withoutKnowledge();
+      renderPage();
+      const link = await screen.findByRole('link', { name: /Knowledge documentation/ });
+      expect(link.getAttribute('href')).toBe('https://mastra.ai/docs/knowledge/overview');
     });
   });
 
@@ -319,6 +340,215 @@ describe('Knowledge page', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
       expect(await screen.findByTestId('knowledge-graph-container')).toBeTruthy();
       expect(screen.queryByRole('region', { name: 'Selected page' })).toBeNull();
+    });
+  });
+
+  describe('when an older timeline item is opened by its link', () => {
+    it('loads the selected item directly without replacing the normal list', async () => {
+      withInstance(knowledgeGraphWithTimeline);
+      let directReads = 0;
+      server.use(
+        http.get(`${api}/main/pages/page-runbook`, () => HttpResponse.json(runbookPageView)),
+        http.get(`${api}/main/pages/page-runbook/links`, () => HttpResponse.json(noPageLinks)),
+        http.get(`${api}/main/pages/page-runbook/sequence`, ({ request }) => {
+          if (new URL(request.url).searchParams.get('itemId') === 'old') {
+            directReads++;
+            return HttpResponse.json(runbookOldItem);
+          }
+          return HttpResponse.json(runbookTimelineItems);
+        }),
+      );
+      renderPage('/knowledge?view=page&page=page-runbook&item=old');
+      expect(await screen.findByText('First rollout months ago')).toBeTruthy();
+      expect(await screen.findByText('Paused rollout')).toBeTruthy();
+      expect(directReads).toBe(1);
+    });
+  });
+
+  describe('when a timeline is selected in the graph', () => {
+    beforeAll(() => {
+      // React Flow re-measures a node whose type changes (circle to card) and reads the pane zoom from this.
+      window.DOMMatrixReadOnly ??= class {
+        m22 = 1;
+      } as unknown as typeof DOMMatrixReadOnly;
+    });
+    const openCard = (sequence: () => Response, itemLinks: () => Response) => {
+      withInstance(knowledgeGraphWithTimeline);
+      server.use(
+        http.get(`${api}/main/link-counts`, () =>
+          HttpResponse.json({ counts: {} } satisfies KnowledgeLinkCountsResponse),
+        ),
+        http.get(`${api}/main/pages/page-runbook`, () => HttpResponse.json(runbookPageView)),
+        http.get(`${api}/main/tree`, ({ request }) =>
+          HttpResponse.json(knowledgeTreeLevelWithTimeline(new URL(request.url).searchParams.get('parentId'))),
+        ),
+        http.get(`${api}/main/pages/page-runbook/links`, () => HttpResponse.json(noPageLinks)),
+        http.get(`${api}/main/pages/page-runbook/sequence`, sequence),
+        http.get(`${api}/main/pages/page-runbook/item-links`, itemLinks),
+      );
+      renderPage('/knowledge?view=graph&page=page-runbook');
+    };
+    // The card node is drawn again as its data arrives, so each check reads the one on screen now.
+    const cardText = () => screen.getByTestId('knowledge-timeline-card').textContent ?? '';
+
+    it('polls the card items and links when the server cannot stream changes', async () => {
+      let itemReads = 0;
+      let linkReads = 0;
+      openCard(
+        () => {
+          itemReads++;
+          return HttpResponse.json(runbookTimelineItems);
+        },
+        () => {
+          linkReads++;
+          return HttpResponse.json({ items: [], pages: [], endItems: [] } satisfies KnowledgeItemLinksResponse);
+        },
+      );
+      await waitFor(() => expect(linkReads).toBe(1));
+      await waitFor(
+        () => {
+          expect(itemReads).toBeGreaterThan(1);
+          expect(linkReads).toBeGreaterThan(1);
+        },
+        { timeout: 7_000 },
+      );
+    }, 10_000);
+
+    it('says the items could not load when the timeline read fails, not that it has none', async () => {
+      openCard(
+        () => HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        () => HttpResponse.json({ error: 'unused' }, { status: 500 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Couldn’t load items.'));
+      expect(cardText()).not.toContain('No items yet.');
+    });
+
+    it('still lists the items when only their links fail to load', async () => {
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () => HttpResponse.json({ error: 'Not implemented' }, { status: 501 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Rolled out'));
+      expect(cardText()).toContain('Paused rollout');
+      expect(cardText()).not.toContain('Couldn’t load items.');
+    });
+
+    it('says the links could not load when only their read fails, not that the items have none', async () => {
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () => HttpResponse.json({ error: 'boom' }, { status: 500 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Couldn’t load links.'), { timeout: 7_000 });
+      expect(cardText()).toContain('Rolled out');
+    }, 10_000);
+
+    it('marks a row count as a lower bound when the read cut its links short', async () => {
+      const edge = {
+        from: { pageId: 'page-payments', itemId: null },
+        to: { pageId: 'page-runbook', itemId: 'item-1' },
+        count: 1,
+      };
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () =>
+          HttpResponse.json({
+            items: [
+              { itemId: 'item-1', in: { edges: [edge], more: true }, out: { edges: [], more: false } },
+              { itemId: 'item-2', in: { edges: [], more: false }, out: { edges: [], more: false } },
+            ],
+            pages: [],
+            endItems: [],
+          } satisfies KnowledgeItemLinksResponse),
+      );
+      const count = await screen.findByLabelText('1 or more incoming links');
+      expect(count.textContent).toBe('→1+');
+    });
+  });
+
+  describe('when a page body links one item of a timeline', () => {
+    const withLinks = () => {
+      withInstance();
+      server.use(
+        http.get(`${api}/main/pages/page-payments`, () =>
+          HttpResponse.json({
+            ...paymentsPageView,
+            page: { ...paymentsPage, body: 'See [[Deploy Runbook@Item-7]] or [[Deploy Runbook]].' },
+          }),
+        ),
+        http.get(`${api}/main/pages/page-runbook`, () =>
+          HttpResponse.json({ ...paymentsPageView, page: runbookPage, notes: [] }),
+        ),
+      );
+    };
+    const search = () =>
+      Object.fromEntries(new URLSearchParams(screen.getByTestId('location-search').textContent ?? ''));
+
+    it('opens the timeline page with the item, in its case, in the URL', async () => {
+      withLinks();
+      renderPage('/knowledge?page=page-payments&view=page');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      const [itemLink] = await within(detail).findAllByRole('button', { name: 'Deploy Runbook' });
+      if (!itemLink) throw new Error('no item link');
+      fireEvent.click(itemLink);
+      await waitFor(() => expect(search()).toEqual({ page: 'page-runbook', view: 'page', item: 'Item-7' }));
+    });
+
+    it('drops the item from the URL when a plain page link opens', async () => {
+      withLinks();
+      renderPage('/knowledge?page=page-payments&view=page&item=old');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      const [, pageLink] = await within(detail).findAllByRole('button', { name: 'Deploy Runbook' });
+      if (!pageLink) throw new Error('no page link');
+      fireEvent.click(pageLink);
+      await waitFor(() => expect(search()).toEqual({ page: 'page-runbook', view: 'page' }));
+    });
+  });
+
+  describe('when a page body links one item of a timeline the explorer does not hold', () => {
+    const hiddenPage = { ...runbookPage, id: 'page-hidden', name: 'Hidden Runbook' };
+    const asked: string[] = [];
+    const withHiddenLink = () => {
+      asked.length = 0;
+      withInstance();
+      server.use(
+        http.get(`${api}/main/pages/:ref`, ({ params }) => {
+          const ref = String(params.ref);
+          asked.push(ref);
+          if (ref === 'page-payments') {
+            return HttpResponse.json({
+              ...paymentsPageView,
+              page: { ...paymentsPage, body: 'See [[scope:docs#hidden@E-1]].' },
+            });
+          }
+          return ref === 'scope:docs#hidden' || ref === 'page-hidden'
+            ? HttpResponse.json({ ...paymentsPageView, page: hiddenPage, notes: [] })
+            : HttpResponse.json({ error: 'Not found' }, { status: 404 });
+        }),
+      );
+    };
+
+    it('fetches the page part of the ref and opens that page at the item', async () => {
+      withHiddenLink();
+      renderPage('/knowledge?page=page-payments&view=page');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      const link = await within(detail).findByTestId('knowledge-body-link');
+      expect(link.textContent).toBe('Hidden Runbook');
+      expect(asked).toContain('scope:docs#hidden');
+      fireEvent.click(link);
+      await waitFor(() =>
+        expect(
+          Object.fromEntries(new URLSearchParams(screen.getByTestId('location-search').textContent ?? '')),
+        ).toEqual({ page: 'page-hidden', view: 'page', item: 'E-1' }),
+      );
+    });
+
+    it('lists the timeline page under Links to', async () => {
+      withHiddenLink();
+      renderPage('/knowledge?page=page-payments&view=page');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      await within(detail).findByTestId('knowledge-body-link');
+      const linksTo = await within(detail).findByRole('region', { name: 'Links to' });
+      expect(within(linksTo).queryByRole('button', { name: 'Hidden Runbook' })).not.toBeNull();
     });
   });
 

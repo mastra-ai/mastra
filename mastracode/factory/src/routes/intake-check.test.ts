@@ -37,7 +37,7 @@ const docsBoard = {
 };
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run and tester on %s', backend => {
-  async function setup(options: { evaluator?: 'route-list' | 'intake-order' } = {}) {
+  async function setup() {
     const storage =
       backend === 'postgres'
         ? new PgFactoryStorage({ id: `intake-check-${randomUUID()}`, connectionString: postgresUrl! })
@@ -117,7 +117,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
         workItems: domains.workItems,
         storage: domains.boards,
         boards: cache,
-        intakeEvaluator: options.evaluator ?? 'intake-order',
         intakeLookups: [lookup],
       }).routes(),
     );
@@ -161,7 +160,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     await domains.boards.recordIntakeDecision(scope, {
       idempotencyKey: 'arrival-1-again',
       outcome: 'not_routed',
-      evaluator: 'intake-order',
       sourceKey: 'github:1:issue:1',
       title: 'Issue 1',
       arrival: {
@@ -177,7 +175,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     const notRouted = await domains.boards.recordIntakeDecision(scope, {
       idempotencyKey: 'arrival-3',
       outcome: 'not_routed',
-      evaluator: 'intake-order',
       sourceKey: 'github:1:issue:3',
       title: 'Issue 3',
       url: 'https://github.com/acme/app/issues/3',
@@ -195,7 +192,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     await domains.boards.recordIntakeDecision(scope, {
       idempotencyKey: 'arrival-1',
       outcome: 'placed',
-      evaluator: 'intake-order',
       boardKey: 'work',
       routeId: workAll.id,
       title: 'Issue 1',
@@ -221,7 +217,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
       status: 200,
       body: {
         sampled: 3,
-        evaluator: 'intake-order',
         canEdit: false,
         boards: [
           { boardKey: 'work', rules: [{ routeId: workAll.id, filed: 1 }] },
@@ -250,15 +245,15 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     expect(await snapshot()).toEqual(before);
   });
 
-  it("previews a board's saved rules sent back unchanged as no change, a rule joining closed issues included", async () => {
+  it("previews a board's saved rules sent back unchanged as no change", async () => {
     const { send, domains, scope, workAll } = await setup();
     const joining = await domains.boards.createIntakeRoute(
       scope,
       {
-        name: 'Closes an issue',
+        name: 'Pull requests',
         on: ['pull_request.opened'],
         when: null,
-        target: { boardKey: 'work', joinClosedIssue: true },
+        target: { boardKey: 'work' },
       },
       ADMIN,
     );
@@ -267,16 +262,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
       name: route.name,
       when: route.when,
       on: route.on,
-      target: { phaseKey: route.target.phaseKey, joinClosedIssue: route.target.joinClosedIssue },
+      target: { phaseKey: route.target.phaseKey },
     });
     const draft = { boards: [{ boardKey: 'work', routes: [asDraft(joining), asDraft(workAll)] }] };
     expect(await send('/intake/dry-run', draft)).toMatchObject({ status: 200, body: { changed: 0 } });
-  });
-
-  it('says which evaluator files the project, so a route-list project knows these answers are intake order', async () => {
-    const { send, docsCard } = await setup({ evaluator: 'route-list' });
-    expect((await send('/intake/dry-run', {}, MEMBER)).body.evaluator).toBe('route-list');
-    expect((await send('/intake/test', { itemId: docsCard.id }, MEMBER)).body.evaluator).toBe('route-list');
   });
 
   it("previews a draft rule filing into a phase the board's first phase can't move to, as filing would", async () => {
@@ -402,23 +391,21 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     expect(rows.map(read => read.length)).toEqual([CARD_HISTORY + 1]);
   });
 
-  it("replays an outsider's push past a rule stored before rules decided, as dispatch skips it, in a saved run and a draft echoing it", async () => {
-    const { send, docsCard, workAll, domains, scope, storage } = await setup();
+  it("replays an outsider's push past a rule that only takes trusted pushes, as dispatch does, in a saved run and a draft", async () => {
+    const { send, docsCard, workAll, domains, scope } = await setup();
+    const trustedPushes = {
+      operator: 'AND' as const,
+      conditions: [{ field: 'actor.trusted', operator: 'equals' as const, value: true }],
+    };
     const review = await domains.boards.createIntakeRoute(
       scope,
       {
-        name: 'Pushes go back to Triage',
-        when: null,
+        name: 'Trusted pushes go back to Triage',
+        when: trustedPushes,
         on: ['pull_request.synchronized'],
         target: { boardKey: 'work', phaseKey: 'triage' },
       },
       ADMIN,
-    );
-    // As stored before the column existed: NULL, never backfilled, so the old gate holds.
-    await storage.ops.updateMany(
-      'factory_intake_routes',
-      { org_id: scope.orgId, factory_project_id: scope.factoryProjectId, id: review.id },
-      { outsider_pull_requests_gated: null },
     );
     const { revision } = (await domains.workItems.get({ orgId: scope.orgId, id: docsCard.id }))!;
     await domains.workItems.commitRuleEvaluation({
@@ -433,30 +420,26 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
         {
           type: 'routeEvent',
           idempotencyKey: 'outsider-push',
-          event: { type: 'pull_request.synchronized', pullRequestTrusted: false },
+          event: { type: 'pull_request.synchronized', pullRequestTrusted: false, actorTrusted: false },
         },
       ],
       causalChain: [],
       now: new Date(Date.UTC(2030, 0, 1)),
     });
-    const gatedSkip = {
-      routeId: review.id,
-      outcome: 'skipped',
-      reason: "the pull request's author is an outsider, and this older rule skips outside authors' pull requests",
-    };
+    const untrusted = { routeId: review.id, outcome: 'no_match' };
 
+    // No rule takes the push, so the card stays: a push moves a card only where a rule says.
     const saved = await send('/intake/test', { itemId: docsCard.id }, MEMBER);
     expect(saved.status).toBe(200);
     expect(saved.body.moves[0]).toMatchObject({ outcome: 'stays', to: null });
-    expect(saved.body.moves[0].rules).toContainEqual(expect.objectContaining(gatedSkip));
+    expect(saved.body.moves[0].rules).toContainEqual(expect.objectContaining(untrusted));
 
-    // A draft sending the saved rules back unchanged answers the same: the preview never widens the rule.
     const asDraft = (route: typeof review) => ({
       id: route.id,
       name: route.name,
       when: route.when,
       on: route.on,
-      target: { phaseKey: route.target.phaseKey, joinClosedIssue: route.target.joinClosedIssue },
+      target: { phaseKey: route.target.phaseKey },
     });
     const echoed = await send('/intake/test', {
       itemId: docsCard.id,
@@ -464,20 +447,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     });
     expect(echoed.status).toBe(200);
     expect(echoed.body.moves[0]).toMatchObject({ outcome: 'stays', to: null });
-    expect(echoed.body.moves[0].rules).toContainEqual(expect.objectContaining(gatedSkip));
+    expect(echoed.body.moves[0].rules).toContainEqual(expect.objectContaining(untrusted));
 
-    // A new draft rule decides for itself: with no gate and no trust condition it takes the outsider's push.
+    // The same rule without the condition takes the outsider's push: nothing else holds it back.
     const fresh = await send('/intake/test', {
       itemId: docsCard.id,
-      boards: [
-        {
-          boardKey: 'work',
-          routes: [
-            { name: 'Pushes go back to Triage', on: review.on, target: { phaseKey: 'triage' } },
-            asDraft(workAll),
-          ],
-        },
-      ],
+      boards: [{ boardKey: 'work', routes: [{ ...asDraft(review), when: null }, asDraft(workAll)] }],
     });
     expect(fresh.status).toBe(200);
     expect(fresh.body.moves[0]).toMatchObject({

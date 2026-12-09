@@ -38,7 +38,7 @@ import { useKeydown } from '@/lib/keyboard/use-keydown';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Sidebar> = {
-  title: 'Layout/Sidebar',
+  title: 'Design System/Layout/Sidebar',
   component: Sidebar,
   decorators: [
     (Story, context) => (
@@ -110,6 +110,13 @@ function SidebarSearchDialog() {
   );
 }
 
+function storyViewForUrl(pathname: string) {
+  if (pathname === '/gateway' || pathname.startsWith('/gateway/')) return 'gateway';
+  if (pathname === '/environments' || pathname.startsWith('/environments/')) return 'environments';
+  if (pathname === '/settings') return 'settings';
+  return undefined;
+}
+
 function SidebarStory({
   header = 'default',
   version,
@@ -128,7 +135,7 @@ function SidebarStory({
 
   return (
     <div className={variant === 'raised' ? 'flex h-dvh w-dvw bg-sidebar' : 'flex h-dvh w-dvw bg-background'}>
-      <Sidebar variant={variant} className={variant === 'default' ? 'border-r border-border' : undefined}>
+      <Sidebar variant={variant === 'default' ? 'divided' : variant}>
         {header === 'command' ? (
           <Sidebar.CommandHeader>
             <a href="/projects" aria-label="Project list" className={cn('flex min-w-0 flex-1 rounded-md', focusRing)}>
@@ -155,7 +162,7 @@ function SidebarStory({
         )}
 
         <Sidebar.Nav>
-          <Sidebar.NavStack value={view} onValueChange={setView}>
+          <Sidebar.NavStack value={view} onValueChange={setView} viewForUrl={storyViewForUrl}>
             <Sidebar.NavStack.Root>
               <Sidebar.Sections
                 customizable={customizable}
@@ -180,7 +187,7 @@ function SidebarStory({
                     title: 'Infrastructure',
                     links: [
                       { name: 'Deploys', url: '/deploys', icon: <IconBox /> },
-                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon />, opensView: true },
+                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon /> },
                       { name: 'Databases', url: '/databases', icon: <IconServer1 /> },
                     ],
                     moreLinks: [
@@ -202,8 +209,8 @@ function SidebarStory({
                     key: 'project-settings',
                     separator: true,
                     links: [
-                      { name: 'Environments', url: '/environments', icon: <IconAgents />, opensView: true },
-                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 />, opensView: true },
+                      { name: 'Environments', url: '/environments', icon: <IconAgents /> },
+                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 /> },
                     ],
                   },
                 ]}
@@ -242,7 +249,7 @@ function SidebarStory({
             value="$4"
             status="Credits are low"
             tone="warning"
-            icon={<IconExclamationTriangle className="size-3 shrink-0 text-warning-foreground" aria-hidden />}
+            icon={<IconExclamationTriangle tone="warning" className="size-3 shrink-0" aria-hidden />}
             href="/organization/billing"
             linkLabel="Credit balance"
           />
@@ -261,11 +268,7 @@ function SidebarStory({
                 }
               />
             </Sidebar.NavList>
-            <DropdownMenu.Content
-              align="start"
-              sideOffset={8}
-              className="w-64 border-border bg-popover text-foreground"
-            >
+            <DropdownMenu.Content align="start" sideOffset={8} className="w-64">
               <div className="px-2 py-1 text-meta text-muted-foreground">justin@mastra.ai</div>
               <DropdownMenu.Separator />
               <DropdownMenu.Item onSelect={() => openView('gateway')}>

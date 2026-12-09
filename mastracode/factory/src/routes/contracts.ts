@@ -202,8 +202,6 @@ export const intakeRouteInputSchema = z
     on: intakeRouteFields.on.optional(),
     /** Restores a route read with `pullRequestOpenedMovesOnly` as it was: moving cards on `pull_request.opened`, filing none. */
     pullRequestOpenedMovesOnly: z.literal(true).optional(),
-    /** Restores a route read with `outsiderPullRequestsGated` as it was: its card moves skipping outside authors' pull requests. */
-    outsiderPullRequestsGated: z.literal(true).optional(),
   })
   .strict();
 /** Changes the named fields; send the `revision` you read so a concurrent edit is not overwritten. */
@@ -214,12 +212,6 @@ export const intakeRoutePatchSchema = z
     when: intakeRouteFields.when.optional(),
     target: intakeRouteFields.target.optional(),
     on: intakeRouteFields.on.optional(),
-    /**
-     * `false` lets outside authors' pull requests match an older rule's card moves, like every rule
-     * written since rules decided them. No other edit changes it, so an edit and its Undo can't
-     * quietly widen the rule.
-     */
-    outsiderPullRequestsGated: z.literal(false).optional(),
     expectedRevision: boardRevisionSchema,
   })
   .strict()
@@ -254,7 +246,6 @@ const intakeRouteSchema = z.object({
   target: z.object({
     boardKey: z.string(),
     phaseKey: z.string().nullable(),
-    joinClosedIssue: z.boolean(),
     moveToBoardKey: z.string().nullable(),
   }),
   on: z.array(z.enum(ROUTE_EVENTS)),
@@ -263,12 +254,6 @@ const intakeRouteSchema = z.object({
    * files no pull request, through every edit. Add a route to file pull requests.
    */
   pullRequestOpenedMovesOnly: z.literal(true).optional(),
-  /**
-   * True on a route stored before card-move rules decided outsiders' pull requests: its card moves
-   * skip an outside author's pull request unless its conditions test `pullRequest.trusted`. Edits
-   * keep it; only an explicit `outsiderPullRequestsGated: false` patch clears it.
-   */
-  outsiderPullRequestsGated: z.literal(true).optional(),
   /** Send it back as `expectedRevision` when editing or deleting. */
   revision: z.number().int(),
   createdBy: z.string(),
@@ -303,21 +288,6 @@ const intakeOrderResponseSchema = z.object({
    * created with intake order has its own order from the start, so it is `explicit` from the start.
    */
   origin: z.enum(['derived', 'explicit']),
-  /** Which evaluator places the project's new items now: `route-list` (the old one) or `intake-order`. */
-  evaluator: z.enum(['route-list', 'intake-order']),
-  /**
-   * What decided `evaluator`: `FACTORY_INTAKE_EVALUATOR` (forced on every project), the project's
-   * own setting, or none (a project from before the setting, on `route-list`).
-   */
-  evaluatorSource: z.enum(['env', 'project', 'legacy']),
-  /** The project's own setting, used unless one is forced; null for a project from before the setting. */
-  projectEvaluator: z.enum(['route-list', 'intake-order']).nullable(),
-  /** Both evaluators run over the project's newest 200 items against this order, worked out on each read. */
-  comparison: z.object({
-    compared: z.number().int(),
-    differing: z.number().int(),
-    notRouted: z.number().int(),
-  }),
   /** Whether the caller may change the order. */
   canEdit: z.boolean(),
 });
@@ -328,18 +298,13 @@ export const intakeOrderBodySchema = z
       .array(z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH))
       .min(1)
       .max(MAX_PROJECT_INTAKE_ROUTES)
-      .refine(keys => new Set(keys).size === keys.length, { message: 'Each board may appear only once.' })
-      .optional(),
-    /** Switches the project's evaluator; a forced one still wins until it is unset. */
-    evaluator: z.enum(['route-list', 'intake-order']).optional(),
+      .refine(keys => new Set(keys).size === keys.length, { message: 'Each board may appear only once.' }),
   })
-  .strict()
-  .refine(body => body.boardKeys !== undefined || body.evaluator !== undefined, {
-    message: 'Name the boardKeys, the evaluator, or both.',
-  });
+  .strict();
 const intakeDecisionSchema = z.object({
   id: z.string(),
   outcome: z.enum(['placed', 'not_routed', 'rule_skipped', 'rule_retired']),
+  /** How it was decided: `route-list` only on decisions older releases made by the whole route list. */
   evaluator: z.enum(['route-list', 'intake-order']),
   boardKey: z.string().nullable(),
   routeId: z.string().nullable(),
@@ -395,8 +360,6 @@ const intakeDraftBoardSchema = z
                 phaseKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH).nullable().optional(),
                 /** On a card-move rule: the board the card moves to; unset keeps it on this board. */
                 moveToBoardKey: intakeRouteTargetSchema.shape.moveToBoardKey,
-                /** On a pull request rule: join the card of the issue it closes, as the saved rule does. */
-                joinClosedIssue: z.boolean().optional(),
               })
               .strict(),
             on: intakeRouteFields.on.optional(),
@@ -422,11 +385,6 @@ export const intakeDryRunBodySchema = z.object(intakeDraftFields).strict();
 const intakePlacementSchema = z.object({ boardKey: z.string(), routeId: z.string(), phase: z.string() });
 const intakeKeysByBoardSchema = z.array(z.object({ boardKey: z.string(), keys: z.array(z.string()) }));
 const intakeDryRunResponseSchema = z.object({
-  /**
-   * The evaluator that files this project's items. Both endpoints always answer as `intake-order`;
-   * under `route-list` filing can land items elsewhere, such as on the default board.
-   */
-  evaluator: z.enum(['route-list', 'intake-order']),
   /** How many of the project's newest items (at most 200) were decided, from their stored facts. */
   sampled: z.number().int(),
   /** Every board in intake order, with what it and each of its rules would take. */
@@ -530,11 +488,6 @@ const intakeTestResponseSchema = z.object({
   reason: z.string().nullable(),
   /** What this answer leaves out, such as a fetched pull request joining an existing card instead. */
   note: z.string().nullable(),
-  /**
-   * The evaluator that files this project's items. Both endpoints always answer as `intake-order`;
-   * under `route-list` filing can land items elsewhere, such as on the default board.
-   */
-  evaluator: z.enum(['route-list', 'intake-order']),
   /** Every board in intake order and every placing rule on it, with what it answered. */
   boards: z.array(
     z.object({
@@ -723,6 +676,9 @@ export const environmentBuildSchema = z.object({
   startedAt: z.string().optional(),
   finishedAt: z.string().optional(),
   error: z.string().optional(),
+  /** The build step that failed, when the provider reports one. */
+  failedStep: z.string().optional(),
+  /** One page of the log from the read's `logsOffset` on; absent when no offset was asked for. */
   logs: z.array(z.string()).optional(),
 });
 
@@ -730,6 +686,12 @@ export const environmentBuildsResponseSchema = z.object({ builds: z.array(enviro
 export const environmentBuildResponseSchema = z.object({ build: environmentBuildSchema });
 
 const buildPathSchema = projectPathSchema.extend({ buildId: z.string().min(1) });
+
+/**
+ * `logsOffset` asks for one page of the build's log from that line on; read the
+ * next page at `logsOffset` plus the lines returned. Without it, only the status.
+ */
+export const environmentBuildQuerySchema = z.object({ logsOffset: z.coerce.number().int().min(0).optional() });
 
 const stagesSchema = z
   .array(
@@ -1453,8 +1415,10 @@ export const FACTORY_ROUTE_CONTRACTS = {
   projectEnvironmentBuildGet: {
     method: 'GET',
     path: '/web/factory/projects/:id/environment/builds/:buildId',
-    description: 'Get the live status of one environment template build of a Factory project',
+    description:
+      'Get the live status of one environment template build of a Factory project, and one page of its log from `logsOffset`',
     pathSchema: buildPathSchema,
+    querySchema: environmentBuildQuerySchema,
     responseSchema: environmentBuildResponseSchema,
   },
   projectSandboxEnvsList: {
@@ -1629,14 +1593,14 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeOrderGet: {
     method: 'GET',
     path: '/web/factory/projects/:id/intake-order',
-    description: "The order a Factory project's boards are asked to take a new item, and the evaluator in use",
+    description: "The order a Factory project's boards are asked to take a new item",
     pathSchema: projectPathSchema,
     responseSchema: intakeOrderResponseSchema,
   },
   intakeOrderUpdate: {
     method: 'PUT',
     path: '/web/factory/projects/:id/intake-order',
-    description: "Set the order a Factory project's boards are asked to take a new item, or its evaluator",
+    description: "Set the order a Factory project's boards are asked to take a new item",
     pathSchema: projectPathSchema,
     bodySchema: intakeOrderBodySchema,
     responseSchema: intakeOrderResponseSchema,

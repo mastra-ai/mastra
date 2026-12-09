@@ -35,6 +35,7 @@ import type {
   PriorDiscovery,
   SubscriptionFilter,
   VersionNegotiationMode,
+  JsonSchemaValidator,
   jsonSchemaValidator,
 } from '@modelcontextprotocol/client';
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills';
@@ -551,8 +552,10 @@ export class InternalMastraMCPClient extends MastraBase {
   private readonly onToolError: 'throw' | 'return';
   private readonly taskOptions: MCPClientTasksOptions | undefined;
   private readonly taskRequester: TaskRequester;
-  private jsonSchemaValidator?: jsonSchemaValidator;
-  private jsonSchemaValidatorPromise?: Promise<jsonSchemaValidator>;
+  private readonly jsonSchemaValidator?: jsonSchemaValidator;
+  // Per client: the SDK's Ajv provider reuses compiled validators by `$id`, so sharing one across
+  // clients would let one server's schema shadow another's.
+  private defaultValidatorLoad?: Promise<jsonSchemaValidator>;
 
   /** Provides access to resource operations (list, read, notifications) */
   public readonly resources: ResourceClientActions;
@@ -1708,14 +1711,18 @@ export class InternalMastraMCPClient extends MastraBase {
     log: (level, message, details) => this.log(level, message, details),
   };
 
-  private async getJsonSchemaValidator(): Promise<jsonSchemaValidator> {
-    if (this.jsonSchemaValidator) return this.jsonSchemaValidator;
-
-    this.jsonSchemaValidatorPromise ??= import('@modelcontextprotocol/client/validators/ajv').then(
-      ({ AjvJsonSchemaValidator }) => new AjvJsonSchemaValidator(),
+  /**
+   * Builds the structuredContent validator for a tool's output schema. A caller-supplied validator always
+   * wins. Otherwise the SDK's default for the runtime is used: its `_shims` entry resolves through export
+   * conditions to Ajv in Node and to the cf-worker validator on Cloudflare Workers (`workerd`), where the
+   * code generation Ajv compiles with is forbidden.
+   */
+  private async getOutputValidator(schema: JSONSchema7): Promise<JsonSchemaValidator<unknown>> {
+    if (this.jsonSchemaValidator) return this.jsonSchemaValidator.getValidator(schema);
+    this.defaultValidatorLoad ??= import('@modelcontextprotocol/client/_shims').then(
+      ({ DefaultJsonSchemaValidator }) => new DefaultJsonSchemaValidator(),
     );
-    this.jsonSchemaValidator = await this.jsonSchemaValidatorPromise;
-    return this.jsonSchemaValidator;
+    return (await this.defaultValidatorLoad).getValidator(schema);
   }
 
   private convertInputSchema(inputSchema: MCPToolListEntry['inputSchema']): StandardSchemaWithJSON {
@@ -1930,7 +1937,7 @@ export class InternalMastraMCPClient extends MastraBase {
           });
         }
         if (!outputValidationSchema) {
-          const validator = (await this.getJsonSchemaValidator()).getValidator(outputSchema);
+          const validator = await this.getOutputValidator(outputSchema);
           const standardSchema = toStandardSchema(outputSchema)['~standard'];
           outputValidationSchema = {
             '~standard': {
@@ -2240,8 +2247,9 @@ export class InternalMastraMCPClient extends MastraBase {
   /**
    * Waits for a remote task created by a tool call and returns its `CallToolResult`.
    *
-   * When the task needs input that no `inputRequests` handler answers and the caller can `suspend`,
-   * suspends with the requests and returns `undefined`, leaving the task open for the answers.
+   * When the task needs input that no `inputRequests` handler answers, the caller can `suspend`, and
+   * `suspendOnInput` isn't `false`, suspends with the requests and returns `undefined`, leaving the
+   * task open for the answers.
    */
   private async awaitToolTask(
     toolName: string,
@@ -2295,7 +2303,8 @@ export class InternalMastraMCPClient extends MastraBase {
         {
           signal,
           inputRequests: this.serverConfig.inputRequests,
-          stopAtInput: !this.serverConfig.inputRequests && suspend !== undefined,
+          stopAtInput:
+            !this.serverConfig.inputRequests && suspend !== undefined && this.taskOptions?.suspendOnInput !== false,
           inputResponses,
           pollIntervalMs: this.taskOptions?.pollIntervalMs,
           maxWaitMs: this.taskOptions?.maxWaitMs,

@@ -112,11 +112,16 @@ jobs:
       # Keep --max-workers at 3: each case spawns its own worker processes against the shared
       # Redis and Postgres, so peak concurrency, not file count, is what this job is sized for.
       - name: Run durability tests
-        run: pnpm vitest run --file-parallelism --max-workers=3 src/durable-worker-takeover.test.ts src/durable-worker-takeover-libsql.test.ts src/durable-api-loss.test.ts src/durable-full-restart.test.ts src/plain-run-cross-server.test.ts
+        run: pnpm vitest run --file-parallelism --max-workers=3 src/durable-worker-takeover.test.ts src/durable-worker-takeover-libsql.test.ts src/durable-api-loss.test.ts src/durable-full-restart.test.ts src/plain-run-cross-server.test.ts src/suspend-after-persist-cross-process.test.ts
         working-directory: pubsub/redis-streams
         env:
           NODE_OPTIONS: '--max_old_space_size=8192'
           MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000'
+
+      # What the broker keeps, trims and lets a consumer acknowledge is only visible in a real Redis.
+      - name: Verify what the broker keeps and who can acknowledge it
+        run: pnpm exec vitest run src/delete-acknowledged.test.ts src/reclaim.test.ts src/redelivery-trim.test.ts
+        working-directory: pubsub/redis-streams
 
       - name: Verify native evented request context
         run: pnpm exec vitest run src/agentic-loop-pubsub.test.ts src/cross-host-resume-context.test.ts -t 'retains live request context|uses resumed request context|resuming caller' --reporter=verbose

@@ -45,6 +45,12 @@ export function settingsSectionPath(factoryId: string, section: SettingsSection,
   return anchor ? `${path}#${anchor}` : path;
 }
 
+/** The environment page with its latest build's log open at a repository's steps. */
+export function buildLogPath(factoryId: string, repositorySlug: string): string {
+  const directory = repositorySlug.split('/').at(-1) ?? repositorySlug;
+  return `${settingsSectionPath(factoryId, 'factory')}?repo=${encodeURIComponent(directory)}`;
+}
+
 /** A skill's page, under Settings › Skills. */
 export function skillPath(factoryId: string, skillName: string): string {
   return `${settingsSectionPath(factoryId, 'skills')}/${encodeURIComponent(skillName)}`;

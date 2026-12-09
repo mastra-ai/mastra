@@ -1,5 +1,41 @@
 # create-mastra
 
+## 1.43.0
+
+## 1.43.0-alpha.0
+
+## 1.42.0
+
+### Patch Changes
+
+- Fixed preview registry detection, dist-tag lookup, and package version resolution when running under pnpm 11+ with `pnpm_config_registry`. ([#32719](https://github.com/mastra-ai/mastra/pull/32719))
+
+## 1.42.0-alpha.10
+
+## 1.42.0-alpha.9
+
+### Patch Changes
+
+- Fixed preview registry detection, dist-tag lookup, and package version resolution when running under pnpm 11+ with `pnpm_config_registry`. ([#32719](https://github.com/mastra-ai/mastra/pull/32719))
+
+## 1.42.0-alpha.8
+
+## 1.42.0-alpha.7
+
+## 1.42.0-alpha.6
+
+## 1.42.0-alpha.5
+
+## 1.42.0-alpha.4
+
+## 1.42.0-alpha.3
+
+## 1.42.0-alpha.2
+
+## 1.42.0-alpha.1
+
+## 1.41.1-alpha.0
+
 ## 1.41.0
 
 ### Minor Changes

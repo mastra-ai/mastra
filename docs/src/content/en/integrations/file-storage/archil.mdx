@@ -56,7 +56,7 @@ const filesystem = new ArchilFilesystem({
 })
 
 await filesystem.init()
-// filesystem.diskId now contains the newly created disk ID
+// filesystem.disk.id now contains the newly created disk ID
 ```
 
 ### Environment variable fallbacks
@@ -171,9 +171,9 @@ const filesystem = new ArchilFilesystem({
     description: "Provider identifier ('archil').",
   },
   {
-    name: 'diskId',
-    type: 'string | undefined',
-    description: 'The Archil disk ID (available after init).',
+    name: 'disk',
+    type: 'Disk',
+    description: 'The underlying Archil disk. Read its ID from `disk.id`. Throws if accessed before `init()`.',
   },
   {
     name: 'readOnly',

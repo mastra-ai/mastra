@@ -62,7 +62,7 @@ Each strategy will only utilize a subset of these parameters relevant to its spe
     isOptional: true,
     defaultValue: '4000',
     description:
-      'Maximum size of each chunk. Some strategy configurations (markdown with headers, HTML with headers) ignore this parameter.',
+      'Maximum size of each chunk. The markdown strategy with headers ignores this parameter. The HTML strategy applies a size limit only when `maxSize` is passed explicitly; otherwise its header and section chunks have no size limit. The `json` and `sentence` strategies have no default and require `maxSize`.',
   },
   {
     name: 'overlap',
@@ -293,7 +293,7 @@ The options documented below are passed directly at the top level of the configu
     name: 'returnEachLine',
     type: 'boolean',
     isOptional: true,
-    description: 'Whether to return each line as a separate chunk',
+    description: 'Whether to return each matched header element as a separate chunk instead of aggregating them',
   },
 ]}
 />

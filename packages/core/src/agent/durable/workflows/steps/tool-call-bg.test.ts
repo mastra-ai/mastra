@@ -23,6 +23,9 @@ vi.mock('../../utils/resolve-runtime', async () => ({
   resolveTool: vi.fn(),
   toolRequiresApproval: vi.fn().mockResolvedValue(false),
   rebuildRunToolsFromMastra: vi.fn().mockResolvedValue(undefined),
+  restoreWorkerApprovalPolicy: (
+    await vi.importActual<typeof import('../../utils/resolve-runtime')>('../../utils/resolve-runtime')
+  ).restoreWorkerApprovalPolicy,
 }));
 
 vi.mock('../../stream-adapter', () => ({
@@ -116,6 +119,7 @@ function executeStep(pubsub: any, initData: any, input?: any, resumeData?: any) 
     resumeData,
     requestContext: new Map(),
     getInitData: () => initData,
+    getState: async () => ({}),
     [PUBSUB_SYMBOL]: pubsub,
   });
 }
@@ -1127,6 +1131,8 @@ describe('durable tool-call background task dispatch', () => {
           toolCallId: TOOL_CALL_ID,
         }),
       }),
+      // Final as produced: plain enqueues it past the output processors.
+      true,
     );
   });
 
@@ -1350,6 +1356,8 @@ describe('durable tool-call background task dispatch', () => {
       },
     });
 
+    // Published once the step has decided where the chunks are processed, so after onChunk returns.
+    await vi.waitFor(() => expect(vi.mocked(emitChunkEvent).mock.calls).toHaveLength(2));
     const calls = vi.mocked(emitChunkEvent).mock.calls;
     const types = calls.map(c => c[2].type);
     expect(types).toContain('tool-call');
@@ -1397,6 +1405,8 @@ describe('durable tool-call background task dispatch', () => {
       },
     });
 
+    // Published once the step has decided where the chunks are processed, so after onChunk returns.
+    await vi.waitFor(() => expect(vi.mocked(emitChunkEvent).mock.calls).toHaveLength(2));
     const calls = vi.mocked(emitChunkEvent).mock.calls;
     const types = calls.map(c => c[2].type);
     expect(types).toContain('tool-call');

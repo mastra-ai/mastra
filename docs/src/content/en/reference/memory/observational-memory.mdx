@@ -63,7 +63,7 @@ By default, live date hints follow the observation block rather than changing it
     name: 'model',
     type: "'auto' | string | LanguageModel | DynamicModel | ModelByInputTokens | ModelWithRetries[]",
     description:
-      'Model for both the Observer and Reflector agents. Cannot be used together with `observation.model` or `reflection.model`. When all model fields are omitted, each role defaults to `"auto"`. Automatic selection prefers `google/gemini-2.5-flash` when `GOOGLE_GENERATIVE_AI_API_KEY` is configured, then a low-cost model for the active provider, then the active main model. Use `"default"` for the legacy fixed default.',
+      'Model for both the Observer and Reflector agents. Cannot be used together with `observation.model` or `reflection.model`. When all model fields are omitted, each role defaults to `"auto"`. Automatic selection prefers `google/gemini-3.5-flash-lite` when `GOOGLE_GENERATIVE_AI_API_KEY` is configured, then a low-cost model for the active provider, then the active main model. Use `"default"` for the legacy fixed default.',
     isOptional: true,
     defaultValue: "'auto'",
   },
@@ -205,6 +205,14 @@ By default, live date hints follow the observation block rather than changing it
             defaultValue: "['image/*', 'application/pdf']",
           },
           {
+            name: 'observeReasoning',
+            type: 'boolean',
+            description:
+              "Whether assistant reasoning parts are sent to the Observer model. Reasoning appears as a `Reasoning:` line in the conversation history the Observer reads, so the Observer can record the assistant's own thinking as something the user said. On long tool-calling runs, reasoning can also be most of the Observer's input. Set to `false` to leave reasoning out of the Observer's input and out of the context other threads of the same resource show to the agent. In v2 this option will be removed and reasoning will always be left out of the Observer's input.",
+            isOptional: true,
+            defaultValue: 'true',
+          },
+          {
             name: 'maxRetries',
             type: 'number',
             description:
@@ -272,9 +280,9 @@ By default, live date hints follow the observation block rather than changing it
             name: 'providerOptions',
             type: 'ProviderOptions',
             description:
-              'Provider-specific options passed to the Observer agent, such as Google thinking configuration.',
+              'Provider-specific options passed to the Observer agent, such as Google thinking configuration. The default sends `thinkingBudget: 215` instead when the Observer runs on a Gemini 2.x model.',
             isOptional: true,
-            defaultValue: '{ google: { thinkingConfig: { thinkingBudget: 215 } } }',
+            defaultValue: "{ google: { thinkingConfig: { thinkingLevel: 'low' } } }",
           },
           {
             name: 'bufferTokens',
@@ -440,9 +448,9 @@ By default, live date hints follow the observation block rather than changing it
             name: 'providerOptions',
             type: 'ProviderOptions',
             description:
-              'Provider-specific options passed to the Reflector agent, such as Google thinking configuration.',
+              'Provider-specific options passed to the Reflector agent, such as Google thinking configuration. The default sends `thinkingBudget: 1024` instead when the Reflector runs on a Gemini 2.x model.',
             isOptional: true,
-            defaultValue: '{ google: { thinkingConfig: { thinkingBudget: 1024 } } }',
+            defaultValue: "{ google: { thinkingConfig: { thinkingLevel: 'low' } } }",
           },
           {
             name: 'bufferActivation',

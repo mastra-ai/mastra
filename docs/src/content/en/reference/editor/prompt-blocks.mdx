@@ -71,6 +71,7 @@ For example, the condition `user.role` `equals` `admin` includes the block only 
 | `greater_than_or_equal` / `less_than_or_equal` | `account.seats` greater than or equal to `10` | The numeric field is at or beyond the value |
 | `in` / `not_in` | `user.region` in `['US', 'CA']` | The field is, or isn't, in the supplied array |
 | `exists` / `not_exists` | `account.plan` exists | The field has, or doesn't have, a non-null value |
+| `some` / `every` | `user.teams` some `name` equals `support` | At least one item, or every item, of the array field matches the item conditions |
 
 Groups combine conditions with `AND` or `OR`. For example, this group includes a block for admins on a paid plan:
 
@@ -91,6 +92,41 @@ const rules = {
   ],
 }
 ```
+
+### Array items
+
+`some` and `every` test the items of an array field. Their value is the conditions each item is tested against, `{ operator: 'AND' | 'OR', conditions }`. Fields in those conditions are paths inside the item; an empty field (`''`) is the item itself, for arrays of strings or numbers. Item conditions can't use `some` or `every` themselves.
+
+```typescript
+const rules = {
+  operator: 'AND',
+  conditions: [
+    {
+      // A team named "support" that the user leads
+      field: 'user.teams',
+      operator: 'some',
+      value: {
+        operator: 'AND',
+        conditions: [
+          { field: 'name', operator: 'equals', value: 'support' },
+          { field: 'role', operator: 'equals', value: 'lead' },
+        ],
+      },
+    },
+    {
+      // No flag containing "legacy-"
+      field: 'account.flags',
+      operator: 'every',
+      value: {
+        operator: 'AND',
+        conditions: [{ field: '', operator: 'not_contains', value: 'legacy-' }],
+      },
+    },
+  ],
+}
+```
+
+Both conditions must hold for the same item, so the first rule doesn't pass for a user who is in the support team and leads some other team. A missing field, or one that isn't an array, fails both operators. An empty array passes `every` and fails `some`.
 
 Dot paths are supported. An empty group evaluates to `true`, and an unknown operator evaluates to `false`. The storage type supports up to three nested group levels.
 

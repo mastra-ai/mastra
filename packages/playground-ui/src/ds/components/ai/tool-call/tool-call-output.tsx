@@ -8,11 +8,7 @@ export interface ToolCallOutputProps {
 
 export function ToolCallOutput({ text, error, 'data-testid': testId }: ToolCallOutputProps) {
   return (
-    <ToolCallMono
-      copyText={text}
-      data-testid={testId}
-      className={error ? 'text-destructive-foreground' : 'text-muted-foreground'}
-    >
+    <ToolCallMono copyText={text} data-testid={testId} tone={error ? 'destructive' : 'muted'}>
       {text}
     </ToolCallMono>
   );

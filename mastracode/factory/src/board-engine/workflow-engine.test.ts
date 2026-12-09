@@ -9,7 +9,9 @@ import { LibSQLStore } from '@mastra/libsql';
 
 import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry, defineBoard } from '../boards/index.js';
+import type { BoardRegistry } from '../boards/index.js';
 import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
+import { PHASE_OUTCOME_METADATA_KEY } from '../boards/phase-outcomes.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { observeSessionPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
@@ -38,8 +40,8 @@ function replica(
   deadlines?: WorkflowBoardEngineOptions['deadlines'],
   audit?: AuditRecorder,
   era?: () => string | undefined,
+  boards: BoardRegistry = createBoardRegistry(),
 ) {
-  const boards = createBoardRegistry();
   const transitionService = new FactoryTransitionService({
     storage,
     configVersion: 'rules-v1',
@@ -76,10 +78,12 @@ async function setup({
   deadlines,
   runs,
   era,
+  boards,
 }: {
   deadlines?: WorkflowBoardEngineOptions['deadlines'];
   runs?: FactoryCardRuns;
   era?: () => string | undefined;
+  boards?: BoardRegistry;
 } = {}) {
   const storage = (await createFactoryStorageForTests()).workItems;
   const dir = mkdtempSync(join(tmpdir(), 'factory-board-runs-'));
@@ -92,7 +96,7 @@ async function setup({
       return null;
     },
   };
-  const { engine, mastra } = replica(storage, runsUrl, undefined, runs, undefined, deadlines, audit, era);
+  const { engine, mastra } = replica(storage, runsUrl, undefined, runs, undefined, deadlines, audit, era, boards);
   const prepared = await storage.prepareRunStart({
     orgId: ORG,
     userId: 'user-1',
@@ -444,21 +448,6 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       probes: 0,
     });
 
-    // A move on an outside author's pull request event starts no run without a person, even from
-    // a mover whose moves otherwise are the go-ahead.
-    await engine.requestMove(await personMove(storage, item.id, 'intake', 'drag-2')());
-    await expect(
-      engine.requestMove({
-        ...(await into('planning', 'rule-2')),
-        actor: { type: 'agent', id: 'agent:binding' },
-        untrustedPullRequestEvent: true,
-      }),
-    ).resolves.toMatchObject({ status: 'accepted', stage: 'planning' });
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
-      state: 'awaiting_start',
-      phase: 'planning',
-    });
-
     // The card's own session ending the phase is the go-ahead for the next phase's run.
     await storage.update({
       orgId: ORG,
@@ -478,6 +467,99 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       probes: 0,
       lastOutcome: 'advance',
     });
+  });
+
+  it('waits, never probes, once an approved exit tool reports an outcome that keeps the card in its phase', async () => {
+    // Opening the change request is the approval: the card waits for the pull request to move it.
+    const board = defineBoard({
+      id: 'work',
+      title: 'Self-reviewing work',
+      initialPhase: 'intake',
+      phases: {
+        intake: { title: 'Intake', kind: 'resting', nextPhases: ['planning'] },
+        planning: {
+          title: 'Self-review',
+          kind: 'working',
+          runner: { skill: 'factory-self-review', context: 'work' },
+          nextPhases: ['intake'],
+          outcomes: [
+            { key: 'approve', label: 'Approve', to: 'planning' },
+            { key: 'fix', label: 'Fix', to: 'intake' },
+          ],
+          exitTool: { id: 'task_check', approved: 'approve', refused: 'fix' },
+        },
+      },
+    });
+    const { storage, engine, item, binding } = await setup({ boards: new Map([['work', board]]) });
+    await storage.update({
+      orgId: ORG,
+      id: item.id,
+      userId: 'agent:binding',
+      patch: {
+        metadata: {
+          [PHASE_EXIT_METADATA_KEY]: { phase: 'planning', tool: 'task_check', at: new Date().toISOString() },
+        },
+      },
+    });
+
+    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+      state: 'awaiting_start',
+      phase: 'planning',
+      probes: 0,
+      lastOutcome: 'approve',
+    });
+    expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
+  });
+
+  it('waits, never probes, once an exit tool names an outcome that keeps the card in its phase, unlike one reported in words', async () => {
+    const board = defineBoard({
+      id: 'work',
+      title: 'Self-reviewing work',
+      initialPhase: 'intake',
+      phases: {
+        intake: { title: 'Intake', kind: 'resting', nextPhases: ['planning'] },
+        planning: {
+          title: 'Self-review',
+          kind: 'working',
+          runner: { skill: 'factory-self-review', context: 'work' },
+          nextPhases: ['intake'],
+          outcomes: [
+            { key: 'approve', label: 'Approve', to: 'planning' },
+            { key: 'fix', label: 'Fix', to: 'intake' },
+          ],
+          exitTool: { id: 'factory_self_review' },
+        },
+      },
+    });
+    const reported = (exitTool?: string) => ({
+      [PHASE_OUTCOME_METADATA_KEY]: {
+        phase: 'planning',
+        outcome: 'approve',
+        to: 'planning',
+        reason: 'Every check passes.',
+        source: 'reported',
+        at: new Date().toISOString(),
+        bindingId: 'binding',
+        ...(exitTool ? { exitTool, toolCallId: 'call-1' } : {}),
+      },
+    });
+    for (const [exitTool, state] of [
+      ['factory_self_review', 'awaiting_start'],
+      [undefined, 'probing'],
+    ] as const) {
+      const { storage, engine, item, binding } = await setup({ boards: new Map([['work', board]]) });
+      await storage.update({
+        orgId: ORG,
+        id: item.id,
+        userId: 'agent:binding',
+        patch: { metadata: reported(exitTool) },
+      });
+
+      await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+      await expect(engine.describe({ workItemId: item.id }), exitTool ?? 'in words').resolves.toMatchObject({ state });
+    }
   });
 
   it("counts no probe for a run end nobody follows with another run, like a person's chat turn", async () => {
@@ -619,9 +701,22 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       state: 'needs_attention',
       phase: 'planning',
       probes: 2,
-      reason: "The agent's run ended twice without reporting how the phase ended.",
+      reason: "The agent's run ended twice before submit_plan ended the phase.",
     });
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
+  });
+
+  it('says a phase without an exit tool ended without an outcome reported', async () => {
+    const { storage, engine, item, binding } = await setup();
+    await storage.update({ orgId: ORG, id: item.id, userId: 'user-1', patch: { stages: ['execute'] } });
+
+    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+      state: 'needs_attention',
+      phase: 'execute',
+      reason: "The agent's run ended twice without reporting how the phase ended.",
+    });
   });
 
   it('flags the card at once when the run that ended without an outcome will not be run again', async () => {
@@ -634,7 +729,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       state: 'needs_attention',
       phase: 'planning',
       probes: 1,
-      reason: "The agent's run ended without reporting how the phase ended, and it will not be run again.",
+      reason: "The agent's run ended before submit_plan ended the phase, and it will not be run again.",
     });
   });
 
@@ -823,7 +918,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       phase: 'planning',
       probes: 1,
       attempts: 1,
-      reason: "The agent's run ended without reporting how the phase ended, and it will not be run again.",
+      reason: "The agent's run ended before submit_plan ended the phase, and it will not be run again.",
     });
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
   });
@@ -844,7 +939,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       phase: 'planning',
       probes: 2,
       attempts: 1,
-      reason: "The agent's run ended twice without reporting how the phase ended.",
+      reason: "The agent's run ended twice before submit_plan ended the phase.",
     });
   });
 

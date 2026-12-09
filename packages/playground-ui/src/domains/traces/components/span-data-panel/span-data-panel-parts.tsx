@@ -60,7 +60,7 @@ export interface SpanDataPanelHeaderProps {
 /** The header row: what the span is on the left, its controls on the right. */
 export function SpanDataPanelHeader({ identity, actions }: SpanDataPanelHeaderProps) {
   return (
-    <DataPanel.Header className="flex-nowrap">
+    <DataPanel.Header wrap={false}>
       {identity}
       {actions && <DataPanel.HeaderActions>{actions}</DataPanel.HeaderActions>}
     </DataPanel.Header>
@@ -130,7 +130,7 @@ export function SpanDataPanelCloseButton({ onClose }: { onClose: () => void }) {
  * Tab parts
  * ---------------------------------------------------------------------------------------------- */
 
-/** The Details tab: prompt changes, model, token usage, timing, ids, metadata and attributes. */
+/** The Details tab: why it failed or stopped, prompt changes, model, token usage, timing, ids, metadata and attributes. */
 export function SpanDataPanelDetails() {
   const { traceId, span } = useSpanDataPanel();
   if (!span) return null;
@@ -205,7 +205,7 @@ function SpanIdentity({ span }: { span: SpanRecord }) {
       <Tooltip>
         <TooltipTrigger
           render={
-            <Txt as="h2" variant="card-title-strong" className="min-w-0 truncate">
+            <Txt as="h2" variant="card-title-strong" truncate className="min-w-0">
               {getSpanTitle(span)}
             </Txt>
           }
@@ -215,9 +215,11 @@ function SpanIdentity({ span }: { span: SpanRecord }) {
       <Tooltip>
         <TooltipTrigger
           render={
-            <Txt as="span" variant="body-sm" tone="muted" className="shrink-0 cursor-help tabular-nums" tabIndex={0}>
-              {durationMs == null ? 'Running' : formatDuration(durationMs)}
-            </Txt>
+            <span tabIndex={0} className="shrink-0 cursor-help">
+              <Txt as="span" variant="body-sm" tone="muted" numeric>
+                {durationMs == null ? 'Running' : formatDuration(durationMs)}
+              </Txt>
+            </span>
           }
         />
         <TooltipContent>
@@ -230,7 +232,7 @@ function SpanIdentity({ span }: { span: SpanRecord }) {
         </Badge>
       )}
       {retries > 0 && (
-        <Badge size="xs" variant="warning" className="shrink-0 tabular-nums">
+        <Badge size="xs" variant="warning" numeric className="shrink-0">
           {retries === 1 ? 'Retried once' : `Retried ${retries}×`}
         </Badge>
       )}
@@ -341,6 +343,9 @@ function DetailsTab({ traceId, span }: { traceId: string; span: SpanRecord }) {
 
   return (
     <Stack>
+      {/* The tab a span opens on: lead with why it failed or stopped, so the reader needn't find Output. */}
+      <SpanProblem span={span} />
+
       <PromptSection span={span} />
 
       {hasModel && (
@@ -578,9 +583,7 @@ function Payload({
           variant="ghost"
         />
       </div>
-      <div className="min-w-0 [&_[data-slot=message]]:my-0">
-        {shown === 'rich' ? children : <SpanPayloadJson value={raw} foldNested />}
-      </div>
+      <div className="min-w-0">{shown === 'rich' ? children : <SpanPayloadJson value={raw} foldNested />}</div>
     </div>
   );
 }

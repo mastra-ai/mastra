@@ -4,7 +4,7 @@ import { Txt } from '../Txt/Txt';
 import { InlineCode } from './inline-code';
 
 const meta: Meta<typeof InlineCode> = {
-  title: 'Elements/InlineCode',
+  title: 'Design System/Elements/InlineCode',
   component: InlineCode,
   parameters: {
     layout: 'centered',
@@ -35,6 +35,29 @@ export const InText: Story = {
       </Txt>
       <Txt variant="caption" tone="muted">
         Use <InlineCode>{'{{variableName}}'}</InlineCode> to insert a variable.
+      </Txt>
+    </div>
+  ),
+};
+
+/** Outside running text, as a value in a row, inline code sets its own size and ink. */
+export const SizeAndTone: Story = {
+  render: () => (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <InlineCode size="caption" tone="ink">
+          userId
+        </InlineCode>
+        <InlineCode size="caption" tone="muted">
+          string
+        </InlineCode>
+      </div>
+      <Txt variant="body" tone="muted">
+        Use{' '}
+        <InlineCode size="label" tone="ink">
+          {'{{variableName}}'}
+        </InlineCode>{' '}
+        syntax in your content.
       </Txt>
     </div>
   ),

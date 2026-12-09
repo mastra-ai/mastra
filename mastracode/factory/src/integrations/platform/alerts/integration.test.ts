@@ -54,8 +54,14 @@ describe('PlatformAlertsIntegration connect', () => {
 describe('POST /web/mastra-alerts/connect', () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  function setup(options: { orgId: string; admin: boolean; connectedOrgId?: string; credentialOrgId?: string }) {
-    vi.stubEnv('MASTRA_ORGANIZATION_ID', '');
+  function setup(options: {
+    orgId: string;
+    admin: boolean;
+    connectedOrgId?: string;
+    credentialOrgId?: string;
+    deploymentOrgId?: string;
+  }) {
+    vi.stubEnv('MASTRA_ORGANIZATION_ID', options.deploymentOrgId ?? 'org-1');
     const fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       if (init?.method === 'PUT') {
         return Response.json({
@@ -113,8 +119,15 @@ describe('POST /web/mastra-alerts/connect', () => {
 
   it("refuses an admin of another org before writing when the deployment's org is known", async () => {
     const { connect, puts } = setup({ orgId: 'org-2', admin: true });
-    vi.stubEnv('MASTRA_ORGANIZATION_ID', 'org-1');
     expect((await connect()).status).toBe(403);
+    expect(puts()).toBe(0);
+  });
+
+  it("connects nothing when neither a connection nor the deployment names the Factory's org", async () => {
+    const { connect, puts } = setup({ orgId: 'org-2', admin: true, credentialOrgId: 'org-2', deploymentOrgId: '' });
+    const response = await connect();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'organization_unknown' });
     expect(puts()).toBe(0);
   });
 });

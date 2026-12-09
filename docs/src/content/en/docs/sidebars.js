@@ -79,6 +79,11 @@ const sidebars = {
               id: 'agents/code-mode',
               label: 'Code Mode',
             },
+            {
+              type: 'doc',
+              id: 'agents/psychoscript-code-mode',
+              label: 'Code Mode on psychoscript',
+            },
           ],
         },
         {
@@ -251,6 +256,11 @@ const sidebars = {
               type: 'doc',
               id: 'knowledge/pinned-context',
               label: 'Pinned context',
+            },
+            {
+              type: 'doc',
+              id: 'knowledge/sequences',
+              label: 'Sequences',
             },
             {
               type: 'doc',
@@ -789,6 +799,11 @@ const sidebars = {
               type: 'doc',
               id: 'guides/build-an-eval-loop',
               label: 'Build an eval loop',
+            },
+            {
+              type: 'doc',
+              id: 'guides/testing-stateful-agents',
+              label: 'Testing stateful agents',
             },
           ],
         },

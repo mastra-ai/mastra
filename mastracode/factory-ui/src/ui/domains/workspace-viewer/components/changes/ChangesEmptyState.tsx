@@ -1,13 +1,17 @@
 import { Txt } from '@mastra/playground-ui/components/Txt';
 
+import type { WorkspaceUnavailableReason } from '@internal/factory-contract';
 import { WakeSandbox } from '../WakeSandbox';
 
+/** No changes to show: either none were found, or the sandbox couldn't be reached (`reason` says why). */
 export function ChangesEmptyState({
   workspacePath,
   sandboxRunning,
+  reason,
 }: {
   workspacePath: string;
   sandboxRunning: boolean;
+  reason?: WorkspaceUnavailableReason;
 }) {
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center">
@@ -16,7 +20,7 @@ export function ChangesEmptyState({
           No changes
         </Txt>
       ) : (
-        <WakeSandbox workspacePath={workspacePath} />
+        <WakeSandbox workspacePath={workspacePath} reason={reason} />
       )}
     </div>
   );

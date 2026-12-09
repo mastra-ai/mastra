@@ -5,6 +5,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ALERT_THREAD_CONTEXT_KEY } from '../alerts/mention.js';
 import { ALERT_INTEGRATION_ID } from '../alerts/rules.js';
 import { SlackIntegration } from './integration.js';
 
@@ -24,8 +25,12 @@ function ctxWith(boundCard: Record<string, unknown> | null | 'missing' = null, b
 }
 
 /** Runs the channels' input processors on one step, as the agent does, and returns the step's tools. */
-async function stepTools(channels: AgentControllerChannels, requestContext: RequestContext) {
-  let tools: Record<string, unknown> = {};
+async function stepTools(
+  channels: AgentControllerChannels,
+  requestContext: RequestContext,
+  agentTools: Record<string, unknown> = {},
+) {
+  let tools: Record<string, unknown> = { ...agentTools };
   for (const processor of channels.getInputProcessors()) {
     const result = await processor.processInputStep?.({
       messageList: new MessageList({}),
@@ -39,6 +44,9 @@ async function stepTools(channels: AgentControllerChannels, requestContext: Requ
 }
 
 type Execute = { execute: (input: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<unknown> };
+
+/** Tools given to a confined run: only the reply into its own thread. */
+const replyOnly = [REPLY_TOOL_NAME];
 
 /**
  * A Factory with Slack attached: real channels reading the session's thread
@@ -80,7 +88,10 @@ async function factoryWithSlack({
     ...(textDisplay ? { adapterOptions: { textDisplay } } : {}),
   });
   // The display options Factory hands to channels, with the test adapter in place of Slack's.
-  const { adapter: _real, ...options } = slack.channels(ctxWith(boundCard, bindingStatus)).adapters.slack as Record<string, unknown>;
+  const { adapter: _real, ...options } = slack.channels(ctxWith(boundCard, bindingStatus)).adapters.slack as Record<
+    string,
+    unknown
+  >;
   const channels = new AgentControllerChannels({
     adapters: { slack: { ...options, adapter, streaming: false } as any },
   });
@@ -111,10 +122,10 @@ describe('Slack channel tools', () => {
     const { slack, channels, requestContext, post } = await factoryWithSlack();
 
     const tools = await slack.agentTools({ requestContext });
-    expect(Object.keys(tools)).toContain('attach_file');
-    expect(Object.keys(tools)).not.toContain(REPLY_TOOL_NAME);
-    const reply = (await stepTools(channels, requestContext))[REPLY_TOOL_NAME];
-    expect(reply).toBeDefined();
+    expect(Object.keys(tools)).toEqual(expect.arrayContaining(['attach_file', REPLY_TOOL_NAME]));
+    // Reply mode keeps the agent's reply tool rather than adding its own.
+    const reply = (await stepTools(channels, requestContext, tools))[REPLY_TOOL_NAME];
+    expect(reply).toBe(tools[REPLY_TOOL_NAME]);
 
     await (reply as unknown as Execute).execute({ text: 'Done: tests pass.' }, {});
     expect(post).toHaveBeenCalledWith({ markdown: 'Done: tests pass.' });
@@ -154,13 +165,74 @@ describe('Slack channel tools', () => {
     const { slack, channels, requestContext, post } = await factoryWithSlack({
       boundCard: { id: 'card-1', externalSource: { integrationId: ALERT_INTEGRATION_ID } },
     });
-    await expect(slack.agentTools({ requestContext })).resolves.toEqual({});
+    const alertTools = await slack.agentTools({ requestContext });
+    expect(Object.keys(alertTools)).toEqual(replyOnly);
     // A bound run whose card can't be found can't be told apart from an alert run.
     const unverified = await factoryWithSlack({ boundCard: 'missing' });
-    await expect(unverified.slack.agentTools({ requestContext: unverified.requestContext })).resolves.toEqual({});
-    const reply = (await stepTools(channels, requestContext))[REPLY_TOOL_NAME];
+    expect(Object.keys(await unverified.slack.agentTools({ requestContext: unverified.requestContext }))).toEqual(
+      replyOnly,
+    );
+    const reply = (await stepTools(channels, requestContext, alertTools))[REPLY_TOOL_NAME];
+    expect(reply).toBe(alertTools[REPLY_TOOL_NAME]);
     await (reply as unknown as Execute).execute({ text: 'Diagnosis posted.' }, {});
     expect(post).toHaveBeenCalledWith({ markdown: 'Diagnosis posted.' });
+  });
+
+  it("withholds Slack tools from a human's session in an alert's thread, on that turn and later ones", async () => {
+    const { slack, requestContext } = await factoryWithSlack();
+    const settings = new Map<string, unknown>();
+    const controller = requestContext.get('controller') as Record<string, unknown>;
+    const withSettings = {
+      ...controller,
+      getThreadSetting: async (key: string) => settings.get(key),
+      setThreadSetting: async ({ key, value }: { key: string; value: unknown }) => void settings.set(key, value),
+    };
+    requestContext.set('controller', withSettings);
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set(ALERT_THREAD_CONTEXT_KEY, true);
+    expect(Object.keys(await slack.agentTools({ requestContext }))).toEqual(replyOnly);
+
+    // A later web prompt on the same session carries no Slack marker, but the thread kept it.
+    const later = new RequestContext();
+    later.set('user', { organizationId: 'org-1' });
+    later.set('controller', withSettings);
+    expect(Object.keys(await slack.agentTools({ requestContext: later }))).toEqual(replyOnly);
+
+    const ordinary = await factoryWithSlack();
+    expect(Object.keys(await ordinary.slack.agentTools({ requestContext: ordinary.requestContext }))).toContain(
+      'attach_file',
+    );
+  });
+
+  it("confines a turn whose alert lookup failed, without keeping the thread an alert's", async () => {
+    const { slack, requestContext } = await factoryWithSlack();
+    const setThreadSetting = vi.fn(async () => {});
+    requestContext.set('controller', {
+      ...(requestContext.get('controller') as Record<string, unknown>),
+      getThreadSetting: async () => undefined,
+      setThreadSetting,
+    });
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set(ALERT_THREAD_CONTEXT_KEY, 'unknown');
+    expect(Object.keys(await slack.agentTools({ requestContext }))).toEqual(replyOnly);
+    expect(setThreadSetting).not.toHaveBeenCalled();
+  });
+
+  it("still confines an alert thread's turn when its marker can't be saved", async () => {
+    const { slack, requestContext } = await factoryWithSlack();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    requestContext.set('controller', {
+      ...(requestContext.get('controller') as Record<string, unknown>),
+      getThreadSetting: async () => undefined,
+      setThreadSetting: async () => {
+        throw new Error('db down');
+      },
+    });
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    requestContext.set(ALERT_THREAD_CONTEXT_KEY, true);
+    expect(Object.keys(await slack.agentTools({ requestContext }))).toEqual(replyOnly);
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
   });
 
   it('keeps an alert-triage session confined after its run ends and the binding is revoked', async () => {
@@ -168,7 +240,7 @@ describe('Slack channel tools', () => {
       boundCard: { id: 'card-1', externalSource: { integrationId: ALERT_INTEGRATION_ID } },
       bindingStatus: 'revoked',
     });
-    await expect(revoked.slack.agentTools({ requestContext: revoked.requestContext })).resolves.toEqual({});
+    expect(Object.keys(await revoked.slack.agentTools({ requestContext: revoked.requestContext }))).toEqual(replyOnly);
 
     const ordinary = await factoryWithSlack({
       boundCard: { id: 'card-1', externalSource: { integrationId: 'linear' } },
@@ -180,8 +252,22 @@ describe('Slack channel tools', () => {
   });
 
   it('leaves out the reply tool when reply text is shown', async () => {
-    const { channels, requestContext } = await factoryWithSlack({ textDisplay: 'show' });
+    const { slack, channels, requestContext } = await factoryWithSlack({ textDisplay: 'show' });
+    expect(await slack.agentTools({ requestContext })).not.toHaveProperty(REPLY_TOOL_NAME);
     expect(await stepTools(channels, requestContext)).not.toHaveProperty(REPLY_TOOL_NAME);
+  });
+
+  it('posts a reply from a server that rebuilt the tools, without the step that offered it', async () => {
+    const { slack, requestContext, post } = await factoryWithSlack();
+    // Another server runs the tool call: it has the run's controller but none of the step's live state.
+    const elsewhere = new RequestContext();
+    elsewhere.set('user', { organizationId: 'org-1' });
+    elsewhere.set('controller', requestContext.get('controller'));
+    const tools = await slack.agentTools({ requestContext: elsewhere });
+
+    await (tools[REPLY_TOOL_NAME] as unknown as Execute).execute({ text: 'Still working on it.' }, {});
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith({ markdown: 'Still working on it.' });
   });
 
   it('adds only the pull request announcer as its own output processor', async () => {

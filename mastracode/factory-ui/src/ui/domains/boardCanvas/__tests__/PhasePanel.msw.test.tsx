@@ -1,3 +1,4 @@
+import { useBoardPhaseRunners } from '@mastra/react/hooks/factory';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -63,6 +64,7 @@ function Board({
   draft.phases = phases;
   const [unfinished, setUnfinished] = useState<Partial<Record<RuleField, boolean>>>({});
   draft.unfinished = unfinished;
+  const runners = useBoardPhaseRunners(FACTORY_ID, { phaseOpen: true });
   const phase = phases.find(candidate => candidate.key === phaseKey);
   if (!phase) return null;
 
@@ -74,7 +76,7 @@ function Board({
       kindLocked={kindLocked}
       skills={SKILLS}
       skillsEditable={skillsEditable}
-      factoryId={FACTORY_ID}
+      runners={runners}
       boardId="work"
       disabled={disabled}
       total={111}
@@ -242,7 +244,7 @@ describe('Given a working phase selected on the canvas', () => {
     const user = userEvent.setup();
     renderPanel({ phaseKey: 'build' });
 
-    await user.click(screen.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(screen.getByRole('button', { name: 'Instructions, goal, session' }));
     const runs = panel('Building agent runs');
     expect(runs.getByText('0 / 1000')).toBeInTheDocument();
     const instructions = runs.getByRole('textbox', { name: 'Building instructions' });
@@ -256,16 +258,16 @@ describe('Given a working phase selected on the canvas', () => {
     await user.click(runs.getByRole('button', { name: 'Back to Building' }));
     const building = panel('Building');
     expect(
-      building.getByRole('button', { name: /^Instructions, goal, session, tools\s*\(can't save\)$/ }),
+      building.getByRole('button', { name: /^Instructions, goal, session\s*\(can't save\)$/ }),
     ).toBeInTheDocument();
     expect(building.getByText('1,042 / 1000')).toBeInTheDocument();
   });
 
-  it('when its goal and tools change, then the draft keeps them, and a goal run count out of range is refused', async () => {
+  it('when its goal changes, then the draft keeps it, and a goal run count out of range is refused', async () => {
     const user = userEvent.setup();
     renderPanel({ phaseKey: 'review' });
 
-    await user.click(screen.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(screen.getByRole('button', { name: 'Instructions, goal, session' }));
     const runs = panel('Review agent runs');
     await user.type(runs.getByRole('textbox', { name: 'Review goal' }), 'Every test passes.');
     const count = runs.getByRole('textbox', { name: 'Pause goal after' });
@@ -273,12 +275,11 @@ describe('Given a working phase selected on the canvas', () => {
     expect(runs.getByText('Use a whole number from 1 to 50.')).toBeInTheDocument();
     await user.clear(count);
     await user.type(count, '5');
-    await user.click(runs.getByRole('switch', { name: 'Review: Record a review verdict' }));
+    expect(runs.queryByRole('group', { name: 'Factory tools' })).not.toBeInTheDocument();
     expect(runs.getByText('One per card')).toBeInTheDocument();
 
     expect(phaseOf('review')).toMatchObject({
       runner: { context: 'review', goal: { objective: 'Every test passes.', maxRuns: 5 } },
-      tools: ['factory_record_review_verdict'],
     });
   });
 
@@ -418,7 +419,7 @@ describe('Given who may change the phase', () => {
     expect(planning.queryByRole('button', { name: 'Change moves from Planning' })).not.toBeInTheDocument();
     expect(planning.queryByRole('button', { name: 'Customize outcomes' })).not.toBeInTheDocument();
 
-    await user.click(planning.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+    await user.click(planning.getByRole('button', { name: 'Instructions, goal, session' }));
     const runs = panel('Planning agent runs');
     expect(runs.getByRole('textbox', { name: 'Planning instructions' })).toHaveAttribute('aria-readonly', 'true');
     expect(runs.getByRole('textbox', { name: 'Planning goal' })).toHaveAttribute('aria-readonly', 'true');

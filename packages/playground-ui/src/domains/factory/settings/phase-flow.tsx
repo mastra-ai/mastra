@@ -1,5 +1,5 @@
 import type { InstalledBoardInfo, IntakeOrderResponse } from '@mastra/client-js';
-import { keyFromName, keyProblem, nextPhasesOf, approvalText, toolLabel } from '..';
+import { keyFromName, keyProblem, nextPhasesOf, approvalText } from '..';
 import type { PhaseFlowModel } from '..';
 
 import { PhaseFlow as SharedPhaseFlow } from '../canvas';
@@ -103,7 +103,6 @@ export function BoardSettingsPhaseFlow({
                 autoStart: Boolean(phase.autoStart),
                 exit: phase.exitTool ? { id: phase.exitTool.id, approval: approvalText(phase.exitTool) } : undefined,
                 goal: phase.runner?.goal,
-                tools: (phase.tools ?? []).map(toolLabel).join(', '),
               }
             : undefined,
         href: host.configHref(boardId, phase.key),
@@ -124,12 +123,10 @@ export function BoardSettingsPhaseFlow({
       rulesEditable={rulesEditable}
       edit={edit && { ...edit, keyFromName, keyProblem }}
       intake={{
-        sentence: order && intakeSentence(order.boards, order.evaluator, boardId),
+        sentence: order && intakeSentence(order.boards, boardId),
         reorderHref: host.routingHref(boardId, { intakeOrder: true }),
-        // The old route list still files by these rules; a board left out of the order never gets the chance.
-        asked:
-          order !== undefined &&
-          (order.evaluator === 'route-list' || order.boards.some(board => board.boardKey === boardId)),
+        // A board left out of the order never gets the chance.
+        asked: order !== undefined && order.boards.some(board => board.boardKey === boardId),
       }}
       LinkComponent={host.LinkComponent}
     />

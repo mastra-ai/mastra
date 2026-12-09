@@ -1,8 +1,8 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useImperativeHandle, useRef } from 'react';
+import { useImperativeHandle, useRef, useState } from 'react';
 import type { LogViewLine } from '../../types';
 import type { LogViewListProps } from '../log-view-list';
-import { LogViewPageEdge } from './log-view-page-edge';
+import { LogViewPageEdge, LogViewPageError, LogViewPageLoading } from './log-view-page-edge';
 import { LogViewRow } from './log-view-row';
 import { useDataListKeyboard } from '@/ds/components/DataList';
 import { LogStream } from '@/ds/components/LogStream';
@@ -11,11 +11,24 @@ import { Txt } from '@/ds/components/Txt';
 const ROW_HEIGHT = 24;
 const OVERSCAN = 8;
 
-export type LogViewRowsProps<T extends LogViewLine> = Omit<LogViewListProps<T>, 'isLoading'>;
+/** Whether a settled page load failed: React Query's `fetchNextPage` resolves with `isError` instead of rejecting. */
+function reportsError(result: unknown): boolean {
+  return typeof result === 'object' && result !== null && 'isError' in result && result.isError === true;
+}
+
+/** Loads a page and says whether it failed, whether `load` throws, rejects or resolves with `isError`. */
+async function pageFailedToLoad(load: () => Promise<unknown>): Promise<boolean> {
+  try {
+    return reportsError(await load());
+  } catch {
+    return true;
+  }
+}
+
+export type LogViewRowsProps<T extends LogViewLine> = LogViewListProps<T>;
 
 export function LogViewRows<T extends LogViewLine>({
   logs,
-  isFetchingNextPage,
   hasNextPage,
   nextPage = 'older',
   logIdMap,
@@ -24,6 +37,7 @@ export function LogViewRows<T extends LogViewLine>({
   order = 'newest-first',
   wrap = true,
   timeFractionDigits,
+  timeSince,
   onFetchNextPage,
   ref,
 }: LogViewRowsProps<T>) {
@@ -59,32 +73,53 @@ export function LogViewRows<T extends LogViewLine>({
     },
   }));
 
-  const loadNextPage = () => {
-    if (hasNextPage && !isFetchingNextPage) onFetchNextPage?.();
+  const [isFetchingNextPage, setFetchingNextPage] = useState(false);
+  // After a failed page the edge waits for the reader (Retry, or scrolling away and back) instead of
+  // asking again on its own while it stays in view.
+  const [pageFailed, setPageFailed] = useState(false);
+  const loadNextPage = async () => {
+    if (!hasNextPage || isFetchingNextPage || !onFetchNextPage) return;
+    setFetchingNextPage(true);
+    setPageFailed(false);
+    setPageFailed(await pageFailedToLoad(onFetchNextPage));
+    setFetchingNextPage(false);
   };
 
   const virtualItems = virtualizer.getVirtualItems();
   const paddingTop = virtualItems[0]?.start ?? 0;
   const paddingBottom = Math.max(0, virtualizer.getTotalSize() - (virtualItems.at(-1)?.end ?? 0));
+  const pageName = nextPage === 'older' ? 'older logs' : 'newer logs';
   const pageEdge = hasNextPage && (
     <LogViewPageEdge
-      label={nextPage === 'older' ? 'Loading older logs' : 'Loading newer logs'}
-      isFetching={isFetchingNextPage}
-      onVisible={loadNextPage}
-    />
+      onVisible={() => {
+        if (!pageFailed) void loadNextPage();
+      }}
+      onHidden={() => setPageFailed(false)}
+    >
+      {isFetchingNextPage && <LogViewPageLoading label={`Loading ${pageName}`} />}
+      {pageFailed && <LogViewPageError label={`Couldn't load ${pageName}`} onRetry={() => void loadNextPage()} />}
+    </LogViewPageEdge>
   );
 
   return (
-    <LogStream scrollRef={scrollRef} wrap={wrap} fractionDigits={timeFractionDigits} className="flex-1">
+    <LogStream
+      scrollRef={scrollRef}
+      wrap={wrap}
+      fractionDigits={timeFractionDigits}
+      since={timeSince}
+      className="flex-1"
+    >
       <LogStream.Header>
         <LogStream.HeaderCell>Time</LogStream.HeaderCell>
         <LogStream.HeaderCell>Level</LogStream.HeaderCell>
         <LogStream.HeaderCell>Message</LogStream.HeaderCell>
       </LogStream.Header>
       {logs.length === 0 && (
-        <Txt variant="body-sm" tone="muted" className="col-span-full px-3 py-2">
-          No logs match your search
-        </Txt>
+        <div className="col-span-full px-3 py-2">
+          <Txt variant="body-sm" tone="muted">
+            No logs match your search
+          </Txt>
+        </div>
       )}
       {pagesAbove && pageEdge}
       <LogStream.Spacer height={paddingTop} />
@@ -100,6 +135,7 @@ export function LogViewRows<T extends LogViewLine>({
             featured={id === featuredLogId}
             wrap={wrap}
             timeFractionDigits={timeFractionDigits}
+            timeSince={timeSince}
             measureRef={virtualizer.measureElement}
             keyboardProps={getRowProps(item.index)}
             onLogClick={onLogClick}
