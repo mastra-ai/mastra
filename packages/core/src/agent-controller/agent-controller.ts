@@ -3230,11 +3230,13 @@ export class AgentController<TState = {}> {
     // on every restore repeated a check that had passed. Deleting the session's current thread stops
     // the run with an abort, which does not depend on this read. A thread row removed without that
     // stop, for example by calling memory directly, no longer ends the run at its next step.
+    let threadMetadata: Record<string, unknown> | undefined;
     if (!reused) {
       const thread = await this.queryThreadById({ threadId });
       if (!thread || thread.resourceId !== resourceId) {
         throw new Error('Cannot restore controller context for this durable run');
       }
+      threadMetadata = thread.metadata as Record<string, unknown> | undefined;
     }
     const session = reused
       ? previous.session
@@ -3254,6 +3256,8 @@ export class AgentController<TState = {}> {
       // The session isn't bound to a thread here, so restore its saved Auto-approve and smart
       // editing directly; otherwise the view would report the defaults.
       await session.thread.restoreSessionPreferences();
+      // The thread's "Always allow" grants decide approval here as they do on the starting host.
+      session.__restoreCategoryGrants(threadId, threadMetadata);
       await this.#notifyWorkerRestore(session);
     }
     const restored = await this.buildRequestContext(session, requestContext, {
@@ -3305,8 +3309,22 @@ export class AgentController<TState = {}> {
     },
   ): Promise<RequestContext> {
     // A run starts or resumes with the session's newest saved preferences, such as Auto-approve
-    // changed on another host while this one kept the session loaded.
-    if (scope?.execution) await session.thread.refreshSessionPreferences();
+    // changed on another host while this one kept the session loaded. The run's thread's "Always
+    // allow" grants are read again for the same reason.
+    if (scope?.execution) {
+      await session.thread.refreshSessionPreferences();
+      const runThreadId = scope.threadId ?? session.thread.getId();
+      if (runThreadId) {
+        try {
+          const thread = await this.queryThreadById({ threadId: runThreadId });
+          if (thread) {
+            session.__restoreCategoryGrants(runThreadId, thread.metadata as Record<string, unknown> | undefined);
+          }
+        } catch {
+          // Keep the grants this host already has.
+        }
+      }
+    }
     const inheritedControllerContext = requestContext?.get('controller') as
       | AgentControllerRequestContext<TState>
       | undefined;

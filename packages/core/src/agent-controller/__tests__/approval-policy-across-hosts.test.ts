@@ -11,7 +11,7 @@ import { agentThreadStreamRuntime } from '../../agent/thread-stream-runtime';
 import { InMemoryServerCache } from '../../cache';
 import { EventEmitterPubSub } from '../../events';
 import type { PubSub } from '../../events/pubsub';
-import { anyToolResult, useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
+import { useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
 import { Mastra } from '../../mastra';
 import { sharedBroker } from '../../mastra/test-utils/shared-broker';
 import { MockMemory } from '../../memory/mock';
@@ -63,7 +63,8 @@ const getMock = useLoopScenarioAimock();
 
 function setup(engine: 'plain' | 'evented') {
   const llm = getMock();
-  llm.on({ endpoint: 'chat', predicate: anyToolResult }, { content: 'Done.' });
+  // Reply once the latest message is a tool result, so each new turn calls the tool again.
+  llm.on({ endpoint: 'chat', predicate: req => req.messages.at(-1)?.role === 'tool' }, { content: 'Done.' });
   llm.on({ endpoint: 'chat' }, { toolCalls: [{ id: 'lookup-call', name: 'lookup', arguments: {} }] });
   const storage = new InMemoryStore();
   const executed: string[] = [];
@@ -100,6 +101,7 @@ function setup(engine: 'plain' | 'evented') {
       workspace: modules.createMockWorkspace(),
       initialState: { yolo: true, smartEditing: true },
       modes: [{ id: 'build', name: 'Build', default: true, agent }],
+      toolCategoryResolver: () => 'mcp',
       ...(channelAutoApprove && { channels: { adapters: { slack: { name: 'slack', userName: 'bot' } as any } } }),
     });
     const mastra = new modules.Mastra({
@@ -123,7 +125,10 @@ function setup(engine: 'plain' | 'evented') {
   };
 
   /** Send a message that calls the tool; report whether the session asked first or ran it. */
-  const callTool = async (session: Session<State>): Promise<'asked' | 'ran'> => {
+  const callTool = async (
+    session: Session<State>,
+    answer: 'approve' | 'always_allow_category' = 'approve',
+  ): Promise<'asked' | 'ran'> => {
     const before = executed.length;
     const events: AgentControllerEvent[] = [];
     const unsubscribe = session.subscribe(event => void events.push(event));
@@ -136,7 +141,7 @@ function setup(engine: 'plain' | 'evented') {
       const asked = events.find(e => e.type === 'tool_approval_required') as { toolCallId: string } | undefined;
       if (asked) {
         expect(executed.length).toBe(before);
-        session.respondToToolApproval({ decision: 'approve', toolCallId: asked.toolCallId });
+        session.respondToToolApproval({ decision: answer, toolCallId: asked.toolCallId });
         await vi.waitFor(() => expect(events.some(e => e.type === 'agent_end')).toBe(true), { timeout: 10_000 });
         return 'asked';
       }
@@ -234,6 +239,25 @@ describe('a tool step a worker runs from the saved session', () => {
     }
   }, 30_000);
 
+  it('runs a tool whose category the user chose to always allow', async () => {
+    const env = setup('evented');
+    try {
+      const { api, approvalRequests } = await apiAndWorker(env);
+      const session = await api.createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = (await session.thread.create()).id;
+      await session.state.set({ yolo: false });
+      expect(await env.callTool(session, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () =>
+        expect((await session.thread.getById({ threadId }))?.metadata?.toolGrants).toEqual({ categories: ['mcp'] }),
+      );
+
+      expect(await env.callTool(session)).toBe('ran');
+      expect(approvalRequests).toEqual(['lookup']);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('asks before running a tool the session does not allow', async () => {
     const env = setup('evented');
     try {
@@ -294,6 +318,45 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
       await onB.state.set({ yolo: true });
       await onA.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs without asking once the user chose Always allow on another host', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(await env.callTool(onB, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () =>
+        expect((await onB.thread.getById({ threadId }))?.metadata?.toolGrants).toEqual({ categories: ['mcp'] }),
+      );
+
+      expect(await env.callTool(onA)).toBe('ran');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('asks once another host revokes an Always allow', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      expect(await env.callTool(onA, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () =>
+        expect((await onA.thread.getById({ threadId }))?.metadata?.toolGrants).toEqual({ categories: ['mcp'] }),
+      );
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(await onB.revokeCategoryGrant('mcp')).toBe(true);
 
       expect(await env.callTool(onA)).toBe('asked');
     } finally {
