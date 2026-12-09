@@ -1,6 +1,6 @@
 /**
  * The banner asking an org admin still on the legacy GitHub App to switch to
- * the Mastra Factory apps. Drives the real services and React Query stack;
+ * the GitHub app on Connect. Drives the real services and React Query stack;
  * only the network is mocked.
  */
 import { screen, waitFor } from '@testing-library/react';
@@ -29,7 +29,7 @@ const switchable: GithubSwitchStatus = {
   connections: [],
   plan: {
     ready: false,
-    missing: { apps: ['factory-github', 'factory-reviews-github'], accounts: [], repositories: [], unreadable: [] },
+    missing: { app: true, accounts: [], repositories: [], unreadable: [] },
   },
 };
 
@@ -61,7 +61,7 @@ function renderBanner() {
   );
 }
 
-const banner = () => screen.queryByRole('region', { name: 'Switch GitHub to the Mastra Factory apps' });
+const banner = () => screen.queryByRole('region', { name: 'Switch GitHub to the GitHub app' });
 
 describe('the GitHub apps switch banner', () => {
   beforeEach(() => sessionStorage.clear());
@@ -71,9 +71,9 @@ describe('the GitHub apps switch banner', () => {
     renderBanner();
 
     expect(
-      await screen.findByText(/GitHub doesn't let an app approve its own pull requests, so Factory uses two/),
+      await screen.findByText(/Factory now works with GitHub through one app on Mastra Connect/),
     ).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('link', { name: 'Set up the apps' }));
+    await userEvent.click(screen.getByRole('link', { name: 'Set up the app' }));
     expect(await screen.findByText('Repositories settings')).toBeInTheDocument();
   });
 

@@ -90,11 +90,7 @@ import type { PlatformConnectEventDelivery, PlatformConnectEventRoute } from '..
 import { logPlatformBootInfo, logPlatformError, logPlatformInfo, logPlatformWarn } from '../logging.js';
 import { platformErrorMessage, platformErrorStatus } from '../platform-connect.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
-import {
-  connectGithubEventHandler,
-  FACTORY_GITHUB_PROVIDER_KEY,
-  FACTORY_REVIEWS_GITHUB_PROVIDER_KEY,
-} from './connect-events.js';
+import { connectGithubEventHandler, FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import { GithubConnectTokens } from './connect-tokens.js';
 import { ConnectGithubTransport, githubErrorStatus, toGithubApiError } from './connect-transport.js';
 import { PlatformGithubLegacyEventPoller } from './legacy-event-poller.js';
@@ -141,14 +137,10 @@ function githubStatusReason(
 
 type PlatformGithubUserConnection = LegacyGithubUserConnection;
 
-/** The Mastra Factory GitHub apps' Connect provider keys. */
-export const PLATFORM_GITHUB_PROVIDER_KEYS = [
-  FACTORY_GITHUB_PROVIDER_KEY,
-  FACTORY_REVIEWS_GITHUB_PROVIDER_KEY,
-] as const;
-/** Slugs of the Mastra Factory GitHub apps, which Factory also posts as. */
+/** The Connect provider keys of the GitHub App switched orgs run on. */
+export const PLATFORM_GITHUB_PROVIDER_KEYS = [FACTORY_GITHUB_PROVIDER_KEY] as const;
+/** Slug of the GitHub App switched orgs run on, which Factory also posts as. */
 const FACTORY_GITHUB_APP_SLUG = 'mastra-factory';
-const FACTORY_REVIEWS_GITHUB_APP_SLUG = 'mastra-factory-reviews';
 
 const PAGE_SIZE = 30;
 // Open issues list newest-first; missed opens are recent, so a bounded scan
@@ -585,17 +577,14 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       slug?: string;
       /** Connect client, or options for one; defaults to the platform environment. */
       connect?: PlatformConnectOption;
-      /** GitHub REST API the Mastra Factory apps' tokens call. Defaults to `https://api.github.com`. */
+      /** GitHub REST API the Connect GitHub App's tokens call. Defaults to `https://api.github.com`. */
       githubApiUrl?: string;
     } = {},
   ) {
     super({
       id: 'github',
       providerKeys: PLATFORM_GITHUB_PROVIDER_KEYS,
-      connectProviders: [
-        { provider: FACTORY_GITHUB_PROVIDER_KEY, integrationId: FACTORY_GITHUB_PROVIDER_KEY },
-        { provider: FACTORY_REVIEWS_GITHUB_PROVIDER_KEY, integrationId: FACTORY_REVIEWS_GITHUB_PROVIDER_KEY },
-      ],
+      connectProviders: [{ provider: FACTORY_GITHUB_PROVIDER_KEY, integrationId: FACTORY_GITHUB_PROVIDER_KEY }],
       ...(options.connect ? { connect: options.connect } : {}),
     });
     assertNoRuleOverrides('PlatformGithubIntegration', options);
@@ -620,10 +609,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     // App, so it names itself, with an override for non-production Apps.
     this.identity = new GithubAppIdentity(
       process.env.MASTRA_PLATFORM_GITHUB_APP_SLUG?.trim() || PLATFORM_GITHUB_APP_SLUG,
-      [
-        process.env.MASTRA_FACTORY_GITHUB_APP_SLUG?.trim() || FACTORY_GITHUB_APP_SLUG,
-        process.env.MASTRA_FACTORY_REVIEWS_GITHUB_APP_SLUG?.trim() || FACTORY_REVIEWS_GITHUB_APP_SLUG,
-      ],
+      [process.env.MASTRA_FACTORY_GITHUB_APP_SLUG?.trim() || FACTORY_GITHUB_APP_SLUG],
     );
     this.authorizedBots = parseAuthorizedBotsEnv(process.env.MASTRACODE_GITHUB_AUTHORIZED_BOTS) ?? [];
     this.#pollingEnabled = process.env.MASTRA_PLATFORM_GITHUB_POLLING_ENABLED?.trim().toLowerCase() !== 'false';
@@ -859,7 +845,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   }
 
   /**
-   * The signed-in user's own GitHub PAT, for orgs on the Mastra Factory apps:
+   * The signed-in user's own GitHub PAT, for orgs on the Connect GitHub App:
    * writes made for them run with it when they have no end-user connection.
    * Saving checks the token against GitHub; the token is never sent back.
    */
@@ -930,7 +916,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   }
 
   /**
-   * The signed-in user's own end-user `factory-github` connection: writes made
+   * The signed-in user's own end-user `github` connection: writes made
    * for them in a switched org run as them. Starting one mints a connect
    * session scoped to the user, so the connection is theirs, not the org's.
    */
@@ -981,7 +967,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     ];
   }
 
-  /** The user's own end-user `factory-github` connection and pasted PAT, as the UI shows them. */
+  /** The user's own end-user `github` connection and pasted PAT, as the UI shows them. */
   async #ownGithub(orgId: string, userId: string) {
     const [connections, pat] = await Promise.all([
       this.connect.withResource(userId).listConnections(),
@@ -1063,7 +1049,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
           if (result.status === 'already_switched') {
             return c.json({ switched: false, mode: result.record.mode, switchedAt: result.record.switchedAt ?? null });
           }
-          logPlatformInfo('Org switched GitHub to the Mastra Factory apps', {
+          logPlatformInfo('Org switched GitHub to the Connect GitHub App', {
             orgId,
             installations: result.record.installations?.length ?? 0,
           });
@@ -1142,9 +1128,9 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     installations: SourceControlInstallation[];
     hiddenPersonalInstallReason?: PlatformHiddenPersonalInstallReason;
   }> {
-    // A switched org's installations are the Mastra Factory apps'; listing the
+    // A switched org's installations are the Connect GitHub App's; listing the
     // legacy app here would re-create the rows the switch moved. Like the
-    // legacy listing, it picks up the accounts both apps were installed on since.
+    // legacy listing, it picks up the accounts the app was installed on since.
     const record = this.#integrationStorage ? await this.#refreshedMode(orgId) : undefined;
     const result =
       record?.mode === 'connect'
@@ -1175,7 +1161,7 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
   /**
    * The legacy GitHub App's event poller, and the reconcile: pull requests and
    * issues hourly, missed opens every five minutes, Dependabot alerts every
-   * fifteen. Switched orgs' `factory-github` events arrive through the
+   * fifteen. Switched orgs' `github` events arrive through the
    * deployment's Connect event poller ({@link handleConnectEvent}).
    */
   workers(ctx: IntegrationContext): MastraWorker[] {
@@ -1258,15 +1244,9 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     });
   }
 
-  override connectEventRoute(ctx: IntegrationContext): PlatformConnectEventRoute | null {
-    const route = super.connectEventRoute(ctx);
-    // Only the Mastra Factory app's installations send webhooks Factory handles.
-    return route && { ...route, eventProviderKeys: [FACTORY_GITHUB_PROVIDER_KEY] };
-  }
-
   /**
-   * `factory-github` webhooks from its connections' platform event logs, for
-   * orgs that switched to the Mastra Factory apps. `factory-reviews-github` events are ignored.
+   * `github` webhooks from its connections' platform event logs, for orgs
+   * that switched to the Connect GitHub App.
    */
   protected override async handleConnectEvent(
     event: PlatformConnectEventDelivery,
@@ -2252,28 +2232,17 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
     return this.#transportFor(org.orgId, installation);
   }
 
-  /** Both apps' connections must be live: a switched org never falls back to the legacy app. */
+  /** The app's connection must be live: a switched org never falls back to the legacy app. */
   async #requireActive(installation: PlatformGithubConnectInstallation): Promise<void> {
-    const [github, reviews] = await Promise.all([
-      this.connectionFor(
-        FACTORY_GITHUB_PROVIDER_KEY,
-        connection => connection.id === installation.connectionId && connection.resourceId === null,
-      ),
-      this.connectionFor(
-        FACTORY_REVIEWS_GITHUB_PROVIDER_KEY,
-        connection => connection.id === installation.reviewsConnectionId && connection.resourceId === null,
-      ),
-    ]);
-    if (!github || !reviews) {
-      throw new PlatformGithubConnectionInactiveError(
-        installation.accountLogin,
-        !github ? 'factory-github' : 'factory-reviews-github',
-      );
-    }
+    const github = await this.connectionFor(
+      FACTORY_GITHUB_PROVIDER_KEY,
+      connection => connection.id === installation.connectionId && connection.resourceId === null,
+    );
+    if (!github) throw new PlatformGithubConnectionInactiveError(installation.accountLogin);
   }
 
   #transportFor(orgId: string, installation: PlatformGithubConnectInstallation): ConnectGithubTransport {
-    const key = `${orgId}:${installation.installationId}:${installation.connectionId}:${installation.reviewsConnectionId}`;
+    const key = `${orgId}:${installation.installationId}:${installation.connectionId}`;
     let transport = this.#connectTransports.get(key);
     if (!transport) {
       transport = new ConnectGithubTransport({
@@ -2511,8 +2480,8 @@ export class PlatformGithubInstallationNotFoundError extends Error {
 export class PlatformGithubConnectionInactiveError extends Error {
   readonly status = 409;
 
-  constructor(accountLogin: string, providerKey: string) {
-    super(`The ${providerKey} connection for ${accountLogin} is not active. Reconnect it in Factory settings.`);
+  constructor(accountLogin: string) {
+    super(`The GitHub connection for ${accountLogin} is not active. Reconnect it in Factory settings.`);
     this.name = 'PlatformGithubConnectionInactiveError';
   }
 }

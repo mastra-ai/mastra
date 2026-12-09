@@ -6,7 +6,7 @@ import { Link, useParams } from 'react-router';
 
 import { useGithubSwitchQuery } from '../../hooks/useGithubApps';
 import { useGithubStatusQuery } from '../../hooks/useGithubStatus';
-import { FACTORY_GITHUB_APPS_REASON } from '../domains/settings/components/GithubAppsSwitch';
+import { FACTORY_GITHUB_APP_NAME, FACTORY_GITHUB_APP_REASON } from '../domains/settings/components/GithubAppsSwitch';
 import { settingsSectionPath } from '../domains/settings/settingsSections';
 
 const DISMISSED_KEY = 'factory:github-apps-banner-dismissed';
@@ -21,7 +21,7 @@ function dismissedThisSession(): boolean {
 
 /**
  * Asks an org admin whose GitHub still runs on the legacy app to switch to the
- * Mastra Factory apps. "Not now" hides it until the next visit; it stops for
+ * GitHub app on Mastra Connect. "Not now" hides it until the next visit; it stops for
  * good once the org switches. Only those who may switch the org see it.
  */
 export function GithubAppsSwitchBanner() {
@@ -46,17 +46,17 @@ export function GithubAppsSwitchBanner() {
   return (
     <div
       role="region"
-      aria-label="Switch GitHub to the Mastra Factory apps"
+      aria-label={`Switch GitHub to the ${FACTORY_GITHUB_APP_NAME}`}
       className="border-border bg-card flex shrink-0 flex-wrap items-center gap-x-4 gap-y-3 border-b px-4 py-3"
     >
       <div className="flex min-w-0 flex-1 basis-full items-center gap-3 sm:basis-0">
         <GithubIcon className="size-icon-md shrink-0" aria-hidden />
         <div className="min-w-0 flex-1">
           <Txt as="h2" variant="label" tone="ink">
-            Switch GitHub to the Mastra Factory apps
+            Switch GitHub to the {FACTORY_GITHUB_APP_NAME}
           </Txt>
           <Txt as="p" variant="body-sm" tone="muted">
-            {FACTORY_GITHUB_APPS_REASON}
+            {FACTORY_GITHUB_APP_REASON}
           </Txt>
         </div>
       </div>
@@ -65,7 +65,7 @@ export function GithubAppsSwitchBanner() {
           Not now
         </Button>
         <Button variant="primary" size="sm" render={<Link to={settingsSectionPath(factoryId, 'repositories')} />}>
-          Set up the apps
+          Set up the app
         </Button>
       </div>
     </div>

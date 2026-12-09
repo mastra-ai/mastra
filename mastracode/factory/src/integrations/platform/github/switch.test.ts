@@ -9,10 +9,11 @@ import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { startFakePlatform } from '../foundation/test-utils.js';
 import type { FakePlatform } from '../foundation/test-utils.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
-import { FACTORY_GITHUB_PROVIDER_KEY, FACTORY_REVIEWS_GITHUB_PROVIDER_KEY } from './connect-events.js';
+import { FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import { PlatformGithubIntegration } from './integration.js';
 import { PlatformGithubModes } from './mode.js';
 import type { PlatformGithubModeStorage } from './mode.js';
+import { planGithubSwitch } from './switch.js';
 import { startFakeGithub } from './test-utils.js';
 
 const FUTURE = '2099-01-01T00:00:00.000Z';
@@ -26,13 +27,12 @@ interface AppInstall {
 
 /**
  * An org on the legacy GitHub App with installation 7 on `acme`, whose
- * repository 101 (`acme/app`) is linked to a project, and the Mastra Factory
- * apps installed as the options say.
+ * repository 101 (`acme/app`) is linked to a project, and the Connect GitHub
+ * App installed as the options say.
  */
 async function setup(
   options: {
     github?: AppInstall | null;
-    reviews?: AppInstall | null;
     admin?: boolean;
   } = {},
 ) {
@@ -43,10 +43,6 @@ async function setup(
       options.github === undefined
         ? { installationId: 900, account: 'acme', repositories: [101, 102] }
         : options.github,
-    'tok-reviews':
-      options.reviews === undefined
-        ? { installationId: 901, account: 'acme', repositories: [101, 102] }
-        : options.reviews,
   };
   const addApp = (id: string, integrationId: string, token: string, app: AppInstall | null) => {
     if (!app) return;
@@ -56,7 +52,6 @@ async function setup(
     platform.contexts.set(id, { connection_config: { installation_id: String(app.installationId) }, metadata: null });
   };
   addApp('conn-github', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github', apps['tok-github']);
-  addApp('conn-reviews', FACTORY_REVIEWS_GITHUB_PROVIDER_KEY, 'tok-reviews', apps['tok-reviews']);
   github.route = request => {
     if (request.method !== 'GET' || request.path !== '/installation/repositories') return undefined;
     const app = apps[request.token ?? ''];
@@ -172,37 +167,72 @@ afterEach(() => {
 });
 
 describe('GitHub app switch', () => {
-  it('reports what blocks the switch while the Reviews app is not connected', async () => {
-    const { status } = await setup({ reviews: null });
+  // A new org has nothing linked to move, so only the missing app can hold the switch back.
+  it('holds a new org with nothing linked until the app is installed', () => {
+    expect(planGithubSwitch({ scans: [], legacy: [] })).toEqual({
+      ready: false,
+      missing: { app: true, accounts: [], repositories: [], unreadable: [] },
+      installations: [],
+      moves: [],
+    });
+    const installed = planGithubSwitch({
+      scans: [
+        {
+          connectionId: 'conn-github',
+          installationId: 900,
+          accountLogin: 'acme',
+          accountType: 'Organization',
+          repositoryIds: new Set(['101']),
+        },
+      ],
+      legacy: [],
+    });
+    expect(installed.ready).toBe(true);
+    expect(installed.installations).toEqual([
+      { accountLogin: 'acme', accountType: 'Organization', installationId: 900, connectionId: 'conn-github' },
+    ]);
+  });
+
+  it('reports what blocks the switch while the app is not connected', async () => {
+    const { status } = await setup({ github: null });
     const response = await status();
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body).toMatchObject({
       mode: 'legacy',
       switchedAt: null,
-      connections: [{ id: 'conn-github', app: FACTORY_GITHUB_PROVIDER_KEY, status: 'active' }],
+      connections: [],
       plan: {
         ready: false,
         missing: {
-          apps: [FACTORY_REVIEWS_GITHUB_PROVIDER_KEY],
-          accounts: [{ accountLogin: 'acme', apps: [FACTORY_REVIEWS_GITHUB_PROVIDER_KEY] }],
-          repositories: [{ slug: 'acme/app', githubRepositoryId: '101', apps: [FACTORY_REVIEWS_GITHUB_PROVIDER_KEY] }],
+          app: true,
+          accounts: [{ accountLogin: 'acme' }],
+          repositories: [{ slug: 'acme/app', githubRepositoryId: '101' }],
         },
       },
     });
   });
 
+  it('reports the connected app, and nothing in the way, once it reaches every linked repository', async () => {
+    const { status } = await setup();
+    expect(await (await status()).json()).toMatchObject({
+      mode: 'legacy',
+      connections: [{ id: 'conn-github', status: 'active' }],
+      plan: { ready: true, missing: { app: false, accounts: [], repositories: [], unreadable: [] } },
+    });
+  });
+
   it.each([
-    ['the Reviews app is not connected', { reviews: null }, { apps: [FACTORY_REVIEWS_GITHUB_PROVIDER_KEY] }],
+    ['the app is not connected', { github: null }, { app: true }],
     [
-      'an account has no Mastra Factory app',
+      'an account has no app installation',
       { github: { installationId: 900, account: 'other', repositories: [101] } },
-      { accounts: [{ accountLogin: 'acme', apps: [FACTORY_GITHUB_PROVIDER_KEY] }] },
+      { accounts: [{ accountLogin: 'acme' }] },
     ],
     [
-      'a linked repository is out of the Reviews app’s reach',
-      { reviews: { installationId: 901, account: 'acme', repositories: [102] } },
-      { repositories: [{ slug: 'acme/app', githubRepositoryId: '101', apps: [FACTORY_REVIEWS_GITHUB_PROVIDER_KEY] }] },
+      'a linked repository is out of the app’s reach',
+      { github: { installationId: 900, account: 'acme', repositories: [102] } },
+      { repositories: [{ slug: 'acme/app', githubRepositoryId: '101' }] },
     ],
   ])('refuses and changes nothing when %s', async (_, options, missing) => {
     const { switchApps, sourceControl, legacy, modes } = await setup(options);
@@ -252,7 +282,6 @@ describe('GitHub app switch', () => {
           accountLogin: 'acme',
           installationId: 900,
           connectionId: 'conn-github',
-          reviewsConnectionId: 'conn-reviews',
           legacyInstallationIds: [7],
         },
       ],
@@ -299,7 +328,7 @@ describe('GitHub app switch', () => {
     expect(platform.requests.some(request => request.path.startsWith('/v1/server/github'))).toBe(false);
   });
 
-  it('picks up the accounts both apps are installed on after the switch, like the legacy app does', async () => {
+  it('picks up the accounts the app is installed on after the switch, like the legacy app does', async () => {
     const { switchApps, githubStatus, install, modes, platform } = await setup();
     expect((await switchApps()).status).toBe(200);
     install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', {
@@ -307,12 +336,6 @@ describe('GitHub app switch', () => {
       account: 'globex',
       repositories: [201],
     });
-    install('conn-reviews-globex', FACTORY_REVIEWS_GITHUB_PROVIDER_KEY, 'tok-reviews-globex', {
-      installationId: 911,
-      account: 'globex',
-      repositories: [201],
-    });
-    // Only one app on initech: not usable until the Reviews app is installed there too.
     install('conn-github-initech', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-initech', {
       installationId: 920,
       account: 'initech',
@@ -324,10 +347,12 @@ describe('GitHub app switch', () => {
     expect((await response.json()).installations).toMatchObject([
       { installationId: 900, accountLogin: 'acme' },
       { installationId: 910, accountLogin: 'globex' },
+      { installationId: 920, accountLogin: 'initech' },
     ]);
     expect((await modes.get('org-1')).installations).toMatchObject([
-      { installationId: 900, connectionId: 'conn-github', reviewsConnectionId: 'conn-reviews' },
-      { installationId: 910, connectionId: 'conn-github-globex', reviewsConnectionId: 'conn-reviews-globex' },
+      { installationId: 900, connectionId: 'conn-github' },
+      { installationId: 910, connectionId: 'conn-github-globex' },
+      { installationId: 920, connectionId: 'conn-github-initech' },
     ]);
     await expect(modes.orgsForInstallation(910)).resolves.toEqual(['org-1']);
 
@@ -352,17 +377,11 @@ describe('GitHub app switch', () => {
           accountLogin: 'hooli',
           installationId: 950,
           connectionId: 'conn-github-hooli',
-          reviewsConnectionId: 'conn-reviews-hooli',
         },
       ],
     });
     install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', {
       installationId: 910,
-      account: 'globex',
-      repositories: [201],
-    });
-    install('conn-reviews-globex', FACTORY_REVIEWS_GITHUB_PROVIDER_KEY, 'tok-reviews-globex', {
-      installationId: 911,
       account: 'globex',
       repositories: [201],
     });
@@ -379,10 +398,6 @@ describe('GitHub app switch', () => {
     expect((await switchApps()).status).toBe(200);
     const globex = { installationId: 910, account: 'globex', repositories: [201] };
     install('conn-github-globex', FACTORY_GITHUB_PROVIDER_KEY, 'tok-github-globex', globex);
-    install('conn-reviews-globex', FACTORY_REVIEWS_GITHUB_PROVIDER_KEY, 'tok-reviews-globex', {
-      ...globex,
-      installationId: 911,
-    });
     apps['tok-github-globex'] = null;
 
     expect((await githubStatus()).status).toBe(200);

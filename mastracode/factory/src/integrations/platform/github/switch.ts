@@ -13,17 +13,14 @@ import { changeRequestTargetKey } from '../../github/subscriptions.js';
 import type { GithubSignalSubscriptionData } from '../../github/subscriptions.js';
 import type { PlatformConnection } from '../foundation/connect-binding.js';
 import { platformErrorMessage } from '../platform-connect.js';
-import { FACTORY_GITHUB_PROVIDER_KEY, FACTORY_REVIEWS_GITHUB_PROVIDER_KEY } from './connect-events.js';
+import { FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import type { GithubConnectTokens } from './connect-tokens.js';
 import { PlatformGithubModes } from './mode.js';
 import type { PlatformGithubConnectInstallation, PlatformGithubModeRecord, PlatformGithubModeStorage } from './mode.js';
 
-export type FactoryGithubApp = typeof FACTORY_GITHUB_PROVIDER_KEY | typeof FACTORY_REVIEWS_GITHUB_PROVIDER_KEY;
-
-/** What one Mastra Factory app connection reaches on GitHub. */
+/** What one Mastra GitHub App connection reaches on GitHub. */
 export interface GithubAppInstallationScan {
   connectionId: string;
-  app: FactoryGithubApp;
   installationId: number | null;
   accountLogin: string | null;
   accountType: string | null;
@@ -35,68 +32,59 @@ export interface GithubAppInstallationScan {
 
 /** What stands between an org and the switch. Everything empty means it can switch. */
 export interface GithubSwitchMissing {
-  /** Apps with no active connection at all. */
-  apps: FactoryGithubApp[];
-  /** Accounts the org's repositories come from that an app is not installed on. */
-  accounts: Array<{ accountLogin: string; apps: FactoryGithubApp[] }>;
-  /** Repositories linked to a project that an app's installation can't reach. */
-  repositories: Array<{ slug: string; githubRepositoryId: string; accountLogin: string; apps: FactoryGithubApp[] }>;
+  /** The app has no active connection at all. */
+  app: boolean;
+  /** Accounts the org's repositories come from that the app is not installed on. */
+  accounts: Array<{ accountLogin: string }>;
+  /** Repositories linked to a project that the app's installation can't reach. */
+  repositories: Array<{ slug: string; githubRepositoryId: string; accountLogin: string }>;
   /** App connections whose installation could not be read. */
-  unreadable: Array<{ connectionId: string; app: FactoryGithubApp; message: string }>;
+  unreadable: Array<{ connectionId: string; message: string }>;
 }
 
 export interface GithubSwitchPlan {
   ready: boolean;
   missing: GithubSwitchMissing;
-  /** The installations the org records at the switch: every account both apps are installed on. */
+  /** The installations the org records at the switch: every account the app is installed on. */
   installations: PlatformGithubConnectInstallation[];
   /** The storage moves the switch makes. */
   moves: SourceControlInstallationMove[];
 }
 
-const APPS: FactoryGithubApp[] = [FACTORY_GITHUB_PROVIDER_KEY, FACTORY_REVIEWS_GITHUB_PROVIDER_KEY];
-
 /**
- * Plans an org's switch from the legacy app to the Mastra Factory apps. Each
- * account the org has a legacy installation on needs both apps installed,
- * and both installations must reach every repository linked to a project,
- * matched by GitHub repository id.
+ * Plans an org's switch from the legacy app to the Mastra GitHub App on
+ * Connect. Each account the org has a legacy installation on needs the app
+ * installed, and its installation must reach every repository linked to a
+ * project, matched by GitHub repository id.
  */
 export function planGithubSwitch(input: {
   scans: readonly GithubAppInstallationScan[];
   legacy: readonly SourceControlInstallationLinks[];
 }): GithubSwitchPlan {
-  const missing: GithubSwitchMissing = { apps: [], accounts: [], repositories: [], unreadable: [] };
-  const byAccount = new Map<FactoryGithubApp, Map<string, GithubAppInstallationScan>>(
-    APPS.map(app => [app, new Map()]),
-  );
+  const missing: GithubSwitchMissing = {
+    app: input.scans.length === 0,
+    accounts: [],
+    repositories: [],
+    unreadable: [],
+  };
+  const byAccount = new Map<string, GithubAppInstallationScan>();
   for (const scan of input.scans) {
     if (scan.error !== undefined || scan.installationId === null || !scan.accountLogin) {
       missing.unreadable.push({
         connectionId: scan.connectionId,
-        app: scan.app,
         message: scan.error ?? 'The installation behind this connection could not be identified.',
       });
       continue;
     }
-    byAccount.get(scan.app)!.set(scan.accountLogin.toLowerCase(), scan);
-  }
-  for (const app of APPS) {
-    if (!input.scans.some(scan => scan.app === app)) missing.apps.push(app);
+    byAccount.set(scan.accountLogin.toLowerCase(), scan);
   }
 
-  const installations: PlatformGithubConnectInstallation[] = [];
-  for (const [account, github] of byAccount.get(FACTORY_GITHUB_PROVIDER_KEY)!) {
-    const reviews = byAccount.get(FACTORY_REVIEWS_GITHUB_PROVIDER_KEY)!.get(account);
-    if (!reviews) continue;
-    installations.push({
-      accountLogin: github.accountLogin!,
-      ...(github.accountType ? { accountType: github.accountType } : {}),
-      installationId: github.installationId!,
-      connectionId: github.connectionId,
-      reviewsConnectionId: reviews.connectionId,
-    });
-  }
+  const installations: PlatformGithubConnectInstallation[] = [...byAccount.values()].map(scan => ({
+    accountLogin: scan.accountLogin!,
+    ...(scan.accountType ? { accountType: scan.accountType } : {}),
+    installationId: scan.installationId!,
+    connectionId: scan.connectionId,
+  }));
 
   const legacyByAccount = new Map<string, { accountLogin: string; rows: SourceControlInstallationLinks[] }>();
   for (const row of input.legacy) {
@@ -109,19 +97,12 @@ export function planGithubSwitch(input: {
 
   const moves: SourceControlInstallationMove[] = [];
   for (const [key, { accountLogin, rows }] of legacyByAccount) {
-    const scans = APPS.map(app => byAccount.get(app)!.get(key));
-    const absent = APPS.filter((_, index) => !scans[index]);
-    if (absent.length > 0) missing.accounts.push({ accountLogin, apps: absent });
+    const scan = byAccount.get(key);
+    if (!scan) missing.accounts.push({ accountLogin });
     for (const row of rows) {
       for (const repository of row.linkedRepositories) {
-        const unreachable = APPS.filter((_, index) => !scans[index]?.repositoryIds.has(repository.externalId));
-        if (unreachable.length > 0) {
-          missing.repositories.push({
-            slug: repository.slug,
-            githubRepositoryId: repository.externalId,
-            accountLogin,
-            apps: unreachable,
-          });
+        if (!scan?.repositoryIds.has(repository.externalId)) {
+          missing.repositories.push({ slug: repository.slug, githubRepositoryId: repository.externalId, accountLogin });
         }
       }
     }
@@ -140,7 +121,7 @@ export function planGithubSwitch(input: {
   }
 
   const ready =
-    missing.apps.length === 0 &&
+    !missing.app &&
     missing.accounts.length === 0 &&
     missing.repositories.length === 0 &&
     missing.unreadable.length === 0;
@@ -157,7 +138,6 @@ function legacyAccount(row: SourceControlInstallationLinks): string {
 /** An app connection's state, as the switch card shows it. */
 export interface GithubSwitchConnection {
   id: string;
-  app: FactoryGithubApp;
   status: PlatformConnection['status'];
   accountLogin: string | null;
 }
@@ -191,7 +171,7 @@ export interface PlatformGithubSwitchOptions {
 }
 
 /**
- * Moves an org from the legacy GitHub App to the Mastra Factory apps. The
+ * Moves an org from the legacy GitHub App to the Mastra GitHub App on Connect. The
  * preconditions are checked before the transaction and again inside it,
  * against rows read under lock, so a repository linked in between can't be
  * left behind and two switches can't both move the same installations.
@@ -211,7 +191,6 @@ export class PlatformGithubSwitch {
       switchedAt: record.switchedAt ?? null,
       connections: connections.map(connection => ({
         id: connection.id,
-        app: connection.integrationId as FactoryGithubApp,
         status: connection.status,
         accountLogin: connection.accountLabel,
       })),
@@ -280,7 +259,7 @@ export class PlatformGithubSwitch {
   }
 
   /**
-   * Records the accounts both apps were installed on since a switched org's
+   * Records the accounts the app was installed on since a switched org's
    * switch, and a reconnected installation's new connections. Never removes
    * one: an uninstalled app's installation fails as inactive instead.
    * Re-reads at most every few minutes per org; returns the record in force.
@@ -302,22 +281,13 @@ export class PlatformGithubSwitch {
     const recorded = fresh.installations ?? [];
     const merged = recorded.map(installation => {
       const current = found.find(candidate => candidate.installationId === installation.installationId);
-      return current
-        ? { ...installation, connectionId: current.connectionId, reviewsConnectionId: current.reviewsConnectionId }
-        : installation;
+      return current ? { ...installation, connectionId: current.connectionId } : installation;
     });
     for (const installation of found) {
       if (!recorded.some(candidate => candidate.installationId === installation.installationId))
         merged.push(installation);
     }
-    const changed = merged.some((installation, index) => {
-      const before = recorded[index];
-      return (
-        !before ||
-        before.connectionId !== installation.connectionId ||
-        before.reviewsConnectionId !== installation.reviewsConnectionId
-      );
-    });
+    const changed = merged.some((installation, index) => recorded[index]?.connectionId !== installation.connectionId);
     if (!changed || fresh.switchedAt === undefined) return fresh;
     return this.#options.modes.saveConnect(orgId, {
       switchedAt: fresh.switchedAt,
@@ -332,10 +302,7 @@ export class PlatformGithubSwitch {
 
   async #appConnections(): Promise<PlatformConnection[]> {
     return (await this.#options.listConnections()).filter(
-      connection =>
-        connection.resourceId === null &&
-        (connection.integrationId === FACTORY_GITHUB_PROVIDER_KEY ||
-          connection.integrationId === FACTORY_REVIEWS_GITHUB_PROVIDER_KEY),
+      connection => connection.resourceId === null && connection.integrationId === FACTORY_GITHUB_PROVIDER_KEY,
     );
   }
 
@@ -347,8 +314,7 @@ export class PlatformGithubSwitch {
   }
 
   async #scanOne(connection: PlatformConnection): Promise<GithubAppInstallationScan> {
-    const app = connection.integrationId as FactoryGithubApp;
-    const empty = { connectionId: connection.id, app, repositoryIds: new Set<string>() };
+    const empty = { connectionId: connection.id, repositoryIds: new Set<string>() };
     try {
       const [context, token] = await Promise.all([
         this.#options.connect.getContext(connection.id),

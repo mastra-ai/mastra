@@ -73,10 +73,10 @@ export function VcsFactoryStep({
   const queryClient = useQueryClient();
   const githubStatus = useGithubStatusQuery();
   const connected = githubStatus.data?.connected === true;
-  // An org admin with no GitHub yet, on a server that offers the Mastra Factory apps, sets GitHub up on them,
+  // An org admin with no GitHub yet, on a server that offers the GitHub app, sets GitHub up on it,
   // not the legacy app; with nothing to move, it switches on its own. An org with any legacy installation keeps
   // using it here and switches only from Settings, where it confirms moving every project. Anyone else (or a
-  // server without the apps) connects GitHub as before.
+  // server without the app) connects GitHub as before.
   const offerApps = githubStatus.data?.mode === 'legacy' && !connected && githubStatus.data.installations.length === 0;
   const githubSwitch = useGithubSwitchQuery(offerApps);
   const awaitingSwitch = offerApps && githubSwitch.isPending;
@@ -202,7 +202,7 @@ export function VcsFactoryStep({
         host === 'github' && (
           <>
             {githubStatus.data?.mode === 'connect' ? (
-              <PlatformManageLink provider="factory-github" />
+              <PlatformManageLink provider="github" />
             ) : (
               <Button variant="ghost" size="sm" onClick={onManageConnection}>
                 Manage access

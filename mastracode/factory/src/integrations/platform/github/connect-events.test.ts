@@ -3,11 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { GithubAppIdentity } from '../../github/app-identity.js';
 import type { dispatchGithubWebhook, GithubWebhookDispatchIntegration } from '../../github/webhook.js';
 import type { PlatformConnectEventDelivery } from '../foundation/index.js';
-import {
-  connectGithubEventHandler,
-  FACTORY_GITHUB_PROVIDER_KEY,
-  FACTORY_REVIEWS_GITHUB_PROVIDER_KEY,
-} from './connect-events.js';
+import { connectGithubEventHandler, FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import { legacyGithubEventHandler } from './legacy-events.js';
 import { LinkedGithubRepositories } from './linked-repositories.js';
 import { PlatformGithubModes } from './mode.js';
@@ -19,9 +15,7 @@ const switched: PlatformGithubModeRecord = {
   mode: 'connect',
   switchedAt: SWITCHED_AT,
   switchedBy: 'admin-1',
-  installations: [
-    { accountLogin: 'acme', installationId: 900, connectionId: 'conn-github', reviewsConnectionId: 'conn-reviews' },
-  ],
+  installations: [{ accountLogin: 'acme', installationId: 900, connectionId: 'conn-github' }],
 };
 
 function modeStorage(records: Record<string, PlatformGithubModeRecord>) {
@@ -71,7 +65,7 @@ function setup(
   const github = {
     integrationStorage: {} as never,
     sourceControlStorage: { sessions: { getBySessionId: async () => null } },
-    identity: new GithubAppIdentity('mastra-platform', ['mastra-factory', 'mastra-factory-reviews']),
+    identity: new GithubAppIdentity('mastra-platform', ['mastra-factory']),
     slug: 'mastra-platform',
     getRepositoryCollaboratorPermission: vi.fn(async () => 'none' as const),
   } as unknown as GithubWebhookDispatchIntegration;
@@ -119,7 +113,7 @@ function pullRequestPayload(action = 'opened', installationId = 900) {
   };
 }
 
-describe('factory-github connect events', () => {
+describe('Connect GitHub events', () => {
   it('delivers a switched org’s events like the legacy event poller does', async () => {
     const { handle, dispatch, ingestFactoryEvent } = setup();
     await handle(
@@ -134,12 +128,12 @@ describe('factory-github connect events', () => {
     });
   });
 
-  it('ignores the reviews app’s events', async () => {
+  it('ignores events from another provider', async () => {
     const { handle, dispatch, ingestFactoryEvent } = setup();
     await handle(
       connectEvent('pull_request.opened', pullRequestPayload(), {
-        provider: FACTORY_REVIEWS_GITHUB_PROVIDER_KEY,
-        connectionId: 'conn-reviews',
+        provider: 'gitlab',
+        connectionId: 'conn-github',
       }),
     );
     expect(dispatch).not.toHaveBeenCalled();
@@ -152,7 +146,7 @@ describe('factory-github connect events', () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(ingestFactoryEvent).not.toHaveBeenCalled();
     expect(log.warn).toHaveBeenCalledWith(
-      'Platform GitHub: dropped an unverified factory-github event',
+      'Platform GitHub: dropped an unverified Connect GitHub event',
       expect.objectContaining({ eventType: 'pull_request.opened' }),
     );
   });
@@ -206,7 +200,7 @@ describe('factory-github connect events', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it('recognizes both Factory apps’ bots as Factory, and gates other bots', async () => {
+  it('recognizes the Connect GitHub App’s bot and the legacy app’s as Factory, and gates other bots', async () => {
     const { handle, dispatch } = setup();
     await handle(connectEvent('pull_request.synchronize', pullRequestPayload('synchronize')));
     const gate = dispatch.mock.calls[0]?.[1]?.isAuthorizedSender;
@@ -224,7 +218,6 @@ describe('factory-github connect events', () => {
         },
       }) as never;
     await expect(gate(notification('mastra-factory[bot]'))).resolves.toBe(true);
-    await expect(gate(notification('mastra-factory-reviews[bot]'))).resolves.toBe(true);
     await expect(gate(notification('mastra-platform[bot]'))).resolves.toBe(true);
     await expect(gate(notification('other-reviewer[bot]'))).resolves.toBe(false);
   });
@@ -243,7 +236,7 @@ describe('factory-github connect events', () => {
     const github = {
       integrationStorage: { subscriptions: { listByTarget: async () => subscriptions } },
       sourceControlStorage: { sessions: { getBySessionId: async () => null } },
-      identity: new GithubAppIdentity('mastra-platform', ['mastra-factory', 'mastra-factory-reviews']),
+      identity: new GithubAppIdentity('mastra-platform', ['mastra-factory']),
       slug: 'mastra-platform',
       getRepositoryCollaboratorPermission: vi.fn(async () => 'none' as const),
     } as unknown as GithubWebhookDispatchIntegration;

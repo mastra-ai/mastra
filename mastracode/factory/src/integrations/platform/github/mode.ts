@@ -3,17 +3,15 @@ import type { IntegrationStorageHandle } from '../../../storage/domains/integrat
 /** Which GitHub Apps an org's Platform GitHub runs on. */
 export type PlatformGithubMode = 'legacy' | 'connect';
 
-/** An installation of the Mastra Factory apps an org switched to. */
+/** An installation of the Mastra GitHub App an org switched to. */
 export interface PlatformGithubConnectInstallation {
   accountLogin: string;
   /** `Organization` or `User`, as GitHub reports the account. */
   accountType?: string;
-  /** The `factory-github` installation id. */
+  /** The GitHub App installation id. */
   installationId: number;
-  /** The `factory-github` Connect connection serving it. */
+  /** The `github` Connect connection serving it. */
   connectionId: string;
-  /** The `factory-reviews-github` Connect connection for the same account. */
-  reviewsConnectionId: string;
   /** The legacy installations whose storage rows were moved here at the switch. */
   legacyInstallationIds?: number[];
 }
@@ -79,7 +77,7 @@ export class PlatformGithubModes {
   }
 
   /**
-   * The switched orgs that recorded this `factory-github` installation. Every
+   * The switched orgs that recorded this GitHub App installation. Every
    * tenant sees the project's app connections, so more than one org can switch
    * to the same installation; callers that know their org pass it instead.
    */

@@ -1609,7 +1609,9 @@ describe('PlatformGithubIntegration', () => {
   });
 
   it('rejects the removed rules option', () => {
-    expect(() => new PlatformGithubIntegration({ rules: {} } as never)).toThrow("PlatformGithubIntegration: 'rules' was removed.");
+    expect(() => new PlatformGithubIntegration({ rules: {} } as never)).toThrow(
+      "PlatformGithubIntegration: 'rules' was removed.",
+    );
   });
 
   it('runs the built-in rules', () => {
@@ -2092,13 +2094,12 @@ describe('PlatformGithubIntegration', () => {
     });
   });
 
-  it('reads events only from the Mastra Factory app’s connections, not the reviews app’s', async () => {
+  it('reads events from the Connect GitHub App’s connections', async () => {
     const seed = await createPlatformStorageForTests();
     const integration = createIntegration();
     const route = integration.connectEventRoute(reconcileContext(seed));
 
-    expect(route?.binding.providerKeys).toEqual(['factory-github', 'factory-reviews-github']);
-    expect(route?.eventProviderKeys).toEqual(['factory-github']);
+    expect(route?.binding.providerKeys).toEqual(['github']);
   });
 
   it('keeps the reconcile worker alive when polling is disabled', async () => {
@@ -2162,7 +2163,7 @@ describe('PlatformGithubIntegration', () => {
       integration.versionControl.initialize({ storage: seed.sourceControl.forIntegration('github') });
       await new PlatformGithubModes(() => generic).saveConnect('org-switched', {
         switchedAt: Date.parse('2026-11-13T00:00:00.000Z'),
-        installations: [{ installationId: 900, connectionId: 'conn-github', reviewsConnectionId: 'conn-reviews' }],
+        installations: [{ installationId: 900, connectionId: 'conn-github' }],
       });
       return { integration, fetchImpl };
     }

@@ -73,7 +73,7 @@ describe('UserGithubConnectionRow', () => {
   });
 });
 
-/** A user in an org on the Mastra Factory apps; their own connection and token live server-side. */
+/** A user in an org on the GitHub app; their own connection and token live server-side. */
 function serveOwnGithub(initial: OwnGithub) {
   const own = structuredClone(initial);
   const calls = { sessions: 0, savedTokens: [] as string[], deletes: 0 };
@@ -88,7 +88,7 @@ function serveOwnGithub(initial: OwnGithub) {
       return HttpResponse.json(
         {
           connectionId: 'conn-user',
-          integrationId: 'factory-github',
+          integrationId: 'github',
           connectUrl: 'https://example.com/consent',
           sessionToken: 'session-token',
           expiresAt: '2099-01-01T00:00:00.000Z',
@@ -113,7 +113,7 @@ function serveOwnGithub(initial: OwnGithub) {
   return calls;
 }
 
-describe('UserGithubConnectionRow in an org on the Mastra Factory apps', () => {
+describe('UserGithubConnectionRow in an org on the GitHub app', () => {
   const nothing: OwnGithub = { connection: null, pat: { configured: false, login: null } };
 
   it('connects the user through the Mastra Factory app and then shows who they write as', async () => {
@@ -128,7 +128,7 @@ describe('UserGithubConnectionRow in an org on the Mastra Factory apps', () => {
 
     expect(await screen.findByText('@ada')).toBeInTheDocument();
     expect(calls.sessions).toBe(1);
-    expect(authCalls).toEqual(['factory-github']);
+    expect(authCalls).toEqual(['github']);
     expect(screen.queryByRole('button', { name: 'Connect GitHub' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Use a token' })).not.toBeInTheDocument();
   });

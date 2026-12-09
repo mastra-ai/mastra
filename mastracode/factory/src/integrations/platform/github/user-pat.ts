@@ -1,7 +1,7 @@
 /**
- * A Factory user's own GitHub Personal Access Token, for orgs on the Mastra
- * Factory apps. A write made for that user runs with it when they have no
- * end-user `factory-github` connection, so GitHub shows them as its author.
+ * A Factory user's own GitHub Personal Access Token, for orgs on the Connect
+ * GitHub App. A write made for that user runs with it when they have no
+ * end-user `github` connection, so GitHub shows them as its author.
  *
  * Stored per (org, user) in the platform GitHub integration's settings, under
  * a prefixed user key so it never collides with other per-user settings.

@@ -5,7 +5,7 @@ import type { IntegrationContext } from '../../base.js';
 import { startFakePlatform } from '../foundation/test-utils.js';
 import type { FakePlatform } from '../foundation/test-utils.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
-import { FACTORY_GITHUB_PROVIDER_KEY, FACTORY_REVIEWS_GITHUB_PROVIDER_KEY } from './connect-events.js';
+import { FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import {
   PlatformGithubConnectionInactiveError,
   PlatformGithubInstallationNotFoundError,
@@ -37,35 +37,36 @@ const rawPullRequest = (number: number, login: string) => ({
   updated_at: '2026-11-13T10:00:00Z',
 });
 
-function connection(platform: FakePlatform, id: string, integrationId: string, extra: { resourceId?: string } = {}) {
+function connection(
+  platform: FakePlatform,
+  id: string,
+  integrationId: string,
+  extra: { resourceId?: string; status?: string } = {},
+) {
   platform.orgConnections.push({ id, integrationId, status: 'active', ...extra });
   platform.linked.add(id);
 }
 
 async function setup(
   options: {
-    reviewsActive?: boolean;
+    /** False marks the org's app connection as needing reauthorization. */
+    appActive?: boolean;
     users?: Record<string, string>;
     /** Valid PATs and the GitHub login each belongs to. */
     pats?: Record<string, string>;
-    /** Makes the org's recorded `factory-github` connection an end-user one. */
+    /** Makes the org's recorded `github` connection an end-user one. */
     orgGithubResourceId?: string;
   } = {},
 ) {
   const platform = await startFakePlatform();
   const github: FakeGithub = await startFakeGithub();
-  connection(
-    platform,
-    'conn-github',
-    FACTORY_GITHUB_PROVIDER_KEY,
-    options.orgGithubResourceId ? { resourceId: options.orgGithubResourceId } : {},
-  );
-  if (options.reviewsActive !== false) connection(platform, 'conn-reviews', FACTORY_REVIEWS_GITHUB_PROVIDER_KEY);
+  connection(platform, 'conn-github', FACTORY_GITHUB_PROVIDER_KEY, {
+    ...(options.orgGithubResourceId ? { resourceId: options.orgGithubResourceId } : {}),
+    ...(options.appActive === false ? { status: 'needs_reauth' } : {}),
+  });
   platform.credentials.set('conn-github', { type: 'oauth2', accessToken: 'tok-github', expiresAt: FUTURE });
-  platform.credentials.set('conn-reviews', { type: 'oauth2', accessToken: 'tok-reviews', expiresAt: FUTURE });
-  // Each app's connection names its own installation; tokens are minted for that one.
+  // The app's connection names its installation; tokens are minted for that one.
   platform.contexts.set('conn-github', { connection_config: { installation_id: '900' }, metadata: null });
-  platform.contexts.set('conn-reviews', { connection_config: { installation_id: '901' }, metadata: null });
   const logins = new Map<string, string>();
   for (const [userId, login] of Object.entries(options.users ?? {})) {
     const id = `conn-user-${userId}`;
@@ -83,9 +84,7 @@ async function setup(
   await new PlatformGithubModes(() => generic as unknown as PlatformGithubModeStorage).saveConnect('org-1', {
     switchedAt: Date.parse('2026-11-13T00:00:00.000Z'),
     switchedBy: 'admin-1',
-    installations: [
-      { accountLogin: 'acme', installationId: 900, connectionId: 'conn-github', reviewsConnectionId: 'conn-reviews' },
-    ],
+    installations: [{ accountLogin: 'acme', installationId: 900, connectionId: 'conn-github' }],
   });
 
   const pulls: unknown[] = [];
@@ -147,7 +146,7 @@ const openPullRequest = (integration: PlatformGithubIntegration, actingUserId: s
 const switchedConnection = { type: 'app-installation' as const, installationId: 900, orgId: 'org-1' };
 
 describe('PlatformGithubIntegration in connect mode', () => {
-  it('calls GitHub with the factory-github token, never the legacy routes', async () => {
+  it("calls GitHub with the app's token, never the legacy routes", async () => {
     const { platform, github, integration } = await setup();
     await integration.versionControl.listPullRequests({ connection: switchedConnection, sourceId: 'acme/app' });
 
@@ -181,8 +180,8 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(github.requests).toEqual([]);
   });
 
-  it('refuses when one of the two app connections is no longer active, never falling back to legacy', async () => {
-    const { platform, github, integration } = await setup({ reviewsActive: false });
+  it('refuses when the app connection is no longer active, never falling back to legacy', async () => {
+    const { platform, github, integration } = await setup({ appActive: false });
     await expect(
       integration.versionControl.listPullRequests({ connection: switchedConnection, sourceId: 'acme/app' }),
     ).rejects.toBeInstanceOf(PlatformGithubConnectionInactiveError);
@@ -190,7 +189,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(platform.requests.filter(request => request.path.startsWith('/v1/server'))).toEqual([]);
   });
 
-  it("searches the repo picker's repositories through the Mastra Factory app, never the legacy routes", async () => {
+  it("searches the repo picker's repositories through the Connect GitHub App, never the legacy routes", async () => {
     const { platform, github, integration } = await setup();
     const repository = (name: string, pushedAt: string) => ({
       id: name.length,
@@ -271,7 +270,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
   });
 
   it("won't mint a sandbox token through an app connection that is no longer active", async () => {
-    const { platform, integration } = await setup({ reviewsActive: false });
+    const { platform, integration } = await setup({ appActive: false });
     const installation = await integration.versionControl.registerInstallation({
       orgId: 'org-1',
       userId: 'user-1',
@@ -329,15 +328,13 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(github.calls('/repos/acme/app/issues/7/assignees', 'POST')).toEqual([]);
   });
 
-  it('keeps two orgs switched to the same installation apart, and never routes a legacy installation to the apps', async () => {
+  it('keeps two orgs switched to the same installation apart, and never routes a legacy installation to the app', async () => {
     const { platform, github, integration, generic } = await setup({ pats: { 'pat-org2': 'hubot' } });
     const modes = new PlatformGithubModes(() => generic as unknown as PlatformGithubModeStorage, { cacheTtlMs: 0 });
     // Every tenant sees the project's app connections, so a second org can switch to installation 900 too.
     await modes.saveConnect('org-2', {
       switchedAt: Date.parse('2026-11-14T00:00:00.000Z'),
-      installations: [
-        { accountLogin: 'acme', installationId: 900, connectionId: 'conn-github', reviewsConnectionId: 'conn-reviews' },
-      ],
+      installations: [{ accountLogin: 'acme', installationId: 900, connectionId: 'conn-github' }],
     });
     await setGithubUserPat(generic as never, 'org-2', 'user-1', 'pat-org2', 'hubot');
     await expect(modes.orgsForInstallation(900)).resolves.toEqual(['org-1', 'org-2']);
@@ -375,7 +372,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
     expect(platform.requests.some(request => request.path.startsWith('/v1/server/github'))).toBe(true);
   });
 
-  it("never treats a user's end-user factory-github connection as the org's", async () => {
+  it("never treats a user's end-user `github` connection as the org's", async () => {
     const { integration } = await setup({ orgGithubResourceId: 'user-1' });
 
     await expect(
@@ -460,7 +457,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
       expect(grace).toEqual({ connection: null, pat: { configured: false, login: null } });
     });
 
-    it('starts a factory-github connect session scoped to the signed-in user', async () => {
+    it('starts a `github` connect session scoped to the signed-in user', async () => {
       const { platform, asUser } = await setup();
 
       const response = await asUser('user-1').request('/web/github/user-connection/connect-session', {
@@ -471,7 +468,7 @@ describe('PlatformGithubIntegration in connect mode', () => {
       expect(await response.json()).toMatchObject({ integrationId: FACTORY_GITHUB_PROVIDER_KEY });
       expect(
         platform.requests.filter(request => request.method === 'POST' && request.path.endsWith('/connect-sessions')),
-      ).toEqual([expect.objectContaining({ path: expect.stringContaining('/factory-github/'), resourceId: 'user-1' })]);
+      ).toEqual([expect.objectContaining({ path: expect.stringContaining('/github/'), resourceId: 'user-1' })]);
     });
   });
 });

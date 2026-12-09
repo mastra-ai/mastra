@@ -5,10 +5,8 @@ import type { GithubEventDeliveryConfig, GithubEventLogger } from './events.js';
 import type { LinkedGithubRepositories } from './linked-repositories.js';
 import type { PlatformGithubModes } from './mode.js';
 
-/** The Connect provider whose installation serves an org's GitHub after its switch. */
-export const FACTORY_GITHUB_PROVIDER_KEY = 'factory-github';
-/** The Connect provider for reviews. Factory needs none of its events. */
-export const FACTORY_REVIEWS_GITHUB_PROVIDER_KEY = 'factory-reviews-github';
+/** The Connect provider whose GitHub App installation serves an org's GitHub after its switch. */
+export const FACTORY_GITHUB_PROVIDER_KEY = 'github';
 const RECENT_DELIVERIES_LIMIT = 1_000;
 /** How often an event Factory links but can't place may re-read links and modes. */
 const STALE_REFRESH_INTERVAL_MS = 5_000;
@@ -24,8 +22,8 @@ export interface ConnectGithubEventsConfig {
 }
 
 /**
- * Handles `factory-github` webhooks, for orgs that switched to the Mastra
- * Factory apps. Events from before an org's switch are the legacy GitHub
+ * Handles `github` webhooks, for orgs that switched to the Connect
+ * GitHub App. Events from before an org's switch are the legacy GitHub
  * App's; events the platform couldn't verify are never acted on.
  */
 export function connectGithubEventHandler(
@@ -37,14 +35,14 @@ export function connectGithubEventHandler(
   return async event => {
     const logger = config.logger;
     if (event.provider !== FACTORY_GITHUB_PROVIDER_KEY) {
-      logger?.debug('Platform GitHub: ignored a connect event from another GitHub app', {
+      logger?.debug('Platform GitHub: ignored a connect event from another provider', {
         eventId: event.id,
         provider: event.provider,
       });
       return;
     }
     if (event.unverified) {
-      logger?.warn('Platform GitHub: dropped an unverified factory-github event', {
+      logger?.warn('Platform GitHub: dropped an unverified Connect GitHub event', {
         eventId: event.id,
         eventType: event.eventType,
       });
@@ -59,7 +57,7 @@ export function connectGithubEventHandler(
       ? null
       : parseGithubEvent({ event: name, deliveryId: event.dedupeKey, payload: event.payload });
     if (!parsed) {
-      logger?.debug('Platform GitHub: skipped a factory-github event Factory does not handle', {
+      logger?.debug('Platform GitHub: skipped a Connect GitHub event Factory does not handle', {
         eventId: event.id,
         eventType: event.eventType,
       });
@@ -67,7 +65,7 @@ export function connectGithubEventHandler(
     }
     const key = `github:${parsed.deliveryId}`;
     if (handled.has(key)) {
-      logger?.debug('Platform GitHub: skipped a replayed factory-github delivery', { deliveryId: parsed.deliveryId });
+      logger?.debug('Platform GitHub: skipped a replayed Connect GitHub delivery', { deliveryId: parsed.deliveryId });
       return;
     }
     let orgIds = await acceptConnectGithubEvent(config, parsed, event.connectionId, event.timestamp);
@@ -80,7 +78,7 @@ export function connectGithubEventHandler(
       orgIds = await acceptConnectGithubEvent(config, parsed, event.connectionId, event.timestamp);
     }
     if (orgIds.length === 0) {
-      logger?.debug('Platform GitHub: factory-github event is not for a switched org’s linked repository', {
+      logger?.debug('Platform GitHub: Connect GitHub event is not for a switched org’s linked repository', {
         eventId: event.id,
         deliveryId: parsed.deliveryId,
       });

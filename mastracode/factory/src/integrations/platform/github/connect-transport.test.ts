@@ -21,7 +21,6 @@ const INSTALLATION = {
   accountLogin: 'acme',
   installationId: 900,
   connectionId: 'conn-github',
-  reviewsConnectionId: 'conn-reviews',
 };
 
 const rawUser = (login: string) => ({
@@ -59,7 +58,7 @@ interface Harness {
 }
 
 /**
- * `users` connect GitHub as an end-user `factory-github` connection (token
+ * `users` connect GitHub as an end-user `github` connection (token
  * `tok-<userId>`); `pats` paste a PAT instead (token `pat-<userId>`). PATs are
  * read for org `org-1` only.
  */
@@ -68,14 +67,12 @@ async function harness(
 ): Promise<Harness> {
   const platform = await startFakePlatform();
   const github = await startFakeGithub();
-  // The org's own `factory-github` connection shares the provider key with users' connections.
+  // The org's own `github` connection shares the provider key with users' connections.
   platform.orgConnections.push({ id: 'conn-github', integrationId: FACTORY_GITHUB_PROVIDER_KEY, status: 'active' });
   platform.linked.add('conn-github');
   platform.credentials.set('conn-github', { type: 'oauth2', accessToken: 'tok-github', expiresAt: FUTURE });
-  platform.credentials.set('conn-reviews', { type: 'oauth2', accessToken: 'tok-reviews', expiresAt: FUTURE });
-  // Each app's connection names its own installation; tokens are minted for that one.
+  // The app's connection names its installation; tokens are minted for that one.
   platform.contexts.set('conn-github', { connection_config: { installation_id: '900' }, metadata: null });
-  platform.contexts.set('conn-reviews', { connection_config: { installation_id: '901' }, metadata: null });
   const answerUser = (token: string, login: string) => {
     const previous = github.route;
     github.route = request =>
@@ -104,7 +101,7 @@ async function harness(
     orgId: 'org-1',
     installation: INSTALLATION,
     tokens,
-    isFactoryLogin: login => login === 'mastra-factory[bot]' || login === 'mastra-factory-reviews[bot]',
+    isFactoryLogin: login => login === 'mastra-factory[bot]',
     baseUrl: github.baseUrl,
     onToken: event => tokenClasses.push(event),
   });
@@ -123,8 +120,8 @@ function answer(
 }
 
 describe('ConnectGithubTransport', () => {
-  describe('which app a call runs as', () => {
-    it('reads and writes pull requests and issues as factory-github', async () => {
+  describe('which token a call runs with', () => {
+    it('reads and writes pull requests and issues as the app', async () => {
       const { github, transport } = await harness();
       answer(github, 'GET', `/repos/${REPO}/issues/3`, () => ({
         status: 200,
@@ -146,12 +143,12 @@ describe('ConnectGithubTransport', () => {
       expect(github.requests.map(request => request.token)).toEqual(['tok-github', 'tok-github']);
     });
 
-    it('runs reviews, review comments and check runs as factory-reviews-github', async () => {
+    it('runs reviews, review comments and check runs as the app', async () => {
       const { github, transport, tokenClasses } = await harness();
       answer(github, 'GET', `/repos/${REPO}/pulls/7/reviews`, () => ({ status: 200, body: [] }));
       answer(github, 'POST', `/repos/${REPO}/pulls/7/reviews`, () => ({
         status: 200,
-        body: rawReview(11, 'mastra-factory-reviews[bot]', 'APPROVED'),
+        body: rawReview(11, 'mastra-factory[bot]', 'APPROVED'),
       }));
       answer(github, 'GET', `/repos/${REPO}/pulls/7/comments`, () => ({ status: 200, body: [] }));
       answer(github, 'POST', `/repos/${REPO}/check-runs`, () => ({
@@ -170,15 +167,15 @@ describe('ConnectGithubTransport', () => {
       ).toEqual({ id: 5, htmlUrl: 'https://github.com/check/5' });
 
       expect(github.requests.map(request => request.token)).toEqual([
-        'tok-reviews',
-        'tok-reviews',
-        'tok-reviews',
-        'tok-reviews',
+        'tok-github',
+        'tok-github',
+        'tok-github',
+        'tok-github',
       ]);
-      expect(new Set(tokenClasses.map(event => event.tokenClass))).toEqual(new Set(['review']));
+      expect(new Set(tokenClasses.map(event => event.tokenClass))).toEqual(new Set(['app']));
     });
 
-    it("resolves and reopens a review comment's thread as factory-reviews-github", async () => {
+    it("resolves and reopens a review comment's thread as the app", async () => {
       const { github, transport } = await harness();
       answer(github, 'GET', `/repos/${REPO}/pulls/comments/77`, () => ({
         status: 200,
@@ -228,7 +225,7 @@ describe('ConnectGithubTransport', () => {
       await transport.resolveReviewThread({ repository: REPO }, 77, false);
 
       expect(mutations).toEqual(['resolve thread-77', 'unresolve thread-77']);
-      expect(new Set(github.requests.map(request => request.token))).toEqual(new Set(['tok-reviews']));
+      expect(new Set(github.requests.map(request => request.token))).toEqual(new Set(['tok-github']));
     });
 
     it('says which review comment it could not find when resolving a thread', async () => {
@@ -238,7 +235,7 @@ describe('ConnectGithubTransport', () => {
       );
     });
 
-    it('posts the review-status comment as the Reviews app and other comments as factory-github', async () => {
+    it('posts the review-status comment and other comments as the app', async () => {
       const { github, transport } = await harness();
       answer(github, 'POST', `/repos/${REPO}/issues/7/comments`, request => ({
         status: 201,
@@ -253,7 +250,7 @@ describe('ConnectGithubTransport', () => {
       await transport.updateIssueComment({ repository: REPO }, 1, `${REVIEW_STATUS_COMMENT_MARKER}\nApproved`);
       await transport.createIssueComment({ repository: REPO }, 7, 'Handing off to the builder');
 
-      expect(github.requests.map(request => request.token)).toEqual(['tok-reviews', 'tok-reviews', 'tok-github']);
+      expect(github.requests.map(request => request.token)).toEqual(['tok-github', 'tok-github', 'tok-github']);
     });
   });
 
@@ -276,11 +273,11 @@ describe('ConnectGithubTransport', () => {
       expect(comment.user?.login).toBe('mastra-factory[bot]');
     });
 
-    it('reviews and merges as the apps, naming the person, even when they have their own token', async () => {
+    it('reviews and merges as the app, naming the person, even when they have their own token', async () => {
       const { github, transport } = await harness({ users: { 'user-1': 'octocat' }, pats: { 'user-3': 'hubot' } });
       answer(github, 'POST', `/repos/${REPO}/pulls/7/reviews`, () => ({
         status: 200,
-        body: rawReview(21, 'mastra-factory-reviews[bot]'),
+        body: rawReview(21, 'mastra-factory[bot]'),
       }));
       answer(github, 'PUT', `/repos/${REPO}/pulls/7/merge`, () => ({
         status: 200,
@@ -298,13 +295,13 @@ describe('ConnectGithubTransport', () => {
 
       const reviews = github.calls(`/repos/${REPO}/pulls/7/reviews`, 'POST');
       expect(reviews.map(request => [request.token, (request.body as { body: string }).body])).toEqual([
-        ['tok-reviews', '> Opened by @octocat\n\nShip it'],
-        ['tok-reviews', '> Opened by @hubot\n\nThanks'],
+        ['tok-github', '> Opened by @octocat\n\nShip it'],
+        ['tok-github', '> Opened by @hubot\n\nThanks'],
       ]);
       expect(github.calls(`/repos/${REPO}/pulls/7/merge`, 'PUT')[0]?.token).toBe('tok-github');
     });
 
-    it("dismisses another person's submitted review as the Reviews app", async () => {
+    it("dismisses another person's submitted review as the app", async () => {
       const { github, transport } = await harness({ users: { 'user-1': 'octocat' } });
       answer(github, 'PUT', `/repos/${REPO}/pulls/7/reviews/31/dismissals`, () => ({
         status: 200,
@@ -314,26 +311,26 @@ describe('ConnectGithubTransport', () => {
       const review = await transport.dismissReview({ repository: REPO, actingUserId: 'user-1' }, 7, 31, 'Addressed');
 
       const [request] = github.calls(`/repos/${REPO}/pulls/7/reviews/31/dismissals`, 'PUT');
-      expect(request?.token).toBe('tok-reviews');
+      expect(request?.token).toBe('tok-github');
       expect(request?.body).toEqual({ message: '> Opened by @octocat\n\nAddressed' });
       expect(review.state).toBe('DISMISSED');
     });
 
-    it('reviews as the Reviews app, naming the person, when they have no token of their own', async () => {
+    it('reviews as the app, naming the person, when they have no token of their own', async () => {
       const { github, transport } = await harness();
       answer(github, 'POST', `/repos/${REPO}/pulls/7/reviews`, () => ({
         status: 200,
-        body: rawReview(21, 'mastra-factory-reviews[bot]'),
+        body: rawReview(21, 'mastra-factory[bot]'),
       }));
 
       await transport.createReview({ repository: REPO, actingUserId: 'user-2' }, 7, { body: 'LGTM' });
 
       const [request] = github.calls(`/repos/${REPO}/pulls/7/reviews`, 'POST');
-      expect(request?.token).toBe('tok-reviews');
+      expect(request?.token).toBe('tok-github');
       expect(request?.body).toEqual({ body: '> Opened by @user-2\n\nLGTM' });
     });
 
-    it("never takes the org's own factory-github connection for a person's token", async () => {
+    it("never takes the org's own `github` connection for a person's token", async () => {
       const { tokens } = await harness();
 
       expect(await tokens.userToken('org-1', 'user-9')).toBeNull();
@@ -410,21 +407,21 @@ describe('ConnectGithubTransport', () => {
   });
 
   describe('changing an existing review', () => {
-    it("changes Factory's own pending review as the Reviews app", async () => {
+    it("changes Factory's own pending review as the app", async () => {
       const { github, transport } = await harness();
       answer(github, 'GET', `/repos/${REPO}/pulls/7/reviews/11`, () => ({
         status: 200,
-        body: rawReview(11, 'mastra-factory-reviews[bot]'),
+        body: rawReview(11, 'mastra-factory[bot]'),
       }));
       answer(github, 'POST', `/repos/${REPO}/pulls/7/reviews/11/events`, () => ({
         status: 200,
-        body: rawReview(11, 'mastra-factory-reviews[bot]', 'APPROVED'),
+        body: rawReview(11, 'mastra-factory[bot]', 'APPROVED'),
       }));
 
       const review = await transport.submitReview({ repository: REPO }, 7, 11, { event: 'APPROVE' });
 
       expect(review.state).toBe('APPROVED');
-      expect(github.calls(`/repos/${REPO}/pulls/7/reviews/11/events`)[0]?.token).toBe('tok-reviews');
+      expect(github.calls(`/repos/${REPO}/pulls/7/reviews/11/events`)[0]?.token).toBe('tok-github');
     });
 
     it("finds a person's pending review through their token and changes it as them", async () => {

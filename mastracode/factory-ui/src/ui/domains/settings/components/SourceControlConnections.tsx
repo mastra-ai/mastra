@@ -68,7 +68,7 @@ function GithubConnectionRow() {
           .join(', ') || undefined
       }
     >
-      {status.mode === 'connect' ? <PlatformManageLink provider="factory-github" /> : <GithubManageButton />}
+      {status.mode === 'connect' ? <PlatformManageLink provider="github" /> : <GithubManageButton />}
     </IntegrationItem>
   );
 }

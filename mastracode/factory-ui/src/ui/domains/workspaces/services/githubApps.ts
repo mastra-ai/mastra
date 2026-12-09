@@ -1,22 +1,20 @@
 /**
- * The org's move from the legacy GitHub App to the Mastra Factory apps, and
- * each user's own GitHub identity once it has moved.
+ * The org's move from the legacy GitHub App to the GitHub app on Mastra
+ * Connect, and each user's own GitHub identity once it has moved.
  */
 
 import { runHeadlessAuth } from '../../factory/services/platformConnect';
 import type { PlatformConnectSession, PlatformProviderConnection } from '../../factory/services/platformConnect';
 
-export type FactoryGithubApp = 'factory-github' | 'factory-reviews-github';
-
 export interface GithubSwitchMissing {
-  /** Apps with no active connection at all. */
-  apps: FactoryGithubApp[];
-  /** Accounts the org's repositories come from that an app isn't installed on. */
-  accounts: Array<{ accountLogin: string; apps: FactoryGithubApp[] }>;
-  /** Repositories linked to a project that an app's installation can't reach. */
-  repositories: Array<{ slug: string; githubRepositoryId: string; accountLogin: string; apps: FactoryGithubApp[] }>;
+  /** The app has no active connection at all. */
+  app: boolean;
+  /** Accounts the org's repositories come from that the app isn't installed on. */
+  accounts: Array<{ accountLogin: string }>;
+  /** Repositories linked to a project that the app's installation can't reach. */
+  repositories: Array<{ slug: string; githubRepositoryId: string; accountLogin: string }>;
   /** App connections whose installation could not be read. */
-  unreadable: Array<{ connectionId: string; app: FactoryGithubApp; message: string }>;
+  unreadable: Array<{ connectionId: string; message: string }>;
 }
 
 export interface GithubSwitchStatus {
@@ -24,7 +22,6 @@ export interface GithubSwitchStatus {
   switchedAt: number | null;
   connections: Array<{
     id: string;
-    app: FactoryGithubApp;
     status: PlatformProviderConnection['status'];
     accountLogin: string | null;
   }>;
@@ -73,7 +70,7 @@ export async function fetchGithubSwitchStatus(baseUrl: string): Promise<GithubSw
   }
 }
 
-/** Switches the org to the Mastra Factory apps. A refusal throws with the server's reason in `body`. */
+/** Switches the org to the GitHub app. A refusal throws with the server's reason in `body`. */
 export function switchGithubApps(baseUrl: string): Promise<{ switched: boolean; mode: 'connect' }> {
   return request(baseUrl, '/web/integrations/platform/github/switch', { method: 'POST' });
 }
@@ -82,7 +79,7 @@ export function fetchOwnGithub(baseUrl: string): Promise<OwnGithub> {
   return request<OwnGithub>(baseUrl, '/web/github/user-connection');
 }
 
-/** Connects the signed-in user's own GitHub account, through the Mastra Factory app's OAuth. */
+/** Connects the signed-in user's own GitHub account, through the GitHub app's OAuth. */
 export async function connectOwnGithub(baseUrl: string): Promise<void> {
   const session = await request<PlatformConnectSession>(baseUrl, '/web/github/user-connection/connect-session', {
     method: 'POST',

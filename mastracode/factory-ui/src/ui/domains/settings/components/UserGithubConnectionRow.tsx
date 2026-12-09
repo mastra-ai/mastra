@@ -57,7 +57,7 @@ function LegacyUserGithubRow({ status }: { status: NonNullable<ReturnType<typeof
 }
 
 /**
- * In an org on the Mastra Factory apps, a user writes to GitHub as themselves
+ * In an org on the GitHub app, a user writes to GitHub as themselves
  * through their own connection to the app, or through a token they paste.
  * The connection wins when both exist.
  */

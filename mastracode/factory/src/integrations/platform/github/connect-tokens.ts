@@ -47,10 +47,10 @@ export class GithubConnectCredentialError extends Error {
 }
 
 /**
- * GitHub tokens for the Mastra Factory apps: their installation tokens, minted
- * by the platform per connection (the apps' signing keys never leave it),
+ * GitHub tokens for the Connect GitHub App: its installation tokens, minted
+ * by the platform per connection (the app's signing key never leaves it),
  * optionally narrowed to named repositories, and each Factory user's own token. A user's
- * token comes from their end-user `factory-github` connection (`resourceId` =
+ * token comes from their end-user `github` connection (`resourceId` =
  * their user id) when they have an active one, else from the PAT they pasted
  * into Factory. Tokens are cached
  * until shortly before they expire; a caller that sees GitHub reject one

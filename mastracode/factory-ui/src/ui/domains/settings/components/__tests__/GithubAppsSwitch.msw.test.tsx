@@ -1,5 +1,5 @@
 /**
- * The org admin's move from the legacy GitHub App to the Mastra Factory apps.
+ * The org admin's move from the legacy GitHub App to the GitHub app on Connect.
  * Drives the real services and React Query stack; only the network (and the
  * Nango popup) is mocked.
  */
@@ -32,7 +32,7 @@ vi.mock('@nangohq/frontend', () => {
 
 const SWITCH_URL = `${TEST_BASE_URL}/web/integrations/platform/github/switch`;
 
-const noneMissing = (): GithubSwitchMissing => ({ apps: [], accounts: [], repositories: [], unreadable: [] });
+const noneMissing = (): GithubSwitchMissing => ({ app: false, accounts: [], repositories: [], unreadable: [] });
 
 const legacyStatus: GithubStatus = {
   enabled: true,
@@ -110,7 +110,7 @@ const rowOf = (text: string) => {
   return row;
 };
 
-describe('Switching GitHub to the Mastra Factory apps', () => {
+describe('Switching GitHub to the GitHub app', () => {
   beforeEach(() => {
     authCalls.length = 0;
     server.use(
@@ -126,7 +126,7 @@ describe('Switching GitHub to the Mastra Factory apps', () => {
 
     expect(await within(sourceControl()).findByText('acme')).toBeInTheDocument();
     await waitFor(() => expect(calls.switchReads).toBe(1));
-    expect(within(sourceControl()).queryByText('Switch to the Mastra Factory apps')).not.toBeInTheDocument();
+    expect(within(sourceControl()).queryByText('Switch to the GitHub app')).not.toBeInTheDocument();
   });
 
   it('never asks a server without the switch, or an org that has already switched', async () => {
@@ -135,46 +135,39 @@ describe('Switching GitHub to the Mastra Factory apps', () => {
       const { unmount } = renderSourceControl();
       expect(await within(sourceControl()).findByText('acme')).toBeInTheDocument();
       expect(calls.switchReads).toBe(0);
-      expect(within(sourceControl()).queryByText('Switch to the Mastra Factory apps')).not.toBeInTheDocument();
+      expect(within(sourceControl()).queryByText('Switch to the GitHub app')).not.toBeInTheDocument();
       unmount();
     }
   });
 
-  it('asks for the Reviews app first, and installs it through a connect session', async () => {
+  it('asks for the app first, and installs it through a connect session', async () => {
     const calls = serve({
       githubStatus: legacyStatus,
       switchStatus: {
         mode: 'legacy',
         switchedAt: null,
-        connections: [{ id: 'conn-github', app: 'factory-github', status: 'active', accountLogin: 'acme' }],
-        plan: { ready: false, missing: { ...noneMissing(), apps: ['factory-reviews-github'] } },
+        connections: [],
+        plan: { ready: false, missing: { ...noneMissing(), app: true } },
       },
     });
     renderSourceControl();
 
-    await within(sourceControl()).findByText('Switch to the Mastra Factory apps');
-    const switchRow = rowOf('Switch to the Mastra Factory apps');
-    expect(within(switchRow).getByText('Install the Mastra Factory Reviews GitHub app first.')).toBeInTheDocument();
+    await within(sourceControl()).findByText('Switch to the GitHub app');
+    const switchRow = rowOf('Switch to the GitHub app');
+    expect(within(switchRow).getByText('Install the GitHub app first.')).toBeInTheDocument();
     expect(
-      within(switchRow).getByText(/GitHub doesn't let an app approve its own pull requests, so Factory uses two/),
+      within(switchRow).getByText(/Factory now works with GitHub through one app on Mastra Connect/),
     ).toBeInTheDocument();
     expect(within(switchRow).getByRole('button', { name: 'Switch' })).toBeDisabled();
-    expect(
-      within(rowOf('Mastra Factory GitHub app')).getByText(
-        'Pushes branches and opens pull requests. Installed on acme.',
-      ),
-    ).toBeInTheDocument();
 
-    const reviewsRow = rowOf('Mastra Factory Reviews GitHub app');
+    const appRow = rowOf('GitHub app');
     expect(
-      within(reviewsRow).getByText("Reviews and approves Factory's pull requests. Not installed."),
+      within(appRow).getByText('Pushes branches, opens pull requests and reviews them. Not installed.'),
     ).toBeInTheDocument();
-    await userEvent.click(
-      within(reviewsRow).getByRole('button', { name: 'Connect Mastra Factory Reviews GitHub app' }),
-    );
+    await userEvent.click(within(appRow).getByRole('button', { name: 'Connect GitHub app' }));
 
-    await waitFor(() => expect(calls.sessions).toEqual(['factory-reviews-github']));
-    expect(authCalls).toEqual(['factory-reviews-github']);
+    await waitFor(() => expect(calls.sessions).toEqual(['github']));
+    expect(authCalls).toEqual(['github']);
     expect(calls.switches).toBe(0);
   });
 
@@ -189,10 +182,8 @@ describe('Switching GitHub to the Mastra Factory apps', () => {
           ready: false,
           missing: {
             ...noneMissing(),
-            accounts: [{ accountLogin: 'globex', apps: ['factory-github', 'factory-reviews-github'] }],
-            repositories: [
-              { slug: 'acme/api', githubRepositoryId: '102', accountLogin: 'acme', apps: ['factory-reviews-github'] },
-            ],
+            accounts: [{ accountLogin: 'globex' }],
+            repositories: [{ slug: 'acme/api', githubRepositoryId: '102', accountLogin: 'acme' }],
           },
         },
       },
@@ -204,44 +195,41 @@ describe('Switching GitHub to the Mastra Factory apps', () => {
       within(blockers)
         .getAllByRole('listitem')
         .map(item => item.textContent),
-    ).toEqual([
-      'Install the Mastra Factory GitHub app and Mastra Factory Reviews GitHub app on globex',
-      'Give the Mastra Factory Reviews GitHub app access to acme/api',
-    ]);
-    expect(within(rowOf('Switch to the Mastra Factory apps')).getByRole('button', { name: 'Switch' })).toBeDisabled();
+    ).toEqual(['Install the GitHub app on globex', 'Give the GitHub app access to acme/api']);
+    expect(within(rowOf('Switch to the GitHub app')).getByRole('button', { name: 'Switch' })).toBeDisabled();
   });
 
-  it('switches once confirmed, then shows the org on the new apps', async () => {
+  it('switches once confirmed, then shows the org on the new app', async () => {
     const calls = serve({
       githubStatus: legacyStatus,
       switchStatus: {
         mode: 'legacy',
         switchedAt: null,
-        connections: [
-          { id: 'conn-github', app: 'factory-github', status: 'active', accountLogin: 'acme' },
-          { id: 'conn-reviews', app: 'factory-reviews-github', status: 'active', accountLogin: 'acme' },
-        ],
+        connections: [{ id: 'conn-github', status: 'active', accountLogin: 'acme' }],
         plan: { ready: true, missing: noneMissing() },
       },
     });
     renderSourceControl();
 
-    await within(sourceControl()).findByText('Switch to the Mastra Factory apps');
-    const switchRow = rowOf('Switch to the Mastra Factory apps');
-    expect(within(switchRow).getByText('Both apps reach every repository linked to a project.')).toBeInTheDocument();
+    await within(sourceControl()).findByText('Switch to the GitHub app');
+    const switchRow = rowOf('Switch to the GitHub app');
+    expect(within(switchRow).getByText('The app reaches every repository linked to a project.')).toBeInTheDocument();
+    expect(
+      within(rowOf('GitHub app')).getByText(
+        'Pushes branches, opens pull requests and reviews them. Installed on acme.',
+      ),
+    ).toBeInTheDocument();
     await userEvent.click(within(switchRow).getByRole('button', { name: 'Switch' }));
 
-    const dialog = await screen.findByRole('dialog', { name: 'Switch GitHub to the Mastra Factory apps?' });
+    const dialog = await screen.findByRole('dialog', { name: 'Switch GitHub to the GitHub app?' });
     expect(calls.switches).toBe(0);
     await userEvent.click(within(dialog).getByRole('button', { name: 'Switch' }));
 
     await waitFor(() =>
-      expect(within(sourceControl()).queryByText('Switch to the Mastra Factory apps')).not.toBeInTheDocument(),
+      expect(within(sourceControl()).queryByText('Switch to the GitHub app')).not.toBeInTheDocument(),
     );
     expect(calls.switches).toBe(1);
-    expect(
-      within(rowOf('acme')).getByRole('link', { name: 'Manage Mastra Factory GitHub app connection' }),
-    ).toBeInTheDocument();
+    expect(within(rowOf('acme')).getByRole('link', { name: 'Manage GitHub app connection' })).toBeInTheDocument();
     expect(within(sourceControl()).queryByRole('button', { name: 'Manage GitHub connection' })).not.toBeInTheDocument();
   });
 
@@ -258,13 +246,13 @@ describe('Switching GitHub to the Mastra Factory apps', () => {
     });
     renderSourceControl();
 
-    await within(sourceControl()).findByText('Switch to the Mastra Factory apps');
-    const switchRow = rowOf('Switch to the Mastra Factory apps');
+    await within(sourceControl()).findByText('Switch to the GitHub app');
+    const switchRow = rowOf('Switch to the GitHub app');
     await userEvent.click(within(switchRow).getByRole('button', { name: 'Switch' }));
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Switch' }));
 
     await waitFor(() => expect(calls.switches).toBe(1));
-    expect(within(sourceControl()).getByText('Switch to the Mastra Factory apps')).toBeInTheDocument();
+    expect(within(sourceControl()).getByText('Switch to the GitHub app')).toBeInTheDocument();
     expect(within(rowOf('acme')).getByRole('button', { name: 'Manage GitHub connection' })).toBeInTheDocument();
   });
 });

@@ -22,12 +22,12 @@ const FUTURE = '2099-01-01T00:00:00.000Z';
 const rawActor = { login: 'octocat', avatar_url: 'https://avatars/octocat', html_url: 'https://github.com/octocat' };
 const actor = { login: 'octocat', avatarUrl: 'https://avatars/octocat', htmlUrl: 'https://github.com/octocat' };
 const rawBot = {
-  login: 'mastra-factory-reviews[bot]',
+  login: 'mastra-factory[bot]',
   avatar_url: 'https://avatars/bot',
   html_url: 'https://github.com/apps/x',
 };
 const bot = {
-  login: 'mastra-factory-reviews[bot]',
+  login: 'mastra-factory[bot]',
   avatarUrl: 'https://avatars/bot',
   htmlUrl: 'https://github.com/apps/x',
 };
@@ -391,10 +391,9 @@ async function transports(): Promise<{ legacy: LegacyGithubTransport; connect: C
         accountLogin: 'acme',
         installationId: 900,
         connectionId: 'conn-github',
-        reviewsConnectionId: 'conn-reviews',
       },
       tokens: new GithubConnectTokens(platform.connect()),
-      isFactoryLogin: login => login === 'mastra-factory-reviews[bot]',
+      isFactoryLogin: login => login === 'mastra-factory[bot]',
       baseUrl: github.baseUrl,
     }),
   };

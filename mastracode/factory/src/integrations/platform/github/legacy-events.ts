@@ -41,7 +41,7 @@ export interface LegacyGithubEventsConfig {
 /**
  * Handles the legacy GitHub App's webhooks. Events for repositories no Factory
  * project links are dropped, as are events for orgs that switched to the
- * Mastra Factory apps, unless the event predates the switch. A failed
+ * Connect GitHub App, unless the event predates the switch. A failed
  * delivery throws, so the caller can retry it.
  */
 export function legacyGithubEventHandler(
@@ -85,9 +85,9 @@ export function legacyGithubEventHandler(
  * The event as Factory should handle it for each set of orgs it is for (none
  * when it isn't Factory's): as published for the orgs still on the legacy app,
  * and re-attributed for each switched org's new installation. A legacy event for an org that switched before the event
- * was published is dropped: its `factory-github` connection delivers that org's events.
+ * was published is dropped: its `github` connection delivers that org's events.
  * One published before the switch still runs, attributed to the
- * `factory-github` installation its repository was re-pointed to.
+ * `github` installation its repository was re-pointed to.
  */
 async function acceptLegacyGithubEvent(
   config: Pick<LegacyGithubEventsConfig, 'repositories' | 'modes'>,

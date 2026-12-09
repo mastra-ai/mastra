@@ -278,7 +278,7 @@ describe('legacy GitHub App events', () => {
     });
   });
 
-  describe('orgs that switched to the Mastra Factory apps', () => {
+  describe('orgs that switched to the Connect GitHub App', () => {
     const switched: PlatformGithubModeRecord = {
       version: 1,
       mode: 'connect',
@@ -288,7 +288,6 @@ describe('legacy GitHub App events', () => {
           accountLogin: 'acme',
           installationId: 300,
           connectionId: 'conn-github',
-          reviewsConnectionId: 'conn-reviews',
           legacyInstallationIds: [7],
         },
       ],
@@ -309,7 +308,7 @@ describe('legacy GitHub App events', () => {
       expect(onLateSwitchedOrgEvent).toHaveBeenCalledTimes(1);
     });
 
-    it('drops a legacy event published after the switch: its factory-github connection delivers it', async () => {
+    it('drops a legacy event published after the switch: its Connect `github` connection delivers it', async () => {
       const { route, dispatch, ingestFactoryEvent } = setup({
         links: [{ installationId: 300, repositoryId: 101, orgId: 'org-1' }],
         modes: { 'org-1': switched },
@@ -458,7 +457,6 @@ describe('legacy GitHub App events', () => {
               accountLogin: 'acme',
               installationId: 900,
               connectionId: 'conn-github',
-              reviewsConnectionId: 'conn-reviews',
               legacyInstallationIds: [7],
             },
           ],
