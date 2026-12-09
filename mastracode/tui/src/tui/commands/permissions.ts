@@ -25,7 +25,15 @@ export async function handlePermissionsCommand(ctx: SlashCommandContext, args: s
       ctx.showInfo(`Invalid category: ${category}. Must be one of: ${validCategories.join(', ')}`);
       return;
     }
-    const revoked = await ctx.state.session.revokeCategoryGrant(category);
+    let revoked: boolean;
+    try {
+      revoked = await ctx.state.session.revokeCategoryGrant(category);
+    } catch (error) {
+      ctx.showError(
+        `Could not revoke "always allow" for ${category}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
     ctx.showInfo(
       revoked
         ? `Revoked "always allow" for ${category} on this thread.`

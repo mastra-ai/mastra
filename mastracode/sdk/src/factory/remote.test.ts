@@ -7,6 +7,7 @@ const address = { url: 'https://factory.test', session: { token: 't', orgId: 'o'
 
 function fakeRemote() {
   let onEvent: (event: any) => void = () => {};
+  let onReconnect: () => void = () => {};
   const remote = {
     create: vi.fn(async () => {}),
     state: vi.fn(async () => ({
@@ -21,8 +22,9 @@ function fakeRemote() {
     setPermissionForCategory: vi.fn(async () => {}),
     approveTool: vi.fn(async (): Promise<any> => ({ accepted: true })),
     respondToToolSuspension: vi.fn(async () => {}),
-    subscribe: vi.fn(async (options: { onEvent: (event: any) => void }) => {
+    subscribe: vi.fn(async (options: { onEvent: (event: any) => void; onReconnect?: () => void }) => {
       onEvent = options.onEvent;
+      onReconnect = options.onReconnect ?? (() => {});
       return { unsubscribe: vi.fn() };
     }),
     sendMessage: vi.fn(async () => {}),
@@ -30,14 +32,14 @@ function fakeRemote() {
     switchModel: vi.fn(async () => {}),
     setState: vi.fn(async () => {}),
   };
-  return { remote, emit: (event: any) => onEvent(event) };
+  return { remote, emit: (event: any) => onEvent(event), reconnect: () => onReconnect() };
 }
 
 async function connected() {
-  const { remote, emit } = fakeRemote();
+  const { remote, emit, reconnect } = fakeRemote();
   const session = new RemoteSession(address, 'res-1', remote as any);
   await session.connect();
-  return { session, remote, emit };
+  return { session, remote, emit, reconnect };
 }
 
 describe('RemoteSession', () => {
@@ -80,6 +82,34 @@ describe('RemoteSession', () => {
     await expect(session.revokeCategoryGrant('edit')).resolves.toBe(true);
     expect((remote as any).revokeCategoryGrant).toHaveBeenCalledWith('edit');
     expect(session.getGrants().categories).toEqual([]);
+  });
+
+  it('re-reads grants after the event stream reconnects, since missed thread changes are not replayed', async () => {
+    const { session, remote, reconnect } = await connected();
+    remote.getPermissions.mockResolvedValue({
+      categories: {},
+      tools: {},
+      grants: { categories: ['edit'], tools: [] },
+    } as any);
+    reconnect();
+    await vi.waitFor(() => expect(session.getGrants().categories).toEqual(['edit']));
+  });
+
+  it('keeps an applied grant change apart from a failed re-read of the grants', async () => {
+    const { session, remote } = await connected();
+    const errors: string[] = [];
+    session.subscribe(event => {
+      if (event.type === 'error') errors.push(String((event as any).error?.message ?? (event as any).error));
+    });
+    remote.getPermissions.mockRejectedValue(new Error('network down'));
+
+    (remote as any).revokeCategoryGrant = vi.fn(async () => ({ revoked: true }));
+    await expect(session.revokeCategoryGrant('edit')).resolves.toBe(true);
+
+    session.respondToToolApproval({ decision: 'always_allow_category', toolCallId: 'call-1' });
+    await vi.waitFor(() => expect(remote.getPermissions).toHaveBeenCalledTimes(3));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(errors).toEqual([]);
   });
 
   it('resolves the mode name and metadata from the controller modes', async () => {

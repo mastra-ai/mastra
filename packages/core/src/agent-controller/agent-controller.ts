@@ -1882,6 +1882,7 @@ export class AgentController<TState = {}> {
         const thread = await memoryStorage.getThreadById({ threadId });
         if (!thread) throw new Error(`Thread ${threadId} not found`);
         const settings = typeof values === 'function' ? values(thread.metadata ?? {}) : values;
+        if (Object.keys(settings).length === 0) return;
         const metadata = { ...thread.metadata, ...settings };
         for (const key of Object.keys(settings)) {
           if (settings[key] === undefined) delete metadata[key];

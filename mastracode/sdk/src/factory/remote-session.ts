@@ -124,7 +124,10 @@ export class RemoteSession {
       reconnect: true,
       onEvent: event => this.#receive(hydrateEvent(event)),
       // The server does not replay missed events; resync after a drop.
-      onReconnect: () => void this.#hydrate().catch(() => {}),
+      onReconnect: () => {
+        void this.#hydrate().catch(() => {});
+        this.#refreshPermissionsSoon();
+      },
     });
     this.#unsubscribe = subscription.unsubscribe;
   }
@@ -439,7 +442,8 @@ export class RemoteSession {
 
   async revokeCategoryGrant(category: ToolCategory): Promise<boolean> {
     const { revoked } = await this.#remote.revokeCategoryGrant(category);
-    await this.#refreshPermissions();
+    // The revoke already happened; a failed re-read only leaves the mirror stale.
+    await this.#refreshPermissions().catch(() => {});
     return revoked;
   }
 
@@ -494,7 +498,7 @@ export class RemoteSession {
       if (ack && 'accepted' in ack && ack.accepted === false) {
         this.#emitError(`Tool approval was not applied: ${(ack as { reason?: string }).reason ?? 'rejected'}`);
       } else if (decision === 'always_allow_category') {
-        await this.#refreshPermissions();
+        this.#refreshPermissionsSoon();
       }
     })().catch(error =>
       this.#emitError(`Tool approval failed: ${error instanceof Error ? error.message : String(error)}`),

@@ -151,7 +151,13 @@ function backend(engine: Engine) {
     for (const mastra of hosts) await mastra.stopWorkers().catch(() => {});
   };
 
-  return { host, callTool, savedGrants, stop };
+  /** Make the next thread save fail, as a storage outage would. */
+  const failNextThreadSave = async () => {
+    const memory = await storage.getStore('memory');
+    vi.spyOn(memory!, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+  };
+
+  return { host, callTool, savedGrants, failNextThreadSave, stop };
 }
 
 afterEach(() => {
@@ -242,7 +248,16 @@ describe.each(['plain', 'native evented'] as const)('"Always allow" persistence 
       await vi.waitFor(async () => expect(await env.savedGrants(first, threadId)).toEqual({ categories: ['mcp'] }));
 
       await first.state.set({ yolo: true });
+      // A client that re-reads grants when the change is announced already sees them gone.
+      let grantsWhenAnnounced: string[] | undefined;
+      const unsubscribe = first.subscribe(event => {
+        if (event.type === 'state_changed' && event.state.yolo === false) {
+          grantsWhenAnnounced = first.getGrants().categories;
+        }
+      });
       await first.state.set({ yolo: false });
+      unsubscribe();
+      expect(grantsWhenAnnounced).toEqual([]);
       expect(await env.savedGrants(first, threadId)).toBeUndefined();
       expect(await env.callTool(first)).toBe('asked');
 
@@ -273,6 +288,27 @@ describe.each(['plain', 'native evented'] as const)('"Always allow" persistence 
         await env.host()
       ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
       expect(await env.callTool(restarted)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('fails a revoke whose save is lost instead of reporting success', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadId = first.thread.requireId();
+      expect(await env.callTool(first, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () => expect(await env.savedGrants(first, threadId)).toEqual({ categories: ['mcp'] }));
+
+      await env.failNextThreadSave();
+      await expect(first.revokeCategoryGrant('mcp')).rejects.toThrow('storage down');
+      // Not applied here any more, and the caller knows the saved grant is still there.
+      expect(first.hasCategoryGrant('mcp')).toBe(false);
+      expect(await env.savedGrants(first, threadId)).toEqual({ categories: ['mcp'] });
+
+      expect(await first.revokeCategoryGrant('mcp')).toBe(true);
+      expect(await env.savedGrants(first, threadId)).toBeUndefined();
     } finally {
       await env.stop();
     }

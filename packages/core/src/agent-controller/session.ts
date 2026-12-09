@@ -483,9 +483,14 @@ export interface ThreadDataStore {
   deleteMetadata(input: { threadId: string; key: string }): Promise<void>;
   /**
    * Write several values into a thread's metadata in one write, queued behind the thread's other
-   * metadata writes. An `undefined` value deletes its key. Rejects when storage rejects.
+   * metadata writes. An `undefined` value deletes its key. Rejects when storage rejects. A function
+   * receives the thread's current metadata inside the queue and returns the values to write;
+   * returning no values skips the write.
    */
-  setMetadataValues(input: { threadId: string; values: Record<string, unknown> }): Promise<void>;
+  setMetadataValues(input: {
+    threadId: string;
+    values: Record<string, unknown> | ((metadata: Record<string, unknown>) => Record<string, unknown>);
+  }): Promise<void>;
   /** Whether the host has thread storage configured. When false, lifecycle persistence is a no-op. */
   hasStorage(): boolean;
   /** Persist a new or updated thread row. No-op when storage is unavailable. */
@@ -1216,7 +1221,14 @@ export class SessionThread {
    * An `undefined` value deletes its setting. Unlike {@link setSettingOn}, rejects when storage
    * rejects, for a caller that must not report success on a lost write.
    */
-  async setSettingsOn({ threadId, settings }: { threadId: string; settings: Record<string, unknown> }): Promise<void> {
+  async setSettingsOn({
+    threadId,
+    settings,
+  }: {
+    threadId: string;
+    /** A function computes the settings from the thread's current metadata inside the write queue; returning none skips the write. */
+    settings: Record<string, unknown> | ((metadata: Record<string, unknown>) => Record<string, unknown>);
+  }): Promise<void> {
     if (!this.#store) return;
     await this.#store.setMetadataValues({ threadId, values: settings });
   }
@@ -3861,6 +3873,10 @@ class SessionState<TState = unknown> {
       state.yolo !== true;
     // Only the host portion of a validated snapshot is shared across bindings.
     this.#state = validatedState;
+    // Start clearing before the event goes out: the in-memory grants drop right
+    // away, so a client that re-reads grants on `state_changed` sees them gone.
+    const clearingGrants =
+      autoApproveTurnedOff && source.threadId ? this.#onAutoApproveOff?.(source.threadId).catch(() => {}) : undefined;
     const visibleKeys = changedKeys.filter(
       key =>
         source === this.#source ||
@@ -3873,7 +3889,7 @@ class SessionState<TState = unknown> {
     const persistedValues: Record<string, unknown> = {};
     for (const key of changedKeys) persistedValues[key] = state[key];
     await this.#persistSettings(persistedValues as Partial<TState>, persistSetting);
-    if (autoApproveTurnedOff && source.threadId) await this.#onAutoApproveOff?.(source.threadId).catch(() => {});
+    await clearingGrants;
     return true;
   }
 
@@ -7782,23 +7798,25 @@ export class Session<TState = unknown> {
   #savedCategoryGrants = new Map<string, Set<string>>();
 
   // Saves are serialized and re-read the thread's grants inside the queue, so a
-  // grant and a revoke made back to back both land. After each step the thread's
-  // saved categories are swapped into its in-memory bucket in place of the ones
-  // saved before, so a grant revoked by another process stops applying here
-  // too, while grants added with grantCategory() are kept.
+  // grant and a revoke made back to back both land. A failed read or write
+  // rejects. After each successful step the thread's saved categories are
+  // swapped into its in-memory bucket in place of the ones saved before, so a
+  // grant revoked by another process stops applying here too, while grants
+  // added with grantCategory() are kept.
   #saveCategoryGrants(threadId: string, edit: (saved: ToolCategory[]) => ToolCategory[]): Promise<void> {
     const write = this.#grantWrites.then(async () => {
-      const current = readToolGrants({
-        [TOOL_GRANTS_METADATA_KEY]: await this.thread.getSettingOn({ threadId, key: TOOL_GRANTS_METADATA_KEY }),
+      let next: ToolCategory[] | undefined;
+      await this.thread.setSettingsOn({
+        threadId,
+        settings: metadata => {
+          const current = readToolGrants(metadata);
+          next = edit(current);
+          if (next.length === current.length && next.every(c => current.includes(c))) return {};
+          return { [TOOL_GRANTS_METADATA_KEY]: next.length > 0 ? { categories: next } : undefined };
+        },
       });
-      const next = edit(current);
-      if (next.length !== current.length || !next.every(c => current.includes(c))) {
-        await this.thread.setSettingOn({
-          threadId,
-          key: TOOL_GRANTS_METADATA_KEY,
-          value: next.length > 0 ? { categories: next } : undefined,
-        });
-      }
+      // No storage: nothing is saved, so there is nothing to sync.
+      if (!next) return;
       const bucket = this.#grantBucket(this.#grantedCategories, threadId);
       for (const category of this.#savedCategoryGrants.get(threadId) ?? []) bucket.delete(category);
       for (const category of next) bucket.add(category);
