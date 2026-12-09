@@ -20,7 +20,7 @@ import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
 import { formatModelName } from '@/utils/model';
 
-const RECOVERY_ACTIONS: Record<RunErrorRecovery, ComponentType<{ entryId: string }>> = {
+const RECOVERY_ACTIONS: Record<Exclude<RunErrorRecovery, 'vault'>, ComponentType<{ entryId: string }>> = {
   continue: ContinueRunAction,
   credentials: ProviderReconnectAction,
   credits: AddGatewayCreditsAction,
@@ -29,10 +29,31 @@ const RECOVERY_ACTIONS: Record<RunErrorRecovery, ComponentType<{ entryId: string
   new_session: NewSessionAction,
 };
 
+/** Links to where the credential vault gets enabled, when the platform named an http(s) URL. */
+function EnableVaultAction({ url }: { url: string | undefined }) {
+  const href = safeHttpUrl(url);
+  if (!href) return null;
+  return (
+    <Button size="sm" variant="primary" render={<a href={href} target="_blank" rel="noreferrer" />}>
+      Enable vault
+    </Button>
+  );
+}
+
+function safeHttpUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function RunErrorNotice({ error, entryId }: { error: MastraErrorPart['error']; entryId: string }) {
   const session = useContext(ChatSessionContext);
   const displayedThread = useContext(ChatThreadMessagesContext);
-  const { title, message, recoveries, model } = describeRunError(error);
+  const { title, message, recoveries, model, vaultUrl } = describeRunError(error);
   const diagnostics = JSON.stringify(
     {
       ...error,
@@ -51,6 +72,7 @@ export function RunErrorNotice({ error, entryId }: { error: MastraErrorPart['err
       action={
         <>
           {recoveries.map(recovery => {
+            if (recovery === 'vault') return <EnableVaultAction key={recovery} url={vaultUrl} />;
             const RecoveryAction = RECOVERY_ACTIONS[recovery];
             return <RecoveryAction key={recovery} entryId={entryId} />;
           })}

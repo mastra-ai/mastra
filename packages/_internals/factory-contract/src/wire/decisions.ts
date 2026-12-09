@@ -1,6 +1,7 @@
 // Browser-safe: part of @internal/factory-contract, which Factory's server and UIs share.
 
 export const FACTORY_DISPATCH_FAILURE_CODES = [
+  'sandbox_vault_owner_required',
   'session_unavailable',
   'source_control_missing',
   'source_repository_missing',
