@@ -28,13 +28,21 @@ export interface RunStorage {
    * Replaces the stored run: the pending/waiting snapshot written before the engine runs, or a
    * pruned one. With `stateBase` (a storage v2 nested run starting from a stored version of its
    * parent's state), the state is stored as that version instead of a copy. `fence` makes the store
-   * reject the write when this execution no longer owns the run.
+   * reject the write when this execution no longer owns the run. With `expectedLastTriggerEventId`,
+   * nothing is written to a stored run whose last applied trigger event is another one (see
+   * `persistWorkflowSnapshot`); `requireStoredRun` also refuses to create the run. Resolves to false
+   * when either guard rejected the write.
    */
   writeSnapshot(
     snapshot: WorkflowRunState,
     resourceId?: string,
-    opts?: { stateBase?: StateRef; fence?: RunFence },
-  ): Promise<void>;
+    opts?: {
+      stateBase?: StateRef;
+      fence?: RunFence;
+      expectedLastTriggerEventId?: string | null;
+      requireStoredRun?: boolean;
+    },
+  ): Promise<boolean>;
   /** After a claim: has nothing been written to the run since `claimed` was loaded? */
   isClaimUnused(claimed: WorkflowRunState, resumedStepId: string): Promise<boolean>;
   /**
@@ -192,16 +200,23 @@ class RunStorageV1 implements RunStorage {
   async writeSnapshot(
     snapshot: WorkflowRunState,
     resourceId?: string,
-    { fence }: { fence?: RunFence } = {},
-  ): Promise<void> {
+    {
+      fence,
+      expectedLastTriggerEventId,
+      requireStoredRun,
+    }: { fence?: RunFence; expectedLastTriggerEventId?: string | null; requireStoredRun?: boolean } = {},
+  ): Promise<boolean> {
     const store = await this.#getStore();
-    await store?.persistWorkflowSnapshot({
+    const written = await store?.persistWorkflowSnapshot({
       workflowName: this.#workflowName,
       runId: this.#runId,
       resourceId,
       snapshot,
       fence,
+      ...(expectedLastTriggerEventId !== undefined && { expectedLastTriggerEventId }),
+      ...(requireStoredRun && { requireStoredRun }),
     });
+    return written !== false;
   }
 
   async isClaimUnused(claimed: WorkflowRunState, resumedStepId: string): Promise<boolean> {
@@ -409,13 +424,24 @@ class RunStorageV2 implements RunStorage {
   async writeSnapshot(
     snapshot: WorkflowRunState,
     resourceId?: string,
-    { stateBase, fence }: { stateBase?: StateRef; fence?: RunFence } = {},
-  ): Promise<void> {
+    {
+      stateBase,
+      fence,
+      expectedLastTriggerEventId,
+      requireStoredRun,
+    }: {
+      stateBase?: StateRef;
+      fence?: RunFence;
+      expectedLastTriggerEventId?: string | null;
+      requireStoredRun?: boolean;
+    } = {},
+  ): Promise<boolean> {
     const store = await this.#getStore();
     // The evented engine keeps its state in `context.__state`; on v2 that's the run's state, not a step.
     const { context, value, ...header } = snapshot;
     const { __state: _state, ...steps } = context as Record<string, any>;
-    await store?.writeWorkflowRunCheckpoint({
+    if (!store) return true;
+    const written = await store.writeWorkflowRunCheckpoint({
       workflowName: this.#workflowName,
       runId: this.#runId,
       resourceId,
@@ -423,8 +449,11 @@ class RunStorageV2 implements RunStorage {
       header,
       steps: steps as WorkflowRunState['context'],
       fence,
+      ...(expectedLastTriggerEventId !== undefined && { expectedLastTriggerEventId }),
+      ...(requireStoredRun && { requireStoredRun }),
       ...(stateBase ? { stateBase } : { state: value }),
     });
+    return written !== null;
   }
 
   storedState(

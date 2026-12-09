@@ -620,20 +620,23 @@ describe('createRepoTemplate with repos', () => {
       { method: 'runCmd', args: ['cd "gadgets" && npm run build'] },
       markerStepAt(repoSetupMarkerPath('gadgets'), 'npm ci', 'npm run build'),
       { method: 'runCmd', args: ['touch .ready'] },
-      { method: 'runCmd', args: ['echo done'] },
-      markerStepAt(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready', 'echo done'),
+      {
+        method: 'runCmd',
+        args: [`${markerStepAt(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready', 'echo done').args[0]} && echo done`],
+      },
     ]);
     expect(serialized.family).toMatch(/^repos:[0-9a-f]{32}$/);
     expect(getSandboxTemplateBuildEnvs(template!)).toBeUndefined();
   });
 
-  it('writes the workspace marker even without workspace commands, and never in the single form', async () => {
+  it('adds no workspace step without workspace commands, and no markers of the list form in the single form', async () => {
     const list = await createRepoTemplate({
       repos: [{ getRepositoryAccess: accessFor(widgets) }],
       resolveHead: headOf(SHA_1),
     })!();
-    expect(serializeSandboxTemplate(list!).operations.at(-1)).toEqual(markerStepAt(WORKSPACE_SETUP_MARKER_PATH));
-    expect(serializeSandboxTemplate(list!).operations.at(-2)).toEqual(markerStepAt(repoSetupMarkerPath('widgets')));
+    expect(serializeSandboxTemplate(list!).operations.at(-1)).toEqual(markerStepAt(repoSetupMarkerPath('widgets')));
+    const listArgs = serializeSandboxTemplate(list!).operations.map(op => String(op.args[0]));
+    expect(listArgs.some(arg => arg.includes(WORKSPACE_SETUP_MARKER_PATH))).toBe(false);
 
     const single = await createRepoTemplate({ getRepositoryAccess: accessFor(widgets), resolveHead: headOf(SHA_1) })!();
     const args = serializeSandboxTemplate(single!).operations.map(op => String(op.args[0]));
@@ -782,7 +785,6 @@ describe('createRepoTemplate with repos', () => {
         'cd "no-head-list" && make',
         markerStepAt(repoSetupMarkerPath('no-head-list'), 'make').args[0],
         markerStepAt(repoSetupMarkerPath('gadgets')).args[0],
-        markerStepAt(WORKSPACE_SETUP_MARKER_PATH).args[0],
       ]);
       const logged = JSON.stringify(warn.mock.calls);
       expect(logged).toContain('clones unpinned');

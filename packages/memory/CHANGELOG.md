@@ -1,5 +1,43 @@
 # @mastra/memory
 
+## 1.44.0-alpha.0
+
+### Minor Changes
+
+- Updated observational memory's default and `'auto'` models to current low-cost models. ([#32669](https://github.com/mastra-ai/mastra/pull/32669))
+
+  | Provider                      | Previous                     | New                            |
+  | ----------------------------- | ---------------------------- | ------------------------------ |
+  | Google (default and `'auto'`) | `google/gemini-2.5-flash`    | `google/gemini-3.5-flash-lite` |
+  | Anthropic (`'auto'`)          | `anthropic/claude-haiku-4-5` | `anthropic/claude-haiku-5-5`   |
+  | DeepSeek (`'auto'`)           | `deepseek/deepseek-v4-flash` | `deepseek/deepseek-flash`      |
+
+  OpenAI stays on `openai/gpt-6-luna`. Explicitly configured models are unchanged. To keep a previous model everywhere, set it explicitly as `model`. To keep `'auto'` but swap the low-cost pick it makes, use `autoModels`:
+
+  ```ts
+  // Always use the previous Google default
+  new Memory({ options: { observationalMemory: { model: 'google/gemini-2.5-flash' } } });
+
+  // Keep 'auto', but pick the previous Google model when it chooses Gemini
+  new Memory({
+    options: {
+      observationalMemory: {
+        model: 'auto',
+        autoModels: { google: 'google/gemini-2.5-flash' },
+      },
+    },
+  });
+  ```
+
+  The default Observer and Reflector provider options now send `thinkingLevel: 'low'` to Gemini, because Gemini 3 models deprecate `thinkingBudget`. When the Observer or Reflector runs on a Gemini 2.x model, the previous budgets (215 and 1024) are still sent. Provider options you set yourself are passed through unchanged.
+
+### Patch Changes
+
+- Fixed agent runs failing with "A mixed generated-message batch must preserve same-thread tuple order." when a save that includes the model's reply also carries input rows out of time order with each other. This happened when Mastra Code added a reminder anchored before another input message after a long pause, or when you sent a message while a long reply was streaming and observational memory had already buffered part of it. Only rows listed after a generated message now have to sort after it. ([#32843](https://github.com/mastra-ai/mastra/pull/32843))
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0-alpha.0
+
 ## 1.43.0
 
 ### Minor Changes
