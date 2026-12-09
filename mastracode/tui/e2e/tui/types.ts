@@ -25,6 +25,7 @@ export type ScenarioName =
   | 'autocomplete-wrapping-navigation'
   | 'slash-suggestions-prompt-row'
   | 'always-allow-revoke'
+  | 'yolo-off-save-failure'
   | 'api-key-delete-env'
   | 'api-key-multi-provider-delete'
   | 'api-key-prompt'
