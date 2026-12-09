@@ -531,8 +531,20 @@ export class DurableAgent<
     return this.#wrappedAgent.__resolveRunErrorProcessors(requestContext, overrides);
   }
 
-  override async __listLLMRequestProcessors(requestContext?: any, errorProcessorOverrides?: any) {
-    return this.#wrappedAgent.__listLLMRequestProcessors(requestContext, errorProcessorOverrides);
+  override async __listLLMRequestProcessors(
+    requestContext?: any,
+    errorProcessorOverrides?: any,
+    inputProcessorOverrides?: any,
+  ) {
+    return this.#wrappedAgent.__listLLMRequestProcessors(
+      requestContext,
+      errorProcessorOverrides,
+      inputProcessorOverrides,
+    );
+  }
+
+  override async __listInputProcessors(requestContext?: any, overrides?: any) {
+    return this.#wrappedAgent.__listInputProcessors(requestContext, overrides);
   }
 
   override __openPreparationScope(requestContext: any) {

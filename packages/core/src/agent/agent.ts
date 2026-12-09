@@ -1944,8 +1944,22 @@ export class Agent<
   async __listLLMRequestProcessors(
     requestContext?: RequestContext,
     errorProcessorOverrides?: ErrorProcessorOrWorkflow[],
+    inputProcessorOverrides?: InputProcessorOrWorkflow[],
   ): Promise<LLMRequestProcessorOrWorkflow[]> {
-    return this.listResolvedLLMRequestProcessors(requestContext, undefined, errorProcessorOverrides);
+    return this.listResolvedLLMRequestProcessors(requestContext, inputProcessorOverrides, errorProcessorOverrides);
+  }
+
+  /**
+   * Returns the input processors of a run, combined into one workflow. `overrides` (a call's own
+   * `inputProcessors`) replace the Agent's configured ones; memory, workspace, skills and the other
+   * derived processors still run.
+   * @internal — used by `DurableAgent` preparation and by processes that rebuild a durable run.
+   */
+  async __listInputProcessors(
+    requestContext?: RequestContext,
+    overrides?: InputProcessorOrWorkflow[],
+  ): Promise<InputProcessorOrWorkflow[]> {
+    return this.listResolvedInputProcessors(requestContext, overrides);
   }
 
   /**
@@ -3141,18 +3155,6 @@ export class Agent<
       return [];
     }
 
-    // Single item that's already a workflow - mark it as processor type and return
-    if (processors.length === 1 && isProcessorWorkflow(processors[0]!)) {
-      const workflow = processors[0];
-      // Mark the workflow as a processor workflow if not already set
-      // Note: This mutates the workflow, but processor workflows are expected to be
-      // dedicated to this purpose and not reused as regular workflows
-      if (!workflow.type) {
-        workflow.type = 'processor';
-      }
-      return [workflow];
-    }
-
     // Filter out invalid processors (objects that don't implement any processor methods)
     const validProcessors = processors.filter(p => isProcessorWorkflow(p) || isProcessor(p));
 
@@ -3160,12 +3162,18 @@ export class Agent<
       return [];
     }
 
-    // If after filtering we have a single workflow, mark it as processor type and return
+    // A single workflow runs as-is.
     if (validProcessors.length === 1 && isProcessorWorkflow(validProcessors[0]!)) {
       const workflow = validProcessors[0];
-      // Mark the workflow as a processor workflow if not already set
+      // Note: This mutates the workflow, but processor workflows are expected to be
+      // dedicated to this purpose and not reused as regular workflows
       if (!workflow.type) {
         workflow.type = 'processor';
+      }
+      // Mastra registers itself on the Agent's configured processors. A workflow passed to the
+      // call needs it too: its steps read the run's late-signal sink from Mastra's run scope.
+      if (this.#mastra && !workflow.mastra) {
+        workflow.__registerMastra(this.#mastra);
       }
       return [workflow];
     }

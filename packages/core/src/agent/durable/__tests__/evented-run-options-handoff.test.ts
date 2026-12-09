@@ -19,7 +19,7 @@ import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { noopLogger } from '../../../logger/noop-logger';
 import { Mastra } from '../../../mastra';
-import type { ErrorProcessor } from '../../../processors';
+import type { ErrorProcessor, InputProcessor } from '../../../processors';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
@@ -67,6 +67,13 @@ const recorder = (id: string, ran: string[], host: string): ErrorProcessor => ({
   },
 });
 
+const inputRecorder = (id: string, ran: string[], host: string): InputProcessor => ({
+  id,
+  processInputStep: async ({ stepNumber }) => {
+    ran.push(`${id}@${host}:${stepNumber}`);
+  },
+});
+
 describe('evented run whose later steps run on a process that did not start it', () => {
   const cleanup: Array<() => Promise<unknown>> = [];
   afterEach(async () => {
@@ -84,6 +91,7 @@ describe('evented run whose later steps run on a process that did not start it',
     failAfterFirst: boolean;
     agentConfig: (host: string) => {
       errorProcessors?: ErrorProcessor[];
+      inputProcessors?: InputProcessor[];
       defaultOptions?: AgentConfig['defaultOptions'];
     };
     streamOptions: Record<string, unknown>;
@@ -98,7 +106,7 @@ describe('evented run whose later steps run on a process that did not start it',
       { failAfterFirst },
     );
     const instance = (host: string) => {
-      const { errorProcessors, defaultOptions } = agentConfig(host);
+      const { errorProcessors, inputProcessors, defaultOptions } = agentConfig(host);
       const agent = new Agent({
         id: 'call-options-agent',
         name: 'Call options agent',
@@ -113,6 +121,7 @@ describe('evented run whose later steps run on a process that did not start it',
           }),
         },
         errorProcessors,
+        inputProcessors,
         defaultOptions,
         durable: { executionEngine: 'evented' },
       });
@@ -176,6 +185,40 @@ describe('evented run whose later steps run on a process that did not start it',
       expect(handOffWarnings).toEqual([
         expect.stringMatching(
           /^\[DurableAgent:call-options-agent\] Run \S+ continues in a process that did not start it\. .*: onFinish, errorProcessors\.$/,
+        ),
+      ]);
+    });
+
+    const inputRun = async (handOff: boolean) => {
+      const ran: string[] = [];
+      const result = await run({
+        handOff,
+        failAfterFirst: false,
+        agentConfig: host => ({ inputProcessors: [inputRecorder('agent-input', ran, host)] }),
+        streamOptions: { maxSteps: 2, inputProcessors: [inputRecorder('call-input', ran, 'A')] },
+      });
+      const handOffWarnings = result.warnings.filter(message =>
+        message.includes('continues in a process that did not start it'),
+      );
+      return { ...result, ran, handOffWarnings };
+    };
+
+    it("runs the call's input processors in place of the Agent's on every step", async () => {
+      const { modelCalls, ran, handOffWarnings } = await inputRun(false);
+
+      expect(modelCalls).toBe(2);
+      expect(ran).toEqual(['call-input@A:0', 'call-input@A:1']);
+      expect(handOffWarnings).toEqual([]);
+    });
+
+    it("runs neither the call's nor the Agent's input processors on the other process, and says why", async () => {
+      const { modelCalls, ran, handOffWarnings } = await inputRun(true);
+
+      expect(modelCalls).toBe(2);
+      expect(ran).toEqual(['call-input@A:0']);
+      expect(handOffWarnings).toEqual([
+        expect.stringMatching(
+          /^\[DurableAgent:call-options-agent\] Run \S+ continues in a process that did not start it\. .*: inputProcessors\.$/,
         ),
       ]);
     });

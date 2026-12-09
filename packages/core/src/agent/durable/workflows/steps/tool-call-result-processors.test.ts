@@ -157,7 +157,7 @@ describe('durable tool-call: processToolResult hook (Option B)', () => {
         getToolsForExecution: vi.fn().mockResolvedValue({ [TOOL_NAME]: { execute } }),
         getMemory: vi.fn().mockResolvedValue(registryState === 'persistence-only' ? {} : undefined),
         getWorkspace: vi.fn().mockResolvedValue(undefined),
-        listInputProcessors: vi.fn().mockResolvedValue([]),
+        __listInputProcessors: vi.fn().mockResolvedValue([]),
         listOutputProcessors: vi.fn().mockResolvedValue([outputProcessor]),
         __resolveRunErrorProcessors: vi.fn().mockResolvedValue({ errorProcessors: [] }),
         __listLLMRequestProcessors: vi.fn().mockResolvedValue([]),

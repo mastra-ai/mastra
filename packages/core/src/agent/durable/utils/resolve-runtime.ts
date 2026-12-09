@@ -276,20 +276,38 @@ async function rebuildProcessorPipeline(options: {
   requestContext: RequestContext;
   /** Set when the call passed `errorProcessors`: the agent's own are not used in their place. */
   noErrorProcessors?: boolean;
+  /** Set when the call passed `inputProcessors`: the agent's own are not used in their place. */
+  noInputProcessors?: boolean;
   processorStates?: Map<string, ProcessorState>;
   /** Set for a run whose call replaced the output processors: the agent's own are neither listed nor used. */
   skipOutputProcessors?: boolean;
   logger?: { error?: (...args: any[]) => void };
 }) {
-  const { agent, agentId, requestContext, noErrorProcessors, processorStates, skipOutputProcessors, logger } = options;
+  const {
+    agent,
+    agentId,
+    requestContext,
+    noErrorProcessors,
+    noInputProcessors,
+    processorStates,
+    skipOutputProcessors,
+    logger,
+  } = options;
 
   try {
-    const inputProcessors = await agent.listInputProcessors?.(requestContext);
+    // The call's own processors exist only in the process that started the run, so a call that
+    // passed them leaves only the derived ones (memory, workspace, skills) here.
+    const inputProcessorOverride = noInputProcessors ? [] : undefined;
+    const inputProcessors = await agent.__listInputProcessors?.(requestContext, inputProcessorOverride);
     const outputProcessors = skipOutputProcessors ? undefined : await agent.listOutputProcessors?.(requestContext);
     const errorProcessorOverride = noErrorProcessors ? [] : undefined;
     const errorProcessors = (await agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
       ?.errorProcessors;
-    const llmRequestInputProcessors = await agent.__listLLMRequestProcessors?.(requestContext, errorProcessors);
+    const llmRequestInputProcessors = await agent.__listLLMRequestProcessors?.(
+      requestContext,
+      errorProcessors,
+      inputProcessorOverride,
+    );
 
     return {
       inputProcessors,
@@ -587,6 +605,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         agentId,
         requestContext: resolveRequestContext,
         noErrorProcessors: callReplacedErrorProcessors(input.options),
+        noInputProcessors: isCallOnly(input.options, 'inputProcessors'),
         processorStates: globalEntry?.processorStates,
         // A run whose call replaced the output processors runs none here, so a failure to list the
         // agent's own must not fail it (the tool-call step skips them the same way).
@@ -823,6 +842,7 @@ export async function rebuildRunToolsFromMastra(options: {
               agentId,
               requestContext: resolveRequestContext,
               noErrorProcessors: callReplacedErrorProcessors(execOptions),
+              noInputProcessors: isCallOnly(execOptions, 'inputProcessors'),
               processorStates: existing?.processorStates,
               logger,
             });

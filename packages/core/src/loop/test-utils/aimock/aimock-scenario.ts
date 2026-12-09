@@ -166,8 +166,7 @@ export async function createSharedAgentInAnotherProcess(
  * in-test AIMock server, registered on a {@link Mastra} instance with storage
  * so suspend/resume (tool approval) works.
  *
- * When `engine === 'durable'`, wraps the agent with `createDurableAgent` and
- * moves stream-level inputProcessors onto the agent constructor.
+ * When `engine === 'durable'`, wraps the agent with `createDurableAgent`.
  */
 async function buildScenarioAgent({
   llm,
@@ -312,10 +311,7 @@ async function buildScenarioAgent({
       ...(agentOutputProcessors ? { outputProcessors: agentOutputProcessors } : {}),
       ...(durable ? { durable } : {}),
       ...(tracingPolicy ? { options: { tracingPolicy } } : {}),
-      // For durable engines, inputProcessors must be on the agent constructor
-      // (not yet supported as call-time options for durable); outputProcessors
-      // are forwarded at call-time via preparation.ts.
-      ...((isDurableEngineVariant(engine) || inputProcessorsOnAgent) && inputProcessors ? { inputProcessors } : {}),
+      ...(inputProcessorsOnAgent && inputProcessors ? { inputProcessors } : {}),
     });
   }
 
@@ -545,8 +541,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       : {};
 
   // For durable engines (durable/evented), only pass options that
-  // DurableAgentStreamOptions supports. inputProcessors are on the agent
-  // constructor, not call-time options.
+  // DurableAgentStreamOptions supports.
   const isDurable = isDurableEngineVariant(engine);
 
   const streamOptions = {
@@ -562,7 +557,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     ...(requireToolApproval !== undefined ? { requireToolApproval } : {}),
     ...(autoResumeSuspendedTools !== undefined ? { autoResumeSuspendedTools } : {}),
     ...(closeOnSuspend !== undefined && isDurable ? { closeOnSuspend } : {}),
-    ...(inputProcessors && !isDurable ? { inputProcessors } : {}),
+    ...(inputProcessors ? { inputProcessors } : {}),
     // Pass the scenario's error processors at call time so they form the complete list. Without
     // this, the agent's constructor list is the base and the shared stability defaults are added
     // after it, which would add retries these scenarios do not expect.
