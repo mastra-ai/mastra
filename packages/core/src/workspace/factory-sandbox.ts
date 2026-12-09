@@ -45,6 +45,15 @@ export interface FactorySandboxContext {
    * a session's first ever start.
    */
   sandboxId?: string;
+  /**
+   * What `start()` does when `sandboxId` names a VM the provider reports as
+   * gone. `'required'` makes the sandbox throw a `SandboxError` with code
+   * `SANDBOX_REATTACH_FAILED` instead of provisioning a replacement; Factory
+   * sets it when it only wants to read a VM that already exists. Undefined
+   * means the provider's configured default. Providers that cannot reattach
+   * by id ignore it.
+   */
+  reattach?: 'best-effort' | 'required';
   /** owner/name of the repository, when the session is repo-backed. */
   repoFullName?: string;
   /**
@@ -123,7 +132,20 @@ export interface FactorySandboxBuild {
   startedAt?: string;
   finishedAt?: string;
   error?: string;
+  /** The build step that failed, when the provider reports one. */
+  failedStep?: string;
+  /**
+   * One page of log lines from the read's `logsOffset` on; absent when no
+   * offset was asked for. Read the next page at `logsOffset + logs.length`;
+   * an empty page means the log is caught up.
+   */
   logs?: string[];
+}
+
+/** How to read one build, like E2B's `getBuildStatus` options. */
+export interface FactorySandboxBuildReadOptions {
+  /** Also return one page of the build's log from this line on. Without it, only status and error are read. */
+  logsOffset?: number;
 }
 
 /**
@@ -134,7 +156,12 @@ export interface FactorySandboxBuild {
  */
 export interface FactorySandboxBuilds<TSettings> {
   start(ctx: FactorySandboxContext, settings: TSettings): Promise<FactorySandboxBuildStart>;
-  get(ctx: FactorySandboxContext, settings: TSettings, buildId: string): Promise<FactorySandboxBuild>;
+  get(
+    ctx: FactorySandboxContext,
+    settings: TSettings,
+    buildId: string,
+    options?: FactorySandboxBuildReadOptions,
+  ): Promise<FactorySandboxBuild>;
   list?(ctx: FactorySandboxContext, settings: TSettings): Promise<FactorySandboxBuild[]>;
 }
 

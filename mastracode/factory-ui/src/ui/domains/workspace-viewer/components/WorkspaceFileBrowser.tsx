@@ -125,7 +125,7 @@ export function WorkspaceFileBrowser({
   } else if (root.error) {
     content = <TreeMessage tone="error">{root.error.message}</TreeMessage>;
   } else if (root.data && !root.data.available) {
-    content = <WakeSandbox workspacePath={workspacePath} />;
+    content = <WakeSandbox workspacePath={workspacePath} reason={root.data.reason} />;
   } else if (entries.length === 0) {
     content = <TreeMessage>No files</TreeMessage>;
   }

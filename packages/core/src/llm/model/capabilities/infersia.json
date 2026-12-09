@@ -21,12 +21,6 @@
     "xiaomi/mimo-v2.6-pro"
   ],
   "reasoning": {
-    "reflection/beam-1.0-501b-a23b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "xiaomi/mimo-v2.6-pro": [
       {
         "type": "toggle"
@@ -47,6 +41,12 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "reflection/beam-1.0-501b-a23b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "minimax/minimax-m3.1-flash": [

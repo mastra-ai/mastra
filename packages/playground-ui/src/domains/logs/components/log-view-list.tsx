@@ -22,6 +22,8 @@ export interface LogViewListProps<T extends LogViewLine = LogRecord> {
   order?: LogViewOrder;
   wrap?: boolean;
   timeFractionDigits?: FractionDigits;
+  /** Shows each line's time as seconds since this moment, like `4.3s`; hovering still shows the full date and time. */
+  timeSince?: Date;
   /**
    * Loads the next page (e.g. the infinite query's `fetchNextPage`). The list calls it when the next end scrolls
    * into view and shows a spinner there until the promise settles. A page whose promise rejects, or resolves
