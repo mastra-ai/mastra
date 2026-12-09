@@ -33,12 +33,12 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
-  WORKSPACE_SETUP_MARKER_PATH,
   guardedSetupCommand,
   normalizeSetupCommands,
   repoSetupMarkerPath,
   setupMarkerCommand,
   setupMarkerContent,
+  workspaceSetupSteps,
 } from '@internal/workspace';
 import type { DockerOptions } from 'dockerode';
 import { normalizeAbortError, throwIfAborted } from '../abort';
@@ -414,9 +414,7 @@ export function buildMultiRepoTemplate(inputs: MultiRepoTemplateInputs): DockerT
     // Last for this repository, so it only exists once every step above ran.
     template = template.runCmd(setupMarkerCommand(setupMarkerContent(setupCommands), repoSetupMarkerPath(repoDir)));
   }
-  const workspaceCommands = normalizeSetupCommands(inputs.workspaceSetupCommand);
-  for (const command of workspaceCommands) template = template.runCmd(command);
-  template = template.runCmd(setupMarkerCommand(setupMarkerContent(workspaceCommands), WORKSPACE_SETUP_MARKER_PATH));
+  for (const step of workspaceSetupSteps(inputs.workspaceSetupCommand)) template = template.runCmd(step);
   return template;
 }
 

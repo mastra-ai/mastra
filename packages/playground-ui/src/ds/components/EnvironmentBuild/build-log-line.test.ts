@@ -133,6 +133,14 @@ describe('parseBuildLogLine', () => {
     expect(parseBuildLogLine('[builder 2/15] RUN pnpm install').repoStep).toBeUndefined();
   });
 
+  it('reads the last workspace setup command, which also writes the workspace marker, as that command', () => {
+    expect(
+      parseBuildLogLine(
+        `[builder 12/12] RUN mkdir -p "$(dirname ".mastra-sandbox/workspace-setup")" && printf '%s' 'sha256:46a4' > ".mastra-sandbox/workspace-setup" && pnpm -r build`,
+      ).repoStep,
+    ).toEqual({ action: 'workspace-setup', args: ['pnpm -r build'] });
+  });
+
   it('pairs each helper step with the result it printed, and only that one', () => {
     const lines = pairRepoResults(
       [

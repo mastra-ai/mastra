@@ -2,4 +2,4 @@
 '@mastra/e2b': patch
 ---
 
-Repository templates no longer add a separate build step to mark each repository as set up. The repository's last step writes the marker, so build logs are shorter.
+Repository templates no longer add separate build steps to mark each repository and the workspace setup as done. The repository's last step writes the marker, so build logs are shorter.
