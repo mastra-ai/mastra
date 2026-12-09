@@ -2,6 +2,9 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { DropdownMenu } from '../DropdownMenu/dropdown-menu';
 import { Avatar } from './Avatar';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
+import { ClaudeIcon } from '@/ds/icons/ClaudeIcon';
+import { GeminiIcon } from '@/ds/icons/GeminiIcon';
+import { OpenAIIcon } from '@/ds/icons/OpenAIIcon';
 import { focusRingOffset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
@@ -116,6 +119,33 @@ export const Group: Story = {
         </Avatar>
       ))}
     </Avatar.Group>
+  ),
+};
+
+export const GroupWithIcons: Story = {
+  render: () => (
+    <div className="flex flex-col items-start gap-6">
+      <Avatar.Group size="md">
+        {[
+          { name: 'Claude', Icon: ClaudeIcon },
+          { name: 'Gemini', Icon: GeminiIcon },
+          { name: 'OpenAI', Icon: OpenAIIcon },
+        ].map(({ name, Icon }) => (
+          <Avatar key={name}>
+            <Avatar.Fallback>
+              <Icon />
+            </Avatar.Fallback>
+          </Avatar>
+        ))}
+      </Avatar.Group>
+      <Avatar.Group size="md">
+        {Object.values(people).map(person => (
+          <Avatar key={person.name}>
+            <Avatar.Fallback>{person.initials}</Avatar.Fallback>
+          </Avatar>
+        ))}
+      </Avatar.Group>
+    </div>
   ),
 };
 
