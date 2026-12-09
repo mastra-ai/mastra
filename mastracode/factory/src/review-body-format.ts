@@ -24,14 +24,14 @@ const FOOTER_PROBLEM = 'End with the session footer "<sub>[Factory session](<ses
 
 /** True when a review or comment body opens with a `Verdict:` line, so it is a Factory review verdict. */
 export function isReviewVerdictBody(body: string | undefined): boolean {
-  return normalizedVerdictLine(body)?.startsWith('verdict') ?? false;
+  return /^verdict\b/.test(normalizedVerdictLine(body) ?? '');
 }
 
 function cells(row: string): string[] {
   return row
     .replace(/^\|/, '')
-    .replace(/\|$/, '')
-    .split('|')
+    .replace(/(?<!\\)\|$/, '')
+    .split(/(?<!\\)\|/)
     .map(cell => cell.trim());
 }
 
@@ -59,7 +59,10 @@ export function reviewBodyFormatProblems(body: string): string[] {
   }
   const requestsChanges = verdict?.[1] === 'request changes';
   // The GitLab approval fallback comment explains a refused approval; it carries no findings of its own.
-  if (verdict?.[2]) {
+  if (verdict?.[2] && requestsChanges) {
+    problems.push('"(approval not recorded)" applies only to "## Verdict: approve".');
+  }
+  if (verdict?.[2] && !requestsChanges) {
     if (!FOOTER.test(lines.at(-1) ?? '')) problems.push(FOOTER_PROBLEM);
     return problems;
   }
@@ -87,8 +90,13 @@ export function reviewBodyFormatProblems(body: string): string[] {
     if (rows.length === 0)
       problems.push('The findings table has no rows; write "No findings." instead of an empty table.');
     rows.forEach((row, rowIndex) => {
-      const [number, severity, blocks, type] = cells(row);
+      const rowCells = cells(row);
+      const [number, severity, blocks, type, finding, where] = rowCells;
       const label = `Findings row ${rowIndex + 1}`;
+      if (rowCells.length !== 6)
+        problems.push(`${label}: give exactly six cells (#, Severity, Blocks merge, Type, Finding, Where).`);
+      if (!finding) problems.push(`${label}: Finding must say what breaks.`);
+      if (!where) problems.push(`${label}: Where must be a linked file:line, or "—" when there is no code location.`);
       if (number !== String(rowIndex + 1)) problems.push(`${label}: number rows 1, 2, 3… in order.`);
       if (!SEVERITIES.includes(severity ?? '')) {
         problems.push(`${label}: Severity must be one of ${SEVERITIES.map(s => `"${s}"`).join(', ')}.`);
@@ -108,10 +116,14 @@ export function reviewBodyFormatProblems(body: string): string[] {
     problems.push('An approve verdict has no "### Required changes" section.');
   }
 
+  const detailsOpen = lines.indexOf('<details>');
+  const detailsClose = lines.indexOf('</details>');
   if (
-    !lines.includes('<details>') ||
-    !lines.includes('<summary>Review notes</summary>') ||
-    !lines.includes('</details>')
+    detailsOpen === -1 ||
+    lines.lastIndexOf('<details>') !== detailsOpen ||
+    lines[detailsOpen + 1] !== '<summary>Review notes</summary>' ||
+    detailsClose < detailsOpen ||
+    lines.lastIndexOf('</details>') !== detailsClose
   ) {
     problems.push('Put the review notes in one collapsed "<details>" block with "<summary>Review notes</summary>".');
   }

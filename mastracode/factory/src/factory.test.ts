@@ -2035,6 +2035,7 @@ describe('MastraFactory.prepare', () => {
       const reviewHead = 'cd1e5903851234567890abcdef1234567890abcd';
       const storage = fakeStorage();
       const createReview = vi.fn(async () => ({ id: 'review-1' }));
+      const listReviews = vi.fn(async () => ({ reviews: [], nextCursor: null }));
       const getPullRequest = vi.fn(async () => ({ id: '34', state: 'open' as const, headSha: reviewHead }));
       const settingsGet = vi.fn(async () => {
         if (settingsError) throw settingsError;
@@ -2050,6 +2051,7 @@ describe('MastraFactory.prepare', () => {
           })),
           getPullRequest,
           createReview,
+          listReviews,
         } as unknown as VersionControl,
         integrationStorage: { settings: { get: settingsGet } },
       } as unknown as Partial<FactoryIntegration> & { id: string });
@@ -2092,7 +2094,17 @@ describe('MastraFactory.prepare', () => {
           tools.source_control_review_change_request!.execute({
             changeRequestId: 34,
             event: 'approve',
-            body: `Verdict: approve\nReviewed head: ${reviewHead}\n`,
+            body: [
+              '## Verdict: approve',
+              `Reviewed head: ${reviewHead}`,
+              'The change is safe to merge.',
+              'No findings.',
+              '<details>',
+              '<summary>Review notes</summary>',
+              'Tests pass.',
+              '</details>',
+              '<sub>[Factory session](https://factory.example/sessions/1)</sub>',
+            ].join('\n'),
           }),
       };
     }
@@ -2103,7 +2115,7 @@ describe('MastraFactory.prepare', () => {
         'review',
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toEqual({ id: 'review-1', publication: 'created' });
       // Head validation still runs as the App; only the published review changes identity.
       expect(getPullRequest).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2116,7 +2128,7 @@ describe('MastraFactory.prepare', () => {
     it('falls back to the worker PAT when no reviewer PAT is configured', async () => {
       const { createReview, review } = await reviewFactory({ pat: 'ghp_worker' }, 'review');
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_worker' } }),
       );
@@ -2125,7 +2137,7 @@ describe('MastraFactory.prepare', () => {
     it('posts as the App in a review session when the org has no PAT configured', async () => {
       const { createReview, settingsGet, review } = await reviewFactory({}, 'review');
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(settingsGet).toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2138,7 +2150,7 @@ describe('MastraFactory.prepare', () => {
         'builder',
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2151,7 +2163,7 @@ describe('MastraFactory.prepare', () => {
         null,
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
@@ -2165,7 +2177,7 @@ describe('MastraFactory.prepare', () => {
         { interactive: true },
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' } }),
       );
@@ -2206,7 +2218,7 @@ describe('MastraFactory.prepare', () => {
         { settingsError: new Error('integration settings storage is unavailable') },
       );
 
-      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      await expect(review()).resolves.toEqual({ id: 'review-1', publication: 'created' });
       expect(settingsGet).not.toHaveBeenCalled();
       expect(createReview).toHaveBeenCalledWith(
         expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),

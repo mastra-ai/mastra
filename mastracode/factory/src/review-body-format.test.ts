@@ -83,6 +83,34 @@ describe('reviewBodyFormatProblems', () => {
     ).toMatch(/approve verdict has no "### Required changes"/);
   });
 
+  it('rejects the approval-not-recorded suffix on request changes', () => {
+    expect(
+      reviewBodyFormatProblems(
+        `## Verdict: request changes (approval not recorded)\nReviewed head: ${head}\n\nGitLab refused.\n\n${footer}`,
+      ).join('\n'),
+    ).toMatch(/applies only to "## Verdict: approve"/);
+  });
+
+  it('requires the Finding and Where cells', () => {
+    const problems = reviewBodyFormatProblems(requestChanges.replace(/\| Missing abort test \|.*$/m, '|')).join('\n');
+    expect(problems).toMatch(/Findings row 2: give exactly six cells/);
+    expect(problems).toMatch(/Findings row 2: Finding must say/);
+    expect(problems).toMatch(/Findings row 2: Where must be/);
+    expect(
+      reviewBodyFormatProblems(
+        requestChanges.replace(/\[a\.test\.ts:9\]\([^)]*\)/, '—').replace('Missing abort test', 'Uses `a \\| b`'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('requires the review notes markers in order', () => {
+    const shuffled = approve.replace(
+      notes.join('\n'),
+      ['</details>', '<summary>Review notes</summary>', '<details>'].join('\n'),
+    );
+    expect(reviewBodyFormatProblems(shuffled).join('\n')).toMatch(/collapsed "<details>" block/);
+  });
+
   it('rejects bare issue references', () => {
     expect(reviewBodyFormatProblems(approve.replace('Looks right.', 'Fixes the bug from #123.')).join('\n')).toMatch(
       /"#n"/,
@@ -93,6 +121,9 @@ describe('reviewBodyFormatProblems', () => {
 describe('reviewBodyFormatError', () => {
   it('leaves bodies that are not verdicts alone', () => {
     expect(isReviewVerdictBody('Looks fine, one question inline.')).toBe(false);
+    expect(isReviewVerdictBody('Verdicts are advisory.')).toBe(false);
+    expect(isReviewVerdictBody('Verdict - approve')).toBe(true);
+    expect(isReviewVerdictBody('Verdict approve')).toBe(true);
     expect(reviewBodyFormatError('Looks fine, one question inline.')).toBeUndefined();
     expect(reviewBodyFormatError(undefined)).toBeUndefined();
   });

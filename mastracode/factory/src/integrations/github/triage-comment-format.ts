@@ -48,7 +48,7 @@ export function triageCommentFormatProblems(body: string): string[] {
     if (summary.length === 0) {
       return ['The pending summary needs a sentence restating the report after `### Triage in progress`.'];
     }
-    return summary.some(line => /^(#|\||<|```|[-*+] |\d+\. )/.test(line))
+    return summary.some(line => /^(#{1,6}(\s|$)|\||<|```|[-*+] |\d+\. )/.test(line))
       ? [
           'The pending summary is one or two plain sentences restating the report; headings, tables, lists, code and HTML belong in the final handoff.',
         ]
