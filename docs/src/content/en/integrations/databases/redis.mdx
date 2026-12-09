@@ -112,7 +112,7 @@ export const redisAgent = new Agent({
       connectionString: process.env.REDIS_URL!,
     }),
     options: {
-      lastMessages: 10,
+      messageHistory: { maxTokens: 8000 },
     },
   }),
 })

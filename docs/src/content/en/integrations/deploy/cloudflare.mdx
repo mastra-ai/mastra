@@ -66,6 +66,12 @@ export default defineConfig({
 
 Mastra needs `nodejs_compat` to run on Workers.
 
+Regenerate the binding types so the `Env` type includes `DB` and `MASTRA_GATEWAY_API_KEY`. Run this again whenever you change the bindings in `cloudflare.config.ts`:
+
+```bash npm2yarn
+npx cf workers types
+```
+
 Then turn on minification in the `vite.config.ts` that `cf init` created. Neither `cf` nor Vite minifies the Worker by default, and an unminified Mastra Worker is about twice the size:
 
 ```typescript title="vite.config.ts"
@@ -157,8 +163,6 @@ npx wrangler d1 execute <new-database> --remote --file=mastra.sql
 ```
 
 For file size limits and large databases, see Cloudflare's [import and export guide](https://developers.cloudflare.com/d1/best-practices/import-export-data/).
-
-The `Env` type comes from the binding types `cf` generates. Run `npx cf workers types` after changing `cloudflare.config.ts` to update them.
 
 D1 stores threads, messages, and workflow state, but it can't store traces. To keep traces, route observability data to a [provider that supports it](/docs/observability/integrations/exporters/mastra-storage#storage-provider-support) with [composite storage](/reference/storage/composite#specialized-storage-for-observability).
 
