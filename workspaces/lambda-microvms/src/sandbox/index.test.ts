@@ -428,6 +428,19 @@ describe('LambdaMicrovmSandbox suspend and resume', () => {
     expect((await h.wait()).stdout).toContain('tick');
   });
 
+  it('resumes again when a suspend from outside undoes its resume, rather than wait out the limit', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    await aws.suspendFromOutside('mvm-1');
+    // As seen on AWS: an outside SuspendMicrovm about 0.3 s after the resume leaves the VM SUSPENDED, never SUSPENDING.
+    aws.vm('mvm-1').loseNextResume = true;
+    const t = Date.now();
+    expect((await sandbox.executeCommand!('echo back')).stdout).toBe('back\n');
+    expect(Date.now() - t).toBeLessThan(15_000);
+    expect(count('ResumeMicrovm')).toBe(2);
+    expect(sandbox.microvmId).toBe('mvm-1');
+  }, 20_000);
+
   it('resumes a VM that was suspended from outside (the idle policy) for the next call on the same instance', async () => {
     const sandbox = make();
     await sandbox.start();

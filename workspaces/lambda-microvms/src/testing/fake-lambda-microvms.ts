@@ -245,6 +245,8 @@ export interface FakeVm extends LocalSandboxd {
    * provider sees the connection cut, as when a suspend lands mid-request.
    */
   suspendBeforeReply?: (method: string, path: string) => boolean;
+  /** The next ResumeMicrovm is accepted, but a suspend from outside lands right after it: the VM stays SUSPENDED. */
+  loseNextResume?: boolean;
 }
 
 /**
@@ -514,6 +516,11 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
         case 'ResumeMicrovm': {
           const v = vm(cmd.input.microvmIdentifier);
           if (v.state !== 'SUSPENDED' || v.resuming) throw conflict(v, 'resume');
+          if (v.loseNextResume) {
+            // As on AWS when an outside SuspendMicrovm lands about 0.3 s after the resume: accepted, and nothing changes.
+            v.loseNextResume = false;
+            return {};
+          }
           v.resuming = true;
           await callHook(v.hooks, 'resume');
           // It stays SUSPENDED while the resume hook runs, then RUNNING.

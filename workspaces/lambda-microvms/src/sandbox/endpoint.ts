@@ -36,6 +36,8 @@ const TOKEN_MINUTES = 60;
 const TOKEN_REUSE_MS = (TOKEN_MINUTES - 10) * 60_000;
 /** How long to wait for a resumed VM to report RUNNING: resume restores a snapshot in seconds, so a minute is slack. */
 const RESUME_WAIT_MS = 60_000;
+/** How long a VM may stay SUSPENDED after a ResumeMicrovm before it is sent again (an outside suspend can undo one). */
+const RESUME_RESEND_MS = 3_000;
 /** A request's own timeout, unless the caller sets one: over sandboxd's longest long-poll (LIMITS.maxWaitMs, 25 s). */
 export const DEFAULT_REQUEST_MS = 60_000;
 /** Pauses before sending again after the endpoint's 429, as AWS asks ("Retry with exponential backoff"). */
@@ -280,6 +282,7 @@ export class Endpoint {
   async #resume(): Promise<boolean> {
     const deadline = Date.now() + RESUME_WAIT_MS;
     let resumed = false;
+    let sentAt = 0;
     for (;;) {
       const state = await this.state();
       if (state === 'RUNNING') {
@@ -290,7 +293,10 @@ export class Endpoint {
       if (state === 'SUSPENDING') {
         // Resumed once it is suspended.
         resumed = false;
-      } else if (state === 'SUSPENDED' && !resumed) {
+      } else if (state === 'SUSPENDED' && (!resumed || Date.now() - sentAt >= RESUME_RESEND_MS)) {
+        // Sent again while the VM stays SUSPENDED: a SuspendMicrovm from outside that lands just after an accepted
+        // resume leaves it suspended, and AWS shows no SUSPENDING in between.
+        sentAt = Date.now();
         try {
           await this.client.send(new ResumeMicrovmCommand({ microvmIdentifier: this.target.microvmId }));
         } catch (e) {
