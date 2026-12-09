@@ -9,6 +9,7 @@ import type { WorkItemSourceRow } from '@internal/factory-contract';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { cardFacts } from './card-facts.js';
 import { cardSearch } from './card-search.js';
+import { pullRequestRepository } from './pull-request-repositories.js';
 import type { SearchableCard } from './search-terms.js';
 
 export interface ClosingLinks {
@@ -18,6 +19,8 @@ export interface ClosingLinks {
   search(card: Card): SearchableCard;
   /** Whether the card has a pull request, its own, attached, or closing it from another card. */
   hasPullRequest(card: Card): boolean;
+  /** The ids of the repositories those pull requests live in, the same ones `hasPullRequest` counts. */
+  pullRequestRepositoryIds(card: Card): ReadonlySet<string>;
 }
 
 // One scan per list version: `listShared` returns the same array until a card changes.
@@ -47,6 +50,7 @@ export function closingLinksIn(list: readonly Card[]): ClosingLinks {
     }
   }
   const searches = new Map<string, SearchableCard>();
+  const repositoryIds = new Map<string, ReadonlySet<string>>();
   links = {
     linkedCards: card => [...(holders.get(card.id) ?? []), ...(closed.get(card.id) ?? [])],
     search: card => {
@@ -60,6 +64,16 @@ export function closingLinksIn(list: readonly Card[]): ClosingLinks {
       return search;
     },
     hasPullRequest: card => cardFacts(card).hasPullRequest || closingPullRequests.has(card.id),
+    pullRequestRepositoryIds: card => {
+      let ids = repositoryIds.get(card.id);
+      if (!ids) {
+        const own = cardFacts(card).pullRequestRepositories.map(repository => repository.id);
+        const closing = (closingPullRequests.get(card.id) ?? []).map(source => pullRequestRepository(source)?.id);
+        ids = new Set([...own, ...closing].filter(id => id !== undefined));
+        repositoryIds.set(card.id, ids);
+      }
+      return ids;
+    },
   };
   linksByList.set(list, links);
   return links;

@@ -211,6 +211,7 @@ export const FACTORY_API_ROUTE_METADATA = {
       "linearProject",
       "pullRequest",
       "q",
+      "repository",
       "reviewer",
       "sort",
       "source",
@@ -2814,6 +2815,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "$ref": "#/$defs/__schema0"
         },
         "pullRequest": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "repository": {
           "$ref": "#/$defs/__schema0"
         },
         "trust": {
@@ -6053,12 +6057,39 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
           "items": {
             "type": "string"
           }
+        },
+        "repositories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "gitlab"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "provider"
+            ]
+          }
         }
       },
       "required": [
         "labels",
         "people",
-        "actorIds"
+        "actorIds",
+        "repositories"
       ]
     }
   },

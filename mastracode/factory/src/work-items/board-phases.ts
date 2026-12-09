@@ -133,7 +133,8 @@ function viewMatcher(view: BoardPhasesView, list: readonly Card[]): ((card: Card
   const byLabel = view.label.size > 0;
   const byPeople = BOARD_PERSON_FIELDS.some(field => view[field].size > 0);
   const byPullRequest = view.pullRequest.size > 0 || view.trust.size > 0;
-  if (terms.length === 0 && !bySource && !byLabel && !byPeople && !byPullRequest) return undefined;
+  const byRepository = view.repository.size > 0;
+  if (terms.length === 0 && !bySource && !byLabel && !byPeople && !byPullRequest && !byRepository) return undefined;
   const closing = closingLinksIn(list);
   return card => {
     const facts = cardFacts(card);
@@ -143,7 +144,8 @@ function viewMatcher(view: BoardPhasesView, list: readonly Card[]): ((card: Card
       (!byLabel || hasEveryLabel(facts.labels, view.label)) &&
       (!byPeople || matchesPeople(facts.relations, view)) &&
       matchesYesNo(view.pullRequest, 'with', 'without', closing.hasPullRequest(card)) &&
-      matchesYesNo(view.trust, 'trusted', 'untrusted', facts.trusted)
+      matchesYesNo(view.trust, 'trusted', 'untrusted', facts.trusted) &&
+      (!byRepository || [...closing.pullRequestRepositoryIds(card)].some(id => view.repository.has(id)))
     );
   };
 }

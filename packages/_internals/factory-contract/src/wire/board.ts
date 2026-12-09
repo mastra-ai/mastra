@@ -198,6 +198,8 @@ export const workItemFilterOptionsResponseSchema = z.object({
   ),
   /** The Factory users who created a card, moved one or started a session on one, sorted. */
   actorIds: z.array(z.string()),
+  /** Every repository a card's pull or merge request lives in, by `<provider>:<path>` id. */
+  repositories: z.array(z.object({ id: z.string(), name: z.string(), provider: z.enum(['github', 'gitlab']) })),
 });
 
 export type BoardPhasesResponse = z.infer<typeof boardPhasesResponseSchema>;
@@ -235,6 +237,7 @@ export const BOARD_PHASES_FILTERS = [
   'linearProject',
   'label',
   'pullRequest',
+  'repository',
   'trust',
   'teammate',
   'author',

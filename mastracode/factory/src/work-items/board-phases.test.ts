@@ -21,6 +21,63 @@ function listedIds(list: readonly Card[], query: Record<string, string | string[
   return Object.fromEntries(body.phases.map(entry => [entry.phase, entry.cards.map(card => card.id)]));
 }
 
+function pullRequestRow(
+  card: Card,
+  provider: 'github' | 'gitlab',
+  key: string,
+  metadata: Record<string, unknown> = {},
+) {
+  return {
+    id: `${card.id}-${key}`,
+    workItemId: card.workItemId,
+    provider,
+    integrationId: provider,
+    sourceType: 'pull-request',
+    workspaceId: null,
+    externalId: key,
+    sourceKey: null,
+    key,
+    url: null,
+    state: 'open',
+    labels: [],
+    author: null,
+    metadata,
+    revision: 1,
+    syncedAt: null,
+    createdAt: new Date('2026-03-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-03-01T00:00:00.000Z'),
+  };
+}
+
+function withPullRequests(card: Card, ...rows: ReturnType<typeof pullRequestRow>[]): Card {
+  return { ...card, workItem: { ...card.workItem, sources: rows } };
+}
+
+/** Issues with pull or merge requests in several repositories, a pull request card, and one with none. */
+function repositoryCards(): Card[] {
+  const issue = (id: string, provider: 'github' | 'gitlab') =>
+    testCard(id, { externalSource: { integrationId: provider, type: 'issue', externalId: id } });
+  const githubIssue = issue('github-issue', 'github');
+  const gitlabIssue = issue('gitlab-issue', 'gitlab');
+  const holder = issue('holder', 'github');
+  const legacy = testCard('legacy-pr', {
+    externalSource: {
+      integrationId: 'github',
+      type: 'pull-request',
+      externalId: '9',
+      url: 'https://github.com/Acme/App/pull/9',
+    },
+  });
+  return [
+    withPullRequests(githubIssue, pullRequestRow(githubIssue, 'github', 'acme/app#8')),
+    withPullRequests(gitlabIssue, pullRequestRow(gitlabIssue, 'gitlab', 'group/sub/project!7')),
+    { ...legacy, workItem: { ...legacy.workItem, provider: 'github', labels: ['bug'] } },
+    withPullRequests(holder, pullRequestRow(holder, 'github', 'acme/other#3', { closesWorkItemIds: ['closed'] })),
+    issue('closed', 'github'),
+    issue('no-pr', 'github'),
+  ];
+}
+
 const entered = (stage: string, enteredAt: string, by = 'u1') => ({ stage, enteredAt, by });
 
 describe('boardPhases', () => {
@@ -327,6 +384,41 @@ describe('boardPhases', () => {
     expect(listedIds(list, { source: ['pull-request'] }).intake.toSorted()).toEqual(['closed', 'holder']);
   });
 
+  it('keeps the cards with a pull or merge request in any picked repository, GitHub or GitLab', () => {
+    const list = repositoryCards();
+
+    expect(listedIds(list, { repository: ['github:acme/app'] }).intake.toSorted()).toEqual([
+      'github-issue',
+      'legacy-pr',
+    ]);
+    expect(listedIds(list, { repository: ['gitlab:group/sub/project'] }).intake).toEqual(['gitlab-issue']);
+    expect(listedIds(list, { repository: ['github:acme/app', 'gitlab:group/sub/project'] }).intake.toSorted()).toEqual([
+      'github-issue',
+      'gitlab-issue',
+      'legacy-pr',
+    ]);
+    expect(listedIds(list, { repository: ['github:acme/unknown'] }).intake).toEqual([]);
+  });
+
+  it('counts a pull request held by another card for the cards it closes', () => {
+    expect(listedIds(repositoryCards(), { repository: ['github:acme/other'] }).intake.toSorted()).toEqual([
+      'closed',
+      'holder',
+    ]);
+  });
+
+  it('narrows the repository filter by the other filters', () => {
+    const { body } = boardPhases(
+      repositoryCards(),
+      BOARD,
+      view({ repository: ['github:acme/app'], label: ['bug'] }),
+      'u1',
+      version,
+    );
+    expect(body.phases[0]?.cards.map(card => card.id)).toEqual(['legacy-pr']);
+    expect(body.matchingTotal).toBe(1);
+  });
+
   it('splits cards by trust the way intake routes read it, counting cards no outsider can file as trusted', () => {
     const github = { integrationId: 'github', type: 'issue', externalId: '7' } as const;
     const list = [
@@ -403,6 +495,14 @@ describe('workItemFilterOptions', () => {
     expect(workItemFilterOptions([issue('1', 'Octocat'), issue('2', 'octocat'), issue('3', 'hubot')]).people).toEqual([
       { id: 'github:hubot', name: 'hubot', source: 'github' },
       { id: 'github:octocat', name: 'Octocat', source: 'github' },
+    ]);
+  });
+
+  it('offers every repository a pull or merge request is in, once, sorted by name', () => {
+    expect(workItemFilterOptions(repositoryCards()).repositories).toEqual([
+      { id: 'github:acme/app', name: 'acme/app', provider: 'github' },
+      { id: 'github:acme/other', name: 'acme/other', provider: 'github' },
+      { id: 'gitlab:group/sub/project', name: 'group/sub/project', provider: 'gitlab' },
     ]);
   });
 });

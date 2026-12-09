@@ -10,11 +10,15 @@ import type { BoardRelations, ProviderPerson, ProviderPersonRole, SourceFacts } 
 import { hasPullRequest } from '../boards/semantics.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { cardSearch } from './card-search.js';
+import { cardPullRequestRepositories } from './pull-request-repositories.js';
+import type { PullRequestRepository } from './pull-request-repositories.js';
 import type { SearchableCard } from './search-terms.js';
 
 /** What a board view's search and filters read of a card. */
 export interface CardFacts extends SourceFacts {
   hasPullRequest: boolean;
+  /** The repositories of the card's own and attached pull requests. */
+  pullRequestRepositories: readonly PullRequestRepository[];
   /** The card's author is inside the write-access circle, as intake routes read `item.trusted`; cards no outsider can file count as trusted. */
   trusted: boolean;
   labels: ReadonlySet<string>;
@@ -75,6 +79,7 @@ export function cardFacts(card: Card): CardFacts {
     source,
     metadata,
     hasPullRequest: hasPullRequest({ source, workItem: card.workItem }),
+    pullRequestRepositories: cardPullRequestRepositories(card),
     trusted: !externallyAuthoredWorkItem(card),
     labels: new Set(metadataLabels(metadata)),
     people,

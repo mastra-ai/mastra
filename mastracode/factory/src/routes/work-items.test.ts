@@ -4274,6 +4274,7 @@ describe('GET /web/factory/projects/:id/work-items/filter-options', () => {
         { id: 'github:octocat', name: 'octocat', source: 'github' },
       ],
       actorIds: ['u1', 'u2'],
+      repositories: [],
     });
   });
 

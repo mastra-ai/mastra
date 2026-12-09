@@ -838,6 +838,12 @@ export const boardPhasesQuerySchema = z.object({
    */
   pullRequest: pickedValuesSchema,
   /**
+   * Repository ids, `<provider>:<path>` lowercased (`github:acme/app`, `gitlab:group/project`). Keeps
+   * cards with a pull or merge request in any of them: their own, one attached, or one held by
+   * another card that closes this card's issue.
+   */
+  repository: pickedValuesSchema,
+  /**
    * `untrusted` keeps GitHub and GitLab cards whose author lacks write access, including those with no
    * trust stamp, as intake reads `item.trusted`. `trusted` keeps the rest: those authors, Factory, and
    * cards from sources no outsider can file (Linear, manual and similar).
