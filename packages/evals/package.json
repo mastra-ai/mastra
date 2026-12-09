@@ -79,6 +79,16 @@
         "default": "./dist/vitest/setup.cjs"
       }
     },
+    "./vitest/reporter": {
+      "import": {
+        "types": "./dist/vitest/reporter.d.ts",
+        "default": "./dist/vitest/reporter.js"
+      },
+      "require": {
+        "types": "./dist/vitest/reporter.d.ts",
+        "default": "./dist/vitest/reporter.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
