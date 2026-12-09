@@ -121,6 +121,100 @@ npx tsx --env-file=.env src/verify-voice.ts
 
 The script prints `Voice works: received <n> bytes of audio`. If it throws, check `GOOGLE_API_KEY` and that the Text-to-Speech API is enabled.
 
+### Authentication
+
+The Google Voice provider supports two authentication methods:
+
+#### Standard mode (API key)
+
+Uses a Google Cloud API key for authentication. Suitable for development and basic use cases.
+
+```typescript
+// Using environment variable (GOOGLE_API_KEY)
+const voice = new GoogleVoice()
+
+// Using explicit API key
+const voice = new GoogleVoice({
+  speechModel: { apiKey: 'your-api-key' },
+  listeningModel: { apiKey: 'your-api-key' },
+  speaker: 'en-US-Casual-K',
+})
+```
+
+#### Vertex AI mode (service account)
+
+Uses Google Cloud project-based authentication with service accounts. Recommended for production and enterprise deployments.
+
+**Benefits:**
+
+- Better security (no API keys in code)
+- IAM-based access control
+- Project-level billing and quotas
+- Audit logging
+- Enterprise features
+
+**Configuration Options:**
+
+```typescript
+// Using Application Default Credentials (ADC)
+// Set GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT env vars
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1', // Optional, defaults to 'us-central1'
+})
+
+// Using service account key file
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  speechModel: {
+    keyFilename: '/path/to/service-account.json',
+  },
+  listeningModel: {
+    keyFilename: '/path/to/service-account.json',
+  },
+})
+
+// Using in-memory credentials
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  speechModel: {
+    credentials: {
+      client_email: 'service-account@project.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----',
+    },
+  },
+})
+```
+
+##### Required permissions
+
+##### IAM roles
+
+For Text-to-Speech:
+
+- `roles/texttospeech.admin` - Text-to-Speech Admin (full access)
+- `roles/texttospeech.editor` - Text-to-Speech Editor (create and manage)
+- `roles/texttospeech.viewer` - Text-to-Speech Viewer (read-only)
+
+For Speech-to-Text:
+
+- `roles/speech.client` - Speech-to-Text Client
+
+##### OAuth scopes
+
+For synchronous Text-to-Speech synthesis:
+
+- `https://www.googleapis.com/auth/cloud-platform` - Full access to Google Cloud Platform services
+
+For long-audio Text-to-Speech operations:
+
+- `locations.longAudioSynthesize` - Create long-audio synthesis operations
+- `operations.get` - Get operation status
+- `operations.list` - List operations
+
 ### Constructor parameters
 
 <PropertiesTable
@@ -426,100 +520,6 @@ Gets the configured Google Cloud location/region.
 
 Returns: `string` - The location (default: `'us-central1'`)
 
-### Authentication
-
-The Google Voice provider supports two authentication methods:
-
-#### Standard mode (API key)
-
-Uses a Google Cloud API key for authentication. Suitable for development and basic use cases.
-
-```typescript
-// Using environment variable (GOOGLE_API_KEY)
-const voice = new GoogleVoice()
-
-// Using explicit API key
-const voice = new GoogleVoice({
-  speechModel: { apiKey: 'your-api-key' },
-  listeningModel: { apiKey: 'your-api-key' },
-  speaker: 'en-US-Casual-K',
-})
-```
-
-#### Vertex AI mode (service account)
-
-Uses Google Cloud project-based authentication with service accounts. Recommended for production and enterprise deployments.
-
-**Benefits:**
-
-- Better security (no API keys in code)
-- IAM-based access control
-- Project-level billing and quotas
-- Audit logging
-- Enterprise features
-
-**Configuration Options:**
-
-```typescript
-// Using Application Default Credentials (ADC)
-// Set GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT env vars
-const voice = new GoogleVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  location: 'us-central1', // Optional, defaults to 'us-central1'
-})
-
-// Using service account key file
-const voice = new GoogleVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  speechModel: {
-    keyFilename: '/path/to/service-account.json',
-  },
-  listeningModel: {
-    keyFilename: '/path/to/service-account.json',
-  },
-})
-
-// Using in-memory credentials
-const voice = new GoogleVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  speechModel: {
-    credentials: {
-      client_email: 'service-account@project.iam.gserviceaccount.com',
-      private_key: '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----',
-    },
-  },
-})
-```
-
-##### Required permissions
-
-##### IAM roles
-
-For Text-to-Speech:
-
-- `roles/texttospeech.admin` - Text-to-Speech Admin (full access)
-- `roles/texttospeech.editor` - Text-to-Speech Editor (create and manage)
-- `roles/texttospeech.viewer` - Text-to-Speech Viewer (read-only)
-
-For Speech-to-Text:
-
-- `roles/speech.client` - Speech-to-Text Client
-
-##### OAuth scopes
-
-For synchronous Text-to-Speech synthesis:
-
-- `https://www.googleapis.com/auth/cloud-platform` - Full access to Google Cloud Platform services
-
-For long-audio Text-to-Speech operations:
-
-- `locations.longAudioSynthesize` - Create long-audio synthesis operations
-- `operations.get` - Get operation status
-- `operations.list` - List operations
-
 ### Important notes
 
 1. **Authentication**: Either a Google Cloud API key (standard mode) or service account credentials (Vertex AI mode) is required.
@@ -659,9 +659,51 @@ npx tsx --env-file=.env src/verify-realtime.ts
 
 The script prints `Realtime voice works: received <n> audio chunks`. If it throws or prints `No audio received`, check `GOOGLE_API_KEY`.
 
+### Authentication methods
+
+#### Gemini API (development)
+
+The simplest method using an API key from [Google AI Studio](https://makersuite.google.com/app/apikey):
+
+```typescript
+const voice = new GeminiLiveVoice({
+  apiKey: 'your-api-key', // Required for Gemini API
+  model: 'gemini-3.1-flash-live-preview',
+})
+```
+
+#### Vertex AI (production)
+
+For production use with OAuth authentication and Google Cloud Platform:
+
+```typescript
+// Using service account key file
+const voice = new GeminiLiveVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1',
+  serviceAccountKeyFile: '/path/to/service-account.json',
+})
+
+// Using Application Default Credentials
+const voice = new GeminiLiveVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1',
+})
+
+// Using service account impersonation
+const voice = new GeminiLiveVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1',
+  serviceAccountEmail: 'service-account@project.iam.gserviceaccount.com',
+})
+```
+
 ### Configuration
 
-#### Constructor options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1201,48 +1243,6 @@ The following voice options are available:
 - `Charon`: Deep, authoritative
 - `Kore`: Neutral, professional
 - `Fenrir`: Warm, approachable
-
-### Authentication methods
-
-#### Gemini API (development)
-
-The simplest method using an API key from [Google AI Studio](https://makersuite.google.com/app/apikey):
-
-```typescript
-const voice = new GeminiLiveVoice({
-  apiKey: 'your-api-key', // Required for Gemini API
-  model: 'gemini-3.1-flash-live-preview',
-})
-```
-
-#### Vertex AI (production)
-
-For production use with OAuth authentication and Google Cloud Platform:
-
-```typescript
-// Using service account key file
-const voice = new GeminiLiveVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  location: 'us-central1',
-  serviceAccountKeyFile: '/path/to/service-account.json',
-})
-
-// Using Application Default Credentials
-const voice = new GeminiLiveVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  location: 'us-central1',
-})
-
-// Using service account impersonation
-const voice = new GeminiLiveVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  location: 'us-central1',
-  serviceAccountEmail: 'service-account@project.iam.gserviceaccount.com',
-})
-```
 
 ### Advanced features
 

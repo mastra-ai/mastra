@@ -93,6 +93,20 @@ export const mastra = new Mastra({
 })
 ```
 
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your Arthur task and confirm you can see a trace for the agent run, with model and tool spans nested under the agent span.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
+
 ## Configuration options
 
 ### Complete configuration
@@ -142,20 +156,6 @@ Reserved fields such as `input`, `output`, `sessionId`, thread/user IDs, and Ope
 ## OpenInference semantic conventions
 
 This exporter implements the [OpenInference Semantic Conventions](https://github.com/Arize-ai/openinference/tree/main/spec) for generative AI applications, providing standardized trace structure across different observability platforms.
-
-## Verify the setup
-
-1. Start the Mastra development server:
-
-   ```bash npm2yarn
-   npm run dev
-   ```
-
-1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
-
-1. Open your Arthur task and confirm you can see a trace for the agent run, with model and tool spans nested under the agent span.
-
-Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ## Related
 

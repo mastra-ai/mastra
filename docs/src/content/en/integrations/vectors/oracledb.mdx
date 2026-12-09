@@ -84,7 +84,7 @@ By default, `OracleVector` uses exact search with no approximate vector index. C
 
 ### Use it for semantic recall
 
-To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. To share one connection pool between storage and vectors, see [Usage example](#usage-example).
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. To share one connection pool between storage and vectors, see [Use OracleDB for storage and vectors](#use-oracledb-for-storage-and-vectors).
 
 ```bash npm2yarn
 npm install @mastra/memory@latest
@@ -111,6 +111,42 @@ export const memoryAgent = new Agent({
     embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
     options: {
       semanticRecall: true,
+    },
+  }),
+})
+```
+
+### Use OracleDB for storage and vectors
+
+```ts title="src/mastra/agents/oracle-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { fastembed } from '@mastra/fastembed'
+import { OracleStore, OracleVector } from '@mastra/oracledb'
+
+const storage = new OracleStore({
+  id: 'oracle-storage',
+  user: process.env.ORACLE_DATABASE_USER,
+  password: process.env.ORACLE_DATABASE_PASSWORD,
+  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
+})
+
+const vector = new OracleVector({
+  id: 'oracle-vector',
+  poolManager: storage.getPoolManager(),
+})
+
+export const oracleAgent = new Agent({
+  id: 'oracle-agent',
+  name: 'Oracle Agent',
+  instructions: 'You are an assistant with OracleDB-backed memory and semantic recall.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage,
+    vector,
+    embedder: fastembed,
+    options: {
+      semanticRecall: { topK: 3, messageRange: 2 },
     },
   }),
 })
@@ -155,7 +191,7 @@ npx tsx --env-file=.env src/verify-vector.ts
 
 The script prints `Vector store works` followed by the matching result. If it throws, check the three `ORACLE_DATABASE_*` variables and that the database version supports the `VECTOR` data type.
 
-## Constructor options
+## Constructor parameters
 
 Pass Oracle connection options (`user`, `password`, `connectString`, `pool`, wallet options, or `externalAuth`) directly, or pass `poolManager` to share the pool used by `OracleStore`. The vector-specific options are:
 
@@ -572,42 +608,6 @@ interface QueryResult {
   metadata: Record<string, any>
   vector?: number[]
 }
-```
-
-## Usage example
-
-```ts title="src/mastra/agents/oracle-agent.ts"
-import { Agent } from '@mastra/core/agent'
-import { Memory } from '@mastra/memory'
-import { fastembed } from '@mastra/fastembed'
-import { OracleStore, OracleVector } from '@mastra/oracledb'
-
-const storage = new OracleStore({
-  id: 'oracle-storage',
-  user: process.env.ORACLE_DATABASE_USER,
-  password: process.env.ORACLE_DATABASE_PASSWORD,
-  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
-})
-
-const vector = new OracleVector({
-  id: 'oracle-vector',
-  poolManager: storage.getPoolManager(),
-})
-
-export const oracleAgent = new Agent({
-  id: 'oracle-agent',
-  name: 'Oracle Agent',
-  instructions: 'You are an assistant with OracleDB-backed memory and semantic recall.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage,
-    vector,
-    embedder: fastembed,
-    options: {
-      semanticRecall: { topK: 3, messageRange: 2 },
-    },
-  }),
-})
 ```
 
 ## Related

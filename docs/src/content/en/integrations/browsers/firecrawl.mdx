@@ -100,6 +100,16 @@ const browser = new FirecrawlBrowser({
 })
 ```
 
+## Self-hosted Firecrawl
+
+To use a self-hosted Firecrawl API, set `apiUrl`:
+
+```typescript
+const browser = new FirecrawlBrowser({
+  apiUrl: 'https://firecrawl.internal.example.com',
+})
+```
+
 ## Session options
 
 Pass Firecrawl-specific session options under the `firecrawl` key. These map to the Firecrawl `browser()` API:
@@ -126,16 +136,6 @@ const browser = new FirecrawlBrowser({
 The nested `firecrawl.profile` option refers to a profile stored in Firecrawl's infrastructure. It's different from the top-level `profile` option inherited from `AgentBrowser`, which is a local Playwright user-data directory path.
 
 :::
-
-## Self-hosted Firecrawl
-
-To use a self-hosted Firecrawl API, set `apiUrl`:
-
-```typescript
-const browser = new FirecrawlBrowser({
-  apiUrl: 'https://firecrawl.internal.example.com',
-})
-```
 
 ## Related
 

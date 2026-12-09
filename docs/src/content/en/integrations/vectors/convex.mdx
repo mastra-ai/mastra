@@ -158,37 +158,6 @@ npx tsx --env-file=.env src/verify-vector.ts
 
 The script prints `Vector store works` followed by the matching result. If it throws, check `CONVEX_URL` and `CONVEX_ADMIN_KEY`, and that you deployed the Mastra storage handler with `npx convex deploy`.
 
-## Constructor options
-
-<PropertiesTable
-  content={[
-  {
-    name: 'id',
-    type: 'string',
-    description: 'Unique identifier for this vector store instance',
-  },
-  {
-    name: 'deploymentUrl',
-    type: 'string',
-    description: 'Convex deployment URL (e.g., https://your-project.convex.cloud)',
-    isOptional: false,
-  },
-  {
-    name: 'adminAuthToken',
-    type: 'string',
-    description: 'Convex admin authentication token',
-    isOptional: false,
-  },
-  {
-    name: 'storageFunction',
-    type: 'string',
-    description: 'Path to the storage mutation function',
-    isOptional: true,
-    defaultValue: 'mastra/storage:handle',
-  },
-]}
-/>
-
 ## Native vector search
 
 Use `ConvexNativeVector` for production vector workloads. It stores vectors in a dedicated Convex table and queries a schema-defined Convex vector index.
@@ -309,6 +278,159 @@ const vectorStore = new ConvexVector({
   storageFunction: 'custom/path:handler',
 })
 ```
+
+## ConvexVector parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: 'Unique identifier for this vector store instance',
+  },
+  {
+    name: 'deploymentUrl',
+    type: 'string',
+    description: 'Convex deployment URL (e.g., https://your-project.convex.cloud)',
+    isOptional: false,
+  },
+  {
+    name: 'adminAuthToken',
+    type: 'string',
+    description: 'Convex admin authentication token',
+    isOptional: false,
+  },
+  {
+    name: 'storageFunction',
+    type: 'string',
+    description: 'Path to the storage mutation function',
+    isOptional: true,
+    defaultValue: 'mastra/storage:handle',
+  },
+]}
+/>
+
+## ConvexNativeVector parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: 'Unique identifier for this vector store instance',
+  },
+  {
+    name: 'deploymentUrl',
+    type: 'string',
+    description: 'Convex deployment URL (e.g., https://your-project.convex.cloud)',
+  },
+  {
+    name: 'adminAuthToken',
+    type: 'string',
+    description: 'Convex admin authentication token',
+  },
+  {
+    name: 'indexes',
+    type: 'Record<string, ConvexNativeVectorIndexConfig>',
+    description:
+      'Maps Mastra `indexName` values to deployed Convex tables and vector indexes. See the index fields below.',
+  },
+  {
+    name: 'nativeVectorAction',
+    type: 'string',
+    description: 'Path to the deployed native vector action',
+    isOptional: true,
+    defaultValue: 'mastra/nativeVector:query',
+  },
+  {
+    name: 'nativeVectorQuery',
+    type: 'string',
+    description: 'Path to the deployed native vector query',
+    isOptional: true,
+    defaultValue: 'mastra/nativeVector:read',
+  },
+  {
+    name: 'nativeVectorMutation',
+    type: 'string',
+    description: 'Path to the deployed native vector mutation',
+    isOptional: true,
+    defaultValue: 'mastra/nativeVector:write',
+  },
+  {
+    name: 'describeCountLimit',
+    type: 'number',
+    description: 'Maximum number of documents read when estimating `describeIndex().count`',
+    isOptional: true,
+    defaultValue: '10000',
+  },
+  {
+    name: 'storageFunction',
+    type: 'string',
+    description: 'Path to the storage mutation function',
+    isOptional: true,
+    defaultValue: 'mastra/storage:handle',
+  },
+]}
+/>
+
+Each entry in `indexes` accepts:
+
+<PropertiesTable
+  content={[
+  {
+    name: 'tableName',
+    type: 'string',
+    description: 'Convex table that stores this vector index',
+  },
+  {
+    name: 'dimension',
+    type: 'number',
+    description: 'Number of dimensions configured in the Convex vector index',
+  },
+  {
+    name: 'vectorIndexName',
+    type: 'string',
+    description: 'Convex vector index name on `tableName`',
+    isOptional: true,
+    defaultValue: 'by_embedding',
+  },
+  {
+    name: 'idField',
+    type: 'string',
+    description: 'Field that holds the Mastra vector ID',
+    isOptional: true,
+    defaultValue: 'id',
+  },
+  {
+    name: 'idIndexName',
+    type: 'string',
+    description: 'Convex database index used to look up records by `idField`',
+    isOptional: true,
+    defaultValue: 'by_record_id',
+  },
+  {
+    name: 'vectorField',
+    type: 'string',
+    description: 'Field that holds the embedding',
+    isOptional: true,
+    defaultValue: 'embedding',
+  },
+  {
+    name: 'metadataField',
+    type: 'string',
+    description: 'Field that holds the metadata',
+    isOptional: true,
+    defaultValue: 'metadata',
+  },
+  {
+    name: 'filterFields',
+    type: 'string[]',
+    description:
+      'Top-level metadata fields copied onto the document on writes, so Convex native vector filters can use them',
+    isOptional: true,
+  },
+]}
+/>
 
 ## Methods
 

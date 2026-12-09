@@ -96,6 +96,20 @@ export const mastra = new Mastra({
 })
 ```
 
+### Verify tracing
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your Sentry project and confirm you can see a trace for the agent run, with model and tool spans nested under it.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
+
 ### Configuration options
 
 #### Complete configuration
@@ -206,20 +220,6 @@ The exporter uses standard GenAI semantic conventions with Sentry-specific attri
 - **Error tracking**: Automatic error status and exception capture
 - **Workflow support**: Tracks workflow execution steps
 - **Simplified hierarchy**: MODEL_STEP and MODEL_CHUNK spans are skipped to reduce noise
-
-## Verify tracing
-
-1. Start the Mastra development server:
-
-   ```bash npm2yarn
-   npm run dev
-   ```
-
-1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
-
-1. Open your Sentry project and confirm you can see a trace for the agent run, with model and tool spans nested under it.
-
-Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ## Related
 

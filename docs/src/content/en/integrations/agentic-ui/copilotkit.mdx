@@ -532,21 +532,6 @@ By default, interactive actions live in memory and reset on restart. Back the ch
 
 :::
 
-## Configuration options
-
-Use these `registerCopilotKit()` options for the common integration points:
-
-| Option | Use it to |
-| - | - |
-| `path` | Set the route path, such as `/copilotkit`. |
-| `resourceId` | Scope Mastra memory for conversations. |
-| `cors` | Configure per-route CORS in addition to `server.cors`. |
-| `setContext` | Populate request context before agents run, such as auth or per-user resource IDs. |
-| `agents` | Provide pre-constructed AG-UI agents instead of the agents registered on the Mastra instance. |
-| `tracingOptions` | Forward Mastra tracing options to each agent run. |
-
-By default, the endpoint exposes every agent registered on the Mastra instance, and the frontend chooses one with the `agent` prop. Other CopilotKit runtime options are forwarded to the underlying runtime. For example, see [Open-ended generative UI](#open-ended) for `mcpApps`.
-
 ## Deployment
 
 When deploying your Mastra server with CopilotKit, you must exclude `@copilotkit/runtime` from the bundle. This package contains dependencies that aren't compatible with bundling and will cause 500 errors if included.
@@ -568,3 +553,18 @@ export const mastra = new Mastra({
   },
 })
 ```
+
+## Configuration options
+
+Use these `registerCopilotKit()` options for the common integration points:
+
+| Option | Use it to |
+| - | - |
+| `path` | Set the route path, such as `/copilotkit`. |
+| `resourceId` | Scope Mastra memory for conversations. |
+| `cors` | Configure per-route CORS in addition to `server.cors`. |
+| `setContext` | Populate request context before agents run, such as auth or per-user resource IDs. |
+| `agents` | Provide pre-constructed AG-UI agents instead of the agents registered on the Mastra instance. |
+| `tracingOptions` | Forward Mastra tracing options to each agent run. |
+
+By default, the endpoint exposes every agent registered on the Mastra instance, and the frontend chooses one with the `agent` prop. Other CopilotKit runtime options are forwarded to the underlying runtime. For example, see [Open-ended generative UI](#open-ended) for `mcpApps`.

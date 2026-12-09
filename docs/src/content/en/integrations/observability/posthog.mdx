@@ -94,6 +94,20 @@ export const mastra = new Mastra({
 })
 ```
 
+### Verify tracing
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your PostHog project and confirm you can see a trace for the agent run, with model generations nested under it.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
+
 ### Configuration options
 
 #### Complete configuration
@@ -161,20 +175,6 @@ await agent.generate(input, {
   },
 })
 ```
-
-## Verify tracing
-
-1. Start the Mastra development server:
-
-   ```bash npm2yarn
-   npm run dev
-   ```
-
-1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
-
-1. Open your PostHog project and confirm you can see a trace for the agent run, with model generations nested under it.
-
-Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ## Related
 

@@ -42,6 +42,29 @@ export const mastra = new Mastra({
 })
 ```
 
+### Adding OracleDB memory to an agent
+
+```ts title="src/mastra/agents/oracle-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+import { OracleStore } from '@mastra/oracledb'
+
+const storage = new OracleStore({
+  id: 'oracle-storage',
+  user: process.env.ORACLE_DATABASE_USER,
+  password: process.env.ORACLE_DATABASE_PASSWORD,
+  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
+})
+
+export const oracleAgent = new Agent({
+  id: 'oracle-agent',
+  name: 'Oracle Agent',
+  instructions: 'You are an assistant with persistent OracleDB-backed memory.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({ storage }),
+})
+```
+
 ## Verify the setup
 
 Run a short script that saves a thread through the registered store, reads it back, and deletes it:
@@ -77,7 +100,7 @@ npx tsx --env-file=.env src/verify-storage.ts
 
 The script prints `Storage works`. If it throws, check the three `ORACLE_DATABASE_*` values and that the user can create tables.
 
-## Parameters
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -328,31 +351,6 @@ const vector = new OracleVector({
 `OracleStore` exposes `storage.db` and `await storage.getPool()` for advanced use cases. When using these APIs directly, you're responsible for transaction boundaries and connection lifecycle.
 
 JSON metadata, payloads, and snapshots are stored in native Oracle JSON columns and encoded server-side, so the rows are readable directly with standard Oracle JDBC tools such as DBeaver and SQL Developer.
-
-## Usage example
-
-### Adding OracleDB memory to an agent
-
-```ts title="src/mastra/agents/oracle-agent.ts"
-import { Agent } from '@mastra/core/agent'
-import { Memory } from '@mastra/memory'
-import { OracleStore } from '@mastra/oracledb'
-
-const storage = new OracleStore({
-  id: 'oracle-storage',
-  user: process.env.ORACLE_DATABASE_USER,
-  password: process.env.ORACLE_DATABASE_PASSWORD,
-  connectString: process.env.ORACLE_DATABASE_CONNECT_STRING,
-})
-
-export const oracleAgent = new Agent({
-  id: 'oracle-agent',
-  name: 'Oracle Agent',
-  instructions: 'You are an assistant with persistent OracleDB-backed memory.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({ storage }),
-})
-```
 
 ## Related
 

@@ -82,7 +82,7 @@ Index names can contain only letters, digits, and `_`, and can't start with a di
 
 ### Use it for semantic recall
 
-To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. For an agent that uses PostgreSQL for both storage and vectors with local embeddings, see [Usage example](#usage-example).
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. For an agent that uses PostgreSQL for both storage and vectors with local embeddings, see [Local embeddings with fastembed](#local-embeddings-with-fastembed).
 
 ```bash npm2yarn
 npm install @mastra/memory@latest
@@ -107,6 +107,51 @@ export const memoryAgent = new Agent({
     embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
     options: {
       semanticRecall: true,
+    },
+  }),
+})
+```
+
+### Local embeddings with fastembed
+
+Embeddings are numeric vectors used by memory's `semanticRecall` to retrieve related messages by meaning (not keywords). This setup uses `@mastra/fastembed` to generate vector embeddings.
+
+Install `fastembed` to get started:
+
+```bash npm2yarn
+npm install @mastra/fastembed@latest
+```
+
+Add the following to your agent:
+
+```typescript title="src/mastra/agents/example-pg-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { PostgresStore, PgVector } from '@mastra/pg'
+import { fastembed } from '@mastra/fastembed'
+
+export const pgAgent = new Agent({
+  id: 'pg-agent',
+  name: 'PG Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new PostgresStore({
+      id: 'pg-agent-storage',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    vector: new PgVector({
+      id: 'pg-agent-vector',
+      connectionString: process.env.DATABASE_URL!,
+    }),
+    embedder: fastembed,
+    options: {
+      lastMessages: 10,
+      semanticRecall: {
+        topK: 3,
+        messageRange: 2,
+      },
     },
   }),
 })
@@ -151,7 +196,7 @@ npx tsx --env-file=.env src/verify-vector.ts
 
 The script prints `Vector store works` followed by the matching result. If it throws, check `DATABASE_URL` and that the pgvector extension is available on the server.
 
-## Constructor options
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -819,53 +864,6 @@ Direct pool access supports advanced operations such as direct SQL queries, tran
 - Direct access bypasses any validation or transaction logic provided by PgVector methods.
 
 This design supports advanced use cases but requires careful resource management by the user.
-
-## Usage example
-
-### Local embeddings with fastembed
-
-Embeddings are numeric vectors used by memory's `semanticRecall` to retrieve related messages by meaning (not keywords). This setup uses `@mastra/fastembed` to generate vector embeddings.
-
-Install `fastembed` to get started:
-
-```bash npm2yarn
-npm install @mastra/fastembed@latest
-```
-
-Add the following to your agent:
-
-```typescript title="src/mastra/agents/example-pg-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { PostgresStore, PgVector } from '@mastra/pg'
-import { fastembed } from '@mastra/fastembed'
-
-export const pgAgent = new Agent({
-  id: 'pg-agent',
-  name: 'PG Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new PostgresStore({
-      id: 'pg-agent-storage',
-      connectionString: process.env.DATABASE_URL!,
-    }),
-    vector: new PgVector({
-      id: 'pg-agent-vector',
-      connectionString: process.env.DATABASE_URL!,
-    }),
-    embedder: fastembed,
-    options: {
-      lastMessages: 10,
-      semanticRecall: {
-        topK: 3,
-        messageRange: 2,
-      },
-    },
-  }),
-})
-```
 
 ## Related
 

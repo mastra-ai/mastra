@@ -93,6 +93,67 @@ const storage = new RedisStore({
 })
 ```
 
+### Adding memory to an agent
+
+```typescript title="src/mastra/agents/redis-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { RedisStore } from '@mastra/redis'
+
+export const redisAgent = new Agent({
+  id: 'redis-agent',
+  name: 'Redis Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new RedisStore({
+      id: 'redis-agent-storage',
+      connectionString: process.env.REDIS_URL!,
+    }),
+    options: {
+      lastMessages: 10,
+    },
+  }),
+})
+```
+
+### Using the agent
+
+```typescript title="src/test-redis-agent.ts"
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('redisAgent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+  memoryOptions: {
+    lastMessages: 5,
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
 ## Verify the setup
 
 Run a short script that saves a thread through the registered store, reads it back, and deletes it:
@@ -128,7 +189,7 @@ npx tsx --env-file=.env src/verify-storage.ts
 
 The script prints `Storage works`. If it throws, check `REDIS_URL` and that the Redis server is reachable.
 
-## Parameters
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -247,102 +308,4 @@ When shutting down your application, close the Redis connection:
 
 ```typescript
 await storage.close()
-```
-
-## Usage example
-
-### Adding memory to an agent
-
-```typescript title="src/mastra/agents/redis-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { RedisStore } from '@mastra/redis'
-
-export const redisAgent = new Agent({
-  id: 'redis-agent',
-  name: 'Redis Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new RedisStore({
-      id: 'redis-agent-storage',
-      connectionString: process.env.REDIS_URL!,
-    }),
-    options: {
-      lastMessages: 10,
-    },
-  }),
-})
-```
-
-### Using the agent
-
-```typescript title="src/test-redis-agent.ts"
-import 'dotenv/config'
-
-import { mastra } from './mastra'
-
-const threadId = '123'
-const resourceId = 'user-456'
-
-const agent = mastra.getAgent('redisAgent')
-
-const message = await agent.stream('My name is Mastra', {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-})
-
-await message.textStream.pipeTo(new WritableStream())
-
-const stream = await agent.stream("What's my name?", {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
-  },
-})
-
-for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk)
-}
-```
-
-### Using with Mastra instance
-
-```typescript
-import { Mastra } from '@mastra/core'
-import { RedisStore } from '@mastra/redis'
-
-const storage = new RedisStore({
-  id: 'mastra-storage',
-  host: 'localhost',
-  port: 6379,
-})
-
-const mastra = new Mastra({
-  storage, // init() called automatically
-})
-```
-
-If using storage directly without Mastra, call `init()` explicitly:
-
-```typescript
-import { RedisStore } from '@mastra/redis'
-
-const storage = new RedisStore({
-  id: 'redis-storage',
-  host: 'localhost',
-  port: 6379,
-})
-
-await storage.init()
-
-// Access domain-specific stores via getStore()
-const memoryStore = await storage.getStore('memory')
-const thread = await memoryStore?.getThreadById({ threadId: '...' })
 ```

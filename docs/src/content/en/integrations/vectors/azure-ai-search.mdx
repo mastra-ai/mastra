@@ -156,7 +156,7 @@ npx tsx --env-file=.env src/verify-vector.ts
 
 The script prints `Vector store works` followed by the matching result. Azure AI Search indexes new documents asynchronously, which is why the script retries the query. If it throws, check `AZURE_AI_SEARCH_ENDPOINT` and that `AZURE_AI_SEARCH_API_KEY` is an admin key, because query keys can't create indexes.
 
-## Constructor options
+## Constructor parameters
 
 <PropertiesTable
   content={[

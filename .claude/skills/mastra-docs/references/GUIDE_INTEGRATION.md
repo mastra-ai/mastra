@@ -29,7 +29,7 @@ Update `docs/src/content/en/integrations/sidebars.js` when adding or renaming an
 
 Scaffold the page from `.claude/skills/mastra-docs/templates/integration.md`, then adapt it to the category below.
 
-Integration pages do not share one mandatory section order. Use a feature-oriented structure for independent capabilities and the task sequence in `STYLEGUIDE.md` when actions depend on earlier setup.
+Apart from the guide-then-reference order in [Setup checklist](#setup-checklist) for pages that document an API, integration pages do not share one mandatory section order. Use a feature-oriented structure for independent capabilities and the task sequence in `STYLEGUIDE.md` when actions depend on earlier setup.
 
 Integration tasks commonly add external-service setup, Mastra registration, production constraints, and verification in the destination product. Use only the sections the page needs.
 
@@ -45,7 +45,14 @@ Every handwritten integration page must have:
 6. The category items listed in [Integration categories](#integration-categories).
 7. A `## Related` section when the links help the reader. Keep existing ones.
 
-Vector store and voice provider pages lead with the guide and keep their API reference below it, in this order: intro, `## Installation`, `## Usage` (registration and a minimal end-to-end example), `## Verify` (or `### Verify` as the last subsection of Usage), the configuration, method, and response-type sections, then `## Related`.
+An integration page is the only page for its provider, so API reference content stays on it instead of moving to `/reference`. Every page that documents an API (constructor options, properties, methods, factory functions, response types, events) leads with the guide and puts the reference after it:
+
+1. The guide: intro, `## Installation`, `## Usage` (credentials, registration, and end-to-end examples such as adding memory to an agent), and the verification heading (`## Verify the setup`, `## Test in Studio`, or a `###` verification heading as the last subsection of Usage).
+   Further setup sections may follow the verification heading, before the reference: alternative setups (for example a second class), hosting, production setup, and deployment.
+2. The reference: `## Constructor parameters` (or `## Configuration` when it groups constructor parameters with other settings, `## Configuration options` when the page already uses `## Configuration` for setup, or `## <Class> parameters` when the page documents several classes), then properties, methods, response types, events, and topic sections such as error handling or best practices.
+3. `## Related`, when present.
+
+Don't put setup steps or verification after the first reference section. Reference and topic sections may still show code: a usage example for a single method or option, initialization and lifecycle, mounting into a sandbox, environment-variable tables, and filter syntax, as long as the reader doesn't need it to complete the setup. A page that covers several setups under separate H2s (for example `## Voice` and `## Realtime`) follows the same order inside each H2, one heading level down, and may end each H2 with `### Related` instead of a page-level `## Related`. Inside those H2s the reference headings move down a level too, for example `### Configuration options`. A `## Configuration` section is setup when it shows how to configure the integration and reference when it lists options in a `PropertiesTable`; don't use the same name for both on one page.
 
 ### Gold-standard pages
 

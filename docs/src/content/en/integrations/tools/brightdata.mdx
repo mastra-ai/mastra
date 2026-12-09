@@ -46,6 +46,56 @@ const fetchTool = createBrightDataFetchTool({ apiKey: 'brd-...' })
 
 By default, all tools read `BRIGHTDATA_API_TOKEN` from the environment. You can pass `{ apiKey }` explicitly to override.
 
+## Agent example
+
+The following example demonstrates a research agent that combines search and fetch:
+
+```typescript title="src/mastra/agents/research-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createBrightDataTools } from '@mastra/brightdata'
+
+const { webSearch, webFetch } = createBrightDataTools()
+
+export const researchAgent = new Agent({
+  id: 'research-agent',
+  name: 'Research Agent',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  instructions:
+    'You are a research assistant. Use the search tool to find relevant pages, then use the fetch tool to read full Markdown content from the best results.',
+  tools: {
+    webSearch,
+    webFetch,
+  },
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { researchAgent } from './agents/research-agent'
+
+export const mastra = new Mastra({
+  agents: { researchAgent },
+})
+```
+
+## Test in Studio
+
+Run the dev server and open [Studio](/docs/studio/overview):
+
+```bash
+mastra dev
+```
+
+Open **Research Agent** and send:
+
+```text
+Search the web for the latest Mastra release and summarize the top result.
+```
+
+Studio shows a `webSearch` tool call, usually followed by `webFetch`, and the agent answers from the fetched page.
+
 ## Configuration
 
 All factory functions accept `BrightDataClientOptions`, exported from `@mastra/brightdata`:
@@ -206,56 +256,6 @@ const fetchTool = createBrightDataFetchTool()
   },
 ]}
 />
-
-## Agent example
-
-The following example demonstrates a research agent that combines search and fetch:
-
-```typescript title="src/mastra/agents/research-agent.ts"
-import { Agent } from '@mastra/core/agent'
-import { createBrightDataTools } from '@mastra/brightdata'
-
-const { webSearch, webFetch } = createBrightDataTools()
-
-export const researchAgent = new Agent({
-  id: 'research-agent',
-  name: 'Research Agent',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
-  instructions:
-    'You are a research assistant. Use the search tool to find relevant pages, then use the fetch tool to read full Markdown content from the best results.',
-  tools: {
-    webSearch,
-    webFetch,
-  },
-})
-```
-
-Register the agent on the Mastra instance:
-
-```typescript title="src/mastra/index.ts"
-import { Mastra } from '@mastra/core'
-import { researchAgent } from './agents/research-agent'
-
-export const mastra = new Mastra({
-  agents: { researchAgent },
-})
-```
-
-## Test in Studio
-
-Run the dev server and open [Studio](/docs/studio/overview):
-
-```bash
-mastra dev
-```
-
-Open **Research Agent** and send:
-
-```text
-Search the web for the latest Mastra release and summarize the top result.
-```
-
-Studio shows a `webSearch` tool call, usually followed by `webFetch`, and the agent answers from the fetched page.
 
 ## Environment variables
 

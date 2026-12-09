@@ -53,6 +53,71 @@ export const mastra = new Mastra({
 
 Mastra calls `init()` on registered storage, which creates the tables. If you use the store without Mastra, call `await storage.init()` yourself.
 
+### Adding memory to an agent
+
+To add Aurora DSQL memory to an agent use the `Memory` class and create a new `storage` key using `DSQLStore`. The `host` should point to your Aurora DSQL cluster endpoint.
+
+```typescript title="src/mastra/agents/example-dsql-agent.ts" copy showLineNumbers
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { DSQLStore } from '@mastra/dsql'
+
+export const dsqlAgent = new Agent({
+  id: 'dsql-agent',
+  name: 'DSQL Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new DSQLStore({
+      id: 'dsql-agent-storage',
+      host: process.env.DSQL_HOST!,
+    }),
+    options: {
+      generateTitle: true, // Explicitly enable automatic title generation
+    },
+  }),
+})
+```
+
+### Using the agent
+
+Use `memoryOptions` to scope recall for this request. `lastMessages: 5` limits recall to the five most recent messages. Semantic recall needs a vector store, which Aurora DSQL doesn't provide, so this example uses recency-based recall only.
+
+```typescript title="src/test-dsql-agent.ts" copy showLineNumbers
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('dsql-agent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+  memoryOptions: {
+    lastMessages: 5,
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
 ## Verify the setup
 
 Run a short script that saves a thread through the registered store, reads it back, and deletes it:
@@ -88,7 +153,7 @@ npx tsx --env-file=.env src/verify-storage.ts
 
 The script prints `Storage works`. If it throws, check `DSQL_HOST` and that your AWS credentials can connect to the cluster.
 
-## Parameters
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -353,73 +418,6 @@ Aurora DSQL uses optimistic concurrency control (OCC) and may return retriable O
 #### Connection lifetime
 
 Individual connections are limited to about 60 minutes. The default `maxLifetimeSeconds: 3300` ensures connections are recycled before hitting this limit.
-
-## Usage example
-
-### Adding memory to an agent
-
-To add Aurora DSQL memory to an agent use the `Memory` class and create a new `storage` key using `DSQLStore`. The `host` should point to your Aurora DSQL cluster endpoint.
-
-```typescript title="src/mastra/agents/example-dsql-agent.ts" copy showLineNumbers
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { DSQLStore } from '@mastra/dsql'
-
-export const dsqlAgent = new Agent({
-  id: 'dsql-agent',
-  name: 'DSQL Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new DSQLStore({
-      id: 'dsql-agent-storage',
-      host: process.env.DSQL_HOST!,
-    }),
-    options: {
-      generateTitle: true, // Explicitly enable automatic title generation
-    },
-  }),
-})
-```
-
-### Using the agent
-
-Use `memoryOptions` to scope recall for this request. `lastMessages: 5` limits recall to the five most recent messages. Semantic recall needs a vector store, which Aurora DSQL doesn't provide, so this example uses recency-based recall only.
-
-```typescript title="src/test-dsql-agent.ts" copy showLineNumbers
-import 'dotenv/config'
-
-import { mastra } from './mastra'
-
-const threadId = '123'
-const resourceId = 'user-456'
-
-const agent = mastra.getAgent('dsql-agent')
-
-const message = await agent.stream('My name is Mastra', {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-})
-
-await message.textStream.pipeTo(new WritableStream())
-
-const stream = await agent.stream("What's my name?", {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
-  },
-})
-
-for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk)
-}
-```
 
 ## Index management
 
