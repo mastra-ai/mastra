@@ -20,11 +20,19 @@ import { createAlertSync } from '../../alerts/sync.js';
 import type { AlertAck, AlertEventPage, AlertSyncCursor } from '../../alerts/sync.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../../base.js';
 import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
+import { RefreshingCache } from '../foundation/refreshing-cache.js';
 import { createPlatformConnectClient, platformErrorStatus } from '../platform-connect.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
 
 const API_PREFIX = '/v1/server/alerts';
 const DEFAULT_ALERT_POLL_INTERVAL_MS = 20_000;
+/**
+ * The connection tool assembly reads. One value per process is enough: the credential comes from the
+ * environment and a connection always belongs to that credential's own org. A connect on this
+ * process drops it; a change made elsewhere shows on the first tool assembly after the refresh that
+ * follows `freshMs`. While the Platform keeps failing, the last answer is served up to `maxAgeMs`.
+ */
+const AGENT_CONNECTION_CACHE = { freshMs: 60_000, maxAgeMs: 10 * 60_000, maxEntries: 1 };
 const CURSOR_ORG_ID = '__platform_alerts_event_worker__';
 const CURSOR_USER_ID = 'worker';
 export const MASTRA_ALERTS_SOURCE_ID = 'alerts';
@@ -65,7 +73,10 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
   readonly #client: ReturnType<typeof createPlatformConnectClient>;
   readonly #pollIntervalMs: number;
   readonly #reader: AlertReadClient;
-  #projects: Pick<FactoryProjectsStorage, 'listAll'> | undefined;
+  readonly #agentConnection = new RefreshingCache<'connection', PlatformAlertsConnection | null>(
+    AGENT_CONNECTION_CACHE,
+  );
+  #projects: Pick<FactoryProjectsStorage, 'getById'> | undefined;
   #workItems: Pick<WorkItemsStorage, 'get' | 'update' | 'findActiveRunBindingForSession'> | undefined;
   #status: AlertSlackStatus | undefined;
 
@@ -107,9 +118,14 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
   async connect(): Promise<PlatformAlertsConnection> {
     // A project token names the Factory's project itself; an org secret key needs it in the body.
     const factoryProjectId = process.env.MASTRA_PROJECT_ID?.trim();
-    return this.#client.request<PlatformAlertsConnection>('PUT', `${API_PREFIX}/connection`, {
-      body: factoryProjectId ? { factoryProjectId } : {},
-    });
+    try {
+      return await this.#client.request<PlatformAlertsConnection>('PUT', `${API_PREFIX}/connection`, {
+        body: factoryProjectId ? { factoryProjectId } : {},
+      });
+    } finally {
+      // After the PUT, so a read that started during it cannot store the old answer.
+      this.#agentConnection.invalidate();
+    }
   }
 
   async hasActiveConnections(): Promise<boolean> {
@@ -126,8 +142,8 @@ export class PlatformAlertsIntegration implements FactoryIntegration {
       { getState(): { factoryProjectId?: string }; resourceId?: string; sessionId?: string } | undefined;
     const projectId = controller?.getState().factoryProjectId ?? controller?.resourceId;
     if (!projectId || !this.#projects) return {};
-    const project = (await this.#projects.listAll()).find(p => p.id === projectId);
-    const connection = project ? await this.connection() : null;
+    const project = await this.#projects.getById({ id: projectId });
+    const connection = project ? await this.#agentConnection.get('connection', () => this.connection()) : null;
     // The credential reads one Platform org; only that org's sessions get the tools.
     if (!project || !connection || connection.organizationId !== project.orgId) return {};
     return {
