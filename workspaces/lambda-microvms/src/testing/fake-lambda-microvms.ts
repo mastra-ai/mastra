@@ -368,7 +368,8 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
   const calls: string[] = [];
   const runInputs: Record<string, unknown>[] = [];
   const vms = new Map<string, FakeVm>();
-  const validTokens = new Set<string>();
+  /** Each token issued, and the VM it was issued for: an endpoint admits only its own VM's tokens, as AWS's does. */
+  const validTokens = new Map<string, FakeVm>();
   const failures = new Map<string, Error[]>();
   const conflicts: string[] = [];
   const transitionMs = options.transitionMs ?? 50;
@@ -406,7 +407,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
         res.writeHead(status, { 'content-type': 'text/plain' });
         res.end(text);
       };
-      if (!validTokens.has(String(req.headers['x-aws-proxy-auth']))) return refuse(403, 'Forbidden');
+      if (validTokens.get(String(req.headers['x-aws-proxy-auth'])) !== v) return refuse(403, 'Forbidden');
       if (throttled > 0) {
         throttled--;
         return refuse(429, 'Too Many Requests');
@@ -531,9 +532,9 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
           };
         }
         case 'CreateMicrovmAuthToken': {
-          vm(cmd.input.microvmIdentifier);
+          const v = vm(cmd.input.microvmIdentifier);
           const token = `token-${++tokens}`;
-          validTokens.add(token);
+          validTokens.set(token, v);
           return { authToken: { 'X-aws-proxy-auth': token } };
         }
         case 'SuspendMicrovm': {
