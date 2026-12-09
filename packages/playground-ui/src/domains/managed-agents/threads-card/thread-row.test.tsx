@@ -102,6 +102,7 @@ describe('ThreadRow', () => {
     );
 
     expect(screen.queryByRole('img')).toBeNull();
+    expect(document.querySelector('[data-slot="avatar-group"]')).toBeNull();
   });
 
   it('opens a thread through the app router instead of reloading the page', () => {
