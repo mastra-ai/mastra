@@ -158,8 +158,13 @@ export class RemoteSession {
     } as AgentControllerDisplayState;
   }
 
+  #permissionsRead = 0;
+
   async #refreshPermissions(): Promise<void> {
+    const read = ++this.#permissionsRead;
     const rules = await this.#remote.getPermissions();
+    // Re-reads can overlap; an older response must not replace a newer one.
+    if (read !== this.#permissionsRead) return;
     this.#permissionRules = {
       categories: (rules.categories ?? {}) as PermissionRules['categories'],
       tools: rules.tools ?? {},

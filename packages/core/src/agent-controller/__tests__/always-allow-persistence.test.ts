@@ -338,6 +338,30 @@ describe.each(['plain', 'native evented'] as const)('"Always allow" persistence 
     }
   }, 30_000);
 
+  it('drops a grant revoked elsewhere as soon as fresh thread metadata is loaded', async () => {
+    const env = backend(engine);
+    try {
+      const stale = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadId = stale.thread.requireId();
+      expect(await env.callTool(stale, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () => expect(await env.savedGrants(stale, threadId)).toEqual({ categories: ['mcp'] }));
+      stale.grantCategory('edit', threadId);
+
+      const elsewhere = await (
+        await env.host()
+      ).createSession({ id: 'other-session', ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+      expect(await elsewhere.revokeCategoryGrant('mcp')).toBe(true);
+
+      // A background wake loads the thread's metadata before running on it.
+      const fresh = await stale.thread.getById({ threadId });
+      stale.__restoreCategoryGrants(threadId, fresh?.metadata as Record<string, unknown>);
+      expect(stale.hasCategoryGrant('mcp', threadId)).toBe(false);
+      expect(stale.hasCategoryGrant('edit', threadId)).toBe(true);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('keeps thread grants added in code when saved grants are written or reloaded', async () => {
     const env = backend(engine);
     try {

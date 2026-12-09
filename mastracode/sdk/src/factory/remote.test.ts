@@ -95,6 +95,23 @@ describe('RemoteSession', () => {
     await vi.waitFor(() => expect(session.getGrants().categories).toEqual(['edit']));
   });
 
+  it('keeps the newest grants when overlapping re-reads finish out of order', async () => {
+    const { session, remote, emit } = await connected();
+    let releaseOld!: (value: any) => void;
+    remote.getPermissions.mockImplementationOnce(() => new Promise(resolve => (releaseOld = resolve)) as any);
+    remote.getPermissions.mockResolvedValueOnce({
+      categories: {},
+      tools: {},
+      grants: { categories: [], tools: [] },
+    } as any);
+    emit({ type: 'thread_changed', threadId: 'thread-2' });
+    emit({ type: 'state_changed', state: { yolo: false } });
+    await vi.waitFor(() => expect(remote.getPermissions).toHaveBeenCalledTimes(3));
+    releaseOld({ categories: {}, tools: {}, grants: { categories: ['edit'], tools: [] } });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(session.getGrants().categories).toEqual([]);
+  });
+
   it('keeps an applied grant change apart from a failed re-read of the grants', async () => {
     const { session, remote } = await connected();
     const errors: string[] = [];

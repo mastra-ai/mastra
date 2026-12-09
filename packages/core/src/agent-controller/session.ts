@@ -7762,20 +7762,19 @@ export class Session<TState = unknown> {
 
   /**
    * @internal Load a thread's saved "Always allow" categories into its grant
-   * bucket. `metadata` may predate a save still in flight, so it is merged in
-   * right away and a fresh read then replaces the saved categories, which drops
-   * grants another process revoked.
+   * bucket, replacing the ones loaded before, so a grant another process
+   * revoked stops applying right away. A grant still being saved here is not
+   * tracked yet and is kept. `metadata` may predate a save, so a fresh read
+   * then replaces the saved categories again.
    */
   __restoreCategoryGrants(threadId: string, metadata: Readonly<Record<string, unknown>> | undefined): void {
     const saved = readToolGrants(metadata);
-    if (saved.length > 0) {
-      const bucket = this.#grantBucket(this.#grantedCategories, threadId);
-      const tracked = this.#grantBucket(this.#savedCategoryGrants, threadId);
-      for (const category of saved) {
-        bucket.add(category);
-        tracked.add(category);
-      }
-    }
+    const bucket = this.#grantBucket(this.#grantedCategories, threadId);
+    for (const category of this.#savedCategoryGrants.get(threadId) ?? []) bucket.delete(category);
+    for (const category of saved) bucket.add(category);
+    if (bucket.size === 0) this.#grantedCategories.delete(threadId);
+    if (saved.length > 0) this.#savedCategoryGrants.set(threadId, new Set(saved));
+    else this.#savedCategoryGrants.delete(threadId);
     void this.#saveCategoryGrants(threadId, current => current).catch(() => {});
   }
 
