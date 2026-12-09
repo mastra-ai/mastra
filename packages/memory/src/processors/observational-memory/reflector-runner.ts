@@ -29,6 +29,7 @@ import {
 import { extractStructuredValues } from './extraction-runner';
 import type { Extractor } from './extractor';
 import { resolveExtractors } from './extractor';
+import { geminiThinkingDefaultsProcessors } from './gemini-thinking-defaults';
 import { withOmInternalThreadId } from './internal-request-context';
 import {
   createActivationMarker,
@@ -379,6 +380,7 @@ export class ReflectorRunner {
       name: 'Reflector',
       instructions: buildReflectorSystemPrompt(this.reflectionConfig.instruction, extractors),
       model: agentModel,
+      inputProcessors: geminiThinkingDefaultsProcessors(this.reflectionConfig.providerOptions, 'reflection'),
       maxRetries: 0,
       // withRetry owns retries and restarts each attempt from a clean prompt.
       // Processor retries would continue from the failed attempt instead.
