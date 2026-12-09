@@ -1,21 +1,11 @@
 /**
- * The way in to one MicroVM's sandboxd: its endpoint, through the Lambda MicroVMs proxy.
+ * The way in to one MicroVM's sandboxd: its endpoint, through the Lambda MicroVMs proxy, which admits a request with a
+ * CreateMicrovmAuthToken token for this VM and port (X-aws-proxy-auth, X-aws-proxy-port).
  *
- * The proxy wants two headers (Lambda MicroVMs developer guide, "Connecting to a MicroVM"): X-aws-proxy-auth, a token
- * from CreateMicrovmAuthToken for this VM and port, and X-aws-proxy-port. The token is all that lets a request in, so
- * sandboxd wants nothing more.
- *
- * The endpoint's own refusals (Networking guide, "Error responses") carry no sandboxd error code, which is how they are
- * told apart from sandboxd's answers:
- *   - 403 (a missing, expired or invalid token): a fresh token is fetched and the request sent once more.
- *   - 429 (rate limit): sent again after a pause, a few times.
- *   - 502/503, or a refused connection (the VM is suspended): the VM is resumed once and the request sent again.
- * None of these reached sandboxd, so sending again never repeats work. AWS's own state decides what happened to the VM,
- * never anything the VM says.
- *
- * A VM that AWS reports RUNNING but whose sandboxd answers nothing (every request times out, is refused, or gets the
- * endpoint's 502/503) for the sandbox's `unresponsiveTimeoutMs` cannot be used and will not recover by itself: it is
- * ended, and the request fails as for a VM that ended (MicrovmGoneError), so the sandbox starts a new one.
+ * The proxy's own refusals carry no sandboxd error code, which tells them apart from sandboxd's answers: a 403 gets a
+ * fresh token, a 429 a pause, and a 502/503 or refused connection on a suspended VM a resume, each then sent again. None
+ * reached sandboxd, so nothing runs twice. A VM AWS reports RUNNING that answers nothing for `unresponsiveTimeoutMs` is
+ * ended, and the request fails as for a VM that ended (MicrovmGoneError).
  */
 import { randomUUID } from 'node:crypto';
 import {

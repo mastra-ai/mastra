@@ -22,7 +22,7 @@ import type { MountContext, MountOwner } from './types';
  * If credentials are not provided, the bucket is mounted anonymously with the `public_bucket=1` option (public AWS S3
  * buckets only). Writes then depend on the bucket policy: set `readOnly` to keep the mount read-only.
  *
- * Note: S3-compatible services (R2, MinIO, etc.) always require credentials.
+ * S3-compatible services (R2, MinIO, etc.) always require credentials.
  */
 export interface LambdaMicrovmS3MountConfig extends FilesystemMountConfig {
   type: 's3';
@@ -85,8 +85,7 @@ export async function mountS3(mountPath: string, config: LambdaMicrovmS3MountCon
     [uid, gid] = idResult.stdout.trim().split('\n');
   }
 
-  // Validate credentials before any network calls — this gives the user a clear,
-  // immediate error instead of a confusing connectivity failure.
+  // Credentials are checked before any network call, so a bad pair fails here rather than as a connection error.
   const hasAccessKey = !!config.accessKeyId;
   const hasSecretKey = !!config.secretAccessKey;
   if (hasAccessKey !== hasSecretKey) {
@@ -112,7 +111,7 @@ export async function mountS3(mountPath: string, config: LambdaMicrovmS3MountCon
     );
   }
 
-  // Build the s3fs bucket argument — supports optional prefix via `bucket:/path` syntax.
+  // The s3fs bucket argument, with an optional prefix as `bucket:/path`.
   // Validated before credentials are written so invalid input can't leave them on disk.
   let bucketArg = config.bucket;
   if (config.prefix) {
@@ -179,10 +178,8 @@ export async function mountS3(mountPath: string, config: LambdaMicrovmS3MountCon
     mountOptions.push(`url=https://s3.${config.region}.${domain}`);
   }
 
-  // s3fs's `endpoint` option sets the AWS region used for sigv4 signing
-  // (confusingly named — distinct from the URL `endpoint` flag above).
-  // Default is us-east-1, which produces SignatureDoesNotMatch errors against
-  // buckets in other regions or S3-compatible services that validate the region.
+  // s3fs's `endpoint` option is the sigv4 signing region, not the URL above. Its default, us-east-1, gets
+  // SignatureDoesNotMatch from buckets in other regions and from S3-compatible services that check the region.
   mountOptions.push(`endpoint=${config.region}`);
 
   // s3fs looks for a `prefix/` folder object at startup and exits when there is none, which is how an empty prefix

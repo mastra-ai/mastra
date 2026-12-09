@@ -1,22 +1,15 @@
 /**
- * Processes in the MicroVM through sandboxd's long-poll API: spawn returns at once, and a reader loop pulls output
- * (GET /v1/processes/:id/output?since=&waitMs=) into the handle until the process is done. Output lives in sandboxd
- * until the process is released (or, once it has finished, until sandboxd's bounded retention drops it), so a handle
- * reattached later (`get` after the host process restarts) reads from offset 0.
+ * Processes in the MicroVM through sandboxd's long-poll API: spawn returns at once, and a reader pulls output into the
+ * handle until the process is done. sandboxd keeps the output until the process is released, so a handle found again
+ * later (`get` after the host restarts) reads from the start.
  *
- * Every command has a time limit, as with Mastra's E2B provider: the caller's `timeout`, else the manager's default
- * (5 minutes, E2B's), enforced by sandboxd inside the VM: at the limit it ends the processes in the command's session,
- * and the command exits 124 if its main process is still running. The limit ends when the command's output closes, so a
- * job that redirected all its output outlives it only once nothing else holds the output. `timeout: 0` asks for none.
+ * sandboxd enforces each command's time limit (the caller's `timeout`, else 5 minutes, as E2B): at the limit it ends
+ * the processes in the command's session, and the command exits 124 if its main process still runs. The limit ends when
+ * the command's output closes. `timeout: 0` asks for none.
  *
- * Handles and the idle policy: Lambda MicroVMs measures idleness by traffic through the VM's endpoint (inbound requests
- * only, never the VM's CPU), so only this host's calls keep a VM awake. A reader's long poll is such a call: while a
- * handle is attached to a running process, the VM is not suspended for being idle, so a command is never frozen half
- * way through its time limit because nobody else called the VM meanwhile. The time limit bounds that: the poll ends with
- * the command. What a command leaves running on its own (`setsid`, or a job detached from its output) has no reader and
- * keeps nothing awake: once nobody calls, the VM is suspended with it, and it runs on when the VM is resumed. Release
- * the handle (`processes.release(pid)`) or kill the process to let the VM idle sooner. `stop()` pauses every reader (no
- * polls, no AWS calls) until the next `start()`, when each reads on from where it was.
+ * Lambda MicroVMs counts only endpoint traffic as activity, so an attached reader's long poll keeps the VM from being
+ * suspended as idle mid-command. Work nothing reads (`setsid`, a job detached from its output) keeps nothing awake: it
+ * is suspended with the VM and runs on when it resumes. `stop()` pauses every reader until the next `start()`.
  */
 import { ProcessHandle, SandboxProcessManager } from '@mastra/core/workspace';
 import type { CommandResult, ProcessInfo, SpawnProcessOptions } from '@mastra/core/workspace';

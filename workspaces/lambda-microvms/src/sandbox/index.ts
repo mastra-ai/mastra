@@ -1,37 +1,17 @@
 /**
  * LambdaMicrovmSandbox: a Mastra workspace sandbox on an AWS Lambda MicroVM.
  *
- * One sandbox (logical `id`) is one MicroVM at a time. Lambda MicroVMs gives a VM no name, so a registry maps the
- * logical id to the VM's id and endpoint; `start()` resolves the id (Mastra's id-keyed getOrCreate):
- * use the registered VM, resuming it when AWS says it is suspended, or launch one.
+ * One sandbox `id` is one MicroVM at a time. AWS gives a VM no name, so a registry maps the id to the VM; `start()`
+ * uses the registered VM (resuming it if suspended) or launches one. `stop()` suspends the VM, `destroy()` terminates it.
  *
- *   stop()     SuspendMicrovm: memory and disk kept, billed for snapshot storage only; the next start resumes it
- *   destroy()  TerminateMicrovm and forget it
+ * The idle policy is always sent: the console's defaults would end a suspended VM five minutes after `stop()`.
  *
- * The VM's idle policy (`idlePolicy`) is always sent. The Lambda console's defaults are to suspend after 300 s without
- * endpoint traffic and to terminate after 300 s suspended (console help, "Idle policy"; the API documents no defaults,
- * as every IdlePolicy field is required), which would end a stopped sandbox five minutes after `stop()`. This
- * provider's defaults suspend after 5 minutes idle, keep a suspended VM for the rest of its lifetime, and leave
- * auto-resume off (the provider resumes a VM itself when it needs it).
+ * A VM ends on its own after at most 8 hours. The sandbox then forgets it and starts a new one on its next call, and a
+ * call that was about to start work is retried once there (`retryOnDead`), as the E2B and Daytona providers do.
  *
- * A VM ends on its own at its maximum duration (8 hours at most, suspended time included) or when its suspended time
- * runs out. Whatever was running then is cut and the VM's local disk is gone. The sandbox forgets it (status
- * 'stopped') and starts a new VM on its next call, and onStart runs again; a call that was about to start work (a
- * spawn, a file operation) is retried once on the new VM, as Mastra's E2B and Daytona providers do (`retryOnDead`).
- *
- * Files are the VM's own local paths (LambdaMicrovmFilesystem). Storage beyond the VM's disk comes two ways:
- *
- *   volumes    S3 Files file systems (`volumes`), mounted by the sandbox on every start and resume, before `onStart`:
- *              for heavy filesystem work (git, builds, many small files), at local-disk speed, synced with S3
- *   mounts     Mastra's portable workspace mounts (`Workspace({ mounts })`: S3 and S3-compatible) over FUSE, as Mastra's
- *              E2B sandbox mounts them, for a workspace that should move between sandbox providers unchanged
- *
- * Either kind is checked again at every start and resume: one that a suspend left stale is mounted again.
- *
- * The VM runs the image's sandboxd (server/sandboxd.mjs) and nothing the VM says is trusted for lifecycle: whether it
- * is running, suspended or gone comes from GetMicrovm. A sandboxd that speaks another protocol than this package's
- * (an image built from another version) is refused at start with an error that says so; a registered VM whose sandboxd
- * is older is ended and replaced first, so rebuilding the image is all an upgrade needs.
+ * Files beyond the VM's own disk come from S3 Files `volumes` or the workspace's portable `mounts`, both checked again
+ * at every start and resume. The VM's lifecycle state always comes from GetMicrovm, never from sandboxd. A sandboxd on
+ * an older protocol is replaced at start; one on another protocol is refused.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';

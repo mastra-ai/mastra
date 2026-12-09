@@ -1,30 +1,20 @@
 #!/usr/bin/env node
 /**
- * sandboxd: the small server inside a Lambda MicroVM that @mastra/lambda-microvms drives. No dependencies beyond Node.
+ * sandboxd: the server inside a Lambda MicroVM that @mastra/lambda-microvms drives. No dependencies beyond Node.
  *
- * Two listeners, as Lambda MicroVMs expects (docs: "Running and using MicroVMs", lifecycle hooks):
- *   :9000  the platform's lifecycle hooks (/aws/lambda-microvms/runtime/v1/{ready,validate,run,resume,suspend,terminate})
+ *   :9000  lifecycle hooks (/aws/lambda-microvms/runtime/v1/{ready,validate,run,resume,suspend,terminate})
  *   :8080  the API the provider calls through the MicroVM endpoint
  *
- * The endpoint is the API's only way in, and its proxy lets a request through only with a token from
- * CreateMicrovmAuthToken that is for this VM and this port and has not expired (Lambda MicroVMs developer guide,
- * "Connecting to a MicroVM"). So the API checks nothing more: a caller with such a token may run commands here, and
- * those commands could read any secret this server held.
- *
- * Everything here runs as root and is untrusted by the provider: the VM is the unit of isolation. So the provider never
- * takes anything this server says about the VM's lifecycle as fact (whether the VM runs, is suspended or has ended comes
- * from GetMicrovm). This server bounds the output it keeps per process, how many finished processes it keeps, and what
- * a grep may cost (LIMITS below); a grep runs in a worker thread with a time limit, so a pathological pattern never
- * stalls the other calls. Directory listings are not capped, as Mastra's other filesystems don't cap them.
- *
- * Files are the VM's own local paths and nothing more: this server knows no storage service. Whatever the image or its
- * owner mounts at a path (a network file system, a block volume) is just another folder here.
+ * The endpoint admits only a CreateMicrovmAuthToken token for this VM and port, so the API checks nothing more: anyone
+ * with such a token may run commands here anyway. Everything runs as root, and the provider takes nothing this server
+ * says about the VM's lifecycle as fact. Output, finished processes and grep cost are bounded (LIMITS); a grep runs in a
+ * worker thread with a time limit. Files are the VM's local paths; a mount is just another folder.
  *
  * API (all paths absolute inside the VM). `id` is this server's own id for a process, never reused; `pid` is the OS's.
  *   GET  /v1/status                                    {ok, protocol, processes}
  *   POST /v1/processes        {command, cwd?, env?, stdin?: 'pipe'|'ignore', timeoutMs?}  -> {id, pid}
- *        (`timeoutMs`: the command's time limit; at it, everything the command started is ended (see Time limits)
- *        and it exits 124, as Mastra's local process manager reports a timeout. 0 or none: no limit.)
+ *        (`timeoutMs`: the command's time limit. At it, the processes in the command's session are ended, and the
+ *        command exits 124 if its main process still runs. 0 or none: no limit.)
  *   GET  /v1/processes                                 [{id, pid, command, running, exitCode?, timedOut?}]
  *   GET  /v1/processes/:id/output?since=N&waitMs=M&exited=1
  *                                                      {chunks:[{s:'o'|'e', d}], next, dropped, running, exitCode?, timedOut?}
@@ -1089,7 +1079,7 @@ const ANSWER_BYTES = 16 << 10;
 /**
  * Request ids seen, kept far longer than their answers (an id costs a few dozen bytes): a repeat of one whose answer
  * is gone gets EUNKNOWN rather than running again, since its first attempt ran and its outcome can't be told. Ids
- * whose answer was too large to keep (reads) are not kept here, so their repeats simply run again.
+ * whose answer was too large to keep (reads) are not kept here, so their repeats run again.
  *
  * Kept by time, not count: while the first attempt runs, and ID_KEPT_MS after it ends. The provider sends a request
  * again only right after an attempt failed (a cut connection or the endpoint's 502), once it has resumed the VM, which

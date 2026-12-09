@@ -1,18 +1,11 @@
 /**
- * S3 Files volumes: Amazon S3 Files file systems mounted in the MicroVM by the sandbox itself, on every start and
- * resume, before `onStart` runs and before the first command. The workspace's files are then ordinary local files to
- * every tool (git, compilers, editors), with S3 Files keeping them in sync with the bucket behind the file system.
+ * S3 Files volumes: Amazon S3 Files file systems the sandbox mounts in the MicroVM on every start and resume, before
+ * `onStart`, so the workspace's files are ordinary local files to every tool.
  *
- * A MicroVM has no network connector into the file system's VPC, only Lambda's internet egress, so the mount goes
- * through S3 Files' regional endpoints over 443 (S3 Files User Guide, "Mounting with S3 Files Endpoints"): the image
- * needs amazon-efs-utils 4.0.0 or later (the `s3files` mount type) with `connection_mode = endpoint` in its
- * s3files-utils.conf. efs-utils reads the VM's Availability Zone from the MicroVM's instance metadata.
- *
- * Credentials: with `volumeCredentials`, the sandbox writes them to a profile of root's AWS credentials file and mounts
- * with it, renewing them before they expire. efs-proxy reads the profile afresh each time it opens a session (the
- * endpoints reauthenticate every 5 minutes) and efs-utils' watchdog renews its TLS certificate from it, so renewed
- * credentials reach a live mount without remounting. Without them, efs-utils finds credentials itself, from the VM's
- * execution role.
+ * A MicroVM can't reach the file system's VPC, so mounts go through S3 Files' regional endpoints: the image needs
+ * amazon-efs-utils 4.0.0 or later with `connection_mode = endpoint`. With `volumeCredentials`, the sandbox writes them to
+ * a profile in root's AWS credentials file and renews them before they expire; efs-proxy rereads the profile, so a live
+ * mount picks them up without remounting. Without them, efs-utils uses the VM's execution role.
  */
 import { posix } from 'node:path';
 import type { LambdaMicrovmsClientConfig } from '@aws-sdk/client-lambda-microvms';
