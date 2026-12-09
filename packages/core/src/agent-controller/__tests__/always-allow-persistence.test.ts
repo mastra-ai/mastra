@@ -277,4 +277,40 @@ describe.each(['plain', 'native evented'] as const)('"Always allow" persistence 
       await env.stop();
     }
   }, 30_000);
+
+  it('stops allowing on a stale host once it reloads a thread whose grant was revoked elsewhere', async () => {
+    const env = backend(engine);
+    try {
+      const stale = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadId = stale.thread.requireId();
+      const other = (await stale.thread.create()).id;
+      await stale.thread.switch({ threadId });
+      expect(await env.callTool(stale, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () => expect(await env.savedGrants(stale, threadId)).toEqual({ categories: ['mcp'] }));
+
+      const elsewhere = await (
+        await env.host()
+      ).createSession({ id: 'other-session', ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+      expect(await elsewhere.revokeCategoryGrant('mcp')).toBe(true);
+
+      await stale.thread.switch({ threadId: other });
+      await stale.thread.switch({ threadId });
+      await vi.waitFor(() => expect(stale.getGrants().categories).toEqual([]));
+      expect(await env.callTool(stale)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('reports whether the thread had the grant, ignoring session-wide grants', async () => {
+    const env = backend(engine);
+    try {
+      const session = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      session.grantCategory('mcp');
+      expect(await session.revokeCategoryGrant('mcp')).toBe(false);
+      expect(session.getGrants().categories).toEqual(['mcp']);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
 });

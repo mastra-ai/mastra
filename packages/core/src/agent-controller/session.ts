@@ -7718,13 +7718,19 @@ export class Session<TState = unknown> {
    * Revoke a category the user approved with "Always allow" on `threadId`
    * (default: the current thread), here and in the thread's saved grants. The
    * category's saved rule, if any, applies again. Session-wide grants are left
-   * alone: they come from the embedder and are not saved.
+   * alone: they come from the embedder and are not saved. Resolves `true` when
+   * the thread had the grant.
    */
-  async revokeCategoryGrant(category: ToolCategory, threadId?: string): Promise<void> {
+  async revokeCategoryGrant(category: ToolCategory, threadId?: string): Promise<boolean> {
     const thread = threadId ?? this.thread.getId();
-    if (!thread) return;
-    this.#grantedCategories.get(thread)?.delete(category);
-    await this.#saveCategoryGrants(thread, saved => saved.filter(c => c !== category));
+    if (!thread) return false;
+    const inMemory = this.#grantedCategories.get(thread)?.delete(category) ?? false;
+    let saved = false;
+    await this.#saveCategoryGrants(thread, current => {
+      saved = current.includes(category);
+      return current.filter(c => c !== category);
+    });
+    return inMemory || saved;
   }
 
   /**
@@ -7737,18 +7743,25 @@ export class Session<TState = unknown> {
     await this.#saveCategoryGrants(threadId, () => []);
   }
 
-  /** @internal Load a thread's saved "Always allow" categories into its grant bucket. */
+  /**
+   * @internal Load a thread's saved "Always allow" categories into its grant
+   * bucket. `metadata` may predate a save still in flight, so it is merged in
+   * right away and a fresh read then replaces the bucket, which drops grants
+   * another process revoked.
+   */
   __restoreCategoryGrants(threadId: string, metadata: Readonly<Record<string, unknown>> | undefined): void {
     const saved = readToolGrants(metadata);
-    if (saved.length === 0) return;
-    const bucket = this.#grantBucket(this.#grantedCategories, threadId);
-    for (const category of saved) bucket.add(category);
+    if (saved.length > 0) {
+      const bucket = this.#grantBucket(this.#grantedCategories, threadId);
+      for (const category of saved) bucket.add(category);
+    }
+    void this.#saveCategoryGrants(threadId, current => current).catch(() => {});
   }
 
   /**
    * Grant a category from an "Always allow" answer and save it on the thread
-   * that owned the gate, so another process or a rebuilt session keeps it. A
-   * failed save keeps the in-memory grant for this session.
+   * that owned the gate, so another process or a rebuilt session keeps it. If
+   * the save fails the grant still applies here until the thread is reloaded.
    */
   async #alwaysAllowCategory(category: ToolCategory, threadId: string | undefined): Promise<void> {
     this.grantCategory(category, threadId);
@@ -7761,19 +7774,24 @@ export class Session<TState = unknown> {
   #grantWrites: Promise<void> = Promise.resolve();
 
   // Saves are serialized and re-read the thread's grants inside the queue, so a
-  // grant and a revoke made back to back both land.
+  // grant and a revoke made back to back both land. After each step the thread's
+  // in-memory categories match what is saved, so a grant revoked by another
+  // process stops applying here too.
   #saveCategoryGrants(threadId: string, edit: (saved: ToolCategory[]) => ToolCategory[]): Promise<void> {
     const write = this.#grantWrites.then(async () => {
       const current = readToolGrants({
         [TOOL_GRANTS_METADATA_KEY]: await this.thread.getSettingOn({ threadId, key: TOOL_GRANTS_METADATA_KEY }),
       });
       const next = edit(current);
-      if (next.length === current.length && next.every(c => current.includes(c))) return;
-      await this.thread.setSettingOn({
-        threadId,
-        key: TOOL_GRANTS_METADATA_KEY,
-        value: next.length > 0 ? { categories: next } : undefined,
-      });
+      if (next.length !== current.length || !next.every(c => current.includes(c))) {
+        await this.thread.setSettingOn({
+          threadId,
+          key: TOOL_GRANTS_METADATA_KEY,
+          value: next.length > 0 ? { categories: next } : undefined,
+        });
+      }
+      if (next.length > 0) this.#grantedCategories.set(threadId, new Set(next));
+      else this.#grantedCategories.delete(threadId);
     });
     this.#grantWrites = write.catch(() => {});
     return write;

@@ -21,17 +21,12 @@ export async function handlePermissionsCommand(ctx: SlashCommandContext, args: s
   }
   if (args[0] === 'revoke' && args.length >= 2) {
     const category = args[1] as any;
-    const session = ctx.state.local?.session;
-    if (!session) {
-      ctx.showInfo('Revoking grants is only available in a local session.');
-      return;
-    }
-    if (!session.getGrants().categories.includes(category)) {
-      ctx.showInfo(`No "always allow" grant for ${category} on this thread.`);
-      return;
-    }
-    await session.revokeCategoryGrant(category);
-    ctx.showInfo(`Revoked "always allow" for ${category} on this thread.`);
+    const revoked = await ctx.state.session.revokeCategoryGrant(category);
+    ctx.showInfo(
+      revoked
+        ? `Revoked "always allow" for ${category} on this thread.`
+        : `No "always allow" grant for ${category} on this thread.`,
+    );
     return;
   }
   await showPermissions(ctx);
@@ -40,7 +35,7 @@ export async function handlePermissionsCommand(ctx: SlashCommandContext, args: s
 async function showPermissions(ctx: SlashCommandContext): Promise<void> {
   const { TOOL_CATEGORIES, getToolsForCategory } = await import('@mastra/code-sdk/permissions');
   const rules = ctx.state.session.permissions.getRules();
-  const grants = ctx.state.local?.session.getGrants() ?? { categories: [], tools: [] };
+  const grants = ctx.state.session.getGrants();
   const isYolo = (ctx.state.session.state.get() as any)?.yolo === true;
 
   const lines: string[] = [];

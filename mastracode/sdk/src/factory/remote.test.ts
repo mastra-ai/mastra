@@ -58,6 +58,30 @@ describe('RemoteSession', () => {
     expect(session.permissions.getRules()).toEqual({ categories: { execute: 'ask' }, tools: {} });
   });
 
+  it('mirrors the thread\'s "Always allow" grants and re-reads them when they can change', async () => {
+    const { session, remote, emit } = await connected();
+    expect(session.getGrants()).toEqual({ categories: [], tools: [] });
+
+    const withGrant = { categories: {}, tools: {}, grants: { categories: ['edit'], tools: ['execute'] } };
+    remote.getPermissions.mockResolvedValue(withGrant as any);
+    session.respondToToolApproval({ decision: 'always_allow_category', toolCallId: 'call-1' });
+    await vi.waitFor(() => expect(session.getGrants()).toEqual({ categories: ['edit'], tools: ['execute'] }));
+
+    remote.getPermissions.mockResolvedValue({ categories: {}, tools: {} } as any);
+    emit({ type: 'thread_changed', threadId: 'thread-2' });
+    await vi.waitFor(() => expect(session.getGrants()).toEqual({ categories: [], tools: [] }));
+
+    remote.getPermissions.mockResolvedValue(withGrant as any);
+    emit({ type: 'state_changed', state: { yolo: false } });
+    await vi.waitFor(() => expect(session.getGrants().categories).toEqual(['edit']));
+
+    (remote as any).revokeCategoryGrant = vi.fn(async () => ({ revoked: true }));
+    remote.getPermissions.mockResolvedValue({ categories: {}, tools: {} } as any);
+    await expect(session.revokeCategoryGrant('edit')).resolves.toBe(true);
+    expect((remote as any).revokeCategoryGrant).toHaveBeenCalledWith('edit');
+    expect(session.getGrants().categories).toEqual([]);
+  });
+
   it('resolves the mode name and metadata from the controller modes', async () => {
     const { session } = await connected();
     session.setModes([{ id: 'build', name: 'Build', metadata: { color: '#fff' } } as any]);
