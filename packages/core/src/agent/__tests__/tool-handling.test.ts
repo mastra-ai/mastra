@@ -193,6 +193,23 @@ describe('agent tool handling', () => {
       expect(Object.keys(tools)).toContain('updateWorkingMemory');
     });
 
+    // A per-request workspace resolver may find no workspace (a chat with no session, under Factory),
+    // and that answer is a lookup too: the skill tools must not ask again.
+    it('resolves a workspace that turns out absent once per tool assembly', async () => {
+      const resolveWorkspace = vi.fn(() => undefined);
+      const agent = new Agent({
+        id: 'absent-workspace-agent',
+        name: 'absent-workspace-agent',
+        instructions: 'Use the tools.',
+        model: dummyModel,
+        workspace: resolveWorkspace,
+      });
+
+      await agent.getToolsForExecution({ requestContext: new RequestContext() });
+
+      expect(resolveWorkspace).toHaveBeenCalledOnce();
+    });
+
     // The network routing agent lists no workspace, memory or skill tools, so tool assembly must
     // not run a workspace resolver that may cost database reads.
     it('resolves no workspace while assembling the tools of a network routing agent', async () => {

@@ -5,12 +5,13 @@
  * registry the same instances.
  *
  * The run is prepared on one Mastra instance and rebuilt on a second one that shares its storage,
- * as a worker process would. No model call happens here, so the model is a stub rather than aimock.
+ * as a worker process would. Recovery runs a real model step, so its case uses a mock model too.
  */
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
+import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
+import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
@@ -21,11 +22,40 @@ import { InMemoryStore } from '../../../storage';
 import type { CoreTool } from '../../../tools/types';
 import { LocalFilesystem, Workspace } from '../../../workspace';
 import { Agent } from '../../agent';
+import { DurableStepIds } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
-import { getRunRegistryEntry } from '../run-registry';
+import { __resetExecutionFencesForTests, ExecutionFence } from '../execution-fence';
+import { getRunRegistryEntry, globalRunRegistry } from '../run-registry';
 import { rebuildRunToolsFromMastra, resolveRuntimeDependencies } from './resolve-runtime';
 
 const AGENT_ID = 'cold-rebuild-agent';
+
+/** A model whose calls block until `release()`, then answer. */
+function gatedModel() {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => (release = resolve));
+  let signalEntered!: () => void;
+  const entered = new Promise<void>(resolve => (signalEntered = resolve));
+  const model = new MockLanguageModelV2({
+    doStream: async () => {
+      signalEntered();
+      await gate;
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: 'resp-1', modelId: 'mock', timestamp: new Date(0) },
+          { type: 'text-start', id: 'text-1' },
+          { type: 'text-delta', id: 'text-1', delta: 'done' },
+          { type: 'text-end', id: 'text-1' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ]),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+      };
+    },
+  });
+  return { model, release, entered };
+}
 
 describe('cold rebuild on a worker new to the run', () => {
   let basePath: string;
@@ -35,37 +65,75 @@ describe('cold rebuild on a worker new to the run', () => {
   });
 
   afterEach(async () => {
+    globalRunRegistry.clear();
+    __resetExecutionFencesForTests();
     await rm(basePath, { recursive: true, force: true });
   });
 
-  /** One process's copy of the agent: every workspace resolution gets its own directory. */
-  function createProcess(storage: InMemoryStore, memory: MockMemory) {
+  /**
+   * One process's copy of the agent: every workspace resolution gets its own directory. With
+   * `writesContext`, each resolution records something in the request context, as Factory's
+   * resolvers do on a context restored from a run snapshot, so the preparation memo never keeps it.
+   */
+  function createProcess(
+    storage: InMemoryStore,
+    memory: MockMemory,
+    {
+      writesContext = false,
+      failTools = false,
+      model = new MockLanguageModelV2(),
+      pubsub = new EventEmitterPubSub(),
+      recovery = false,
+    }: {
+      writesContext?: boolean;
+      failTools?: boolean;
+      model?: MockLanguageModelV2;
+      pubsub?: EventEmitterPubSub;
+      /** Persist running checkpoints, which recover() reads. */
+      recovery?: boolean;
+    } = {},
+  ) {
     const calls = { workspace: 0, memory: 0 };
     const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
     const agent = new Agent({
       id: AGENT_ID,
       name: AGENT_ID,
       instructions: 'You are a helpful assistant.',
-      model: new MockLanguageModelV2(),
-      workspace: () => {
+      model: model as LanguageModelV2,
+      workspace: ({ requestContext }) => {
         calls.workspace++;
+        if (writesContext) requestContext.set('workspace-resolution', calls.workspace);
         return new Workspace({
           id: `workspace-${calls.workspace}`,
           filesystem: new LocalFilesystem({ basePath: join(basePath, `resolution-${calls.workspace}`) }),
         });
       },
-      memory: () => {
+      memory: ({ requestContext }) => {
         calls.memory++;
+        if (writesContext) requestContext.set('memory-resolution', calls.memory);
         return memory;
+      },
+      tools: () => {
+        if (failTools) throw new Error('tool store unreachable');
+        return {};
       },
       inputProcessors: () => [marker],
     });
-    const durableAgent = createDurableAgent({ agent, pubsub: new EventEmitterPubSub() });
-    const mastra = new Mastra({ logger: false, agents: { [AGENT_ID]: durableAgent as unknown as Agent }, storage });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+    const mastra = new Mastra({
+      logger: false,
+      agents: { [AGENT_ID]: durableAgent as unknown as Agent },
+      storage,
+      pubsub,
+      ...(recovery ? { recovery: { durableAgents: 'auto' as const } } : {}),
+    });
+    // Registering the agent resolves the workspace once with an empty context; not part of a run.
+    calls.workspace = 0;
+    calls.memory = 0;
     return { mastra, durableAgent, calls };
   }
 
-  async function prepareRun() {
+  async function prepareRun(worker: Parameters<typeof createProcess>[2] = {}) {
     const storage = new InMemoryStore();
     const memory = new MockMemory();
     const starter = createProcess(storage, memory);
@@ -73,11 +141,7 @@ describe('cold rebuild on a worker new to the run', () => {
       requestContext: new RequestContext(),
       memory: { thread: 'thread-1', resource: 'resource-1' },
     });
-    const worker = createProcess(storage, memory);
-    // Registering the agent resolves the workspace once with an empty context; not part of the run.
-    worker.calls.workspace = 0;
-    worker.calls.memory = 0;
-    return { runId, workflowInput, worker };
+    return { runId, workflowInput, worker: createProcess(storage, memory, worker) };
   }
 
   /** Writes a file through the tools' own workspace (no execution-time workspace is passed). */
@@ -133,21 +197,148 @@ describe('cold rebuild on a worker new to the run', () => {
     await expect(probeIn(entry.workspace)).resolves.toBe('written by a rebuilt tool');
   });
 
-  // The memo of the rebuild is closed with it: a later lookup on the parked context resolves again.
-  it('closes the rebuild memo before the request context is parked on the registry', async () => {
-    const { runId, workflowInput, worker } = await prepareRun();
-    const rebuilt = await rebuildRunToolsFromMastra({
-      mastra: worker.mastra,
-      runId,
-      agentId: AGENT_ID,
-      state: workflowInput.state,
-      options: workflowInput.options,
-      requestContextEntries: workflowInput.requestContextEntries,
-      rehydrateProcessors: true,
+  // A resolver that writes the context is never kept by the memo, so only the instances the rebuild
+  // hands to tool assembly keep the tools and the registry on one workspace and one lookup. The
+  // processor lists still resolve again: those lookups are the rest of the count.
+  describe('with resolvers that write the request context', () => {
+    it('gives a model step the instances it resolved before the tools', async () => {
+      const { runId, workflowInput, worker } = await prepareRun({ writesContext: true });
+
+      const runtime = await resolveRuntimeDependencies({
+        mastra: worker.mastra,
+        runId,
+        agentId: AGENT_ID,
+        input: workflowInput,
+      });
+
+      expect(worker.calls).toEqual({ workspace: 5, memory: 6 });
+      const entry = getRunRegistryEntry(runId, worker.mastra)!;
+      await writeThroughTools(runtime.tools);
+      await expect(probeIn(entry.workspace)).resolves.toBe('written by a rebuilt tool');
     });
 
-    await worker.durableAgent.getWorkspace({ requestContext: rebuilt!.requestContext });
+    it('gives a tool step the instances it resolved before the tools', async () => {
+      const { runId, workflowInput, worker } = await prepareRun({ writesContext: true });
 
-    expect(worker.calls.workspace).toBe(2);
+      const rebuilt = await rebuildRunToolsFromMastra({
+        mastra: worker.mastra,
+        runId,
+        agentId: AGENT_ID,
+        state: workflowInput.state,
+        options: workflowInput.options,
+        requestContextEntries: workflowInput.requestContextEntries,
+        rehydrateProcessors: true,
+      });
+
+      expect(worker.calls).toEqual({ workspace: 5, memory: 6 });
+      const entry = getRunRegistryEntry(runId, worker.mastra)!;
+      await writeThroughTools(rebuilt!.tools);
+      await expect(probeIn(entry.workspace)).resolves.toBe('written by a rebuilt tool');
+    });
+
+    it('gives a recovered run the instances it resolved before the tools', async () => {
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const crashed = gatedModel();
+      const pubsub = new EventEmitterPubSub();
+      const starter = createProcess(storage, memory, { model: crashed.model, pubsub, recovery: true });
+      const started = await starter.durableAgent.stream('Hello', {
+        memory: { thread: 'thread-1', resource: 'resource-1' },
+      });
+      const { runId } = started;
+      await crashed.entered;
+      const workflows = (await storage.getStore('workflows'))!;
+      await expect
+        .poll(() => workflows.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP }))
+        .not.toBeNull();
+      // The process dies: its execution gives the run up and nothing it does afterwards lands.
+      const fence = ExecutionFence.getLocalActive(runId)!;
+      await fence.abandon();
+      crashed.release();
+      await fence.whenSettled;
+      started.cleanup();
+      globalRunRegistry.clear();
+      __resetExecutionFencesForTests();
+
+      const next = gatedModel();
+      const worker = createProcess(storage, memory, { writesContext: true, model: next.model, pubsub });
+      const recovered = await worker.durableAgent.recover(runId, { force: true });
+      try {
+        await next.entered;
+        const entry = globalRunRegistry.get(runId)!;
+        expect(worker.calls).toEqual({ workspace: 5, memory: 7 });
+        await writeThroughTools(entry.tools!);
+        await expect(probeIn(entry.workspace)).resolves.toBe('written by a rebuilt tool');
+      } finally {
+        next.release();
+        for await (const _chunk of recovered.fullStream) {
+          // drain
+        }
+        recovered.cleanup();
+      }
+    });
+  });
+
+  // The rebuild's memo is closed with it: a later lookup on its context resolves again instead of
+  // reusing what the rebuild resolved.
+  describe('closes the rebuild memo', () => {
+    it('after a tool step, before the request context is parked on the registry', async () => {
+      const { runId, workflowInput, worker } = await prepareRun();
+      const rebuilt = await rebuildRunToolsFromMastra({
+        mastra: worker.mastra,
+        runId,
+        agentId: AGENT_ID,
+        state: workflowInput.state,
+        options: workflowInput.options,
+        requestContextEntries: workflowInput.requestContextEntries,
+        rehydrateProcessors: true,
+      });
+
+      await worker.durableAgent.getWorkspace({ requestContext: rebuilt!.requestContext });
+
+      expect(worker.calls.workspace).toBe(2);
+    });
+
+    // Without a snapshot the rebuild runs on the step's own run-level context, which the step's tools
+    // keep using afterwards.
+    it.each([
+      { step: 'model step', failTools: false },
+      { step: 'model step whose rebuild fails', failTools: true },
+    ])('after a $step', async ({ failTools }) => {
+      const { runId, workflowInput, worker } = await prepareRun({ failTools });
+      const requestContext = new RequestContext();
+
+      // A failed rebuild may end the step; the memo must be closed either way.
+      await resolveRuntimeDependencies({
+        mastra: worker.mastra,
+        runId,
+        agentId: AGENT_ID,
+        input: { ...workflowInput, requestContextEntries: undefined },
+        requestContext,
+      }).catch(() => undefined);
+      const before = worker.calls.workspace;
+      await worker.durableAgent.getWorkspace({ requestContext });
+
+      expect(worker.calls.workspace).toBe(before + 1);
+    });
+
+    it('after a tool step whose rebuild fails', async () => {
+      const { runId, workflowInput, worker } = await prepareRun({ failTools: true });
+      const requestContext = new RequestContext();
+
+      const rebuilt = await rebuildRunToolsFromMastra({
+        mastra: worker.mastra,
+        runId,
+        agentId: AGENT_ID,
+        state: workflowInput.state,
+        options: workflowInput.options,
+        requestContext,
+      });
+      expect(rebuilt).toBeUndefined();
+      const before = worker.calls.workspace;
+      await worker.durableAgent.getWorkspace({ requestContext });
+
+      expect(worker.calls.workspace).toBe(before + 1);
+    });
   });
 });

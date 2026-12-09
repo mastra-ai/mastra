@@ -279,12 +279,9 @@ describe('a worker that cannot rebuild what the run needs', () => {
           { id: 'primary', model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.' }) },
         ],
         tools: { lookup: gatedLookup(gate) },
-        // B's workspace store fails every lookup but those a tool build makes itself. The rebuild
-        // resolves the workspace before it builds the tools and hands it to them.
+        // B's workspace lookup fails.
         workspace: () => {
-          if (host === 'B' && !new Error().stack?.includes('convertTools')) {
-            throw new Error('workspace store unreachable');
-          }
+          if (host === 'B') throw new Error('workspace store unreachable');
           return undefined;
         },
         ...(hasProcessor ? { outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)] } : {}),
@@ -301,13 +298,52 @@ describe('a worker that cannot rebuild what the run needs', () => {
         expect(tail.filter(event => event.data?.type === 'text-delta')).toEqual([]);
         expect(textOf(chunks)).toBe('');
       } else {
-        expect(full?.error).toBeDefined();
+        // The rebuild's cause is only logged; the step fails on the model it falls back to, a stub
+        // built from the run's model config.
+        expect(String((full as { error?: unknown })?.error)).toContain('Could not find config for provider');
         expect(modelCalls).toEqual(['A']);
         expect(textOf(chunks)).toBe('');
       }
     },
     30_000,
   );
+
+  // The model step's output-processor check is skipped when B's tool step already filled the run's
+  // entry with the processors and their states. B's model step rebuild then fails in its processor
+  // list lookup, inside the tool build, so the step falls back to the stub model and fails on it,
+  // not with a processor rebuild error.
+  it('skips the output-processor check when an earlier step on the worker installed the processors', async () => {
+    const modelCalls: string[] = [];
+    const seen: Array<{ host: string; type: string }> = [];
+    // A runs the first model step; B runs the tool step, whose rebuild installs the processors, then
+    // the answer step, whose rebuild fails.
+    const { chunks, full } = await runOnWorker((host, gate) => ({
+      model: [
+        {
+          id: 'primary',
+          model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+        },
+      ],
+      tools: { lookup },
+      // Only the model step's rebuild (resolveRuntimeDependencies) fails on B; the tool step's rebuild
+      // (rebuildRunToolsFromMastra) lists the processors too, and must succeed so it installs them.
+      inputProcessors: () => {
+        if (host === 'B' && new Error().stack?.includes('resolveRuntimeDependencies')) {
+          throw new Error('processor store unreachable');
+        }
+        return [];
+      },
+      outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
+    }));
+
+    const error = String((full as { error?: unknown })?.error);
+    expect(error).toContain('Could not find config for provider');
+    expect(error).not.toContain('Failed to rebuild processor pipeline');
+    expect(modelCalls).toEqual(['A']);
+    // B's tool step ran with the processors it installed.
+    expect(toolResultOf(chunks)).toEqual({ city: '[city]' });
+    expect(textOf(chunks)).toBe('');
+  }, 30_000);
 });
 
 describe('output processors on a run whose steps execute in another process', () => {

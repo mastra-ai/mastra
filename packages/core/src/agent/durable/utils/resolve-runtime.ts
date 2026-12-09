@@ -780,7 +780,8 @@ export async function rebuildRunToolsFromMastra(options: {
     );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
     // As in preparation: the processor pipeline rebuilt below reuses these resolutions while the
-    // restored context is unchanged. Closed before the context is parked on the registry.
+    // restored context is unchanged. Closed in `finally`: the registry write that parks the context
+    // runs synchronously before it, so nothing reads the context while the scope is open.
     closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
     // Resolved before the tools, which close over the same instances the registry entry holds.
@@ -827,7 +828,6 @@ export async function rebuildRunToolsFromMastra(options: {
               processorStates: existing?.processorStates,
               logger,
             });
-    closeScope?.();
 
     // Write back so sibling steps in this process reuse the rebuilt tools and
     // processor pipeline. Only fill fields the entry is missing — never clobber

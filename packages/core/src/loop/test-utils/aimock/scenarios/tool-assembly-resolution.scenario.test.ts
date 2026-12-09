@@ -86,7 +86,9 @@ describeForAllEngines('AIMock loop scenario: tool assembly resolves the workspac
 
   // Technical: `convertTools` holds one lazy resolution of each per assembly. Before, the
   // workspace was resolved by the workspace, skills and processor-loaded sources (3), and memory
-  // by the assigned, memory, toolsets, client and processor-loaded sources (5).
+  // by the assigned, memory, toolsets, client and processor-loaded sources (5). This case calls
+  // `getToolsForExecution` on each engine's agent, which is the same code on every engine; only the
+  // run case below goes through the engines.
   it('resolves the workspace and memory once per tool assembly', async () => {
     const { shared, calls } = await createCodingAgent();
     try {
