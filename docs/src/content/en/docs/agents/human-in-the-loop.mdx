@@ -383,7 +383,7 @@ const handleApproval = async () => {
 
 `requireApproval` gates tool calls the agent makes. It isn't an access control. Direct execution skips it: calling `execute()`, `POST /tools/:toolId/execute`, `POST /agents/:agentId/tools/:toolId/execute`, the Client SDK's `execute()` and `executeTool()`, Studio's tool runner, and the [built-in MCP server](/docs/server/mcp) all run the tool immediately for any caller with the route's permission.
 
-To restrict who can run a sensitive tool, use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga), or exclude the tool from the server.
+To restrict who can run a sensitive tool, use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga). Use `server.mcp.exclude` to hide it from the built-in MCP server. This doesn't affect the HTTP routes.
 
 :::
 
