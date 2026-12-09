@@ -80,10 +80,14 @@ interface RestoreSpan {
   span?: AnySpan;
   /**
    * Times one await of the rebuild (repeats of a name add up) and runs it with the span ambient, so
-   * spans made from the current context, such as Platform calls, nest under it.
+   * spans made from the current context, such as calls a workspace resolver makes, nest under it.
+   *
+   * Most workspace and memory resolution happens inside `tools` (broken down by the nested
+   * `agent:prepare-tools` span's `slowSourcesMs`) and inside the processor phases, so the `workspace`
+   * and `memory` phases time only the rebuild's own direct lookups.
    */
   phase<T>(name: string, work: () => Promise<T>): Promise<T>;
-  /** The rebuild failed with `error`. */
+  /** The rebuild failed with `error`. Phases that run after this are not blamed for it. */
   fail(error: unknown): void;
   /** The failure passed to `fail` is recovered from: the step goes on without what failed. */
   swallow(): void;
@@ -94,6 +98,9 @@ interface RestoreSpan {
 /**
  * Opens the span of one cold rebuild under the run's agent span. Call it only on the cold path. Built
  * tools must not keep the span as their tracing context: it ends before they run.
+ *
+ * Tracing must never fail or change a rebuild, so every call into the span is guarded, and a phase
+ * returns or throws exactly what its work did.
  */
 async function openRestoreSpan(
   trace: RestoreRuntimeTrace | undefined,
@@ -117,23 +124,39 @@ async function openRestoreSpan(
   }
   const phasesMs: Record<string, number> = {};
   let failedPhase: string | undefined;
-  let failure: { error: unknown; swallowed?: boolean } | undefined;
+  let failure: { error: unknown; phase?: string; swallowed?: boolean } | undefined;
   let ended = false;
   return {
     span,
-    phase: async (name, work) => {
+    phase: async <T>(name: string, work: () => Promise<T>): Promise<T> => {
       const startedAt = Date.now();
+      let started = false;
+      let outcome: { value: T } | { error: unknown } | undefined;
+      const run = async () => {
+        started = true;
+        try {
+          const value = await work();
+          outcome = { value };
+          return value;
+        } catch (error) {
+          outcome = { error };
+          throw error;
+        }
+      };
       try {
-        return await executeWithContext({ span, fn: work });
+        return await executeWithContext({ span, fn: run });
       } catch (error) {
+        // Only the work's own outcome counts. If entering the span's context failed, run the work without it.
+        if (!started) await run().catch(() => {});
+        if (outcome && 'value' in outcome) return outcome.value;
         failedPhase ??= name;
-        throw error;
+        throw outcome ? outcome.error : error;
       } finally {
         phasesMs[name] = (phasesMs[name] ?? 0) + Date.now() - startedAt;
       }
     },
     fail: error => {
-      failure = { error };
+      failure = { error, phase: failedPhase };
     },
     swallow: () => {
       if (failure) failure.swallowed = true;
@@ -141,16 +164,30 @@ async function openRestoreSpan(
     end: () => {
       if (ended || !span) return;
       ended = true;
-      if (!failure) {
-        span.end({ output: { phasesMs } });
-        return;
+      try {
+        if (!failure) {
+          span.end({ metadata: { phasesMs } });
+        } else if (failure.swallowed) {
+          // The rebuild recovered, so the span is not an error: it says what failed and that the step went on.
+          const { name, message } = failure.error instanceof Error ? failure.error : new Error(String(failure.error));
+          span.end({
+            metadata: {
+              phasesMs,
+              swallowed: true,
+              ...(failure.phase ? { failedPhase: failure.phase } : {}),
+              error: { name, message },
+            },
+          });
+        } else {
+          span.error({
+            error: failure.error instanceof Error ? failure.error : new Error(String(failure.error)),
+            endSpan: true,
+            metadata: { phasesMs, ...(failure.phase ? { failedPhase: failure.phase } : {}) },
+          });
+        }
+      } catch {
+        // Tracing must never fail the rebuild or replace its error.
       }
-      const { error, swallowed } = failure;
-      span.error({
-        error: error instanceof Error ? error : new Error(String(error)),
-        endSpan: true,
-        metadata: { phasesMs, ...(failedPhase ? { failedPhase } : {}), ...(swallowed ? { swallowed: true } : {}) },
-      });
     },
   };
 }
@@ -386,17 +423,30 @@ async function rebuildProcessorPipeline(options: {
   /** Set for a run whose call replaced the output processors: the agent's own are neither listed nor used. */
   skipOutputProcessors?: boolean;
   logger?: { error?: (...args: any[]) => void };
+  /** Times each list on the rebuild's span. */
+  phase?: RestoreSpan['phase'];
 }) {
   const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, skipOutputProcessors, logger } =
     options;
+  const phase = options.phase ?? (<T>(_name: string, work: () => Promise<T>) => work());
 
   try {
-    const inputProcessors = await agent.listInputProcessors?.(requestContext);
-    const outputProcessors = skipOutputProcessors ? undefined : await agent.listOutputProcessors?.(requestContext);
+    const inputProcessors: InputProcessorOrWorkflow[] | undefined = await phase('inputProcessors', () =>
+      agent.listInputProcessors?.(requestContext),
+    );
+    const outputProcessors: OutputProcessorOrWorkflow[] | undefined = skipOutputProcessors
+      ? undefined
+      : await phase('outputProcessors', () => agent.listOutputProcessors?.(requestContext));
     const errorProcessorOverride = emptyErrorProcessorOverride ? [] : undefined;
-    const errorProcessors = (await agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
-      ?.errorProcessors;
-    const llmRequestInputProcessors = await agent.__listLLMRequestProcessors?.(requestContext, errorProcessors);
+    const errorProcessors: ErrorProcessorOrWorkflow[] | undefined = (
+      await phase<{ errorProcessors?: ErrorProcessorOrWorkflow[] } | undefined>('errorProcessors', () =>
+        agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride),
+      )
+    )?.errorProcessors;
+    const llmRequestInputProcessors: LLMRequestProcessorOrWorkflow[] | undefined = await phase(
+      'llmRequestProcessors',
+      () => agent.__listLLMRequestProcessors?.(requestContext, errorProcessors),
+    );
 
     return {
       inputProcessors,
@@ -708,24 +758,18 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // WorkspaceInstructionsProcessor (see Agent.listInputProcessors), so this
       // restores the missing available-skills list + workspace instructions in
       // the cross-process system prompt. Mirrors preparation.ts.
-      const rebuiltProcessors = await restore.phase('processors', () =>
-        rebuildProcessorPipeline({
-          agent,
-          agentId,
-          requestContext: resolveRequestContext,
-          emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
-          processorStates: globalEntry?.processorStates,
-          // A run whose call replaced the output processors runs none here, so a failure to list the
-          // agent's own must not fail it (the tool-call step skips them the same way).
-          skipOutputProcessors: leavesOutputProcessorsToCaller(
-            input.options,
-            globalEntry,
-            options.requestContext,
-            runId,
-          ),
-          logger,
-        }),
-      );
+      const rebuiltProcessors = await rebuildProcessorPipeline({
+        agent,
+        agentId,
+        requestContext: resolveRequestContext,
+        emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
+        processorStates: globalEntry?.processorStates,
+        // A run whose call replaced the output processors runs none here, so a failure to list the
+        // agent's own must not fail it (the tool-call step skips them the same way).
+        skipOutputProcessors: leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId),
+        logger,
+        phase: restore.phase,
+      });
       inputProcessors = rebuiltProcessors.inputProcessors;
       llmRequestInputProcessors = rebuiltProcessors.llmRequestInputProcessors;
       outputProcessors = rebuiltProcessors.outputProcessors;
@@ -750,9 +794,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         await restore.phase('outputProcessorCheck', () =>
           assertNoOutputProcessorsLost(rebuiltAgent!, agentId, input, options.requestContext, error),
         );
-      restore.swallow();
       logger?.debug?.(`[DurableAgent:${agentId}] Failed to get agent from Mastra: ${error}`);
       model = resolveModel(input.modelConfig, mastra);
+      restore.swallow();
     } finally {
       restore.end();
     }
@@ -963,16 +1007,15 @@ export async function rebuildRunToolsFromMastra(options: {
               errorProcessors: existing.errorProcessors,
               processorStates: existing.processorStates,
             }
-          : await restore.phase('processors', () =>
-              rebuildProcessorPipeline({
-                agent,
-                agentId,
-                requestContext: resolveRequestContext,
-                emptyErrorProcessorOverride: execOptions?.emptyErrorProcessorOverride,
-                processorStates: existing?.processorStates,
-                logger,
-              }),
-            );
+          : await rebuildProcessorPipeline({
+              agent,
+              agentId,
+              requestContext: resolveRequestContext,
+              emptyErrorProcessorOverride: execOptions?.emptyErrorProcessorOverride,
+              processorStates: existing?.processorStates,
+              logger,
+              phase: restore.phase,
+            });
 
     // Write back so sibling steps in this process reuse the rebuilt tools and
     // processor pipeline. Only fill fields the entry is missing — never clobber
@@ -1041,8 +1084,8 @@ export async function rebuildRunToolsFromMastra(options: {
     if (agentResolved && options.rehydrateProcessors && (!entry?.outputProcessors || !entry.processorStates)) {
       throw new DurableProcessorRebuildError(agentId, error);
     }
-    restore.swallow();
     logger?.debug?.(`[DurableAgent:${agentId}] Failed to rebuild tools from Mastra for run ${runId}: ${error}`);
+    restore.swallow();
     return undefined;
   } finally {
     restore.end();

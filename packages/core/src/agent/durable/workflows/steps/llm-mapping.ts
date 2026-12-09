@@ -633,6 +633,7 @@ export function createDurableLLMMappingStep() {
                 caller: 'mapping',
                 reason: 'save-queue-missing',
                 parent: async () => {
+                  if (!mastra?.observability?.getSelectedInstance({ requestContext })) return undefined;
                   const initData = getInitData<DurableAgenticWorkflowInput>();
                   const { agentSpanData } = await loadRunConstants(params, initData);
                   return segmentAgentSpan(
