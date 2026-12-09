@@ -10,12 +10,15 @@ import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
+import type { IMastraLogger } from '../../../logger';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { InMemoryStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
+import { DurableAgent } from '../durable-agent';
+import { EventedAgent } from '../evented-agent';
 
 // ============================================================================
 // Helper Functions
@@ -366,6 +369,96 @@ describe('DurableAgent tool approval', () => {
           durationAtApproval,
         );
       });
+    });
+  });
+
+  describe('resuming an approved run', () => {
+    it.each<[string, typeof DurableAgent]>([
+      ['durable', DurableAgent],
+      ['evented', EventedAgent],
+    ])('starts the %s engine workers before resuming', async (kind, Base) => {
+      class WorkerCountingAgent extends Base {
+        workerStarts = 0;
+        #counted = false;
+
+        protected override get executionEngine() {
+          const engine = super.executionEngine;
+          if (!this.#counted) {
+            this.#counted = true;
+            const start = engine.ensureEngineWorkersStarted.bind(engine);
+            engine.ensureEngineWorkersStarted = async (logger: IMastraLogger) => {
+              this.workerStarts++;
+              await start(logger);
+            };
+          }
+          return engine;
+        }
+      }
+
+      let modelCall = 0;
+      const model = new MockLanguageModelV2({
+        doStream: async () => ({
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+          stream: convertArrayToReadableStream<any>(
+            modelCall++ === 0
+              ? [
+                  { type: 'stream-start', warnings: [] },
+                  {
+                    type: 'tool-call',
+                    toolCallType: 'function',
+                    toolCallId: 'call-1',
+                    toolName: 'searchTool',
+                    input: '{"query":"test"}',
+                    providerExecuted: false,
+                  },
+                  {
+                    type: 'finish',
+                    finishReason: 'tool-calls',
+                    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                  },
+                ]
+              : [
+                  { type: 'stream-start', warnings: [] },
+                  { type: 'text-start', id: 'text-1' },
+                  { type: 'text-delta', id: 'text-1', delta: 'Finished' },
+                  { type: 'text-end', id: 'text-1' },
+                  { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+                ],
+          ),
+        }),
+      });
+      const searchTool = createTool({
+        id: 'searchTool',
+        description: 'Search for information',
+        inputSchema: z.object({ query: z.string() }),
+        requireApproval: true,
+        execute: async () => ({ results: ['result1'] }),
+      });
+      const agent = new WorkerCountingAgent({
+        agent: new Agent({
+          id: `worker-start-${kind}`,
+          name: `Worker start ${kind}`,
+          instructions: 'You can search for information',
+          model: model as LanguageModelV2,
+          tools: { searchTool },
+        }),
+        pubsub,
+      });
+      const mastra = new Mastra({ agents: { agent }, storage: new InMemoryStore(), logger: false });
+      try {
+        const result = await agent.stream('Search for test');
+        for await (const chunk of result.fullStream) {
+          if (chunk.type === 'tool-call-approval') break;
+        }
+        const startsBeforeResume = agent.workerStarts;
+
+        const resumed = await agent.approveToolCall({ runId: result.runId });
+        expect(await resumed.text).toBe('Finished');
+        expect(agent.workerStarts).toBeGreaterThan(startsBeforeResume);
+      } finally {
+        await mastra.shutdown();
+      }
     });
   });
 
