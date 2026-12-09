@@ -127,11 +127,57 @@ describe('observational memory recall span', () => {
     expect(saves[0]!.attributes).toMatchObject({ operationType: 'save', messageCount: 2 });
     expect(Object.keys(saves[0]!.metadata.phasesMs)).toEqual(['mutationChecks', 'write', 'validate', 'vectors']);
 
+    // Deployments tell turn-start steps apart by `turnStart`, so a step inside the turn must not record it.
+    expect(Object.keys(recall.metadata.phasesMs)).not.toContain('turnStart');
     expect(Object.keys(recall.metadata.phasesMs)).toEqual(
       expect.arrayContaining(['gatewayCheck', 'status', 'save', 'buildSystemMessages', 'threadRead', 'pendingTokens']),
     );
     // The save really happened, so the span stands for stored rows.
     const stored = await memory.recall({ threadId, resourceId });
     expect(stored.messages.map(stored => stored.id)).toEqual(['user-1', 'assistant-1']);
+  });
+
+  it('records the phases of a read-only step, which loads context but starts no turn', async () => {
+    const memory = new Memory({
+      storage: new InMemoryStore(),
+      options: {
+        observationalMemory: {
+          scope: 'thread',
+          observation: { model: new MockLanguageModelV2(), messageTokens: 50_000, bufferTokens: false },
+          reflection: { model: new MockLanguageModelV2(), observationTokens: 50_000 },
+        },
+      },
+    });
+    await memory.saveThread({
+      thread: { id: threadId, resourceId, title: 'Recall span', createdAt: new Date(), updatedAt: new Date() },
+    });
+    const processor = new ObservationalMemoryProcessor((await memory.omEngine)!, memory);
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread: { id: threadId }, resourceId, memoryConfig: { readOnly: true } });
+    const messageList = new MessageList({ threadId, resourceId });
+    messageList.add(message('user-1', 'user', 'What is the weather?'), 'input');
+    const recall = new RecordedSpan({ name: 'memory: recall' });
+
+    await processor.processInputStep({
+      messageList,
+      messages: messageList.get.all.db(),
+      requestContext,
+      stepNumber: 0,
+      state: {},
+      steps: [],
+      systemMessages: [],
+      model: new MockLanguageModelV2() as any,
+      retryCount: 0,
+      abort: (() => {}) as any,
+      abortSignal: new AbortController().signal,
+      ...createObservabilityContext({ currentSpan: recall as any }),
+    } as any);
+
+    expect(Object.keys(recall.metadata.phasesMs).sort()).toEqual([
+      'buildSystemMessages',
+      'gatewayCheck',
+      'loadContext',
+    ]);
+    expect(recall.children).toEqual([]);
   });
 });
