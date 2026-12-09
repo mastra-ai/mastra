@@ -78,7 +78,7 @@ const pubsub = new RedisStreamsPubSub({
 })
 ```
 
-The client must come from `redis` 6, the version `@mastra/redis-streams` depends on. It can use either protocol version (`RESP: 2` or `RESP: 3`). The pubsub doesn't change the client's options, so the `redis` defaults apply. One of them, `commandOptions.timeout`, rejects a command that waits more than 5 seconds to be sent, for example while the client reconnects. Set `commandOptions: { timeout: undefined }` to keep those commands queued until the connection is back, as the clients the pubsub creates do.
+The client must come from `redis` 6, the version `@mastra/redis-streams` depends on. It can use either protocol version (`RESP: 2` or `RESP: 3`). The pubsub doesn't change the client's options.
 
 ## Constructor parameters
 
@@ -109,14 +109,14 @@ The client must come from `redis` 6, the version `@mastra/redis-streams` depends
     name: 'redisOptions',
     type: 'RedisClientOptions',
     description:
-      "Options passed to the underlying `redis` client for advanced configuration. The client connects with protocol version 3 (RESP3); set `RESP: 2` for a Redis-compatible server or proxy that rejects the `HELLO 3` handshake. One default differs from the `redis` client's own unless you set it: `commandOptions.timeout` is unset, so commands issued while the client reconnects wait for the connection instead of failing after 5 seconds.",
+      'Options passed to the underlying `redis` client for advanced configuration. The client connects with protocol version 3 (RESP3); set `RESP: 2` for a Redis-compatible server or proxy that rejects the `HELLO 3` handshake. See [command timeout](#command-timeout) for `commandOptions.timeout`.',
     isOptional: true,
   },
   {
     name: 'cluster',
     type: 'RedisClusterOptions',
     description:
-      'Connect to a Redis Cluster. Options are passed to `createCluster()` from `redis`, with `commandOptions.timeout` unset as for `redisOptions`. Mutually exclusive with `url`, `redisOptions`, and `client`.',
+      'Connect to a Redis Cluster. Options are passed to `createCluster()` from `redis`. Mutually exclusive with `url`, `redisOptions`, and `client`.',
     isOptional: true,
   },
   {
@@ -284,6 +284,27 @@ When `maxmemory` is set and the policy isn't `noeviction`, `RedisStreamsPubSub` 
 ```bash
 redis-server --maxmemory-policy noeviction
 ```
+
+### Command timeout
+
+The `redis` client rejects a command that waits more than 5 seconds to be sent (`commandOptions.timeout`). Commands wait while the client reconnects, for example during a Redis restart or failover. When Redis stays unreachable for longer than the timeout:
+
+- `publish` retries the command for up to `publishRetryBudgetMs`.
+- `subscribe` and the lease methods reject.
+- An acknowledgement is dropped. With a `group`, the event is delivered again after `reclaimIdleMs`. Without one, it isn't delivered again.
+
+If your Redis can take longer than 5 seconds to come back, raise the timeout. Set it to `undefined` to make commands wait for the connection with no limit.
+
+```typescript
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+
+const pubsub = new RedisStreamsPubSub({
+  url: process.env.REDIS_URL,
+  redisOptions: { commandOptions: { timeout: 30_000 } },
+})
+```
+
+With `cluster`, set `commandOptions` on the cluster options. A `client` you pass keeps the timeout it was created with.
 
 ### Reclaim streams created without a TTL
 

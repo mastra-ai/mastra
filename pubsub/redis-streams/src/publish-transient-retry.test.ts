@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import type { Event } from '@mastra/core/events';
-import { createClient } from 'redis';
 import { afterEach, describe, expect, it } from 'vitest';
 import { makeOutageProxy, makeXaddDropProxy, REDIS_URL, waitFor } from '../test-fixtures/harness';
 import { PublishRetryBudgetExhaustedError, RedisStreamsPubSub } from './index';
@@ -54,9 +53,9 @@ describe('publish retries when the connection drops mid-XADD', () => {
   );
 });
 
-// An injected client keeps node-redis 6's default command timeout, which
-// rejects a command that is still queued when it runs out. The command was
-// never sent, so publish must retry it like any other connection failure.
+// node-redis 6 rejects a command that is still queued when its command timeout
+// (5 s by default) runs out. The command was never sent, so publish must retry
+// it like any other connection failure.
 describe('publish retries when the client times out a queued command', () => {
   const cleanups: Array<() => Promise<unknown>> = [];
 
@@ -68,13 +67,12 @@ describe('publish retries when the client times out a queued command', () => {
     const realUrl = new URL(REDIS_URL);
     const proxy = makeOutageProxy({ host: realUrl.hostname, port: Number(realUrl.port || 6379) });
     cleanups.push(() => proxy.close());
-    const client = createClient({
-      url: `redis://127.0.0.1:${await proxy.listening}`,
-      commandOptions: { timeout: 200 },
-    });
-    client.on('error', () => {});
     const keyPrefix = `publish-timeout-${randomUUID()}`;
-    const publisher = new RedisStreamsPubSub({ client, keyPrefix });
+    const publisher = new RedisStreamsPubSub({
+      url: `redis://127.0.0.1:${await proxy.listening}`,
+      keyPrefix,
+      redisOptions: { commandOptions: { timeout: 200 } },
+    });
     cleanups.push(() => publisher.close());
     const subscriber = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix, blockMs: 50 });
     cleanups.push(() => subscriber.close());
@@ -98,8 +96,9 @@ describe('publish retries when the client times out a queued command', () => {
   }, 30_000);
 });
 
-// node-redis parks commands issued while it reconnects in its offline queue,
-// where they never settle. Publish must still give up once its budget is spent.
+// node-redis parks commands issued while it reconnects in its offline queue
+// for up to its command timeout. Publish must still give up once its own,
+// shorter budget is spent.
 describe('publish gives up when Redis stays down after the drop', () => {
   const cleanups: Array<() => Promise<unknown>> = [];
 
