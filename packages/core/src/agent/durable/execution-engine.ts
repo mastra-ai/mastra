@@ -1183,8 +1183,14 @@ export class DefaultAgentExecutionEngine extends AgentExecutionEngine {
   /** Runs after the workflow is resolved, before its run is created. The default engine needs nothing. */
   async beforeStart(_start: ExecutionStart, _logger: IMastraLogger): Promise<void> {}
 
-  /** Runs after the workflow is resolved, before a suspended run is resumed. The default engine needs nothing. */
-  async beforeResume(_logger: IMastraLogger): Promise<void> {}
+  /**
+   * Runs after the workflow is resolved, before a suspended run is resumed.
+   * Starts this process's workers: a resume in a fresh process (or after
+   * shutdown()) would otherwise publish events nobody consumes and hang.
+   */
+  async beforeResume(logger: IMastraLogger): Promise<void> {
+    await this.ensureEngineWorkersStarted(logger);
+  }
 }
 
 /**
@@ -1399,14 +1405,6 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
       );
     }
     return { sharedExecution, usesRunPubSub: engine === 'default' };
-  }
-
-  /**
-   * Starts this process's workers. A resume in a fresh process (or after
-   * shutdown()) would otherwise publish events nobody consumes and hang.
-   */
-  override async beforeResume(logger: IMastraLogger): Promise<void> {
-    await this.ensureEngineWorkersStarted(logger);
   }
 
   /**
