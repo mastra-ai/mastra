@@ -90,9 +90,9 @@ A sequence names the schema its items follow with `itemSchema`. A typed item fol
 A sequence item's "env" property is not one of its allowed values (type "deploy").
 ```
 
-Property values are strings, numbers, booleans, ISO dates and arrays of strings or numbers. The [`Knowledge` class reference](/reference/knowledge/knowledge-class) lists the limits.
+Schema fields can be strings, numbers, booleans, ISO dates and arrays of strings or numbers. Free-form properties take any plain JSON object. Either way, an item's properties can nest at most 2,500 levels deep and take at most 16 KiB as JSON.
 
-If you remove a schema from config while a sequence still names it, agents can still read and remove that sequence's items, but appends and edits are refused until the schema is back.
+If a sequence names a schema that neither config nor storage declares, agents can still read and remove that sequence's items, but appends and edits are refused until the schema is declared again.
 
 You don't declare sequences in config. Agents and importers create them as they need them, and name a declared schema when they do.
 
@@ -163,7 +163,7 @@ export class DeploysImporter extends KnowledgeImporter({
 
 `externalId` is the source's ID for the item. Writing the same `externalId` again replaces that item. A timeline item needs `occurredAt`, and an importer can set any time, not only a recent one. Call `ctx.items.removeSequenceItem(sequence, externalId)` only when the source says the item is gone.
 
-Sequence items need storage that supports them. On storage without sequences, the run fails before anything is written.
+Sequence items need storage that supports them. On storage without sequences, a sequence item call fails and nothing from it is written. Writes the run already flushed stay.
 
 ## Read and search items
 
@@ -196,7 +196,7 @@ Caused by [[ops:acme#deploys/web-app@01M99BH3AGYKJ92A5BQK8HBFR6]].
 
 Links work both ways. Reading an item returns `links: { in, out }`: the pages and items it links to, and the ones that link to it. Reading a page returns `linkedFromItems`, the items whose bodies link to it. Each list shows up to 20 refs, with a cursor for more. A link to an item that the run can't read doesn't show.
 
-When a page moves or is renamed, Knowledge updates the item links to it.
+When a page moves or is renamed, Knowledge re-resolves the links in items that point to it. It doesn't rewrite item bodies, so a link by the page's old path or name stops resolving until the item is edited.
 
 ## Who can read and write items
 
