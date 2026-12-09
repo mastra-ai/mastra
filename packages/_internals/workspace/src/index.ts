@@ -7,6 +7,7 @@ export {
   normalizeSetupCommands,
   setupMarkerContent,
   setupMarkerCommand,
+  workspaceSetupSteps,
   guardedSetupCommand,
   type GuardedSetupCommandOptions,
   CLONE_FAILED_MARKER_DIR,

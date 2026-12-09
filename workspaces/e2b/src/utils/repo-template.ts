@@ -32,12 +32,11 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
   SETUP_MARKER_PATH,
-  WORKSPACE_SETUP_MARKER_PATH,
   guardedRepoSteps,
   repoHelperInstallCommand,
   repoSetupMarkerPath,
-  setupMarkerCommand,
   setupMarkerContent,
+  workspaceSetupSteps,
 } from '@internal/workspace';
 
 import { Template } from 'e2b';
@@ -631,9 +630,7 @@ function buildRepoTemplateSpec(
   }
   for (const step of [...clones, ...checkouts, ...setups]) template = template.runCmd(step);
   if (isList) {
-    const workspaceCommands = normalizeSetupCommands(identity.workspaceSetupCommand);
-    for (const command of workspaceCommands) template = template.runCmd(command);
-    template = template.runCmd(setupMarkerCommand(setupMarkerContent(workspaceCommands), WORKSPACE_SETUP_MARKER_PATH));
+    for (const step of workspaceSetupSteps(identity.workspaceSetupCommand)) template = template.runCmd(step);
   }
 
   return {

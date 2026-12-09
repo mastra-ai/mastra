@@ -57,6 +57,18 @@ export function setupMarkerCommand(content: string, markerPath: string = SETUP_M
   return `mkdir -p "$(dirname "${markerPath}")" && printf '%s' '${content}' > "${markerPath}"`;
 }
 
+/**
+ * The workspace setup commands as build steps, the last one writing the
+ * workspace marker before it runs. A failing command fails the build, so the
+ * marker is only kept once every command ran. No commands, no steps: sessions
+ * only look for the marker when there is a workspace setup command.
+ */
+export function workspaceSetupSteps(setupCommand: string | readonly string[] | undefined): string[] {
+  const commands = normalizeSetupCommands(setupCommand);
+  const marker = setupMarkerCommand(setupMarkerContent(commands), WORKSPACE_SETUP_MARKER_PATH);
+  return commands.map((command, index) => (index === commands.length - 1 ? `${marker} && ${command}` : command));
+}
+
 /** A clone directory name is one path segment of word characters, dots and dashes, so it never needs quoting. */
 const REPO_DIR_PATTERN = /^[\w.-]+$/;
 
