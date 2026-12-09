@@ -1226,6 +1226,11 @@ describe('createSourceControlTools', () => {
       );
     });
 
+    it('rejects a review that carries the GitLab approval fallback marker', async () => {
+      const body = `## Verdict: approve (approval not recorded)\nReviewed head: ${head}\n\nGitLab refused.\n\n<sub>[Factory session](https://factory.example/s/1)</sub>`;
+      expect(await schemaError({ event: 'approve', body })).toMatch(/source_control_comment_change_request/);
+    });
+
     it('rejects a comment review whose body approves', async () => {
       expect(await schemaError({ event: 'comment', body: 'Verdict: approve\n\nLGTM.' })).toMatch(/event is "comment"/);
     });

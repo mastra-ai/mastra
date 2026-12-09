@@ -26,7 +26,7 @@ import {
   pushRepositoryBranch,
   refreshMergeRequestCheckout,
 } from '../integrations/github/sandbox.js';
-import { isReviewVerdictBody, reviewBodyFormatError } from '../review-body-format.js';
+import { isApprovalFallbackBody, isReviewVerdictBody, reviewBodyFormatError } from '../review-body-format.js';
 import { normalizedVerdictLine } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
@@ -854,6 +854,14 @@ export async function createSourceControlTools({
           if (mismatch) ctx.addIssue({ code: 'custom', path: ['body'], message: mismatch });
           const formatError = reviewBodyFormatError(input.body);
           if (formatError) ctx.addIssue({ code: 'custom', path: ['body'], message: formatError });
+          if (isApprovalFallbackBody(input.body)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: ['body'],
+              message:
+                '"(approval not recorded)" marks the GitLab approval fallback comment; post it with source_control_comment_change_request. A review needs the full verdict template. Nothing was posted.',
+            });
+          }
           const reviewedHead = reviewedHeadFromBody(input.body);
           if (reviewedHead === null) {
             ctx.addIssue({

@@ -18,12 +18,22 @@ const FINDING_TYPES = [
   'Merge conflict',
   'Verification',
 ];
-const BARE_ISSUE_REFERENCE = /(?:^|[\s(])#\d+\b/;
-const LINKED_LOCATION = /^\[[^\]]+\]\(https?:\/\/\S+\)$/;
+const BARE_ISSUE_REFERENCE = /(?<![\w/&#`])#\d+\b/;
+const LINKED_LOCATION = /^\[(?:`[^`]+`|[^\]`]+)\]\(https?:\/\/\S+\)$/;
 const FOOTER = /^<sub>\[Factory session\]\(\S+\).*<\/sub>$/;
 const BARE_REFERENCE_PROBLEM =
   'Name findings by subject and file:line, never by "#n": GitHub turns "#n" into an issue link.';
 const FOOTER_PROBLEM = 'End with the session footer "<sub>[Factory session](<sessionUrl>)…</sub>" as the last line.';
+
+/** True when a verdict body is the GitLab approval fallback comment, which only the comment tool may post. */
+export function isApprovalFallbackBody(body: string | undefined): boolean {
+  return /^## Verdict: approve \(approval not recorded\)$/.test(
+    (body ?? '')
+      .split('\n')
+      .map(line => line.trim())
+      .filter(line => line.length > 0 && !ACTOR_ATTRIBUTION_LINE.test(line))[0] ?? '',
+  );
+}
 
 /** True when a review or comment body opens with a `Verdict:` line, so it is a Factory review verdict. */
 export function isReviewVerdictBody(body: string | undefined): boolean {

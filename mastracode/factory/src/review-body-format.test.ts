@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { isReviewVerdictBody, reviewBodyFormatError, reviewBodyFormatProblems } from './review-body-format.js';
+import {
+  isApprovalFallbackBody,
+  isReviewVerdictBody,
+  reviewBodyFormatError,
+  reviewBodyFormatProblems,
+} from './review-body-format.js';
 
 const head = 'cd1e5903851234567890abcdef1234567890abcd';
 const footer =
@@ -125,10 +130,37 @@ describe('reviewBodyFormatProblems', () => {
     expect(reviewBodyFormatProblems(shuffled).join('\n')).toMatch(/collapsed "<details>" block/);
   });
 
+  it('accepts a code-span Where label that contains brackets', () => {
+    expect(
+      reviewBodyFormatProblems(
+        requestChanges.replace(
+          /\[a\.test\.ts:9\]\([^)]*\)/,
+          '[`[serverId]/index.tsx:42`](https://github.com/o/r/blob/x/src/%5BserverId%5D/index.tsx#L42)',
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it('rejects quoted and punctuated issue references but not code spans or URL anchors', () => {
+    for (const text of ['See "#123".', 'See [#123].', 'Fixes:#123.']) {
+      expect(reviewBodyFormatProblems(approve.replace('Looks right.', text)).join('\n')).toMatch(/"#n"/);
+    }
+    expect(reviewBodyFormatProblems(approve.replace('Looks right.', 'Escapes `#123` correctly.'))).toEqual([]);
+  });
+
   it('rejects bare issue references', () => {
     expect(reviewBodyFormatProblems(approve.replace('Looks right.', 'Fixes the bug from #123.')).join('\n')).toMatch(
       /"#n"/,
     );
+  });
+});
+
+describe('isApprovalFallbackBody', () => {
+  it('recognizes only the approve fallback marker', () => {
+    expect(isApprovalFallbackBody(`## Verdict: approve (approval not recorded)\nReviewed head: ${head}`)).toBe(true);
+    expect(isApprovalFallbackBody(`> Opened by @alice\n## Verdict: approve (approval not recorded)`)).toBe(true);
+    expect(isApprovalFallbackBody(approve)).toBe(false);
+    expect(isApprovalFallbackBody(undefined)).toBe(false);
   });
 });
 
