@@ -829,6 +829,48 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
     const viewer = pinnedFactory(() => Response.json({ organizations: [{ id: 'org_pinned', role: 'viewer' }] }));
     expect((await viewer.request('POST')).status).toBe(403);
   });
+
+  it("gives a Platform key what its scope grants, though Platform's verify calls every key a member", async () => {
+    const keyFactory = (permissions: string[]) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (!url.endsWith('/auth/verify')) return new Response(null, { status: 404 });
+          return Response.json({
+            user: { id: 'key_1', email: null, firstName: 'CI', lastName: null },
+            organizationId: 'org_1',
+            authType: 'api-key',
+            role: 'member',
+            permissions,
+            permissionsScoped: true,
+            memberOrgIds: ['org_1'],
+            apiKey: { id: 'key_1', scope: { projects: '*', permissions } },
+          });
+        }),
+      );
+      const app = new Hono();
+      mountFactoryAuth(app, { provider: new MastraAuthStudio({ sharedApiUrl: 'http://localhost:3010/v1' }) });
+      app.patch('/web/factory/projects/p1', c => c.json({ ok: true }));
+      app.post('/web/factory/projects/p1/work-items', c => c.json({ ok: true }));
+      return (method: string, path: string) =>
+        app.request(path, { method, headers: { Accept: 'application/json', Authorization: 'Bearer sk_factory' } });
+    };
+
+    const adminKey = keyFactory(['factory:read', 'factory:write', 'factory:admin']);
+    expect((await adminKey('PATCH', '/web/factory/projects/p1')).status).toBe(200);
+
+    const writeKey = keyFactory(['factory:read', 'factory:write']);
+    const refused = await writeKey('PATCH', '/web/factory/projects/p1');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: 'organization_admin_required' });
+    expect((await writeKey('POST', '/web/factory/projects/p1/work-items')).status).toBe(200);
+
+    const readKey = keyFactory(['factory:read']);
+    expect(await (await readKey('POST', '/web/factory/projects/p1/work-items')).json()).toMatchObject({
+      error: 'read_only',
+    });
+  });
 });
 
 describe('mountFactoryAuth /auth routes (enabled)', () => {

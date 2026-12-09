@@ -3093,22 +3093,22 @@ describe('MastraFactory.prepare', () => {
     expect(await elsewhere.json()).toEqual({ error: 'forbidden' });
   });
 
-  it("keeps the Factory's settings to admins and their factory:write keys, and its work to everyone who writes", async () => {
+  it("keeps the Factory's settings to admins and factory:admin keys, and its work to everyone who writes", async () => {
     const users: Record<string, object> = {
       member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
       admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
       owner: { id: 'user_o', organizationId: 'org_1', role: 'owner' },
-      // A key can't do more than the person who made it.
+      // A key gets what its scope grants, whatever role it reports.
       adminKey: {
         id: 'key_a',
         organizationId: 'org_1',
-        role: 'admin',
-        apiKey: { scope: { permissions: ['factory:write'] } },
-      },
-      memberKey: {
-        id: 'key_m',
-        organizationId: 'org_1',
         role: 'member',
+        apiKey: { scope: { permissions: ['factory:admin'] } },
+      },
+      writeKey: {
+        id: 'key_w',
+        organizationId: 'org_1',
+        role: 'admin',
         apiKey: { scope: { permissions: ['factory:write'] } },
       },
     };
@@ -3136,7 +3136,7 @@ describe('MastraFactory.prepare', () => {
     ];
 
     for (const [method, path, body] of settings) {
-      for (const token of ['member', 'memberKey']) {
+      for (const token of ['member', 'writeKey']) {
         const refused = await call(token, method, path, body);
         expect(refused.status, `${token} ${method} ${path}`).toBe(403);
         expect(await refused.json()).toEqual({
@@ -3149,7 +3149,7 @@ describe('MastraFactory.prepare', () => {
       }
     }
     // Working in the Factory needs no admin.
-    for (const token of ['member', 'memberKey']) {
+    for (const token of ['member', 'writeKey']) {
       expect((await call(token, 'POST', '/web/factory/projects/p1/work-items', { title: 'x' })).status).not.toBe(403);
     }
   });
