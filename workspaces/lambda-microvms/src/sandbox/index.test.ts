@@ -1120,6 +1120,20 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
 });
 
 describe('LambdaMicrovmSandbox configuration', () => {
+  it('refuses a workspace mount path that shares, sits inside or holds a volume path', async () => {
+    const sandbox = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/workspace' }] });
+    const s3 = {
+      id: 'fs-1',
+      name: 'TestFS',
+      provider: 's3',
+      status: 'ready',
+      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+    } as never;
+    for (const at of ['/mnt/workspace', '/mnt/workspace/data', '/mnt']) {
+      await expect(sandbox.mount(s3, at)).rejects.toThrow(`${at} overlaps the volume at /mnt/workspace`);
+    }
+  });
+
   it('refuses auto-resume with volumes or workspace mounts, whose checks after a resume AWS would skip', async () => {
     const idlePolicy = { autoResumeEnabled: true };
     expect(() => make({ idlePolicy, volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }] })).toThrow(

@@ -97,6 +97,9 @@ interface Logger {
  * the VM's role), so a process that adopts the VM with the other source remounts rather than keep a mount that reads a
  * profile it never renews; the credentials' values are left out, so a renewal never remounts.
  */
+/** Whether two mount paths are the same, or one is inside the other. */
+export const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+
 const keyOf = (v: LambdaMicrovmVolume, region: string, source: 'profile' | 'role') =>
   [v.fileSystemId, v.accessPointId ?? '', v.readOnly ? 'ro' : 'rw', v.region ?? region, source].join('|');
 
@@ -120,8 +123,17 @@ export class S3FilesVolumes {
       /** How long the VM may sit idle (unrenewed) before AWS suspends it: credentials must outlast it. */
       idleMs: number;
       logger: Logger;
+      /** The workspace's own mount paths, which no volume may share or sit inside or around. */
+      reserved?: () => string[];
     },
   ) {}
+
+  #paths: string[] = [];
+
+  /** The volume mount paths, as given (a static list) or as last listed (a function). */
+  get paths(): string[] {
+    return Array.isArray(this.opts.volumes) ? this.opts.volumes.map(v => v.mountPath) : this.#paths;
+  }
 
   /** How many volumes the last start mounted. */
   get count(): number {
@@ -170,8 +182,11 @@ export class S3FilesVolumes {
       const nested = [...paths].find(p => x.mountPath.startsWith(`${p}/`) || p.startsWith(`${x.mountPath}/`));
       if (nested)
         throw new VolumeMountError(`Volumes at ${nested} and ${x.mountPath} overlap: one is inside the other`);
+      const mount = this.opts.reserved?.().find(p => overlaps(p, x.mountPath));
+      if (mount) throw new VolumeMountError(`The volume at ${x.mountPath} overlaps the workspace mount at ${mount}`);
       paths.add(x.mountPath);
     }
+    this.#paths = [...paths];
     return v;
   }
 

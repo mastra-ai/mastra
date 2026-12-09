@@ -58,7 +58,7 @@ import { LambdaMicrovmProcessManager } from './process-manager';
 import { InMemoryMicrovmRegistry, registryForStorage } from './registry';
 import type { MicrovmRecord, MicrovmRegistry } from './registry';
 import { runInVm } from './vm-command';
-import { S3FilesVolumes, VolumesRemovedError } from './volumes';
+import { S3FilesVolumes, VolumesRemovedError, overlaps } from './volumes';
 import type { LambdaMicrovmVolumeCredentials, LambdaMicrovmVolumes } from './volumes';
 
 /** Allowlist pattern for mount paths: absolute path with safe characters only. */
@@ -364,6 +364,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         credentials: options.volumeCredentials,
         region: () => this.client.config.region(),
         idleMs: (this.idle.maxIdleDurationSeconds ?? DEFAULT_MAX_IDLE_SECONDS) * 1000,
+        reserved: () => [...this.mounts.entries.keys()],
         logger: { debug: (m, ...a) => this.logger.debug(m, ...a), warn: (m, ...a) => this.logger.warn(m, ...a) },
       });
     }
@@ -1147,6 +1148,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    */
   async mount(filesystem: WorkspaceFilesystem, mountPath: string): Promise<MountResult> {
     validateMountPath(mountPath);
+    const volume = this.#volumes?.paths.find(p => overlaps(p, mountPath));
+    if (volume) throw new Error(`Invalid mount path: ${mountPath} overlaps the volume at ${volume}.`);
     if (this.idle.autoResumeEnabled) {
       throw new Error(
         `Sandbox ${this.id}: idlePolicy.autoResumeEnabled can't be used with workspace mounts: AWS would resume the VM without the sandbox checking its mounts`,

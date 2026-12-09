@@ -192,6 +192,29 @@ describe('S3FilesVolumes', () => {
     await expect(volumes([workspace]).apply(fakeVm({ tool: false }).run)).rejects.toThrow(/amazon-efs-utils 4\.0\.0/);
   });
 
+  it('refuses a volume that shares, sits inside or holds a workspace mount path, and allows one beside it', async () => {
+    for (const reservedPath of ['/mnt/workspace', '/mnt/workspace/data', '/mnt']) {
+      const vm = fakeVm();
+      const v = new S3FilesVolumes({
+        volumes: async () => [workspace],
+        region: async () => 'us-east-1',
+        idleMs: 300_000,
+        logger: quiet,
+        reserved: () => [reservedPath],
+      });
+      await expect(v.apply(vm.run)).rejects.toThrow(`overlaps the workspace mount at ${reservedPath}`);
+      expect(vm.mounted.size).toBe(0);
+    }
+    const beside = new S3FilesVolumes({
+      volumes: [workspace],
+      region: async () => 'us-east-1',
+      idleMs: 300_000,
+      logger: quiet,
+      reserved: () => ['/mnt/workspace-other'],
+    });
+    expect(await beside.apply(fakeVm().run)).toEqual({ removed: [] });
+  });
+
   it('refuses unsafe ids and paths before running anything', async () => {
     const vm = fakeVm();
     await expect(volumes([{ ...workspace, mountPath: '/mnt/$(reboot)' }]).apply(vm.run)).rejects.toBeInstanceOf(
