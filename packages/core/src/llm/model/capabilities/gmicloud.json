@@ -36,27 +36,22 @@
     "zai-org/GLM-5.2-FP8"
   ],
   "reasoning": {
-    "Qwen/Qwen3.8-Max": [
+    "openai/gpt-5.5": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
-    "Qwen/Qwen3.8-Flash": [
+    "anthropic/claude-opus-4.7": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "anthropic/claude-opus-4.8": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "anthropic/claude-sonnet-4.6": [
-      {
-        "type": "budget_tokens",
-        "min": 1024,
-        "max": 63999
       }
     ],
     "anthropic/claude-opus-4.6": [
@@ -66,10 +61,17 @@
         "max": 127999
       }
     ],
-    "anthropic/claude-opus-4.7": [
+    "anthropic/claude-sonnet-4.6": [
+      {
+        "type": "budget_tokens",
+        "min": 1024,
+        "max": 63999
+      }
+    ],
+    "zai-org/GLM-5.2-FP8": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "values": ["high", "max"]
       }
     ],
     "MiniMaxAI/MiniMax-M3": [
@@ -77,16 +79,14 @@
         "type": "toggle"
       }
     ],
-    "openai/gpt-5.5": [
+    "Qwen/Qwen3.8-Max": [
       {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
+        "type": "toggle"
       }
     ],
-    "zai-org/GLM-5.2-FP8": [
+    "Qwen/Qwen3.8-Flash": [
       {
-        "type": "effort",
-        "values": ["high", "max"]
+        "type": "toggle"
       }
     ]
   }

@@ -36,6 +36,11 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "deepseek/deepseek-v3.1": [
+      {
+        "type": "toggle"
+      }
+    ],
     "deepseek/deepseek-v3.2": [
       {
         "type": "toggle"
@@ -50,20 +55,12 @@
         "values": ["high", "max"]
       }
     ],
-    "deepseek/deepseek-v3.1": [
+    "qwen/qwen3.5-397b-a17b": [
       {
         "type": "toggle"
       }
     ],
-    "moonshotai/kimi-k2.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "moonshotai/kimi-k3": [
-      {
-        "type": "toggle"
-      },
+    "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -80,10 +77,9 @@
         "type": "toggle"
       }
     ],
-    "z-ai/glm-5.3-flash": [
+    "z-ai/glm-5.1": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       }
     ],
     "z-ai/glm-5.2": [
@@ -92,14 +88,18 @@
         "values": ["high", "max"]
       }
     ],
-    "z-ai/glm-5.1": [
+    "moonshotai/kimi-k2.6": [
       {
         "type": "toggle"
       }
     ],
-    "qwen/qwen3.5-397b-a17b": [
+    "moonshotai/kimi-k3": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

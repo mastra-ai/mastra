@@ -14,7 +14,7 @@ import type { Context } from 'hono';
 import { BoardWriteError, BoardWrites, issueMessage } from '../boards/board-writes.js';
 
 import type { BoardWriter, BoardWritesDeps } from '../boards/board-writes.js';
-import { codeBehaviourOf } from '../boards/stored-board.js';
+import { codeBehaviourOf, grantedTools } from '../boards/stored-board.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { StoredBoardScope, StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -109,7 +109,11 @@ export class BoardRoutes extends Route<BoardRoutesDeps> {
           key: row.key,
           name: row.name,
           description: row.description,
-          phases: row.phases.map(({ position: _position, ...phase }) => phase),
+          // Retired phase tools stay on the stored row for board migrations only.
+          phases: row.phases.map(({ position: _position, tools, ...phase }) => {
+            const granted = grantedTools(tools);
+            return granted ? { ...phase, tools: granted } : phase;
+          }),
           revision: row.revision,
           source: details?.source ?? 'stored',
           editable: true,

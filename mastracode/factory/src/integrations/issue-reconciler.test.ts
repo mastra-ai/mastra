@@ -463,7 +463,10 @@ describe('issue reconcilers', () => {
     expect(update).not.toHaveBeenCalled();
     const decisions = await setup.workItems.listDeferredDecisions('org-1', setup.project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', stage: 'canceled' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'canceled' },
+    });
   });
 
   it('adopts a missing label snapshot without replaying policy', async () => {
@@ -800,7 +803,12 @@ describe('issue reconcilers', () => {
       await expect(reconcile?.()).resolves.toMatchObject({ checked: 1, closed: 1, updated: 0 });
       const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
       expect(decisions).toHaveLength(1);
-      if (mode === 'default') expect(decisions[0]?.decision).toMatchObject({ type: 'transition', stage: 'canceled' });
+      if (mode === 'default') {
+        expect(decisions[0]?.decision).toMatchObject({
+          type: 'routeEvent',
+          event: { type: 'work_item.closed', reason: 'canceled' },
+        });
+      }
       if (mode === 'replacement') {
         expect(replacement).toHaveBeenCalledOnce();
         expect(decisions[0]?.decision).toMatchObject({ type: 'notify', title: 'Closed issue' });

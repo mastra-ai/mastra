@@ -11,14 +11,7 @@ import {
   reconcileIntakeOrder,
   routeEventsProblem,
 } from '@internal/factory-contract';
-import type {
-  ArrivalKind,
-  RouteArrivals,
-  RouteEvent,
-  RuleGroup,
-  FactoryPhaseTool,
-  PhaseModel,
-} from '@internal/factory-contract';
+import type { ArrivalKind, RouteArrivals, RouteEvent, RuleGroup, PhaseModel } from '@internal/factory-contract';
 
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
@@ -69,6 +62,10 @@ export interface StoredPhaseExitTool {
   id: string;
   autoApprove?: boolean;
   autoApproveWhen?: RuleGroup;
+  /** The outcome an approved call reports. */
+  approved?: string;
+  /** The outcome a refused call reports; unset keeps the card in the phase. */
+  refused?: string;
 }
 
 /** A phase as it is written. `key` is the stage id cards sit in. */
@@ -83,8 +80,11 @@ export interface StoredPhaseInput {
   autoStart?: boolean;
   autoStartWhen?: RuleGroup | null;
   exitTool?: StoredPhaseExitTool | null;
-  /** Factory tools the phase grants the session working the card there. */
-  tools?: FactoryPhaseTool[] | null;
+  /**
+   * On a working phase, the restricted tools its sessions may call. A row stored before reviews
+   * ended with outcomes may still name the retired review tools until board migrations rewrite it.
+   */
+  tools?: string[] | null;
   /** On a working phase, the outcomes its session may report; unset means one per next phase. */
   outcomes?: StoredPhaseOutcome[] | null;
 }
@@ -115,7 +115,8 @@ export interface StoredPhaseRecord {
   autoStart: boolean;
   autoStartWhen: RuleGroup | null;
   exitTool: StoredPhaseExitTool | null;
-  tools: FactoryPhaseTool[] | null;
+  /** The restricted tools the phase grants; absent when it grants none. */
+  tools?: string[];
   outcomes: StoredPhaseOutcome[] | null;
 }
 
@@ -375,7 +376,7 @@ interface PhaseRow extends Record<string, unknown> {
   auto_start: boolean;
   auto_start_when: RuleGroup | null;
   exit_tool: StoredPhaseExitTool | null;
-  tools: FactoryPhaseTool[] | null;
+  tools: string[] | null;
   outcomes?: StoredPhaseOutcome[] | null;
 }
 
@@ -503,7 +504,7 @@ function toPhaseRecord(row: PhaseRow): StoredPhaseRecord {
     exitTool: row.exit_tool?.autoApproveWhen
       ? { ...row.exit_tool, autoApproveWhen: currentRuleGroup(row.exit_tool.autoApproveWhen) }
       : row.exit_tool,
-    tools: row.tools ?? null,
+    ...(row.tools?.length ? { tools: row.tools } : {}),
     outcomes: row.outcomes ?? null,
   };
 }

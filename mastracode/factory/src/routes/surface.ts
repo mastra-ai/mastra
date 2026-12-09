@@ -20,7 +20,7 @@ import type { FactorySandbox } from '@mastra/core/workspace';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
-  boardFlow,
+  pullRequestReviewPhase,
   boardForWorkItem,
   hasPullRequest,
   isPullRequestReviewPhase,
@@ -340,9 +340,9 @@ function reviewBranch(
  * the old `plan` role plans.
  */
 function restingExitLane(board: InstalledBoard | undefined, role: string, hasPullRequest: boolean): string | undefined {
-  const pullRequestReview = boardFlow(board).pullRequestReview;
+  const pullRequestReview = pullRequestReviewPhase(board);
   if (hasPullRequest && role === REVIEW_CONTEXT && pullRequestReview) return pullRequestReview;
-  return workLaneForRole(board, role) ?? board?.phaseForRole(role);
+  return workLaneForRole(board, role) ?? board?.phaseForContext(role);
 }
 
 /** What the autonomous start reads to decide who a phase session runs as. */
@@ -970,6 +970,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
         sessions: sourceControlSessions,
         controller: deps.controller,
         ...(deps.factoryReady ? { workItems: deps.domains.workItems } : {}),
+        ...(deps.sandbox ? { sandbox: deps.sandbox } : {}),
+        projects: deps.domains.projects,
       },
     }),
     ...new ConfigRoutes({

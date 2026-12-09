@@ -1,5 +1,12 @@
 # @internal/test-utils
 
+## 0.0.90
+
+### Patch Changes
+
+- Updated dependencies:
+  - @internal/ai-sdk-v5@0.0.101
+
 ## 0.0.89
 
 ### Patch Changes
