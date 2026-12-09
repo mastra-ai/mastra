@@ -24,8 +24,16 @@ export type TokenCounterModelContext = {
   modelId?: string;
 };
 
+export type TokenCountingApiKeys = {
+  openai?: string;
+  anthropic?: string;
+  google?: string;
+};
+
 type TokenCounterOptions = {
   model?: string | TokenCounterModelContext;
+  /** Keys for provider token-count endpoints. A key set here is used instead of the provider's env var. */
+  apiKeys?: TokenCountingApiKeys;
 };
 
 type ImageTokenDetail = 'low' | 'high' | 'auto';
@@ -396,10 +404,11 @@ const modelContextStorage = new AsyncLocalStorage<ReadonlyMap<TokenCounter, Pars
 const PROVIDER_PREFIXED_GATEWAYS = new Set(['mastra', 'openrouter']);
 
 /**
- * `gateway` is set when the provider was read from behind a gateway prefix. Local estimates use the
- * real provider; provider count endpoints are never called, since the user routed through the gateway.
+ * `gateway` is set when the model does not call its provider's own API: it was read from behind a
+ * gateway prefix, routes through a gateway, or uses a custom endpoint. Local estimates use the real
+ * provider; provider count endpoints are never called, since the user routed elsewhere.
  */
-type ParsedModelContext = TokenCounterModelContext & { gateway?: string };
+type ParsedModelContext = TokenCounterModelContext & { gateway?: string; model?: object };
 
 function unwrapGatewayProvider(context: TokenCounterModelContext): ParsedModelContext {
   const { provider, modelId } = context;
@@ -430,16 +439,41 @@ function readRouterGatewayId(model: object): string | undefined {
   return undefined;
 }
 
+/**
+ * A model router instance (or OM's actor context holding one under `model`) reports whether it calls
+ * its provider's own API. False for a custom `url`, a `<PROVIDER>_BASE_URL` or a custom gateway.
+ */
+function readRouterCallsProviderDirectly(model: object): boolean | undefined {
+  for (const candidate of [model, (model as { model?: unknown }).model]) {
+    if (typeof candidate !== 'object' || candidate === null) continue;
+    const callsDirectly = (candidate as { _callsProviderDirectly?: unknown })._callsProviderDirectly;
+    if (typeof callsDirectly === 'function') return Boolean(callsDirectly.call(candidate));
+  }
+  return undefined;
+}
+
+// Marks a model routed to a custom endpoint, so no provider count endpoint is called for it.
+const CUSTOM_ENDPOINT_GATEWAY = 'custom-endpoint';
+
+/** The `<PROVIDER>_BASE_URL` override the model router would send this provider's calls to. */
+function readProviderBaseUrlOverride(provider: string): string | undefined {
+  return process.env[`${provider.toUpperCase().replace(/-/g, '_')}_BASE_URL`] || undefined;
+}
+
 function parseModelContext(model?: string | TokenCounterModelContext): ParsedModelContext | undefined {
   if (!model) return undefined;
   if (typeof model === 'object') {
     if (!model.provider && !model.modelId) return undefined;
     const context = unwrapGatewayProvider({ provider: model.provider, modelId: model.modelId });
+    if (context.gateway) return context;
     const gatewayId = readRouterGatewayId(model)?.toLowerCase();
-    if (!context.gateway && gatewayId && gatewayId !== DIRECT_PROVIDER_GATEWAY_ID) {
+    if (gatewayId && gatewayId !== DIRECT_PROVIDER_GATEWAY_ID) {
       return { ...context, gateway: gatewayId };
     }
-    return context;
+    if (readRouterCallsProviderDirectly(model) === false) {
+      return { ...context, gateway: CUSTOM_ENDPOINT_GATEWAY };
+    }
+    return findProviderApiKeyResolver(model) ? { ...context, model } : context;
   }
 
   const slashIndex = model.indexOf('/');
@@ -1037,6 +1071,45 @@ function estimateGoogleImageTokens(
   };
 }
 
+function nonBlank(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+type ProviderApiKeyResolver = { _resolveProviderApiKey(): Promise<string | undefined> };
+
+/** The Mastra router model behind `model` (itself, or the one it wraps), when it can report its provider key. */
+function findProviderApiKeyResolver(model: object): ProviderApiKeyResolver | undefined {
+  for (const candidate of [model, (model as { model?: unknown }).model]) {
+    if (
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      typeof (candidate as Partial<ProviderApiKeyResolver>)._resolveProviderApiKey === 'function'
+    ) {
+      return candidate as ProviderApiKeyResolver;
+    }
+  }
+  return undefined;
+}
+
+/** The key the main model calls its provider with, when it is a Mastra router model. */
+async function resolveModelApiKey(model: object | undefined): Promise<string | undefined> {
+  const resolver = model ? findProviderApiKeyResolver(model) : undefined;
+  return resolver ? nonBlank(await resolver._resolveProviderApiKey()) : undefined;
+}
+
+/** Configured key, then the main model's own key, then the provider's env var. */
+async function resolveCountApiKey(
+  provider: string,
+  apiKeys: TokenCountingApiKeys | undefined,
+  model: object | undefined,
+): Promise<string | undefined> {
+  return (
+    nonBlank(apiKeys?.[provider as keyof TokenCountingApiKeys]) ??
+    (await resolveModelApiKey(model)) ??
+    getProviderApiKey(provider)
+  );
+}
+
 function getProviderApiKey(provider: string): string | undefined {
   for (const envVar of PROVIDER_API_KEY_ENV_VARS[provider] ?? []) {
     const value = process.env[envVar];
@@ -1252,8 +1325,11 @@ function toGooglePart(part: CacheablePart): Record<string, unknown> | undefined 
   return { inlineData: { mimeType, data: base64 } };
 }
 
-async function fetchOpenAIAttachmentTokenEstimate(modelId: string, part: CacheablePart): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('openai');
+async function fetchOpenAIAttachmentTokenEstimate(
+  modelId: string,
+  part: CacheablePart,
+  apiKey: string | undefined,
+): Promise<number | undefined> {
   const inputPart = toOpenAIInputPart(part);
   if (!apiKey || !inputPart) return undefined;
 
@@ -1288,8 +1364,8 @@ async function fetchOpenAIAttachmentTokenEstimate(modelId: string, part: Cacheab
 async function fetchAnthropicAttachmentTokenEstimate(
   modelId: string,
   part: CacheablePart,
+  apiKey: string | undefined,
 ): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('anthropic');
   const contentPart = toAnthropicContentPart(part);
   if (!apiKey || !contentPart) return undefined;
 
@@ -1317,8 +1393,11 @@ async function fetchAnthropicAttachmentTokenEstimate(
   }
 }
 
-async function fetchGoogleAttachmentTokenEstimate(modelId: string, part: CacheablePart): Promise<number | undefined> {
-  const apiKey = getProviderApiKey('google');
+async function fetchGoogleAttachmentTokenEstimate(
+  modelId: string,
+  part: CacheablePart,
+  apiKey: string | undefined,
+): Promise<number | undefined> {
   const googlePart = toGooglePart(part);
   if (!apiKey || !googlePart) return undefined;
 
@@ -1360,6 +1439,7 @@ export class TokenCounter {
       : `v${TOKEN_ESTIMATE_CACHE_VERSION}:custom`;
   }
   private readonly defaultModelContext?: ParsedModelContext;
+  private readonly apiKeys?: TokenCountingApiKeys;
   private readonly inFlightAttachmentCounts = new Map<string, Promise<number | undefined>>();
   private readonly multimodalToolResultCounts = new WeakMap<object, { resultKey: string; tokens: number }>();
 
@@ -1371,6 +1451,7 @@ export class TokenCounter {
 
   constructor(options?: TokenCounterOptions) {
     this.defaultModelContext = parseModelContext(options?.model);
+    this.apiKeys = options?.apiKeys;
   }
 
   runWithModelContext<T>(model: string | TokenCounterModelContext | undefined, fn: () => T): T {
@@ -1773,18 +1854,22 @@ export class TokenCounter {
     const provider = resolveProviderId(modelContext);
     const modelId = modelContext?.modelId;
     if (modelContext?.gateway || !provider || !modelId) return undefined;
+    // A router model answers this itself (parseModelContext); string IDs and plain
+    // { provider, modelId } contexts carry no router, so read the override here, at count time.
+    if (!modelContext.model && readProviderBaseUrlOverride(provider)) return undefined;
 
     try {
+      const apiKey = await resolveCountApiKey(provider, this.apiKeys, modelContext?.model);
       if (provider === 'openai') {
-        return await fetchOpenAIAttachmentTokenEstimate(modelId, part);
+        return await fetchOpenAIAttachmentTokenEstimate(modelId, part, apiKey);
       }
 
       if (provider === 'google') {
-        return await fetchGoogleAttachmentTokenEstimate(modelId, part);
+        return await fetchGoogleAttachmentTokenEstimate(modelId, part, apiKey);
       }
 
       if (provider === 'anthropic') {
-        return await fetchAnthropicAttachmentTokenEstimate(modelId, part);
+        return await fetchAnthropicAttachmentTokenEstimate(modelId, part, apiKey);
       }
     } catch {
       return undefined;
