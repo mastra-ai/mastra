@@ -163,7 +163,7 @@ export class DeploysImporter extends KnowledgeImporter({
 
 `externalId` is the source's ID for the item. Writing the same `externalId` again replaces that item. A timeline item needs `occurredAt`, and an importer can set any time, not only a recent one. Call `ctx.items.removeSequenceItem(sequence, externalId)` only when the source says the item is gone.
 
-Sequence items need storage that supports them. On storage without sequences, a sequence item call fails and nothing from it is written. Writes the run already flushed stay.
+Sequence items need storage that supports them. On storage without sequences, a sequence item call fails without writing anything. Writes the run already flushed stay.
 
 ## Read and search items
 
