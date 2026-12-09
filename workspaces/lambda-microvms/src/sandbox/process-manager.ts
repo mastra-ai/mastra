@@ -276,6 +276,8 @@ export interface LambdaMicrovmProcessManagerOptions {
 
 export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMicrovmSandbox> {
   readonly defaultTimeout: number;
+  /** sandboxd's id for the process each pid last named here, so a dismissed pid leaves out only that record. */
+  readonly #refs = new Map<string, string>();
 
   constructor({ defaultTimeout = DEFAULT_COMMAND_TIMEOUT_MS, ...options }: LambdaMicrovmProcessManagerOptions = {}) {
     super(options);
@@ -315,15 +317,16 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
       ? [options.originalInvocation.command, ...options.originalInvocation.args].join(' ')
       : command;
     this._tracked.set(started.pid, handle);
+    this.#refs.set(started.pid, started.id);
     return handle;
   }
 
   override async list(): Promise<ProcessInfo[]> {
     const listed = await (await this.sandbox.endpoint()).json<SandboxdProcess[]>('/v1/processes');
-    // Core's get() dismisses an exited process once it is read, without release(): leave those out. A running one with
-    // that pid is another process.
+    // Core's get() dismisses an exited process once it is read, without release(): leave out the record it read. Another
+    // record with that pid (the OS reused it) is a different process, and stays.
     return listed
-      .filter(p => p.running || !this._dismissed.has(p.pid))
+      .filter(p => !(this._dismissed.has(p.pid) && this.#refs.get(p.pid) === p.id))
       .map(({ pid, command, running, exitCode }) => ({
         pid,
         command,
@@ -361,6 +364,7 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     const handle = new LambdaMicrovmProcessHandle(pid, known.id, endpoint, undefined);
     handle.command = known.command;
     this._tracked.set(pid, handle);
+    this.#refs.set(pid, known.id);
     return handle;
   }
 

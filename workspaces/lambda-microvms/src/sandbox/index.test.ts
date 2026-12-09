@@ -169,6 +169,18 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     expect((await sandbox.processes.list()).map(p => p.pid)).not.toContain(h.pid);
   });
 
+  it('keeps listing a finished process whose pid was dismissed for another process', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('echo done');
+    await h.wait();
+    await until(() => h.exitCode !== undefined);
+    // As when the OS reuses a pid that core dismissed for an earlier process: this record is another process.
+    const other = make();
+    await other.start();
+    other.processes['_dismissed'].add(h.pid);
+    expect((await other.processes.list()).map(p => p.pid)).toContain(h.pid);
+  });
+
   it('finds a process again by pid from a new manager, and lists it', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('echo out; sleep 30');
