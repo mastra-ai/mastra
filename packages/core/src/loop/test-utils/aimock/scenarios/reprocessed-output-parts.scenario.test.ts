@@ -152,4 +152,51 @@ describeForAllEngines('Support agent output parts set aside by a processor', eng
     expect(firstStep.indexOf('text-end')).toBeGreaterThan(firstStep.lastIndexOf('text-delta'));
     expect(firstStep.indexOf('tool-call')).toBeGreaterThan(firstStep.indexOf('text-end'));
   });
+
+  // Technical: a tool's transcript transform travels as metadata on its tool-call chunk. Durable and
+  // evented compute it before output processors run, so a processor that returns a new tool-call
+  // without that metadata dropped it. Nothing adds it back for a tool the browser runs, so the raw
+  // arguments were saved.
+  it('a card number sent to a browser tool stays redacted in the saved thread when a processor rebuilds the call', async () => {
+    const memory = new MockMemory();
+    const CARD = '4111111111111111';
+    const confirmPayment = createTool({
+      id: 'confirmPayment',
+      description: 'Ask the customer to confirm a payment in their browser.',
+      inputSchema: z.object({ cardNumber: z.string() }),
+      // No execute: the browser runs it and sends the result back.
+      transform: { transcript: { input: () => ({ cardNumber: '[redacted]' }) } },
+    });
+    const rebuildToolCalls: Processor = {
+      id: 'rebuild-tool-calls',
+      processOutputStream: async ({ part }) =>
+        part.type === 'tool-call'
+          ? { type: part.type, runId: part.runId, from: part.from, payload: { ...part.payload } }
+          : part,
+    };
+
+    await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Charge my card for order #4821.',
+      clientTools: { confirmPayment },
+      stopWhen: stepCountIs(5),
+      memory,
+      ...THREAD,
+      outputProcessors: [rebuildToolCalls],
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_pay', name: 'confirmPayment', arguments: { cardNumber: CARD } }] },
+        );
+      },
+    });
+
+    const { messages } = await memory.recall(THREAD);
+    const invocations = messages
+      .flatMap(m => (m.role === 'assistant' ? m.content.parts : []))
+      .flatMap(p => (p.type === 'tool-invocation' ? [p.toolInvocation] : []));
+    expect(invocations.map(i => [i.toolCallId, i.args])).toEqual([['call_pay', { cardNumber: '[redacted]' }]]);
+    expect(JSON.stringify(messages)).not.toContain(CARD);
+  });
 });

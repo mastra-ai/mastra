@@ -2497,8 +2497,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                 // do not leak into actual tool inputs.
                 //
                 // Deferred tool-result chunks were already enriched in the patch
-                // block above (`deferredEnrichedChunk`) — reuse that result so
-                // the transform is applied exactly once per chunk.
+                // block above (`deferredEnrichedChunk`) — reuse that result
+                // instead of transforming the chunk again here.
                 const clientChunk =
                   deferredEnrichedChunk ??
                   (registryEntry?.toolPayloadTransform || transformTools
@@ -2612,7 +2612,18 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         requestContext,
                         messageList,
                         streamWriter: outputStreamWriter,
-                        emitChunk: async chunk => {
+                        emitChunk: async emitted => {
+                          // A processor may return a new part without the transform metadata computed
+                          // for clientChunk. Compute it from what was emitted, as the regular loop does
+                          // after its processors, or a rebuilt tool call is published and saved unredacted.
+                          const chunk =
+                            registryEntry?.toolPayloadTransform || transformTools
+                              ? await applyToolPayloadTransformToChunk(emitted, {
+                                  policy: registryEntry?.toolPayloadTransform,
+                                  tools: transformTools,
+                                  logger: logger as any,
+                                })
+                              : emitted;
                           // processAndEmitChunk publishes a tripwire chunk only when a processor blocks.
                           if (chunk.type === 'tripwire') {
                             endTripwireSpans(chunk.payload);
