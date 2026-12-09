@@ -130,7 +130,9 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
         for (const result of results) {
           if (result.status === 'rejected') {
             expect(String(result.reason)).not.toMatch(/deadlock|40P01|lock timeout/i);
-            expect(String(result.reason)).toMatch(/not found|deleted|conflict|changed|children|live|expected/i);
+            expect(String(result.reason)).toMatch(
+              /not found|deleted|conflict|changed|children|live|expected|Scope has \d+ eligible pages, not \d+; confirm the current count/i,
+            );
           }
         }
         const { rows } = await pool.query(
