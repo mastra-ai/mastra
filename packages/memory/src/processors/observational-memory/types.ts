@@ -155,7 +155,7 @@ export interface ObservationConfig {
 
   /**
    * Provider-specific options.
-   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 215` instead)
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } }
    */
   providerOptions?: ProviderOptions;
 
@@ -401,7 +401,7 @@ export interface ReflectionConfig {
 
   /**
    * Provider-specific options.
-   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 1024` instead)
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } }
    */
   providerOptions?: ProviderOptions;
 

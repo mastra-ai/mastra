@@ -4465,7 +4465,7 @@ describe('Observer Agent Helpers', () => {
         } as any,
       ]);
       expect(actorModel.id).toBeUndefined();
-      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
       const resolveModel = vi.fn(async () => routedModel);
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
       const requestContext = new RequestContext();
@@ -4475,7 +4475,7 @@ describe('Observer Agent Helpers', () => {
         currentModel: { model: actorModel },
       });
 
-      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
       expect(resolved.model).toBe(routedModel);
     });
 
