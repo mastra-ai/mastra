@@ -2874,8 +2874,6 @@ function activityTool(host: KnowledgePageToolHost) {
 }
 
 /** How far ahead of now, and back from it, an agent may date an item. */
-const AGENT_ITEM_AHEAD_MS = 60_000;
-const AGENT_ITEM_BACK_MS = 24 * 60 * 60_000;
 
 type SequenceWriteInput = {
   op: 'append' | 'edit' | 'remove';
@@ -2910,7 +2908,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
     description:
       'Write items on a sequence page (a time-ordered log, or an ordered list). You edit and remove only items your agent id wrote, in any run that can still write the scope; an owner of the scope may remove any item. ' +
       'op "append": adds an item to the sequence `in` (needs contributor): any of `title`, `body`, `links`, `properties`, and optionally `type`, ' +
-      '`occurredAt` (ISO date-time, defaults to now on a timeline, at most a minute ahead and a day back), and on an ordered list `position`, `after` or `before` (an item ref). ' +
+      '`occurredAt` (any valid ISO date-time, past or future; defaults to now on a timeline), and on an ordered list `position`, `after` or `before` (an item ref). ' +
       'op "edit": replaces the content of your `item` (its ref) at `version`, the version you last read. op "remove": removes your `item` at `version`. ' +
       (canRead ? 'Read items and their refs with knowledge_read.' : 'Item refs come back from append.'),
     inputSchema: {
@@ -3055,11 +3053,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         const home = await run.scopeOf(page);
         await run.requireItemWrite(home, args.type, 'Appending');
         const resolvedSchema = await itemWriteSchema(host, sequence);
-        if (occurredAt) {
-          const now = Date.now();
-          if (occurredAt.getTime() > now + AGENT_ITEM_AHEAD_MS || occurredAt.getTime() < now - AGENT_ITEM_BACK_MS)
-            throw new Error('knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.');
-        } else if (sequence.orderBy === 'timeline') occurredAt = new Date();
+        if (!occurredAt && sequence.orderBy === 'timeline') occurredAt = new Date();
         const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
         const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
         const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
