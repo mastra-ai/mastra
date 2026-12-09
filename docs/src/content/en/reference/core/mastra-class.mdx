@@ -303,7 +303,14 @@ Visit the [Configuration reference](/reference/configuration) for detailed docum
     type: 'ExecutionEngineDefaults',
     isOptional: true,
     description:
-      'Defaults for native agents registered through `agents` or `addAgent()`. Set `executionEngine` to `"default"` to run in the current process with checkpoint support, `"evented"` to run on workers, or `false` to use the plain agent loop. Agent settings override Mastra defaults field by field. See [native agent execution](/reference/agents/durable-agent#native-agent-execution) and [resumable stream defaults](/docs/agents/resumable-streams#defaults).',
+      'Defaults for native agents registered through `agents` or `addAgent()`. Set `executionEngine` to `"default"` to run in the current process with checkpoint support, `"evented"` to run on workers, or `false` to use the plain agent loop. Agent settings override Mastra defaults field by field. Set `callScopedOptions` to `"warn"` (default), `"throw"`, or `"off"` to choose what durable runs do when a call passes functions that exist only in the process that started the run. See [native agent execution](/reference/agents/durable-agent#native-agent-execution), [resumable stream defaults](/docs/agents/resumable-streams#defaults), and [What runs where](/docs/harness/durable-agents#what-runs-where).',
+  },
+  {
+    name: 'runHooks',
+    type: 'RunHooks',
+    isOptional: true,
+    description:
+      "Callbacks for the runs of every agent registered on this instance, sub-agents included: step finish, finish, error, suspend, and generated title. They run before an agent's own `runHooks`, and each event carries `agentId`. On durable engines they run in whichever process runs the step, so they keep firing when the run continues in another process. See [Run hooks](/reference/agents/agent#run-hooks).",
   },
   {
     name: 'workers',

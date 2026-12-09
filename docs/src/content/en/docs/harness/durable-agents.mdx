@@ -281,6 +281,95 @@ Resume the suspended run after approval:
 await durableAgent.resume(runId, { approved: true })
 ```
 
+## What runs where
+
+A durable run can continue in a process that didn't start it: an evented worker runs the next step, recovery continues the run after a restart, or another server resumes it. Options that are data, such as `maxSteps` or `instructions`, travel with the run. Functions and processor instances passed to `stream()` or `generate()` can't be serialized, so they exist only in the process that started the run, and steps that run elsewhere can't call them.
+
+Configure behavior that applies to the whole run on the agent or on the `Mastra` instance:
+
+- Use [`runHooks`](/reference/agents/agent#run-hooks) for callbacks that report on the run, such as recording token usage or notifying a user.
+- Use the agent's `defaultOptions` for callbacks that decide how the run executes: `stopWhen`, `prepareStep`, `requireToolApproval`, and `onIterationComplete`. Every process resolves the agent's `defaultOptions` again and applies them. Read per-call values, such as a user ID, from `requestContext`.
+
+This agent records each run's token usage and stops after a tool named `submit-answer` runs, in whichever process runs the step:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { hasToolCall } from 'ai'
+import { usageStore } from '../usage-store'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support agent',
+  instructions: 'You help customers with billing questions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  durable: { executionEngine: 'evented' },
+  defaultOptions: {
+    stopWhen: hasToolCall('submit-answer'),
+  },
+  runHooks: {
+    onFinish: async ({ eventId, runId, totalUsage, requestContext }) => {
+      await usageStore.record({
+        eventId,
+        runId,
+        userId: requestContext.get('userId'),
+        tokens: totalUsage.totalTokens,
+      })
+    },
+  },
+})
+```
+
+The step that reaches an event waits for its hooks. A hook that throws or takes longer than 30 seconds is tried again, up to 3 times. After that, Mastra logs the failure and the run continues. A durable engine can deliver the same event more than once, for example when another process takes over a step, so make hooks idempotent: `eventId` stays the same for every delivery of an event.
+
+Set `runHooks` on `Mastra` to report on every agent registered on it, sub-agents included. Mastra's hooks run before the agent's. Every process that runs the agent's steps needs the same agent and `Mastra` configuration, because each process runs the hooks it was configured with.
+
+### Move call options to the agent
+
+The table shows what a step in another process does with each function or instance passed to `stream()` or `generate()`, and where to configure it instead:
+
+| Option passed to the call | Step in another process | Configure instead |
+| - | - | - |
+| `onStepFinish` | Doesn't call it | `runHooks.onStepFinish` |
+| `onFinish` | Doesn't call it | `runHooks.onFinish` |
+| `onError` | Doesn't call it | `runHooks.onError` |
+| `onSuspended` | Doesn't call it | `runHooks.onSuspend` |
+| `memory.onTitleGenerated` | Doesn't call it | `runHooks.onTitleGenerated` |
+| `stopWhen` | Stops only at `maxSteps` | `defaultOptions.stopWhen` |
+| `prepareStep` | Skips it | `defaultOptions.prepareStep` |
+| `requireToolApproval` | Requires approval for every tool call | `defaultOptions.requireToolApproval` |
+| `onIterationComplete` | Skips it | `defaultOptions.onIterationComplete` |
+| `hooks` | Uses the agent's tool hooks | The agent's `hooks` |
+| `delegation` | Uses the agent's delegation settings | `defaultOptions.delegation` |
+| `inputProcessors` | Runs neither these nor the agent's input processors | The agent's `inputProcessors` or `defaultOptions.inputProcessors` |
+| `errorProcessors` | Runs neither these nor the agent's error processors | The agent's `errorProcessors` or `defaultOptions.errorProcessors` |
+| `outputProcessors` | Publishes output without them | The agent's `outputProcessors` |
+
+A step in another process applies the agent's `defaultOptions` only when the call didn't pass its own value. When the call passes its own `stopWhen`, for example, other processes stop only at `maxSteps` instead of applying the agent's default.
+
+`onChunk` and options that shape only the stream you read, such as `closeOnSuspend` and `untilIdle`, keep working wherever the run executes, because that stream receives every step's output.
+
+### Warnings for call options
+
+When a call to a durable agent passes any option from the table, Mastra logs a warning that names the option and where to configure it instead. Reporting callbacks set in the agent's `defaultOptions`, such as `onFinish`, get the same warning, because only the stream of the process that started the run calls them. Mastra warns once per agent and option. When a step later runs in another process, that process logs which of the call's options don't apply there.
+
+Set `callScopedOptions` in the `durable` config to change this:
+
+- `'warn'`: Log a warning. This is the default.
+- `'throw'`: Reject the call.
+- `'off'`: Log nothing.
+
+The agent's setting overrides the `Mastra` instance's. This example rejects calls to any agent registered on Mastra that pass these options:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { supportAgent } from './agents/support-agent'
+
+export const mastra = new Mastra({
+  agents: { supportAgent },
+  durable: { callScopedOptions: 'throw' },
+})
+```
+
 ## Crash recovery
 
 Durable agents can checkpoint each run's state to storage while it executes. If the server process crashes mid-run, the run remains in `running` status in storage with no automatic retry, and on the next server start you can re-drive these orphaned runs so they pick up where they left off. For orderly shutdowns such as rolling deploys, the generated server can also drain in-flight turns before exiting. See [graceful shutdown and rolling deploys](/docs/deployment/mastra-server#graceful-shutdown-and-rolling-deploys).

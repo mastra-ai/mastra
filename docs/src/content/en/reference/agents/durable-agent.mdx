@@ -161,6 +161,14 @@ Returns: `DurableAgent`
       'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent logs a warning and stores new runs as version 1. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
     defaultValue: '1',
   },
+  {
+    name: 'callScopedOptions',
+    type: "'warn' | 'throw' | 'off'",
+    isOptional: true,
+    description:
+      "What the agent's runs do when a call passes functions or processor instances that exist only in the process that started the run, such as `onFinish` or `stopWhen`. `'warn'` logs a warning once per option, `'throw'` rejects the call, and `'off'` logs nothing. See [What runs where](/docs/harness/durable-agents#what-runs-where).",
+    defaultValue: "the Mastra instance's `durable.callScopedOptions`, else 'warn'",
+  },
 ]}
 />
 
@@ -230,6 +238,14 @@ Returns: `EventedAgent` (a subclass of `DurableAgent`)
     description:
       'Experimental. How new runs of this agent are stored. `1` rewrites the whole run on every save. `2` saves only what changed at each step, which cuts storage writes for long runs. Version 2 needs a storage adapter that supports it: in-memory, `@mastra/pg`, or `@mastra/libsql`. On another adapter, the agent logs a warning and stores new runs as version 1. A run keeps the version it was stored with, so a run resumed after changing this option continues in that version.',
     defaultValue: '1',
+  },
+  {
+    name: 'callScopedOptions',
+    type: "'warn' | 'throw' | 'off'",
+    isOptional: true,
+    description:
+      "What the agent's runs do when a call passes functions or processor instances that exist only in the process that started the run, such as `onFinish` or `stopWhen`. `'warn'` logs a warning once per option, `'throw'` rejects the call, and `'off'` logs nothing. See [What runs where](/docs/harness/durable-agents#what-runs-where).",
+    defaultValue: "the Mastra instance's `durable.callScopedOptions`, else 'warn'",
   },
 ]}
 />
@@ -301,6 +317,14 @@ The `DurableAgent` class accepts the same options as `createDurableAgent`, plus 
     isOptional: true,
     description: 'Experimental. How new runs of this agent are stored. See `storageVersion` on `createDurableAgent`.',
     defaultValue: '1',
+  },
+  {
+    name: 'callScopedOptions',
+    type: "'warn' | 'throw' | 'off'",
+    isOptional: true,
+    description:
+      "What the agent's runs do when a call passes functions that exist only in the process that started the run. See `callScopedOptions` on `createDurableAgent`.",
+    defaultValue: "the Mastra instance's `durable.callScopedOptions`, else 'warn'",
   },
   {
     name: 'cleanupTimeoutMs',
@@ -779,7 +803,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['stopWhen']",
     isOptional: true,
     description:
-      'Predicate or composition that ends the agentic loop early. If it throws, `fullStream` rejects without emitting a `step-finish` or `error` chunk. Durable transports preserve the error name and message, but not its stack, cause, or subclass identity. The closure rides on the in-process run registry; cross-process resumes degrade to `maxSteps` only.',
+      "Predicate or composition that ends the agentic loop early. If it throws, `fullStream` rejects without emitting a `step-finish` or `error` chunk. Durable transports preserve the error name and message, but not its stack, cause, or subclass identity. Steps that run in another process stop only at `maxSteps`. A `stopWhen` in the agent's `defaultOptions` applies in every process. See [What runs where](/docs/harness/durable-agents#what-runs-where).",
   },
   {
     name: 'system',
@@ -792,7 +816,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: 'boolean | ((args: { toolName: string; args: unknown; requestContext: RequestContext; workspace?: string }) => boolean | Promise<boolean>)',
     isOptional: true,
     description:
-      'Require approval for tool calls. Pass `true` or `false` to gate all or none, or a function for per-call policy. Function-form policies live on the in-process run registry; cross-process resumes fall back to a `true` shadow.',
+      "Require approval for tool calls. Pass `true` or `false` to gate all or none, or a function for per-call policy. A function passed to the call applies only in the process that started the run; steps in another process require approval for every tool call. A function in the agent's `defaultOptions` applies in every process. See [What runs where](/docs/harness/durable-agents#what-runs-where).",
   },
   {
     name: 'autoResumeSuspendedTools',
@@ -870,7 +894,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['prepareStep']",
     isOptional: true,
     description:
-      'Per-step preparation hook invoked as a `PrepareStepProcessor` at the start of every iteration. Closure-only — stored on the in-process run registry. Cross-process resumes lose the hook.',
+      "Per-step preparation hook invoked as a `PrepareStepProcessor` at the start of every iteration. Steps that run in another process skip a hook passed to the call. A `prepareStep` in the agent's `defaultOptions` applies in every process. See [What runs where](/docs/harness/durable-agents#what-runs-where).",
   },
   {
     name: 'isTaskComplete',
@@ -909,25 +933,29 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     name: 'onStepFinish',
     type: '(result: AgentStepFinishEventData) => void | Promise<void>',
     isOptional: true,
-    description: 'Called when a step in the agentic loop finishes.',
+    description:
+      'Called when a step in the agentic loop finishes. Only the stream of the process that started the run calls it. Use `runHooks.onStepFinish` on the agent to see every step. See [What runs where](/docs/harness/durable-agents#what-runs-where).',
   },
   {
     name: 'onFinish',
     type: '(result: AgentFinishEventData) => void | Promise<void>',
     isOptional: true,
-    description: 'Called when the run completes successfully. Aborted runs call `onAbort`; failed runs call `onError`.',
+    description:
+      'Called when the run completes successfully. Aborted runs call `onAbort`; failed runs call `onError`. Only the stream of the process that started the run calls it. Use `runHooks.onFinish` on the agent to report every run. See [What runs where](/docs/harness/durable-agents#what-runs-where).',
   },
   {
     name: 'onError',
     type: '(error: Error) => void | Promise<void>',
     isOptional: true,
-    description: 'Called when the run errors.',
+    description:
+      'Called when the run errors. Only the stream of the process that started the run calls it. Use `runHooks.onError` on the agent to report every failure. See [What runs where](/docs/harness/durable-agents#what-runs-where).',
   },
   {
     name: 'onSuspended',
     type: '(data: AgentSuspendedEventData) => void | Promise<void>',
     isOptional: true,
-    description: 'Called when the run suspends, for example for tool approval.',
+    description:
+      'Called when the run suspends, for example for tool approval. Only the stream of the process that started the run calls it. Use `runHooks.onSuspend` on the agent to see every suspension. See [What runs where](/docs/harness/durable-agents#what-runs-where).',
   },
   {
     name: 'onAbort',
@@ -941,7 +969,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['onIterationComplete']",
     isOptional: true,
     description:
-      'Called after every agentic-loop iteration with the latest `messageList`, `finishReason`, and `isFinal` flag. Return `continue: true` to request another iteration or `continue: false` to stop. Feedback is added as a synthetic assistant message when the loop runs another iteration. If the model has stopped, feedback alone or `continue: false` with feedback does not start another iteration. When the loop was already going to continue, `continue: false` with feedback runs one final feedback-guided iteration before stopping.',
+      "Called after every agentic-loop iteration with the latest `messageList`, `finishReason`, and `isFinal` flag. Return `continue: true` to request another iteration or `continue: false` to stop. Feedback is added as a synthetic assistant message when the loop runs another iteration. If the model has stopped, feedback alone or `continue: false` with feedback does not start another iteration. When the loop was already going to continue, `continue: false` with feedback runs one final feedback-guided iteration before stopping. Steps that run in another process skip a callback passed to the call. An `onIterationComplete` in the agent's `defaultOptions` applies in every process.",
   },
 ]}
 />
