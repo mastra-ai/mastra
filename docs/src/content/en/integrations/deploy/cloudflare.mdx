@@ -66,7 +66,7 @@ export default defineConfig({
 
 Mastra needs `nodejs_compat` to run on Workers.
 
-Regenerate the binding types so the `Env` type includes `DB` and `MASTRA_GATEWAY_API_KEY`. Run this again whenever you change the bindings in `cloudflare.config.ts`:
+Generate the binding types so the `Env` type includes `DB` and `MASTRA_GATEWAY_API_KEY`. Run this again whenever you change the bindings in `cloudflare.config.ts`:
 
 ```bash npm2yarn
 npx cf workers types
