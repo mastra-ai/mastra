@@ -77,7 +77,6 @@ import { defineLazyWriter } from '../../../../workflows/utils';
 import { createStep } from '../../../../workflows/workflow';
 import { stopGoalActivity } from '../../../goal';
 import type { MessageList } from '../../../message-list';
-import { stableStringify } from '../../../message-list/cache/stable-stringify';
 import type { MastraDBMessage } from '../../../message-list/state/types';
 import { startRunStep } from '../../../run-lease-fence';
 import type { SaveQueueManager } from '../../../save-queue';
@@ -1128,16 +1127,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           : {};
       // A background task's tool suspends after this step has returned. Its prompt waits for
       // the task to be stored as suspended, then goes out from the task's suspend hook. Each
-      // suspension's prompt is a batch keyed by its suspend payload: the hook publishes the batch of
-      // the suspension the task is stored with. A resumed tool can suspend again while that hook
-      // runs, and its batch waits for its own save.
+      // suspension's prompt is a batch tagged with the manager's id for that `suspend()` call: the hook
+      // publishes the batch of the call the task was stored with. A resumed tool can suspend again
+      // while that hook runs, and its batch waits for its own save.
       let capturingBackgroundSuspension: CapturedPublish[] | undefined;
-      const backgroundSuspensionBatches: { payloadKey: string; publishes: CapturedPublish[] }[] = [];
-      // Compared as stored: storage may reorder keys or turn dates into strings.
-      const suspendPayloadKey = (payload: unknown) => stableStringify(JSON.parse(JSON.stringify(payload ?? null)));
-      const publishBackgroundSuspension = async (storedPayload: unknown) => {
-        const key = suspendPayloadKey(storedPayload);
-        const index = backgroundSuspensionBatches.findLastIndex(batch => batch.payloadKey === key);
+      const backgroundSuspensionBatches: { request: number; publishes: CapturedPublish[] }[] = [];
+      const publishBackgroundSuspension = async (request: number | undefined) => {
+        const index = backgroundSuspensionBatches.findIndex(batch => batch.request === request);
         if (index === -1) return;
         // Earlier batches belong to suspensions answered before their hooks ran.
         const [batch] = backgroundSuspensionBatches.splice(0, index + 1).slice(-1);
@@ -2525,8 +2521,8 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                         capturingBackgroundSuspension = undefined;
                       }
                       // Captured before the task is stored as suspended, which happens once the tool returns.
-                      backgroundSuspensionBatches.push({ payloadKey: suspendPayloadKey(data), publishes });
-                      return taskContext?.suspend?.(data, options);
+                      const request = await taskContext?.suspend?.(data, options);
+                      if (request !== undefined) backgroundSuspensionBatches.push({ request, publishes });
                     },
                     outputWriter: async (chunk: any) => {
                       await taskContext?.onProgress?.(chunk);
@@ -2764,7 +2760,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           onExecution: async (params: any) => {
             // Called with `suspendedAt` once the task is stored as suspended.
             if (!messageList) {
-              if (params.suspendedAt) await publishBackgroundSuspension(params.suspendPayload);
+              if (params.suspendedAt) await publishBackgroundSuspension(params.suspendRequest);
               return;
             }
 
@@ -2803,7 +2799,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 });
               }
             }
-            if (params.suspendedAt) await publishBackgroundSuspension(params.suspendPayload);
+            if (params.suspendedAt) await publishBackgroundSuspension(params.suspendRequest);
           },
 
           onComplete: toolBgConfig?.onComplete ?? bgConfig?.onTaskComplete,
