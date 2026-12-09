@@ -353,20 +353,13 @@ describe('sandboxd over HTTP', () => {
     d = await launchSandboxd({ SANDBOXD_GREP_TIME_MS: '3000' });
   });
   afterEach(async () => {
-    // What a failed test left running (some fixtures ignore SIGTERM and loop): ended through sandboxd, which signals
-    // everything each command started (its session), before sandboxd goes.
-    const listed = await json<{ id: string; running: boolean }[]>('/v1/processes').catch(() => []);
-    await Promise.all(
-      listed
-        .filter(p => p.running)
-        .map(p =>
-          api(`/v1/processes/${p.id}/kill`, { method: 'POST', body: JSON.stringify({ signal: 'SIGKILL' }) }).catch(
-            () => {},
-          ),
-        ),
-    );
-    d.child.kill();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    // What a failed test left running (some fixtures ignore SIGTERM and loop), a job whose command already finished
+    // included: the fake's teardown finds them all, then stops sandboxd.
+    try {
+      await stopSandboxd(d);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('refuses to copy a directory onto an existing one without overwriting, and leaves it as it was', async () => {
