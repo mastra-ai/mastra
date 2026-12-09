@@ -32,7 +32,8 @@ describe('alertsClientConfigFromEnv', () => {
 });
 
 // Tool assembly (`extraTools`) calls `agentTools` on every run start and every cold build. The
-// connection behind it does not depend on the run, so the Platform is asked at most once a minute.
+// connection behind it does not depend on the run: fresh for a minute, refreshed in the background
+// until two minutes, and served through Platform errors until ten.
 describe('PlatformAlertsIntegration agent tools', () => {
   const CONNECTION_PATH = '/v1/server/alerts/connection';
   const ALERT_TOOLS = ['alert_list_traces', 'alert_get_trace', 'alert_list_logs', 'alert_metric_aggregate'];
@@ -42,16 +43,22 @@ describe('PlatformAlertsIntegration agent tools', () => {
     vi.unstubAllEnvs();
   });
 
-  /** A Platform whose alerts connection answers with `reply()`, or holds until `hold` settles. */
+  /**
+   * A Platform whose alerts connection answers with `reply()`, or holds until `hold` settles. A
+   * connect (PUT) holds until `putHold` settles and then connects org-1.
+   */
   async function setup() {
     const platform: FakePlatform = await startFakePlatform();
-    const state: { reply: () => FakeReply; hold?: Promise<void> } = {
+    const state: { reply: () => FakeReply; hold?: Promise<void>; putHold?: Promise<void> } = {
       reply: () => connected('org-1'),
     };
     platform.route = (method, path) => {
       if (method === 'PUT' && path === CONNECTION_PATH) {
-        state.reply = () => connected('org-1');
-        return connected('org-1');
+        const done = () => {
+          state.reply = () => connected('org-1');
+          return connected('org-1');
+        };
+        return state.putHold ? state.putHold.then(done) : done();
       }
       if (method !== 'GET' || path !== CONNECTION_PATH) return undefined;
       const reply = state.reply();
@@ -112,10 +119,13 @@ describe('PlatformAlertsIntegration agent tools', () => {
     state.hold = answer.promise;
 
     const all = Promise.all([toolsFor(own.id), toolsFor(own.id), toolsFor(own.id)]);
-    await vi.waitFor(() => expect(requests()).toBe(1));
-    // Room for the other two to send their own request if they did not share the first.
-    await new Promise(resolve => setTimeout(resolve, 100));
-    answer.release();
+    try {
+      await vi.waitFor(() => expect(requests()).toBe(1));
+      // Room for the other two to send their own request if they did not share the first.
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } finally {
+      answer.release();
+    }
 
     expect(await all).toEqual([ALERT_TOOLS, ALERT_TOOLS, ALERT_TOOLS]);
     expect(requests()).toBe(1);
@@ -142,27 +152,46 @@ describe('PlatformAlertsIntegration agent tools', () => {
     expect(requests()).toBe(2);
   });
 
-  // Mutations caught: a blocking refresh after the minute, or no refresh at all.
+  // Mutations caught: the fresh window ending early, a blocking refresh inside the revalidate
+  // window, or no refresh at all.
   it('keeps offering the last answer while one refresh runs after a minute, then uses the new one', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { own, state, toolsFor, requests } = await setup();
     expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
+    state.reply = () => problem(404, 'not_found');
+    vi.setSystemTime(Date.now() + 59_000);
+    expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
+    expect(requests()).toBe(1);
 
-    vi.setSystemTime(Date.now() + 61_000);
+    vi.setSystemTime(Date.now() + 2_000);
     const refresh = deferred();
     state.hold = refresh.promise;
-    state.reply = () => problem(404, 'not_found');
-    expect(await Promise.all([toolsFor(own.id), toolsFor(own.id)])).toEqual([ALERT_TOOLS, ALERT_TOOLS]);
-    await vi.waitFor(() => expect(requests()).toBe(2));
-    expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
-
-    refresh.release();
-    state.hold = undefined;
+    try {
+      expect(await Promise.all([toolsFor(own.id), toolsFor(own.id)])).toEqual([ALERT_TOOLS, ALERT_TOOLS]);
+      await vi.waitFor(() => expect(requests()).toBe(2));
+      expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
+    } finally {
+      refresh.release();
+      state.hold = undefined;
+    }
     await vi.waitFor(async () => expect(await toolsFor(own.id)).toEqual([]));
     expect(requests()).toBe(2);
   });
 
-  // Mutation caught: no upper bound on how long a failing Platform leaves the last answer in use.
+  // A disconnect made elsewhere reaches a quiet process's next run, not the one after it.
+  // Mutation caught: serving the old answer past two minutes while the Platform answers.
+  it('waits for the Platform past two minutes, so a healthy Platform never serves an older answer', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { own, state, toolsFor, requests } = await setup();
+    expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
+
+    state.reply = () => problem(404, 'not_found');
+    vi.setSystemTime(Date.now() + 2 * 60_000 + 1);
+    expect(await toolsFor(own.id)).toEqual([]);
+    expect(requests()).toBe(2);
+  });
+
+  // Mutations caught: no fallback to the last answer on errors, and no upper bound on it.
   it('serves the last answer through Platform errors for at most ten minutes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const { own, state, toolsFor, requests } = await setup();
@@ -171,10 +200,11 @@ describe('PlatformAlertsIntegration agent tools', () => {
     state.reply = () => problem(503, 'unavailable');
     vi.setSystemTime(Date.now() + 5 * 60_000);
     expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
-    await vi.waitFor(() => expect(requests()).toBe(2));
+    expect(requests()).toBe(2);
 
     vi.setSystemTime(Date.now() + 5 * 60_000);
     await expect(toolsFor(own.id)).rejects.toThrow();
+    expect(requests()).toBe(3);
   });
 
   // Mutation caught: `connect()` leaving the cache.
@@ -197,11 +227,35 @@ describe('PlatformAlertsIntegration agent tools', () => {
     state.hold = before.promise;
 
     const running = toolsFor(own.id);
-    await vi.waitFor(() => expect(requests()).toBe(1));
-    await integration.connect();
-    before.release();
-    state.hold = undefined;
+    try {
+      await vi.waitFor(() => expect(requests()).toBe(1));
+      await integration.connect();
+    } finally {
+      before.release();
+      state.hold = undefined;
+    }
     expect(await running).toEqual([]);
+
+    expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
+    expect(requests()).toBe(2);
+  });
+
+  // Mutation caught: invalidating only before the PUT, which lets a read made during it keep the
+  // answer from before the connect.
+  it('does not keep a read made while the connect was being written', async () => {
+    const { own, state, integration, platform, toolsFor, requests } = await setup();
+    state.reply = () => problem(404, 'not_found');
+    const put = deferred();
+    state.putHold = put.promise;
+
+    const connecting = integration.connect();
+    try {
+      await vi.waitFor(() => expect(platform.count('PUT', CONNECTION_PATH)).toBe(1));
+      expect(await toolsFor(own.id)).toEqual([]);
+    } finally {
+      put.release();
+    }
+    await connecting;
 
     expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
     expect(requests()).toBe(2);
@@ -225,6 +279,19 @@ describe('PlatformAlertsIntegration agent tools', () => {
     await app.request('/web/mastra-alerts/status');
     await app.request('/web/mastra-alerts/status');
     expect(requests()).toBe(3);
+  });
+
+  // Intake sources and the connect route's ownership check act on what the Platform says now.
+  // Mutation caught: `hasActiveConnections()` or the connect route reading the cache.
+  it('keeps intake sources and the connect route on a fresh read', async () => {
+    const { own, app, integration, toolsFor, requests } = await setup();
+    expect(await toolsFor(own.id)).toEqual(ALERT_TOOLS);
+
+    expect(await integration.hasActiveConnections()).toBe(true);
+    expect(await integration.intake.listSources({ orgId: 'org-1', userId: 'user-1' })).toHaveLength(1);
+    expect(requests()).toBe(3);
+    expect((await app.request('/web/mastra-alerts/connect', { method: 'POST' })).status).toBe(200);
+    expect(requests()).toBe(4);
   });
 });
 

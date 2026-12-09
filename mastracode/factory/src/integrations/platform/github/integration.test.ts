@@ -932,6 +932,92 @@ describe('PlatformGithubIntegration', () => {
       expect(await logins(['user-grace'])).toEqual([]);
       expect(platform.count('GET', USER_CONNECTION_PATH)).toBe(1);
     });
+
+    // A Platform without the endpoint answers 404 for everyone. Mutation caught: a 404 thrown as a
+    // failure, which would ask again and warn on every run start.
+    it('takes a Platform without the endpoint for an unlinked account, and remembers it', async () => {
+      const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      onTestFinished(() => warning.mockRestore());
+      const { platform, logins } = await linkedAccounts(() => problem(404, 'not_found'));
+
+      expect(await logins(['user-grace'])).toEqual([]);
+      expect(await logins(['user-grace'])).toEqual([]);
+      expect(platform.count('GET', USER_CONNECTION_PATH)).toBe(1);
+      expect(warning.mock.calls.map(call => String(call[0])).join('\n')).not.toContain(
+        'Could not read the GitHub account linked to a user',
+      );
+    });
+
+    // A link or unlink reaches the hint at most 10 minutes later while the Platform answers, and a
+    // failing Platform keeps the last answer for at most 15. Mutations caught: each window removed
+    // or never ending.
+    it('picks up a link within five to ten minutes, and keeps the last answer through errors until fifteen', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => vi.useRealTimers());
+      const unlinked: FakeReply = { status: 200, body: { connected: false, githubUsername: null } };
+      let answer = unlinked;
+      const { platform, logins } = await linkedAccounts(() => answer);
+      const requests = () => platform.count('GET', USER_CONNECTION_PATH);
+      const advance = (ms: number) => vi.setSystemTime(Date.now() + ms);
+      const MINUTE = 60_000;
+
+      expect(await logins(['user-grace'])).toEqual([]);
+      answer = linked('grace');
+      advance(5 * MINUTE - 1_000);
+      expect(await logins(['user-grace'])).toEqual([]);
+      expect(requests()).toBe(1);
+
+      advance(2_000);
+      expect(await logins(['user-grace'])).toEqual([]);
+      await vi.waitFor(async () => expect(await logins(['user-grace'])).toEqual(['grace']));
+      expect(requests()).toBe(2);
+
+      answer = unlinked;
+      advance(10 * MINUTE + 1);
+      expect(await logins(['user-grace'])).toEqual([]);
+      expect(requests()).toBe(3);
+
+      answer = linked('grace');
+      advance(10 * MINUTE + 1);
+      expect(await logins(['user-grace'])).toEqual(['grace']);
+      answer = problem(500, 'internal_error');
+      advance(10 * MINUTE + 1);
+      expect(await logins(['user-grace'])).toEqual(['grace']);
+      advance(5 * MINUTE);
+      expect(await logins(['user-grace'])).toEqual([]);
+      expect(requests()).toBe(6);
+    });
+
+    // The hint may be stale, but assigning a pull request must not be. Mutation caught: pull request
+    // creation reading through the cache.
+    it('assigns a pull request by a fresh lookup, not the hint cache', async () => {
+      let isLinked = false;
+      const fetchImpl = vi.fn<typeof fetch>(async input => {
+        const url = String(input);
+        if (url.endsWith('/pulls')) return json(pullRequest);
+        if (url.includes('/user-connection?')) {
+          return json({ connected: isLinked, githubUsername: isLinked ? 'grace' : null });
+        }
+        if (url.endsWith('/token')) return json({ token: 'installation-token' });
+        if (url.endsWith('/issues/34/assignees')) return json({ assignees: [{ login: 'grace' }] });
+        throw new Error(`Unexpected request: ${url}`);
+      });
+      const integration = createIntegration(fetchImpl);
+      expect(await integration.versionControl.getPullRequestAssigneeLogins!(['user-42'])).toEqual([]);
+      isLinked = true;
+
+      const created = await integration.versionControl.createPullRequest({
+        connection: { type: 'app-installation', installationId: 7 },
+        sourceId: 'acme/app',
+        title: 'Ship intake',
+        baseBranch: 'main',
+        headBranch: 'feat/intake',
+        actingUserId: 'user-42',
+      });
+
+      expect(created.assignees).toEqual(['grace']);
+      expect(fetchImpl.mock.calls.filter(call => String(call[0]).includes('/user-connection?'))).toHaveLength(2);
+    });
   });
 
   it('does not claim an assignment when GitHub silently ignores the requested user', async () => {
@@ -1922,7 +2008,9 @@ describe('PlatformGithubIntegration', () => {
     warningLog.mockRestore();
   });
 
-  it('reports userConnected false when the platform lacks the user-connection endpoint', async () => {
+  // The lookup now throws on Platform errors; the status page must still load. Mutation caught: the
+  // status route without its catch, which turns a failed lookup into a 500 for the whole page.
+  it.each([404, 500])('reports userConnected false when the user-connection lookup answers %i', async lookupStatus => {
     const seed = await createPlatformStorageForTests();
     const fetchImpl = vi.fn<typeof fetch>(async input => {
       const url = String(input);
@@ -1930,7 +2018,7 @@ describe('PlatformGithubIntegration', () => {
         return json({ installations: [], pendingRequests: [] });
       }
       if (url.includes('/github-app/user-connection')) {
-        return json({ error: 'Not found' }, 404);
+        return json({ error: 'failed' }, lookupStatus);
       }
       throw new Error(`Unexpected fetch: ${url}`);
     });
@@ -1958,6 +2046,7 @@ describe('PlatformGithubIntegration', () => {
     mountApiRoutes(app as never, integration.routes(context));
 
     const status = await app.request('/web/github/status');
+    expect(status.status).toBe(200);
     await expect(status.json()).resolves.toMatchObject({
       enabled: true,
       connected: false,
