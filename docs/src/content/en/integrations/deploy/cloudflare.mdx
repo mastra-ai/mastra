@@ -17,8 +17,6 @@ You'll need:
 - A [Cloudflare](https://cloudflare.com/) account, which you only need when you deploy
 - Node.js 22.23+, 24.22+, or 26.12+, which `cf` requires
 
-The `cf` CLI is a release candidate, so its commands and configuration can still change.
-
 :::warning
 Cloudflare Workers use an ephemeral filesystem, so any storage you configure (including observability storage) must be hosted externally. If you're using [LibSQLStore](/integrations/databases/libsql) with a file URL, switch to a remotely hosted database.
 :::
@@ -35,8 +33,10 @@ cd mastra-worker
 Install Mastra, the Hono adapter, and D1 storage:
 
 ```bash npm2yarn
-npm install @mastra/core@latest @mastra/hono@latest @mastra/memory@latest @mastra/cloudflare-d1@latest hono@latest zod@latest
+npm install @mastra/core@latest @mastra/hono@latest @mastra/memory@latest @mastra/cloudflare-d1@latest hono@4 zod@latest
 ```
+
+Install Hono 4, because `@mastra/hono` doesn't support Hono 5 yet.
 
 You only need `@mastra/observability` if you configure [tracing](#send-traces). Keep Zod up to date: older releases take longer to load and can push a Worker over Cloudflare's startup time limit.
 
