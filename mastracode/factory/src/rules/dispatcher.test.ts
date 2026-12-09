@@ -6866,7 +6866,7 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['intake']);
   });
 
-  it('re-reviews a push to a Factory-authored PR without asking, even with automatic runs off', async () => {
+  it("waits for approval on a push to a Factory-authored PR when the phase doesn't start on its own", async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item } = await storage.upsert({
       orgId: 'org-1',
@@ -6904,19 +6904,16 @@ describe('FactoryDecisionDispatcher', () => {
     await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
 
     const rows = await storage.listDeferredDecisions('org-1', PROJECT_ID);
-    expect(rows.find(row => row.idempotencyKey === 're-review-f')?.status).toBe('succeeded');
-    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['pr-review']);
-    const run = rows.find(row => row.decision.type === 'invokeSkill');
-    // PR review runs its one stored skill; the skill picks the re-review procedure itself.
-    expect(run?.decision).toMatchObject({ skillName: 'factory-review' });
-    expect(run?.status).not.toBe('proposed');
+    // The bot's login doesn't vouch for the run: another Factory can share the same GitHub app.
+    expect(rows.find(row => row.idempotencyKey === 're-review-f')?.status).toBe('proposed');
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['done']);
   });
 
   it.each([
-    ['pull-request', 'succeeded'],
+    ['pull-request', 'proposed'],
     ['issue', 'proposed'],
   ] as const)(
-    're-reviews a push to a Factory-authored %s card on the Work board only when it is the PR card (%s)',
+    'waits for approval on a push to a Factory-authored %s card on the Work board (%s)',
     async (type, status) => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const { item } = await storage.upsert({
@@ -7395,6 +7392,55 @@ describe('FactoryDecisionDispatcher', () => {
     expect(session.sendSignal).not.toHaveBeenCalled();
   });
 
+  it("asks before reviewing a pull request with Factory's bot as author when the phase doesn't start on its own", async () => {
+    // A second Factory sharing the GitHub app sees the first one's pull requests as bot-authored.
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const item = (
+      await storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          externalSource: { integrationId: 'github', type: 'pull-request', externalId: 'github-pr:9' },
+          title: 'Factory change',
+          stages: ['review'],
+          sessions: {},
+          metadata: { authorTrusted: false, factoryAuthored: true },
+        },
+      })
+    ).item;
+    const transitionService = new FactoryTransitionService({
+      configVersion: 'rules-v1',
+      storage,
+    });
+    await storage.commitRuleEvaluation({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      ingress: { identity: 'factory-run-1' },
+      expectedRevision: item.revision,
+      actor: { type: 'github', login: 'factory[bot]', trusted: false, factoryAuthored: true },
+      outcome: { status: 'accepted' },
+      decisions: [
+        { type: 'invokeSkill', role: 'review', skillName: 'factory-review', idempotencyKey: 'factory-run-1' },
+      ],
+      causalChain: [],
+      now: new Date('2030-01-01T00:00:00Z'),
+    });
+    const { controller } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(record?.status).toBe('proposed');
+  });
+
   it("lets the Factory's own pull request run where the phase starts on its own, despite its untrusted bot author", async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const item = (
@@ -7405,7 +7451,7 @@ describe('FactoryDecisionDispatcher', () => {
         input: {
           externalSource: { integrationId: 'github', type: 'pull-request', externalId: 'github-pr:9' },
           title: 'Factory change',
-          stages: ['intake'],
+          stages: ['review'],
           sessions: {},
           metadata: { authorTrusted: false, factoryAuthored: true },
         },
