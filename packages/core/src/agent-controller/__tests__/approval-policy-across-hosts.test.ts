@@ -421,6 +421,33 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('keeps Auto-approve off when a host with a clock behind turns it off on another thread', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      expect(onB.thread.requireId()).not.toBe(onA.thread.requireId());
+      // A's clock runs ahead and B's behind, so without ordering across threads B's later save looks older.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+      try {
+        await onA.state.set({ yolo: false });
+        await onA.state.set({ yolo: true });
+        clock.mockReturnValue(1);
+        await onB.state.set({ yolo: false });
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(await env.callTool(onB)).toBe('asked');
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('keeps Auto-approve off after a host with an older copy saves another preference', async () => {
     const env = setup(engine);
     try {

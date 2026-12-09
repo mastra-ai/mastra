@@ -808,6 +808,17 @@ export class SessionThread {
     return Object.keys(values).length > 0 ? values : undefined;
   }
 
+  /**
+   * The newest time saved on any of this session's snapshots, which a new time must beat because
+   * restore and refresh compare snapshots across threads. Read only when a save will stamp a key;
+   * a failed read returns 0 and leaves the target thread's snapshot as the floor.
+   */
+  async #newestPreferenceTime(changedKeys: readonly string[]): Promise<number> {
+    if (changedKeys.length === 0 && this.#unsavedPreferences.size === 0) return 0;
+    const newest = await this.#newestSessionPreferences();
+    return newest.found ? Math.max(newest.savedAt, ...Object.values(newest.keySavedAt)) : 0;
+  }
+
   /** Record session preferences changed on this host that were not saved. */
   markPreferencesUnsaved(keys: readonly string[]): void {
     for (const key of keys) this.#unsavedPreferences.set(key, (this.#unsavedPreferences.get(key) ?? 0) + 1);
@@ -831,13 +842,19 @@ export class SessionThread {
     values: Record<string, unknown>,
     carried: SessionPreferencesSnapshot | undefined,
     changedKeys: readonly string[],
+    newestElsewhere: number,
   ): { settings: Record<string, unknown>; unsaved: ReadonlyMap<string, number> } {
     const sessionId = this.#owner.identity.getId();
     const keys = this.#sessionPreferenceKeys();
     const unsaved = new Map(this.#unsavedPreferences);
-    // Later than the stored snapshot too, so a host whose clock is behind still saves its change as newest.
+    // Later than every stored snapshot too, so a host whose clock is behind still saves its change as newest.
     const storedAt = carried ? Math.max(carried.savedAt, ...Object.values(carried.savedAts ?? {})) : 0;
-    this.#sessionPreferencesSavedAt = Math.max(Date.now(), this.#sessionPreferencesSavedAt + 1, storedAt + 1);
+    this.#sessionPreferencesSavedAt = Math.max(
+      Date.now(),
+      this.#sessionPreferencesSavedAt + 1,
+      storedAt + 1,
+      newestElsewhere + 1,
+    );
     const savedAt = this.#sessionPreferencesSavedAt;
     const snapshot: Record<string, unknown> = {};
     const savedAts: Record<string, number> = {};
@@ -882,6 +899,7 @@ export class SessionThread {
     const values = this.#savableSessionPreferences();
     if (!values || !this.#store?.hasStorage()) return;
     const sessionId = this.#owner.identity.getId();
+    const newestElsewhere = await this.#newestPreferenceTime(changedKeys);
     let unsaved: ReadonlyMap<string, number> | undefined;
     try {
       await this.setSettingsOn({
@@ -891,6 +909,7 @@ export class SessionThread {
             values,
             readSessionPreferences(metadata, this.#sessionPreferenceKeys().snapshot, sessionId),
             changedKeys,
+            newestElsewhere,
           );
           unsaved = built.unsaved;
           return built.settings;
@@ -1539,7 +1558,7 @@ export class SessionThread {
     const stampedPreferences = this.#savableSessionPreferences();
     // Preferences changed before this thread existed were not saved anywhere; they get a new time.
     const createdPreferences = stampedPreferences
-      ? this.#sessionPreferencesMetadata(stampedPreferences, undefined, [])
+      ? this.#sessionPreferencesMetadata(stampedPreferences, undefined, [], await this.#newestPreferenceTime([]))
       : undefined;
     if (createdPreferences) Object.assign(metadata, createdPreferences.settings);
     if (modelId) {
