@@ -77,6 +77,7 @@ import { defineLazyWriter } from '../../../../workflows/utils';
 import { createStep } from '../../../../workflows/workflow';
 import { stopGoalActivity } from '../../../goal';
 import type { MessageList } from '../../../message-list';
+import { stableStringify } from '../../../message-list/cache/stable-stringify';
 import type { MastraDBMessage } from '../../../message-list/state/types';
 import { startRunStep } from '../../../run-lease-fence';
 import type { SaveQueueManager } from '../../../save-queue';
@@ -1127,19 +1128,21 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           : {};
       // A background task's tool suspends after this step has returned. Its prompt waits for
       // the task to be stored as suspended, then goes out from the task's suspend hook. Each
-      // suspension's prompt is a batch: the hook for the suspension stored at `suspendedAt` publishes
-      // the last batch captured before then. A resumed tool can suspend again while that hook runs,
-      // and its batch waits for its own save.
+      // suspension's prompt is a batch keyed by its suspend payload: the hook publishes the batch of
+      // the suspension the task is stored with. A resumed tool can suspend again while that hook
+      // runs, and its batch waits for its own save.
       let capturingBackgroundSuspension: CapturedPublish[] | undefined;
-      const backgroundSuspensionBatches: { capturedAt: number; publishes: CapturedPublish[] }[] = [];
-      const publishBackgroundSuspension = async (suspendedAt: Date | string | number) => {
-        const storedAt = new Date(suspendedAt).getTime();
-        const due = backgroundSuspensionBatches.filter(batch => batch.capturedAt <= storedAt);
-        if (due.length === 0) return;
-        backgroundSuspensionBatches.splice(0, due.length);
+      const backgroundSuspensionBatches: { payloadKey: string; publishes: CapturedPublish[] }[] = [];
+      // Compared as stored: storage may reorder keys or turn dates into strings.
+      const suspendPayloadKey = (payload: unknown) => stableStringify(JSON.parse(JSON.stringify(payload ?? null)));
+      const publishBackgroundSuspension = async (storedPayload: unknown) => {
+        const key = suspendPayloadKey(storedPayload);
+        const index = backgroundSuspensionBatches.findLastIndex(batch => batch.payloadKey === key);
+        if (index === -1) return;
         // Earlier batches belong to suspensions answered before their hooks ran.
+        const [batch] = backgroundSuspensionBatches.splice(0, index + 1).slice(-1);
         if (!pubsub) return;
-        for (const { topic, event } of due[due.length - 1]!.publishes) {
+        for (const { topic, event } of batch!.publishes) {
           await pubsub.publish(topic, event as any);
         }
       };
@@ -2522,7 +2525,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                         capturingBackgroundSuspension = undefined;
                       }
                       // Captured before the task is stored as suspended, which happens once the tool returns.
-                      backgroundSuspensionBatches.push({ capturedAt: Date.now(), publishes });
+                      backgroundSuspensionBatches.push({ payloadKey: suspendPayloadKey(data), publishes });
                       return taskContext?.suspend?.(data, options);
                     },
                     outputWriter: async (chunk: any) => {
@@ -2761,7 +2764,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           onExecution: async (params: any) => {
             // Called with `suspendedAt` once the task is stored as suspended.
             if (!messageList) {
-              if (params.suspendedAt) await publishBackgroundSuspension(params.suspendedAt);
+              if (params.suspendedAt) await publishBackgroundSuspension(params.suspendPayload);
               return;
             }
 
@@ -2800,7 +2803,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 });
               }
             }
-            if (params.suspendedAt) await publishBackgroundSuspension(params.suspendedAt);
+            if (params.suspendedAt) await publishBackgroundSuspension(params.suspendPayload);
           },
 
           onComplete: toolBgConfig?.onComplete ?? bgConfig?.onTaskComplete,

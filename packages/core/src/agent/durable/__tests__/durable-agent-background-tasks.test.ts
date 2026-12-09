@@ -726,11 +726,17 @@ describe('DurableAgent background tasks via stream()', () => {
       await localMastra.startWorkers();
       const manager = localMastra.backgroundTaskManager!;
 
+      // The clock reads an hour ahead until the task is stored, as if it moved back before the save:
+      // the stored suspension then looks older than its prompt, which must still go out.
+      const realNow = Date.now.bind(Date);
+      const clockAhead = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 3_600_000);
+
       const chunks: any[] = [];
       const { cleanup } = await agent.stream('Research solana', { onChunk: chunk => chunks.push(chunk) });
 
       try {
         await vi.waitFor(() => expect(saveHeld).toBe(true), { timeout: 10_000, interval: 10 });
+        clockAhead.mockRestore();
         await new Promise(resolve => setTimeout(resolve, 200));
         expect(prompts).toEqual([]);
 
