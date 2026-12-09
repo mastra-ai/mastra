@@ -24,9 +24,16 @@ interface AnthropicMetadata {
   usage?: { cache_creation?: AnthropicCacheCreation; speed?: string };
 }
 
-/** Whether Anthropic ran the call in fast mode, which it reports in the raw usage. */
-export function isFastMode(providerMetadata?: ProviderMetadata): boolean {
-  return (providerMetadata?.anthropic as AnthropicMetadata | undefined)?.usage?.speed === 'fast';
+/**
+ * The service tier a call ran in, when it is not the standard one, named like the models.dev modes:
+ * Anthropic fast mode (`fast`, from the raw usage) or the OpenAI tier the response names (`fast`, `flex`, …).
+ */
+export function getServiceTier(providerMetadata?: ProviderMetadata): string | undefined {
+  if ((providerMetadata?.anthropic as AnthropicMetadata | undefined)?.usage?.speed === 'fast') return 'fast';
+  const openaiTier = (providerMetadata?.openai as { serviceTier?: unknown } | undefined)?.serviceTier;
+  if (typeof openaiTier !== 'string' || openaiTier === 'default') return undefined;
+  // OpenAI renamed its priority tier to fast, but models up to GPT-5.6 still report `priority`.
+  return openaiTier === 'priority' ? 'fast' : openaiTier;
 }
 
 interface GoogleUsageMetadata {

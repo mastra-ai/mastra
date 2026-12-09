@@ -1,6 +1,6 @@
 import type { CostContext, UsageStats } from '@mastra/core/observability';
 import type { LanguageModelUsage, ProviderMetadata } from '@mastra/core/stream';
-import { extractUsageMetrics, isFastMode } from '../usage';
+import { extractUsageMetrics, getServiceTier } from '../usage';
 import type { PricingTier, PricingModel } from './pricing-model';
 import { PricingRegistry } from './pricing-registry';
 import { TokenMetrics, PricingMeter } from './types';
@@ -30,7 +30,7 @@ export function estimateModelCost(args: {
   usage: Partial<LanguageModelUsage> | UsageStats;
   /**
    * The provider metadata of a model result, such as `result.providerMetadata`. Some providers report
-   * cache tokens only there, and Anthropic reports fast mode there.
+   * cache tokens only there, and Anthropic and OpenAI report the service tier there.
    */
   providerMetadata?: ProviderMetadata;
 }): ModelCostEstimate | undefined {
@@ -39,7 +39,7 @@ export function estimateModelCost(args: {
     provider,
     model,
     usage: toUsageStats(usage, providerMetadata),
-    fastMode: isFastMode(providerMetadata),
+    serviceTier: getServiceTier(providerMetadata),
   });
   const totals = [costs.get(TokenMetrics.TOTAL_INPUT), costs.get(TokenMetrics.TOTAL_OUTPUT)];
   const costUnit = totals.find(total => total?.costUnit)?.costUnit;
@@ -86,12 +86,15 @@ export function estimateCosts(
     provider: string;
     model: string;
     usage: UsageStats;
-    /** The calls ran in Anthropic fast mode. Without a fast price for the model, the standard price applies. */
-    fastMode?: boolean;
+    /**
+     * The service tier the calls ran in, named like the models.dev modes, such as `fast` or `flex`.
+     * Without a price for the tier, the standard price applies.
+     */
+    serviceTier?: string;
   },
   pricingRegistry: PricingRegistry | null = PricingRegistry.getGlobal(),
 ): Map<TokenMetrics, CostContext> {
-  const { provider, model, usage, fastMode } = args;
+  const { provider, model, usage, serviceTier } = args;
   const results = new Map<TokenMetrics, CostContext>();
 
   const standardPricingModel = pricingRegistry?.get({ provider, model });
@@ -100,11 +103,11 @@ export function estimateCosts(
     applyErrorContextForUsage(results, usage, errorContext);
     return results;
   }
-  const fastPricingModel = fastMode ? standardPricingModel.inMode('fast') : undefined;
-  const pricingModel = fastPricingModel ?? standardPricingModel;
+  const tierPricingModel = serviceTier ? standardPricingModel.inMode(serviceTier) : undefined;
+  const pricingModel = tierPricingModel ?? standardPricingModel;
   const costMetadata: Record<string, unknown> = {
     pricing_id: pricingModel.id,
-    ...(fastPricingModel && { mode: 'fast' }),
+    ...(tierPricingModel && { serviceTier }),
   };
 
   const pricingTier = pricingModel.getPricingTierForUsage(usage);

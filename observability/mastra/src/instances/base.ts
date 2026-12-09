@@ -54,7 +54,7 @@ type GenerationUsage = {
   provider?: string;
   model?: string;
   usageIncomplete?: boolean;
-  fastMode?: boolean;
+  serviceTier?: string;
 };
 
 function hasMetadataKey(metadata: unknown, key: string): boolean {
@@ -1034,9 +1034,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     const provider = endAttrs?.provider ?? liveAttrs?.provider;
     const model = resolveModelId(endAttrs?.responseModel, endAttrs?.model, liveAttrs?.responseModel, liveAttrs?.model);
     const usageIncomplete = endAttrs?.usageIncomplete ?? liveAttrs?.usageIncomplete;
-    const fastMode = endAttrs?.fastMode ?? liveAttrs?.fastMode;
+    const serviceTier = endAttrs?.serviceTier ?? liveAttrs?.serviceTier;
 
-    return { ancestor, usage, provider, model, usageIncomplete, fastMode };
+    return { ancestor, usage, provider, model, usageIncomplete, serviceTier };
   }
 
   /**
@@ -1071,9 +1071,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       stashed?.model,
     );
     const usageIncomplete = endAttrs?.usageIncomplete ?? liveAttrs?.usageIncomplete;
-    const fastMode = endAttrs?.fastMode ?? liveAttrs?.fastMode;
+    const serviceTier = endAttrs?.serviceTier ?? liveAttrs?.serviceTier;
 
-    return { usage, provider, model, usageIncomplete, fastMode };
+    return { usage, provider, model, usageIncomplete, serviceTier };
   }
 
   /**
