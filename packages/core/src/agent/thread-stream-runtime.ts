@@ -1,3 +1,4 @@
+import { claimControllerRunContext } from '../agent-controller/worker-run-binding';
 import { getErrorFromUnknown } from '../error';
 import { withAck } from '../events/acking-callback';
 import { EventEmitterPubSub } from '../events/event-emitter';
@@ -4832,7 +4833,9 @@ export class AgentThreadStreamRuntime {
     const controllerContext = requestContext?.get('controller');
     if (requestContext && typeof controllerContext === 'object' && controllerContext !== null) {
       const preparedRequestContext = new RequestContext(requestContext.entries());
-      preparedRequestContext.set('controller', { ...controllerContext, abortSignal: abortController.signal });
+      // A run started from another run's context reads its own model and pins, not that run's.
+      const runControllerContext = claimControllerRunContext(preparedRequestContext, controllerContext, options.runId);
+      preparedRequestContext.set('controller', { ...runControllerContext, abortSignal: abortController.signal });
       return {
         ...options,
         abortSignal: abortController.signal,

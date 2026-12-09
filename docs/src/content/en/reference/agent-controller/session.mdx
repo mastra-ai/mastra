@@ -776,6 +776,26 @@ await session.model.switch('__GATEWAY_ANTHROPIC_MODEL_SONNET__', {
 
 The client SDK exposes the same operation as `session.switchModel(modelId, { thinkingLevel })`.
 
+A run keeps the model it started with. Within the agent's `model` function, tools, and other dynamic runtime functions, `AgentControllerRequestContext.session.modelId` remains unchanged for the run's lifetime, on every server that runs one of its steps. A switch becomes visible on the next run.
+
+To keep another value fixed for a run, such as a fallback route resolved from settings a user can change, store it in `AgentControllerRequestContext.runPins` the first time the `model` function resolves it. A server that runs a later step of the run, or resumes it, reads the same value back. Values must be JSON-serializable.
+
+```typescript
+const agent = new Agent({
+  // ...
+  model: ({ requestContext }) => {
+    const controller = requestContext.get('controller')
+    // `get` returns `unknown`: narrow it to what this function stored.
+    let route = controller.runPins?.get('route') as string[] | undefined
+    if (!route) {
+      route = resolveRoute(controller.session.modelId)
+      controller.runPins?.set('route', route)
+    }
+    return modelFor(route)
+  },
+})
+```
+
 ## Observational Memory
 
 The observational-memory model selection, grouped by role under `session.om.observer` and `session.om.reflector`. Both roles expose the same methods. Selection intent and the effective concrete model ID are separate values.
