@@ -2,6 +2,7 @@ import { Agent } from '../agent';
 import { DurableStepIds } from '../agent/durable/constants';
 import { MessageList } from '../agent/message-list';
 import type { MastraDBMessage, MastraMessageContentV2 } from '../agent/message-list/state/types';
+import type { RunHookEvent, RunHooks } from '../agent/run-hooks';
 import { isUserAuthoredMessage } from '../agent/signals';
 import type { ActiveThreadRun } from '../agent/thread-stream-runtime';
 import type { AgentInstructions, ToolsInput, ToolsetsInput } from '../agent/types';
@@ -92,6 +93,7 @@ import type { ControllerRunBinding, ControllerRunPins } from './worker-run-bindi
 import {
   CONTROLLER_ENTRY_FOR_RUN,
   CONTROLLER_RUN_BINDING_KEY,
+  controllerRunBindingSchema,
   restoredWorkerControllerContexts,
 } from './worker-run-binding';
 
@@ -355,6 +357,8 @@ export class AgentController<TState = {}> {
     view: ReturnType<SessionState<TState>['retain']>;
     retained: boolean;
   }>('agent-controller.executionView');
+  /** The run each execution's controller entry reads its model and pins through; it becomes the run's binding. */
+  readonly #runPins = new WeakMap<object, ControllerRunPins>();
   readonly #executionViews = new WeakMap<
     object,
     {
@@ -615,7 +619,7 @@ export class AgentController<TState = {}> {
           requestContext: await this.buildRequestContext(session, requestContext),
         }),
       buildStreamOptions: input => this.buildAgentMessageStreamOptions({ session, ...input }),
-      buildSharedRunOptions: requestContext => this.buildSharedRunOptions(session, requestContext),
+      buildSharedRunOptions: (requestContext, run) => this.buildSharedRunOptions(session, requestContext, run),
       resolveModeActiveTools: (modeId, requestContext) => this.resolveModeActiveTools(session, modeId, requestContext),
       onSessionDeleted: listener =>
         this.onSessionDeleted(deleted => {
@@ -2819,15 +2823,8 @@ export class AgentController<TState = {}> {
     }
 
     const streamOptions: Record<string, unknown> = {
-      ...this.buildSharedRunOptions(session, requestContext),
-      memory: {
-        thread: runThreadId,
-        resource: resourceId,
-        // Titling outlives the run, so the thread it named is the one captured here,
-        // not whichever thread the session happens to hold when the model answers.
-        onTitleGenerated: (title: string) =>
-          session.emit({ type: 'thread_title_updated', threadId: runThreadId, title }),
-      },
+      ...this.buildSharedRunOptions(session, requestContext, { agentId: this.getCurrentAgent(session).id, modeId }),
+      memory: { thread: runThreadId, resource: resourceId },
       abortSignal: abortSignal ?? session.run.ensureAbortController().signal,
       requestContext,
       outputWriter: async (chunk: { type?: string; data?: unknown }) => {
@@ -2860,7 +2857,6 @@ export class AgentController<TState = {}> {
       ...(callTimeInstructions && { instructions: callTimeInstructions }),
     };
     streamOptions.toolsets = await this.buildToolsets(session, requestContext);
-    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
 
     // Apply mode-level tool visibility via `activeTools` — the same mechanism
     // the execution pipeline already enforces at tool-call time.  Only set
@@ -2891,9 +2887,30 @@ export class AgentController<TState = {}> {
    * AND every `resumeStream`. Centralized so the two paths can't drift: a
    * missing `maxSteps` on resume silently caps the resumed run at the agent's
    * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   *
+   * Given the run's agent, it also binds the run to this controller in the
+   * request context, so this controller's run hooks record the run's usage and
+   * title in whichever process runs it.
    */
-  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+  private buildSharedRunOptions(
+    session: Session<TState>,
+    requestContext?: RequestContext,
+    run?: { agentId: string; modeId?: string },
+  ): SharedRunOptions {
     const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    if (requestContext && context?.threadId && run) {
+      // Written onto the object the run reads its model and pins through, so the saved binding keeps them.
+      const binding: ControllerRunBinding = Object.assign(this.#runPins.get(context) ?? {}, {
+        controllerId: this.id,
+        agentId: run.agentId,
+        sessionId: session.identity.getId(),
+        ownerId: session.identity.getOwnerId(),
+        resourceId: context.resourceId,
+        threadId: context.threadId,
+        modeId: run.modeId ?? context.session.modeId,
+      });
+      requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
+    }
     const isYolo = (session.state.get() as Record<string, unknown>).yolo === true;
     // Channel sessions on adapters that can't render approval buttons must
     // auto-approve tools — a required approval would park the run forever on
@@ -2914,7 +2931,6 @@ export class AgentController<TState = {}> {
       // Only the tools a step actually calls decide whether it runs sequentially,
       // so calls that need no approval and cannot suspend run in parallel.
       toolCallConcurrency: { strategy: 'called' },
-      onStepFinish: this.createUsageRecorder(context?.threadId ?? session.thread.getId()),
     };
 
     // Auto-enable Anthropic server-side fallbacks for fable-5 so a classifier
@@ -3446,6 +3462,7 @@ export class AgentController<TState = {}> {
     });
 
     this.#executionViews.set(controllerContext, executionView);
+    if (scope?.run) this.#runPins.set(controllerContext, scope.run);
     requestContext.set('controller', controllerContext);
     if (threadOwnerId !== undefined) requestContext.setRaw(THREAD_OWNER_ID_CONTEXT_KEY, threadOwnerId);
     if (scope?.modeId) requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, scope.modeId);
@@ -3510,42 +3527,77 @@ export class AgentController<TState = {}> {
   // ===========================================================================
 
   /**
-   * Execution-side usage recorder for one run. Stream subscribers only project
-   * usage for display; the run that spends the tokens folds each step into its
-   * thread's persisted total exactly once.
+   * Run hooks that keep the books of the runs this controller starts: each
+   * step's usage is added to the thread's total, and a generated title is
+   * announced to the session. Run hooks fire in whichever process runs a step,
+   * so a durable run that moves to another process is still counted.
+   * @internal
    */
-  private createUsageRecorder(threadId: string | null): (step: { usage?: unknown }) => Promise<void> {
-    return async step => {
-      const usage = toStepTokenUsage(step.usage);
-      if (!threadId || !usage || !this.#resolveStorage()) return;
-      let pending = this.#pendingTokenUsage.get(threadId);
-      if (!pending) {
-        pending = { usage: createEmptyTokenUsage(), revision: 0 };
-        this.#pendingTokenUsage.set(threadId, pending);
+  __getRunHooks(): RunHooks {
+    return this.#runHooks;
+  }
+
+  readonly #runHooks: RunHooks = {
+    onStepFinish: async event => {
+      const binding = this.#boundRun(event);
+      if (binding) await this.recordStepUsage(binding.threadId, event.usage);
+    },
+    onTitleGenerated: async event => {
+      const binding = this.#boundRun(event);
+      if (!binding) return;
+      const session = await this.#sessionsById.get(binding.sessionId)?.catch(() => undefined);
+      session?.emit({ type: 'thread_title_updated', threadId: event.threadId, title: event.title });
+    },
+  };
+
+  /**
+   * The binding of a run this controller started. Other runs that inherit its
+   * request context, such as sub-agent runs, are not bound to it.
+   */
+  #boundRun(event: RunHookEvent): ControllerRunBinding | undefined {
+    const parsed = controllerRunBindingSchema.safeParse(event.requestContext.getRaw(CONTROLLER_RUN_BINDING_KEY));
+    if (!parsed.success) return undefined;
+    const binding = parsed.data;
+    return binding.controllerId === this.id && binding.agentId === event.agentId && binding.threadId === event.threadId
+      ? binding
+      : undefined;
+  }
+
+  /**
+   * Execution-side usage recording. Stream subscribers only project usage for
+   * display; the run that spends the tokens folds each step into its thread's
+   * persisted total exactly once.
+   */
+  private async recordStepUsage(threadId: string, stepUsage: unknown): Promise<void> {
+    const usage = toStepTokenUsage(stepUsage);
+    if (!usage || !this.#resolveStorage()) return;
+    let pending = this.#pendingTokenUsage.get(threadId);
+    if (!pending) {
+      pending = { usage: createEmptyTokenUsage(), revision: 0 };
+      this.#pendingTokenUsage.set(threadId, pending);
+    }
+    pending.usage = addTokenUsage(pending.usage, usage);
+    if (pending.total) pending.total = addTokenUsage(pending.total, usage);
+    pending.revision++;
+    const measurement = pending;
+    let savedRevision = 0;
+    try {
+      await this.writeThreadMetadataValues(threadId, metadata => {
+        // Retain the owner's target total until acknowledged. Retrying the same
+        // total also handles a write that committed before reporting failure.
+        measurement.total ??= addTokenUsage(
+          { ...createEmptyTokenUsage(), ...(metadata.tokenUsage as TokenUsage) },
+          measurement.usage,
+        );
+        savedRevision = measurement.revision;
+        return { tokenUsage: { ...measurement.total } };
+      });
+      if (measurement.revision === savedRevision && this.#pendingTokenUsage.get(threadId) === measurement) {
+        this.#pendingTokenUsage.delete(threadId);
       }
-      pending.usage = addTokenUsage(pending.usage, usage);
-      if (pending.total) pending.total = addTokenUsage(pending.total, usage);
-      pending.revision++;
-      const measurement = pending;
-      let savedRevision = 0;
-      try {
-        await this.writeThreadMetadataValues(threadId, metadata => {
-          // Retain the owner's target total until acknowledged. Retrying the same
-          // total also handles a write that committed before reporting failure.
-          measurement.total ??= addTokenUsage(
-            { ...createEmptyTokenUsage(), ...(metadata.tokenUsage as TokenUsage) },
-            measurement.usage,
-          );
-          savedRevision = measurement.revision;
-          return { tokenUsage: { ...measurement.total } };
-        });
-        if (measurement.revision === savedRevision && this.#pendingTokenUsage.get(threadId) === measurement) {
-          this.#pendingTokenUsage.delete(threadId);
-        }
-      } catch {
-        // The next execution step retries this thread's outstanding measurements.
-      }
-    };
+    } catch {
+      // The next execution step retries this thread's outstanding measurements.
+    }
   }
 
   // ===========================================================================

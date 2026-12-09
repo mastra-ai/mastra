@@ -8,7 +8,7 @@ import { InMemoryStore } from '../storage/mock';
 import { MastraLanguageModelV2Mock } from '../test-utils/llm-mock';
 import { createTool } from '../tools';
 import { AgentController } from './agent-controller';
-import { createMockWorkspace } from './test-utils';
+import { createMockWorkspace, runStepRecorder } from './test-utils';
 import { createEmptyTokenUsage } from './types';
 import type { AgentControllerEvent } from './types';
 
@@ -173,7 +173,6 @@ describe('step-finish token usage extraction', () => {
         totalTokens: 9,
         cachedInputTokens: 0,
         cacheCreationInputTokens: 0,
-        raw: { inputTokens: 3, outputTokens: 4, totalTokens: 7 },
       });
       expect(session.displayState.get().tokenUsage).toEqual(session.getTokenUsage());
       expect(events.filter(event => event.type === 'agent_end')).toEqual([
@@ -259,7 +258,8 @@ describe('step-finish token usage extraction', () => {
       reasoningTokens: 70,
       cachedInputTokens: 25,
       cacheCreationInputTokens: 5,
-      raw: { provider: 'test-provider' },
+      cacheCreationInputTokens5m: 3,
+      cacheCreationInputTokens1h: 2,
     };
     const readStoredUsage = async () => {
       const memory = await storage.getStore('memory');
@@ -270,7 +270,9 @@ describe('step-finish token usage extraction', () => {
     await (session as any).processStream({ fullStream: mockStream(usage) });
     expect(await readStoredUsage()).toBeUndefined();
 
-    await session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
+    await (
+      await runStepRecorder(session)
+    )({ usage });
     await expect.poll(readStoredUsage).toEqual({
       promptTokens: 100,
       completionTokens: 50,
@@ -278,7 +280,8 @@ describe('step-finish token usage extraction', () => {
       reasoningTokens: 70,
       cachedInputTokens: 25,
       cacheCreationInputTokens: 5,
-      raw: { provider: 'test-provider' },
+      cacheCreationInputTokens5m: 3,
+      cacheCreationInputTokens1h: 2,
     });
   });
 
@@ -500,8 +503,8 @@ describe('step-finish token usage extraction', () => {
     const source = await owner.createSession({ id: 'usage-owner', ownerId: 'usage-owner' });
     const threadId = source.thread.requireId();
     const memory = (await storage.getStore('memory'))!;
-    const recorder = source.machinery.buildSharedRunOptions().onStepFinish!;
-    const continuationRecorder = source.machinery.buildSharedRunOptions().onStepFinish!;
+    const recorder = await runStepRecorder(source);
+    const continuationRecorder = await runStepRecorder(source);
     const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2, reasoningTokens: 1 };
     await recorder({ usage });
     let injected = 0;
@@ -543,7 +546,8 @@ describe('step-finish token usage extraction', () => {
     'projects replayed saved totals without adding them again (read failure: %s)',
     async failRead => {
       const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
-      await session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
+      const record = await runStepRecorder(session);
+      await record({ usage });
       await session.thread.loadMetadata();
       expect(session.getTokenUsage().totalTokens).toBe(2);
       const spy = failRead
@@ -552,7 +556,7 @@ describe('step-finish token usage extraction', () => {
       try {
         await (session as any).processStream({ fullStream: mockStream(usage) });
         expect(session.getTokenUsage().totalTokens).toBe(2);
-        await session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
+        await record({ usage });
         await (session as any).processStream({ fullStream: mockStream(usage) });
         expect(session.getTokenUsage().totalTokens).toBe(4);
         expect(session.displayState.get().tokenUsage?.totalTokens).toBe(4);
@@ -569,6 +573,7 @@ describe('step-finish token usage extraction', () => {
     session = await controller.createSession({ id: 'concurrent-usage', ownerId: 'concurrent-usage' });
     const memory = (await storage.getStore('memory'))!;
     const save = memory.saveThread.bind(memory);
+    const record = await runStepRecorder(session);
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const spy =
@@ -585,11 +590,11 @@ describe('step-finish token usage extraction', () => {
             return save(input);
           });
     const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
-    const first = session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
+    const first = record({ usage });
     let second: Promise<void> | undefined;
     try {
       await entered.promise;
-      second = session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
+      second = record({ usage });
       release.resolve();
       await Promise.all([first, second]);
       expect(
@@ -607,7 +612,8 @@ describe('step-finish token usage extraction', () => {
     'does not project a stale usage read after navigation (return to source: %s)',
     async returnToSource => {
       const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
-      await session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
+      const record = await runStepRecorder(session);
+      await record({ usage });
       const threadId = session.thread.requireId();
       const saved = await session.thread.getById({ threadId });
       const entered = Promise.withResolvers<void>();
@@ -623,7 +629,7 @@ describe('step-finish token usage extraction', () => {
         await session.thread.create({ id: 'projection-successor' });
         if (returnToSource) {
           await session.thread.switch({ threadId });
-          await session.machinery.buildSharedRunOptions().onStepFinish!({ usage });
+          await record({ usage });
           await session.thread.loadMetadata();
         }
         const displayBefore = session.displayState.get().tokenUsage;
