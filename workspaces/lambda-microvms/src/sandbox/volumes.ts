@@ -208,8 +208,9 @@ export class S3FilesVolumes {
       (c.sessionToken ? `aws_session_token = ${c.sessionToken}\n` : '');
     // efs-utils reads root's ~/.aws/credentials. The section comes on stdin, so the keys never show in a process list.
     const r = await run(
-      `umask 077 && mkdir -p /root/.aws && f=/root/.aws/credentials && ` +
-        `{ if [ -f "$f" ]; then awk '/^\\[/{skip=($0=="[${PROFILE}]")} !skip' "$f"; fi; cat; } > "$f.tmp.$$" && mv "$f.tmp.$$" "$f"`,
+      // A failed read of the existing profiles fails the command, rather than replace the file without them.
+      `umask 077 && mkdir -p /root/.aws && f=/root/.aws/credentials && t="$f.tmp.$$" && ` +
+        `{ { if [ -f "$f" ]; then awk '/^\\[/{skip=($0=="[${PROFILE}]")} !skip' "$f"; fi && cat; } > "$t" && mv "$t" "$f" || { rm -f "$t"; false; }; }`,
       { stdin: section },
     );
     if (r.exitCode !== 0) throw new VolumeMountError(`Could not write the volume credentials: ${r.stderr || r.stdout}`);
