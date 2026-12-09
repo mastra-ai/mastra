@@ -66,7 +66,7 @@ const activeApp = () => ({ id: 'conn-github', status: 'active' as const, account
 
 /** Serves the app as installed once its connect session finishes, as the Platform would. */
 function serve(world: World) {
-  const calls = { switches: 0, switchReads: 0, sessions: [] as string[], repoReads: 0 };
+  const calls = { switches: 0, switchReads: 0, sessions: [] as string[], repoReads: 0, uses: [] as unknown[] };
   let installed = false;
   const currentSwitchStatus = (): GithubSwitchStatus | 'forbidden' => {
     const stored = world.switchStatus;
@@ -94,7 +94,7 @@ function serve(world: World) {
     http.post(SWITCH_URL, () => {
       calls.switches += 1;
       if (world.onSwitch) return world.onSwitch();
-      world.switchStatus = { mode: 'connect', switchedAt: 1, connections: [] };
+      world.switchStatus = { mode: 'connect', switchedAt: 1, connections: [], available: [] };
       world.githubStatus = {
         ...world.githubStatus,
         mode: 'connect',
@@ -103,6 +103,19 @@ function serve(world: World) {
         installations: [{ installationId: 900, accountLogin: 'acme', accountType: 'Organization' }],
       };
       return HttpResponse.json({ switched: true, mode: 'connect', switchedAt: 1 });
+    }),
+    http.post(`${SWITCH_URL}/connections`, async ({ request }) => {
+      const body = (await request.json()) as { connectionId: string };
+      calls.uses.push(body);
+      const stored = world.switchStatus;
+      const used = stored === 'forbidden' ? undefined : stored.available.find(c => c.id === body.connectionId);
+      if (stored === 'forbidden' || !used) return HttpResponse.json({ error: 'connection_not_found' }, { status: 404 });
+      world.switchStatus = {
+        ...stored,
+        connections: [...stored.connections, used],
+        available: stored.available.filter(connection => connection !== used),
+      };
+      return HttpResponse.json({ linked: true });
     }),
     http.post(`${TEST_BASE_URL}/web/integrations/platform/:provider/connect-session`, ({ params }) => {
       const provider = String(params.provider);
@@ -161,6 +174,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [],
+        available: [],
         plan: { ready: false, missing: noneMissing() },
       },
     });
@@ -185,6 +199,38 @@ describe('Onboarding GitHub on the GitHub app', () => {
     expect(screen.queryByRole('button', { name: 'Manage access' })).not.toBeInTheDocument();
   });
 
+  it('uses an app connection the org already has instead of installing the app, then switches on its own', async () => {
+    const calls = serve({
+      githubStatus: notConnected,
+      switchStatus: {
+        mode: 'legacy',
+        switchedAt: null,
+        connections: [],
+        available: [{ id: 'conn-org', status: 'active', accountLogin: 'acme' }],
+        plan: { ready: false, missing: noneMissing() },
+      },
+    });
+    renderStep();
+    const user = userEvent.setup();
+
+    await screen.findByRole('heading', { name: `${APP} on acme` });
+    const existing = appRow(`${APP} on acme`);
+    expect(
+      within(existing).getByText(
+        'Already connected to your organization through Mastra Connect. Use it here instead of installing the app again.',
+      ),
+    ).toBeVisible();
+    expect(calls.switches).toBe(0);
+
+    await user.click(within(existing).getByRole('button', { name: `Use the ${APP} on acme` }));
+
+    expect(await screen.findByRole('radio', { name: 'acme/api' })).toBeInTheDocument();
+    expect(calls.uses).toEqual([{ connectionId: 'conn-org' }]);
+    expect(calls.sessions).toEqual([]);
+    expect(authCalls).toEqual([]);
+    expect(calls.switches).toBe(1);
+  });
+
   // Switching moves every project in the org and can't be undone, so an org already on the legacy app only
   // switches from Settings, after confirming. Onboarding keeps its working connection, even with the app in.
   it('lets an org already on the legacy app pick a repository, and never switches it', async () => {
@@ -199,6 +245,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [activeApp()],
+        available: [],
         plan: { ready: true, missing: noneMissing() },
       },
     });
@@ -223,6 +270,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [activeApp()],
+        available: [],
         plan: { ready: true, missing: noneMissing() },
       },
     });
@@ -241,6 +289,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [activeApp()],
+        available: [],
         plan: {
           ready: false,
           missing: {
@@ -264,6 +313,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [activeApp()],
+        available: [],
         plan: { ready: true, missing: noneMissing() },
       },
       onSwitch: () => HttpResponse.json({ error: 'switch_failed', message: 'Platform is down' }, { status: 502 }),

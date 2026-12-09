@@ -27,6 +27,7 @@ const switchable: GithubSwitchStatus = {
   mode: 'legacy',
   switchedAt: null,
   connections: [],
+  available: [],
   plan: {
     ready: false,
     missing: { app: true, accounts: [], repositories: [], unreadable: [] },

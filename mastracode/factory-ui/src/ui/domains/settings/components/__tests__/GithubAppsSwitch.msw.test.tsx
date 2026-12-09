@@ -3,6 +3,7 @@
  * Drives the real services and React Query stack; only the network (and the
  * Nango popup) is mocked.
  */
+import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -47,10 +48,12 @@ interface World {
   switchStatus: GithubSwitchStatus | 'forbidden';
   /** Answers the switch POST; defaults to switching. */
   onSwitch?: () => Response;
+  /** Answers using an existing connection; defaults to linking it. */
+  onUse?: () => Response;
 }
 
 function serve(world: World) {
-  const calls = { switches: 0, sessions: [] as string[], switchReads: 0 };
+  const calls = { switches: 0, sessions: [] as string[], switchReads: 0, uses: [] as unknown[] };
   server.use(
     http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(world.githubStatus)),
     http.get(SWITCH_URL, () => {
@@ -62,13 +65,28 @@ function serve(world: World) {
     http.post(SWITCH_URL, () => {
       calls.switches += 1;
       if (world.onSwitch) return world.onSwitch();
-      world.switchStatus = { mode: 'connect', switchedAt: 1, connections: [] };
+      world.switchStatus = { mode: 'connect', switchedAt: 1, connections: [], available: [] };
       world.githubStatus = {
         ...world.githubStatus,
         mode: 'connect',
         installations: [{ installationId: 900, accountLogin: 'acme', accountType: 'Organization' }],
       };
       return HttpResponse.json({ switched: true, mode: 'connect', switchedAt: 1 });
+    }),
+    http.post(`${SWITCH_URL}/connections`, async ({ request }) => {
+      const body = (await request.json()) as { connectionId: string };
+      calls.uses.push(body);
+      if (world.onUse) return world.onUse();
+      if (world.switchStatus === 'forbidden') return HttpResponse.json({ error: 'forbidden' }, { status: 403 });
+      const used = world.switchStatus.available.find(connection => connection.id === body.connectionId);
+      if (!used) return HttpResponse.json({ error: 'connection_not_found' }, { status: 404 });
+      world.switchStatus = {
+        ...world.switchStatus,
+        connections: [...world.switchStatus.connections, used],
+        available: world.switchStatus.available.filter(connection => connection !== used),
+        plan: { ready: true, missing: noneMissing() },
+      };
+      return HttpResponse.json({ linked: true });
     }),
     http.post(`${TEST_BASE_URL}/web/integrations/platform/:provider/connect-session`, ({ params }) => {
       const provider = String(params.provider);
@@ -99,6 +117,7 @@ function renderSourceControl() {
   return renderWithProviders(
     <MemoryRouter>
       <SourceControlConnections />
+      <Toaster />
     </MemoryRouter>,
   );
 }
@@ -147,6 +166,7 @@ describe('Switching GitHub to the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [],
+        available: [],
         plan: { ready: false, missing: { ...noneMissing(), app: true } },
       },
     });
@@ -178,6 +198,7 @@ describe('Switching GitHub to the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [],
+        available: [],
         plan: {
           ready: false,
           missing: {
@@ -206,6 +227,7 @@ describe('Switching GitHub to the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [{ id: 'conn-github', status: 'active', accountLogin: 'acme' }],
+        available: [],
         plan: { ready: true, missing: noneMissing() },
       },
     });
@@ -240,6 +262,7 @@ describe('Switching GitHub to the GitHub app', () => {
         mode: 'legacy',
         switchedAt: null,
         connections: [],
+        available: [],
         plan: { ready: true, missing: noneMissing() },
       },
       onSwitch: () => HttpResponse.json({ error: 'switch_blocked' }, { status: 409 }),
@@ -254,5 +277,62 @@ describe('Switching GitHub to the GitHub app', () => {
     await waitFor(() => expect(calls.switches).toBe(1));
     expect(within(sourceControl()).getByText('Switch to the GitHub app')).toBeInTheDocument();
     expect(within(rowOf('acme')).getByRole('button', { name: 'Manage GitHub connection' })).toBeInTheDocument();
+  });
+
+  describe('with an app connection the organization already has', () => {
+    const withAvailable = (): GithubSwitchStatus => ({
+      mode: 'legacy',
+      switchedAt: null,
+      connections: [],
+      available: [{ id: 'conn-org', status: 'active', accountLogin: 'acme' }],
+      plan: { ready: false, missing: { ...noneMissing(), app: true } },
+    });
+
+    it('uses it instead of installing the app, then lets the admin switch', async () => {
+      const calls = serve({ githubStatus: legacyStatus, switchStatus: withAvailable() });
+      renderSourceControl();
+
+      await within(sourceControl()).findByText('GitHub app on acme');
+      const existing = rowOf('GitHub app on acme');
+      expect(
+        within(existing).getByText(
+          'Already connected to your organization through Mastra Connect. Use it here instead of installing the app again.',
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(rowOf('Switch to the GitHub app')).getByText(
+          'Use a connection your organization already has, or install the GitHub app.',
+        ),
+      ).toBeInTheDocument();
+
+      await userEvent.click(within(existing).getByRole('button', { name: 'Use the GitHub app on acme' }));
+
+      await waitFor(() => expect(within(sourceControl()).queryByText('GitHub app on acme')).not.toBeInTheDocument());
+      expect(calls.uses).toEqual([{ connectionId: 'conn-org' }]);
+      expect(calls.sessions).toEqual([]);
+      expect(
+        within(rowOf('GitHub app')).getByText(
+          'Pushes branches, opens pull requests and reviews them. Installed on acme.',
+        ),
+      ).toBeInTheDocument();
+      expect(within(rowOf('Switch to the GitHub app')).getByRole('button', { name: 'Switch' })).toBeEnabled();
+      expect(calls.switches).toBe(0);
+    });
+
+    it('says so when the connection is no longer available, and keeps offering the app', async () => {
+      const calls = serve({
+        githubStatus: legacyStatus,
+        switchStatus: withAvailable(),
+        onUse: () => HttpResponse.json({ error: 'connection_not_found' }, { status: 404 }),
+      });
+      renderSourceControl();
+
+      await userEvent.click(await within(sourceControl()).findByRole('button', { name: 'Use the GitHub app on acme' }));
+
+      expect(await screen.findByText('That connection is no longer available.')).toBeInTheDocument();
+      expect(calls.uses).toEqual([{ connectionId: 'conn-org' }]);
+      expect(within(rowOf('GitHub app')).getByText(/Not installed\./)).toBeInTheDocument();
+      expect(within(rowOf('Switch to the GitHub app')).getByRole('button', { name: 'Switch' })).toBeDisabled();
+    });
   });
 });

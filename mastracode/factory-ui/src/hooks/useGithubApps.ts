@@ -9,6 +9,7 @@ import {
   fetchOwnGithub,
   saveOwnGithubPat,
   switchGithubApps,
+  linkExistingGithubConnection,
 } from '../ui/domains/workspaces/services/githubApps';
 
 /** The org's GitHub app switch status; `null` for users who may not switch it. */
@@ -31,6 +32,21 @@ export function useSwitchGithubAppsMutation() {
       Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.githubSwitch() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.githubStatus() }),
+      ]),
+  });
+}
+
+/** Uses one of the org's existing app connections in Factory. */
+export function useLinkExistingGithubConnectionMutation() {
+  const { baseUrl } = useApiConfig();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (connectionId: string) => linkExistingGithubConnection(baseUrl, connectionId),
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.githubSwitch() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.githubStatus() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.platformConnections('github') }),
       ]),
   });
 }

@@ -3,6 +3,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
 import { Octokit } from '@octokit/rest';
+import { z } from 'zod';
 
 import type { IntegrationConnection } from '../../../capabilities/connection.js';
 import type {
@@ -141,6 +142,8 @@ type PlatformGithubUserConnection = LegacyGithubUserConnection;
 export const PLATFORM_GITHUB_PROVIDER_KEYS = [FACTORY_GITHUB_PROVIDER_KEY] as const;
 /** Slug of the GitHub App switched orgs run on, which Factory also posts as. */
 const FACTORY_GITHUB_APP_SLUG = 'mastra-factory';
+
+const useConnectionBodySchema = z.object({ connectionId: z.string().min(1) });
 
 const PAGE_SIZE = 30;
 // Open issues list newest-first; missed opens are recent, so a bounded scan
@@ -598,6 +601,11 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       connect: this.connect,
       tokens: this.#tokens,
       listConnections: () => this.listConnections({ fresh: true }),
+      orgConnections: {
+        unlinked: projectConnections => this.binding.unlinkedOrgConnectionDetails(projectConnections),
+        // An admin choosing a connection is explicit, so one someone detached before is linked too.
+        link: connectionId => this.linkOrgConnections({ only: new Set([connectionId]), relinkDetached: true }),
+      },
       modes: this.#modes,
       ...(options.githubApiUrl ? { githubApiUrl: options.githubApiUrl } : {}),
     });
@@ -1010,6 +1018,33 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
         403,
       );
     return [
+      // Uses an org app connection made through Mastra Connect elsewhere, by linking it to this Factory's project.
+      registerApiRoute('/web/integrations/platform/github/switch/connections', {
+        method: 'POST',
+        requiresAuth: false,
+        handler: async rawContext => {
+          const c = loose(rawContext);
+          const resolved = await tenantOf(c);
+          if ('response' in resolved) return resolved.response;
+          if (!resolved.admin) return adminRequired(c);
+          const body = useConnectionBodySchema.safeParse(await c.req.json().catch(() => null));
+          if (!body.success) {
+            return c.json({ error: 'invalid_body', message: 'connectionId must be a non-empty string.' }, 400);
+          }
+          try {
+            const result = await this.#switch.useConnection(body.data.connectionId);
+            if (result.status === 'not_found') return c.json({ error: 'connection_not_found' }, 404);
+            if (result.status === 'not_linked') return c.json({ error: 'link_failed', message: result.reason }, 502);
+            logPlatformInfo('Linked an org GitHub app connection to the Factory project', {
+              orgId: resolved.tenant.orgId,
+              connectionId: body.data.connectionId,
+            });
+            return c.json({ linked: true });
+          } catch (error) {
+            return c.json({ error: 'platform_request_failed', message: platformErrorMessage(error) }, 502);
+          }
+        },
+      }),
       registerApiRoute('/web/integrations/platform/github/switch', {
         method: 'GET',
         requiresAuth: false,

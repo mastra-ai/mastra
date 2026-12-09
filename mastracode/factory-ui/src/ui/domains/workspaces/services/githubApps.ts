@@ -17,14 +17,18 @@ export interface GithubSwitchMissing {
   unreadable: Array<{ connectionId: string; message: string }>;
 }
 
+export interface GithubSwitchConnection {
+  id: string;
+  status: PlatformProviderConnection['status'];
+  accountLogin: string | null;
+}
+
 export interface GithubSwitchStatus {
   mode: 'legacy' | 'connect';
   switchedAt: number | null;
-  connections: Array<{
-    id: string;
-    status: PlatformProviderConnection['status'];
-    accountLogin: string | null;
-  }>;
+  connections: GithubSwitchConnection[];
+  /** The org's active app connections, made through Mastra Connect elsewhere, that Factory can use as they are. */
+  available: GithubSwitchConnection[];
   /** What the switch still needs. Absent once the org has switched. */
   plan?: { ready: boolean; missing: GithubSwitchMissing };
 }
@@ -73,6 +77,14 @@ export async function fetchGithubSwitchStatus(baseUrl: string): Promise<GithubSw
 /** Switches the org to the GitHub app. A refusal throws with the server's reason in `body`. */
 export function switchGithubApps(baseUrl: string): Promise<{ switched: boolean; mode: 'connect' }> {
   return request(baseUrl, '/web/integrations/platform/github/switch', { method: 'POST' });
+}
+
+/** Uses one of the org's existing app connections in Factory, instead of installing the app again. */
+export function linkExistingGithubConnection(baseUrl: string, connectionId: string): Promise<{ linked: true }> {
+  return request(baseUrl, '/web/integrations/platform/github/switch/connections', {
+    method: 'POST',
+    body: JSON.stringify({ connectionId }),
+  });
 }
 
 export function fetchOwnGithub(baseUrl: string): Promise<OwnGithub> {

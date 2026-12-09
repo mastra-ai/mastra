@@ -4,14 +4,14 @@
 
 Organizations using Platform GitHub can now move onto the GitHub app on Mastra Connect.
 
-**Switching to the GitHub app.** In **Settings → Source control**, an organization admin installs the GitHub app on each GitHub account Factory uses, then chooses **Switch**. The page lists any account or linked repository the app can't reach yet, and the switch waits until there are none. Project links, cards and sessions carry over. After the switch:
+**Switching to the GitHub app.** In **Settings → Source control**, an organization admin installs the GitHub app on each GitHub account Factory uses, then chooses **Switch**. The page lists any account or linked repository the app can't reach yet, and the switch waits until there are none. If the organization already connected the GitHub app through Mastra Connect, Factory offers that connection, so the app doesn't have to be installed again. Project links, cards and sessions carry over. After the switch:
 
 - Factory calls GitHub directly with the app's token, and reads its webhooks from the Mastra Connect event log. Everything Factory writes, reviews included, comes from Mastra Factory.
 - A person can connect their own GitHub account in **Settings → Connected accounts**, through the GitHub app or with a personal access token. Factory's writes still come from the app and name the person, as with the Mastra GitHub App; their own account is used only to change their own pending review.
 - Accounts the app is installed on later are picked up when Source control loads.
 - Agent sandboxes get a token scoped to their session's repositories, never one for the whole installation.
 
-**New organizations start on the GitHub app.** When an organization admin connects GitHub during onboarding, Factory asks them to install the app, says what it does, and switches the organization once it's in. Members who can't switch the organization connect the Mastra GitHub App as before, and an organization already on it keeps using it in onboarding; it switches only from Settings.
+**New organizations start on the GitHub app.** When an organization admin connects GitHub during onboarding, Factory asks them to install the app, or to use a connection the organization already has, says what it does, and switches the organization once it's in. Members who can't switch the organization connect the Mastra GitHub App as before, and an organization already on it keeps using it in onboarding; it switches only from Settings.
 
 **A reminder to switch.** Organization admins still on the Mastra GitHub App see a banner explaining why to switch, with a link to Source control. **Not now** hides it until their next visit.
 

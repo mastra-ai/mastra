@@ -5,10 +5,13 @@ import { useEffect, useRef } from 'react';
 
 import { useSwitchGithubAppsMutation } from '../../../../../hooks/useGithubApps';
 import {
+  EXISTING_GITHUB_CONNECTION_DESCRIPTION,
   FACTORY_GITHUB_APP,
   FACTORY_GITHUB_APP_NAME,
   FACTORY_GITHUB_APP_ROLE,
+  UseExistingGithubConnectionButton,
   describeMissing,
+  existingGithubConnectionName,
 } from '../../../settings/components/GithubAppsSwitch';
 import { ProviderConnectControl } from '../../../settings/components/PlatformProviderConnections';
 import type { GithubSwitchStatus } from '../../services/githubApps';
@@ -35,6 +38,15 @@ export function OnboardingGithubAppsRows({ status }: { status: GithubSwitchStatu
   return (
     <>
       <GithubAppRow status={status} />
+      {status.available.map(connection => (
+        <OnboardingConnectionRow
+          key={connection.id}
+          name={existingGithubConnectionName(connection)}
+          icon={<GithubIcon />}
+          description={EXISTING_GITHUB_CONNECTION_DESCRIPTION}
+          action={<UseExistingGithubConnectionButton connection={connection} size="md" />}
+        />
+      ))}
       {blockers.length > 0 && (
         <ul aria-label="Before Factory can use the app" className="text-body text-muted-foreground list-disc px-3 pl-8">
           {blockers.map(blocker => (

@@ -411,10 +411,13 @@ export class PlatformConnectBinding {
    * from both.
    */
   async unlinkedOrgConnections(projectConnections: readonly PlatformConnection[]): Promise<string[]> {
+    return (await this.unlinkedOrgConnectionDetails(projectConnections)).map(connection => connection.id);
+  }
+
+  /** {@link unlinkedOrgConnections}, with each connection's account and status. */
+  async unlinkedOrgConnectionDetails(projectConnections: readonly PlatformConnection[]): Promise<PlatformConnection[]> {
     const linked = new Set(projectConnections.map(connection => connection.id));
-    return (await this.#orgCandidates())
-      .filter(connection => !linked.has(connection.id))
-      .map(connection => connection.id);
+    return (await this.#orgCandidates()).filter(connection => !linked.has(connection.id)).map(toPlatformConnection);
   }
 
   /**

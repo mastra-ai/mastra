@@ -156,6 +156,33 @@ async function setup(
       apps[token] = install;
       addApp(id, integrationId, token, install);
     },
+    /** Adds an org connection made through Mastra Connect elsewhere, not linked to the Factory project. */
+    addOrgConnection: (
+      id: string,
+      token: string,
+      install: AppInstall,
+      fields: { integrationId?: string; status?: string; resourceId?: string } = {},
+    ) => {
+      apps[token] = install;
+      platform.orgConnections.push({
+        id,
+        integrationId: fields.integrationId ?? FACTORY_GITHUB_PROVIDER_KEY,
+        status: fields.status ?? 'active',
+        accountLabel: install.account,
+        resourceId: fields.resourceId ?? null,
+      });
+      platform.credentials.set(id, { type: 'oauth2', accessToken: token, expiresAt: FUTURE });
+      platform.contexts.set(id, {
+        connection_config: { installation_id: String(install.installationId) },
+        metadata: null,
+      });
+    },
+    useConnection: (body: unknown) =>
+      app.request('/web/integrations/platform/github/switch/connections', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
     status: () => app.request('/web/integrations/platform/github/switch'),
     githubStatus: () => app.request('/web/github/status'),
     switchApps: () => app.request('/web/integrations/platform/github/switch', { method: 'POST' }),
@@ -247,10 +274,85 @@ describe('GitHub app switch', () => {
   });
 
   it('is for org admins only', async () => {
-    const { switchApps, status, modes } = await setup({ admin: false });
+    const { switchApps, status, modes, useConnection, addOrgConnection, platform } = await setup({
+      admin: false,
+      github: null,
+    });
+    addOrgConnection('conn-org', 'tok-org', { installationId: 900, account: 'acme', repositories: [101] });
     expect((await switchApps()).status).toBe(403);
     expect((await status()).status).toBe(403);
+    expect((await useConnection({ connectionId: 'conn-org' })).status).toBe(403);
     expect((await modes.get('org-1')).mode).toBe('legacy');
+    expect(platform.linked.has('conn-org')).toBe(false);
+  });
+
+  describe('using an app connection the org made elsewhere', () => {
+    it('offers it, and links it to the Factory project so the switch can go ahead', async () => {
+      const { status, useConnection, addOrgConnection, platform, switchApps } = await setup({ github: null });
+      addOrgConnection('conn-org', 'tok-org', { installationId: 900, account: 'acme', repositories: [101] });
+
+      expect(await (await status()).json()).toMatchObject({
+        connections: [],
+        available: [{ id: 'conn-org', status: 'active', accountLogin: 'acme' }],
+        plan: { ready: false, missing: { app: true } },
+      });
+
+      const response = await useConnection({ connectionId: 'conn-org' });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ linked: true });
+      expect(platform.linked.has('conn-org')).toBe(true);
+
+      expect(await (await status()).json()).toMatchObject({
+        connections: [{ id: 'conn-org', status: 'active', accountLogin: 'acme' }],
+        available: [],
+        plan: { ready: true },
+      });
+      expect((await switchApps()).status).toBe(200);
+    });
+
+    it("offers only the org's active app connections, and refuses to link any other", async () => {
+      const { status, useConnection, addOrgConnection, platform } = await setup({ github: null });
+      const install = { installationId: 900, account: 'acme', repositories: [101] };
+      addOrgConnection('conn-reauth', 'tok-1', install, { status: 'needs_reauth' });
+      addOrgConnection('conn-linear', 'tok-2', install, { integrationId: 'linear' });
+      addOrgConnection('conn-user', 'tok-3', install, { resourceId: 'user-1' });
+
+      expect(await (await status()).json()).toMatchObject({ available: [] });
+      for (const connectionId of ['conn-reauth', 'conn-linear', 'conn-user', 'conn-missing']) {
+        const response = await useConnection({ connectionId });
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({ error: 'connection_not_found' });
+      }
+      expect(platform.requests.filter(request => request.method === 'POST')).toEqual([]);
+      expect([...platform.linked]).toEqual([]);
+    });
+
+    it('stops offering a connection already linked to the project', async () => {
+      const { status, useConnection } = await setup();
+      expect(await (await status()).json()).toMatchObject({
+        connections: [{ id: 'conn-github' }],
+        available: [],
+      });
+      expect((await useConnection({ connectionId: 'conn-github' })).status).toBe(404);
+    });
+
+    it('reports a link the platform refuses, and leaves the connection unlinked', async () => {
+      const { useConnection, addOrgConnection, platform } = await setup({ github: null });
+      addOrgConnection('conn-org', 'tok-org', { installationId: 900, account: 'acme', repositories: [101] });
+      platform.linkReplies.set('conn-org', { status: 403, body: { title: 'forbidden', detail: 'No access' } });
+
+      const response = await useConnection({ connectionId: 'conn-org' });
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({ error: 'link_failed' });
+      expect(platform.linked.has('conn-org')).toBe(false);
+    });
+
+    it('rejects a request without a connection id', async () => {
+      const { useConnection } = await setup();
+      for (const body of [{}, { connectionId: '' }, { connectionId: 7 }]) {
+        expect((await useConnection(body)).status).toBe(400);
+      }
+    });
   });
 
   it('re-points the installation in place, so bindings keep resolving, and sweeps once', async () => {
@@ -457,12 +559,15 @@ describe('GitHub app switch', () => {
 
   it('merges two legacy installations of one account onto the new one', async () => {
     const { switchApps, sourceControl, legacy, linkRepository, modes, generic } = await setup();
+    // A minute newer, so the older installation is the one kept: rows made in one millisecond have no order.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
     const second = await sourceControl.installations.upsert({
       orgId: 'org-1',
       connectedByUserId: 'admin-1',
       externalId: '8',
       accountName: 'acme',
     });
+    vi.useRealTimers();
     const other = await linkRepository(second.id, '102', 'acme/api', 'proj-2');
     const subscriptions = generic as unknown as GithubSubscriptionStorage;
     await subscribeToPullRequest(

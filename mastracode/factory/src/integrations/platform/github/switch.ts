@@ -11,7 +11,8 @@ import type {
 } from '../../../storage/domains/source-control/base.js';
 import { changeRequestTargetKey } from '../../github/subscriptions.js';
 import type { GithubSignalSubscriptionData } from '../../github/subscriptions.js';
-import type { PlatformConnection } from '../foundation/connect-binding.js';
+import type { LinkOrgConnectionsResult, PlatformConnection } from '../foundation/connect-binding.js';
+import { logPlatformWarn } from '../logging.js';
 import { platformErrorMessage } from '../platform-connect.js';
 import { FACTORY_GITHUB_PROVIDER_KEY } from './connect-events.js';
 import type { GithubConnectTokens } from './connect-tokens.js';
@@ -146,9 +147,18 @@ export interface GithubSwitchStatus {
   mode: PlatformGithubModeRecord['mode'];
   switchedAt: number | null;
   connections: GithubSwitchConnection[];
+  /**
+   * The org's active app connections, made through Mastra Connect elsewhere,
+   * that aren't linked to this Factory's project yet; one can be used instead
+   * of installing the app again.
+   */
+  available: GithubSwitchConnection[];
   /** Absent once the org has switched. */
   plan?: GithubSwitchPlan;
 }
+
+export type GithubUseConnectionResult =
+  { status: 'linked' } | { status: 'not_found' } | { status: 'not_linked'; reason: string };
 
 export type GithubSwitchResult =
   | { status: 'switched'; record: PlatformGithubModeRecord; plan: GithubSwitchPlan }
@@ -165,6 +175,11 @@ export interface PlatformGithubSwitchOptions {
   tokens: Pick<GithubConnectTokens, 'installationToken'>;
   /** The project's app connections, read fresh. */
   listConnections: () => Promise<PlatformConnection[]>;
+  /** The org's own `github` connections missing from a project listing, and linking one to the project. */
+  orgConnections: {
+    unlinked: (projectConnections: readonly PlatformConnection[]) => Promise<PlatformConnection[]>;
+    link: (connectionId: string) => Promise<LinkOrgConnectionsResult>;
+  };
   modes: PlatformGithubModes;
   githubApiUrl?: string;
   now?: () => number;
@@ -185,15 +200,13 @@ export class PlatformGithubSwitch {
   }
 
   async status(storage: FactoryStorage, orgId: string): Promise<GithubSwitchStatus> {
-    const [record, connections] = await Promise.all([this.#options.modes.get(orgId), this.#appConnections()]);
+    const [record, listed] = await Promise.all([this.#options.modes.get(orgId), this.#options.listConnections()]);
+    const connections = appConnections(listed);
     const base = {
       mode: record.mode,
       switchedAt: record.switchedAt ?? null,
-      connections: connections.map(connection => ({
-        id: connection.id,
-        status: connection.status,
-        accountLogin: connection.accountLabel,
-      })),
+      connections: connections.map(switchConnection),
+      available: (await this.#available(listed)).map(switchConnection),
     };
     if (record.mode === 'connect') return base;
     const scans = await this.#scan(connections);
@@ -296,14 +309,38 @@ export class PlatformGithubSwitch {
     });
   }
 
+  /**
+   * Links one of the org's app connections, made through Mastra Connect
+   * elsewhere, to this Factory's project. Only a connection the org has and
+   * the project doesn't is linked, even one someone detached before.
+   */
+  async useConnection(connectionId: string): Promise<GithubUseConnectionResult> {
+    const available = await this.#options.orgConnections.unlinked(await this.#options.listConnections());
+    if (!available.some(connection => isUsable(connection) && connection.id === connectionId)) {
+      return { status: 'not_found' };
+    }
+    const result = await this.#options.orgConnections.link(connectionId);
+    if (result.linked.includes(connectionId)) return { status: 'linked' };
+    const reason = result.needsLinking.find(entry => entry.connectionId === connectionId)?.reason;
+    return { status: 'not_linked', reason: reason ?? 'The connection could not be linked to this Factory.' };
+  }
+
+  /** The org's usable app connections the project listing doesn't have; none when the org can't be read. */
+  async #available(projectConnections: readonly PlatformConnection[]): Promise<PlatformConnection[]> {
+    try {
+      return (await this.#options.orgConnections.unlinked(projectConnections)).filter(isUsable);
+    } catch (error) {
+      logPlatformWarn("Could not read the org's GitHub app connections", { error: platformErrorMessage(error) });
+      return [];
+    }
+  }
+
   #sourceControl(storage: FactoryStorage): SourceControlStorage {
     return storage.getDomain<SourceControlStorage>('source-control');
   }
 
   async #appConnections(): Promise<PlatformConnection[]> {
-    return (await this.#options.listConnections()).filter(
-      connection => connection.resourceId === null && connection.integrationId === FACTORY_GITHUB_PROVIDER_KEY,
-    );
+    return appConnections(await this.#options.listConnections());
   }
 
   /** Reads what each active app connection's installation is and reaches. */
@@ -350,4 +387,19 @@ export class PlatformGithubSwitch {
 function installationIdOf(value: unknown): number | null {
   const id = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN;
   return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** The org-wide `github` connections among `connections`; an end user's own connection is never one. */
+function appConnections(connections: readonly PlatformConnection[]): PlatformConnection[] {
+  return connections.filter(
+    connection => connection.resourceId === null && connection.integrationId === FACTORY_GITHUB_PROVIDER_KEY,
+  );
+}
+
+function isUsable(connection: PlatformConnection): boolean {
+  return connection.status === 'active';
+}
+
+function switchConnection(connection: PlatformConnection): GithubSwitchConnection {
+  return { id: connection.id, status: connection.status, accountLogin: connection.accountLabel };
 }

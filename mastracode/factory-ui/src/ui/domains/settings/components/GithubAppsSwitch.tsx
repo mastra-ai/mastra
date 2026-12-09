@@ -12,11 +12,19 @@ import {
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { useState } from 'react';
 
-import { useGithubSwitchQuery, useSwitchGithubAppsMutation } from '../../../../hooks/useGithubApps';
+import {
+  useGithubSwitchQuery,
+  useLinkExistingGithubConnectionMutation,
+  useSwitchGithubAppsMutation,
+} from '../../../../hooks/useGithubApps';
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { PLATFORM_CONNECT_PROVIDERS } from '../../factory/services/platformConnect';
 import { GithubAppsRequestError } from '../../workspaces/services/githubApps';
-import type { GithubSwitchMissing, GithubSwitchStatus } from '../../workspaces/services/githubApps';
+import type {
+  GithubSwitchConnection,
+  GithubSwitchMissing,
+  GithubSwitchStatus,
+} from '../../workspaces/services/githubApps';
 import { IntegrationItem } from './IntegrationItem';
 import { PlatformConnectButton, PlatformReconnectButton } from './PlatformProviderConnections';
 import { IconArrowRightLeft } from '@mastra/playground-ui/icons/central/IconArrowRightLeft';
@@ -32,6 +40,45 @@ export const FACTORY_GITHUB_APP_ROLE = 'Pushes branches, opens pull requests and
 /** Why an org on the legacy app should switch. */
 export const FACTORY_GITHUB_APP_REASON =
   'Factory now works with GitHub through one app on Mastra Connect. Switching moves your linked repositories, cards and open pull requests over.';
+
+/** Why an existing connection can be used instead of installing the app. */
+export const EXISTING_GITHUB_CONNECTION_DESCRIPTION =
+  'Already connected to your organization through Mastra Connect. Use it here instead of installing the app again.';
+
+export function existingGithubConnectionName(connection: GithubSwitchConnection): string {
+  return `${FACTORY_GITHUB_APP_NAME} on ${connection.accountLogin ?? 'GitHub'}`;
+}
+
+/** Links one of the org's existing app connections to Factory. */
+export function UseExistingGithubConnectionButton({
+  connection,
+  size = 'sm',
+}: {
+  connection: GithubSwitchConnection;
+  size?: 'sm' | 'md';
+}) {
+  const link = useLinkExistingGithubConnectionMutation();
+  const use = () =>
+    link.mutate(connection.id, {
+      onSuccess: () => toast.success(`Factory now uses the ${existingGithubConnectionName(connection)}`),
+      onError: error =>
+        toast.error(
+          error instanceof GithubAppsRequestError && error.status === 404
+            ? 'That connection is no longer available.'
+            : `Couldn't use the connection: ${error.message}`,
+        ),
+    });
+  return (
+    <Button
+      size={size}
+      disabled={link.isPending}
+      aria-label={`Use the ${existingGithubConnectionName(connection)}`}
+      onClick={use}
+    >
+      {link.isPending ? 'Using…' : 'Use'}
+    </Button>
+  );
+}
 
 /** What still blocks the switch, one line each. */
 export function describeMissing(missing: GithubSwitchMissing): string[] {
@@ -56,6 +103,16 @@ export function GithubAppsSwitchRows() {
   return (
     <>
       <GithubAppRow status={status} />
+      {status.available.map(connection => (
+        <IntegrationItem
+          key={connection.id}
+          provider="github"
+          name={existingGithubConnectionName(connection)}
+          description={EXISTING_GITHUB_CONNECTION_DESCRIPTION}
+        >
+          <UseExistingGithubConnectionButton connection={connection} />
+        </IntegrationItem>
+      ))}
       <SwitchRow status={status} />
     </>
   );
@@ -89,7 +146,11 @@ function SwitchRow({ status }: { status: GithubSwitchStatus }) {
   const description = ready ? (
     'The app reaches every repository linked to a project.'
   ) : plan?.missing.app ? (
-    `Install the ${FACTORY_GITHUB_APP_NAME} first.`
+    status.available.length > 0 ? (
+      `Use a connection your organization already has, or install the ${FACTORY_GITHUB_APP_NAME}.`
+    ) : (
+      `Install the ${FACTORY_GITHUB_APP_NAME} first.`
+    )
   ) : blockers.length > 0 ? (
     <ul aria-label="Before you can switch" className="list-disc pl-4">
       {blockers.map(blocker => (
