@@ -741,7 +741,7 @@ describe('branch mutation integrity', () => {
     expect(stored.messages.map(item => item.id)).toEqual(['gap-reminder', 'goal-reminder', 'reply']);
   });
 
-  it('accepts re-saving a once-generated row from a stale copy that predates its normalized timestamp', async () => {
+  it('keeps the stored timestamp when re-saving a once-generated row from a stale copy', async () => {
     await memory.createThread({ threadId: 'ordinary', resourceId });
     const at = (ms: number) => new Date(forkTime.getTime() + ms);
     // The reply starts streaming, then the user sends a message before the reply is saved.
@@ -760,7 +760,8 @@ describe('branch mutation integrity', () => {
       threadId: 'ordinary',
       orderBy: { field: 'createdAt', direction: 'ASC' },
     });
-    expect(stored.messages.map(item => item.id)).toEqual(['reply', 'user', 'continuation']);
+    expect(stored.messages.map(item => item.id)).toEqual(['user', 'reply', 'continuation']);
+    expect(stored.messages[1]!.createdAt).toEqual(storedReply.createdAt);
   });
 
   it('validates raw observational-memory persistence and its generated provenance', async () => {

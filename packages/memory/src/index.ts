@@ -1462,6 +1462,12 @@ export class Memory extends MastraMemory {
           }
         }
 
+        // An earlier mixed save may have moved a stored row; a later copy of it can still carry its
+        // old timestamp. Keep the stored one, since some adapters overwrite it and others ignore it.
+        if (existing && mixedTrustedBatch && !generatedIds.has(message.id)) {
+          message = { ...message, createdAt: existing.createdAt };
+        }
+
         const previousAccepted = latestTupleByThread.get(message.threadId!);
         const previousGenerated = latestGeneratedTupleByThread.get(message.threadId!);
         // A row re-saved at its stored timestamp keeps its stored place, which generated-message
