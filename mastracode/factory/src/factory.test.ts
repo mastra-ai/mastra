@@ -620,6 +620,14 @@ describe('MastraFactory.prepare', () => {
       observerModelId: 'openai/observer-1',
     });
 
+    // An unchanged row leaves the context as it was, so Agent keeps the workspace and memory
+    // resolutions it made with it.
+    const loaded = requestContext.get('mastra__factoryMemorySettings');
+    const entries = [...requestContext.entries()];
+    await inputProcessors({ requestContext });
+    expect(requestContext.get('mastra__factoryMemorySettings')).toBe(loaded);
+    expect([...requestContext.entries()]).toEqual(entries);
+
     await memorySettings.patch({
       orgId: 'local',
       userId: 'local',

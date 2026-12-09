@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 /**
  * `MastraFactory` — the single entry point to the whole Mastra Software Factory.
  *
@@ -1998,7 +1999,11 @@ export class MastraFactory {
     }) => {
       if (!requestContext) return;
       const record = await memorySettingsStorage.get(await memorySettingsRowKey(requestContext, binding));
-      requestContext.set('mastra__factoryMemorySettings', record);
+      // Runs on every processor-list resolution. Rewriting an equal row would change the request
+      // context and stop Agent from reusing its workspace and memory resolutions.
+      if (!isDeepStrictEqual(requestContext.get('mastra__factoryMemorySettings'), record)) {
+        requestContext.set('mastra__factoryMemorySettings', record);
+      }
     };
     const routedDefaultsDeps = {
       projects: factoryProjectsStorage,

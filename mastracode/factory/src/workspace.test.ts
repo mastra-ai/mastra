@@ -3366,6 +3366,47 @@ describe('GitHub session workspace preparation', () => {
     expect(() => requireGithubTokenInjector(workerContext)('rotated-worker-token')).not.toThrow();
   });
 
+  // Agent reuses a workspace or memory resolution only while the request context holds the same
+  // entries, so a resolution that rewrites equal GitHub entries made every later lookup run again.
+  it('leaves the request context unchanged when the same session resolves again', async () => {
+    mocks.githubPat = 'ghp_worker';
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    await workspace({ requestContext });
+    const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
+    await workspace({ requestContext, mastra: reuse });
+    const entries = [...requestContext.entries()];
+
+    await workspace({ requestContext, mastra: reuse });
+
+    expect([...requestContext.entries()]).toHaveLength(entries.length);
+    for (const [key, value] of entries) expect(requestContext.get(key), key).toBe(value);
+    expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
+  });
+
+  it('fences the reviewer injector when the same request context resolves again as a worker', async () => {
+    mocks.githubPat = 'ghp_worker';
+    mocks.githubReviewerPat = 'ghp_reviewer';
+    mocks.runBindingRole = 'review';
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
+    await workspace({ requestContext });
+    await workspace({ requestContext, mastra: reuse });
+    const reviewerInjector = requireGithubTokenInjector(requestContext);
+
+    mocks.runBindingRole = 'work';
+    await workspace({ requestContext, mastra: reuse });
+
+    expect(lastGhToken()).toBe('ghp_worker');
+    expect(() => reviewerInjector('stale-reviewer-token')).toThrow(/no longer matches/);
+    expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
+  });
+
   describe('when the installed installation token ages', () => {
     const originalAccess = mocks.getRepositoryAccess.getMockImplementation()!;
     let minted = 0;
