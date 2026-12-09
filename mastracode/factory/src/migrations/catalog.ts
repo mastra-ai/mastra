@@ -1,0 +1,145 @@
+import type { CollectionSchema, FactoryStorage } from '@mastra/core/storage';
+
+/**
+ * Whether a collection can be registered without changing the store. Registering runs the
+ * adapter's additive DDL, which adds missing columns or indexes, drops stale NOT NULLs, widens
+ * integer columns, and on LibSQL can rebuild the table. Read-only modes register a collection only
+ * once its live shape already matches the declared one, so that DDL has nothing to change.
+ */
+export type CollectionCheck =
+  | { state: 'ready' }
+  | { state: 'missing' }
+  | { state: 'drift'; problems: string[] }
+  | { state: 'unverifiable'; reason: string };
+
+/** Matches the adapters: only plain identifiers are columns they created and may relax. */
+const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+interface LiveColumn {
+  name: string;
+  notNull: boolean;
+  primaryKey: boolean;
+  /** Postgres `data_type`; unset on LibSQL, whose integer columns already hold 64 bits. */
+  dataType?: string;
+}
+
+interface LiveShape {
+  columns: LiveColumn[];
+  indexes: Set<string>;
+}
+
+interface PgQueryable {
+  query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+}
+
+interface LibSQLExecutable {
+  execute(sql: string): Promise<{ rows: Record<string, unknown>[] }>;
+}
+
+async function readPostgresShape(pool: PgQueryable, table: string): Promise<LiveShape> {
+  const { rows: columns } = await pool.query(
+    `SELECT c.column_name, c.is_nullable, c.data_type,
+            EXISTS (
+              SELECT 1 FROM information_schema.table_constraints tc
+              JOIN information_schema.key_column_usage k
+                ON k.constraint_schema = tc.constraint_schema AND k.constraint_name = tc.constraint_name
+              WHERE tc.table_schema = c.table_schema AND tc.table_name = c.table_name
+                AND tc.constraint_type = 'PRIMARY KEY' AND k.column_name = c.column_name
+            ) AS is_primary
+       FROM information_schema.columns c
+      WHERE c.table_schema = current_schema() AND c.table_name = $1`,
+    [table],
+  );
+  const { rows: indexes } = await pool.query(
+    `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = $1`,
+    [table],
+  );
+  return {
+    columns: columns.map(row => ({
+      name: String(row.column_name),
+      notNull: row.is_nullable === 'NO',
+      primaryKey: row.is_primary === true,
+      dataType: String(row.data_type),
+    })),
+    indexes: new Set(indexes.map(row => String(row.indexname))),
+  };
+}
+
+async function readLibSQLShape(client: LibSQLExecutable, table: string): Promise<LiveShape> {
+  // The table name was checked against IDENTIFIER_RE by the caller, so quoting it is safe.
+  const info = await client.execute(`PRAGMA table_info("${table}")`);
+  const indexes = await client.execute(`PRAGMA index_list("${table}")`);
+  return {
+    columns: info.rows.map(row => ({
+      name: String(row.name),
+      notNull: Number(row.notnull) === 1,
+      primaryKey: Number(row.pk) > 0,
+    })),
+    indexes: new Set(indexes.rows.map(row => String(row.name))),
+  };
+}
+
+/** What registering `schema` over this live table would change. Empty when nothing. */
+function driftOf(schema: CollectionSchema, live: LiveShape): string[] {
+  const problems: string[] = [];
+  const byName = new Map(live.columns.map(column => [column.name, column]));
+  for (const [name, spec] of Object.entries(schema.columns)) {
+    const column = byName.get(name);
+    if (!column) {
+      problems.push(`column ${name} is missing`);
+      continue;
+    }
+    const keyColumn = spec.type === 'uuid-pk' || spec.primaryKey === true;
+    if (!keyColumn && spec.nullable === true && column.notNull) problems.push(`column ${name} is still NOT NULL`);
+    if (spec.type === 'bigint' && column.dataType === 'integer') problems.push(`column ${name} is still integer`);
+  }
+  for (const column of live.columns) {
+    if (column.name in schema.columns || !IDENTIFIER_RE.test(column.name)) continue;
+    if (column.notNull && !column.primaryKey) problems.push(`undeclared column ${column.name} is NOT NULL`);
+  }
+  for (const index of [...(schema.uniqueIndexes ?? []), ...(schema.indexes ?? [])]) {
+    if (!live.indexes.has(index.name)) problems.push(`index ${index.name} is missing`);
+  }
+  return problems;
+}
+
+/** Reads a collection's live shape and says whether registering it would change the store. */
+export async function checkCollection(storage: FactoryStorage, schema: CollectionSchema): Promise<CollectionCheck> {
+  if (!storage.collectionExists) {
+    return { state: 'unverifiable', reason: 'this storage backend cannot report which tables exist' };
+  }
+  if (!IDENTIFIER_RE.test(schema.name)) {
+    return { state: 'unverifiable', reason: `${schema.name} is not a plain table name` };
+  }
+  if (!(await storage.collectionExists(schema.name))) return { state: 'missing' };
+  const database = storage.authDatabase?.();
+  let live: LiveShape;
+  if (database?.dialect === 'postgres') {
+    live = await readPostgresShape(database.pool as PgQueryable, schema.name);
+  } else if (database?.dialect === 'libsql') {
+    live = await readLibSQLShape(database.client as LibSQLExecutable, schema.name);
+  } else {
+    return { state: 'unverifiable', reason: 'this storage backend cannot list the columns of a table' };
+  }
+  const problems = driftOf(schema, live);
+  return problems.length === 0 ? { state: 'ready' } : { state: 'drift', problems };
+}
+
+/** Registers a collection only when that changes nothing in the store. */
+export async function registerIfUnchanged(storage: FactoryStorage, schema: CollectionSchema): Promise<CollectionCheck> {
+  const check = await checkCollection(storage, schema);
+  if (check.state === 'ready') await storage.ensureCollections([schema]);
+  return check;
+}
+
+/** A one-line reason a collection cannot be read without changing the store. */
+export function describeCheck(collection: string, check: Exclude<CollectionCheck, { state: 'ready' }>): string {
+  switch (check.state) {
+    case 'missing':
+      return `${collection} does not exist`;
+    case 'drift':
+      return `${collection} differs from its declared schema (${check.problems.join('; ')})`;
+    case 'unverifiable':
+      return `${collection} cannot be checked: ${check.reason}`;
+  }
+}

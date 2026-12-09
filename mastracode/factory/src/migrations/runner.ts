@@ -3,11 +3,10 @@ import type {
   FactoryDataMigration,
   FactoryMigration,
   FactoryMigrationCursor,
-  FactoryMigrationKind,
-  FactoryMigrationScope,
   FactoryMigrationTarget,
   FactorySchemaMigration,
 } from './define.js';
+import { inspectMigrations } from './inspect.js';
 import { listProjectScopes } from './inventory.js';
 import type { ProjectScope } from './inventory.js';
 import {
@@ -25,7 +24,18 @@ import {
   renewLease,
   saveScopeRow,
 } from './journal.js';
-import type { MigrationLease, MigrationScopeState, MigrationScopeStatus } from './journal.js';
+import type { MigrationLease, MigrationScopeState } from './journal.js';
+import { filterProjects, summarize } from './report.js';
+import type { MigrationMode, MigrationRunOutcome, MigrationRunReport } from './report.js';
+
+export type {
+  MigrationEntryReport,
+  MigrationMissingCollection,
+  MigrationMode,
+  MigrationRunOutcome,
+  MigrationRunReport,
+  MigrationScopeCounts,
+} from './report.js';
 
 const DEFAULT_LEASE_TTL_MS = 60_000;
 const DEFAULT_BATCH_RETRIES = 2;
@@ -34,7 +44,8 @@ const DEFAULT_RESIDUAL_PASSES = 3;
 export interface RunMigrationsOptions {
   storage: FactoryStorage;
   migrations: readonly FactoryMigration[];
-  mode: 'apply';
+  /** `status` and `dry-run` read the store and change nothing; see {@link inspectMigrations}. */
+  mode: MigrationMode;
   /** Names this run in the lease, so another run can say who holds it. */
   owner: string;
   /** Stops the run at the next batch boundary; the scope keeps its committed cursor. */
@@ -55,35 +66,6 @@ export interface RunMigrationsOptions {
   }) => Promise<void>;
 }
 
-export type MigrationScopeCounts = Record<MigrationScopeStatus, number>;
-
-export interface MigrationEntryReport {
-  id: string;
-  kind: FactoryMigrationKind;
-  scope: FactoryMigrationScope;
-  status: MigrationScopeStatus;
-  scopes: MigrationScopeCounts;
-  /** Bounded errors per scope. They name rows by id at most, never their contents. */
-  errors: { scopeKey: string; error: string }[];
-}
-
-/**
- * How the run ended. `finished` means it did all it could: entries may still be failed or blocked.
- * `leaseHeld` means another run holds the store and this one changed nothing.
- */
-export type MigrationRunOutcome = 'finished' | 'leaseHeld' | 'leaseLost' | 'aborted';
-
-export interface MigrationRunReport {
-  mode: 'apply';
-  owner: string;
-  outcome: MigrationRunOutcome;
-  leasedBy?: { owner: string; expiresAt: Date };
-  entries: MigrationEntryReport[];
-  /** Every entry is done for the whole store. Never true for a project-filtered run. */
-  complete: boolean;
-  partial: boolean;
-}
-
 type ScopeResult = 'done' | 'failed' | 'blocked' | 'aborted';
 
 function errorText(error: unknown): string {
@@ -97,6 +79,16 @@ function errorText(error: unknown): string {
  */
 export async function runMigrations(options: RunMigrationsOptions): Promise<MigrationRunReport> {
   const { storage, owner } = options;
+  if (options.mode !== 'apply') {
+    return inspectMigrations({
+      storage,
+      migrations: options.migrations,
+      mode: options.mode,
+      owner,
+      ...(options.projectFilter ? { projectFilter: options.projectFilter } : {}),
+      ...(options.now ? { now: options.now } : {}),
+    });
+  }
   const now = options.now ?? (() => new Date());
   const ttlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
   const partial = options.projectFilter !== undefined;
@@ -185,12 +177,7 @@ class MigrationRun {
   }
 
   private async projects(): Promise<ProjectScope[]> {
-    const all = await listProjectScopes(this.storage);
-    const filter = this.options.projectFilter;
-    if (!filter) return all;
-    return all.filter(
-      project => project.orgId === filter.orgId && project.factoryProjectId === filter.factoryProjectId,
-    );
+    return filterProjects(await listProjectScopes(this.storage), this.options.projectFilter);
   }
 
   /** Whether every listed entry is done for the store, read fresh from the journal and inventory. */
@@ -392,47 +379,15 @@ class MigrationRun {
   }
 }
 
-/**
- * Where each entry stands, from the journal and a fresh project inventory. A project entry counts
- * every project in the store now, so a project created after the entry ran keeps it unfinished.
- */
+/** Where each entry stands, from the journal and a fresh project inventory. Apply mode only: it registers tables. */
 export async function summarizeMigrations(
   storage: FactoryStorage,
   migrations: readonly FactoryMigration[],
   projectFilter?: ProjectScope,
 ): Promise<Pick<MigrationRunReport, 'entries' | 'complete'>> {
-  let projects = await listProjectScopes(storage);
-  if (projectFilter) {
-    projects = projects.filter(
-      project => project.orgId === projectFilter.orgId && project.factoryProjectId === projectFilter.factoryProjectId,
-    );
-  }
-  const projectKeys = projects.map(project => projectScopeKey(project.orgId, project.factoryProjectId));
   const rows = await readScopeRows(
     storage.ops,
     migrations.map(migration => migration.id),
   );
-  const entries = migrations.map((migration): MigrationEntryReport => {
-    const keys = migration.scope === 'global' ? [GLOBAL_SCOPE_KEY] : projectKeys;
-    const byKey = new Map(rows.filter(row => row.migration_id === migration.id).map(row => [row.scope_key, row]));
-    const scopes: MigrationScopeCounts = { done: 0, pending: 0, running: 0, failed: 0, blocked: 0 };
-    const errors: MigrationEntryReport['errors'] = [];
-    for (const key of keys) {
-      const row = byKey.get(key);
-      scopes[row?.status ?? 'pending']++;
-      if (row?.error) errors.push({ scopeKey: key, error: boundError(row.error) });
-    }
-    const status: MigrationScopeStatus =
-      scopes.done === keys.length
-        ? 'done'
-        : scopes.failed > 0
-          ? 'failed'
-          : scopes.blocked > 0
-            ? 'blocked'
-            : scopes.running > 0
-              ? 'running'
-              : 'pending';
-    return { id: migration.id, kind: migration.kind, scope: migration.scope, status, scopes, errors };
-  });
-  return { entries, complete: !projectFilter && entries.every(entry => entry.status === 'done') };
+  return summarize(migrations, await listProjectScopes(storage), rows, projectFilter);
 }
