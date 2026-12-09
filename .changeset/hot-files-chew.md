@@ -14,4 +14,6 @@ Added `ToolApprovalCard`, a card for a tool call waiting on a person, and `toolA
     },
   }}
 >
+  {children}
+</AgentChatFeaturesProvider>
 ```
