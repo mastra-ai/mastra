@@ -1,10 +1,9 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { Notice } from '@mastra/playground-ui/components/Notice';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { AgentOverviewPanelSkeleton } from '@mastra/playground-ui/domains/agents/components/agent-panel-skeletons';
 import { AgentConfigSurface } from '@mastra/playground-ui/domains/agents/config/agent-config-surface';
-import { AgentMemoryConfig } from '@mastra/playground-ui/domains/agents/config/agent-memory-config';
 import { AgentMetadataSection } from '@mastra/playground-ui/domains/agents/config/agent-metadata-section';
 import { AgentSystemPrompt } from '@mastra/playground-ui/domains/agents/config/agent-system-prompt';
 import { AgentMetadataWorkspaceToolsList } from '@mastra/playground-ui/domains/agents/config/agent-workspace-tools-list';
@@ -41,6 +40,7 @@ import {
   AgentMetadataWorkflowList,
 } from '../agent-metadata/agent-metadata-lists';
 import { AgentMetadataModelList } from '../agent-metadata/agent-metadata-model-list';
+import { AgentMemorySettings } from '../agent-settings/agent-memory-settings';
 import type { AgentEditFormContextValue } from '@/domains/agents/context/agent-edit-form-context';
 import { useOptionalAgentEditFormContext } from '@/domains/agents/context/agent-edit-form-context';
 import { getEditorOwnership } from '@/domains/agents/utils/editor-ownership';
@@ -156,14 +156,23 @@ function AgentOverviewSections({ agentId }: AgentOverviewPanelProps) {
   const { data: channelPlatforms } = useChannelPlatforms();
 
   if (isLoading) {
-    return <AgentOverviewPanelSkeleton />;
+    return (
+      <div className="flex flex-col gap-3 p-4" data-testid="agent-overview-panel-skeleton">
+        <Skeleton className="h-6 w-1/2" />
+        <Skeleton className="h-16" />
+        <Skeleton className="h-6 w-1/3" />
+        <Skeleton className="h-24" />
+      </div>
+    );
   }
 
   if (!agent) {
     return (
-      <Txt variant="body" tone="muted" className="p-4">
-        Agent not found
-      </Txt>
+      <div className="p-4">
+        <Txt variant="body" tone="muted">
+          Agent not found
+        </Txt>
+      </div>
     );
   }
 
@@ -297,7 +306,7 @@ function AgentOverviewSections({ agentId }: AgentOverviewPanelProps) {
         <AgentMetadataScorerList entityId={agent.name} entityType="AGENT" />
       </AgentMetadataSection>
       <AgentMetadataSection title="Memory" accent="purple" icon={<IconBrain />}>
-        <AgentMemoryConfig agentId={agentId} />
+        <AgentMemorySettings agentId={agentId} />
       </AgentMetadataSection>
 
       {hasChannels && (

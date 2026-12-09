@@ -6,17 +6,19 @@ import { cn } from '@/lib/utils';
 
 export function PanelHeading({ detail, children }: { detail?: ReactNode; children: ReactNode }) {
   return (
-    <Txt as="h3" variant="meta" tone="muted" className="flex min-w-0 items-center gap-1.5 px-2 py-1">
-      {children}
+    <h3 className="flex min-w-0 items-center gap-1.5 px-2 py-1">
+      <Txt as="span" variant="meta" tone="muted">
+        {children}
+      </Txt>
       {detail === undefined ? null : (
         <>
           {/* The space keeps the count its own word for screen readers: "Links 2". */}{' '}
-          <Txt as="span" variant="meta" tone="faint" className="min-w-0 truncate">
+          <Txt as="span" variant="meta" tone="faint" truncate className="min-w-0">
             {detail}
           </Txt>
         </>
       )}
-    </Txt>
+    </h3>
   );
 }
 
@@ -45,7 +47,7 @@ export function PanelSubject({ lead, icon, title }: PanelSubjectFrameProps & { t
   return (
     <PanelSubjectFrame lead={lead} icon={icon}>
       {title ? (
-        <Txt as="h2" variant="body-sm" tone="ink" className="min-w-0 flex-1 truncate" title={title}>
+        <Txt as="h2" variant="body-sm" tone="ink" truncate className="min-w-0 flex-1" title={title}>
           {title}
         </Txt>
       ) : null}

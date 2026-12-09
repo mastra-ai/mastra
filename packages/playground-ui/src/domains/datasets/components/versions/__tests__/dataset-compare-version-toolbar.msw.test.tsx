@@ -7,8 +7,9 @@ import { http, HttpResponse } from 'msw';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { datasetVersionsResponse } from '../../__tests__/fixtures/dataset-versions';
-import { DatasetCompareVersionToolbar, DatasetCompareVersionToolbarSkeleton } from '../dataset-compare-version-toolbar';
+import { DatasetCompareVersionToolbar } from '../dataset-compare-version-toolbar';
 import { DatasetCompareVersionToolbarError } from '../dataset-compare-version-toolbar-error';
+import { DatasetCompareVersionToolbarSkeleton } from '../dataset-compare-version-toolbar-skeleton';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';

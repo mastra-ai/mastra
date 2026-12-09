@@ -3,7 +3,6 @@ import { Field, FieldError, FieldLabel } from '@mastra/playground-ui/components/
 import { Form } from '@mastra/playground-ui/components/Form';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowBoxRight } from '@mastra/playground-ui/icons/central/IconArrowBoxRight';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
@@ -57,11 +56,7 @@ export function LoginPage({ redirectUri, onSuccess, initialMode = 'signin', erro
   const [password, setPassword] = useState('');
 
   if (isLoadingCapabilities) {
-    return (
-      <LoginLayout title={initialMode === 'signup' ? 'Create your account' : 'Sign in to Mastra Studio'}>
-        <SkeletonRows label="Loading sign-in options" rows={3} rowClassName="h-control-md w-full" className="gap-4" />
-      </LoginLayout>
-    );
+    return <div className="text-muted-foreground">Loading...</div>;
   }
 
   if (!capabilities?.enabled || !capabilities?.login) {
@@ -114,8 +109,8 @@ export function LoginPage({ redirectUri, onSuccess, initialMode = 'signin', erro
   };
 
   const description = login.description ? (
-    <div className="flex items-start gap-2.5 rounded-md bg-nested p-3">
-      <IconLock className="mt-0.5 size-icon-md shrink-0 text-muted-foreground" />
+    <div className="flex items-start gap-3 rounded-md bg-nested p-3">
+      <IconLock tone="muted" className="mt-0.5 size-icon-md shrink-0" />
       <Txt tone="muted">{login.description}</Txt>
     </div>
   ) : null;
@@ -208,15 +203,12 @@ export function LoginPage({ redirectUri, onSuccess, initialMode = 'signin', erro
       )}
 
       {hasSSO && hasCredentials && (
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-border" />
-          </div>
-          <div className="relative flex justify-center">
-            <Txt as="span" variant="body" tone="muted" className="bg-sidebar px-2">
-              or continue with
-            </Txt>
-          </div>
+        <div className="flex items-center gap-2">
+          <div className="flex-1 border-t border-border" />
+          <Txt as="span" variant="body" tone="muted">
+            or continue with
+          </Txt>
+          <div className="flex-1 border-t border-border" />
         </div>
       )}
 

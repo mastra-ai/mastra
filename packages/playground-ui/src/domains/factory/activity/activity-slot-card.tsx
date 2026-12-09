@@ -1,7 +1,6 @@
 import { ACTIVITY_KINDS, slotWhen, totalOf } from './activity-format';
 import type { ActivitySlot, RunsState } from './activity-model';
 
-import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/utils/cn';
@@ -37,7 +36,7 @@ export function ActivitySlotCard({
           {day}
         </Txt>
         {hours && (
-          <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+          <Txt as="span" variant="caption" tone="muted" numeric>
             {hours}
           </Txt>
         )}
@@ -49,26 +48,20 @@ export function ActivitySlotCard({
             <div
               key={kind}
               className={cn(
-                'flex flex-col gap-3 rounded-[calc(var(--radius-card)-var(--spacing)*2)] p-2.5',
+                'flex flex-col gap-3 rounded-[calc(var(--radius-card)-var(--spacing)*2)] p-3',
                 active ? 'bg-fill' : 'bg-fill-subtle',
               )}
             >
               <Icon className={cn('size-4', active ? 'text-foreground' : 'text-muted-foreground')} />
               <div className="flex flex-col gap-0.5">
                 {kind === 'ran' && runs.status === 'pending' ? (
-                  <SkeletonText line="text-title leading-none" className="h-4 w-8" />
+                  <span className="h-7 w-8 rounded-md bg-fill motion-safe:animate-pulse" />
                 ) : (
-                  <Txt
-                    as="span"
-                    variant="title"
-                    font="display"
-                    tone={active ? 'ink' : 'faint'}
-                    className="leading-none tabular-nums"
-                  >
+                  <Txt as="span" variant="title" font="display" tone={active ? 'ink' : 'faint'} numeric>
                     {totalOf(kind, slot.counts, runs).count}
                   </Txt>
                 )}
-                <Txt as="span" variant="caption" tone="muted" className="truncate">
+                <Txt as="span" variant="caption" tone="muted" truncate>
                   {label}
                 </Txt>
               </div>

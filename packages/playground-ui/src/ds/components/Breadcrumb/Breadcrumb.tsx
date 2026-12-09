@@ -2,7 +2,7 @@ import React from 'react';
 
 import { Icon } from '../../icons/Icon';
 import { SlashIcon } from '../../icons/SlashIcon';
-import { SkeletonText } from '@/ds/components/Skeleton';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { controlSizeClasses } from '@/ds/primitives/control-size';
 import { PopupAnchorProvider } from '@/ds/primitives/popup-anchor';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
@@ -14,12 +14,29 @@ export interface BreadcrumbProps {
   label?: string;
   className?: string;
   listClassName?: string;
+  /**
+   * Lines the first crumb's label up with the content above and below it (a card's title, a page's heading).
+   * A crumb is a pill with its own padding, so its label otherwise starts 0.9em in from the edge; `flush`
+   * pulls the list back by that padding and lets the hover pill reach into the gutter.
+   */
+  flush?: boolean;
 }
 
-export const Breadcrumb = ({ children, label, className, listClassName }: BreadcrumbProps) => {
+export const Breadcrumb = ({ children, label, className, listClassName, flush = false }: BreadcrumbProps) => {
   return (
-    <nav aria-label={label} className={className}>
-      <ol className={cn('flex items-center gap-0.5', listClassName)}>{children}</ol>
+    <nav aria-label={label} className={cn('min-w-0', className)}>
+      {/* `text-label` is the crumbs' own role, so `.9em` here is their padding to the pixel.
+          A trail wider than its row is cut at the list's end instead of widening the row: the current crumb
+          truncates first, then the list clips. Only sideways, so a focused crumb's ring keeps its top and bottom. */}
+      <ol
+        className={cn(
+          'flex min-w-0 items-center gap-0.5 overflow-x-clip',
+          flush && 'ml-[-.9em] text-label',
+          listClassName,
+        )}
+      >
+        {children}
+      </ol>
     </nav>
   );
 };
@@ -51,12 +68,7 @@ export interface CrumbProps {
   'data-testid'?: string;
 }
 
-/** A crumb's label while it loads: a bar the height of the crumb's text, not a box of its own. */
-export const CrumbSkeleton = (props: { 'data-testid'?: string }) => (
-  <span className="flex" {...props}>
-    <SkeletonText className="w-24" />
-  </span>
-);
+export const CrumbSkeleton = (props: { 'data-testid'?: string }) => <Skeleton className="h-3 w-24" {...props} />;
 
 export const Crumb = ({
   className,

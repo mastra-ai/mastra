@@ -1,11 +1,10 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Combobox } from '@mastra/playground-ui/components/Combobox';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { WorkspaceTreeView, WorkspaceTreeViewSkeleton } from '@mastra/playground-ui/domains/workspace';
 import type { WorkspaceSkillInstallParams } from '@mastra/playground-ui/domains/workspace';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
@@ -25,9 +24,11 @@ import type { WorkspaceItem } from '@mastra/react/hooks/workspace';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSearchParams, useParams, useNavigate } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { NoWorkspacesInfo } from '@/domains/workspace/components/no-workspaces-info';
+import { WorkspaceBrowser } from '@/domains/workspace/components/workspace-browser/workspace-browser';
 import { WorkspaceNotConfigured } from '@/domains/workspace/components/workspace-not-configured';
 import { WorkspaceNotSupported } from '@/domains/workspace/components/workspace-not-supported';
 import { WorkspaceNotices } from '@/domains/workspace/components/workspace-notices';
@@ -220,26 +221,12 @@ export default function Workspace() {
     ? ['.']
     : (mounts ?? []).filter(m => m.readOnly).map(m => m.path.replace(/^\/+|\/+$/g, '') || '.');
 
-  // The page frame while the workspace list loads: the workspace picker and the file view with skeleton rows.
+  // Show loading while fetching workspace list
   if (isLoadingWorkspaces) {
     return (
-      <PageLayout
-        variant="page"
-        body="fixed"
-        breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}
-        headerActions={
-          <Combobox
-            aria-label="Workspace"
-            variant="ghost"
-            className="w-auto"
-            options={[]}
-            isLoading
-            placeholder="Select workspace"
-          />
-        }
-      >
+      <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Workspaces</h1>
-        <WorkspaceTreeViewSkeleton label="Loading workspaces" />
+        <BrandLoader fill />
       </PageLayout>
     );
   }
@@ -249,7 +236,7 @@ export default function Workspace() {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Workspaces</h1>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </PageLayout>
     );
   }
@@ -366,7 +353,7 @@ export default function Workspace() {
         )}
         {hasFilesystem && effectiveWorkspaceId && (
           <div className="min-h-0 flex-1">
-            <WorkspaceTreeView
+            <WorkspaceBrowser
               key={effectiveWorkspaceId}
               workspaceId={effectiveWorkspaceId}
               activeFilePath={selectedFile}
@@ -420,13 +407,6 @@ export default function Workspace() {
               }
               onDelete={canRemove ? handleDelete : undefined}
             />
-          </div>
-        )}
-
-        {/* The file view keeps its skeleton while the selected workspace's capabilities load. */}
-        {isLoadingInfo && !hasFilesystem && !hasDynamicFilesystem && (
-          <div className="min-h-0 flex-1">
-            <WorkspaceTreeViewSkeleton label="Loading workspace" />
           </div>
         )}
 

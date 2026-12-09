@@ -5,7 +5,8 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
-import { DatasetTagsEditor, DatasetTagsEditorSkeleton } from '../dataset-tags-editor';
+import { DatasetTagsEditor } from '../dataset-tags-editor';
+import { DatasetTagsEditorSkeleton } from '../dataset-tags-editor-skeleton';
 import { buildDataset, buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { getAllDatasetTags } from '@/domains/datasets/components/datasets-list/helpers';
 import { expectComputedTag, expectInheritsTagForeground } from '@/test/computed-tag';

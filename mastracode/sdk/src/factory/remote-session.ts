@@ -66,6 +66,20 @@ function toThread(
 }
 
 /**
+ * Reads a thread's messages oldest first, as a session's thread reads return them.
+ * With a limit the route returns that page oldest first already. Without one its default
+ * order is newest first, so the whole thread is asked for in ascending order.
+ */
+async function listThreadMessages(remote: RemoteHandle, threadId: string, limit: number | undefined) {
+  if (limit !== undefined) return remote.listMessages(threadId, limit);
+  const { messages } = await remote.listMessages(threadId, {
+    perPage: false,
+    orderBy: { field: 'createdAt', direction: 'ASC' },
+  });
+  return messages;
+}
+
+/**
  * Stands in for an in-process `Session` while the agent, tools, and storage
  * run inside a Factory. Reads are served from state mirrored off the session's
  * event stream; every action is forwarded to the Factory over HTTP.
@@ -73,6 +87,8 @@ function toThread(
  * Only the surface the TUI drives is implemented. Anything else resolves to a
  * no-op so local-only features (thread locks, grants) degrade instead of crash.
  */
+const FACTORY_BRANCHING_UNAVAILABLE = 'Thread branching is not available when connected to a Factory session';
+
 export class RemoteSession {
   readonly #remote: RemoteHandle;
   readonly #sessionId: string;
@@ -201,8 +217,14 @@ export class RemoteSession {
         this.#running = false;
         break;
     }
-    for (const listener of this.#listeners) {
-      void Promise.resolve(listener(event)).catch(() => {});
+    for (const listener of [...this.#listeners]) {
+      try {
+        void Promise.resolve(listener(event)).catch(error =>
+          console.error('Error in remote session event listener:', error),
+        );
+      } catch (error) {
+        console.error('Error in remote session event listener:', error);
+      }
     }
   }
 
@@ -259,14 +281,29 @@ export class RemoteSession {
       rename: async ({ title }: { title: string }) => {
         if (this.#threadId) await remote().renameThread(this.#threadId, title);
       },
+      // Thread branching exists only in local sessions; a Factory session has no branch endpoints.
+      // Every branch surface reports the missing capability rather than an empty
+      // history, which would read as "this thread has no branches".
+      branch: async (): Promise<never> => {
+        throw new Error(FACTORY_BRANCHING_UNAVAILABLE);
+      },
+      getParent: async (): Promise<never> => {
+        throw new Error(FACTORY_BRANCHING_UNAVAILABLE);
+      },
+      getBranchInfo: async (): Promise<never> => {
+        throw new Error(FACTORY_BRANCHING_UNAVAILABLE);
+      },
+      listBranches: async (): Promise<never> => {
+        throw new Error(FACTORY_BRANCHING_UNAVAILABLE);
+      },
       delete: async ({ threadId }: { threadId: string }) => {
         await remote().deleteThread(threadId);
         if (this.#threadId === threadId) this.#threadId = null;
       },
       listMessages: ({ threadId, limit }: { threadId: string; limit?: number }) =>
-        remote().listMessages(threadId, limit),
+        listThreadMessages(remote(), threadId, limit),
       listActiveMessages: async ({ limit }: { limit?: number } = {}) =>
-        this.#threadId ? remote().listMessages(this.#threadId, limit) : [],
+        this.#threadId ? listThreadMessages(remote(), this.#threadId, limit) : [],
       firstUserMessage: async () => null,
       firstUserMessages: async () => new Map(),
       // Thread settings live in the Factory; local overrides are not persisted.
@@ -460,13 +497,18 @@ export class RemoteSession {
 
   releaseToolResponse(): void {}
 
-  abort(): void {
-    void this.#remote
+  /**
+   * Resolves once the Factory's abort request settles. The Factory waits for a
+   * bounded abort settlement, not for the run's stream to go idle. Never
+   * rejects; a failed request is reported as an error event.
+   */
+  abort(): Promise<void> {
+    return this.#remote
       .abort()
       .catch(error => this.#emitError(`Abort failed: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   abortRun(): void {
-    this.abort();
+    void this.abort();
   }
 }

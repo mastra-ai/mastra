@@ -318,7 +318,7 @@ describe('MastraPlatform services', () => {
   beforeEach(() => {
     vi.stubEnv('MASTRA_INTEGRATIONS_API_URL', baseUrl);
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', baseUrl);
-    // Sandboxes run on E2B whatever this process's own provider setting says.
+    // A stale provider setting must not move sandboxes off E2B.
     vi.stubEnv('SANDBOX_PROVIDER', 'railway');
   });
 

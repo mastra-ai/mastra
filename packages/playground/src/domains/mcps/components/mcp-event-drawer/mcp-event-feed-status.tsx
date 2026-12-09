@@ -1,5 +1,6 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { EventFeedStatus } from '../../hooks/use-mcp-event-feed';
 
@@ -27,11 +28,13 @@ function StatusLabel({ status, canStream }: Pick<McpEventFeedStatusProps, 'statu
     );
   }
   const label = status === 'idle' && !canStream ? 'Not polled yet' : STATUS_LABELS[status];
-  // A poll in flight shows on the Poll once button; the label only names the state.
   return (
-    <Txt as="span" tone="muted">
-      {label}
-    </Txt>
+    <span className="flex items-center gap-2">
+      {(status === 'connecting' || status === 'polling') && <Spinner size="sm" />}
+      <Txt as="span" tone="muted">
+        {label}
+      </Txt>
+    </span>
   );
 }
 
@@ -45,7 +48,7 @@ export function McpEventFeedStatus({ status, canStream, cursor }: McpEventFeedSt
           <Txt as="span" variant="caption" tone="muted">
             Cursor
           </Txt>
-          <Txt as="span" variant="caption" font="mono" className="min-w-0 truncate">
+          <Txt as="span" variant="caption" font="mono" truncate className="min-w-0">
             {cursor}
           </Txt>
           <CopyButton tooltip="Copy cursor" content={cursor} />

@@ -1,7 +1,6 @@
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Metadata } from '@mastra/playground-ui/components/Metadata';
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { ConnectionItem, GroupedConnections } from '../types';
 
@@ -42,7 +41,7 @@ function ConnectionRow({
   return (
     <li className="flex items-center justify-between gap-4 border-b py-2">
       <div className="flex min-w-0 flex-col gap-2">
-        <Txt as="p" variant="caption" font="mono" className="wrap-anywhere">
+        <Txt as="p" variant="caption" font="mono" wrap="anywhere">
           {connection.connectionId}
         </Txt>
         <Metadata>
@@ -197,7 +196,7 @@ export function ExistingConnectionsPanel({
       {!providerId || !toolkit ? (
         <p className="text-muted-foreground">Pick a provider and toolkit to list connections.</p>
       ) : isLoading ? (
-        <SkeletonRows label="Loading connections" rows={2} rowClassName="h-control-md w-full" />
+        <p className="text-muted-foreground">Loading…</p>
       ) : error ? (
         <p className="text-destructive-foreground">{String(error)}</p>
       ) : connections.length === 0 ? (

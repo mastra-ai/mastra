@@ -71,6 +71,46 @@ describe('RemoteSession', () => {
     expect(remote.sendMessage).toHaveBeenCalledWith({ content: 'see file', files });
   });
 
+  it('lets callers await abort until the Factory abort request settles', async () => {
+    const { session, remote } = await connected();
+    let stop!: () => void;
+    (remote as any).abort = vi.fn(() => new Promise<void>(resolve => (stop = resolve)));
+    let settled = false;
+    const done = session.abort().then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    stop();
+    await done;
+    expect(settled).toBe(true);
+  });
+
+  it('resolves abort and reports an error event when the Factory abort fails', async () => {
+    const { session, remote } = await connected();
+    (remote as any).abort = vi.fn(async () => {
+      throw new Error('gone');
+    });
+    const listener = vi.fn();
+    session.subscribe(listener);
+    await expect(session.abort()).resolves.toBeUndefined();
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('resolves abort when the Factory abort fails and a subscriber throws, and still calls later subscribers', async () => {
+    const { session, remote } = await connected();
+    (remote as any).abort = vi.fn(async () => {
+      throw new Error('gone');
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    session.subscribe(() => {
+      throw new Error('listener broke');
+    });
+    const later = vi.fn();
+    session.subscribe(later);
+    await expect(session.abort()).resolves.toBeUndefined();
+    expect(later).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+    errorSpy.mockRestore();
+  });
+
   it('surfaces a rejected tool approval as an error event', async () => {
     const { session, remote } = await connected();
     remote.approveTool.mockResolvedValueOnce({ accepted: false, reason: 'not_pending' });
@@ -102,6 +142,57 @@ describe('RemoteSession', () => {
     expect(session.mode.get()).toBe('build');
     expect(session.model.get()).toBe('anthropic/claude-opus-4-5');
     expect(session.identity.getResourceId()).toBe('res-1');
+  });
+
+  it('reports branching as unavailable instead of an empty branch history', async () => {
+    const { session } = await connected();
+    const unavailable = /Thread branching is not available when connected to a Factory session/;
+
+    await expect(session.thread.branch({ branchPointMessageId: 'm1' })).rejects.toThrow(unavailable);
+    await expect(session.thread.getParent()).rejects.toThrow(unavailable);
+    await expect(session.thread.getBranchInfo()).rejects.toThrow(unavailable);
+    await expect(session.thread.listBranches({ perPage: false })).rejects.toThrow(unavailable);
+  });
+
+  // The route returns a thread newest first unless asked otherwise, while a session's thread
+  // reads return it oldest first. A resumed thread rendered from the newest-first list showed
+  // its history upside down.
+  it('reads a whole thread oldest first and a limited window as the route returns it', async () => {
+    const requests: URL[] = [];
+    const message = (id: string, minute: number) => ({
+      id,
+      role: 'user',
+      threadId: 'thread-1',
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(),
+      content: { format: 2, parts: [{ type: 'text', text: id }] },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        requests.push(url);
+        const messages = url.searchParams.has('limit') ? [message('m2', 2), message('m3', 3)] : [message('m1', 1)];
+        return new Response(JSON.stringify({ messages, total: 3, page: 0, perPage: false, hasMore: false }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    try {
+      const session = new RemoteSession(address, 'res-1');
+
+      const whole = await session.thread.listMessages({ threadId: 'thread-1' });
+      expect(whole.map(m => m.id)).toEqual(['m1']);
+      expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({
+        perPage: 'false',
+        orderBy: JSON.stringify({ field: 'createdAt', direction: 'ASC' }),
+      });
+
+      const window = await session.thread.listMessages({ threadId: 'thread-1', limit: 2 });
+      expect(window.map(m => m.id)).toEqual(['m2', 'm3']);
+      expect(Object.fromEntries(requests[1]!.searchParams)).toEqual({ limit: '2' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('mirrors stream events and forwards them to listeners', async () => {

@@ -1,10 +1,7 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import {
-  AgentChannelActionSkeleton,
-  AgentChannelRowSkeleton,
-} from '@mastra/playground-ui/domains/agents/components/agent-panel-skeletons';
 import { IconPlugin1 } from '@mastra/playground-ui/icons/central/IconPlugin1';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useChannelPlatforms, useChannelInstallations, useDisconnectChannel } from '@mastra/react/hooks/agents';
@@ -22,7 +19,11 @@ export const AgentChannels = ({ agentId }: AgentChannelsProps) => {
   const { data: platforms, isLoading } = useChannelPlatforms();
 
   if (isLoading) {
-    return <AgentChannelRowSkeleton />;
+    return (
+      <div className="space-y-2">
+        <Skeleton className="h-9 w-full" />
+      </div>
+    );
   }
 
   if (!platforms || platforms.length === 0) {
@@ -73,15 +74,15 @@ function ChannelRow({ platform, agentId }: ChannelRowProps) {
   };
 
   return (
-    <li className="flex items-center gap-3 py-2.5">
+    <li className="flex items-center gap-3 py-3">
       <PlatformIcon platform={platform.id} className="h-5 w-5 shrink-0" />
 
       <span className="flex min-w-0 flex-1 flex-col">
-        <Txt as="span" variant="body" tone="ink" className="truncate">
+        <Txt as="span" variant="body" tone="ink" truncate>
           {platform.name}
         </Txt>
         {activeInstallation ? (
-          <Txt variant="meta" tone="muted" className="truncate">
+          <Txt as="span" variant="meta" tone="muted" truncate>
             {activeInstallation.displayName || 'Workspace'}
           </Txt>
         ) : null}
@@ -97,9 +98,7 @@ function ChannelRow({ platform, agentId }: ChannelRowProps) {
         </Badge>
       ) : null}
 
-      {isLoading ? (
-        <AgentChannelActionSkeleton />
-      ) : activeInstallation ? (
+      {isLoading ? null : activeInstallation ? (
         <Button
           icon={<Unplug />}
           size="sm"

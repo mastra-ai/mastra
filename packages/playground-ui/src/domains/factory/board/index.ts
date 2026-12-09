@@ -16,6 +16,7 @@ export * from './inline-work-item-composer';
 export * from './intake-icon';
 export * from './load-more-sentinel';
 export * from './properties-menu';
+export * from './skeleton-rows';
 export * from './virtual-board-items';
 export * from './virtual-board-window';
 export * from './board-filter-fields';
@@ -54,5 +55,3 @@ export * from './rule-row';
 export * from './phase-arrivals';
 export * from './ordered-boards';
 export * from './phase-arrival-rules';
-/** @deprecated Import `SkeletonRows` from `@mastra/playground-ui/components/Skeleton`. */
-export { SkeletonRows } from '@/ds/components/Skeleton/skeleton-rows';

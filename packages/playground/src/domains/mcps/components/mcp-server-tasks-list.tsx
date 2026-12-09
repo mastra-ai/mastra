@@ -1,7 +1,7 @@
 import type { McpServerInfo, McpServerTask } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import { FilterBar } from '@mastra/playground-ui/components/FilterBar';
 import type { FilterBarField, FilterBarItem, FilterBarOperator } from '@mastra/playground-ui/components/FilterBar';
 import { Input } from '@mastra/playground-ui/components/Input';
@@ -153,7 +153,8 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
         </ActionRow>
       )}
 
-      {(isLoading || data) && !unavailable && (
+      {isLoading && <DataListSkeleton columns={COLUMNS} />}
+      {data && !unavailable && (
         <DataList columns={COLUMNS} scrollRef={containerRef}>
           <DataList.Top>
             <DataList.TopCell>Surface</DataList.TopCell>
@@ -166,8 +167,7 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
             <DataList.TopCell>Client</DataList.TopCell>
           </DataList.Top>
 
-          {isLoading && <DataList.LoadingRows label="Loading tasks" />}
-          {data && tasks.length === 0 && (
+          {tasks.length === 0 && (
             <DataList.NoMatch message={filtered ? 'No tasks match these filters' : 'No tasks yet'} />
           )}
 
@@ -228,32 +228,33 @@ function McpTaskRow({
           <McpTaskStatusBadge status={task.status} />
         </DataList.Cell>
         <DataList.CreatedCell timestamp={task.createdAt} preset="day-time-seconds" />
-        <DataList.Cell className="text-muted-foreground">
+        <DataList.Cell>
           <RelativeTimestamp value={task.lastUpdatedAt} />
         </DataList.Cell>
-        <DataList.Cell className="text-muted-foreground">
-          {task.expiresAt ? <RelativeTimestamp value={task.expiresAt} /> : 'never'}
-        </DataList.Cell>
+        <DataList.Cell>{task.expiresAt ? <RelativeTimestamp value={task.expiresAt} /> : 'never'}</DataList.Cell>
         <DataList.TextCell>{Object.keys(task.inputRequests ?? {}).length || '—'}</DataList.TextCell>
-        <DataList.TextCell font="mono" className="text-muted-foreground">
-          {shortTaskKey(task.taskKey)}
-        </DataList.TextCell>
+        <DataList.TextCell font="mono">{shortTaskKey(task.taskKey)}</DataList.TextCell>
       </DataList.RowLink>
-      <DataList.Cell className="pr-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="w-full justify-start font-mono"
-          tooltip="Show only this client's tasks"
-          aria-label={`Show only tasks from client ${clientName(task)}`}
-          onClick={event => {
-            event.stopPropagation();
-            onFilterClient();
-          }}
-        >
-          {clientName(task)}
-        </Button>
+      <DataList.Cell>
+        <span className="pr-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            align="start"
+            className="w-full"
+            tooltip="Show only this client's tasks"
+            aria-label={`Show only tasks from client ${clientName(task)}`}
+            onClick={event => {
+              event.stopPropagation();
+              onFilterClient();
+            }}
+          >
+            <Txt as="span" variant="label" font="mono">
+              {clientName(task)}
+            </Txt>
+          </Button>
+        </span>
       </DataList.Cell>
     </DataList.RowWrapper>
   );
@@ -289,13 +290,14 @@ function FindTaskById({ serverId }: { serverId: string }) {
         placeholder="MCP task id"
         aria-label="MCP task id"
         aria-invalid={find.isError || undefined}
-        className="w-56 font-mono"
+        font="mono"
+        className="w-56"
       />
       <Button type="submit" size="sm" variant="default" disabled={!taskId.trim()} loading={find.isPending}>
         Find
       </Button>
       {find.isError && (
-        <Txt variant="caption" role="status" className="text-destructive-foreground">
+        <Txt variant="caption" role="status" tone="destructive">
           No task with that id.
         </Txt>
       )}

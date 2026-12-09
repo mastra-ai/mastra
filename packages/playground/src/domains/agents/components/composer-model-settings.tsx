@@ -5,7 +5,7 @@ import { Entry } from '@mastra/playground-ui/components/Entry';
 import { FieldItem, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Popover, PopoverContent, PopoverTrigger } from '@mastra/playground-ui/components/Popover';
 import { RadioGroup, RadioGroupItem } from '@mastra/playground-ui/components/RadioGroup';
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Slider } from '@mastra/playground-ui/components/Slider';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -39,7 +39,7 @@ const NetworkRadio = ({ hasMemory, hasSubAgents, disabled }: NetworkRadioProps) 
 
   const radio = (
     <FieldItem disabled={itemDisabled}>
-      <RadioGroupItem value="network" className="text-foreground" />
+      <RadioGroupItem value="network" />
       <FieldLabel>Network</FieldLabel>
     </FieldItem>
   );
@@ -76,7 +76,7 @@ const StreamSubscriptionRadio = ({ supported, disabled }: StreamSubscriptionRadi
 
   const radio = (
     <FieldItem disabled={itemDisabled}>
-      <RadioGroupItem value="streamSubscription" className="text-foreground" />
+      <RadioGroupItem value="streamSubscription" />
       <FieldLabel>Stream subscription (default)</FieldLabel>
     </FieldItem>
   );
@@ -175,16 +175,11 @@ export const ComposerModelSettings = ({ agentId }: ComposerModelSettingsProps) =
             <IconSettingsSliderVer />
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-80 p-4">
+        <PopoverContent align="start" className="w-80">
           {isLoading || isMemoryLoading ? (
-            <SkeletonRows
-              label="Loading model settings"
-              rows={4}
-              rowClassName="h-control-md w-full"
-              className="gap-5"
-            />
+            <Skeleton className="h-40 w-full" data-testid="composer-model-settings-skeleton" />
           ) : (
-            <section className="@container space-y-5">
+            <section className="@container space-y-4">
               <Entry label="Chat Method">
                 <RadioGroup
                   value={radioValue}
@@ -202,23 +197,22 @@ export const ComposerModelSettings = ({ agentId }: ComposerModelSettingsProps) =
                       },
                     })
                   }
-                  className="flex flex-col gap-3"
                 >
                   {!isSupportedModel && (
                     <FieldItem disabled={!canEditSettings}>
-                      <RadioGroupItem value="generateLegacy" className="text-foreground" />
+                      <RadioGroupItem value="generateLegacy" />
                       <FieldLabel>Generate (Legacy)</FieldLabel>
                     </FieldItem>
                   )}
                   {isSupportedModel && (
                     <FieldItem disabled={!canEditSettings}>
-                      <RadioGroupItem value="generate" className="text-foreground" />
+                      <RadioGroupItem value="generate" />
                       <FieldLabel>Generate</FieldLabel>
                     </FieldItem>
                   )}
                   {!isSupportedModel && (
                     <FieldItem disabled={!canEditSettings}>
-                      <RadioGroupItem value="streamLegacy" className="text-foreground" />
+                      <RadioGroupItem value="streamLegacy" />
                       <FieldLabel>Stream (Legacy)</FieldLabel>
                     </FieldItem>
                   )}
@@ -227,7 +221,7 @@ export const ComposerModelSettings = ({ agentId }: ComposerModelSettingsProps) =
                   )}
                   {isSupportedModel && (
                     <FieldItem disabled={!canEditSettings}>
-                      <RadioGroupItem value="stream" className="text-foreground" />
+                      <RadioGroupItem value="stream" />
                       <FieldLabel>Stream</FieldLabel>
                     </FieldItem>
                   )}

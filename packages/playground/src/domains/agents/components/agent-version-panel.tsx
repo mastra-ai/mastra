@@ -1,6 +1,5 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -42,12 +41,11 @@ export function AgentVersionPanel({
 
       <ScrollArea className="min-h-0 flex-1">
         {isLoading ? (
-          <SkeletonRows label="Loading versions" className="gap-0">
-            <div aria-hidden className="border-l-2 border-transparent px-3 py-2.5">
-              <SkeletonText line="text-caption" className="w-8" />
-              <SkeletonText line="text-meta mt-0.5" className="w-28" />
-            </div>
-          </SkeletonRows>
+          <div className="px-3 py-4">
+            <Txt variant="meta" tone="faint">
+              Loading versions...
+            </Txt>
+          </div>
         ) : (
           <ul className="flex flex-col">
             {versions.map(version => {
@@ -63,7 +61,7 @@ export function AgentVersionPanel({
                     onClick={() => onVersionSelect(version.id)}
                     className={cn(
                       'text-foreground',
-                      'w-full border-l-2 px-3 py-2.5 text-left',
+                      'w-full border-l-2 p-3 text-left',
                       controlStateColorTransition,
                       isSelected
                         ? 'border-border-strong bg-fill-hover'
@@ -71,9 +69,7 @@ export function AgentVersionPanel({
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <Txt variant="caption" className="text-inherit">
-                        v{version.versionNumber}
-                      </Txt>
+                      <Txt variant="caption">v{version.versionNumber}</Txt>
                       {isPublished && <Badge variant="success">Published</Badge>}
                       {isDraft && <Badge variant="info">Draft</Badge>}
                     </div>

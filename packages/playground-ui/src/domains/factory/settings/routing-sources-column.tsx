@@ -19,15 +19,9 @@ const CODE_HOSTS: readonly IntakeProvider[] = ['github', 'gitlab'];
  */
 export function RoutingSourcesColumn({
   filed,
-  filedPending = false,
-  routeList,
 }: {
-  /** Cards filed per trigger in the last 30 days; undefined while the counts load or when they didn't. */
+  /** Cards filed per trigger in the last 30 days; undefined while the counts load. */
   filed: ReadonlyMap<RuleEvent, number> | undefined;
-  /** The counts are still loading. */
-  filedPending?: boolean;
-  /** Intake still runs the old route list, so the order decides nothing yet. */
-  routeList: boolean;
 }) {
   const host = useBoardSettingsHost();
   const providers = host.intakeProviders;
@@ -51,8 +45,6 @@ export function RoutingSourcesColumn({
       lanes={lanes}
       pending={providers === undefined}
       error={host.intakeProvidersFailed === true}
-      routeList={routeList}
-      countsPending={filedPending && !filed}
       intakeHref={host.intakeSettingsHref()}
       LinkComponent={host.SettingsLinkComponent ?? host.LinkComponent}
     />

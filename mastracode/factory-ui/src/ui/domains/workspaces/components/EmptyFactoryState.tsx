@@ -1,7 +1,7 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useFactoryAuth } from '../../../../hooks/useFactoryAuth';
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
+import { SkeletonRows } from '../../../ui/SkeletonRows';
 import { FactoryOnboarding } from './FactoryOnboarding';
 import type { GitHubAppCallbackResult } from './GitHubAppCallbackHandler';
 

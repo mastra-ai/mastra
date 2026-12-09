@@ -6,9 +6,7 @@ import { useNow } from '@/domains/experiments/hooks/use-now';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { Metadata } from '@/ds/components/Metadata';
 import { RotatingText } from '@/ds/components/RotatingText';
-import { Shimmer } from '@/ds/components/Shimmer';
-import { IconClock } from '@/ds/icons/central/IconClock';
-import { IconPlayCircle } from '@/ds/icons/central/IconPlayCircle';
+import { Spinner } from '@/ds/components/Spinner';
 import { formatDuration } from '@/utils/duration';
 
 export interface ExperimentRunProgressProps {
@@ -31,12 +29,12 @@ export function ExperimentRunProgress({ experiment }: ExperimentRunProgressProps
     <EmptyState
       variant="fill"
       as="h2"
-      iconSlot={isQueued ? <IconClock /> : <IconPlayCircle />}
-      titleSlot={<Shimmer>{isQueued ? 'Experiment queued' : 'Experiment in progress'}</Shimmer>}
+      iconSlot={<Spinner />}
+      titleSlot={isQueued ? 'Experiment queued' : 'Experiment in progress'}
       descriptionSlot={
         <span className="flex flex-col items-center gap-1">
           <span>{isQueued ? QUEUED_MESSAGE : <RotatingText messages={RUNNING_MESSAGES} />}</span>
-          <Metadata className="justify-center tabular-nums">
+          <Metadata align="center" numeric>
             <Metadata.Item>
               {finishedCount} / {totalItems} {noun} finished
             </Metadata.Item>

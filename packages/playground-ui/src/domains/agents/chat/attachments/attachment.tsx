@@ -7,17 +7,13 @@ import { ComposerAttachment as ComposerAttachmentPreview } from '@/domains/chat/
 import { ComposerAttachmentList } from '@/domains/chat/attachments/composer-attachment-list';
 
 import type { AttachmentPreviewProps } from '@/domains/chat/attachments/use-attachment-preview';
-import { Skeleton } from '@/ds/components/Skeleton';
+import { Spinner } from '@/ds/components/Spinner';
 import { fileToBase64, isBrowserFetchableUrl } from '@/utils/file';
 
 const ComposerTxtAttachment = ({ file, ...previewProps }: { file: File } & AttachmentPreviewProps) => {
   const { isLoading, text } = useLoadBrowserFile(file);
 
-  return isLoading ? (
-    <Skeleton aria-label="Loading attachment" className="size-full" />
-  ) : (
-    <TxtEntry data={text} name={file.name} {...previewProps} />
-  );
+  return isLoading ? <Spinner /> : <TxtEntry data={text} name={file.name} {...previewProps} />;
 };
 
 const ComposerPdfAttachment = ({
@@ -47,7 +43,7 @@ const ComposerPdfAttachment = ({
   return (
     <div className="flex size-full items-center justify-center">
       {state.isLoading ? (
-        <Skeleton aria-label="Loading attachment" className="size-full" />
+        <Spinner />
       ) : (
         <PdfEntry data={state.text} url={attachment.isUrl ? attachment.name : undefined} {...previewProps} />
       )}

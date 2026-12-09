@@ -18,7 +18,7 @@ import {
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { Shimmer } from '@mastra/playground-ui/components/Shimmer';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 
 import type { UserConnectProvider } from '@mastra/playground-ui/domains/connect';
@@ -135,14 +135,9 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
 
         {!attempt ? (
           <DialogBody layout="fill" flush>
-            <Command className="bg-transparent" loop label="Search providers">
+            <Command loop label="Search providers">
               <CommandInput aria-label="Search providers" placeholder="Search providers" />
-              <CommandList
-                scrollArea
-                scrollAreaMask
-                scrollAreaClassName="h-[min(26rem,calc(100dvh-16rem))]"
-                className="px-2 py-2"
-              >
+              <CommandList inset scrollArea scrollAreaMask scrollAreaClassName="h-[min(26rem,calc(100dvh-16rem))]">
                 <CommandEmpty>No providers match your search.</CommandEmpty>
                 {providers.map(provider => (
                   <CommandItem
@@ -151,7 +146,7 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
                     onSelect={() => startConnect(provider)}
                   >
                     <ProviderLogo logoUrl={provider.logoUrl} />
-                    <Txt as="span" variant="body-sm" tone="ink" className="min-w-0 truncate">
+                    <Txt as="span" variant="body-sm" tone="ink" truncate className="min-w-0">
                       {provider.displayName ?? provider.id}
                     </Txt>
                   </CommandItem>
@@ -208,8 +203,9 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
           <>
             <DialogBody>
               <div className="flex flex-col items-center gap-3 py-6 text-center">
+                <Spinner />
                 <Txt as="p" variant="body">
-                  <Shimmer>Waiting for authorization</Shimmer>
+                  Waiting for authorization
                 </Txt>
                 <Txt as="p" variant="body-sm" tone="muted">
                   Finish signing in to {attempt.displayName ?? attempt.id} in the provider window.

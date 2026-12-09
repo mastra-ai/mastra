@@ -51,8 +51,3 @@ export function DatasetCombobox({
     />
   );
 }
-
-/** The dataset picker while the host loads the datasets. */
-export const DatasetComboboxSkeleton = (trigger: PickerTriggerProps) => (
-  <Combobox {...trigger} options={[]} isLoading />
-);

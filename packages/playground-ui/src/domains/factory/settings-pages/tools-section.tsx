@@ -4,7 +4,6 @@ import type { ReactNode } from 'react';
 import type { SettingsScope } from '../preferences/settings-scope';
 import { SettingsSubsection } from '../preferences/settings-subsection';
 
-import { ControlSkeleton } from './control-skeleton';
 import { useFactorySettingsSlice } from './factory-settings-host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
@@ -272,10 +271,9 @@ function ToolsDisclosure({
     <Collapsible>
       <SettingsItem media={media} title={name} description={description}>
         {status === 'pending' ? (
-          // The tool count's button, in place.
-          <span role="status" aria-label="Loading tools">
-            <ControlSkeleton className="w-20" />
-          </span>
+          <Txt as="span" variant="meta" tone="muted">
+            Loading tools…
+          </Txt>
         ) : status === 'error' ? null : tools.length === 0 ? (
           <Txt as="span" variant="meta" tone="muted">
             No tools
@@ -296,9 +294,11 @@ function ToolsDisclosure({
         )}
         {toggle}
       </SettingsItem>
-      <CollapsibleContent className="flex gap-3 pt-3">
-        <span aria-hidden className="w-avatar-md shrink-0" />
-        <ToolList tools={tools} />
+      <CollapsibleContent gap="list">
+        <div className="flex gap-3">
+          <span aria-hidden className="w-avatar-md shrink-0" />
+          <ToolList tools={tools} />
+        </div>
       </CollapsibleContent>
     </Collapsible>
   );
@@ -312,7 +312,7 @@ function ToolList({ tools }: { tools: SettingsToolInfo[] }) {
       {ordered.map(tool => (
         <li key={tool.name} className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Txt as="span" font="mono" variant="meta" className="min-w-0 break-all">
+            <Txt as="span" font="mono" variant="meta" wrap="anywhere" className="min-w-0">
               {tool.name}
             </Txt>
             {tool.requiresApproval && (
@@ -345,7 +345,7 @@ function ConnectionDescription({ connection }: { connection: SettingsToolConnect
   return (
     <Metadata>
       {connection.accountLabel && <Metadata.Item>{connection.accountLabel}</Metadata.Item>}
-      <Metadata.Item className="text-destructive-foreground">{status}</Metadata.Item>
+      <Metadata.Item tone="destructive">{status}</Metadata.Item>
     </Metadata>
   );
 }
@@ -358,8 +358,8 @@ function ProviderLogo({ connection }: { connection: SettingsToolConnection }) {
       {logoUrl && failedSrc !== logoUrl ? (
         <img src={logoUrl} alt="" className="size-4 shrink-0 object-contain" onError={() => setFailedSrc(logoUrl)} />
       ) : (
-        <Txt as="span" variant="column" className="uppercase">
-          {providerName.charAt(0)}
+        <Txt as="span" variant="column">
+          {providerName.charAt(0).toUpperCase()}
         </Txt>
       )}
     </SettingsItemIcon>

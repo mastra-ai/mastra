@@ -37,7 +37,7 @@ export function McpEventLivePanel({ serverId, event, testEmit, canEmit }: McpEve
           </Button>
         )}
         {!canStream && (
-          <Button variant="primary" loading={feed.status === 'polling'} onClick={() => void feed.pollOnce(args)}>
+          <Button variant="primary" disabled={feed.status === 'polling'} onClick={() => void feed.pollOnce(args)}>
             Poll once
           </Button>
         )}

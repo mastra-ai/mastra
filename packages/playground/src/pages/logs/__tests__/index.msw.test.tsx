@@ -251,7 +251,7 @@ describe('when the logs span more than one page', () => {
 
     act(() => intersect(true));
 
-    expect(await screen.findByRole('status', { name: 'Loading more' })).toBeTruthy();
+    expect(await screen.findByText('Loading more data...')).toBeTruthy();
   });
 
   it('adds the next page under the first one once it loads', async () => {
@@ -263,6 +263,6 @@ describe('when the logs span more than one page', () => {
 
     expect(await screen.findByRole('button', { name: /a log line on page 1/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /a log line on page 0/ })).toBeTruthy();
-    expect(screen.queryByRole('status', { name: 'Loading more' })).toBeNull();
+    expect(screen.queryByText('Loading more data...')).toBeNull();
   });
 });

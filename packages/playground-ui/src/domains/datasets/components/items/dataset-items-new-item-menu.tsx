@@ -38,17 +38,3 @@ export function DatasetItemsNewItemMenu({ onAdd, onImportCsv, onImportJson }: Da
     </ButtonsGroup>
   );
 }
-
-/** "New item" while the host loads the dataset: the same buttons in place, disabled. */
-export function DatasetItemsNewItemMenuSkeleton() {
-  return (
-    <ButtonsGroup>
-      <CreateButton tooltip="Add an item" disabled>
-        New item
-      </CreateButton>
-      <Button size="icon-md" aria-label="Dataset actions menu" disabled>
-        <IconChevronDownMedium />
-      </Button>
-    </ButtonsGroup>
-  );
-}

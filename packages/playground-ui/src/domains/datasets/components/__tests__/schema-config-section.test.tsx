@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { SchemaConfigSection } from '../schema-config/schema-config-section';
 import type { DatasetSchemas, SchemaConfigSectionProps, SourceSchemas } from '../schema-config/schema-config-section';
-import { SchemaConfigSectionSkeleton } from '../schema-config/schema-config-section-trigger';
+import { SchemaConfigSectionSkeleton } from '../schema-config/schema-config-section-skeleton';
 import { scorerSchemas } from '../schema-config/source-schemas';
 import { workflow } from '@/domains/experiments/components/__tests__/fixtures/target-registries';
 import { server } from '@/test/msw-server';
@@ -163,7 +163,7 @@ describe('SchemaConfigSection', () => {
 
       expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining(billingSchema));
       expect(onChange).not.toHaveBeenCalledWith(expect.objectContaining(workflowSchema));
-      expect(screen.queryByRole('status', { name: 'Loading schema' })).toBeNull();
+      expect(screen.queryByText('Loading schema...')).toBeNull();
     });
 
     it('keeps loading the last pick when the first one settles', async () => {
@@ -177,7 +177,7 @@ describe('SchemaConfigSection', () => {
       await pick('Workflow', 'Billing');
       await loads.resolve('weather', workflowSchema);
 
-      expect(screen.getByRole('status', { name: 'Loading schema' })).toBeTruthy();
+      expect(screen.getByText('Loading schema...')).toBeTruthy();
     });
   });
 

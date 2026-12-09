@@ -1,7 +1,6 @@
 import type { StoredAgentResponse } from '@mastra/client-js';
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
@@ -49,7 +48,7 @@ function AuthorBadge({ agent, className }: { agent: StoredAgentResponse; classNa
   return (
     <div className={cn('flex min-w-0 items-center gap-1.5', className)} data-testid="agent-builder-row-author">
       <Avatar name={label} src={avatarUrl} size="sm" />
-      <Txt as="span" variant="meta" tone="muted" className="truncate">
+      <Txt as="span" variant="meta" tone="muted" truncate>
         {label}
       </Txt>
     </div>
@@ -113,13 +112,13 @@ export function AgentBuilderList({ agents, search, rowTestId, showFavorites = tr
 
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
-                <Txt as="p" variant="body" tone="ink" className="truncate">
+                <Txt as="p" variant="body" tone="ink" truncate>
                   {agent.name}
                 </Txt>
                 {agent.visibility === 'private' && <PrivateVisibilityIcon />}
               </div>
               <div className="mt-0.5 flex items-center gap-2">
-                <Txt as="span" variant="caption" tone="muted" className="line-clamp-1">
+                <Txt as="span" variant="caption" tone="muted" lines={1}>
                   {agent.description || 'No description'}
                 </Txt>
               </div>
@@ -152,27 +151,14 @@ export function AgentBuilderList({ agents, search, rowTestId, showFavorites = tr
   );
 }
 
-/** One agent row while the list loads: avatar, name and description, then the author and favorites on wide screens. */
 export function AgentBuilderListSkeleton({ rows = 4, rowTestId }: AgentBuilderListSkeletonProps) {
   return (
-    <div
-      role="status"
-      aria-label="Loading agents"
-      className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background"
-    >
+    <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background">
       {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} aria-hidden className="flex items-center gap-4 px-4 py-3" data-testid={rowTestId}>
-          <SkeletonText line="text-body" className="size-avatar-lg shrink-0 rounded-full" />
-          <div className="min-w-0 flex-1">
-            <SkeletonText line="text-body" className="w-48 max-w-full" />
-            <SkeletonText line="text-caption mt-0.5" className="h-3 w-72 max-w-full" />
-          </div>
-          <div className="hidden shrink-0 items-center gap-1.5 md:flex">
-            <SkeletonText className="size-avatar-sm rounded-full" />
-            <SkeletonText line="text-meta" className="h-3 w-20" />
-          </div>
-          <div className="hidden shrink-0 md:block">
-            <SkeletonText className="h-control-sm w-14" />
+        <div key={i} className="flex items-center gap-4 px-4 py-3" data-testid={rowTestId}>
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="h-3.5 w-48 animate-pulse rounded bg-card" />
+            <div className="h-3 w-72 max-w-full animate-pulse rounded bg-card" />
           </div>
         </div>
       ))}

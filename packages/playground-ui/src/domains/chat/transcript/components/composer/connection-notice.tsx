@@ -1,5 +1,5 @@
 import { ComposerHeaderContent, ComposerHeaderRow } from '@/ds/components/Composer';
-import { statusDotClass } from '@/ds/components/StatusIndicators';
+import { Spinner } from '@/ds/components/Spinner';
 import { IconOffline } from '@/ds/icons/central/IconOffline';
 
 export function ComposerConnectionNotice({ notice }: { notice: 'reconnecting' | 'error' }) {
@@ -10,7 +10,7 @@ export function ComposerConnectionNotice({ notice }: { notice: 'reconnecting' | 
     </ComposerHeaderRow>
   ) : (
     <ComposerHeaderRow role="status" aria-live="polite" aria-atomic="true">
-      <span aria-hidden="true" className={statusDotClass({ tone: 'progress' })} />
+      <Spinner size="sm" aria-hidden="true" role="presentation" />
       <ComposerHeaderContent>Reconnecting…</ComposerHeaderContent>
     </ComposerHeaderRow>
   );

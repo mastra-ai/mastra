@@ -7,11 +7,10 @@ import { LoadingBadge } from '../loading-badge';
 afterEach(() => cleanup());
 
 describe('LoadingBadge', () => {
-  it('renders a non-collapsible placeholder badge, its icon a skeleton', () => {
+  it('renders a non-collapsible placeholder badge with a spinner', () => {
     const { container } = render(<LoadingBadge />);
 
     expect(screen.queryByRole('button')).toBeNull();
-    expect(container.querySelector('.spinner')).toBeNull();
-    expect(container.querySelector('.bg-muted')).toBeTruthy();
+    expect(container.querySelector('.spinner')).toBeTruthy();
   });
 });

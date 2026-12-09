@@ -15,7 +15,6 @@ import {
 import { DataListGroup } from './data-list-group';
 import { DataListNextPageLoading } from './data-list-next-page-loading';
 import { DataListNoMatch } from './data-list-no-match';
-import { DataListPagination } from './data-list-pagination';
 import { DataListRoot } from './data-list-root';
 import { DataListRowButton } from './data-list-row-button';
 import { DataListRowLink } from './data-list-row-link';
@@ -36,6 +35,8 @@ import {
 import { DataListTopCells } from './data-list-top-cells';
 
 export type { DataListRootProps, DataListVariant } from './data-list-root';
+export type { DataListAlign, DataListRowTracks } from './shared';
+export { dataListOwnTracksRowStyles } from './shared';
 export type { DataListSortableTopCellProps, DataListSort } from './data-list-sortable-top-cell';
 
 export const DataList = Object.assign(DataListRoot, {
@@ -69,5 +70,4 @@ export const DataList = Object.assign(DataListRoot, {
   Spacer: DataListSpacer,
   NextPageLoading: DataListNextPageLoading,
   LoadingRows: DataListLoadingRows,
-  Pagination: DataListPagination,
 });

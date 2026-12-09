@@ -1,5 +1,4 @@
-import { IntegrationItemSkeleton } from '@mastra/playground-ui/domains/factory';
-import { SettingsContainer } from '@mastra/playground-ui/new/settings';
+import { SettingsContainer, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
 
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
@@ -33,7 +32,7 @@ function GithubConnectionRow() {
   const status = query.data;
   const github = { provider: 'github', name: 'GitHub' } as const;
 
-  if (query.isPending) return <IntegrationItemSkeleton {...github} />;
+  if (query.isPending) return <SettingsSkeleton variant="item" label="Loading GitHub connection" rows={1} />;
   if (query.isError || status?.reason === 'unavailable') {
     return (
       <RetryRow
@@ -77,7 +76,7 @@ function GitLabConnectionRows() {
   const status = query.data;
   const gitlab = platformIntegration('gitlab');
 
-  if (query.isPending) return <IntegrationItemSkeleton provider={gitlab.provider} name={gitlab.name} />;
+  if (query.isPending) return <SettingsSkeleton variant="item" label="Loading GitLab connections" rows={1} />;
   if (query.isError || status?.reason === 'unavailable') {
     return (
       <RetryRow

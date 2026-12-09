@@ -36,7 +36,7 @@ export function CardDraftOverview({ item, boards, repository, description, board
 }
 
 /** Shown in the draft's panel while the host reads the card's repository. */
-export function CardDraftOverviewSkeleton() {
+function CardDraftOverviewSkeleton() {
   return <CardPanelOverviewSkeleton />;
 }
 

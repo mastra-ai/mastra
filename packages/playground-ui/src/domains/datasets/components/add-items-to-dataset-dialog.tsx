@@ -3,11 +3,9 @@
 import type { DatasetRecord } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import type { OnDatasetCopyProgress } from '../utils/dataset-item-copy';
-import { AddItemsPendingTargetDialog } from './add-items-pending-target-dialog';
 import { AddItemsTargetDatasetForm } from './add-items-target-dataset-form';
 import { useDatasetCopyAction } from './use-dataset-copy-action';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/ds/components/Dialog';
-import { Select, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { pluralize } from '@/lib/string';
 import { toast } from '@/utils/toast';
 
@@ -61,21 +59,5 @@ export function AddItemsToDatasetDialog({
         <AddItemsTargetDatasetForm itemCount={itemCount} datasets={datasets} targetNotice={targetNotice} copy={copy} />
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** The copy dialog while the host loads the datasets the items can go to. */
-export function AddItemsToDatasetDialogSkeleton(props: Pick<AddItemsToDatasetDialogProps, 'open' | 'onOpenChange'>) {
-  return (
-    <AddItemsPendingTargetDialog
-      {...props}
-      targetField={
-        <Select disabled>
-          <SelectTrigger isLoading>
-            <SelectValue />
-          </SelectTrigger>
-        </Select>
-      }
-    />
   );
 }

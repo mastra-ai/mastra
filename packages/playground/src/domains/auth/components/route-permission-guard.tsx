@@ -21,7 +21,6 @@ export function RoutePermissionGuard({ children }: { children: React.ReactNode }
   // content before gating can run. The authoritative permission patterns are
   // already loaded and validated by RoutePermissionsGate higher in the tree.
   if (isLoading) {
-    // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the app's boot loader; drawing the shell instead is parked app-shell work
     return <BrandLoader fill />;
   }
 

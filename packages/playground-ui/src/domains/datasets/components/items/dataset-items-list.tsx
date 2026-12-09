@@ -48,7 +48,20 @@ export function DatasetItemsList({
   const isAllSelected = items.length > 0 && selection.selectedCount === items.length;
   const isIndeterminate = selection.selectedCount > 0 && selection.selectedCount < items.length;
 
-  const topCells = <DatasetItemsTopCells sort={sort} onSortChange={onSortChange} />;
+  const topCells = COLUMNS.map(column =>
+    column.sortKey && onSortChange ? (
+      <DataList.SortableTopCell
+        key={column.name}
+        sortKey={column.sortKey}
+        sort={sort?.key === column.sortKey ? sort.direction : undefined}
+        onSortChange={onSortChange}
+      >
+        {column.label}
+      </DataList.SortableTopCell>
+    ) : (
+      <DataList.TopCell key={column.name}>{column.label}</DataList.TopCell>
+    ),
+  );
 
   return (
     <DataList columns={datasetItemsGridColumns(selectable)} scrollRef={containerRef} fit="container">
@@ -94,51 +107,6 @@ export function DatasetItemsList({
         );
       })}
       {children}
-    </DataList>
-  );
-}
-
-type DatasetItemsSortProps = Pick<DatasetItemsListProps, 'sort' | 'onSortChange'>;
-
-/** The column headers; Created sorts the list when the host passes `onSortChange`. */
-function DatasetItemsTopCells({ sort, onSortChange }: DatasetItemsSortProps) {
-  return COLUMNS.map(column =>
-    column.sortKey && onSortChange ? (
-      <DataList.SortableTopCell
-        key={column.name}
-        sortKey={column.sortKey}
-        sort={sort?.key === column.sortKey ? sort.direction : undefined}
-        onSortChange={onSortChange}
-      >
-        {column.label}
-      </DataList.SortableTopCell>
-    ) : (
-      <DataList.TopCell key={column.name}>{column.label}</DataList.TopCell>
-    ),
-  );
-}
-
-export type DatasetItemsListSkeletonProps = DatasetItemsSortProps & {
-  /** Whether the loaded list will have checkboxes (the current version). Defaults to `true`. */
-  selectable?: boolean;
-};
-
-/** The list's place while the host loads the items: the real header over skeleton rows. */
-export function DatasetItemsListSkeleton({ selectable = true, sort, onSortChange }: DatasetItemsListSkeletonProps) {
-  const topCells = <DatasetItemsTopCells sort={sort} onSortChange={onSortChange} />;
-  return (
-    <DataList columns={datasetItemsGridColumns(selectable)} fit="container">
-      <DataList.Top hasLeadingCell={selectable}>
-        {selectable ? (
-          <>
-            <DataList.TopCell className="w-8">&nbsp;</DataList.TopCell>
-            <DataList.TopCells colStart={2}>{topCells}</DataList.TopCells>
-          </>
-        ) : (
-          topCells
-        )}
-      </DataList.Top>
-      <DataList.LoadingRows label="Loading items" />
     </DataList>
   );
 }

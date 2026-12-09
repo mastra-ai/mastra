@@ -1,10 +1,12 @@
-import { ComparisonSideCell, ComparisonSideCellSkeleton } from './comparison-side-cell';
+import { ComparisonSideCell } from './comparison-side-cell';
+import { ComparisonSideCellSkeleton } from './comparison-side-cell-skeleton';
 import { ExperimentsComparisonEmpty } from './experiments-comparison-empty';
 import { ExperimentsComparisonError } from './experiments-comparison-error';
 import { ExperimentsComparisonRoot } from './experiments-comparison-root';
 import { ExperimentsComparisonRows } from './experiments-comparison-rows';
 import { ExperimentsComparisonSkeleton } from './experiments-comparison-skeleton';
-import { ExperimentsComparisonSummary, ExperimentsComparisonSummarySkeleton } from './experiments-comparison-summary';
+import { ExperimentsComparisonSummary } from './experiments-comparison-summary';
+import { ExperimentsComparisonSummarySkeleton } from './experiments-comparison-summary-skeleton';
 import { ExperimentsComparisonTitles } from './experiments-comparison-titles';
 
 /**
@@ -13,7 +15,7 @@ import { ExperimentsComparisonTitles } from './experiments-comparison-titles';
  * `buildComparisonRows`, and picks each part's state.
  *
  * @example
- * if (isLoading) return <ExperimentsComparison.Skeleton experimentIds={ids} />;
+ * if (isLoading) return <ExperimentsComparison.Skeleton />;
  * if (error) return <ExperimentsComparison.Error error={error} />;
  * if (comparison.items.length === 0) return <ExperimentsComparison.Empty />;
  *
@@ -42,7 +44,6 @@ export const ExperimentsComparison = Object.assign(ExperimentsComparisonRoot, {
 export { useExperimentsComparison } from './experiments-comparison-context';
 export type { ExperimentsComparisonContextValue } from './experiments-comparison-context';
 export type { ExperimentsComparisonProps } from './experiments-comparison-root';
-export type { ExperimentsComparisonSkeletonProps } from './experiments-comparison-skeleton';
 export type { ExperimentsComparisonRowsProps, ExperimentsComparisonSideControls } from './experiments-comparison-rows';
 export type { ExperimentsComparisonSummaryProps } from './experiments-comparison-summary';
 export type { ExperimentsComparisonTitlesProps } from './experiments-comparison-titles';

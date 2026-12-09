@@ -1,6 +1,6 @@
 import type { StoredSkillResponse } from '@mastra/client-js';
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconArrowInbox } from '@mastra/playground-ui/icons/central/IconArrowInbox';
@@ -44,7 +44,7 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
           <>
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-2">
-                <Txt as="p" variant="body" tone="ink" className="truncate">
+                <Txt as="p" variant="body" tone="ink" truncate>
                   {skill.name}
                 </Txt>
                 {skill.visibility === 'private' && (
@@ -70,21 +70,16 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
                   return (
                     <Tooltip>
                       <TooltipTrigger asChild>
-                        <Txt
-                          as="span"
-                          variant="meta"
-                          tone="muted"
-                          className="inline-flex shrink-0 items-center gap-1 rounded bg-card px-1.5 py-0.5"
+                        <Badge
+                          variant="neutral"
+                          emphasis="subtle"
+                          size="sm"
+                          icon={isCopy ? <IconSquareBehindSquare1 /> : <IconArrowInbox />}
                           aria-label={isCopy ? 'Copied skill' : 'Imported skill'}
                           data-testid="skill-builder-origin-badge"
                         >
-                          {isCopy ? (
-                            <IconSquareBehindSquare1 className="size-icon-xs" />
-                          ) : (
-                            <IconArrowInbox className="size-icon-xs" />
-                          )}
                           {origin.type === 'skills-sh' ? 'skills.sh' : isCopy ? 'copied' : 'imported'}
-                        </Txt>
+                        </Badge>
                       </TooltipTrigger>
                       <TooltipContent>
                         {origin.type === 'skills-sh'
@@ -98,7 +93,7 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
                 })()}
               </div>
               <div className="mt-0.5 flex items-center gap-2">
-                <Txt as="span" variant="caption" tone="muted" className="line-clamp-1">
+                <Txt as="span" variant="caption" tone="muted" lines={1}>
                   {skill.description || 'No description'}
                 </Txt>
               </div>
@@ -145,20 +140,14 @@ export function SkillBuilderList({ skills, search, onSkillClick, showFavorites =
 
 export function SkillBuilderListSkeleton({ rows = 4 }: { rows?: number }) {
   return (
-    <div
-      role="status"
-      aria-label="Loading skills"
-      className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background"
-    >
+    <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-background">
       {Array.from({ length: rows }).map((_, i) => (
-        <div key={i} aria-hidden className="flex items-center gap-4 px-4 py-3">
-          <div className="min-w-0 flex-1">
-            <SkeletonText line="text-body" className="w-48 max-w-full" />
-            <SkeletonText line="text-caption mt-0.5" className="h-3 w-72 max-w-full" />
+        <div key={i} className="flex items-center gap-4 px-4 py-3">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="h-3.5 w-48 animate-pulse rounded bg-card" />
+            <div className="h-3 w-72 max-w-full animate-pulse rounded bg-card" />
           </div>
-          <div className="hidden shrink-0 md:block">
-            <SkeletonText className="h-control-sm w-14" />
-          </div>
+          <div className="h-3 w-16 animate-pulse rounded bg-card" />
         </div>
       ))}
     </div>

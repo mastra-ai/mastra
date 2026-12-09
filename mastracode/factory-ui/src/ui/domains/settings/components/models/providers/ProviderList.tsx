@@ -1,6 +1,5 @@
 import {
-  ProviderListError,
-  ProviderListSkeleton,
+  ProviderList as SharedProviderList,
   ProviderListWithCustomEndpoints,
   credentialAccess,
 } from '@mastra/playground-ui/domains/factory';
@@ -16,17 +15,17 @@ export function ProviderList({ credentialScope }: { credentialScope: CredentialS
   const authQuery = useFactoryAuth();
   const list = useProviderListWithCustomEndpoints();
   const authEnabled = authQuery.data?.authEnabled === true;
-  const access = list.data && credentialAccess(credentialScope, { authEnabled, orgKeyAdmin: list.data.orgKeyAdmin });
+
   if (list.isPending || authQuery.isPending) {
-    return <ProviderListSkeleton shared={authEnabled && credentialScope === 'org'} />;
+    return <SharedProviderList.Skeleton shared={authEnabled && credentialScope === 'org'} />;
   }
-  if (!list.data || !access) return <ProviderListError error={list.error} onRetry={list.retry} />;
+  if (!list.data) return <SharedProviderList.Error error={list.error} onRetry={list.retry} />;
 
   return (
     <ProviderListWithCustomEndpoints
       providers={list.data.providers}
       customProviders={list.data.customProviders}
-      access={access}
+      access={credentialAccess(credentialScope, { authEnabled, orgKeyAdmin: list.data.orgKeyAdmin })}
       actions={list.actions}
       customProviderActions={list.customProviderActions}
       gatewayNotice={<MastraGatewayCreditsNotice />}

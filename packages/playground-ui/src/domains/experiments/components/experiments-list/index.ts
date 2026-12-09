@@ -1,13 +1,16 @@
-import { ExperimentReviewCell, ExperimentReviewCellSkeleton } from '../experiment-review-cell';
+import { ExperimentReviewCell } from '../experiment-review-cell';
 import { ExperimentReviewCellError } from '../experiment-review-cell-error';
-import { ExperimentUsageCells, ExperimentUsageCellsSkeleton } from '../experiment-usage-cells';
+import { ExperimentReviewCellSkeleton } from '../experiment-review-cell-skeleton';
+import { ExperimentUsageCells } from '../experiment-usage-cells';
 import { ExperimentUsageCellsError } from '../experiment-usage-cells-error';
+import { ExperimentUsageCellsSkeleton } from '../experiment-usage-cells-skeleton';
 import { ExperimentsListHeader } from './experiments-list-header';
 import { ExperimentsListLoadingMore } from './experiments-list-loading-more';
 import { ExperimentsListNextPage } from './experiments-list-next-page';
 import { ExperimentsListNoMatch } from './experiments-list-no-match';
-import { ExperimentsListRoot, ExperimentsListSkeleton } from './experiments-list-root';
+import { ExperimentsListRoot } from './experiments-list-root';
 import { ExperimentsListRows } from './experiments-list-rows';
+import { ExperimentsListSkeleton } from './experiments-list-skeleton';
 
 /**
  * The experiments list as a compound component that never fetches and takes no loading flag. The host loads the
@@ -55,7 +58,6 @@ export type {
 export type { ExperimentsListProps } from './experiments-list-root';
 export type { ExperimentsListRowsProps } from './experiments-list-rows';
 export type { ExperimentsListNextPageProps } from './experiments-list-next-page';
-export type { ExperimentsListSkeletonProps } from './experiments-list-root';
+export type { ExperimentsListSkeletonProps } from './experiments-list-skeleton';
 export { datasetLabel, filterExperiments, newestFirst } from './helpers';
 export type { ExperimentsListFilters } from './helpers';
-export { ExperimentsListSkeleton };

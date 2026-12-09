@@ -1,10 +1,10 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
+import { ArrivalScope } from '@mastra/playground-ui/components/Arrival';
 import { PendingIndicator } from '@mastra/playground-ui/components/PendingIndicator';
-import { ChatMessagesLoadingSkeleton } from '@mastra/playground-ui/domains/agents/chat/agent-loading-skeletons';
 import type { MessageFactoryPart } from '@mastra/react/ui';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode, UIEvent } from 'react';
-import { MessageRow } from './messages';
+import { MessageRow, MessagesSkeleton } from './messages';
 
 /**
  * Returns true only after `flag` has stayed true for `delayMs` continuously.
@@ -162,21 +162,22 @@ export const MessageList = ({
       data-testid="agent-builder-message-list"
     >
       {showSkeleton ? (
-        <div role="status" aria-label="Loading messages" data-testid={skeletonTestId}>
-          <ChatMessagesLoadingSkeleton />
-        </div>
+        <MessagesSkeleton testId={skeletonTestId} />
       ) : showEmpty ? (
         emptyState
       ) : (
-        <div className="flex flex-col gap-4">
-          {isLoadingPrevious && <PendingIndicator testId="agent-builder-chat-loading-previous" />}
-          {messages.map(message => (
-            <div key={message.id} data-message-id={message.id} className="contents">
-              <MessageRow message={message} />
-            </div>
-          ))}
-          {showPending && <PendingIndicator testId="agent-builder-chat-pending" />}
-        </div>
+        // The history on screen when the list mounts sits still; a card that lands during the run fades in.
+        <ArrivalScope>
+          <div className="flex flex-col gap-4">
+            {isLoadingPrevious && <PendingIndicator testId="agent-builder-chat-loading-previous" />}
+            {messages.map(message => (
+              <div key={message.id} data-message-id={message.id} className="contents">
+                <MessageRow message={message} />
+              </div>
+            ))}
+            {showPending && <PendingIndicator testId="agent-builder-chat-pending" />}
+          </div>
+        </ArrivalScope>
       )}
     </div>
   );

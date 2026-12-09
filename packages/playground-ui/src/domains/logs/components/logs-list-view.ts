@@ -30,4 +30,3 @@ export const LogsListView = Object.assign(LogsListViewRoot, {
 });
 
 export type { LogsListViewProps } from './logs-list-view-root';
-export { LogsListViewSkeleton };

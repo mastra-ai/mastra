@@ -1,4 +1,5 @@
-import { DatasetVersionsHeader, DatasetVersionsHeaderSkeleton } from './dataset-versions-header';
+import { DatasetVersionsHeader } from './dataset-versions-header';
+import { DatasetVersionsHeaderSkeleton } from './dataset-versions-header-skeleton';
 import { DatasetVersionsPageLayoutRoot } from './dataset-versions-page-layout-root';
 import { DatasetVersionsPickTwo } from './dataset-versions-pick-two';
 

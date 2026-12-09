@@ -18,4 +18,3 @@ export const TraceScoresListView = Object.assign(TraceScoresListViewRoot, {
 });
 
 export type { TraceScoresListViewProps } from './trace-scores-list-view-root';
-export { TraceScoresListViewSkeleton };

@@ -1,5 +1,5 @@
-import { statusDotClass } from '@mastra/playground-ui/components/StatusIndicators';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconLoadingCircle } from '@mastra/playground-ui/icons/central/IconLoadingCircle';
 
 const TOOL_DISPLAY_NAMES: Record<string, string> = {
   // AgentBrowser tools
@@ -40,7 +40,7 @@ export function AgentBusyOverlay({ toolName }: AgentBusyOverlayProps) {
   return (
     <div className="absolute inset-0 z-10 flex cursor-not-allowed items-center justify-center bg-sidebar/40">
       <div className="flex items-center gap-2 rounded-md bg-surface-panel px-3 py-1.5 shadow-overlay">
-        <span aria-hidden className={statusDotClass({ tone: 'progress' })} />
+        <IconLoadingCircle spin tone="muted" className="size-icon-sm" />
         <Txt as="span" variant="column" tone="muted">
           Agent: {displayName}
         </Txt>

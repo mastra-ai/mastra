@@ -1,7 +1,7 @@
 import { Code } from '@mastra/playground-ui/components/Code';
 import { CodeEditor, MAX_HIGHLIGHT_LENGTH } from '@mastra/playground-ui/components/CodeEditor';
 import type { HighlightLanguage } from '@mastra/playground-ui/components/CodeEditor';
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Suspense } from 'react';
 import type { CSSProperties } from 'react';
 
@@ -29,16 +29,7 @@ export function WorkspaceFileCode({
 }) {
   if (content.length > MAX_HIGHLIGHT_LENGTH) {
     return (
-      <Suspense
-        fallback={
-          <SkeletonRows
-            label="Loading file"
-            rows={8}
-            rowClassName="h-3.5"
-            widths={['w-1/2', 'w-5/6', 'w-2/3', 'w-3/4']}
-          />
-        }
-      >
+      <Suspense fallback={<Spinner size="sm" />}>
         <CodeEditor
           value={content}
           language={language ?? 'text'}

@@ -58,12 +58,11 @@ export function ScorerVersionCombobox({
       options={options}
       value={value}
       onValueChange={onValueChange}
-      placeholder="Versions"
-      isLoading={isLoading}
+      placeholder={isLoading ? 'Loading versions...' : 'Versions'}
       searchPlaceholder="Search versions"
       emptyText="No versions found."
       className={className}
-      disabled={disabled}
+      disabled={disabled || isLoading}
       variant={variant}
     />
   );

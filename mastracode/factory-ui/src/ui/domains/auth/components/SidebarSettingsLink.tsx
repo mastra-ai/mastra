@@ -1,6 +1,6 @@
 import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { Sidebar, useSidebar } from '@mastra/playground-ui/components/Sidebar';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { Link, useParams } from 'react-router';
 
@@ -27,9 +27,9 @@ export function SidebarSettingsLink() {
         aria-label="Checking sign-in"
         render={
           <div aria-hidden className="pointer-events-none">
-            <SkeletonText line="" className="size-icon-md shrink-0 rounded-full" />
+            <Skeleton className="size-icon-md shrink-0 rounded-full motion-reduce:before:animate-none" />
             <Sidebar.NavLabel>
-              <SkeletonText line="text-label" className="h-3 w-24 max-w-full" />
+              <Skeleton className="h-3 w-24 max-w-full motion-reduce:before:animate-none" />
             </Sidebar.NavLabel>
           </div>
         }

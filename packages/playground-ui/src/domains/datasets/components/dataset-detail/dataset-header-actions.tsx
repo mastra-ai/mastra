@@ -51,18 +51,3 @@ export function DatasetHeaderActions({
     </>
   );
 }
-
-/** The actions while the host loads the dataset: the same buttons in place, disabled. The host passes its own. */
-export function DatasetHeaderActionsSkeleton({ children }: Pick<DatasetHeaderActionsProps, 'children'>) {
-  return (
-    <>
-      {children}
-      <Button variant="ghost" size="sm" disabled icon={<IconCodeBrackets />}>
-        Schema
-      </Button>
-      <Button variant="ghost" size="icon-sm" aria-label="Dataset actions menu" disabled>
-        <IconDotGrid1x3Vertical />
-      </Button>
-    </>
-  );
-}

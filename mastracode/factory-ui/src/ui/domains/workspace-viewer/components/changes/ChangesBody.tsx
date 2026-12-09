@@ -1,4 +1,4 @@
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { lazy, Suspense } from 'react';
 import type { Ref } from 'react';
@@ -12,14 +12,10 @@ import type { StackedDiffsHandle } from './diffs/StackedDiffs';
 
 const StackedDiffs = lazy(() => import('./diffs/StackedDiffs').then(({ StackedDiffs }) => ({ default: StackedDiffs })));
 
-const changesSkeleton = (
-  <SkeletonRows
-    label="Loading changes"
-    rows={8}
-    className="min-h-0 flex-1 gap-2 p-4"
-    rowClassName="h-3.5"
-    widths={['w-1/2', 'w-5/6', 'w-2/3', 'w-3/4']}
-  />
+const centeredSpinner = (
+  <div className="flex min-h-0 flex-1 items-center justify-center">
+    <Spinner size="sm" />
+  </div>
 );
 
 interface ChangesBodyProps {
@@ -42,13 +38,17 @@ export function ChangesBody({ workspacePath, scope, visible, layout, diffsRef }:
       </div>
     );
   }
-  if (!patches.data) return changesSkeleton;
+  if (!patches.data) return centeredSpinner;
   if (patches.data.changes.length === 0) {
     return (
       <>
         <ChangesNotice changes={patches.data} />
         {patches.data.available || !patches.data.repositories ? (
-          <ChangesEmptyState workspacePath={workspacePath} sandboxRunning={patches.data.available} />
+          <ChangesEmptyState
+            workspacePath={workspacePath}
+            sandboxRunning={patches.data.available}
+            reason={patches.data.reason}
+          />
         ) : null}
       </>
     );
@@ -56,7 +56,7 @@ export function ChangesBody({ workspacePath, scope, visible, layout, diffsRef }:
   return (
     <>
       <ChangesNotice changes={patches.data} />
-      <Suspense fallback={changesSkeleton}>
+      <Suspense fallback={centeredSpinner}>
         <StackedDiffs key={scope} ref={diffsRef} changes={patches.data} layout={layout} className="flex-1" />
       </Suspense>
     </>

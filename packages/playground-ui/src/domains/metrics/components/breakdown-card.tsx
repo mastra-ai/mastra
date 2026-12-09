@@ -20,7 +20,7 @@ const FILTER_NAMES: Record<string, string> = {
 export function BreakdownCardSkeleton() {
   return (
     <ChartCard title={BREAKDOWN_TITLE} bodyHeight="fit">
-      <MetricsCard.Loading kind="table" />
+      <MetricsCard.Loading />
     </ChartCard>
   );
 }

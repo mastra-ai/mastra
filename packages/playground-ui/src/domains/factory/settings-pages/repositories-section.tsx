@@ -3,10 +3,9 @@ import type { ElementType, ReactNode } from 'react';
 import { SettingsSubsection } from '../preferences/settings-subsection';
 import { useFactorySettingsSlice } from './factory-settings-host';
 import { Notice } from '@/ds/components/Notice';
-import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 
-import { SettingsContainer, SettingsItem, SettingsSkeleton } from '@/ds/new/settings';
+import { SettingsContainer, SettingsSkeleton } from '@/ds/new/settings';
 
 import type { LinkComponentProps } from '@/ds/types/link-component';
 
@@ -70,32 +69,5 @@ export function RepositoriesSection() {
         </Txt>
       )}
     </>
-  );
-}
-
-/**
- * A Factory's repository rows while their configuration loads, one per linked repository: the drag handle's place,
- * the provider mark, the name and Remove, as `RepositoryList` draws them.
- */
-export function RepositoryRowsSkeleton({ rows }: { rows: number }) {
-  return (
-    <SettingsSkeleton
-      label="Loading repository configuration"
-      rows={rows}
-      placeholder={
-        <SettingsItem
-          aria-hidden
-          media={
-            <>
-              <span className="size-control-sm shrink-0" />
-              <Skeleton className="size-avatar-md shrink-0 rounded-lg" />
-            </>
-          }
-          title={<SkeletonText line="text-label" className="w-32" />}
-        >
-          <Skeleton className="h-control-sm w-20 rounded-full" />
-        </SettingsItem>
-      }
-    />
   );
 }

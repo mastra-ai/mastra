@@ -11,5 +11,3 @@ export const ModelRoutingView = Object.assign(ModelRoutingViewRoot, {
   Error: ModelRoutingViewError,
 });
 export type { ModelDefaultsSlots, ModelRoutingChange, ModelRoutingViewProps } from './model-routing-view-root';
-export { ModelRoutingViewSkeleton } from './model-routing-view-skeleton';
-export { ModelRoutingViewError } from './model-routing-view-error';

@@ -1,3 +1,4 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
@@ -8,10 +9,10 @@ import type { LinkComponentProviderProps } from '@mastra/playground-ui/lib/frame
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
-import { AgentBuilderBootFrame } from '../components/agent-builder-page-skeleton';
 import { useBuilderAgentAccess } from '../hooks/use-builder-agent-access';
 import { useRoleImpersonation } from '@/domains/auth/hooks/use-role-impersonation';
 import { ModelSetupGuide } from '@/domains/llm/components/model-setup-guide';
+import { StudioGatewayCredits } from '@/domains/llm/components/studio-gateway-credits';
 import { Link } from '@/lib/link';
 
 export interface AgentBuilderRootLayoutProps {
@@ -23,7 +24,7 @@ export const AgentBuilderRootLayout = ({ paths }: AgentBuilderRootLayoutProps) =
   const { data: authCapabilities, isLoading } = useAuthCapabilities();
 
   if (isLoading) {
-    return <AgentBuilderBootFrame />;
+    return <BrandLoader fill="screen" />;
   }
 
   if (authCapabilities?.enabled && !isAuthenticated(authCapabilities)) {
@@ -40,7 +41,7 @@ const AgentBuilderPermissionsGuard = ({ paths }: AgentBuilderRootLayoutProps) =>
   const { isLoading, denialReason, hasAgentFeature } = useBuilderAgentAccess();
 
   if (isLoading) {
-    return <AgentBuilderBootFrame />;
+    return <BrandLoader fill="screen" />;
   }
 
   if (denialReason === 'permission-denied') {
@@ -78,7 +79,9 @@ const AgentBuilderPermissionsGuard = ({ paths }: AgentBuilderRootLayoutProps) =>
   return (
     <TooltipProvider>
       <LinkComponentProvider Link={Link} navigate={navigate} paths={paths}>
-        <Outlet />
+        <StudioGatewayCredits>
+          <Outlet />
+        </StudioGatewayCredits>
         <Toaster position="bottom-right" />
         {/* Opened from any model picker's notice, so it outlives the picker. */}
         <ModelSetupGuide />

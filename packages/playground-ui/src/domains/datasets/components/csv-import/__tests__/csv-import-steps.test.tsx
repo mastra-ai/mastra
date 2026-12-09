@@ -6,6 +6,7 @@ import type { CsvValidationResult } from '../../../utils/csv-validation';
 import { CsvImportComplete } from '../csv-import-complete';
 import { CsvImportFailed } from '../csv-import-failed';
 import { CsvImportMapping } from '../csv-import-mapping';
+import { CsvImportProgress } from '../csv-import-progress';
 import { CsvImportReview } from '../csv-import-review';
 import { Dialog, DialogContent } from '@/ds/components/Dialog';
 import { renderWithProviders } from '@/test/render';
@@ -68,6 +69,15 @@ describe('CsvImportReview', () => {
 
       expect(screen.getByText('Ready to import. No schema validation required.')).toBeTruthy();
     });
+  });
+});
+
+describe('CsvImportProgress', () => {
+  it('says how many items are being imported, without actions', () => {
+    inDialog(<CsvImportProgress total={2} />);
+
+    expect(screen.getByText('Importing 2 items...')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Done' })).toBeNull();
   });
 });
 

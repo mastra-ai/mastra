@@ -3,7 +3,6 @@ import { lazy, Suspense, useState } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 
 export function PageLoader() {
-  // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the route-chunk fallback, part of the parked app-shell work
   return <BrandLoader fill aria-label="Loading page" className="transition-opacity delay-150 starting:opacity-0" />;
 }
 

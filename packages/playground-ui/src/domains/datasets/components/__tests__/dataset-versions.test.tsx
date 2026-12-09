@@ -5,7 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { DatasetVersions, DatasetVersionsSkeleton } from '../dataset-versions';
+import { DatasetVersions } from '../dataset-versions';
+import { DatasetVersionsSkeleton } from '../dataset-versions-skeleton';
 import { datasetVersionsResponse } from './fixtures/dataset-versions';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
@@ -102,7 +103,7 @@ describe('DatasetVersions', () => {
       renderWithProviders(<DatasetVersionsSkeleton aria-label="Version" />);
 
       expect(picker().disabled).toBe(true);
-      expect(picker().textContent).toContain('Loading…');
+      expect(picker().textContent).toContain('Loading versions...');
     });
   });
 });

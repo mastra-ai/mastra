@@ -17,7 +17,7 @@ import { Skeleton } from '@/ds/components/Skeleton';
 import { IconTicket } from '@/ds/icons/central/IconTicket';
 
 /** The column a draft page lays its content in, a card's or a new session's. */
-export const draftPageClass = 'mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-10 px-4 pt-[14vh] pb-16 md:px-6';
+export const draftPageClass = 'mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-8 px-4 py-16 md:px-6';
 
 /** How a card's draft starts its session, and which sessions that start made. */
 export interface CardDraftStart extends DraftSessionStart {
@@ -99,11 +99,11 @@ export function CardDraftView({
 }
 
 /** Shown while the host reads the card. */
-export function CardDraftViewSkeleton() {
+function CardDraftViewSkeleton() {
   return (
     <div className={draftPageClass} aria-busy="true">
       <Skeleton aria-label="Loading card" className="h-8 w-2/3" />
-      <Skeleton className="h-36 w-full rounded-xl" />
+      <Skeleton shape="card" className="h-36 w-full" />
     </div>
   );
 }

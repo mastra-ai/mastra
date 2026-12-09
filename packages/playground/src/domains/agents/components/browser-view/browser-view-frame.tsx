@@ -1,6 +1,7 @@
-import { statusDotClass } from '@mastra/playground-ui/components/StatusIndicators';
+import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { BrowserFrameSkeleton } from '@mastra/playground-ui/domains/agents/components/agent-panel-skeletons';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBrowserFrame, useBrowserSession } from '../../context/browser-session-context';
@@ -165,13 +166,13 @@ export function BrowserViewFrame({ className, onStatusChange, onUrlChange, onFir
       {isAgentBusy && <AgentBusyOverlay toolName={activeToolName} />}
 
       {/* Loading skeleton - shown until first frame arrives */}
-      {isLoading && <BrowserFrameSkeleton />}
+      {isLoading && <Skeleton className="absolute inset-0" />}
 
       {/* Reconnecting overlay - shown over last frame */}
       {isReconnecting && (
         <div className="absolute inset-0 flex items-center justify-center bg-sidebar/80">
-          <div role="status" className="flex items-center gap-2">
-            <span aria-hidden className={statusDotClass({ tone: 'progress' })} />
+          <div className="flex flex-col items-center gap-2">
+            <Spinner size="sm" />
             <Txt as="span" tone="muted">
               Reconnecting…
             </Txt>
@@ -181,32 +182,8 @@ export function BrowserViewFrame({ className, onStatusChange, onUrlChange, onFir
 
       {/* Error overlay */}
       {hasError && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-3 px-4 py-4 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-full bg-destructive-subtle">
-              <svg
-                className="h-7 w-7 text-destructive-foreground"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={1.5}
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"
-                />
-              </svg>
-            </div>
-            <div className="flex flex-col gap-1">
-              <Txt as="span" variant="heading" className="text-white">
-                Connection Error
-              </Txt>
-              <Txt as="span" className="text-white/70">
-                Failed to connect to browser
-              </Txt>
-            </div>
-          </div>
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-sidebar/80 backdrop-blur-sm">
+          <EmptyState tone="error" titleSlot="Connection error" descriptionSlot="Failed to connect to browser" />
         </div>
       )}
     </div>

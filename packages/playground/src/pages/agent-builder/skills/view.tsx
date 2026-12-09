@@ -1,3 +1,4 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -7,7 +8,6 @@ import { useStoredSkills } from '@mastra/react/hooks/agents';
 import { useCurrentUser } from '@mastra/react/hooks/auth';
 import { useState } from 'react';
 import { Navigate, useNavigate, useParams } from 'react-router';
-import { AgentBuilderSkillSkeleton } from '@/domains/agent-builder/components/agent-builder-page-skeleton';
 import { CopySkillDialog } from '@/domains/agent-builder/components/skill-list/copy-skill-dialog';
 import { SkillFavoriteButton } from '@/domains/agent-builder/components/skill-list/skill-favorite-button';
 import { useCopySkill } from '@/domains/agent-builder/hooks/use-copy-skill';
@@ -24,7 +24,7 @@ export default function AgentBuilderSkillsView() {
   const isReady = Boolean(id) && !isStoredSkillLoading && !isOwnershipLoading;
 
   if (!isReady) {
-    return <AgentBuilderSkillSkeleton />;
+    return <AgentBuilderSkillViewSkeleton />;
   }
 
   if (!storedSkill) {
@@ -37,6 +37,8 @@ export default function AgentBuilderSkillsView() {
 
   return <AgentBuilderSkillViewPage skill={storedSkill} />;
 }
+
+const AgentBuilderSkillViewSkeleton = () => <BrandLoader fill />;
 
 interface PageProps {
   skill: NonNullable<ReturnType<typeof useStoredSkill>['data']>;
@@ -67,7 +69,7 @@ const AgentBuilderSkillViewPage = ({ skill }: PageProps) => {
           <IconArrowLeft />
         </Button>
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <Txt as="p" variant="body" tone="ink" data-testid="skill-view-title" className="min-w-0 truncate">
+          <Txt as="p" variant="body" tone="ink" data-testid="skill-view-title" truncate className="min-w-0">
             {skill.name}
           </Txt>
         </div>
@@ -90,7 +92,7 @@ const AgentBuilderSkillViewPage = ({ skill }: PageProps) => {
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto bg-sidebar">
-        <div className="mx-auto w-full max-w-[80ch] px-4 pt-4 pb-10 md:px-10">
+        <div className="mx-auto w-full max-w-[80ch] px-4 pt-4 pb-12 md:px-8">
           <Txt as="h1" variant="heading" tone="ink">
             {skill.name}
           </Txt>

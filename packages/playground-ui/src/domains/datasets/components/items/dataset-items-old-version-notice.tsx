@@ -13,7 +13,7 @@ export interface DatasetItemsOldVersionNoticeProps {
 export function DatasetItemsOldVersionNotice({ version, onReturnToLatest }: DatasetItemsOldVersionNoticeProps) {
   return (
     <div className="flex min-w-0 items-center gap-3 text-warning-foreground">
-      <Txt as="span" variant="caption" className="truncate">
+      <Txt as="span" variant="caption" truncate>
         You are seeing v{version}, which is an older version of the dataset
       </Txt>
       <button

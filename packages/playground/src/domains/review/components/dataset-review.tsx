@@ -18,6 +18,7 @@ import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mastra/playground-ui/components/Select';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import {
@@ -26,7 +27,6 @@ import {
   itemIdColumn,
   scoresColumn,
   tagsColumn,
-  ExperimentResultsListSkeleton,
 } from '@mastra/playground-ui/domains/experiments/components/experiment-results-list';
 import { IconCircleCheck } from '@mastra/playground-ui/icons/central/IconCircleCheck';
 import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
@@ -453,7 +453,7 @@ export function DatasetReview({
               value={status}
               onValueChange={value => onStatusChange(value === 'completed' ? 'completed' : 'review')}
             >
-              <SelectTrigger aria-label="Status" size="md" className="whitespace-nowrap">
+              <SelectTrigger aria-label="Status" size="md">
                 <SelectValue placeholder="Select an option" />
               </SelectTrigger>
               <SelectContent>
@@ -469,7 +469,7 @@ export function DatasetReview({
                 value={activeTagFilter ?? ALL_TAGS}
                 onValueChange={value => setActiveTagFilter(value === ALL_TAGS ? null : value)}
               >
-                <SelectTrigger aria-label="Tags" size="md" className="whitespace-nowrap">
+                <SelectTrigger aria-label="Tags" size="md">
                   <SelectValue placeholder="Select an option" />
                 </SelectTrigger>
                 <SelectContent>
@@ -548,7 +548,7 @@ export function DatasetReview({
     return (
       <PageLayout variant="page" breadcrumbs={breadcrumbs} actionRow={toolbar}>
         <h1 className="sr-only">Review Queue</h1>
-        <ExperimentResultsListSkeleton columns={REVIEW_LIST_COLUMNS} selectable={!showCompleted} />
+        <Spinner fill />
       </PageLayout>
     );
   }
@@ -581,7 +581,7 @@ export function DatasetReview({
             <DialogDescription>Use an LLM to automatically suggest tags for the selected items.</DialogDescription>
           </DialogHeader>
           <DialogBody>
-            <Field className="gap-1">
+            <Field>
               <FieldLabel>Model</FieldLabel>
               <ModelField
                 value={{ provider: analyzeProvider, model: analyzeModel }}
@@ -591,10 +591,10 @@ export function DatasetReview({
             <Txt variant="meta" tone="muted">
               {selectedItemIds.size} item{selectedItemIds.size !== 1 ? 's' : ''} will be analyzed
             </Txt>
-            <Field className="gap-1">
+            <Field>
               <FieldLabel>Instructions (optional)</FieldLabel>
               <Textarea
-                className="text-caption"
+                size="sm"
                 value={analyzePrompt}
                 onChange={e => setAnalyzePrompt(e.target.value)}
                 placeholder="E.g., Focus on safety issues and factual errors"
@@ -634,7 +634,7 @@ export function DatasetReview({
                       }
                     />
                     <div className="min-w-0 flex-1">
-                      <Txt variant="meta" tone="muted" className="block truncate">
+                      <Txt variant="meta" tone="muted" truncate className="block">
                         {item
                           ? typeof item.input === 'string'
                             ? item.input.slice(0, 100)
@@ -662,7 +662,7 @@ export function DatasetReview({
                         ))}
                       </div>
                       {proposal.reason && (
-                        <Txt variant="meta" tone="muted" className="mt-1 block italic">
+                        <Txt variant="meta" tone="muted" className="mt-1 block">
                           {proposal.reason}
                         </Txt>
                       )}
@@ -687,7 +687,7 @@ export function DatasetReview({
       <div className="grid h-full min-h-0 w-full grid-cols-1 gap-6 overflow-hidden">
         <div className="min-h-0 w-full overflow-hidden">
           {isLoadingDisplay || (displayItems.length === 0 && displayQuery.hasNextPage) ? (
-            <ExperimentResultsListSkeleton columns={REVIEW_LIST_COLUMNS} selectable={!showCompleted} />
+            <Spinner fill />
           ) : displayItems.length === 0 ? (
             <EmptyState
               titleSlot={showCompleted ? 'No completed reviews yet' : 'No items to review'}

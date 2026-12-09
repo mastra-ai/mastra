@@ -2,7 +2,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 
 import { WorkspaceFileCode } from './WorkspaceFileCode';
@@ -72,13 +72,9 @@ export function WorkspaceFileViewer({
       ) : null}
 
       {isLoading ? (
-        <SkeletonRows
-          label="Loading file"
-          rows={8}
-          className="min-h-0 flex-1 gap-2 p-4"
-          rowClassName="h-3.5"
-          widths={['w-1/2', 'w-5/6', 'w-2/3', 'w-3/4']}
-        />
+        <div className="flex min-h-0 flex-1 items-center justify-center">
+          <Spinner size="sm" />
+        </div>
       ) : null}
       {error ? (
         <div className="flex min-h-0 flex-1 items-center justify-center p-4 text-center">

@@ -11,6 +11,7 @@ import type { ActivityStatus } from '@/ds/components/Activity';
 import { ContextMenu } from '@/ds/components/ContextMenu';
 import { HoverCard, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { Sidebar, useMaybeSidebar } from '@/ds/components/Sidebar';
+import { Spinner } from '@/ds/components/Spinner';
 import { IconPin } from '@/ds/icons/central/IconPin';
 import type { LinkComponent } from '@/ds/types/link-component';
 import { cn } from '@/lib/utils';
@@ -136,7 +137,7 @@ export function SessionNavRow({
         {label ?? name}
       </Sidebar.NavLabel>
       {pinned && !loading ? (
-        <IconPin aria-label={`${name} pinned`} className="size-icon-xs shrink-0 rotate-45 text-subtle-foreground" />
+        <IconPin aria-label={`${name} pinned`} tone="faint" className="size-icon-xs shrink-0" />
       ) : null}
       {linkExtras}
     </Link>
@@ -154,7 +155,7 @@ export function SessionNavRow({
       {actions}
       <span className={cn(trailingSlot, trailingShown ? 'grid' : revealedSlot)}>
         {loading ? (
-          <span role="status" aria-label={`Opening ${name}`} className="size-4" />
+          <Spinner size="sm" aria-label={`Opening ${name}`} tone="muted" />
         ) : (
           <>
             {badge === undefined ? null : <span className={cn('flex', yieldsToActions)}>{badge}</span>}

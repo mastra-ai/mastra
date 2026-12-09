@@ -40,7 +40,7 @@ export function SettingsSkeleton({ label, rows = 2, variant = 'row', placeholder
       role="status"
       aria-label={label}
       data-slot="settings-skeleton"
-      className={cn('grid divide-y divide-separator *:py-3.25 *:first:pt-0 *:last:pb-0', className)}
+      className={cn('grid divide-y divide-separator *:py-3 *:first:pt-0 *:last:pb-0', className)}
     >
       {Array.from({ length: rows }, (_, index) =>
         placeholder === undefined ? <Placeholder key={index} /> : <Fragment key={index}>{placeholder}</Fragment>,
@@ -53,9 +53,9 @@ function ItemPlaceholder() {
   return (
     <SettingsItem
       aria-hidden
-      media={<Skeleton className="size-avatar-md shrink-0 rounded-lg" />}
-      title={<SkeletonText line="text-label" className="w-32" />}
-      description={<SkeletonText line="text-caption" className="w-48 max-w-full" />}
+      media={<Skeleton shape="box" className="size-avatar-md shrink-0" />}
+      title={<SkeletonText line="label" className="w-32" />}
+      description={<SkeletonText line="caption" className="w-48 max-w-full" />}
     />
   );
 }
@@ -64,10 +64,10 @@ function RowPlaceholder() {
   return (
     <SettingsRow
       aria-hidden
-      label={<SkeletonText line="text-label" className="w-28" />}
-      description={<SkeletonText line="text-caption" className="w-48 max-w-full" />}
+      label={<SkeletonText line="label" className="w-28" />}
+      description={<SkeletonText line="caption" className="w-48 max-w-full" />}
     >
-      <Skeleton className="h-control-sm w-28 max-w-full rounded-full" />
+      <Skeleton shape="pill" className="h-control-sm w-28 max-w-full" />
     </SettingsRow>
   );
 }

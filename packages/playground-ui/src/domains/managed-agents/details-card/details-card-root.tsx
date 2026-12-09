@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { CHAT_LAYOUT_SHORTCUTS } from '../chat-layout/chat-layout-types';
 import { Button } from '@/ds/components/Button';
 import { ShortcutHint } from '@/ds/components/Kbd/shortcut-hint';
-import { SkeletonRows } from '@/ds/components/Skeleton';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -42,7 +42,11 @@ export function DetailsCardRoot({ onClose, isLoading, children }: DetailsCardPro
         ) : null}
       </div>
       {isLoading ? (
-        <SkeletonRows label="Loading details" className="gap-3 p-4" rowClassName="h-4 w-2/3" />
+        <div className="flex flex-col gap-3 p-4">
+          <Skeleton className="h-4 w-16" />
+          <Skeleton className="h-4 w-full" />
+          <Skeleton className="h-4 w-2/3" />
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</div>
       )}

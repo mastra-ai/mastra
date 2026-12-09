@@ -28,7 +28,7 @@ export {
   type DatasetsListContextValue,
   type DatasetsSortKey,
 } from './datasets-list';
-export { DatasetsListSkeleton } from './datasets-list/datasets-list-root';
+export { DatasetsListSkeleton } from './datasets-list/datasets-list-skeleton';
 export { NoDatasetsInfo } from './datasets-list/no-datasets-info';
 export {
   DATASET_EXPERIMENT_OPTIONS,
@@ -43,12 +43,12 @@ export {
 export { DATASET_TARGET_TYPES, isDatasetTargetType, type DatasetTargetType } from './target-type-options';
 export { DatasetCombobox } from './dataset-combobox';
 export { DatasetComboboxError } from './dataset-combobox-error';
-export { DatasetComboboxSkeleton } from './dataset-combobox';
+export { DatasetComboboxSkeleton } from './dataset-combobox-skeleton';
 export type { DatasetComboboxProps } from './dataset-combobox';
 export type { DatasetVersionsProps } from './dataset-versions';
 export { DatasetVersions } from './dataset-versions';
 export { DatasetVersionsError } from './dataset-versions-error';
-export { DatasetVersionsSkeleton } from './dataset-versions';
+export { DatasetVersionsSkeleton } from './dataset-versions-skeleton';
 export type { PickerTriggerProps } from './picker-trigger-props';
 export { EditDatasetPageLayout } from './edit-dataset-page-layout';
 export type { EditDatasetPageLayoutProps } from './edit-dataset-page-layout';

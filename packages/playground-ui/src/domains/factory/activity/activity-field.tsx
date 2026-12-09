@@ -147,7 +147,6 @@ export function ActivityField({
         viewBox={`0 0 ${viewWidth} ${FIELD_HEIGHT}`}
         onPointerMove={point}
         onPointerLeave={onLeave}
-        // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the field's own shape is its skeleton while it loads
         className={cn('block h-auto w-full text-foreground', loading && 'motion-safe:animate-pulse')}
       >
         <defs>

@@ -44,7 +44,7 @@ export function ExperimentCombobox({
   const experimentOptions = (data?.experiments ?? []).map(experiment => ({
     label: getExperimentDisplayName(experiment),
     value: experiment.id,
-    start: <ExperimentsIcon className="size-icon-md shrink-0 text-muted-foreground" data-testid="experiments-icon" />,
+    start: <ExperimentsIcon tone="muted" className="size-icon-md shrink-0" data-testid="experiments-icon" />,
     description: experiment.description
       ? truncate(experiment.description)
       : (getShortId(experiment.id) ?? experiment.id),
@@ -58,12 +58,11 @@ export function ExperimentCombobox({
       options={options}
       value={value ?? (allOption ? ALL_EXPERIMENTS : '')}
       onValueChange={onValueChange}
-      placeholder={isError ? 'Failed to load experiments' : 'Select experiment'}
-      isLoading={isLoading}
+      placeholder={isLoading ? 'Loading experiments...' : isError ? 'Failed to load experiments' : 'Select experiment'}
       searchPlaceholder="Search experiments"
       emptyText="No experiments found."
       className={className}
-      disabled={isError}
+      disabled={isLoading || isError}
       variant={variant}
     />
   );

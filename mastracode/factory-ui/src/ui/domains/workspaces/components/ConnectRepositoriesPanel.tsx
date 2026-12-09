@@ -1,11 +1,13 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { RepositoryRowsSkeleton } from '@mastra/playground-ui/domains/factory';
+import { Skeleton, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import {
   SettingsContainer,
   SettingsEmptyRow,
+  SettingsItem,
   SettingsListHeader,
   SettingsNoticeRow,
+  SettingsSkeleton,
 } from '@mastra/playground-ui/new/settings';
 import { IconArrowRotateCounterClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateCounterClockwise';
 import { useRef, useState } from 'react';
@@ -58,8 +60,26 @@ export function ConnectRepositoriesPanel({ factory }: { factory: FactoryProject 
             {repositoryCount === 1 ? '1 repository' : `${repositoryCount} repositories`}
           </SettingsListHeader>
         )}
-        {/* One row per linked repository, which the factory already lists; none, the empty row says so alone. */}
-        {environmentQuery.isPending && repositoryCount > 0 && <RepositoryRowsSkeleton rows={repositoryCount} />}
+        {environmentQuery.isPending && (
+          <SettingsSkeleton
+            label="Loading repository configuration"
+            rows={2}
+            placeholder={
+              <SettingsItem
+                aria-hidden
+                media={
+                  <>
+                    <span className="size-control-sm shrink-0" />
+                    <Skeleton className="size-avatar-md shrink-0 rounded-lg motion-reduce:before:animate-none" />
+                  </>
+                }
+                title={<SkeletonText line="text-label" className="w-32 motion-reduce:before:animate-none" />}
+              >
+                <Skeleton className="h-control-sm w-20 rounded-full motion-reduce:before:animate-none" />
+              </SettingsItem>
+            }
+          />
+        )}
         {environmentQuery.isError && (
           <SettingsNoticeRow>
             <Notice
@@ -82,6 +102,8 @@ export function ConnectRepositoriesPanel({ factory }: { factory: FactoryProject 
         )}
         {environmentQuery.data && (
           <RepositoriesBlock
+            factoryId={factory.id}
+            buildLogs={environmentQuery.data.sandbox.capabilities.builds.available}
             repositories={environmentQuery.data.repositories}
             providers={providers}
             disabled={mutationPending || environmentQuery.isError || adding}

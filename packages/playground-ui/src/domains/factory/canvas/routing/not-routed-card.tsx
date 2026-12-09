@@ -2,7 +2,6 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
-import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconCircleDashed } from '@/ds/icons/central/IconCircleDashed';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
@@ -45,22 +44,16 @@ export function NotRoutedCard({
     <section
       id={id}
       aria-label="Not routed"
-      className={cn(raisedSurfaceStyle, 'flex scroll-mt-4 flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3')}
+      className={cn(raisedSurfaceStyle, 'flex scroll-mt-4 flex-col gap-1.5 rounded-2xl p-3')}
     >
       <header className="flex min-h-5.5 items-center gap-2">
-        <IconCircleDashed className="size-icon-sm shrink-0 text-muted-foreground" aria-hidden />
+        <IconCircleDashed tone="muted" className="size-icon-sm shrink-0" aria-hidden />
         <Txt as="h2" variant="card-title-strong" tone="ink">
           Not routed
         </Txt>
-        {pending ? (
-          <span role="status" aria-label="Loading items not routed" className="min-w-0 flex-1">
-            <SkeletonText line="text-caption" className="h-3 w-40 max-w-full" />
-          </span>
-        ) : (
-          <Txt as="span" variant="caption" tone="muted" className="min-w-0 flex-1 truncate">
-            {notRoutedSummary({ error, hasMore }, count)}
-          </Txt>
-        )}
+        <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0 flex-1">
+          {notRoutedSummary({ pending, error, hasMore }, count)}
+        </Txt>
         {listed && (
           <Button
             size="icon-sm"
@@ -95,7 +88,8 @@ export function NotRoutedCard({
 }
 
 /** The header's one-line count of what is waiting. */
-function notRoutedSummary(query: { error: boolean; hasMore: boolean }, count: number): string {
+function notRoutedSummary(query: { pending: boolean; error: boolean; hasMore: boolean }, count: number): string {
+  if (query.pending) return 'Loading…';
   if (query.error) return 'Items not routed didn’t load.';
   if (query.hasMore) return count > 0 ? `${count}+ waiting` : 'More waiting';
   if (count === 0) return 'Every new issue and pull request found a board.';

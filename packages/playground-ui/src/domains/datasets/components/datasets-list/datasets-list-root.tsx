@@ -2,7 +2,6 @@ import type { DatasetRecord } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import { DatasetsListContext } from './datasets-list-context';
 import type { DatasetsListContextValue } from './datasets-list-context';
-import { DatasetsListHeader } from './datasets-list-header';
 import { DATASETS_LIST_COLUMNS } from './helpers';
 import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 
@@ -25,17 +24,5 @@ export function DatasetsListRoot({ datasets, sort, onSortChange, keyboardGlobal 
         {children}
       </DataList>
     </DatasetsListContext.Provider>
-  );
-}
-
-export type DatasetsListSkeletonProps = Pick<DatasetsListContextValue, 'sort' | 'onSortChange'>;
-
-/** The list's place while the host loads the first page: the real header over skeleton rows. */
-export function DatasetsListSkeleton({ sort, onSortChange }: DatasetsListSkeletonProps) {
-  return (
-    <DatasetsListRoot datasets={[]} sort={sort} onSortChange={onSortChange}>
-      <DatasetsListHeader />
-      <DataList.LoadingRows label="Loading datasets" />
-    </DatasetsListRoot>
   );
 }

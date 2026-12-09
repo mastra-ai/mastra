@@ -127,8 +127,7 @@ describe('Dataset page', () => {
       renderPage('?sort=createdAt&dir=desc');
 
       expect(await screen.findByRole('button', { name: 'Created, sorted descending, sort ascending' })).toBeTruthy();
-      // The header shows the sort from the first frame (the page skeleton); the request follows once the dataset loads.
-      await waitFor(() => expect(sortedRequests()[0]?.searchParams.get('orderBy[direction]')).toBe('DESC'));
+      expect(sortedRequests()[0]?.searchParams.get('orderBy[direction]')).toBe('DESC');
     });
   });
 

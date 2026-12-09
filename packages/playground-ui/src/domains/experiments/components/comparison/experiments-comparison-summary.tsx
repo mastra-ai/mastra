@@ -5,7 +5,6 @@ import type { ComparisonSideMetrics, ScorerSummary } from './comparison-side-met
 import { ComparisonSideSummary } from './comparison-side-summary';
 import { useExperimentsComparison } from './experiments-comparison-context';
 import { ExperimentsComparisonSummaryRow } from './experiments-comparison-summary-row';
-import { SkeletonRows } from '@/ds/components/Skeleton';
 
 export interface ExperimentsComparisonSummaryProps {
   /** Shows the total cost and tokens lines. False when the observability storage cannot serve metrics. */
@@ -91,10 +90,3 @@ const isNumber = (value: number | null): value is number => value != null;
 
 const mean = (values: number[]) =>
   values.length > 0 ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
-
-/** The summary row while the host loads the results its figures come from. */
-export const ExperimentsComparisonSummarySkeleton = () => (
-  <ExperimentsComparisonSummaryRow>
-    {() => <SkeletonRows label="Loading summary" className="gap-2" rowClassName="h-4 w-1/2" />}
-  </ExperimentsComparisonSummaryRow>
-);

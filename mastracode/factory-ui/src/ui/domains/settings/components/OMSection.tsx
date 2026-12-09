@@ -9,7 +9,7 @@ import {
   InputNumberInput,
 } from '@mastra/playground-ui/components/InputNumber';
 import { SegmentedControl, SegmentedControlItem } from '@mastra/playground-ui/components/SegmentedControl';
-import { ControlSkeleton } from '@mastra/playground-ui/domains/factory';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { InfoTooltip } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { ReactNode } from 'react';
@@ -100,7 +100,7 @@ function TokenThresholdInput({ value, onCommit }: { value: number; onCommit: (va
 }
 
 function OMSkeleton() {
-  const field = <ControlSkeleton className="w-full" />;
+  const field = <Skeleton className="h-control-sm w-full rounded-full motion-reduce:before:animate-none" />;
   return (
     <div role="status" aria-label="Loading observational-memory settings" className="@container flex flex-col gap-3">
       <ol aria-hidden className="flex flex-col">
@@ -120,7 +120,7 @@ function OMSkeleton() {
       </ol>
       <div aria-hidden>
         <OMRow rail="none" label="Attachments" controlNamesItself>
-          <ControlSkeleton className="w-36" />
+          <Skeleton className="h-control-sm w-36 rounded-full motion-reduce:before:animate-none" />
         </OMRow>
       </div>
     </div>

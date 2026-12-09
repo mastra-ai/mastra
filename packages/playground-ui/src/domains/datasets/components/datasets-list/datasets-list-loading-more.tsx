@@ -1,6 +1,6 @@
-import { DataList } from '@/ds/components/DataList';
+import { TracesListLoadingMore } from '@/domains/traces/components/traces-list/traces-list-loading-more';
 
-/** Under the rows while the host loads the next page: the same loading rows as `DataList.NextPageLoading`. */
+/** Under the rows while the host loads the next page. */
 export function DatasetsListLoadingMore() {
-  return <DataList.LoadingRows label="Loading more datasets" rows={3} />;
+  return <TracesListLoadingMore label="Loading more datasets" />;
 }

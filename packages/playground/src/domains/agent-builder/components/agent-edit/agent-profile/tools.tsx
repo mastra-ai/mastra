@@ -43,7 +43,7 @@ export const Tools = ({ editable = true, availableAgentTools = [] }: ToolsProps)
 
   if (availableAgentTools.length === 0) {
     if (isIntegrationToolsLoading) {
-      return <TwoPanePickerSkeleton label="Loading tools" testId="tools-card-picker-loading" />;
+      return <TwoPanePickerSkeleton testId="tools-card-picker-loading" />;
     }
     return (
       <div className="px-4 py-4" data-testid="tools-empty-state">

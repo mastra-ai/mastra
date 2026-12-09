@@ -62,12 +62,11 @@ export function ScorerCombobox({
       options={scorerOptions}
       value={value}
       onValueChange={handleValueChange}
-      placeholder={placeholder}
-      isLoading={isLoading}
+      placeholder={isLoading ? 'Loading scorers...' : placeholder}
       searchPlaceholder={searchPlaceholder}
       emptyText={emptyText}
       className={className}
-      disabled={disabled || isError}
+      disabled={disabled || isLoading || isError}
       variant={variant}
       size={size}
       popupWidth={popupWidth}

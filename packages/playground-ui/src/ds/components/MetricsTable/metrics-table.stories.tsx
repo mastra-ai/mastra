@@ -3,8 +3,10 @@ import { useState } from 'react';
 import { MetricsTable } from './metrics-table';
 import type { MetricsTableColumn, MetricsTableSort } from './metrics-table-types';
 import { ProviderLogo } from '@/domains/llm';
+import { Button } from '@/ds/components/Button';
 import { SeriesMark } from '@/ds/components/SeriesMark';
 import { Sparkline } from '@/ds/components/Sparkline';
+import { IconSettingsSliderHor } from '@/ds/icons/central/IconSettingsSliderHor';
 
 type ModelRow = { key: string; provider: string; color: string; spend: number; trend: number[] };
 
@@ -105,6 +107,42 @@ export const ChartLegend: Story = {
           rowTitle={m => (hidden.includes(m.key) ? 'Show this line' : 'Hide this line')}
         />
         <p className="mt-3 text-body-sm text-muted-foreground">Hovered: {hover ?? 'none'}</p>
+      </div>
+    );
+  },
+};
+
+/**
+ * A host's control on each header, as a widget editor's preview puts its column settings there. It
+ * sits after a label, and before a figure's so the figure columns stay flush with their headers. It
+ * doesn't sort, and a small icon button keeps the header row's height.
+ */
+export const HeaderActions: Story = {
+  render: function Render() {
+    const [opened, setOpened] = useState<string>();
+    const columns = legendColumns([]).map(column => ({
+      ...column,
+      headerActions: (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`${column.header} settings`}
+          onClick={() => setOpened(column.header)}
+        >
+          <IconSettingsSliderHor />
+        </Button>
+      ),
+    }));
+    return (
+      <div className="w-[min(56rem,calc(100vw-3rem))]">
+        <MetricsTable
+          aria-label="Spend by model"
+          columns={columns}
+          rows={models}
+          getRowKey={m => m.key}
+          defaultSort={{ column: 'spend', direction: 'desc' }}
+        />
+        <p className="mt-3 text-body-sm text-muted-foreground">Settings opened: {opened ?? 'none'}</p>
       </div>
     );
   },

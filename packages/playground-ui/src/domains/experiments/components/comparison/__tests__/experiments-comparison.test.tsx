@@ -189,10 +189,9 @@ describe('ExperimentsComparison', () => {
 describe('ExperimentsComparison states the host renders', () => {
   describe('when the comparison loads', () => {
     it('shows a loading status', () => {
-      renderWithProviders(<ExperimentsComparison.Skeleton experimentIds={['baseline', 'contender']} />);
+      renderWithProviders(<ExperimentsComparison.Skeleton />);
 
-      expect(screen.getByRole('status', { name: 'Loading comparison' })).toBeTruthy();
-      expect(screen.getAllByRole('columnheader')).toHaveLength(3);
+      expect(screen.getByRole('status', { name: 'Loading' })).toBeTruthy();
     });
   });
 

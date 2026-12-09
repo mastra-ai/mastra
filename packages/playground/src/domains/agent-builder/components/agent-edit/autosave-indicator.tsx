@@ -1,4 +1,4 @@
-import { Shimmer } from '@mastra/playground-ui/components/Shimmer';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
@@ -15,30 +15,23 @@ interface AutosaveIndicatorProps {
 export const AutosaveIndicator = ({ status, lastError, onRetry }: AutosaveIndicatorProps) => {
   if (status === 'saving') {
     return (
-      <Txt
-        as="span"
-        variant="caption"
-        tone="muted"
-        className="flex items-center gap-1.5"
-        data-testid="agent-builder-autosave-saving"
-      >
-        <Shimmer>Saving…</Shimmer>
-      </Txt>
+      <span className="flex items-center gap-1.5" data-testid="agent-builder-autosave-saving">
+        <Spinner size="sm" />
+        <Txt as="span" variant="caption" tone="muted">
+          Saving…
+        </Txt>
+      </span>
     );
   }
 
   if (status === 'saved') {
     return (
-      <Txt
-        as="span"
-        variant="caption"
-        tone="muted"
-        className="flex items-center gap-1.5"
-        data-testid="agent-builder-autosave-saved"
-      >
-        <IconCheckmark2Medium className="size-icon-sm" />
-        Saved
-      </Txt>
+      <span className="flex items-center gap-1.5" data-testid="agent-builder-autosave-saved">
+        <IconCheckmark2Medium tone="muted" className="size-icon-sm" />
+        <Txt as="span" variant="caption" tone="muted">
+          Saved
+        </Txt>
+      </span>
     );
   }
 

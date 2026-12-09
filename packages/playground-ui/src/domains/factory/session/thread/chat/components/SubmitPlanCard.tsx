@@ -19,7 +19,6 @@ import {
   PlanTitle,
 } from '@/ds/components/ai/plan';
 import { Button } from '@/ds/components/Button';
-import { SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 
 /**
@@ -83,7 +82,7 @@ export function SubmitPlanCard({ input, output, isSubmitting = false, onRespond,
               <Txt variant="meta" tone="muted" className="mb-1">
                 Feedback
               </Txt>
-              <Txt variant="caption" tone="ink" className="whitespace-pre-wrap">
+              <Txt variant="caption" tone="ink" wrap="pre">
                 {inline.feedback}
               </Txt>
             </div>
@@ -91,12 +90,11 @@ export function SubmitPlanCard({ input, output, isSubmitting = false, onRespond,
           {onRespond ? (
             <PlanControls>
               <>
-                <PlanActionGroup className="justify-end">
+                <PlanActionGroup align="end">
                   <Button
                     type="button"
                     size="sm"
                     variant="primary"
-                    className="whitespace-nowrap"
                     aria-label="Approve the plan and build it"
                     disabled={approveDisabled}
                     onClick={() => respond({ action: 'approved' })}
@@ -111,7 +109,6 @@ export function SubmitPlanCard({ input, output, isSubmitting = false, onRespond,
                   <Button
                     type="button"
                     size="sm"
-                    className="whitespace-nowrap"
                     aria-label="Reject the plan"
                     disabled={isSubmitting}
                     onClick={() => respond({ action: 'rejected' })}
@@ -145,11 +142,9 @@ export function SubmitPlanCardSkeleton({ input, output }: Pick<TranscriptSubmitP
           {path ? <PlanPath>{path}</PlanPath> : null}
         </PlanIntro>
         <PlanMain>
-          <div role="status" aria-label="Loading plan" className="my-2 flex flex-col">
-            <SkeletonText line="text-body-sm" className="w-3/4" />
-            <SkeletonText line="text-body-sm" className="w-full" />
-            <SkeletonText line="text-body-sm" className="w-2/3" />
-          </div>
+          <Txt variant="caption" tone="muted" aria-label="Loading plan" className="my-2">
+            Loading plan…
+          </Txt>
         </PlanMain>
       </PlanBody>
     </Plan>

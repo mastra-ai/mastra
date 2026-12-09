@@ -17,4 +17,3 @@ export const TraceScoresTabView = Object.assign(TraceScoresTabViewRoot, {
 });
 
 export type { TraceScoresTabViewProps } from './trace-scores-tab-view-root';
-export { TraceScoresTabViewSkeleton };

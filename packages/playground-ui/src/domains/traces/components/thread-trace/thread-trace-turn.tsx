@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 import { TraceMessagesError } from '../trace-messages-error';
 import type { TraceMessagesErrorProps } from '../trace-messages-error';
+import { TraceMessagesSkeleton } from '../trace-messages-skeleton';
 import { useTraceNavigation } from '../trace-navigation';
 import { TraceThreadItemView } from '../trace-thread-item-view';
 import type { TraceThreadItemViewProps } from '../trace-thread-item-view';
@@ -18,6 +19,11 @@ export type ThreadTraceTurnMessagesProps = Omit<TraceThreadItemViewProps, 'onHig
 export function ThreadTraceTurnMessages(props: ThreadTraceTurnMessagesProps) {
   const { highlightSpans } = useThreadTraceRow();
   return <TraceThreadItemView {...props} onHighlightSpans={highlightSpans} />;
+}
+
+/** The turn's messages while the host loads its spans: same layout as `ThreadTrace.TurnMessages` once they arrive. */
+export function ThreadTraceTurnMessagesSkeleton() {
+  return <TraceMessagesSkeleton />;
 }
 
 export type ThreadTraceTurnMessagesErrorProps = TraceMessagesErrorProps;

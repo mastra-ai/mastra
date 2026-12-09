@@ -11,7 +11,6 @@ import type { PayloadView } from './span-data-panel-context';
 import { getSpanTitle } from './span-data-panel-title';
 import { SPAN_TAB_LABELS } from './span-tab-labels';
 import { DataPanel } from '@/ds/components/DataPanel';
-import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { Tab, TabList, Tabs } from '@/ds/components/Tabs';
 import { Icon } from '@/ds/icons/Icon';
 import { cn } from '@/lib/utils';
@@ -89,7 +88,7 @@ export function SpanDataPanelRoot({
             : tab && (
                 <>
                   <Tabs<SpanTab> defaultTab={tab.props.value} value={tab.props.value} onValueChange={changeTab}>
-                    <DataPanel.Header className="flex-nowrap border-b border-surface-rim">
+                    <DataPanel.Header wrap={false} divided>
                       <div className="min-w-0 flex-1">
                         <TabList variant="pill-ghost" size="sm">
                           {tabs.map(item => (
@@ -124,28 +123,11 @@ export function SpanDataPanelNotFound() {
   return <DataPanel.NoData>Span not found.</DataPanel.NoData>;
 }
 
-const SKELETON_TAB_WIDTHS = ['w-20', 'w-16', 'w-18'] as const;
-
-/**
- * Stands in for the tabs while the host loads the span record: pass it as the root's `fallback`. A tab bar and
- * field lines where the record's tabs and their payload will be.
- */
+/** Stands in for the tabs while the host loads the span record: pass it as the root's `fallback`. */
 export function SpanDataPanelSkeleton() {
   return (
-    <div role="status" aria-label="Loading span details" className="flex min-h-0 flex-1 flex-col">
-      <DataPanel.Header className="flex-nowrap gap-1 border-b border-surface-rim">
-        {SKELETON_TAB_WIDTHS.map(width => (
-          <Skeleton key={width} aria-hidden className={cn('h-7 rounded-md', width)} />
-        ))}
-      </DataPanel.Header>
-      <div aria-hidden className={cn(BODY_CLASS, 'grid content-start gap-3')}>
-        {Array.from({ length: 4 }, (_, index) => (
-          <div key={index} className="grid gap-1">
-            <SkeletonText line="text-caption" className="h-3 w-20" />
-            <SkeletonText className="w-2/3" />
-          </div>
-        ))}
-      </div>
+    <div role="status" aria-label="Loading span details">
+      <DataPanel.LoadingData>Loading span details...</DataPanel.LoadingData>
     </div>
   );
 }

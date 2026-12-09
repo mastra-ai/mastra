@@ -1,6 +1,6 @@
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Factory as FactoryIcon } from 'lucide-react';
 import { Link, useLocation, useParams } from 'react-router';
 import { useFactoriesQuery, useFactoryQuery } from '../../../../hooks/useFactories';
@@ -39,9 +39,11 @@ export function FactorySwitcher() {
       >
         <FactoryIcon />
         {factoryId && activeFactoryQuery.isPending ? (
-          <span role="status" aria-label="Loading factory">
-            <SkeletonText line="text-caption" className="h-3.5 w-24" />
-          </span>
+          <Skeleton
+            role="status"
+            aria-label="Loading factory"
+            className="h-3.5 w-24 motion-reduce:before:animate-none"
+          />
         ) : (
           <Txt tone="ink" as="span" variant="caption" className="min-w-0 truncate">
             {activeFactory?.name ?? 'Select a factory…'}

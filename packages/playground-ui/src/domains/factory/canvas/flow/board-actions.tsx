@@ -1,9 +1,9 @@
 import { Ellipsis } from 'lucide-react';
 import { useState } from 'react';
 import { AlertDialog } from '@/ds/components/AlertDialog';
-import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Notice } from '@/ds/components/Notice';
+import { Spinner } from '@/ds/components/Spinner';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 
@@ -41,14 +41,14 @@ export function BoardActions({
     <>
       <DropdownMenu>
         <DropdownMenu.Trigger
+          variant="ghost"
+          size="icon-sm"
+          tooltip="Board actions"
           aria-label="Board actions"
-          disabled={disabled}
-          render={
-            <Button variant="ghost" size="icon-sm" tooltip="Board actions" loading={busy}>
-              <Ellipsis />
-            </Button>
-          }
-        />
+          disabled={disabled || busy}
+        >
+          {busy ? <Spinner size="sm" /> : <Ellipsis />}
+        </DropdownMenu.Trigger>
         <DropdownMenu.Content align="start">
           {resettable && (
             <DropdownMenu.Item onClick={() => setConfirm('reset')}>

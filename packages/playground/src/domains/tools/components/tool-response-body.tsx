@@ -1,7 +1,7 @@
 import { Code } from '@mastra/playground-ui/components/Code';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
-import { Shimmer } from '@mastra/playground-ui/components/Shimmer';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { IconSend } from '@mastra/playground-ui/icons/central/IconSend';
 import type { ToolRun } from '../utils/tool-run';
 import { getRunCode } from '../utils/tool-run';
@@ -14,11 +14,7 @@ export interface ToolResponseBodyProps {
 export function ToolResponseBody({ isRunning, lastRun }: ToolResponseBodyProps) {
   if (isRunning) {
     return (
-      <EmptyState
-        iconSlot={<IconSend />}
-        titleSlot={<Shimmer>Running…</Shimmer>}
-        descriptionSlot="Waiting for the tool to respond."
-      />
+      <EmptyState iconSlot={<Spinner />} titleSlot="Running…" descriptionSlot="Waiting for the tool to respond." />
     );
   }
 
@@ -33,19 +29,24 @@ export function ToolResponseBody({ isRunning, lastRun }: ToolResponseBodyProps) 
   }
 
   if (lastRun.status === 'error') {
-    return <Code code={getRunCode(lastRun)} className="overflow-x-auto p-4 text-caption whitespace-pre" />;
+    return (
+      <div className="p-4">
+        <Code code={getRunCode(lastRun)} size="caption" overflow="scroll" />
+      </div>
+    );
   }
 
   return (
-    <CodeEditor
-      value={getRunCode(lastRun)}
-      language="json"
-      editable={false}
-      lineNumbers={false}
-      showCopyButton={false}
-      variant="embedded"
-      aria-label="Tool response"
-      className="p-4"
-    />
+    <div className="p-4">
+      <CodeEditor
+        value={getRunCode(lastRun)}
+        language="json"
+        editable={false}
+        lineNumbers={false}
+        showCopyButton={false}
+        variant="embedded"
+        aria-label="Tool response"
+      />
+    </div>
   );
 }

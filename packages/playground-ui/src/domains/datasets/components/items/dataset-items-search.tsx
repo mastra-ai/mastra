@@ -20,18 +20,3 @@ export function DatasetItemsSearch({ value, onChange }: DatasetItemsSearchProps)
     </div>
   );
 }
-
-/** The search while the host loads the dataset: in place, disabled. */
-export function DatasetItemsSearchSkeleton() {
-  return (
-    <div className="max-w-120 flex-1">
-      <SearchInput
-        {...listSearchProps}
-        label="Search items"
-        placeholder="Search items"
-        onValueChange={() => {}}
-        disabled
-      />
-    </div>
-  );
-}

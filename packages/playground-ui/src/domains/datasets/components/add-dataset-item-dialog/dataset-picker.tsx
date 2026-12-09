@@ -54,9 +54,11 @@ export function DatasetPicker({ datasets, value, onValueChange, onCreateDataset 
             </>
           )}
           {datasets.length === 0 && !onCreateDataset ? (
-            <Txt as="p" variant="body" tone="muted" className="px-2 py-4 text-center">
-              No datasets available
-            </Txt>
+            <div className="px-2 py-4">
+              <Txt as="p" variant="body" tone="muted" align="center">
+                No datasets available
+              </Txt>
+            </div>
           ) : (
             datasets.map(dataset => (
               <SelectItem key={dataset.id} value={dataset.id}>
@@ -65,20 +67,6 @@ export function DatasetPicker({ datasets, value, onValueChange, onCreateDataset 
             ))
           )}
         </SelectContent>
-      </Select>
-    </Field>
-  );
-}
-
-/** The dataset picker while the host loads the datasets. */
-export function DatasetPickerSkeleton() {
-  return (
-    <Field>
-      <FieldLabel required>Dataset</FieldLabel>
-      <Select value={null} disabled>
-        <SelectTrigger aria-label="Dataset" className="sm:max-w-sm" isLoading>
-          <SelectValue />
-        </SelectTrigger>
       </Select>
     </Field>
   );

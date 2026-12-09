@@ -10,8 +10,8 @@ import {
   DialogTitle,
   DialogBody,
 } from '@/ds/components/Dialog';
-import { statusDotClass } from '@/ds/components/StatusIndicators';
 import { Txt } from '@/ds/components/Txt';
+import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 import { IconShareAndroid } from '@/ds/icons/central/IconShareAndroid';
 import { useTimeDiff } from '@/hooks/use-time-diff';
 import { toSigFigs } from '@/utils/number';
@@ -145,10 +145,11 @@ export const BackgroundTaskMetadataDialogTrigger = ({ backgroundTask }: Backgrou
         onClick={() => setIsOpen(s => !s)}
       >
         {backgroundTask.completedAt || backgroundTask.suspendedAt ? (
-          <IconShareAndroid className="text-muted-foreground" />
+          <IconShareAndroid />
         ) : (
-          // The task is still running: the in-progress status dot, not a loader.
-          <span aria-hidden className={statusDotClass({ tone: 'progress' })} />
+          // The task's status: the button itself only opens the details.
+          // oxlint-disable-next-line playground-ui/button-loading
+          <IconLoadingCircle spin />
         )}
       </Button>
 

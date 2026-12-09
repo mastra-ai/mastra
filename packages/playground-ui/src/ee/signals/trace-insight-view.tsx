@@ -4,7 +4,6 @@ import type { TraceInsightResponse } from './types';
 import { useTraceIntelligence } from './use-trace-intelligence';
 import { Button } from '@/ds/components/Button';
 import { Metadata } from '@/ds/components/Metadata';
-import { SkeletonRows } from '@/ds/components/Skeleton/skeleton-rows';
 import { Txt } from '@/ds/components/Txt';
 import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
@@ -31,8 +30,8 @@ export function TraceInsightView({ traceId, onBack }: TraceInsightViewProps) {
           Open full trace
         </Button>
       </div>
-      {insightQuery.isPending && <SkeletonRows label="Loading trace insight" />}
-      {insightQuery.isError && <Txt className="text-destructive-foreground">Unable to load the trace insight.</Txt>}
+      {insightQuery.isPending && <Txt tone="muted">Loading trace insight…</Txt>}
+      {insightQuery.isError && <Txt tone="destructive">Unable to load the trace insight.</Txt>}
       {insightQuery.data && <TraceInsightBody insight={insightQuery.data} />}
     </div>
   );
@@ -80,9 +79,9 @@ function ObservationItem({ observation }: { observation: string }) {
   return (
     <li className={`rounded-md p-3 ${OBSERVATION_SEVERITY_CARD[severity ?? 'info']}`}>
       {kind !== undefined && (
-        <Txt variant="meta" tone="muted" className="uppercase">
+        <Txt variant="eyebrow" tone="muted">
           <Metadata>
-            {severity === 'problem' && <Metadata.Item className="text-destructive-foreground">problem</Metadata.Item>}
+            {severity === 'problem' && <Metadata.Item tone="destructive">problem</Metadata.Item>}
             <Metadata.Item>{kind}</Metadata.Item>
           </Metadata>
         </Txt>
@@ -115,7 +114,9 @@ function TraceInsightBody({ insight }: { insight: TraceInsightResponse }) {
             </dl>
           )}
           {insight.summary.degenerate === true && (
-            <Txt className="mt-4 text-destructive-foreground">This trace was flagged as degenerate or looping.</Txt>
+            <Txt tone="destructive" className="mt-4">
+              This trace was flagged as degenerate or looping.
+            </Txt>
           )}
           {insight.summary.observations.length > 0 && (
             <>

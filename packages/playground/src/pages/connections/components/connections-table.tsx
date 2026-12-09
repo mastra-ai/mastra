@@ -1,7 +1,8 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import type { BadgeVariant } from '@mastra/playground-ui/components/Badge';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
-import { Table, TableSkeletonRows } from '@mastra/playground-ui/components/Table';
+import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Table } from '@mastra/playground-ui/components/Table';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import type { UserConnectProvider, UserConnection } from '@mastra/playground-ui/domains/connect';
 import { ProviderLogo } from '@mastra/playground-ui/domains/connect';
@@ -27,6 +28,11 @@ interface ConnectionRowsProps {
   disconnectPendingId?: string | null;
 }
 
+const SKELETON_ROWS = [0, 1, 2];
+
+/** Bar widths that stand in for each column's content; the actions column stays empty. */
+const SKELETON_WIDTHS = ['w-40', 'w-28', 'w-14', null];
+
 function ConnectionRows({
   label,
   connections,
@@ -46,7 +52,13 @@ function ConnectionRows({
         </Table.Head>
       </Table.Row>
       {loading ? (
-        <TableSkeletonRows columns={columnCount} />
+        SKELETON_ROWS.map(index => (
+          <Table.Row key={index}>
+            {SKELETON_WIDTHS.map((width, cell) => (
+              <Table.Cell key={cell}>{width ? <SkeletonText className={width} /> : null}</Table.Cell>
+            ))}
+          </Table.Row>
+        ))
       ) : connections.length === 0 ? (
         <Table.Row>
           <Table.Cell colSpan={columnCount}>

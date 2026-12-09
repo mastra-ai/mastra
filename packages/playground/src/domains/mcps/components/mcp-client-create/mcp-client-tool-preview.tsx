@@ -6,6 +6,7 @@ import {
   EntityName,
 } from '@mastra/playground-ui/components/Entity';
 import { Notice } from '@mastra/playground-ui/components/Notice';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Switch } from '@mastra/playground-ui/components/Switch';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { Icon } from '@mastra/playground-ui/icons/Icon';
@@ -57,8 +58,14 @@ export function MCPClientToolPreview({
   }
 
   return (
-    <div className="p-5">
-      {/* While connecting, the "Try to connect" button shows the attempt running. */}
+    <div className="p-4">
+      {tryConnect.isPending && (
+        <div className="flex items-center gap-2">
+          <Spinner className="h-3 w-3" />
+          <Txt tone="muted">Connecting...</Txt>
+        </div>
+      )}
+
       {tryConnect.isError && (
         <div role="alert">
           <Notice variant="destructive">
@@ -84,7 +91,7 @@ export function MCPClientToolPreview({
 }
 
 function EmptyState({ children }: { children: React.ReactNode }) {
-  return <div className="flex h-full items-center justify-center p-5 text-center">{children}</div>;
+  return <div className="flex h-full items-center justify-center p-4 text-center">{children}</div>;
 }
 
 function ToolList({
@@ -101,9 +108,9 @@ function ToolList({
   const selectedCount = Object.keys(selectedTools).length;
 
   return (
-    <div className="overflow-y-auto p-5">
+    <div className="overflow-y-auto p-4">
       <div className="flex items-center gap-2 text-foreground">
-        <Icon size="lg" className="rounded-md bg-muted p-1">
+        <Icon size="lg">
           <McpServerIcon />
         </Icon>
         <Txt variant="heading" as="h2">
@@ -119,7 +126,7 @@ function ToolList({
           return (
             <Entity key={tool.name}>
               <EntityIcon>
-                <ToolsIcon className="group-hover/entity:text-warning-foreground" />
+                <ToolsIcon />
               </EntityIcon>
               <EntityContent>
                 <EntityName>{tool.name}</EntityName>

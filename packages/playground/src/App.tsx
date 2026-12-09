@@ -537,7 +537,6 @@ function App() {
     // Config is loaded from localStorage. However, there might be a race condition
     // between the first tanstack resolution and the React useLayoutEffect where headers are not set yet on the first HTTP request.
     // The instance probe can also be slow, so show the same spinner as RoutePermissionsGate instead of a blank page.
-    // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the app's boot loader; drawing the shell instead is parked app-shell work
     return <BrandLoader fill="screen" />;
   }
 

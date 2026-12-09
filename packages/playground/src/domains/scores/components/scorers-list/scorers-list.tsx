@@ -1,6 +1,6 @@
 import type { GetScorerResponse, RouteResponse } from '@mastra/client-js';
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { WorkflowIcon } from '@mastra/playground-ui/icons/WorkflowIcon';
@@ -75,6 +75,10 @@ export function ScorersList({
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: keyboardGlobal });
 
+  if (isLoading) {
+    return <DataListSkeleton columns={COLUMNS} />;
+  }
+
   const sortFor = (key: ScorersSortKey) => (sort?.key === key ? sort.direction : undefined);
 
   return (
@@ -89,14 +93,19 @@ export function ScorersList({
             <DataList.SortableTopCell sortKey="source" sort={sortFor('source')} onSortChange={onSortChange}>
               Source
             </DataList.SortableTopCell>
-            <DataList.SortableTopCell sortKey="agents" sort={sortFor('agents')} onSortChange={onSortChange} align="end">
+            <DataList.SortableTopCell
+              sortKey="agents"
+              sort={sortFor('agents')}
+              onSortChange={onSortChange}
+              align="center"
+            >
               Agents
             </DataList.SortableTopCell>
             <DataList.SortableTopCell
               sortKey="workflows"
               sort={sortFor('workflows')}
               onSortChange={onSortChange}
-              align="end"
+              align="center"
             >
               Workflows
             </DataList.SortableTopCell>
@@ -110,19 +119,18 @@ export function ScorersList({
               long="Agents"
               short={<AgentIcon />}
               tooltip="Number of attached agents"
-              className="text-center"
+              align="center"
             />
             <DataList.TopCellSmart
               long="Workflows"
               short={<WorkflowIcon />}
               tooltip="Number of attached workflows"
-              className="text-center"
+              align="center"
             />
           </>
         )}
       </DataList.Top>
 
-      {isLoading ? <DataList.LoadingRows label="Loading scorers" /> : null}
       {filteredData.map((scorer, index) => {
         const name = scorer.scorer.config?.name || scorer.id;
         const description = scorer.scorer.config?.description || '';
@@ -148,8 +156,8 @@ export function ScorersList({
                 {scorer.source}
               </Badge>
             </DataList.Cell>
-            <DataList.TextCell className="text-center">{agentCount || ''}</DataList.TextCell>
-            <DataList.TextCell className="text-center">{workflowCount || ''}</DataList.TextCell>
+            <DataList.TextCell align="center">{agentCount || ''}</DataList.TextCell>
+            <DataList.TextCell align="center">{workflowCount || ''}</DataList.TextCell>
           </>
         );
 

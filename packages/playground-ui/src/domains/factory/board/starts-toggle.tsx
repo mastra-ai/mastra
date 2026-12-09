@@ -40,7 +40,7 @@ export function StartsToggle({
     <label className="flex cursor-pointer items-center gap-3">
       <span className="min-w-0 flex-1">
         {failed ? (
-          <Txt as="span" variant="caption" className="text-destructive-foreground">
+          <Txt as="span" variant="caption" tone="destructive">
             Didn’t save, try again
           </Txt>
         ) : (

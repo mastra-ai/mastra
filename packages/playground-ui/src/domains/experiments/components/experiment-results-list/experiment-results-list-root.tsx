@@ -2,7 +2,6 @@
 
 import type { ReactNode } from 'react';
 import { ExperimentResultsListContext } from './experiment-results-list-context';
-import { ExperimentResultsListHeader } from './experiment-results-list-header';
 import type {
   ExperimentResultsListColumn,
   ExperimentResultsListItem,
@@ -24,7 +23,7 @@ export interface ExperimentResultsListProps {
 /** The results the host loaded, as a list of the columns it composes. It never fetches. */
 export function ExperimentResultsListRoot({ results, columns, selection, children }: ExperimentResultsListProps) {
   const { containerRef, getRowProps } = useDataListKeyboard({ count: results.length });
-  const tracks = gridTracks(columns, Boolean(selection));
+  const tracks = [selection ? '2rem' : '', ...columns.map(column => column.width)].filter(Boolean).join(' ');
 
   return (
     <ExperimentResultsListContext.Provider value={{ results, columns, selection, getRowProps }}>
@@ -34,29 +33,3 @@ export function ExperimentResultsListRoot({ results, columns, selection, childre
     </ExperimentResultsListContext.Provider>
   );
 }
-
-const gridTracks = (columns: ExperimentResultsListColumn[], selectable: boolean) =>
-  [selectable ? '2rem' : '', ...columns.map(column => column.width)].filter(Boolean).join(' ');
-
-export interface ExperimentResultsListSkeletonProps {
-  /** The columns the list will show, so the skeleton keeps their place. */
-  columns: ExperimentResultsListColumn[];
-  /** Whether the rows get a leading checkbox. */
-  selectable?: boolean;
-  /** Announced to assistive tech, e.g. `Loading results`. */
-  label?: string;
-}
-
-const noSelection: ExperimentResultsListSelection = { selectedIds: new Set(), onToggle: () => {} };
-
-/** The list's place while the host loads its first page: the real header over skeleton rows. */
-export const ExperimentResultsListSkeleton = ({
-  columns,
-  selectable = false,
-  label = 'Loading results',
-}: ExperimentResultsListSkeletonProps) => (
-  <ExperimentResultsListRoot results={[]} columns={columns} selection={selectable ? noSelection : undefined}>
-    <ExperimentResultsListHeader />
-    <DataList.LoadingRows label={label} />
-  </ExperimentResultsListRoot>
-);

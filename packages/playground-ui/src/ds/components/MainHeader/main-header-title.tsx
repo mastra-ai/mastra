@@ -1,4 +1,3 @@
-import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/lib/utils';
 
@@ -13,9 +12,13 @@ export function MainHeaderTitle({ children, isLoading }: MainHeaderTitleProps) {
       as="h1"
       variant="heading"
       tone="ink"
-      className={cn('flex items-center gap-2', '[&>svg]:size-[1.25em] [&>svg]:opacity-50')}
+      className={cn(
+        'flex items-center gap-2',
+        '[&>svg]:size-[1.25em] [&>svg]:opacity-50',
+        isLoading && 'w-60 max-w-[50%] animate-pulse rounded-md bg-fill',
+      )}
     >
-      {isLoading ? <SkeletonText line="" className="h-4 w-60 max-w-full" /> : children}
+      {isLoading ? <>&nbsp;</> : children}
     </Txt>
   );
 }

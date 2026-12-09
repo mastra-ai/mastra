@@ -99,7 +99,6 @@ function FactoriesUnavailableScreen({ retrying, onRetry }: { retrying: boolean; 
 export function AuthPendingSkeleton({ label = 'Checking sign-in' }: { label?: string }) {
   return (
     <div className="bg-sidebar">
-      {/* oxlint-disable-next-line playground-ui/no-adhoc-loading -- the app's boot loader; drawing the shell instead is parked app-shell work */}
       <BrandLoader fill="screen" aria-label={label} />
     </div>
   );

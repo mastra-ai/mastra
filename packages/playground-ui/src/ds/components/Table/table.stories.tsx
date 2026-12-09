@@ -4,7 +4,6 @@ import type { ReactNode } from 'react';
 import { Badge } from '../Badge';
 import { Cell, TxtCell, DateTimeCell, EntryCell } from './Cells';
 import { Table, Thead, Th, Tbody, Row } from './Table';
-import { TableSkeletonRows } from './table-skeleton-rows';
 import { ActionRow } from '@/ds/components/ActionRow';
 import { Button } from '@/ds/components/Button/Button';
 import { Combobox } from '@/ds/components/Combobox/combobox';
@@ -22,6 +21,7 @@ import { PropertyFilterApplied } from '@/ds/components/PropertyFilter/property-f
 import { PropertyFilterCreator } from '@/ds/components/PropertyFilter/property-filter-creator';
 import type { PropertyFilterField, PropertyFilterToken } from '@/ds/components/PropertyFilter/types';
 import { SearchInput, listSearchProps } from '@/ds/components/SearchInput';
+import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { Switch } from '@/ds/components/Switch/switch';
 import { Txt } from '@/ds/components/Txt/Txt';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
@@ -648,7 +648,8 @@ function AgentBudget({ agent }: { agent: string }) {
       size="sm"
       value={budget}
       onChange={event => setBudget(event.target.value)}
-      className="ml-auto w-20 text-end"
+      align="end"
+      className="ml-auto w-20"
     />
   );
 }
@@ -689,8 +690,8 @@ export const InsetComposition: Story = {
           {AGENT_USAGE.map(usage => (
             <Table.Row key={usage.agent}>
               <Table.Cell>{usage.agent}</Table.Cell>
-              <Table.Cell>
-                <Txt as="p" variant="body-sm" className="min-w-64 whitespace-normal">
+              <Table.Cell wrap>
+                <Txt as="p" variant="body-sm" className="min-w-64">
                   {usage.note}
                 </Txt>
               </Table.Cell>
@@ -729,13 +730,14 @@ export const InsetEmpty: Story = {
   ),
 };
 
+const LOADING_ROW_IDS = ['loading-1', 'loading-2', 'loading-3'];
+
 export const InsetLoading: Story = {
   parameters: {
     layout: 'padded',
     docs: {
       description: {
-        story:
-          'The real header renders right away. `TableSkeletonRows` fills the body, and aria-busy is set while loading.',
+        story: 'The real header renders right away. SkeletonText fills each cell, and aria-busy is set while loading.',
       },
     },
   },
@@ -745,7 +747,15 @@ export const InsetLoading: Story = {
       <Table variant="inset" aria-labelledby="credit-history-loading" aria-busy>
         <CreditHeader />
         <Table.Body>
-          <TableSkeletonRows columns={CREDIT_COLUMN_COUNT} />
+          {LOADING_ROW_IDS.map(id => (
+            <Table.Row key={id}>
+              {Array.from({ length: CREDIT_COLUMN_COUNT }, (_, column) => (
+                <Table.Cell key={column}>
+                  <SkeletonText className="w-16" />
+                </Table.Cell>
+              ))}
+            </Table.Row>
+          ))}
         </Table.Body>
       </Table>
     </div>
@@ -877,13 +887,23 @@ export const InsetPagination: Story = {
             <BillingPortalLink />
           </ActionRow.End>
         </ActionRow>
-        <Table variant="inset" aria-labelledby="credit-history-pagination">
+        <Table
+          variant="inset"
+          aria-labelledby="credit-history-pagination"
+          footer={
+            <Table.Pagination
+              aria-label="Credit history pages"
+              page={page}
+              pageCount={pageCount}
+              onPageChange={setPage}
+            />
+          }
+        >
           <CreditHeader />
           <Table.Body>
             <CreditRows credits={pageCredits} />
           </Table.Body>
         </Table>
-        <Table.Pagination aria-label="Credit history pages" page={page} pageCount={pageCount} onPageChange={setPage} />
       </div>
     );
   },
@@ -903,6 +923,16 @@ export const InsetPaginationManyPages: Story = {
   render: function ManyPages() {
     const [page, setPage] = useState(5);
     return <Table.Pagination page={page} pageCount={MANY_PAGES} onPageChange={setPage} />;
+  },
+};
+
+export const PaginationWithoutTotal: Story = {
+  parameters: {
+    docs: { description: { story: 'A cursor list passes `hasMore`: pages run to the current one, plus the next.' } },
+  },
+  render: function WithoutTotal() {
+    const [page, setPage] = useState(1);
+    return <Table.Pagination page={page} hasMore={page < 4} onPageChange={setPage} />;
   },
 };
 

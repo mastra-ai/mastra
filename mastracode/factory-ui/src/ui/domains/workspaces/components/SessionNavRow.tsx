@@ -216,7 +216,7 @@ export function SessionNavRow({
             <>
               {onRegenerateTitle ? (
                 <Items.Item disabled={regeneratingTitle} onClick={onRegenerateTitle}>
-                  <IconArrowRotateClockwise />
+                  <IconArrowRotateClockwise className={cn(regeneratingTitle && 'animate-spin')} />
                   Regenerate title
                 </Items.Item>
               ) : null}

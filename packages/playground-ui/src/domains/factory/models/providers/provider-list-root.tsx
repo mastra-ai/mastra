@@ -11,8 +11,14 @@ import { AddProviderDrawer } from './add-provider-drawer';
 import { ConnectedProviderRow } from './connected-provider-row';
 import type { ProviderConnection } from './connected-provider-row';
 import type { ProviderCredentialActions } from './provider-actions';
-import { connectedProviders } from './provider-connections';
-import type { CredentialAccess } from './provider-credential';
+import {
+  CREDENTIAL_STATUS,
+  SIGN_IN_EXPIRED_STATUS,
+  credentialAt,
+  sharedSourceStatus,
+  signInExpiredAt,
+} from './provider-credential';
+import type { CredentialAccess, CredentialScope } from './provider-credential';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
@@ -40,7 +46,7 @@ export interface ProviderListProps {
    * offers them.
    */
   includedRows?: ReactNode;
-  /** Shown under the rows while a Mastra Gateway connection is listed, e.g. `MastraGatewayCreditsNotice`. */
+  /** Shown under the rows while a Mastra Gateway connection is listed, e.g. `GatewayCreditsNotice`. */
   gatewayNotice?: ReactNode;
   /** How Mastra Gateway bills, in the drawer, e.g. `MastraGatewayBilling` with the host's balance. */
   gatewayBilling?: ReactNode;
@@ -66,6 +72,23 @@ export function IncludedGatewayRow() {
 interface ActiveOAuthSession {
   provider: string;
   session: OAuthStartResponse;
+}
+
+function providerConnection(provider: ProviderInfo, scope: CredentialScope): ProviderConnection | undefined {
+  const credential = credentialAt(provider, scope);
+  if (credential) {
+    const signInExpired = signInExpiredAt(provider, scope);
+    const status = signInExpired ? SIGN_IN_EXPIRED_STATUS : CREDENTIAL_STATUS[credential];
+    return { provider, status, credential, signInExpired };
+  }
+  const sharedStatus = sharedSourceStatus(provider.source);
+  return sharedStatus && { provider, status: sharedStatus, credential: undefined, signInExpired: false };
+}
+
+function connectedProviders(providers: ProviderInfo[], scope: CredentialScope): ProviderConnection[] {
+  return providers
+    .flatMap(provider => providerConnection(provider, scope) ?? [])
+    .toSorted((left, right) => left.provider.provider.localeCompare(right.provider.provider));
 }
 
 export function ProviderListRoot({

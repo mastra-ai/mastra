@@ -2,7 +2,7 @@ import { Checkbox } from '@mastra/playground-ui/components/Checkbox';
 import { Field, FieldLabel } from '@mastra/playground-ui/components/Field';
 import { ScrollArea, ScrollAreaViewport } from '@mastra/playground-ui/components/ScrollArea';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
-import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -47,20 +47,18 @@ const ToolkitFilterRow = memo(
       <li className="flex items-center gap-1">
         <Field disabled={disabled} className="min-w-0 flex-1">
           <FieldLabel
+            variant="option"
+            size="smaller"
             data-testid={`${TEST_ID_PREFIX}-filter-item-${item.id}`}
             data-checked={checked ? 'true' : 'false'}
-            className={cn(
-              'flex shrink items-center gap-2 rounded-md px-2 py-1.5 select-none hover:bg-fill-subtle',
-              disabled && 'opacity-60',
-              'text-caption',
-            )}
+            className="shrink select-none"
           >
             <Checkbox
+              size="sm"
               checked={checked}
               onCheckedChange={() => onToggle(item.id)}
               style={checkboxStyle}
               data-testid={`${TEST_ID_PREFIX}-filter-checkbox-${item.id}`}
-              className="h-3.5 w-3.5 shrink-0 shadow-none data-[state=checked]:shadow-none [&_svg]:h-2.5 [&_svg]:w-2.5"
             />
             {item.icon && (
               <img
@@ -138,13 +136,10 @@ const ProviderToolkitSection = ({
   if (isLoading) {
     return (
       <div className="flex flex-col gap-1 px-2">
-        <SkeletonText className="w-20" />
-        <SkeletonRows
-          label="Loading toolkits"
-          rows={Math.min(provider.presentSlugs.length, 3)}
-          rowClassName="h-control-sm w-full"
-          className="gap-1"
-        />
+        <Skeleton className="h-4 w-20" />
+        {Array.from({ length: Math.min(provider.presentSlugs.length, 3) }).map((_, i) => (
+          <Skeleton key={i} className="h-7 w-full" />
+        ))}
       </div>
     );
   }
@@ -154,10 +149,10 @@ const ProviderToolkitSection = ({
   return (
     <div className="flex flex-col gap-0.5">
       <Txt
-        variant="meta"
+        variant="eyebrow"
         tone="muted"
         data-testid={`tools-provider-section-${provider.providerId}`}
-        className="px-2 pt-1 uppercase"
+        className="mx-2 mt-1"
       >
         {provider.providerName}
       </Txt>
@@ -259,8 +254,8 @@ export const ToolkitFilterPane = ({
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <ScrollAreaViewport className="pr-2">
-          <div className="flex flex-col gap-3">
+        <ScrollAreaViewport>
+          <div className="flex flex-col gap-3 pr-2">
             {filteredBuiltIn.length > 0 && (
               <ul className="flex flex-col gap-0.5">
                 {filteredBuiltIn.map(item => (
@@ -288,7 +283,11 @@ export const ToolkitFilterPane = ({
             ))}
 
             {isProvidersLoading && (
-              <SkeletonRows label="Loading providers" rowClassName="h-control-sm w-full" className="gap-1 px-2" />
+              <div className="flex flex-col gap-1 px-2">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <Skeleton key={i} className="h-7 w-full" />
+                ))}
+              </div>
             )}
           </div>
         </ScrollAreaViewport>

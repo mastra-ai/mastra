@@ -2,7 +2,6 @@ import type { DatasetExperiment } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import { ExperimentsListContext } from './experiments-list-context';
 import type { ExperimentsListContextValue } from './experiments-list-context';
-import { ExperimentsListHeader } from './experiments-list-header';
 import { experimentsListColumns } from './helpers';
 import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 
@@ -39,35 +38,5 @@ export function ExperimentsListRoot({
         {children}
       </DataList>
     </ExperimentsListContext.Provider>
-  );
-}
-
-export type ExperimentsListSkeletonProps = Pick<ExperimentsListContextValue, 'sort' | 'onSortChange'> & {
-  /** Whether the list will show the usage columns, so the skeleton keeps their place. */
-  showUsage?: boolean;
-  /** Whether the list will have checkboxes, so the header keeps its select-all cell. */
-  selectable?: boolean;
-};
-
-const noSelection = { selectedExperimentIds: [], onToggleSelection: () => {}, onToggleAll: () => {} };
-
-/** The list's place while the host loads the first page: the real header over skeleton rows. */
-export function ExperimentsListSkeleton({
-  showUsage = false,
-  selectable = false,
-  sort,
-  onSortChange,
-}: ExperimentsListSkeletonProps) {
-  return (
-    <ExperimentsListRoot
-      experiments={[]}
-      showUsage={showUsage}
-      sort={sort}
-      onSortChange={onSortChange}
-      selection={selectable ? noSelection : undefined}
-    >
-      <ExperimentsListHeader />
-      <DataList.LoadingRows label="Loading experiments" />
-    </ExperimentsListRoot>
   );
 }

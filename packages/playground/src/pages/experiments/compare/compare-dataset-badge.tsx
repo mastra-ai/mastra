@@ -1,5 +1,4 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
 import { IconServer1 } from '@mastra/playground-ui/icons/central/IconServer1';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { focusRing } from '@mastra/playground-ui/primitives/transitions';
@@ -11,13 +10,7 @@ import { useComparedExperimentIds } from './use-compared-experiment-ids';
 function LoadedCompareDatasetBadge({ datasetId }: { datasetId: string }) {
   const { Link, paths } = useLinkComponent();
   const { data: dataset, isPending } = useDataset({ datasetId });
-  if (isPending) {
-    return (
-      <Badge size="md" icon={<IconServer1 />} role="status" aria-label="Loading dataset">
-        <SkeletonText className="w-24" />
-      </Badge>
-    );
-  }
+  if (isPending) return null;
 
   const name = dataset?.name || datasetId;
 

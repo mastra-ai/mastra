@@ -1,7 +1,4 @@
-import {
-  TraceScoresTabView,
-  TraceScoresTabViewSkeleton,
-} from '@mastra/playground-ui/domains/scores/components/trace-scores-tab-view';
+import { TraceScoresTabView } from '@mastra/playground-ui/domains/scores/components/trace-scores-tab-view';
 import { useTraceSpanScores } from '@mastra/react/hooks/scores';
 import { useState } from 'react';
 
@@ -19,7 +16,7 @@ export function TurnScores({ traceId, spanId, onScoreSelect }: TurnScoresProps) 
   const [page, setPage] = useState(0);
   const scores = useTraceSpanScores({ traceId, spanId, page, queryOptions: { enabled: !!traceId && !!spanId } });
 
-  if (scores.isLoading) return <TraceScoresTabViewSkeleton />;
+  if (scores.isLoading) return <TraceScoresTabView.Skeleton />;
   // A failed request shows the empty state, as it always has.
   if (!scores.data) return <TraceScoresTabView.Empty />;
   return <TraceScoresTabView scores={scores.data} onScoreSelect={onScoreSelect} onPageChange={setPage} />;

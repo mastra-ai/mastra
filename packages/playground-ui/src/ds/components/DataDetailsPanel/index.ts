@@ -24,9 +24,8 @@ export type { DataDetailsPanelProps } from './data-details-panel';
 export type { DataDetailsPanelHeaderProps } from './data-details-panel-header';
 export type { DataDetailsPanelHeadingProps } from './data-details-panel-heading';
 export type { DataDetailsPanelCloseButtonProps } from './data-details-panel-close-button';
+export type { DataDetailsPanelLoadingDataProps } from './data-details-panel-loading-data';
 export type { DataDetailsPanelNoDataProps } from './data-details-panel-no-data';
-/** @deprecated Use `DataPanelLoadingDataProps`. */
-export type { DataPanelLoadingDataProps as DataDetailsPanelLoadingDataProps } from '@/ds/components/DataPanel/data-panel-loading-data';
 export type { DataDetailsPanelContentProps } from './data-details-panel-content';
 export type {
   DataDetailsPanelKeyValueListProps,

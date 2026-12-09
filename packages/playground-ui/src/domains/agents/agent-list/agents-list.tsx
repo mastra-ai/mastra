@@ -3,7 +3,7 @@ import type { AgentCapability } from './agent-capabilities';
 import { ALL_AGENT_CAPABILITIES } from './agent-capabilities';
 import { AgentRow } from './agent-row';
 import type { AgentsSort } from './agents-sort';
-import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
 import { TextAndIcon } from '@/ds/components/Text';
 import { AgentIcon } from '@/ds/icons/AgentIcon';
 import { ToolsIcon } from '@/ds/icons/ToolsIcon';
@@ -35,6 +35,10 @@ export function AgentsList({
   const columns = agentsListColumns(capabilities.length);
   const { containerRef, getRowProps } = useDataListKeyboard({ count: agents.length, global: true });
 
+  if (isLoading) {
+    return <DataListSkeleton columns={columns} fit="container" />;
+  }
+
   return (
     <DataList columns={columns} fit="container" scrollRef={containerRef}>
       <DataList.Top>
@@ -46,26 +50,26 @@ export function AgentsList({
           Name
         </DataList.SortableTopCell>
         <DataList.TopCell>Purpose</DataList.TopCell>
-        <DataList.TopCell className="text-center">Provider</DataList.TopCell>
+        <DataList.TopCell align="center">Provider</DataList.TopCell>
         {capabilities.includes('workflows') ? (
-          <DataList.TopCell className="text-center">
-            <TextAndIcon className="text-column">
+          <DataList.TopCell align="center">
+            <TextAndIcon variant="column">
               <WorkflowIcon aria-hidden="true" />
               <span>Workflows</span>
             </TextAndIcon>
           </DataList.TopCell>
         ) : null}
         {capabilities.includes('agents') ? (
-          <DataList.TopCell className="text-center">
-            <TextAndIcon className="text-column">
+          <DataList.TopCell align="center">
+            <TextAndIcon variant="column">
               <AgentIcon aria-hidden="true" />
               <span>Agents</span>
             </TextAndIcon>
           </DataList.TopCell>
         ) : null}
         {capabilities.includes('tools') ? (
-          <DataList.TopCell className="text-center">
-            <TextAndIcon className="text-column">
+          <DataList.TopCell align="center">
+            <TextAndIcon variant="column">
               <ToolsIcon aria-hidden="true" />
               <span>Tools</span>
             </TextAndIcon>
@@ -73,16 +77,11 @@ export function AgentsList({
         ) : null}
       </DataList.Top>
 
-      {isLoading ? (
-        <DataList.LoadingRows label="Loading agents" />
-      ) : (
-        <>
-          {agents.length === 0 && hasSearch ? <DataList.NoMatch message="No Agents match your search" /> : null}
-          {agents.map((agent, index) => (
-            <AgentRow key={agent.id} agent={agent} rowProps={getRowProps(index)} capabilities={capabilities} />
-          ))}
-        </>
-      )}
+      {agents.length === 0 && hasSearch ? <DataList.NoMatch message="No Agents match your search" /> : null}
+
+      {agents.map((agent, index) => (
+        <AgentRow key={agent.id} agent={agent} rowProps={getRowProps(index)} capabilities={capabilities} />
+      ))}
     </DataList>
   );
 }

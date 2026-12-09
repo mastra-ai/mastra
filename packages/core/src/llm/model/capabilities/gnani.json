@@ -1,0 +1,16 @@
+{
+  "temperature": ["evon-v3.5"],
+  "structuredOutput": ["evon-v3.5"],
+  "reasoning": {
+    "evon-v3.5": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1,
+        "max": 65536
+      }
+    ]
+  }
+}

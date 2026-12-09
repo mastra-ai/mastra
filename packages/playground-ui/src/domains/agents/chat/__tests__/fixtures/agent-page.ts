@@ -14,6 +14,12 @@ export const supportAgent: GetAgentResponse = {
   defaultOptions: {},
   defaultGenerateOptionsLegacy: {},
   defaultStreamOptionsLegacy: {},
+  skills: [],
+  workspaceTools: [],
+  browserTools: [],
+  hasBrowser: false,
+  inputProcessors: [],
+  outputProcessors: [],
 };
 export const agentCatalog: Record<string, GetAgentResponse> = {
   support: supportAgent,

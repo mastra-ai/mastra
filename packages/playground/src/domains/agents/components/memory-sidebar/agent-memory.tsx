@@ -1,4 +1,5 @@
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Badge } from '@mastra/playground-ui/components/Badge';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useAgentThreadInput } from '@mastra/playground-ui/domains/agents/chat';
 import { getRecentMessagesSettings } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/recent-messages';
@@ -18,6 +19,7 @@ import {
   useThread,
 } from '@mastra/react/hooks/memory';
 import { useCallback } from 'react';
+import { AgentMemoryBranches } from './agent-memory-branches';
 import { AgentObservationalMemory } from './agent-observational-memory';
 import { AgentWorkingMemory } from './agent-working-memory';
 import { MemorySearch } from '@/lib/ai-ui/memory-search';
@@ -118,11 +120,10 @@ export function AgentMemory({ agentId, threadId, memoryType }: AgentMemoryProps)
 
   if (isConfigLoading) {
     return (
-      <div role="status" aria-label="Loading memory" className="border-b border-border p-4">
-        <Txt as="h3" variant="subheading" tone="ink">
-          Recent Messages
-        </Txt>
-        <SkeletonText line="text-caption mt-1" className="w-56 max-w-full" />
+      <div className="flex h-full flex-col gap-4 p-4">
+        <Skeleton className="h-12 w-full" />
+        <Skeleton className="h-32 w-full" />
+        <Skeleton className="h-48 w-full" />
       </div>
     );
   }
@@ -130,6 +131,9 @@ export function AgentMemory({ agentId, threadId, memoryType }: AgentMemoryProps)
   return (
     <div className="flex min-w-0 flex-col">
       {threadId && <CloneThreadControl isCloning={isCloning} onClone={handleCloneThread} />}
+
+      {/* Shared-history Branches Section */}
+      {threadId && <AgentMemoryBranches agentId={agentId} threadId={threadId} />}
 
       <div className="border-b border-border p-4">
         <Txt as="h3" variant="subheading" tone="ink">
@@ -156,21 +160,14 @@ export function AgentMemory({ agentId, threadId, memoryType }: AgentMemoryProps)
                 Semantic Recall
               </Txt>
               {searchMemoryData?.searchScope && (
-                <Txt
-                  as="span"
-                  variant="column"
-                  className={cn(
-                    'rounded px-2 py-0.5',
-                    searchScope === 'resource'
-                      ? 'bg-badge-purple-strong text-badge-purple-foreground'
-                      : 'bg-badge-blue-strong text-badge-blue-foreground',
-                  )}
+                <Badge
+                  variant={searchScope === 'resource' ? 'purple' : 'blue'}
                   title={
                     searchScope === 'resource' ? 'Searching across all threads' : 'Searching within current thread only'
                   }
                 >
                   {searchScope}
-                </Txt>
+                </Badge>
               )}
             </div>
           </div>
@@ -218,13 +215,7 @@ export function AgentMemory({ agentId, threadId, memoryType }: AgentMemoryProps)
         <div className="border-b border-border p-4">
           <div className={cn(raisedSurfaceStyle, 'rounded-lg p-4')}>
             <div className="mb-1 flex items-center gap-2">
-              <Txt
-                as="span"
-                variant="column"
-                className="rounded bg-badge-green-strong px-2 py-0.5 text-badge-green-foreground"
-              >
-                Remote
-              </Txt>
+              <Badge variant="green">Remote</Badge>
               <Txt as="h3" variant="subheading" tone="ink">
                 Gateway
               </Txt>

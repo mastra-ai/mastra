@@ -5,9 +5,17 @@ import { useLocation } from 'react-router';
 
 import { useVoiceSettings } from '../../../../../hooks/use-voice-settings';
 import { VOICE_INPUT_ANCHOR } from '../../settingsSections';
-import { SpeechToTextKeys } from './SpeechToTextKeys';
+import { SpeechToTextKeys, SpeechToTextKeysSkeleton } from './SpeechToTextKeys';
 import { VoiceInputLayout } from './VoiceInputLayout';
 import { VoiceModelSettings } from './VoiceModelSettings';
+
+function SectionSkeleton() {
+  return (
+    <SettingsContainer>
+      <SettingsSkeleton label="Loading voice input" rows={2} />
+    </SettingsContainer>
+  );
+}
 
 export function VoiceInputSettings({ factoryId }: { factoryId: string }) {
   const settingsQuery = useVoiceSettings(factoryId);
@@ -39,16 +47,8 @@ export function VoiceInputSettings({ factoryId }: { factoryId: string }) {
       <VoiceInputLayout
         anchorRef={anchorRef}
         scope={undefined}
-        models={
-          <SettingsContainer>
-            <SettingsSkeleton label="Loading voice input" rows={2} />
-          </SettingsContainer>
-        }
-        keys={
-          <SettingsContainer>
-            <SettingsSkeleton variant="item" label="Loading providers" rows={2} />
-          </SettingsContainer>
-        }
+        models={<SectionSkeleton />}
+        keys={<SpeechToTextKeysSkeleton />}
       />
     );
   }

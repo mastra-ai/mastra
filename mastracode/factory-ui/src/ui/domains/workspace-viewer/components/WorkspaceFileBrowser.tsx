@@ -1,7 +1,6 @@
 import { Button } from '@mastra/playground-ui/components/Button';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
-import { FileTreeRowsSkeleton } from '@mastra/playground-ui/domains/factory';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { VirtualTree } from '@mastra/playground-ui/components/VirtualTree';
@@ -122,11 +121,11 @@ export function WorkspaceFileBrowser({
 
   let content: ReactNode;
   if (root.isLoading) {
-    content = <FileTreeRowsSkeleton label="Loading files" className="w-full" />;
+    content = <Spinner size="sm" />;
   } else if (root.error) {
     content = <TreeMessage tone="error">{root.error.message}</TreeMessage>;
   } else if (root.data && !root.data.available) {
-    content = <WakeSandbox workspacePath={workspacePath} />;
+    content = <WakeSandbox workspacePath={workspacePath} reason={root.data.reason} />;
   } else if (entries.length === 0) {
     content = <TreeMessage>No files</TreeMessage>;
   }
@@ -199,13 +198,7 @@ export function WorkspaceFileBrowser({
           renderRow={row => {
             if (row.kind === 'entry')
               return <BrowserEntryContent entry={row.entry} expanded={row.expanded} marks={marks} />;
-            if (row.kind === 'loading') {
-              return (
-                <span role="status" aria-label="Loading folder">
-                  <SkeletonText line="text-caption" className="h-3 w-24" />
-                </span>
-              );
-            }
+            if (row.kind === 'loading') return <Spinner size="sm" />;
             if (row.kind === 'error') return <TreeMessage tone="error">{row.message}</TreeMessage>;
             return <TreeMessage>Empty</TreeMessage>;
           }}

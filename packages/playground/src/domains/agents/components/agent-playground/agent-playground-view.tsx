@@ -1,6 +1,4 @@
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
-import { AgentLandingLoadingSkeleton } from '@mastra/playground-ui/domains/agents/chat/agent-loading-skeletons';
 
 import { SidebarPanel } from '@mastra/playground-ui/domains/agents/chat/sidebar-panel';
 import { AgentLayout } from '../agent-layout';
@@ -179,33 +177,6 @@ export function AgentPlaygroundView({
         agentVersionId={agentVersionId}
         hasMemory={hasMemory}
       />
-    </AgentLayout>
-  );
-}
-
-/** The editor while the agent and its versions load: the same two panes, the config as placeholder rows and the test chat's landing skeleton. */
-export function AgentPlaygroundViewSkeleton({ agentId }: { agentId: string }) {
-  return (
-    <AgentLayout
-      agentId={agentId}
-      leftDrawerLabel="Open configuration"
-      leftSlot={
-        <SidebarPanel>
-          <div className="px-4 pt-3">
-            <Txt variant="caption" tone="muted">
-              Edit your agent's system prompt, tools, and variables below.
-            </Txt>
-          </div>
-          <SkeletonRows
-            label="Loading agent configuration"
-            rows={6}
-            rowClassName="h-control-md w-full"
-            className="gap-3 p-4"
-          />
-        </SidebarPanel>
-      }
-    >
-      <AgentLandingLoadingSkeleton />
     </AgentLayout>
   );
 }

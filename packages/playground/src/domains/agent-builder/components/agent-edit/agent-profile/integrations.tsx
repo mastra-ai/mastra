@@ -1,5 +1,5 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { surfaceRimFocus } from '@mastra/playground-ui/primitives/form-element';
 import { raisedSurfaceStyle } from '@mastra/playground-ui/primitives/raised-surface';
@@ -27,27 +27,30 @@ export const Integrations = ({ agentId, editable = true }: IntegrationsProps) =>
 
   if (isLoading) {
     return (
-      <div className="flex justify-center px-4 py-5" data-testid="integrations-detail-picker-loading">
-        <div
-          role="status"
-          aria-label="Loading integrations"
-          className="flex w-full max-w-[48rem] flex-col items-center gap-4 text-center"
-        >
+      <div className="flex justify-center p-4" data-testid="integrations-detail-picker-loading">
+        <div className="flex w-full max-w-[48rem] flex-col items-center gap-4 text-center">
           <div className="flex flex-col items-center gap-2">
-            <SkeletonText line="text-heading" className="w-48" />
-            <SkeletonText line="text-body" className="w-80 max-w-full" />
+            <Skeleton className="h-6 w-48" />
+            <Skeleton className="h-4 w-80" />
           </div>
+
           <div className="flex flex-wrap items-stretch justify-center gap-4">
-            {[0, 1].map(i => (
-              <div key={i} className={cn(raisedSurfaceStyle, 'flex w-48 flex-col items-center gap-3 rounded-xl p-4')}>
-                <SkeletonText className="size-14 rounded-xl" />
-                <div className="flex flex-col items-center gap-1">
-                  <SkeletonText line="text-subheading" className="w-24" />
-                  <SkeletonText line="text-meta" className="w-32" />
-                </div>
-                <SkeletonText className="h-badge-default w-20 rounded-full" />
+            <div className={cn(raisedSurfaceStyle, 'flex w-48 flex-col items-center gap-3 rounded-xl px-4 py-4')}>
+              <Skeleton shape="card" className="size-14" />
+              <div className="flex flex-col items-center gap-1">
+                <Skeleton className="h-4 w-24" />
+                <Skeleton className="h-3 w-32" />
               </div>
-            ))}
+              <Skeleton shape="pill" className="h-badge-default w-20" />
+            </div>
+            <div className={cn(raisedSurfaceStyle, 'flex w-48 flex-col items-center gap-3 rounded-xl px-4 py-4')}>
+              <Skeleton shape="card" className="size-14" />
+              <div className="flex flex-col items-center gap-1">
+                <Skeleton className="h-4 w-24" />
+                <Skeleton className="h-3 w-32" />
+              </div>
+              <Skeleton shape="pill" className="h-badge-default w-20" />
+            </div>
           </div>
         </div>
       </div>
@@ -56,7 +59,7 @@ export const Integrations = ({ agentId, editable = true }: IntegrationsProps) =>
 
   if (platforms.length === 0) {
     return (
-      <div className="flex justify-center px-4 py-5" data-testid="integrations-detail-picker">
+      <div className="flex justify-center p-4" data-testid="integrations-detail-picker">
         <Txt variant="body" tone="muted">
           No integrations configured for this project
         </Txt>
@@ -65,7 +68,7 @@ export const Integrations = ({ agentId, editable = true }: IntegrationsProps) =>
   }
 
   return (
-    <div className="flex justify-center px-4 py-5" data-testid="integrations-detail-picker">
+    <div className="flex justify-center p-4" data-testid="integrations-detail-picker">
       <div className="flex w-full max-w-[48rem] flex-col items-center gap-4 text-center">
         <div className="flex flex-col gap-2">
           <Txt variant="heading" tone="ink">

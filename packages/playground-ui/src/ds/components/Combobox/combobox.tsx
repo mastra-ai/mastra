@@ -47,8 +47,6 @@ type ComboboxSharedProps = {
   emptyText?: string;
   className?: string;
   disabled?: boolean;
-  /** Options are still loading: the trigger is disabled, busy, and says so in place of `placeholder`. */
-  isLoading?: boolean;
   /**
    * `default` inside a `Field` is a form field you type in to search. `ghost` (and the legacy `outline`/`link`),
    * or any variant outside a `Field`, is a compact trigger with the search inside the popup.
@@ -212,7 +210,6 @@ function getControlProps({
   multiple,
   error,
   errorName,
-  loading,
 }: {
   id?: string;
   ariaLabel?: string;
@@ -221,7 +218,6 @@ function getControlProps({
   multiple: boolean;
   error?: string;
   errorName: string;
-  loading?: boolean;
 }) {
   const describedBy = [ariaDescribedBy, error ? fieldErrorId(errorName) : undefined].filter(Boolean).join(' ');
   return {
@@ -230,14 +226,14 @@ function getControlProps({
     ...keepOwnAccessibleName({ 'aria-label': ariaLabel }),
     ...deprecatedErrorAria(Boolean(error)),
     'aria-describedby': describedBy || undefined,
-    'aria-busy': loading || undefined,
   };
 }
 
 type ControlProps = ReturnType<typeof getControlProps>;
 
+// An icon-only value is a glyph on both ends, so both take the Button recipe's glyph-side inset.
 function triggerClassName({ iconOnlyValue, className }: { iconOnlyValue: boolean; className?: string }) {
-  return cn(iconOnlyValue && 'w-auto px-2.5', className);
+  return cn(iconOnlyValue && 'w-auto px-[calc(var(--control-px)-2px-var(--control-border,0px))]', className);
 }
 
 /** An option row's content: start slot, label over description, end slot. */
@@ -574,10 +570,7 @@ function MultipleCombobox({
  * custom non-text placeholders) it keeps a compact trigger with the search inside the popup. For anything
  * these props don't cover (groups, rich items), compose the parts directly (`ComboboxRoot`, ...).
  */
-export function Combobox(incoming: ComboboxProps) {
-  const props: ComboboxProps = incoming.isLoading
-    ? { ...incoming, options: [], disabled: true, placeholder: 'Loading…' }
-    : incoming;
+export function Combobox(props: ComboboxProps) {
   const field = useFieldAriaIds();
   const generatedName = React.useId();
   const multiple = isMultipleCombobox(props);
@@ -599,7 +592,6 @@ export function Combobox(incoming: ComboboxProps) {
     multiple,
     error: props.error,
     errorName,
-    loading: incoming.isLoading,
   });
 
   const root = isMultipleCombobox(props) ? (

@@ -18,7 +18,7 @@ import {
   PlanTitle,
 } from '@/ds/components/ai/plan';
 import { Button } from '@/ds/components/Button';
-import { SkeletonRows } from '@/ds/components/Skeleton';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { Textarea } from '@/ds/components/Textarea';
 import { Txt } from '@/ds/components/Txt';
 import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
@@ -130,12 +130,12 @@ function SubmittedPlanCard({ plan }: { plan: SubmittedPlan }) {
             <PlanExpandButton variant="ghost" />
           </div>
           {plan.feedback ? (
-            <div className="mt-5 space-y-3">
-              <div role="separator" aria-orientation="horizontal" className="-mx-5 h-px bg-border/40" />
-              <Txt as="p" variant="label" tone="muted" className="pt-1">
+            <div className="mt-4 space-y-3">
+              <div role="separator" aria-orientation="horizontal" className="-mx-4 h-px bg-border/40" />
+              <Txt as="p" variant="label" tone="muted">
                 Requested changes
               </Txt>
-              <Txt as="p" variant="body-sm" tone="ink" className="whitespace-pre-wrap">
+              <Txt as="p" variant="body-sm" tone="ink" wrap="pre">
                 {plan.feedback}
               </Txt>
             </div>
@@ -188,7 +188,11 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
         </PlanIntro>
         <PlanMain>
           {isLoading ? (
-            <SkeletonRows label="Loading submitted plan" className="gap-3" rowClassName="h-4 w-4/5" />
+            <div className="space-y-3" aria-label="Loading submitted plan">
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-4/5" />
+              <Skeleton className="h-4 w-2/3" />
+            </div>
           ) : null}
           {isError ? (
             <Txt as="p" variant="caption" tone="muted">
@@ -208,7 +212,7 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="shrink-0 whitespace-nowrap"
+                  className="shrink-0"
                   aria-label="Reject the plan"
                   disabled={controlsDisabled}
                   onClick={() => resume('rejected')}
@@ -220,7 +224,7 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="shrink-0 whitespace-nowrap"
+                  className="shrink-0"
                   aria-expanded={isRequestingChanges}
                   disabled={controlsDisabled}
                   onClick={() => setIsRequestingChanges(true)}
@@ -233,7 +237,7 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
                   size="sm"
                   variant="primary"
                   aria-label="Approve the plan"
-                  className="shrink-0 whitespace-nowrap"
+                  className="shrink-0"
                   disabled={controlsDisabled}
                   onClick={() => resume('approved')}
                 >
@@ -244,13 +248,13 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
           </div>
           {isRequestingChanges ? (
             <form
-              className="mt-5 space-y-3"
+              className="mt-4 space-y-3"
               onSubmit={event => {
                 event.preventDefault();
                 if (trimmedFeedback) resume('rejected', trimmedFeedback);
               }}
             >
-              <div role="separator" aria-orientation="horizontal" className="-mx-5 h-px bg-border/40" />
+              <div role="separator" aria-orientation="horizontal" className="-mx-4 h-px bg-border/40" />
               <Textarea
                 aria-label="Requested changes"
                 placeholder="Describe what should change in the plan"

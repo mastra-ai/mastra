@@ -89,8 +89,6 @@ function renderAgentBuilderRoute(initialEntry: string, basename?: string) {
             path: 'agents/create',
             element: <div>Create agent</div>,
           },
-          { path: 'agents/:id/edit', element: <div>Agent editor</div> },
-          { path: 'skills/:id/view', element: <div>Skill page</div> },
         ],
       },
     ],
@@ -171,40 +169,5 @@ describe('AgentBuilderRootLayout', () => {
     renderAgentBuilderRoute('/agent-builder/agents');
 
     expect(await screen.findByText('Failed to load Agent Builder configuration.')).toBeTruthy();
-  });
-
-  describe('while the auth check is pending', () => {
-    const pendingAuth = () =>
-      server.use(
-        http.get(`${BASE_URL}/api/auth/capabilities`, () => new Promise<never>(() => {})),
-        builderHandler(builderFullySetUp),
-      );
-
-    it('draws the builder sidebar and a list skeleton on a list page', async () => {
-      pendingAuth();
-      renderAgentBuilderRoute('/agent-builder/agents');
-
-      const status = await screen.findByRole('status', { name: 'Loading agent builder' });
-      expect(status.textContent).toContain('Mastra Studio');
-      expect(status.textContent).toContain('My agents');
-      expect(screen.queryByText('Agent builder home')).toBeNull();
-    });
-
-    it("draws the agent page's skeleton on an agent's edit page", async () => {
-      pendingAuth();
-      renderAgentBuilderRoute('/agent-builder/agents/agent-1/edit');
-
-      const status = await screen.findByRole('status', { name: 'Loading agent' });
-      expect(status.textContent).toContain('Agent list');
-      expect(screen.queryByRole('status', { name: 'Loading agent builder' })).toBeNull();
-    });
-
-    it("draws the skill page's skeleton on a skill page", async () => {
-      pendingAuth();
-      renderAgentBuilderRoute('/agent-builder/skills/skill-1/view');
-
-      expect(await screen.findByRole('status', { name: 'Loading skill' })).not.toBeNull();
-      expect(screen.getByRole('button', { name: 'Skills list' })).not.toBeNull();
-    });
   });
 });

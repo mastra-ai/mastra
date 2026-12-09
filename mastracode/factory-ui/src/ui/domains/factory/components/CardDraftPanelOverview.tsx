@@ -1,5 +1,5 @@
 import type { WorkItem } from '@mastra/client-js';
-import { CardDraftOverview, CardDraftOverviewSkeleton } from '@mastra/playground-ui/domains/factory/card-session';
+import { CardDraftOverview } from '@mastra/playground-ui/domains/factory/card-session';
 import type { CardDraftBoards } from '@mastra/playground-ui/domains/factory/card-session';
 import { useWorkItemSessionRepositoryQuery } from '@mastra/react/hooks/factory';
 
@@ -19,7 +19,7 @@ export function CardDraftPanelOverview({
 }) {
   const factory = useFactoryQuery(factoryId);
   const lookup = useWorkItemSessionRepositoryQuery(factoryId, item);
-  if (factory.isPending || lookup.isPending) return <CardDraftOverviewSkeleton />;
+  if (factory.isPending || lookup.isPending) return <CardDraftOverview.Skeleton />;
 
   // A lookup for an earlier version of the card is not this card's repository; the start ignores it too.
   const resolved = !lookup.isPlaceholderData && lookup.data?.status === 'resolved' ? lookup.data : undefined;

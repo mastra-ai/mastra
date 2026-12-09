@@ -1,13 +1,14 @@
 import { Fragment } from 'react';
 import type { ReactNode } from 'react';
 
+import { SkeletonRows } from '../board/skeleton-rows';
 import { SettingsSubsection } from '../preferences/settings-subsection';
 
 import { useFactorySettingsSlice } from './factory-settings-host';
 import type { IntakeSourceListing } from './intake-source-listing';
 
 import { Button } from '@/ds/components/Button';
-import { Skeleton, SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
+import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
@@ -45,11 +46,11 @@ function IntakeSkeleton() {
       <SkeletonRows label="Loading intake sources" rows={4} className="gap-3">
         <SettingsContainer aria-hidden>
           <SettingsItem
-            media={<Skeleton className="size-avatar-md shrink-0 rounded-lg" />}
-            title={<SkeletonText line="text-label" className="w-24" />}
-            description={<SkeletonText line="text-caption" className="w-48 max-w-full" />}
+            media={<Skeleton shape="box" className="size-avatar-md shrink-0" />}
+            title={<SkeletonText line="label" className="w-24" />}
+            description={<SkeletonText line="caption" className="w-48 max-w-full" />}
           >
-            <Skeleton className="h-control-sm w-24 rounded-full" />
+            <Skeleton shape="pill" className="h-control-sm w-24" />
           </SettingsItem>
         </SettingsContainer>
       </SkeletonRows>

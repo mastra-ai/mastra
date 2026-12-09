@@ -1,10 +1,6 @@
-import type { DatasetExperiment } from '@mastra/client-js';
 import type { ExperimentListMetrics } from '@mastra/react/hooks/experiments';
-import { getExperimentDisplayName } from '../utils/experiment-display-name';
 import { formatCostValue, totalTokens } from './comparison/comparison-metric-format';
 import { ExperimentMetricCell } from './experiment-metric-cell';
-import { DataList } from '@/ds/components/DataList';
-import { SkeletonText } from '@/ds/components/Skeleton';
 import { formatCompactNumber } from '@/utils/cost';
 import { formatDuration } from '@/utils/duration';
 
@@ -26,19 +22,4 @@ export function ExperimentUsageCells({ metrics }: ExperimentUsageCellsProps) {
       />
     </>
   );
-}
-
-/** The usage cells while the host loads the experiments' metrics: one status for the row's three cells. */
-export function ExperimentUsageCellsSkeleton({ experiment }: { experiment: DatasetExperiment }) {
-  const label = `Loading usage for ${getExperimentDisplayName(experiment)}`;
-  return [label, undefined, undefined].map((ariaLabel, index) => (
-    <DataList.Cell
-      key={index}
-      role={ariaLabel && 'status'}
-      aria-label={ariaLabel}
-      aria-hidden={!ariaLabel || undefined}
-    >
-      <SkeletonText className="mx-auto w-10" />
-    </DataList.Cell>
-  ));
 }

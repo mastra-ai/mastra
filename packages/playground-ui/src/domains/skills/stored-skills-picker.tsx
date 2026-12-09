@@ -1,7 +1,6 @@
 import { Button } from '@/ds/components/Button';
 import { Checkbox } from '@/ds/components/Checkbox';
 import { Field, FieldLabel } from '@/ds/components/Field';
-import { Skeleton, SkeletonRows, SkeletonText } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
 
@@ -38,15 +37,11 @@ export function StoredSkillsPicker({
   return (
     <div className="h-full min-h-0 overflow-y-auto py-2">
       {isLoading ? (
-        <SkeletonRows label="Loading skills" className="gap-0">
-          <div aria-hidden className="flex items-start gap-3 p-4">
-            <Skeleton className="mt-0.5 size-4 shrink-0" />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <SkeletonText line="text-column" className="h-3 w-32" />
-              <SkeletonText line="text-meta" className="h-2.5 w-48" />
-            </div>
-          </div>
-        </SkeletonRows>
+        <div role="status" className="flex items-center justify-center py-8">
+          <Txt variant="caption" tone="muted">
+            Loading skills…
+          </Txt>
+        </div>
       ) : availableSkills.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 py-8">
           <Txt variant="caption" tone="muted">
@@ -63,22 +58,32 @@ export function StoredSkillsPicker({
           {availableSkills.map(skill => (
             <li key={skill.id} className="flex items-start hover:bg-fill-subtle">
               <Field disabled={disabled} className="min-w-0 flex-1">
-                <FieldLabel className="flex shrink items-start gap-3 p-4">
-                  <span className="mt-0.5 flex">
-                    <Checkbox
-                      checked={selected.has(skill.id)}
-                      onCheckedChange={next => (next === true ? onAttach(skill.id) : onRemove(skill.id))}
-                    />
-                  </span>
-                  <span className="flex min-w-0 flex-col">
-                    <Txt as="span" variant="column" tone="ink">
-                      {skill.name}
-                    </Txt>
-                    {skill.description && (
-                      <Txt as="span" variant="meta" tone="muted" className="mt-0.5 truncate" title={skill.description}>
-                        {skill.description}
+                <FieldLabel className="shrink">
+                  {/* The whole padded row is the label, so a click anywhere on it toggles the skill. */}
+                  <span className="flex min-w-0 flex-1 items-start gap-3 p-4">
+                    <span className="mt-0.5 flex">
+                      <Checkbox
+                        checked={selected.has(skill.id)}
+                        onCheckedChange={next => (next === true ? onAttach(skill.id) : onRemove(skill.id))}
+                      />
+                    </span>
+                    <span className="flex min-w-0 flex-col">
+                      <Txt as="span" variant="column" tone="ink">
+                        {skill.name}
                       </Txt>
-                    )}
+                      {skill.description && (
+                        <Txt
+                          as="span"
+                          variant="meta"
+                          tone="muted"
+                          truncate
+                          className="mt-0.5"
+                          title={skill.description}
+                        >
+                          {skill.description}
+                        </Txt>
+                      )}
+                    </span>
                   </span>
                 </FieldLabel>
               </Field>

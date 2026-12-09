@@ -1,8 +1,4 @@
-import {
-  buildComparisonRows,
-  ExperimentsComparison,
-  ExperimentsComparisonSkeleton,
-} from '@mastra/playground-ui/domains/experiments';
+import { buildComparisonRows, ExperimentsComparison } from '@mastra/playground-ui/domains/experiments';
 import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
 import {
   useAllDatasetExperimentResultsQueries,
@@ -62,8 +58,7 @@ export function StudioExperimentsComparison({
     supportsMetrics,
   });
 
-  if (isPending || isExperimentsLoading)
-    return <ExperimentsComparisonSkeleton experimentIds={experimentIds} onSetBaseline={onSetBaseline} />;
+  if (isPending || isExperimentsLoading) return <ExperimentsComparison.Skeleton />;
   if (error && !comparison) return <ExperimentsComparison.Error error={error} />;
   if (!comparison || comparison.items.length === 0) return <ExperimentsComparison.Empty />;
 

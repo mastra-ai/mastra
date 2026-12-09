@@ -88,7 +88,7 @@ describe('LogsListView paging footer', () => {
     it('shows no loading line', () => {
       renderList(<LogsListView.NextPage setEndOfListElement={vi.fn()} />);
 
-      expect(screen.queryByRole('status', { name: 'Loading more' })).toBeNull();
+      expect(screen.queryByText('Loading more data...')).toBeNull();
     });
   });
 
@@ -96,7 +96,7 @@ describe('LogsListView paging footer', () => {
     it('shows that more logs are loading under the rows', () => {
       renderList(<LogsListView.LoadingMore setEndOfListElement={vi.fn()} />);
 
-      const loading = screen.getByRole('status', { name: 'Loading more' });
+      const loading = screen.getByText('Loading more data...');
       expect(row(2).compareDocumentPosition(loading)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     });
   });

@@ -1,5 +1,6 @@
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -21,11 +22,11 @@ export function ToolkitList({ providerId, selectedToolkit, onSelectToolkit, sele
 
   if (isLoading) {
     return (
-      <SkeletonRows label="Loading toolkits" rows={6} className="gap-0.5 p-3">
-        <div aria-hidden className="px-3 py-2">
-          <SkeletonText line="text-column" className="w-24" />
-        </div>
-      </SkeletonRows>
+      <div className="flex flex-col gap-1 p-3">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <Skeleton key={i} className="h-8 w-full" />
+        ))}
+      </div>
     );
   }
 
@@ -63,13 +64,11 @@ export function ToolkitList({ providerId, selectedToolkit, onSelectToolkit, sele
             Selected
           </Txt>
           {selectedCount > 0 && (
-            <Txt
-              as="span"
-              variant="meta"
-              className="min-w-[1.25rem] rounded-full bg-card px-1.5 py-0.5 text-center tabular-nums"
-            >
-              {selectedCount}
-            </Txt>
+            <Badge size="sm">
+              <Txt as="span" variant="meta" numeric>
+                {selectedCount}
+              </Txt>
+            </Badge>
           )}
         </button>
 

@@ -1,10 +1,11 @@
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
-import { FileTreeRowsSkeleton } from '@mastra/playground-ui/domains/factory';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import type { ReactNode } from 'react';
 
 import type { WorkspaceChangeStatus } from '@internal/factory-contract';
+import { SkeletonRows } from '../../../../ui/SkeletonRows';
 import { ChangeStatusLetter } from '../changes/ChangeStatusLetter';
 import { WakeSandbox } from '../WakeSandbox';
 import { getFileIcon } from './file-icons';
@@ -48,7 +49,14 @@ const resultRowClass = 'flex h-7 w-full min-w-0 shrink-0 items-center gap-1.5 ro
 export function FileFinderResults({ workspacePath, finder, changes }: FileFinderResultsProps) {
   const { index, found, active, setActive } = finder;
   if (index.isLoading || (index.isFetching && found.total === 0)) {
-    return <FileTreeRowsSkeleton label="Indexing files" />;
+    return (
+      <SkeletonRows label="Indexing files" rows={8} className="gap-0 p-1.5">
+        <div aria-hidden className={resultRowClass}>
+          <Skeleton className="size-icon-sm shrink-0 rounded-sm motion-reduce:before:animate-none" />
+          <Skeleton className="h-3 w-1/2 motion-reduce:before:animate-none" />
+        </div>
+      </SkeletonRows>
+    );
   }
   if (index.error) {
     return (
@@ -62,7 +70,7 @@ export function FileFinderResults({ workspacePath, finder, changes }: FileFinder
   if (index.data && !index.data.available) {
     return (
       <Centered>
-        <WakeSandbox workspacePath={workspacePath} />
+        <WakeSandbox workspacePath={workspacePath} reason={index.data.reason} />
       </Centered>
     );
   }

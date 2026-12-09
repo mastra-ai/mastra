@@ -1,7 +1,8 @@
 import { DatasetPickerIncomplete } from '../dataset-picker-incomplete';
 import { DatasetPickerLoadError } from '../dataset-picker-load-error';
 import { AddDatasetItemDialogRoot } from './add-dataset-item-dialog-root';
-import { DatasetPicker, DatasetPickerSkeleton } from './dataset-picker';
+import { DatasetPicker } from './dataset-picker';
+import { DatasetPickerSkeleton } from './dataset-picker-skeleton';
 
 /**
  * Add an item to a dataset in three steps: the input and its expected answer, tool mocks, then the request

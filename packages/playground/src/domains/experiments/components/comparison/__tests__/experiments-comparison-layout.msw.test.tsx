@@ -159,9 +159,7 @@ describe('experiments comparison table', () => {
     it('keeps each experiment title in the column header, apart from its summary', async () => {
       renderComparison();
 
-      // The skeleton shows the column badges first; the title button comes with the experiment.
-      await screen.findByRole('button', { name: BASELINE_ID });
-      const baseline = screen.getByRole('columnheader', { name: 'Baseline' });
+      const baseline = await screen.findByRole('columnheader', { name: 'Baseline' });
       expect(within(baseline).getByRole('button', { name: BASELINE_ID })).toBeTruthy();
       expect(within(baseline).queryByRole('region', { name: 'Summary' })).toBeNull();
       expect(within(await findSummaryOf('Baseline')).getByRole('region', { name: 'Summary' })).toBeTruthy();

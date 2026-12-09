@@ -113,7 +113,8 @@ describe('durable tool-call-resumed chunk (#24280)', () => {
     const wrapped = createEventedAgent({ agent, pubsub });
     new Mastra({ agents: { wrapped }, storage, logger: false });
     const first = await wrapped.stream('go', { maxSteps: 3, closeOnSuspend: true });
-    await drain(first);
+    // The suspension is not shown until it is saved, so the first stream only ends once persistence is released.
+    const firstDrained = drain(first);
     await persistenceBlocked;
     const reads = (['getWorkflowRunById', 'loadWorkflowRunHeader', 'loadWorkflowRun'] as const).map(method =>
       vi.spyOn(workflows, method),
@@ -131,6 +132,7 @@ describe('durable tool-call-resumed chunk (#24280)', () => {
       releasePersistence();
       for (const spy of [...reads, ...stateSpies]) spy.mockRestore();
     }
+    await firstDrained;
     const resumed = await resuming;
     await drain(resumed);
     expect((await resumed.output.toolCalls).map(call => call.payload.toolCallId)).toEqual(['tc-1']);

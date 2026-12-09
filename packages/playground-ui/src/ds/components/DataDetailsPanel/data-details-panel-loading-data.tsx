@@ -1,7 +1,14 @@
-import { DataPanelLoadingData } from '@/ds/components/DataPanel/data-panel-loading-data';
-import type { DataPanelLoadingDataProps } from '@/ds/components/DataPanel/data-panel-loading-data';
+import type { ReactNode } from 'react';
+import { Spinner } from '@/ds/components/Spinner';
 
-/** @deprecated Use `DataPanel.LoadingData`. Kept with its old "Loading..." caption for existing callers. */
-export function DataDetailsPanelLoadingData({ children }: DataPanelLoadingDataProps) {
-  return <DataPanelLoadingData>{children ?? 'Loading...'}</DataPanelLoadingData>;
+export interface DataDetailsPanelLoadingDataProps {
+  children?: ReactNode;
+}
+
+export function DataDetailsPanelLoadingData({ children }: DataDetailsPanelLoadingDataProps) {
+  return (
+    <div className="flex items-center justify-center gap-2 px-4 py-6 text-caption text-muted-foreground">
+      <Spinner size="sm" variant="pulse" tone="muted" /> {children ?? 'Loading...'}
+    </div>
+  );
 }

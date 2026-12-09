@@ -43,7 +43,6 @@ export function RoutePermissionsGate({ children, baseUrl }: RoutePermissionsGate
   const { patterns, isLoading, error } = usePermissionPatterns();
 
   if (isLoading) {
-    // oxlint-disable-next-line playground-ui/no-adhoc-loading -- the app's boot loader; drawing the shell instead is parked app-shell work
     return <BrandLoader fill="screen" />;
   }
 

@@ -16,12 +16,16 @@ export function movesGraphPhases(
     ...(board?.phases.map(phase => phase.id) ?? []),
     ...new Set(history.map(entry => entry.stage).filter(stage => !onBoard.has(stage))),
   ];
-  return stages.map(stage => ({
-    id: stage,
-    name: phaseLabel(board, stage),
-    kind: boardPhaseIconKind(board, stage),
-    working: phaseOf(board, stage)?.kind === 'working',
-  }));
+  return stages.map(stage => {
+    const kind = phaseOf(board, stage)?.kind;
+    return {
+      id: stage,
+      name: phaseLabel(board, stage),
+      kind: boardPhaseIconKind(board, stage),
+      working: kind === 'working',
+      terminal: kind === 'terminal',
+    };
+  });
 }
 
 export function cardMovesGraph(

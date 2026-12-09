@@ -193,7 +193,7 @@ describe('Knowledge host page writes', () => {
 
     await knowledge.upsertPage({ scope: 'docs:acme', path: 'guides/install', name: 'Install' });
     await expect(knowledge.removePage({ scope: 'docs:acme', path: 'guides' })).rejects.toThrow(
-      '"docs:acme#guides" has child pages; remove them first.',
+      '"docs:acme#guides" has child pages: 2 pages with it. To delete them all, pass withChildren: true and expectedPages: 2.',
     );
   });
 

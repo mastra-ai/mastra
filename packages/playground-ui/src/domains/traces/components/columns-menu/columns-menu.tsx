@@ -1,9 +1,7 @@
 import { memo } from 'react';
 import { TRACE_COLUMN_CATALOGS } from '../../trace-list-columns';
 import type { TraceColumnPreferences, TraceColumnScope } from '../../trace-list-columns';
-import { TraceColumnsMenu } from '../trace-columns-menu';
-import { DropdownMenu } from '@/ds/components/DropdownMenu';
-import { IconColumns3 } from '@/ds/icons/central/IconColumns3';
+import { TraceColumnsMenu, TraceColumnsMenuSkeleton } from '../trace-columns-menu';
 
 export type ColumnsMenuScope = TraceColumnScope;
 
@@ -61,11 +59,5 @@ export const ColumnsMenu = memo(function ColumnsMenu({ scope, value, onChange, s
 
 /** The "Columns" button in place, inert, while the host learns what the store offers. */
 export function ColumnsMenuSkeleton() {
-  return (
-    <DropdownMenu>
-      <DropdownMenu.Trigger disabled size="icon-sm" tooltip="Columns">
-        <IconColumns3 aria-hidden />
-      </DropdownMenu.Trigger>
-    </DropdownMenu>
-  );
+  return <TraceColumnsMenuSkeleton />;
 }

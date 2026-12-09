@@ -81,14 +81,14 @@ describe('ComposerModelSettings', () => {
     renderSettings();
     await openPopover();
 
-    expect(await screen.findByRole('status', { name: 'Loading model settings' })).not.toBeNull();
+    expect(await screen.findByTestId('composer-model-settings-skeleton')).not.toBeNull();
 
     await act(async () => {
       resolveAgent?.();
     });
 
     await waitFor(() => {
-      expect(screen.queryByRole('status', { name: 'Loading model settings' })).toBeNull();
+      expect(screen.queryByTestId('composer-model-settings-skeleton')).toBeNull();
     });
   });
 

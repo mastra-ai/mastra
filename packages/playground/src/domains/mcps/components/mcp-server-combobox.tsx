@@ -64,12 +64,11 @@ export function MCPServerCombobox({
       options={mcpServerOptions}
       value={value}
       onValueChange={handleValueChange}
-      placeholder={placeholder}
-      isLoading={isLoading}
+      placeholder={isLoading ? 'Loading MCP servers...' : placeholder}
       searchPlaceholder={searchPlaceholder}
       emptyText={emptyText}
       className={className}
-      disabled={disabled || isError}
+      disabled={disabled || isLoading || isError}
       variant={variant}
       size={size}
       popupWidth={popupWidth}

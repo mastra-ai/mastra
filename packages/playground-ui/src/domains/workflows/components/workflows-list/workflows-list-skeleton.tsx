@@ -1,0 +1,20 @@
+import { WorkflowsListHeader } from './workflows-list-header';
+import { WorkflowsListRoot } from './workflows-list-root';
+import type { WorkflowsListProps } from './workflows-list-root';
+import { DataList } from '@/ds/components/DataList';
+
+export type WorkflowsListSkeletonProps = Pick<WorkflowsListProps, 'sort' | 'onSortChange'>;
+
+const NO_WORKFLOWS = {};
+
+/** The list's place while the host loads the workflows: the real header over loading rows. */
+export function WorkflowsListSkeleton({ sort, onSortChange }: WorkflowsListSkeletonProps) {
+  return (
+    <div className="h-full min-h-0">
+      <WorkflowsListRoot workflows={NO_WORKFLOWS} sort={sort} onSortChange={onSortChange}>
+        <WorkflowsListHeader />
+        <DataList.LoadingRows label="Loading workflows" />
+      </WorkflowsListRoot>
+    </div>
+  );
+}

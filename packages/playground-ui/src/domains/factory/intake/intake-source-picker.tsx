@@ -15,6 +15,7 @@ import {
 } from '@/ds/components/Drawer';
 import { Metadata } from '@/ds/components/Metadata';
 import { SearchInput } from '@/ds/components/SearchInput';
+import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowRotateCounterClockwise } from '@/ds/icons/central/IconArrowRotateCounterClockwise';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
@@ -100,21 +101,21 @@ function SourceItemSummary({
         </span>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        <Txt as="span" variant="caption" className="wrap-anywhere">
+        <Txt as="span" variant="caption" wrap="anywhere">
           <Metadata>
             {item.detail && <Metadata.Item>{item.detail}</Metadata.Item>}
             <Metadata.Item>{item.label}</Metadata.Item>
           </Metadata>
         </Txt>
         {context.some(Boolean) && (
-          <Txt as="p" variant="meta" tone="muted" className="wrap-anywhere">
+          <Txt as="p" variant="meta" tone="muted" wrap="anywhere">
             <Metadata>
               {context.map((entry, position) => entry && <Metadata.Item key={position}>{entry}</Metadata.Item>)}
             </Metadata>
           </Txt>
         )}
         {description && (
-          <Txt as="p" variant="meta" tone="muted" className="wrap-anywhere">
+          <Txt as="p" variant="meta" tone="muted" wrap="anywhere">
             {description}
           </Txt>
         )}
@@ -125,9 +126,12 @@ function SourceItemSummary({
 
 function SavingStatus({ label }: { label: string }) {
   return (
-    <Txt as="span" variant="caption" tone="muted" role="status" aria-label={`Saving ${label} selection`}>
-      Saving…
-    </Txt>
+    <span className="flex items-center gap-2">
+      <Spinner size="sm" aria-label={`Saving ${label} selection`} />
+      <Txt as="span" variant="caption" tone="muted" aria-hidden>
+        Saving…
+      </Txt>
+    </span>
   );
 }
 
@@ -209,7 +213,7 @@ export function SourcePicker(props: SourcePickerProps) {
         </div>
         {!open && error && (
           <div className="flex items-center gap-2 pt-2">
-            <Txt as="p" variant="caption" tone="muted" role="alert" className="min-w-0 flex-1 wrap-anywhere">
+            <Txt as="p" variant="caption" tone="muted" role="alert" wrap="anywhere" className="min-w-0 flex-1">
               {error}
             </Txt>
             {onRetry && (
@@ -255,7 +259,7 @@ function SourcePickerDrawer({
   const focusSearch = () => searchInput.current?.focus();
 
   return (
-    <DrawerContent initialFocus={searchInput} finalFocus={trigger} className="overflow-hidden">
+    <DrawerContent initialFocus={searchInput} finalFocus={trigger}>
       <DrawerHeader className="shrink-0">
         <DrawerTitle>{addLabel}</DrawerTitle>
         <div className="mt-3">
@@ -269,7 +273,7 @@ function SourcePickerDrawer({
           />
         </div>
       </DrawerHeader>
-      <DrawerBody className="min-h-0 overflow-x-hidden overflow-y-auto">
+      <DrawerBody>
         {error ? (
           <SettingsRow label={label} description={error}>
             {onRetry && (
@@ -379,7 +383,7 @@ function SourcePickerDrawer({
 
 function SectionHeading({ id, children }: { id?: string; children: ReactNode }) {
   return (
-    <Txt as="h3" id={id} variant="meta" tone="muted" className="m-0 px-4 pt-4 pb-1">
+    <Txt as="h3" id={id} variant="meta" tone="muted" className="mx-4 mt-4 mb-1">
       {children}
     </Txt>
   );

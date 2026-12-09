@@ -1,5 +1,5 @@
 import type { WorkflowRunStatus } from '@mastra/core/workflows';
-import { statusDotClass } from '@mastra/playground-ui/components/StatusIndicators';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconCircleBanSign } from '@mastra/playground-ui/icons/central/IconCircleBanSign';
@@ -37,7 +37,7 @@ function getStatusVisual(status: WorkflowRunStatus): { icon: React.ReactNode; co
     case 'failed':
       return { icon: <IconCrossMedium className="size-icon-sm" />, color: 'text-destructive-foreground' };
     case 'running':
-      return { icon: <span className={statusDotClass({ tone: 'progress' })} />, color: 'text-muted-foreground' };
+      return { icon: <Spinner />, color: 'text-muted-foreground' };
     case 'suspended':
       return { icon: <IconPause className="size-icon-sm" />, color: 'text-info-indicator' };
     case 'canceled':

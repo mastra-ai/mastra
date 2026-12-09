@@ -2,7 +2,7 @@ import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Checkbox } from '@mastra/playground-ui/components/Checkbox';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
-import { SkeletonRows, SkeletonText } from '@mastra/playground-ui/components/Skeleton';
+import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { useProviderTools } from '@mastra/react/hooks/tool-providers';
@@ -37,7 +37,7 @@ export function ToolList({ providerId, toolkit, selectedIds, onToggle }: ToolLis
 
   return (
     <div className="grid h-full grid-rows-[auto_1fr] overflow-hidden">
-      <div className="border-b border-border px-3 py-2.5">
+      <div className="border-b border-border p-3">
         <SearchInput
           label="Search tools"
           size="sm"
@@ -53,12 +53,12 @@ export function ToolList({ providerId, toolkit, selectedIds, onToggle }: ToolLis
       <ScrollArea className="h-full">
         <div className="flex flex-col gap-1 p-3">
           {isLoading ? (
-            <SkeletonRows label="Loading tools" rows={8} className="gap-1">
-              <div aria-hidden className="flex flex-col gap-1 px-3 py-2.5">
-                <SkeletonText line="text-column" className="w-1/3" />
-                <SkeletonText line="text-caption" className="w-2/3" />
+            Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="flex flex-col gap-1.5 p-3">
+                <Skeleton className="h-4 w-1/3" />
+                <Skeleton className="h-3 w-2/3" />
               </div>
-            </SkeletonRows>
+            ))
           ) : tools.length === 0 ? (
             <div className="flex items-center justify-center py-8">
               <Txt variant="caption" tone="muted">
@@ -88,7 +88,7 @@ export function ToolList({ providerId, toolkit, selectedIds, onToggle }: ToolLis
                       : undefined
                   }
                   className={cn(
-                    'flex items-start gap-3 rounded-md state-layer px-3 py-2.5',
+                    'flex items-start gap-3 rounded-md state-layer p-3',
                     onToggle && 'cursor-pointer',
                     isSelected && 'bg-fill-hover',
                   )}
@@ -111,7 +111,7 @@ export function ToolList({ providerId, toolkit, selectedIds, onToggle }: ToolLis
                       {toolkit === undefined && tool.toolkit && <Badge>{tool.toolkit}</Badge>}
                     </div>
                     {tool.description && (
-                      <Txt variant="caption" tone="muted" className="line-clamp-2">
+                      <Txt variant="caption" tone="muted" lines={2}>
                         {tool.description}
                       </Txt>
                     )}

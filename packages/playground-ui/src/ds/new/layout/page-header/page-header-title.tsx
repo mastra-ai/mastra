@@ -1,6 +1,5 @@
 import type { ComponentPropsWithoutRef } from 'react';
 
-import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/lib/utils';
 
@@ -15,10 +14,14 @@ export function PageHeaderTitle({ children, className, isLoading, ...props }: Pa
       variant="heading"
       tone="ink"
       data-slot="page-header-title"
-      className={cn('flex min-w-0 items-center gap-2 wrap-anywhere', className)}
+      className={cn(
+        'flex min-w-0 items-center gap-2 wrap-anywhere',
+        isLoading && 'w-60 max-w-1/2 animate-pulse rounded-md bg-fill',
+        className,
+      )}
       {...props}
     >
-      {isLoading ? <SkeletonText line="" className="h-4 w-60 max-w-full" /> : children}
+      {isLoading ? <>&nbsp;</> : children}
     </Txt>
   );
 }

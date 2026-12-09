@@ -1,7 +1,7 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { CodeEditor, languageForPath } from '@mastra/playground-ui/components/CodeEditor';
 import { Input } from '@mastra/playground-ui/components/Input';
-import { SkeletonRows } from '@mastra/playground-ui/components/Skeleton';
+import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { Suspense } from 'react';
 
@@ -104,16 +104,7 @@ function SkillFileRow({
         )}
       </div>
       {/* Highlighting for some languages loads on demand; only this editor waits for it. */}
-      <Suspense
-        fallback={
-          <SkeletonRows
-            label="Loading editor"
-            rows={3}
-            rowClassName="h-3.5"
-            widths={['w-1/2', 'w-5/6', 'w-2/3', 'w-3/4']}
-          />
-        }
-      >
+      <Suspense fallback={<Spinner size="sm" />}>
         <CodeEditor
           aria-label={`Contents of ${file.path}`}
           value={file.content}

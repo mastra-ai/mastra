@@ -34,7 +34,7 @@ export function ObservabilityLayout({ children }: { children: ReactNode }) {
       breadcrumbs={<PageBreadcrumbs crumbs={label ? [tracesCrumb, { id: current, label }] : [tracesCrumb]} />}
       viewSwitch={
         views.isLoading ? (
-          <TracesSpansSwitchSkeleton current={current} />
+          <TracesSpansSwitchSkeleton />
         ) : (
           views.showSwitch && (
             <TracesSpansSwitch current={current} views={views.views} onViewChange={view => navigate(`/${view}`)} />

@@ -40,7 +40,7 @@ export type { SetURLSearchParamsLike, UseDatasetItemsUrlStateResult } from './ho
 export { DatasetItemPanelProvider, useDatasetItemPanel } from './context/dataset-item-panel-context';
 export type { DatasetItemPanelContextValue, DatasetItemPanelProviderProps } from './context/dataset-item-panel-context';
 export { DatasetTagsEditor } from './components/dataset-detail/dataset-tags-editor';
-export { DatasetTagsEditorSkeleton } from './components/dataset-detail/dataset-tags-editor';
+export { DatasetTagsEditorSkeleton } from './components/dataset-detail/dataset-tags-editor-skeleton';
 export type { DatasetTagsEditorProps } from './components/dataset-detail/dataset-tags-editor';
 export { DatasetItems, DatasetItemsLayout, useDatasetItemsContext } from './components/items';
 export type {
@@ -67,7 +67,7 @@ export { DatasetPageLayout } from './components/dataset-detail/dataset-page-layo
 export type { DatasetPageLayoutProps } from './components/dataset-detail/dataset-page-layout';
 export { DatasetPageError } from './components/dataset-detail/dataset-page-error';
 export type { DatasetPageErrorProps } from './components/dataset-detail/dataset-page-error';
-export { DatasetHeaderActions, DatasetHeaderActionsSkeleton } from './components/dataset-detail/dataset-header-actions';
+export { DatasetHeaderActions } from './components/dataset-detail/dataset-header-actions';
 export type { DatasetHeaderActionsProps } from './components/dataset-detail/dataset-header-actions';
 export { DatasetBreadcrumbs } from './components/dataset-detail/dataset-breadcrumbs';
 export type {
@@ -79,7 +79,7 @@ export { CreateDatasetFromItemsDialog } from './components/create-dataset-from-i
 export type { CreateDatasetFromItemsDialogProps } from './components/create-dataset-from-items-dialog';
 export { AddItemsToDatasetDialog } from './components/add-items-to-dataset-dialog';
 export { AddItemsToDatasetDialogError } from './components/add-items-to-dataset-dialog-error';
-export { AddItemsToDatasetDialogSkeleton } from './components/add-items-to-dataset-dialog';
+export { AddItemsToDatasetDialogSkeleton } from './components/add-items-to-dataset-dialog-skeleton';
 export { DatasetPickerIncomplete } from './components/dataset-picker-incomplete';
 export type { DatasetPickerIncompleteProps } from './components/dataset-picker-incomplete';
 export { DatasetPickerLoadError } from './components/dataset-picker-load-error';
@@ -96,6 +96,6 @@ export { EditDatasetForm } from './components/edit-dataset-form';
 export type { EditDatasetChanges, EditDatasetFormProps } from './components/edit-dataset-form';
 export { ScorerSelector } from './components/experiment-trigger/scorer-selector';
 export { ScorerSelectorError } from './components/experiment-trigger/scorer-selector-error';
-export { ScorerSelectorSkeleton } from './components/experiment-trigger/scorer-selector';
+export { ScorerSelectorSkeleton } from './components/experiment-trigger/scorer-selector-skeleton';
 export type { ScorerSelectorErrorProps } from './components/experiment-trigger/scorer-selector-error';
 export type { ScorerSelectorProps } from './components/experiment-trigger/scorer-selector';

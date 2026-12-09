@@ -27,7 +27,7 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
                 <div key={index} className="flex h-8 w-80 shrink-0 items-center gap-2">
                   <Skeleton className="size-4 shrink-0" />
                   <Skeleton className="h-3.5 w-24" />
-                  <Skeleton className="h-6 w-12 rounded-full" />
+                  <Skeleton shape="pill" className="h-6 w-12" />
                 </div>
               ))}
             </div>
@@ -42,7 +42,7 @@ export function BoardLoadingSkeleton({ layout }: { layout: BoardLayout }) {
                   <Skeleton className="size-4 shrink-0" />
                   <Skeleton className="h-3.5 w-24" />
                   <Skeleton className="h-4 w-5" />
-                  <Skeleton className="ml-auto size-control-sm shrink-0 rounded-full" />
+                  <Skeleton shape="circle" className="ml-auto size-control-sm shrink-0" />
                 </div>
               )}
               <BoardItemsSkeleton label="Loading board items" layout={layout} />
@@ -61,17 +61,17 @@ export function BoardToolbarSkeleton() {
       views={
         <>
           <div className="flex items-center gap-1.5">
-            <Skeleton className="h-control-sm w-20 rounded-full" />
-            <Skeleton className="size-control-sm rounded-full" />
+            <Skeleton shape="pill" className="h-control-sm w-20" />
+            <Skeleton shape="circle" className="size-control-sm" />
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Skeleton className="h-control-sm w-13.5 rounded-full" />
-            <Skeleton className="size-control-sm rounded-full" />
+            <Skeleton shape="pill" className="h-control-sm w-13.5" />
+            <Skeleton shape="circle" className="size-control-sm" />
           </div>
         </>
       }
-      search={<Skeleton className="h-control-sm w-48 max-w-full flex-1 rounded-full max-sm:min-w-0" />}
-      aside={<Skeleton className="size-control-sm rounded-full" />}
+      search={<Skeleton shape="pill" className="h-control-sm w-48 max-w-full flex-1 max-sm:min-w-0" />}
+      aside={<Skeleton shape="circle" className="size-control-sm" />}
     />
   );
 }

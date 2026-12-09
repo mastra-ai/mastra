@@ -2,7 +2,8 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { OnDatasetCopyProgress } from '../../utils/dataset-item-copy';
-import { AddItemsToDatasetDialog, AddItemsToDatasetDialogSkeleton } from '../add-items-to-dataset-dialog';
+import { AddItemsToDatasetDialog } from '../add-items-to-dataset-dialog';
+import { AddItemsToDatasetDialogSkeleton } from '../add-items-to-dataset-dialog-skeleton';
 import { CreateDatasetFromItemsDialog } from '../create-dataset-from-items-dialog';
 import { DuplicateDatasetDialog } from '../duplicate-dataset-dialog';
 import { buildDataset } from './fixtures/datasets';
@@ -143,9 +144,7 @@ describe('AddItemsToDatasetDialog', () => {
     it('shows the dialog with a disabled picker', () => {
       renderWithProviders(<AddItemsToDatasetDialogSkeleton open onOpenChange={vi.fn()} />);
 
-      const picker = screen.getByRole('combobox');
-      expect(picker.getAttribute('aria-busy')).toBe('true');
-      expect(picker.hasAttribute('disabled') || picker.getAttribute('aria-disabled') === 'true').toBe(true);
+      expect(screen.getByText('Loading datasets...')).toBeTruthy();
     });
   });
 });

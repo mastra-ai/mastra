@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { LogViewLoadingRows } from './log-view-loading-rows';
 import { Button } from '@/ds/components/Button';
+import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 
 const PREFETCH_MARGIN = '100% 0px';
@@ -41,7 +41,7 @@ export function LogViewPageEdge({ children, onVisible, onHidden }: LogViewPageEd
   };
 
   return (
-    <div ref={observe} role="status" className="col-span-full grid min-h-6 grid-cols-subgrid items-center">
+    <div ref={observe} role="status" className="col-span-full flex min-h-6 items-center justify-center px-3">
       {children}
     </div>
   );
@@ -52,12 +52,12 @@ export interface LogViewPageLoadingProps {
   label: string;
 }
 
-/** The page edge while the next page loads: the same loading lines as the first load. */
+/** The spinner in the page edge while the next page loads. */
 export function LogViewPageLoading({ label }: LogViewPageLoadingProps) {
   return (
     <>
+      <Spinner size="sm" aria-hidden tone="muted" />
       <span className="sr-only">{label}</span>
-      <LogViewLoadingRows rows={3} />
     </>
   );
 }
@@ -72,7 +72,7 @@ export interface LogViewPageErrorProps {
 /** The page edge once the next page failed. The list asks for it again from Retry, or once the edge comes back into view. */
 export function LogViewPageError({ label, onRetry }: LogViewPageErrorProps) {
   return (
-    <span className="col-span-full flex items-center justify-center gap-2 px-3">
+    <span className="flex items-center gap-2">
       <Txt as="span" variant="body-sm" tone="muted">
         {label}
       </Txt>

@@ -1,4 +1,4 @@
-import { Skeleton, SkeletonText } from '@/ds/components/Skeleton';
+import { Skeleton } from '@/ds/components/Skeleton';
 import { cn } from '@/utils/cn';
 
 export interface TraceMessagesSkeletonProps {
@@ -8,6 +8,15 @@ export interface TraceMessagesSkeletonProps {
    * responses swap straight to content without a flash. Turn off when a parent skeleton already handles the delay.
    */
   delayed?: boolean;
+}
+
+/** One `text-body` line box (14px on a 20px line) holding a bar. */
+function BodyLine({ width }: { width: string }) {
+  return (
+    <div className="flex h-5 items-center">
+      <Skeleton className="h-3.5" style={{ width }} />
+    </div>
+  );
 }
 
 /**
@@ -27,14 +36,14 @@ export function TraceMessagesSkeleton({ className, delayed = true }: TraceMessag
       )}
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col">
-        <Skeleton className="mb-3 ml-auto h-[38px] w-[60%] max-w-[70%] rounded-xl" />
-        {['w-9/10', 'w-3/4', 'w-17/20', 'w-2/5'].map(width => (
-          <SkeletonText key={width} line="text-body" className={width} />
-        ))}
-        <Skeleton className="my-2.5 h-7 w-[55%] rounded-md" />
-        {['w-4/5', 'w-1/2'].map(width => (
-          <SkeletonText key={width} line="text-body" className={width} />
-        ))}
+        <Skeleton shape="card" className="mb-3 ml-auto h-[38px] w-[60%] max-w-[70%]" />
+        <BodyLine width="90%" />
+        <BodyLine width="75%" />
+        <BodyLine width="85%" />
+        <BodyLine width="40%" />
+        <Skeleton className="my-3 h-6 w-[55%]" />
+        <BodyLine width="80%" />
+        <BodyLine width="50%" />
       </div>
     </div>
   );

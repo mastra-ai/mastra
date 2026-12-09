@@ -1,4 +1,4 @@
-import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconFileArrowRightIn } from '@mastra/playground-ui/icons/central/IconFileArrowRightIn';
@@ -47,6 +47,10 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
 
+  if (isLoading) {
+    return <DataListSkeleton columns="auto 1fr auto auto auto auto auto auto" />;
+  }
+
   const sortFor = (key: ProcessorsSortKey) => (sort?.key === key ? sort.direction : undefined);
 
   return (
@@ -60,7 +64,7 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
           <DataList.TopCell>Name</DataList.TopCell>
         )}
         <DataList.TopCell>Description</DataList.TopCell>
-        <DataList.TopCellSmart long="Input" short="Input" tooltip="Contains input phase" className="text-center" />
+        <DataList.TopCellSmart long="Input" short="Input" tooltip="Contains input phase" align="center" />
         <DataList.TopCellSmart
           long="Input Step"
           short={
@@ -69,7 +73,7 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             </>
           }
           tooltip="Contains input step phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Step"
@@ -79,7 +83,7 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             </>
           }
           tooltip="Contains output step phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Stream"
@@ -89,7 +93,7 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             </>
           }
           tooltip="Contains output stream phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Result"
@@ -99,48 +103,47 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             </>
           }
           tooltip="Contains output result phase"
-          className="text-center"
+          align="center"
         />
         {onSortChange ? (
-          <DataList.SortableTopCell sortKey="agents" sort={sortFor('agents')} onSortChange={onSortChange} align="end">
+          <DataList.SortableTopCell
+            sortKey="agents"
+            sort={sortFor('agents')}
+            onSortChange={onSortChange}
+            align="center"
+          >
             Used by
           </DataList.SortableTopCell>
         ) : (
-          <DataList.TopCellSmart short="Used by" long="Used by Agents" className="text-center" />
+          <DataList.TopCellSmart short="Used by" long="Used by Agents" align="center" />
         )}
       </DataList.Top>
 
-      {isLoading ? (
-        <DataList.LoadingRows label="Loading processors" />
-      ) : (
-        <>
-          {filteredData.length === 0 && search ? <DataList.NoMatch message="No Processors match your search" /> : null}
+      {filteredData.length === 0 && search ? <DataList.NoMatch message="No Processors match your search" /> : null}
 
-          {filteredData.map((processor, index) => {
-            const name = truncateString(processor.name || processor.id, 50);
-            const description = truncateString(processor.description ?? '', 200);
-            const agentsCount = processor.agentIds?.length ?? 0;
-            const phaseSet = new Set(processor.phases || []);
+      {filteredData.map((processor, index) => {
+        const name = truncateString(processor.name || processor.id, 50);
+        const description = truncateString(processor.description ?? '', 200);
+        const agentsCount = processor.agentIds?.length ?? 0;
+        const phaseSet = new Set(processor.phases || []);
 
-            const linkTo = processor.isWorkflow
-              ? paths.workflowLink(processor.id) + '/graph'
-              : paths.processorLink(processor.id);
+        const linkTo = processor.isWorkflow
+          ? paths.workflowLink(processor.id) + '/graph'
+          : paths.processorLink(processor.id);
 
-            return (
-              <DataList.RowLink key={processor.id} to={linkTo} LinkComponent={Link} {...getRowProps(index)}>
-                <DataList.NameCell>{name}</DataList.NameCell>
-                <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-                {phaseKeys.map(key => (
-                  <DataList.TextCell key={key} className="text-center">
-                    {phaseSet.has(key) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
-                  </DataList.TextCell>
-                ))}
-                <DataList.TextCell className="text-center">{agentsCount || ''}</DataList.TextCell>
-              </DataList.RowLink>
-            );
-          })}
-        </>
-      )}
+        return (
+          <DataList.RowLink key={processor.id} to={linkTo} LinkComponent={Link} {...getRowProps(index)}>
+            <DataList.NameCell>{name}</DataList.NameCell>
+            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
+            {phaseKeys.map(key => (
+              <DataList.TextCell key={key} align="center">
+                {phaseSet.has(key) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
+              </DataList.TextCell>
+            ))}
+            <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
+          </DataList.RowLink>
+        );
+      })}
     </DataList>
   );
 }

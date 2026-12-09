@@ -1,3 +1,4 @@
+import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { AgentBuilderEditLayout } from '@mastra/playground-ui/domains/agents/components/agent-builder-edit-layout';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
@@ -7,7 +8,6 @@ import { useAllProviderTools } from '@mastra/react/hooks/tool-providers';
 import { useState } from 'react';
 import { FormProvider, useForm, useFormContext, useFormState, useWatch } from 'react-hook-form';
 import { Navigate, useNavigate, useParams } from 'react-router';
-import { AgentBuilderAgentEditSkeleton } from '@/domains/agent-builder/components/agent-builder-page-skeleton';
 import { AgentBuilderMobileMenu } from '@/domains/agent-builder/components/agent-edit/agent-builder-mobile-menu';
 import {
   AgentProfile,
@@ -327,3 +327,5 @@ const ProfileSlot = () => {
     </AgentProfile>
   );
 };
+
+const AgentBuilderAgentEditSkeleton = () => <BrandLoader fill />;

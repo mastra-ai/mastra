@@ -101,6 +101,7 @@ vi.mock('./utils', () => ({
   cleanupOwnedStagingDirectory: vi.fn(),
   publishStagedProject: vi.fn(),
   writeEmptyScaffold: vi.fn(),
+  writePreviewRegistryConfig: vi.fn(),
 }));
 
 vi.mock('../../utils/template-utils', () => ({
@@ -1087,7 +1088,8 @@ describe('create materialization lifecycle', () => {
   it('installs in staging with the configured timeout before publishing and cleans staging last', async () => {
     const { create } = await import('./create');
     const { installDependencies } = await import('../../utils/clone-template');
-    const { cleanupOwnedStagingDirectory, publishStagedProject, writeEmptyScaffold } = await import('./utils');
+    const { cleanupOwnedStagingDirectory, publishStagedProject, writeEmptyScaffold, writePreviewRegistryConfig } =
+      await import('./utils');
 
     await create({
       projectName: 'my-project',
@@ -1097,6 +1099,8 @@ describe('create materialization lifecycle', () => {
     });
 
     expect(writeEmptyScaffold).toHaveBeenCalledBefore(vi.mocked(installDependencies));
+    expect(writePreviewRegistryConfig).toHaveBeenCalledWith('/tmp/.my-project.mastra-create-test/my-project');
+    expect(writePreviewRegistryConfig).toHaveBeenCalledBefore(vi.mocked(installDependencies));
     expect(installDependencies).toHaveBeenCalledWith(
       '/tmp/.my-project.mastra-create-test/my-project',
       'npm',

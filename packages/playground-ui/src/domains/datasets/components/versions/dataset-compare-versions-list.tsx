@@ -4,7 +4,6 @@ import { CompareVersionsEmptyCell } from './compare-versions-empty-cell';
 import { CompareVersionsLinkCell } from './compare-versions-link-cell';
 import { versionInfoConfig } from './version-info-config';
 import type { VersionInfoVariant } from './version-info-config';
-import { SkeletonRows } from '@/ds/components/Skeleton';
 import { Txt } from '@/ds/components/Txt';
 import { IconMathEquals } from '@/ds/icons/central/IconMathEquals';
 import { IconPencil } from '@/ds/icons/central/IconPencil';
@@ -85,11 +84,11 @@ export function DatasetCompareVersionsList({ versionA, versionB, itemsA, itemsB 
               key={id}
               className={cn(
                 'text-foreground',
-                'grid grid-cols-[1fr_1fr_1fr_10rem] gap-3 overflow-hidden rounded-lg border border-transparent border-t-border px-3 py-[3px] pb-[2px] first:border-t-transparent',
+                'grid grid-cols-[1fr_1fr_1fr_10rem] gap-3 overflow-hidden rounded-lg border border-transparent border-t-border px-3 py-0.5 first:border-t-transparent',
                 transitions.colors,
               )}
             >
-              <Txt as="p" variant="body" tone="faint" className="truncate py-[0.6rem]">
+              <Txt as="p" variant="body" tone="faint" truncate className="my-2">
                 {id}
               </Txt>
               {status !== 'same' ? (
@@ -155,8 +154,3 @@ export function DatasetCompareVersionsList({ versionA, versionB, itemsA, itemsB 
     </div>
   );
 }
-
-/** The list's place while the host loads the items of both versions. */
-export const DatasetCompareVersionsListSkeleton = () => (
-  <SkeletonRows label="Loading items" className="gap-3 p-3" rowClassName="h-4 w-full" />
-);

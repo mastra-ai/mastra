@@ -1,5 +1,5 @@
 import type { ClientScoreRowData } from '@mastra/client-js';
-import { DataList, ScoresDataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { ScoresDataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { ScoreDataPanel } from '@mastra/playground-ui/domains/scores';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
@@ -85,6 +85,14 @@ export function ScoresList({
     onScoreClick?.('');
   }, [onScoreClick]);
 
+  if (isLoading) {
+    return <DataListSkeleton columns={columns} />;
+  }
+
+  if (!scores) {
+    return null;
+  }
+
   const header = (
     <ScoresDataList.Top>
       {onSortChange ? (
@@ -115,21 +123,6 @@ export function ScoresList({
     </ScoresDataList.Top>
   );
 
-  if (isLoading) {
-    return (
-      <div className="flex h-full min-h-0 min-w-0 flex-col">
-        <ScoresDataList columns={columns} className="min-h-0">
-          {header}
-          <DataList.LoadingRows label="Loading scores" />
-        </ScoresDataList>
-      </div>
-    );
-  }
-
-  if (!scores) {
-    return null;
-  }
-
   if (errorMsg) {
     return (
       <ScoresDataList columns={columns}>
@@ -153,7 +146,7 @@ export function ScoresList({
             <ScoresDataList.RowButton
               key={score.id}
               onClick={() => handleScoreClick(score.id)}
-              className={selectedScoreId === score.id ? 'bg-fill-hover' : ''}
+              featured={selectedScoreId === score.id}
               {...getRowProps(index)}
             >
               <ScoresDataList.DateCell timestamp={score.createdAt} />
