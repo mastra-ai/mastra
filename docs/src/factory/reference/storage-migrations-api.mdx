@@ -1,6 +1,6 @@
 ---
 title: 'Storage migrations API | Reference'
-description: Reference for factory.migrate(), migrateFactoryStorage(), runFactoryMigrateCommand(), defineMigration(), and the migration report.
+description: Reference for factory.migrate(), migrateFactoryStorage(), runFactoryMigrateCommand(), and the migration report.
 packages:
   - '@mastra/factory'
 ---
@@ -138,90 +138,6 @@ Returns: `Promise<number>`, one of the following exit codes:
 
 Output replaces connection URLs with `<redacted url>` and never prints row contents.
 
-## `defineMigration()`
-
-Declare one numbered migration. Factory uses it for the migrations included in `@mastra/factory`. Migrations run only when they're part of `@mastra/factory`, so an app can't add its own to the run.
-
-```typescript
-import { defineMigration } from '@mastra/factory'
-
-const migration = defineMigration({
-  id: '0001_add_card_settings',
-  kind: 'schema',
-  scope: 'global',
-  rollout: { stage: 'expand' },
-  collections: [cardSettingsSchema],
-})
-```
-
-`defineMigration()` throws when the ID doesn't match `NNNN_snake_name`, the rollout stage isn't `'expand'`, a schema migration isn't global, or a schema migration declares no collections. It returns the migration unchanged.
-
-### Migration fields
-
-<PropertiesTable
-  content={[
-    {
-      name: 'id',
-      type: 'string',
-      isRequired: true,
-      description: 'Four digits, an underscore, and a snake_case name, such as 0002_backfill_card_settings. Never changes once released.',
-    },
-    {
-      name: 'kind',
-      type: "'schema' | 'data'",
-      isRequired: true,
-      description: 'schema adds collections, columns, or indexes. data changes stored rows in batches.',
-    },
-    {
-      name: 'scope',
-      type: "'global' | 'project'",
-      isRequired: true,
-      description: 'global runs once per database. project runs once per Factory project. Schema migrations are always global.',
-    },
-    {
-      name: 'prerequisites',
-      type: 'readonly string[]',
-      isOptional: true,
-      description: 'IDs of earlier migrations that must finish first.',
-    },
-    {
-      name: 'rollout',
-      type: "{ stage: 'expand' }",
-      isRequired: true,
-      description: "Rollout stage. Only 'expand', additive work the previous release ignores, is supported.",
-    },
-    {
-      name: 'collections',
-      type: 'readonly CollectionSchema[]',
-      isOptional: true,
-      description: 'Schema migrations only. Collections to create or extend. Changes are additive.',
-    },
-    {
-      name: 'uses',
-      type: 'readonly CollectionSchema[]',
-      isOptional: true,
-      description:
-        'Data migrations only. Collections the migration reads or writes. The migration is blocked while one is missing instead of creating it.',
-    },
-    {
-      name: 'batch',
-      type: '(ctx: FactoryMigrationContext) => Promise<FactoryMigrationCursor | null>',
-      isOptional: true,
-      description:
-        'Data migrations only. Does one bounded batch through ctx.ops, inside a transaction, and returns where the next batch starts, or null when the scan is finished.',
-    },
-    {
-      name: 'residual',
-      type: "(ctx: Omit<FactoryMigrationContext, 'cursor'>) => Promise<number>",
-      isOptional: true,
-      description:
-        'Data migrations only. Counts rows in the target that still need the migration. The migration is done only at zero. Must only read: a dry-run calls it outside a transaction.',
-    },
-  ]}
-/>
-
-`FactoryMigrationContext` holds `ops` (transaction-bound `FactoryStorageOps`), `target` (`{ scope: 'global' }` or `{ scope: 'project', orgId, factoryProjectId }`), and `cursor` (the previous batch's cursor, or `undefined` on the first batch). A `FactoryMigrationCursor` is a JSON object of strings, numbers, booleans, and nulls.
-
 ## `MigrationRunReport`
 
 <PropertiesTable
@@ -287,8 +203,6 @@ const migration = defineMigration({
 | `RunFactoryMigrateCommandOptions` | Options for `runFactoryMigrateCommand()` |
 | `FactoryMigrateTarget` | The `factory` option of `runFactoryMigrateCommand()` |
 | `MigrationProjectScope` | `{ orgId, factoryProjectId }` for `projectFilter` |
-| `FactoryMigration` | `FactorySchemaMigration` or `FactoryDataMigration` |
-| `FactoryMigrationKind`, `FactoryMigrationScope`, `FactoryMigrationRollout` | Migration fields |
-| `FactoryMigrationContext`, `FactoryMigrationTarget`, `FactoryMigrationCursor` | Batch and residual arguments |
+| `FactoryMigrationKind`, `FactoryMigrationScope` | The `kind` and `scope` of a report entry |
 | `MigrationRunReport`, `MigrationEntryReport`, `MigrationRunOutcome`, `MigrationMode` | The report |
 | `MigrationScopeStatus`, `MigrationScopeCounts`, `MigrationMissingCollection` | Report entry fields |
