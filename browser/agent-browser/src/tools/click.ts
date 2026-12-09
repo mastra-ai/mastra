@@ -17,7 +17,7 @@ export function createClickTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.click(input, threadId);
+      return browser.withSnapshot(await browser.click(input, threadId), threadId);
     },
   });
 }

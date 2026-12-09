@@ -14,7 +14,7 @@ export function createHoverTool(browser: AgentBrowser) {
       const threadId = agent?.threadId;
       browser.setCurrentThread(threadId);
       await browser.ensureReady();
-      return browser.hover(input, threadId);
+      return browser.withSnapshot(await browser.hover(input, threadId), threadId);
     },
   });
 }

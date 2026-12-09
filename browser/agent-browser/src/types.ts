@@ -57,6 +57,26 @@ export interface AgentBrowserConfigExtensions {
    * ```
    */
   excludeTools?: BrowserToolName[];
+
+  /**
+   * Return a fresh interactive snapshot in the result of tools that act on the page
+   * (`browser_click`, `browser_type`, `browser_goto` and the rest), so the agent can
+   * pick its next element ref without a separate `browser_snapshot` call.
+   *
+   * Set to `false` to keep the previous behavior, where actions return only a hint
+   * to take a new snapshot.
+   *
+   * @default true
+   */
+  snapshotAfterAction?: boolean;
+
+  /**
+   * Timeout in milliseconds for page navigation: `browser_goto`, `browser_back`
+   * and actions called with `waitUntil`. Element actions use `timeout`.
+   *
+   * @default the value of `timeout` if set, otherwise 30000
+   */
+  navigationTimeout?: number;
 }
 
 /**
