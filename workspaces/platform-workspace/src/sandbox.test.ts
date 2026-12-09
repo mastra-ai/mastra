@@ -1103,6 +1103,34 @@ describe('PlatformSandbox', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('finds its sandbox through the proxy before restarting it, without running start hooks', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      // The proxy hands back the live sandbox already kept under this id.
+      .mockResolvedValueOnce(json({ id: 'sbx_live', createdAt: '2026-06-26T00:00:00.000Z' }, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const onStart = vi.fn();
+
+    // A new server process: same id, no sandbox id yet.
+    const sandbox = new PlatformSandbox({
+      id: 'agent-thread-key',
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      onStart,
+    });
+
+    await sandbox.restart();
+
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toMatchObject({ id: 'agent-thread-key' });
+    expect(String(fetchMock.mock.calls[1]![0])).toBe(
+      'https://proxy.test/v1/e2b/projects/proj_123/sandbox/sbx_live/restart',
+    );
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
   it('rejects a restart of a sandbox that is gone with its 410', async () => {
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     const fetchMock = vi
