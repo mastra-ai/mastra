@@ -1,0 +1,123 @@
+---
+title: Storage migrations | Configuration
+description: Apply, inspect, and dry-run Factory's storage migrations from a host script with factory.migrate() and runFactoryMigrateCommand.
+---
+
+# Storage migrations
+
+Factory upgrades the data in its database through numbered storage migrations. You run them from a script in your Factory Server project, separately from starting the server, so a deploy can apply them once instead of on every server start.
+
+The current Factory release includes no storage migrations. Running the command creates the migration journal and reports the store as up to date. Add the script now so your deploy process already runs it when a Factory release includes a migration.
+
+## How migrations run
+
+Each migration has a stable numbered ID, such as `0001_add_card_setting`, and runs in ascending order. A migration runs either once for the whole database or once for each Factory project, including projects nobody has opened recently.
+
+Factory records progress in a `factory_migrations` table in the same database, called the journal. The journal holds:
+
+- **Status per migration:** For the database or for each project, one of `pending`, `running`, `failed`, `blocked`, or `done`.
+- **Progress:** Factory changes rows in small batches and saves its place after each one. A run that stops, crashes, or loses its process resumes from the last saved batch.
+- **Store lease:** Only one migration run works on a database at a time. A second run reports who holds the lease and changes nothing. If a run's process dies, another run can take over after the lease expires, and the stopped run can't save any further changes.
+
+A migration is marked `done` only after Factory checks that no rows still need it. When a project fails, Factory continues with the other projects but doesn't start later migrations that apply to the whole database.
+
+The lease covers migration runs only. A running Factory Server keeps serving requests while a migration runs.
+
+## Add a migrate script
+
+Create a script that builds a `MastraFactory` with the same storage your server uses and passes the command-line arguments to [`runFactoryMigrateCommand()`](/reference/storage-migrations-api#runfactorymigratecommand). This example reuses the storage module from [Storage](/configure/storage):
+
+```typescript title="src/migrate.ts"
+import { MastraFactory, runFactoryMigrateCommand } from '@mastra/factory'
+import { storage } from './mastra/storage'
+
+const factory = new MastraFactory({ storage })
+
+const exitCode = await runFactoryMigrateCommand({
+  factory,
+  argv: process.argv.slice(2),
+})
+
+await storage.close()
+process.exit(exitCode)
+```
+
+The script doesn't import `src/mastra/index.ts`, which prepares the full server. [`factory.migrate()`](/reference/mastra-factory-api#migrate) uses only the configured storage. It doesn't start the server, integrations, background work, or timers.
+
+Add an entry to `package.json` that runs the script with a TypeScript runner, for example `tsx`:
+
+```json title="package.json"
+{
+  "scripts": {
+    "migrate": "tsx src/migrate.ts"
+  }
+}
+```
+
+Load the same environment variables your server uses, such as `DATABASE_URL`, before running the script.
+
+## Run the command
+
+Check where each migration stands:
+
+```bash npm2yarn
+npm run migrate -- --status
+```
+
+The command prints one line per migration with its status and per-scope counts. On a database that has never run migrations, every migration reads `pending` with the note `journal not bootstrapped`.
+
+Apply pending migrations:
+
+```bash npm2yarn
+npm run migrate
+```
+
+The run ends with `Store is up to date.` when every migration is `done` for the whole database.
+
+### Modes and options
+
+| Argument | Effect |
+| - | - |
+| None | Apply pending migrations. |
+| `--status` | Report where each migration stands. Changes nothing. |
+| `--dry-run` | Report status, plus an estimate of the rows each pending migration would change and any table it needs that doesn't exist yet. Changes nothing. |
+| `--project <orgId>/<projectId>` | Limit per-project migrations to one project. Such a run never marks the whole database as up to date and doesn't start later database-wide migrations. |
+| `--json` | Print the full report as JSON instead of the summary. |
+
+`--status` and `--dry-run` don't create the journal, take the lease, or change any table or row. When they can't read a table without changing it, for example because its columns differ from what Factory expects, they report the problem instead.
+
+The `--dry-run` option here is unrelated to `MASTRA_FACTORY_WORK_ITEM_SPLIT=dry-run`, which is a server mode for older work-item data.
+
+### Exit codes
+
+| Code | Meaning |
+| - | - |
+| `0` | Apply finished every migration, or `--status` or `--dry-run` read the database. |
+| `1` | A migration failed, the run lost its lease to another run, or the database couldn't be read. |
+| `2` | Work remains: a migration is blocked or pending, the run was stopped early, or it ran for one project. |
+| `3` | Another run holds the lease. This run changed nothing. |
+| `64` | The arguments weren't understood. The command prints its usage. |
+
+Error output names rows by ID at most and replaces any connection URL with `<redacted url>`.
+
+## Run migrations during a deploy
+
+Run `npm run migrate` from your deploy process after installing the new release and before starting it, then stop the deploy when the exit code isn't `0`. Exit code `3` means another deploy is already migrating the database: wait for it, then run the command again.
+
+Rerunning the command is safe. Finished migrations are skipped, and unfinished ones continue from their last saved batch.
+
+## What the server reports at startup
+
+During `prepare()`, Factory reads the journal and logs one line when a migration isn't finished:
+
+```text
+[factory] storage migrations not finished: 0002_backfill_card_setting (pending). Run factory.migrate() to apply them.
+```
+
+Startup never applies migrations and doesn't wait for them. If Factory can't read the migration state, it logs `[factory] storage migrations could not be checked` and continues starting. When the release includes no migrations, startup logs nothing and doesn't create the journal.
+
+## Related
+
+- [Storage](/configure/storage): Choose and configure the database.
+- [Deployment](/deployment): Deploy or self-host the Factory Server.
+- [Storage migrations API](/reference/storage-migrations-api): Options, report fields, and exports.

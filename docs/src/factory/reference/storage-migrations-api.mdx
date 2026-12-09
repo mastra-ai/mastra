@@ -1,0 +1,294 @@
+---
+title: 'Storage migrations API | Reference'
+description: Reference for factory.migrate(), migrateFactoryStorage(), runFactoryMigrateCommand(), defineMigration(), and the migration report.
+packages:
+  - '@mastra/factory'
+---
+
+# Storage migrations API
+
+`@mastra/factory` exports functions to apply and inspect Factory's storage migrations from a host script. See [Storage migrations](/configure/migrations) for setup and deploy guidance.
+
+## Usage example
+
+```typescript title="src/migrate.ts"
+import { MastraFactory, runFactoryMigrateCommand } from '@mastra/factory'
+import { LibSQLFactoryStorage } from '@mastra/libsql'
+
+const storage = new LibSQLFactoryStorage({ id: 'factory-storage', url: 'file:./factory.db' })
+const factory = new MastraFactory({ storage })
+
+const exitCode = await runFactoryMigrateCommand({ factory, argv: process.argv.slice(2) })
+await storage.close()
+process.exit(exitCode)
+```
+
+## `factory.migrate()`
+
+Run or report on Factory's storage migrations against the factory's configured storage. It doesn't require `prepare()` and doesn't call it, `finalize()`, or `storage.init()`.
+
+```typescript
+const report = await factory.migrate({ mode: 'status' })
+```
+
+Takes the options of [`migrateFactoryStorage()`](#migratefactorystorage) without `storage`. Returns `Promise<MigrationRunReport>`.
+
+## `migrateFactoryStorage()`
+
+Run or report on Factory's storage migrations against a `FactoryStorage` instance.
+
+```typescript
+import { migrateFactoryStorage } from '@mastra/factory'
+
+const report = await migrateFactoryStorage({ storage, mode: 'dry-run' })
+```
+
+### Parameters
+
+<PropertiesTable
+  content={[
+    {
+      name: 'storage',
+      type: 'FactoryStorage',
+      isRequired: true,
+      description: 'The Factory database to migrate. Use the same storage your server uses.',
+    },
+    {
+      name: 'mode',
+      type: "'apply' | 'status' | 'dry-run'",
+      isOptional: true,
+      defaultValue: "'apply'",
+      description:
+        "'apply' runs pending migrations. 'status' reports the journal. 'dry-run' also estimates the rows each pending migration would change. 'status' and 'dry-run' never create the journal, take the lease, or change tables or rows.",
+    },
+    {
+      name: 'signal',
+      type: 'AbortSignal',
+      isOptional: true,
+      description:
+        'Stops an apply at the next batch boundary. The run ends with outcome aborted, and the next apply resumes from the last saved batch.',
+    },
+    {
+      name: 'projectFilter',
+      type: 'MigrationProjectScope',
+      isOptional: true,
+      description:
+        '{ orgId, factoryProjectId } to limit per-project migrations to one project. The report is partial and complete is false, and later database-wide migrations don\'t start.',
+    },
+  ]}
+/>
+
+Returns: `Promise<MigrationRunReport>`.
+
+## `runFactoryMigrateCommand()`
+
+Parse command-line arguments, run `factory.migrate()`, print a summary or JSON report, and return an exit code. `@mastra/factory` has no command-line binary. Call this from your own script and exit with the returned code.
+
+```typescript
+const exitCode = await runFactoryMigrateCommand({ factory, argv: process.argv.slice(2) })
+```
+
+### Parameters
+
+<PropertiesTable
+  content={[
+    {
+      name: 'factory',
+      type: 'FactoryMigrateTarget',
+      isRequired: true,
+      description: 'An object with a migrate() method. A MastraFactory instance satisfies it.',
+    },
+    {
+      name: 'argv',
+      type: 'readonly string[]',
+      isRequired: true,
+      description:
+        'Arguments after the script name: --status, --dry-run, --project <orgId>/<projectId>, and --json. No mode applies pending migrations.',
+    },
+    {
+      name: 'stdout',
+      type: '(line: string) => void',
+      isOptional: true,
+      description: 'Receives each output line. Defaults to writing to process.stdout.',
+    },
+    {
+      name: 'stderr',
+      type: '(line: string) => void',
+      isOptional: true,
+      description: 'Receives errors and usage text. Defaults to writing to process.stderr.',
+    },
+    {
+      name: 'signal',
+      type: 'AbortSignal',
+      isOptional: true,
+      description: 'Passed to factory.migrate() to stop an apply at the next batch boundary.',
+    },
+  ]}
+/>
+
+Returns: `Promise<number>`, one of the following exit codes:
+
+| Code | Meaning |
+| - | - |
+| `0` | Apply finished every migration, or a status or dry-run read the database. |
+| `1` | A migration failed, the run lost its lease, the database couldn't be read, or `migrate()` threw. |
+| `2` | Work remains: a migration is blocked or pending, the run was aborted, or it ran for one project. |
+| `3` | Another run holds the lease. This run changed nothing. |
+| `64` | Unknown argument, both `--status` and `--dry-run`, or a malformed `--project`. `migrate()` isn't called. |
+
+Output replaces connection URLs with `<redacted url>` and never prints row contents.
+
+## `defineMigration()`
+
+Declare one numbered migration. Factory uses it for the migrations included in `@mastra/factory`. Migrations run only when they're part of `@mastra/factory`, so an app can't add its own to the run.
+
+```typescript
+import { defineMigration } from '@mastra/factory'
+
+const migration = defineMigration({
+  id: '0001_add_card_settings',
+  kind: 'schema',
+  scope: 'global',
+  rollout: { stage: 'expand' },
+  collections: [cardSettingsSchema],
+})
+```
+
+`defineMigration()` throws when the ID doesn't match `NNNN_snake_name`, the rollout stage isn't `'expand'`, a schema migration isn't global, or a schema migration declares no collections. It returns the migration unchanged.
+
+### Migration fields
+
+<PropertiesTable
+  content={[
+    {
+      name: 'id',
+      type: 'string',
+      isRequired: true,
+      description: 'Four digits, an underscore, and a snake_case name, such as 0002_backfill_card_settings. Never changes once released.',
+    },
+    {
+      name: 'kind',
+      type: "'schema' | 'data'",
+      isRequired: true,
+      description: 'schema adds collections, columns, or indexes. data changes stored rows in batches.',
+    },
+    {
+      name: 'scope',
+      type: "'global' | 'project'",
+      isRequired: true,
+      description: 'global runs once per database. project runs once per Factory project. Schema migrations are always global.',
+    },
+    {
+      name: 'prerequisites',
+      type: 'readonly string[]',
+      isOptional: true,
+      description: 'IDs of earlier migrations that must finish first.',
+    },
+    {
+      name: 'rollout',
+      type: "{ stage: 'expand' }",
+      isRequired: true,
+      description: "Rollout stage. Only 'expand', additive work the previous release ignores, is supported.",
+    },
+    {
+      name: 'collections',
+      type: 'readonly CollectionSchema[]',
+      isOptional: true,
+      description: 'Schema migrations only. Collections to create or extend. Changes are additive.',
+    },
+    {
+      name: 'uses',
+      type: 'readonly CollectionSchema[]',
+      isOptional: true,
+      description:
+        'Data migrations only. Collections the migration reads or writes. The migration is blocked while one is missing instead of creating it.',
+    },
+    {
+      name: 'batch',
+      type: '(ctx: FactoryMigrationContext) => Promise<FactoryMigrationCursor | null>',
+      isOptional: true,
+      description:
+        'Data migrations only. Does one bounded batch through ctx.ops, inside a transaction, and returns where the next batch starts, or null when the scan is finished.',
+    },
+    {
+      name: 'residual',
+      type: "(ctx: Omit<FactoryMigrationContext, 'cursor'>) => Promise<number>",
+      isOptional: true,
+      description:
+        'Data migrations only. Counts rows in the target that still need the migration. The migration is done only at zero. Must only read: a dry-run calls it outside a transaction.',
+    },
+  ]}
+/>
+
+`FactoryMigrationContext` holds `ops` (transaction-bound `FactoryStorageOps`), `target` (`{ scope: 'global' }` or `{ scope: 'project', orgId, factoryProjectId }`), and `cursor` (the previous batch's cursor, or `undefined` on the first batch). A `FactoryMigrationCursor` is a JSON object of strings, numbers, booleans, and nulls.
+
+## `MigrationRunReport`
+
+<PropertiesTable
+  content={[
+    {
+      name: 'mode',
+      type: "'apply' | 'status' | 'dry-run'",
+      description: 'The mode that ran.',
+    },
+    {
+      name: 'owner',
+      type: 'string',
+      description: 'This run\'s lease owner: host name, process ID, and a random suffix.',
+    },
+    {
+      name: 'outcome',
+      type: "'finished' | 'leaseHeld' | 'leaseLost' | 'aborted' | 'inspected' | 'notInspectable'",
+      description:
+        'How the run ended. finished means apply did all it could, though entries may still be failed or blocked. inspected ends a status or dry-run. notInspectable means the database couldn\'t be read without changing it.',
+    },
+    {
+      name: 'leasedBy',
+      type: '{ owner: string; expiresAt: Date }',
+      isOptional: true,
+      description: 'The run holding the lease, when another run holds it.',
+    },
+    {
+      name: 'journal',
+      type: "'bootstrapped' | 'missing'",
+      isOptional: true,
+      description: 'Status and dry-run only. Whether the database has a migration journal.',
+    },
+    {
+      name: 'error',
+      type: 'string',
+      isOptional: true,
+      description: 'Why a status or dry-run couldn\'t read the database.',
+    },
+    {
+      name: 'entries',
+      type: 'MigrationEntryReport[]',
+      description:
+        'One entry per migration: id, kind, scope, status, scopes (counts of done, pending, running, failed, and blocked scopes), and errors ({ scopeKey, error }). Entries can also have note, a dry-run estimate ({ rows, byScope }), and missing tables ({ collection, reason, createdBy? }).',
+    },
+    {
+      name: 'complete',
+      type: 'boolean',
+      description: 'Every migration is done for the whole database. Never true for a project-filtered run.',
+    },
+    {
+      name: 'partial',
+      type: 'boolean',
+      description: 'The run was limited to one project.',
+    },
+  ]}
+/>
+
+## Exported types
+
+| Type | Describes |
+| - | - |
+| `MigrateFactoryStorageOptions` | Options for `migrateFactoryStorage()` |
+| `RunFactoryMigrateCommandOptions` | Options for `runFactoryMigrateCommand()` |
+| `FactoryMigrateTarget` | The `factory` option of `runFactoryMigrateCommand()` |
+| `MigrationProjectScope` | `{ orgId, factoryProjectId }` for `projectFilter` |
+| `FactoryMigration` | `FactorySchemaMigration` or `FactoryDataMigration` |
+| `FactoryMigrationKind`, `FactoryMigrationScope`, `FactoryMigrationRollout` | Migration fields |
+| `FactoryMigrationContext`, `FactoryMigrationTarget`, `FactoryMigrationCursor` | Batch and residual arguments |
+| `MigrationRunReport`, `MigrationEntryReport`, `MigrationRunOutcome`, `MigrationMode` | The report |
+| `MigrationScopeStatus`, `MigrationScopeCounts`, `MigrationMissingCollection` | Report entry fields |
