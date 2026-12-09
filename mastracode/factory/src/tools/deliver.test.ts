@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
 import { deliverFactorySessionNotification, resolveSessionThread } from './deliver.js';
-import type { FactoryDeliveryController } from './deliver.js';
+import type { FactoryDeliveryAgent, FactoryDeliveryController } from './deliver.js';
 
 const ROW = {
   sessionId: 'session-b',
@@ -69,7 +69,7 @@ function setup({
     created,
     controller,
     sessions,
-    deliver: (options: { onlyIfLive?: boolean } = {}) =>
+    deliver: (options: { onlyIfLive?: boolean; notBefore?: Date; agent?: FactoryDeliveryAgent } = {}) =>
       deliverFactorySessionNotification({
         controller: controller as unknown as FactoryDeliveryController,
         sessions,
@@ -203,6 +203,11 @@ describe('deliverFactorySessionNotification', () => {
       thread: { id: 'session-b', resourceId: 'session-b' },
     });
     await expect(deliver()).resolves.toEqual({ delivered: 'skipped', reason: 'session-not-found' });
+    // A message held to a later time is refused the same way, rather than stored for a dispatcher that can't deliver it.
+    await expect(deliver({ notBefore: new Date(Date.now() + 60_000), agent: agent as never })).resolves.toEqual({
+      delivered: 'skipped',
+      reason: 'session-not-found',
+    });
     expect(controller.createSession).not.toHaveBeenCalled();
     expect(agent.sendNotificationSignal).not.toHaveBeenCalled();
   });
@@ -226,6 +231,59 @@ describe('deliverFactorySessionNotification', () => {
   ])('maps a %s verdict to %s', async (action, delivered) => {
     const { deliver } = setup({ action });
     await expect(deliver()).resolves.toMatchObject({ delivered, notificationId: 'notification-1' });
+  });
+
+  it('stores a message held to a later time without bringing an offline target online', async () => {
+    const { controller, sessions } = setup({ offline: true });
+    const notBefore = new Date(Date.now() + 60_000);
+    // The code agent's policy defers to the requested time, as the SDK's does.
+    const codeAgent = {
+      sendNotificationSignal: vi.fn(async () => ({
+        record: { id: 'notification-9' },
+        decision: { action: 'defer', deliverAt: notBefore },
+      })),
+    };
+
+    const result = await deliverFactorySessionNotification({
+      controller: controller as unknown as FactoryDeliveryController,
+      sessions,
+      runs: RUNS,
+      target: { sessionId: 'session-b', threadId: 'thread-stored' },
+      notification: MESSAGE,
+      notBefore,
+      agent: codeAgent as never,
+    });
+
+    expect(result).toEqual({ delivered: 'deferred', notificationId: 'notification-9', deliverAt: notBefore });
+    expect(controller.createSession).not.toHaveBeenCalled();
+    expect(codeAgent.sendNotificationSignal).toHaveBeenCalledWith(
+      { ...MESSAGE, source: 'factory-session', metadata: { mastracodeNotBefore: notBefore.toISOString() } },
+      { resourceId: 'project-1', threadId: 'thread-stored' },
+    );
+  });
+
+  it('reports a held message as deferred when its time passed before the policy deferred it to now', async () => {
+    // Checked against an earlier clock than the policy's: no session was created, and nobody here runs the thread.
+    const { controller, sessions } = setup({ offline: true });
+    const now = new Date();
+    const codeAgent = {
+      sendNotificationSignal: vi.fn(async () => ({
+        record: { id: 'notification-9' },
+        decision: { action: 'defer', deliverAt: now, hold: true },
+      })),
+    };
+
+    const result = await deliverFactorySessionNotification({
+      controller: controller as unknown as FactoryDeliveryController,
+      sessions,
+      runs: RUNS,
+      target: { sessionId: 'session-b', threadId: 'thread-stored' },
+      notification: MESSAGE,
+      notBefore: new Date(now.getTime() + 60_000),
+      agent: codeAgent as never,
+    });
+
+    expect(result).toEqual({ delivered: 'deferred', notificationId: 'notification-9', deliverAt: now });
   });
 
   it('reports a discarded notification as skipped', async () => {

@@ -2879,6 +2879,7 @@ describe('FactoryDecisionDispatcher', () => {
         tagName: 'skill',
         attributes: { name: 'understand-issue' },
         contents: expect.stringMatching(/^Follow the skill\.[\s\S]*ARGUMENTS: Issue 42$/),
+        metadata: { factoryKickoff: expect.any(String) },
       },
       { requestContext: expect.anything(), requireDelivery: true },
     );

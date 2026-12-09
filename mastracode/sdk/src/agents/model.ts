@@ -201,19 +201,28 @@ export function resolveModel(
       },
     ]);
   };
-  let currentModel = createRequestModel();
-  return new Proxy(currentModel, {
+  // Each model call and each control call (provider lookups, memory-ownership checks) gets its own
+  // router and context clone, so no call prepares credentials on a clone another call is using.
+  // Only the stream transport is read back from the latest streamed call, which set it.
+  const baseModel = createRequestModel();
+  let lastCallModel = baseModel;
+  return new Proxy(baseModel, {
     get(_target, property) {
       if (property === 'supportedUrls') return createRequestModel().supportedUrls;
       if (property === 'doStream' || property === 'doGenerate') {
         return async (...args: unknown[]) => {
           const refreshed = createRequestModel();
-          currentModel = refreshed;
+          lastCallModel = refreshed;
           return Reflect.apply(Reflect.get(refreshed, property), refreshed, args);
         };
       }
-      const value = Reflect.get(currentModel, property, currentModel);
-      return typeof value === 'function' ? value.bind(currentModel) : value;
+      if (property === '_getStreamTransport') return lastCallModel._getStreamTransport.bind(lastCallModel);
+      const value = Reflect.get(baseModel, property, baseModel);
+      if (typeof value !== 'function' || property === 'constructor') return value;
+      return (...args: unknown[]) => {
+        const model = createRequestModel();
+        return Reflect.apply(Reflect.get(model, property), model, args);
+      };
     },
   });
 }
@@ -479,9 +488,10 @@ export interface ThinkingRequestContext {
  *      only when the context carries a session mode.
  *   4. Global default (`preferences.thinkingLevel`).
  *
- * Resolved per-request (not seeded at session start) so configuration changes
- * apply to the next request of every session — including automated
- * (rule-driven) Factory runs that nobody ever opens interactively.
+ * Resolved when a run starts (not seeded at session start) so configuration
+ * changes apply to the next run of every session — including automated
+ * (rule-driven) Factory runs that nobody ever opens interactively. A run keeps
+ * the level it started with; see {@link pinnedRunThinkingLevel}.
  */
 export function resolveRequestThinkingLevel(
   agentControllerContext: ThinkingRequestContext | undefined,
@@ -493,6 +503,39 @@ export function resolveRequestThinkingLevel(
   if (hostDefault) return hostDefault;
   const modeId = agentControllerContext?.session?.modeId;
   return resolveDefaultThinkingLevel(loadSettings(settingsPath), modeId).level;
+}
+
+/** The thinking level's key among the run's pins. */
+const THINKING_LEVEL_RUN_PIN = 'mastracodeThinkingLevel';
+
+/**
+ * The thinking level the run this request belongs to started with, once a server has resolved its
+ * model. A server that runs a later step of the run or resumes it reads this instead of resolving
+ * the level again: the session level, the host default and the settings file it would resolve
+ * from can all have changed, or differ on that server.
+ */
+export function pinnedRunThinkingLevel(
+  controller: Pick<AgentControllerRequestContext, 'runPins'> | undefined,
+): ThinkingLevelSetting | undefined {
+  const pinned = controller?.runPins?.get(THINKING_LEVEL_RUN_PIN);
+  return isThinkingLevelSetting(pinned) ? pinned : undefined;
+}
+
+/**
+ * The session state a run's thinking level is first resolved from. A run that pins its level reads
+ * the session as it is when the run starts: `state` was captured when the request was built, and a
+ * follow-up can wait in a queue after that while the user changes the level. Without pins nothing
+ * would keep later resolutions on that level, so the captured state is used as before.
+ */
+export function runStartThinkingState(
+  controller:
+    | (Pick<AgentControllerRequestContext, 'runPins'> & {
+        state?: { thinkingLevel?: unknown };
+        getState?: () => { thinkingLevel?: unknown } | undefined;
+      })
+    | undefined,
+): { thinkingLevel?: unknown } | undefined {
+  return controller?.runPins ? (controller.getState?.() ?? controller.state) : controller?.state;
 }
 
 const HOST_MODEL_ROUTE_CONTEXT_KEY = 'mastracodeHostModelRoute';
@@ -538,6 +581,38 @@ export async function startHostModelRouteOnRecentFallback(requestContext: Reques
   const pending = parsePendingModelFallback(stored);
   const start = hostRouteStart(entries, pendingFallbackOfThread(pending, controller?.threadId));
   if (start > 0) requestContext.set(HOST_MODEL_ROUTE_START_CONTEXT_KEY, start);
+}
+
+/** The host route's key among the run's pins. */
+const HOST_MODEL_ROUTE_RUN_PIN = 'mastracodeHostModelRoute';
+
+/**
+ * Puts the host's model route for the request on its context, resolving it once per run. The
+ * first resolution pins the route with the run, and a server that runs a later step of the run
+ * or resumes it reuses that route. The host resolves it from a selection that can change while
+ * the run is in progress (the thread's pick, a pack's models), so resolving it again there would
+ * give those steps another model. The start on a recent fallback is still read each time: the
+ * run records it on the thread for every server.
+ */
+export async function resolveRunHostModelRoute(
+  requestContext: RequestContext,
+  resolveRoute: () => readonly ModelFallback[] | undefined | Promise<readonly ModelFallback[] | undefined>,
+): Promise<void> {
+  const runPins = (requestContext.get('controller') as Pick<AgentControllerRequestContext, 'runPins'> | undefined)
+    ?.runPins;
+  const pinned = runPins?.get(HOST_MODEL_ROUTE_RUN_PIN);
+  if (Array.isArray(pinned)) {
+    requestContext.delete(HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY);
+    requestContext.delete(HOST_MODEL_ROUTE_START_CONTEXT_KEY);
+    requestContext.set(HOST_MODEL_ROUTE_CONTEXT_KEY, pinned);
+  } else if (pinned === null) {
+    // The run started without a host route, and keeps none if the host has one by now.
+    setHostModelRoute(requestContext, undefined);
+  } else {
+    setHostModelRoute(requestContext, await resolveRoute());
+    runPins?.set(HOST_MODEL_ROUTE_RUN_PIN, storedHostModelRoute(requestContext) ?? null);
+  }
+  await startHostModelRouteOnRecentFallback(requestContext);
 }
 
 function hostRouteStart(entries: ModelRouteEntry[], pending: PendingModelFallback | null): number {
@@ -687,7 +762,22 @@ function canAuthenticateModel(modelId: string, requestContext: RequestContext): 
 export function getDynamicModel(
   { requestContext }: { requestContext: RequestContext },
   settingsPath?: string,
-  { modeless = false, defaultThinkingLevel }: { modeless?: boolean; defaultThinkingLevel?: ThinkingLevelSetting } = {},
+  {
+    modeless = false,
+    defaultThinkingLevel,
+    pinThinkingLevel = false,
+    thinkingState,
+  }: {
+    modeless?: boolean;
+    defaultThinkingLevel?: ThinkingLevelSetting;
+    /** Resolve the thinking level once per run and reuse it on every server; see {@link pinnedRunThinkingLevel}. */
+    pinThinkingLevel?: boolean;
+    /**
+     * The session state to resolve the level from, when the caller already read it to choose
+     * `defaultThinkingLevel`. Reading it twice could see two different levels.
+     */
+    thinkingState?: { thinkingLevel?: unknown };
+  } = {},
 ): IdentifiedModelConfig | ModelWithRetries[] {
   const controller = requestContext.get('controller') as AgentControllerRequestContext<any> | undefined;
   const {
@@ -704,11 +794,16 @@ export function getDynamicModel(
     throw new Error('No model selected. Use /models to select a model first.');
   }
 
-  const thinkingLevel = resolveRequestThinkingLevel(
-    modeless ? { state: controller?.state } : controller,
-    settingsPath,
-    defaultThinkingLevel,
-  );
+  const pinnedThinkingLevel = pinThinkingLevel ? pinnedRunThinkingLevel(controller) : undefined;
+  const levelState = thinkingState ?? (pinThinkingLevel ? runStartThinkingState(controller) : controller?.state);
+  const thinkingLevel =
+    pinnedThinkingLevel ??
+    resolveRequestThinkingLevel(
+      modeless ? { state: levelState } : { state: levelState, session: controller?.session },
+      settingsPath,
+      defaultThinkingLevel,
+    );
+  if (pinThinkingLevel && !pinnedThinkingLevel) controller?.runPins?.set(THINKING_LEVEL_RUN_PIN, thinkingLevel);
   const resolveOptions = { thinkingLevel, remapForCodexOAuth: true, requestContext } as const;
   // Label each resolved model with its full ID: the resolved gateway model only
   // knows its bare provider model, and Memory's `'auto'` reads this label.

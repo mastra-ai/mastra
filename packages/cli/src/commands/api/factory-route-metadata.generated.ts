@@ -284,14 +284,16 @@ export const FACTORY_API_ROUTE_METADATA = {
     "contractKey": "projectEnvironmentBuildGet",
     "method": "GET",
     "path": "/web/factory/projects/:id/environment/builds/:buildId",
-    "description": "Get the live status of one environment template build of a Factory project",
+    "description": "Get the live status of one environment template build of a Factory project, and one page of its log from `logsOffset`",
     "pathParams": [
       "id",
       "buildId"
     ],
-    "queryParams": [],
+    "queryParams": [
+      "logsOffset"
+    ],
     "bodyParams": [],
-    "hasQuery": false,
+    "hasQuery": true,
     "hasBody": false,
     "responseShape": {
       "kind": "single"
@@ -3451,6 +3453,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "error": {
                 "type": "string"
               },
+              "failedStep": {
+                "type": "string"
+              },
               "logs": {
                 "type": "array",
                 "items": {
@@ -3489,6 +3494,17 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "buildId"
       ]
     },
+    "query": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "logsOffset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
     "response": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -3519,6 +3535,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "type": "string"
             },
             "error": {
+              "type": "string"
+            },
+            "failedStep": {
               "type": "string"
             },
             "logs": {

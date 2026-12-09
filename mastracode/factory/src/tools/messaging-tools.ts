@@ -25,7 +25,7 @@ import {
   deliverFactorySessionNotification,
   resolveSessionThread,
 } from './deliver.js';
-import type { FactoryDeliveryController, FactoryDeliveryResult } from './deliver.js';
+import type { FactoryDeliveryAgent, FactoryDeliveryController, FactoryDeliveryResult } from './deliver.js';
 import { reportNotification, workItemReportAttributes, workItemReportRecipients } from './reports.js';
 import { requirePerson } from './scope.js';
 import type { FactoryToolScope } from './scope.js';
@@ -36,47 +36,57 @@ export const SIGNAL_RATE_LIMIT = 10;
 export const SIGNAL_RATE_WINDOW_MS = 10 * 60 * 1000;
 /** How many recent `factory-session` notifications on a thread the rate and duplicate checks read. */
 const RECENT_SCAN = 100;
-/** How often a waiting queue is reconsidered. Delivery still waits for a free slot in the window. */
-const QUEUE_FLUSH_MS = 1000;
-
-/** A message accepted past the delivery cap, held until the window has a free slot. */
-interface PendingMessage {
-  notification: Omit<SendNotificationSignalInput, 'source'>;
-  /** When the sender handed it over. Oldest goes first. */
-  acceptedAt: number;
-  actor: { actorId: string; actorType: 'human' | 'agent' };
-}
-
-interface QueuedDelivery extends PendingMessage {
-  /** The moment a slot in the window is expected to free. Set once, when it joins the queue. */
-  deliverAt: number;
-  target: { sessionId: string; threadId: string };
-}
+/**
+ * Notification metadata key for the moment a message holds in its sender's
+ * rate window, as an ISO string: when it was sent, or when it is due if it
+ * waits for a free slot.
+ */
+const RATE_SLOT_METADATA_KEY = 'factoryRateSlot';
+/**
+ * How far after its creation a stored slot may lie. The scan reads
+ * `RECENT_SCAN` records and the window holds `SIGNAL_RATE_LIMIT` of them, so
+ * while a sender has fewer messages waiting on a thread than the scan reads,
+ * no slot these tools assign lies further ahead. A slot past it counts from
+ * `createdAt` instead.
+ *
+ * The agent controller's public notifications route refuses this source
+ * (`createReservedNotificationSourceGuard`), so only these tools write such
+ * records through Factory. The bound remains for records that reach the store
+ * another way, such as direct database access or a route added later.
+ */
+const MAX_RATE_SLOT_AHEAD_MS = (RECENT_SCAN / SIGNAL_RATE_LIMIT) * SIGNAL_RATE_WINDOW_MS;
 
 /**
- * Waiting messages, per sender session and target thread, oldest first.
- * Process-local: a restart drops what was still waiting, the same as a message
- * that had not been handed to the tool yet. Delivered messages live in the
- * notification store and are unaffected.
+ * The moment a record holds in the rate window: its stored slot, else when it
+ * was created. Records can be written outside these tools with any metadata,
+ * so a slot that doesn't parse or lies past `MAX_RATE_SLOT_AHEAD_MS` falls
+ * back to `createdAt`, which the store sets: a forged record holds a slot no
+ * further ahead than that bound, and an out-of-range date can't break the
+ * next send.
  */
-const pendingQueues = new Map<string, QueuedDelivery[]>();
-const flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function rateSlot(record: NotificationRecord): number {
+  const created = record.createdAt.getTime();
+  const stored = record.metadata?.[RATE_SLOT_METADATA_KEY];
+  const at = typeof stored === 'string' ? Date.parse(stored) : Number.NaN;
+  return Number.isFinite(at) && at <= created + MAX_RATE_SLOT_AHEAD_MS ? at : created;
+}
 
-const queueOwners = new WeakMap<object, number>();
-let nextQueueOwnerId = 0;
+/** `notification` with the rate slot it takes, so the next rate check can count it from the store alone. */
+function withRateSlot(
+  notification: Omit<SendNotificationSignalInput, 'source'>,
+  at: number,
+): Omit<SendNotificationSignalInput, 'source'> {
+  return {
+    ...notification,
+    metadata: { ...notification.metadata, [RATE_SLOT_METADATA_KEY]: new Date(at).toISOString() },
+  };
+}
 
-const queueKey = (owner: object, senderSessionId: string, threadId: string): string => {
-  let id = queueOwners.get(owner);
-  if (id === undefined) {
-    nextQueueOwnerId += 1;
-    id = nextQueueOwnerId;
-    queueOwners.set(owner, id);
-  }
-  return `${id}\0${senderSessionId}\0${threadId}`;
-};
 export interface FactoryMessaging {
   controller: FactoryDeliveryController;
   notifications: Pick<NotificationsStorage, 'listNotifications' | 'getNotification'>;
+  /** Stores a message past the cap for a target that isn't live, without bringing it online early. */
+  agent: FactoryDeliveryAgent;
 }
 
 export interface FactoryMessagingToolDependencies {
@@ -145,8 +155,12 @@ export function createFactoryMessagingTools(
     if (row.visibility === 'private' && row.userId !== scope.userId) return 'private';
     return null;
   };
-  const overRateLimit = (records: NotificationRecord[]) => countedInWindow(records).length >= SIGNAL_RATE_LIMIT;
-  /** This session's delivered messages on the thread that still sit inside the window, oldest first. */
+  /**
+   * This session's messages on the thread whose slot is inside the window or
+   * later, earliest slot first. Every status counts: the recipient's inbox
+   * moves records out of `pending`, and a message still waiting for its slot
+   * already holds it.
+   */
   const countedInWindow = (records: NotificationRecord[]): NotificationRecord[] => {
     const since = Date.now() - SIGNAL_RATE_WINDOW_MS;
     return records
@@ -156,18 +170,17 @@ export function createFactoryMessagingTools(
           record.kind !== 'progress' &&
           record.kind !== 'stage' &&
           record.attributes?.['from-session'] === scope.sessionId &&
-          record.createdAt.getTime() >= since,
+          rateSlot(record) >= since,
       )
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      .sort((a, b) => rateSlot(a) - rateSlot(b));
   };
   /**
-   * When the next message can be delivered: one window after the oldest message
-   * that has to age out to free a slot, given how many are already waiting.
+   * When the next message can be delivered, for a full window: one window after
+   * the slot of the message that has to leave it to free one. Waiting messages
+   * already hold later slots, so each message past the cap gets its own.
    */
-  const nextDeliveryAt = (counted: NotificationRecord[], waiting: number): number => {
-    const blocking = counted[counted.length + waiting - SIGNAL_RATE_LIMIT];
-    return (blocking ? blocking.createdAt.getTime() : Date.now()) + SIGNAL_RATE_WINDOW_MS;
-  };
+  const nextDeliveryAt = (counted: NotificationRecord[]): number =>
+    rateSlot(counted[counted.length - SIGNAL_RATE_LIMIT]!) + SIGNAL_RATE_WINDOW_MS;
   const queuedResult = (deliverAt: number) => ({
     delivered: 'queued' as const,
     deliverAt: new Date(deliverAt).toISOString(),
@@ -175,131 +188,73 @@ export function createFactoryMessagingTools(
   });
   const recent = (notifications: FactoryMessaging['notifications'], threadId: string) =>
     notifications.listNotifications({ threadId, source: FACTORY_SESSION_NOTIFICATION_SOURCE, limit: RECENT_SCAN });
-
-  const actor = (): QueuedDelivery['actor'] => ({
-    actorId: human ? scope.userId : `agent:${scope.threadId}`,
-    actorType: human ? 'human' : 'agent',
-  });
+  /**
+   * The records the rate check counts. A read returns the most recently
+   * updated records first, so on a busy thread this sender's messages still
+   * waiting for their slot can fall past the first read; a second read of the
+   * pending ones keeps them counted, so the next message can't skip the cap.
+   */
+  const rateRecords = async (notifications: FactoryMessaging['notifications'], threadId: string) => {
+    const [latest, pending] = await Promise.all([
+      recent(notifications, threadId),
+      notifications.listNotifications({
+        threadId,
+        source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+        status: 'pending',
+        limit: RECENT_SCAN,
+      }),
+    ]);
+    return [...new Map([...latest, ...pending].map(record => [record.id, record])).values()];
+  };
 
   /**
-   * Deliver now, or hold until the window has a slot. The cap limits how fast
-   * messages are delivered, not whether they are accepted.
+   * Deliver now when the window has a free slot, else store the message as a
+   * deferred notification due when one frees. The cap limits how fast messages
+   * are delivered, not whether they are accepted. A waiting message lives in
+   * the notification store, so a restart keeps it, and the notification
+   * dispatchers deliver it when due. `counts: false` sends at once, outside
+   * the cap.
    */
-  const accept = async (
+  const send = async (
     messaging: FactoryMessaging,
     target: { sessionId: string; threadId: string },
     notification: Omit<SendNotificationSignalInput, 'source'>,
-  ): Promise<
-    { notificationId: string; delivered: FactoryDeliveryResult['delivered'] } | ReturnType<typeof queuedResult>
-  > => {
-    const counted = countedInWindow(await recent(messaging.notifications, target.threadId));
-    if (counted.length < SIGNAL_RATE_LIMIT) {
-      const result = await deliverFactorySessionNotification({
-        controller: messaging.controller,
-        sessions: deps.sessions,
-        runs: deps.workItems,
-        target,
-        notification,
-      });
-      if (result.delivered === 'skipped') throw unavailable(result);
-      await audit({
-        targetSessionId: target.sessionId,
-        priority: notification.priority ?? 'medium',
-        kind: notification.kind,
-        delivery: result.delivered,
-      });
-      return { notificationId: result.notificationId, delivered: result.delivered };
-    }
-    const key = queueKey(deps, scope.sessionId, target.threadId);
-    const waiting = pendingQueues.get(key)?.length ?? 0;
-    const deliverAt = nextDeliveryAt(counted, waiting);
-    enqueue(key, {
-      notification,
-      acceptedAt: Date.now(),
-      actor: actor(),
-      deliverAt,
-      target,
-    });
-    return queuedResult(deliverAt);
-  };
-
-  const enqueue = (key: string, delivery: QueuedDelivery): void => {
-    const queue = pendingQueues.get(key) ?? [];
-    queue.push(delivery);
-    queue.sort((a, b) => a.acceptedAt - b.acceptedAt);
-    pendingQueues.set(key, queue);
-    scheduleFlush(key);
-  };
-
-  /**
-   * Deliver the oldest waiting message once the window has a free slot, then
-   * the next, in the order they were accepted. A target that is gone by then
-   * is dropped and recorded, the same way an undeliverable live message is.
-   */
-  const flush = async (key: string): Promise<void> => {
-    flushTimers.delete(key);
-    const queue = pendingQueues.get(key);
-    if (!queue || queue.length === 0) {
-      pendingQueues.delete(key);
-      return;
-    }
-    const messaging = await deps.messaging();
-    if (!messaging) {
-      scheduleFlush(key);
-      return;
-    }
-    const head = queue[0];
-    if (!head || head.deliverAt > Date.now()) {
-      scheduleFlush(key);
-      return;
-    }
-    const counted = countedInWindow(await recent(messaging.notifications, head.target.threadId));
-    if (counted.length >= SIGNAL_RATE_LIMIT) {
-      scheduleFlush(key);
-      return;
-    }
-    queue.shift();
-    if (queue.length === 0) pendingQueues.delete(key);
+    { counts = true }: { counts?: boolean } = {},
+  ): Promise<FactoryDeliveryResult> => {
+    const counted = counts ? countedInWindow(await rateRecords(messaging.notifications, target.threadId)) : [];
+    const notBefore = counted.length < SIGNAL_RATE_LIMIT ? undefined : new Date(nextDeliveryAt(counted));
     const result = await deliverFactorySessionNotification({
       controller: messaging.controller,
       sessions: deps.sessions,
       runs: deps.workItems,
-      target: head.target,
-      notification: head.notification,
+      target,
+      notification: withRateSlot(notification, notBefore?.getTime() ?? Date.now()),
+      ...(notBefore ? { notBefore, agent: messaging.agent } : {}),
     });
-    await deps.auditRecorder.record({
-      orgId: scope.orgId,
-      actorId: head.actor.actorId,
-      actorType: head.actor.actorType,
-      action: 'factory.agent.signaled',
-      factoryProjectId: scope.factoryProjectId,
-      targets: [{ type: 'session', id: head.target.sessionId }],
-      metadata: {
-        targetSessionId: head.target.sessionId,
-        priority: head.notification.priority ?? 'medium',
-        kind: head.notification.kind,
-        delivery: result.delivered === 'skipped' ? 'dropped' : result.delivered,
-        ...(result.delivered === 'skipped' ? { reason: result.reason } : {}),
-      },
-    });
-    if (queue.length > 0) scheduleFlush(key);
+    // A message past the cap is audited when it is accepted. Delivery happens
+    // later in a dispatcher, which records a failure on the notification itself.
+    if (result.delivered !== 'skipped') {
+      await audit({
+        targetSessionId: target.sessionId,
+        priority: notification.priority ?? 'medium',
+        kind: notification.kind,
+        delivery: result.delivered === 'deferred' ? 'queued' : result.delivered,
+      });
+    }
+    return result;
   };
 
-  function scheduleFlush(key: string): void {
-    if (flushTimers.has(key)) return;
-    if (!pendingQueues.get(key)?.[0]) return;
-    const timer = setTimeout(() => {
-      flushTimers.delete(key);
-      void flush(key).catch(() => {
-        // A failed flush leaves the rest of the queue waiting; the next tick retries the head.
-        if ((pendingQueues.get(key)?.length ?? 0) > 0) scheduleFlush(key);
-      });
-    }, QUEUE_FLUSH_MS);
-    // Keep the wait on the real clock. A fake clock that jumps the window would
-    // skip a timer scheduled for the old deadline, and the message would sit.
-    timer.unref?.();
-    flushTimers.set(key, timer);
-  }
+  /** Send a message or reply; one past the cap tells the sender when it will be delivered. */
+  const accept = async (
+    messaging: FactoryMessaging,
+    target: { sessionId: string; threadId: string },
+    notification: Omit<SendNotificationSignalInput, 'source'>,
+  ) => {
+    const result = await send(messaging, target, notification);
+    if (result.delivered === 'skipped') throw unavailable(result);
+    if (result.delivered === 'deferred') return queuedResult(result.deliverAt.getTime());
+    return { notificationId: result.notificationId, delivered: result.delivered };
+  };
 
   /** On turns nobody signed in started, only sessions working on items this session follows. */
   const followedWorkers = async () => {
@@ -501,46 +456,22 @@ export function createFactoryMessagingTools(
     const notification = reportNotification({ sender, status, message: text, attributes });
     const results: Array<{
       sessionId: string;
-      delivered: FactoryDeliveryResult['delivered'] | 'queued';
+      delivered: Exclude<FactoryDeliveryResult['delivered'], 'deferred'> | 'queued';
       reason?: string;
       deliverAt?: string;
     }> = [];
     for (const recipient of recipients) {
       // Progress replaces itself while unread; anything else can wake a follower, so it counts.
-      if (status !== 'progress' && overRateLimit(await recent(messaging.notifications, recipient.threadId))) {
-        const counted = countedInWindow(await recent(messaging.notifications, recipient.threadId));
-        const key = queueKey(deps, scope.sessionId, recipient.threadId);
-        const waiting = pendingQueues.get(key)?.length ?? 0;
-        const at = nextDeliveryAt(counted, waiting);
-        enqueue(key, {
-          notification,
-          acceptedAt: Date.now(),
-          actor: actor(),
-          deliverAt: at,
-          target: recipient,
-        });
+      const result = await send(messaging, recipient, notification, { counts: status !== 'progress' });
+      if (result.delivered === 'deferred') {
         results.push({
           sessionId: recipient.sessionId,
           delivered: 'queued',
-          deliverAt: new Date(at).toISOString(),
+          deliverAt: result.deliverAt.toISOString(),
         });
         continue;
       }
-      const result = await deliverFactorySessionNotification({
-        controller: messaging.controller,
-        sessions: deps.sessions,
-        runs: deps.workItems,
-        target: recipient,
-        notification,
-      });
       results.push({ sessionId: recipient.sessionId, delivered: result.delivered });
-      if (result.delivered === 'skipped') continue;
-      await audit({
-        targetSessionId: recipient.sessionId,
-        priority: notification.priority ?? 'high',
-        kind: notification.kind,
-        delivery: result.delivered,
-      });
     }
     const delivered = results.filter(result => result.delivered !== 'skipped' && result.delivered !== 'queued').length;
     const queued = results.filter(result => result.delivered === 'queued').length;

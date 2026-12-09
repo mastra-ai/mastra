@@ -43,6 +43,7 @@ import type {
 import { validateStorageMetadataFilter } from '../storage/utils';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
+import { boundedStringify } from '../utils/safe-stringify';
 import type { Workspace } from '../workspace/workspace';
 
 import { SessionNotStartedError } from './errors';
@@ -54,6 +55,7 @@ import {
   RUN_MODE_ID_CONTEXT_KEY,
   THREAD_OWNER_ID_CONTEXT_KEY,
   isReservedThreadMetadataKey,
+  isSessionPreferenceKey,
   migratePersistedModelSelection,
   readPermissionRules,
   runModelPersistenceOperation,
@@ -86,8 +88,12 @@ import type {
   ToolCategory,
 } from './types';
 import { createEmptyTokenUsage } from './types';
-import type { ControllerRunBinding } from './worker-run-binding';
-import { CONTROLLER_RUN_BINDING_KEY, restoredWorkerControllerContexts } from './worker-run-binding';
+import type { ControllerRunBinding, ControllerRunPins } from './worker-run-binding';
+import {
+  CONTROLLER_ENTRY_FOR_RUN,
+  CONTROLLER_RUN_BINDING_KEY,
+  restoredWorkerControllerContexts,
+} from './worker-run-binding';
 
 type RawThreadBranchMetadata = { state: 'pending' | 'ready'; parentThreadId: string };
 
@@ -321,6 +327,7 @@ export class AgentController<TState = {}> {
   readonly #sessionCreatedListeners: Array<{
     listener: AgentControllerSessionCreatedListener<TState>;
     blocking: boolean;
+    workerRestore: boolean;
   }> = [];
   readonly #sessionDeletedListeners: AgentControllerSessionDeletedListener<TState>[] = [];
   /**
@@ -429,12 +436,19 @@ export class AgentController<TState = {}> {
    * listener setup. A blocking listener must not call `createSession()` for
    * the same session id it is initializing: that lookup awaits the
    * in-flight creation that is awaiting the listener, which deadlocks.
+   *
+   * Pass `workerRestore: true` to also run the listener when a durable step
+   * rebuilds the session from the run binding. That session starts from
+   * `initialState` and is not live: use the option only for listeners that
+   * restore state from storage, never for ones that track or observe sessions.
+   * The listener's second argument is `{ restored: true }` for a rebuilt
+   * session and `{ restored: false }` for one `createSession()` built.
    */
   onSessionCreated(
     listener: AgentControllerSessionCreatedListener<TState>,
     options?: AgentControllerSessionCreatedOptions,
   ): () => void {
-    const entry = { listener, blocking: options?.blocking === true };
+    const entry = { listener, blocking: options?.blocking === true, workerRestore: options?.workerRestore === true };
     this.#sessionCreatedListeners.push(entry);
     return () => {
       const index = this.#sessionCreatedListeners.indexOf(entry);
@@ -444,14 +458,16 @@ export class AgentController<TState = {}> {
     };
   }
 
+  /** Runs every session-created listener for a live session `createSession()` built. */
   async #notifySessionCreated(session: Session<TState>): Promise<void> {
     const entries = [...this.#sessionCreatedListeners];
+    const info = { restored: false };
     // Blocking listeners complete sequentially, in registration order, before
     // fire-and-forget listeners can observe the session.
     for (const { listener, blocking } of entries) {
       if (!blocking) continue;
       try {
-        await listener(session);
+        await listener(session, info);
       } catch (error) {
         console.error('Error in session-created listener:', error);
       }
@@ -459,10 +475,30 @@ export class AgentController<TState = {}> {
     for (const { listener, blocking } of entries) {
       if (blocking) continue;
       try {
-        const result = listener(session);
+        const result = listener(session, info);
         if (result && typeof result === 'object' && 'catch' in result) {
           (result as Promise<void>).catch(error => console.error('Error in session-created listener:', error));
         }
+      } catch (error) {
+        console.error('Error in session-created listener:', error);
+      }
+    }
+  }
+
+  /**
+   * Runs the `workerRestore` listeners for a session a durable step rebuilt.
+   * Other listeners stay create-only: they register live sessions or observe
+   * them, and a rebuilt session is never torn down through
+   * {@link onSessionDeleted}. Every listener is awaited in registration order,
+   * regardless of `blocking`, so the step reads the hydrated state, and
+   * receives `{ restored: true }` so it can skip work meant for live sessions.
+   */
+  async #notifyWorkerRestore(session: Session<TState>): Promise<void> {
+    const info = { restored: true };
+    for (const { listener, workerRestore } of [...this.#sessionCreatedListeners]) {
+      if (!workerRestore) continue;
+      try {
+        await listener(session, info);
       } catch (error) {
         console.error('Error in session-created listener:', error);
       }
@@ -768,6 +804,9 @@ export class AgentController<TState = {}> {
               throw new Error(`Thread not found: ${threadId}`);
             }
             await session.thread.switch({ threadId, requestContext });
+          } else if (resumeOnly) {
+            // The thread was deleted after the resume was checked: resuming never creates one.
+            throw new SessionNotStartedError(effectiveResourceId);
           } else {
             await session.thread.create({ id: threadId, requestContext });
           }
@@ -940,6 +979,9 @@ export class AgentController<TState = {}> {
         session.thread.set({ threadId: existingThread.id });
         await session.thread.loadMetadata({ preserveTokenUsageOnFailure: false });
         await session.thread.ensureCurrentSubscription(requestContext);
+      } else if (overrides.resumeOnly) {
+        // The thread was deleted after #requireRecoverableThread checked it: resuming never creates one.
+        throw new SessionNotStartedError(effectiveResourceId);
       } else {
         await session.thread.create({ id: overrides.threadId, requestContext });
       }
@@ -1363,26 +1405,30 @@ export class AgentController<TState = {}> {
         throw error;
       }
     };
+    const listThreads: ThreadDataStore['listThreads'] = async ({ resourceId, includeForkedSubagents, metadata }) => {
+      const memory = await getConfiguredMemory();
+      if (!memory || typeof memory.listThreads !== 'function') {
+        return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
+      }
+      const result = await memory.listThreads({
+        filter: {
+          ...(resourceId === undefined ? {} : { resourceId }),
+          ...(metadata === undefined ? {} : { metadata }),
+        },
+        perPage: false,
+      });
+      return (
+        includeForkedSubagents
+          ? result.threads
+          : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
+      ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
+    };
     return {
-      listThreads: async ({ resourceId, includeForkedSubagents, metadata }) => {
-        const memory = await getConfiguredMemory();
-        if (!memory || typeof memory.listThreads !== 'function') {
-          return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
-        }
-        const result = await memory.listThreads({
-          filter: {
-            ...(resourceId === undefined ? {} : { resourceId }),
-            ...(metadata === undefined ? {} : { metadata }),
-          },
-          perPage: false,
-        });
-        return (
-          includeForkedSubagents
-            ? result.threads
-            : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
-        ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
-      },
+      listThreads,
+      controllerId: this.id,
       getStorageById: ({ threadId }) => this.queryThreadById({ threadId }),
+      // Without controller storage, thread rows live only in the configured memory.
+      listStorageThreads: input => (this.#resolveStorage() ? this.queryThreads(input) : listThreads(input)),
       getById: async ({ threadId }) => {
         // Thread rows are controller state and persistThreadRow always writes
         // them to controller storage when it exists, so read them there, as
@@ -1901,9 +1947,10 @@ export class AgentController<TState = {}> {
 
   /**
    * Switch the model of a resource's stored thread without creating a session.
-   * A live session bound to that thread switches immediately; otherwise the
-   * selection is persisted and applies when a session next loads the thread.
-   * Returns whether the switch reached a live session.
+   * A live session bound to that thread takes the selection immediately; otherwise
+   * it is persisted and applies when a session next loads the thread. Either way
+   * it applies from the thread's next run: a run in progress finishes on the model
+   * it started with. Returns whether the switch reached a live session.
    */
   async setThreadModel({
     resourceId,
@@ -2725,6 +2772,23 @@ export class AgentController<TState = {}> {
     // thread) may have persisted a different model; the per-instance cache would
     // otherwise run with a stale selection. No-op when already in sync.
     await session.model.syncFromPersisted();
+    // Saved with the run, so another server can rebuild it. It also holds the run's own copy of the
+    // model and of what the host pins: the request context reads and writes this object, so the
+    // model this server resolves and the one another server resolves for a later step are the same.
+    const binding: ControllerRunBinding = {
+      controllerId: this.id,
+      agentId: this.getCurrentAgent(session).id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId: runThreadId,
+      modeId,
+      pins: {},
+    };
+    // These options can wait in a queue behind another run. The run takes the model selected when
+    // it starts, not the one selected when it was queued, so nothing read while they are built
+    // fixes it.
+    let handedOut = false;
     const requestContext = await this.buildRequestContext(session, requestContextInput, {
       abortSignal,
       resourceId,
@@ -2732,6 +2796,8 @@ export class AgentController<TState = {}> {
       threadOwnerId,
       modeId,
       execution: true,
+      run: binding,
+      fixRunModelOnRead: () => handedOut,
     });
     // Resolve mode-aware instructions at call time so the agent's own
     // instructions are never mutated by the harness.
@@ -2794,15 +2860,7 @@ export class AgentController<TState = {}> {
       ...(callTimeInstructions && { instructions: callTimeInstructions }),
     };
     streamOptions.toolsets = await this.buildToolsets(session, requestContext);
-    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, {
-      controllerId: this.id,
-      agentId: this.getCurrentAgent(session).id,
-      sessionId: session.identity.getId(),
-      ownerId: session.identity.getOwnerId(),
-      resourceId,
-      threadId: runThreadId,
-      modeId,
-    } satisfies ControllerRunBinding);
+    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
 
     // Apply mode-level tool visibility via `activeTools` — the same mechanism
     // the execution pipeline already enforces at tool-call time.  Only set
@@ -2813,6 +2871,7 @@ export class AgentController<TState = {}> {
       streamOptions.activeTools = activeTools;
     }
 
+    handedOut = true;
     return streamOptions;
   }
 
@@ -3151,31 +3210,53 @@ export class AgentController<TState = {}> {
     runId: string | undefined,
   ): Promise<RequestContext> {
     const { sessionId, resourceId, threadId, ownerId, modeId } = binding;
-    const thread = await this.queryThreadById({ threadId });
     const mode = this.config.modes.find(candidate => candidate.id === modeId);
-    if (!thread || thread.resourceId !== resourceId || !mode || this.getAgentForMode(mode).id !== binding.agentId) {
+    if (!mode || this.getAgentForMode(mode).id !== binding.agentId) {
       throw new Error('Cannot restore controller context for this durable run');
     }
     const previous = runId ? this.getMastra()?.__getRunScope(runId)?.get(this.#executionViewKey) : undefined;
-    const session =
+    const reused =
       previous?.session.identity.getId() === sessionId &&
       previous.view.resourceId === resourceId &&
-      previous.view.threadId === threadId
-        ? previous.session
-        : this.#wireSession(
-            new Session({
-              id: sessionId,
-              resourceId,
-              ownerId,
-              state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
-            }),
-          );
+      previous.view.threadId === threadId;
+    // The thread is read only when this process first builds the view. A reused view was built for
+    // the same thread and resource after this check, or by the live path after its own, so reading
+    // on every restore repeated a check that had passed. Deleting the session's current thread stops
+    // the run with an abort, which does not depend on this read. A thread row removed without that
+    // stop, for example by calling memory directly, no longer ends the run at its next step.
+    if (!reused) {
+      const thread = await this.queryThreadById({ threadId });
+      if (!thread || thread.resourceId !== resourceId) {
+        throw new Error('Cannot restore controller context for this durable run');
+      }
+    }
+    const session = reused
+      ? previous.session
+      : this.#wireSession(
+          new Session({
+            id: sessionId,
+            resourceId,
+            ownerId,
+            state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
+          }),
+        );
+    // The run's scope keeps the session for later steps in this process while it is held. A reused
+    // session was already hydrated when this process first rebuilt it, or is the live session
+    // itself. Hydration runs before buildRequestContext because the controller entry snapshots
+    // state when it is built.
+    if (!reused) {
+      // The session isn't bound to a thread here, so restore its saved Auto-approve and smart
+      // editing directly; otherwise the view would report the defaults.
+      await session.thread.restoreSessionPreferences();
+      await this.#notifyWorkerRestore(session);
+    }
     const restored = await this.buildRequestContext(session, requestContext, {
       resourceId,
       threadId,
       modeId,
       runId,
       abortSignal,
+      run: binding,
     });
     const context = restored.get('controller') as AgentControllerRequestContext<TState>;
     restoredWorkerControllerContexts.add(context);
@@ -3204,6 +3285,10 @@ export class AgentController<TState = {}> {
       modeId?: string;
       runId?: string;
       execution?: boolean;
+      /** The run's own model and host pins, read and written in place. */
+      run?: ControllerRunPins;
+      /** Whether a read of the model fixes it for a run that has none yet. */
+      fixRunModelOnRead?: () => boolean;
     },
   ): Promise<RequestContext> {
     const inheritedControllerContext = requestContext?.get('controller') as
@@ -3233,6 +3318,8 @@ export class AgentController<TState = {}> {
     const persistSetting = async ({ key, value }: { key: string; value: unknown }) => {
       if (!threadId) return;
       await readMetadata();
+      // Session-wide preferences are saved as this session's snapshot, never as bare keys.
+      if (isSessionPreferenceKey(key)) return session.thread.saveSessionPreferences({ threadId });
       await this.writeThreadMetadataValues(threadId, { [key]: value });
     };
     let view = matches ? cached.view : undefined;
@@ -3270,6 +3357,60 @@ export class AgentController<TState = {}> {
         ? scope.threadOwnerId
         : (inheritedControllerContext?.threadOwnerId ??
           (typeof persistedThreadOwnerId === 'string' ? persistedThreadOwnerId : undefined));
+    // A context built for a run reads the model the run started with, not the session's or the
+    // thread's current selection: a switch made during the run applies from the next run. The same
+    // value reaches the server that started the run, one that rebuilds it and one that resumes it.
+    /** The parts of the controller entry that read and write one run's model and pins. */
+    const runParts = (
+      run: ControllerRunPins | undefined,
+      fixRunModelOnRead?: () => boolean,
+    ): Pick<AgentControllerRequestContext<TState>, 'session' | 'runPins'> => {
+      const runPins = run?.pins;
+      const runSession: AgentControllerRequestContext<TState>['session'] = {
+        id: session.identity.getId(),
+        ownerId: session.identity.getOwnerId(),
+        get modeId() {
+          return view.selection().modeId;
+        },
+        get modelId() {
+          const selected = view.selection().modelId;
+          if (!run) return selected;
+          // The run starts when its model is first read, by the agent's model function. That read
+          // fixes the model, before the binding is saved with the run.
+          if (!run.modelId && selected && fixRunModelOnRead?.()) run.modelId = selected;
+          return run.modelId || selected;
+        },
+        state: {
+          get: view.get,
+          set: view.set,
+          update: view.update,
+        },
+      };
+      if (run && fixRunModelOnRead) {
+        // The binding is saved with the run when the run is prepared. Reading the model then
+        // fixes it for a run whose agent has not read it by that point, such as one with a static
+        // model, so another server still finds the model the run started with.
+        Object.defineProperty(run, 'toJSON', {
+          configurable: true,
+          value: () => (void runSession.modelId, { ...run }),
+        });
+      }
+      return {
+        session: runSession,
+        ...(runPins && {
+          runPins: {
+            get: key => (Object.hasOwn(runPins, key) ? runPins[key] : undefined),
+            set: (key, value) => {
+              // Stored as its JSON copy, which is what another server reads. A value with no JSON
+              // form would also drop the whole binding from the saved run, so it is refused here.
+              const json = boundedStringify(value);
+              if (json === undefined) throw new Error(`Run pin "${key}" must be JSON-serializable`);
+              runPins[key] = JSON.parse(json);
+            },
+          },
+        }),
+      };
+    };
     const controllerContext: AgentControllerRequestContext<TState> = {
       controllerId: this.id,
       harnessId: this.id,
@@ -3284,21 +3425,6 @@ export class AgentController<TState = {}> {
       threadOwnerId,
       resourceId,
       sessionId: session.identity.getId(),
-      session: {
-        id: session.identity.getId(),
-        ownerId: session.identity.getOwnerId(),
-        get modeId() {
-          return view.selection().modeId;
-        },
-        get modelId() {
-          return view.selection().modelId;
-        },
-        state: {
-          get: view.get,
-          set: view.set,
-          update: view.update,
-        },
-      },
       abortSignal: scope?.abortSignal ?? (view.isActive() ? session.run.getAbortSignal() : undefined),
       emitEvent: view.emit,
       getSubagentModelId: params => {
@@ -3307,7 +3433,17 @@ export class AgentController<TState = {}> {
         if (typeof perType === 'string') return perType;
         return typeof state.subagentModelId === 'string' ? state.subagentModelId : null;
       },
+      ...runParts(scope?.run, scope?.fixRunModelOnRead),
     };
+    // A run that starts from this run's request context reads through an entry of its own; see
+    // `claimControllerRunContext`. Enumerable, so the copies core makes of an entry keep it.
+    Object.assign(controllerContext, {
+      [CONTROLLER_ENTRY_FOR_RUN]: (entry: AgentControllerRequestContext<TState>, run: ControllerRunBinding) => {
+        const own = { ...entry, ...runParts(run, () => true) };
+        this.#executionViews.set(own, executionView);
+        return own;
+      },
+    });
 
     this.#executionViews.set(controllerContext, executionView);
     requestContext.set('controller', controllerContext);

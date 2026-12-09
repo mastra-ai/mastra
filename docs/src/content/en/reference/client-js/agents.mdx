@@ -584,6 +584,8 @@ const result = await agent.executeTool('tool-id', {
 })
 ```
 
+This calls `POST /agents/:agentId/tools/:toolId/execute`, which runs the tool immediately. Tools with [`requireApproval`](/reference/tools/create-tool) aren't paused for approval, because approval only applies to calls the agent makes. Use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga) to control who can run a tool.
+
 ### `network()`
 
 Stream responses from an agent network for multi-agent interactions:

@@ -18,7 +18,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import { DEFAULT_CONFIG_DIR } from '../constants.js';
-import type { McpConfig, McpHttpOAuthConfig, McpServerConfig, McpSkippedServer } from './types.js';
+import type {
+  McpConfig,
+  McpHttpOAuthConfig,
+  McpServerConfig,
+  McpServerTasksConfig,
+  McpSkippedServer,
+} from './types.js';
 
 /**
  * Default OAuth redirect URL for servers that do not configure one.
@@ -306,16 +312,28 @@ export function validateConfig(raw: unknown): McpConfig {
   for (const [name, entry] of Object.entries(rawServers)) {
     const classification = classifyServerEntry(entry);
 
+    if (classification.kind === 'skip') {
+      skippedServers.push({ name, reason: classification.reason! });
+      continue;
+    }
+
+    const e = entry as Record<string, unknown>;
+    const tasksResult = parseTasksConfig(e.tasks);
+    if (tasksResult.reason) {
+      skippedServers.push({ name, reason: tasksResult.reason });
+      continue;
+    }
+    const tasks = tasksResult.config !== undefined ? { tasks: tasksResult.config } : {};
+
     if (classification.kind === 'stdio') {
-      const e = entry as Record<string, unknown>;
       servers[name] = {
         command: e.command as string,
         args: Array.isArray(e.args) ? (e.args as string[]) : undefined,
         env:
           typeof e.env === 'object' && e.env !== null ? expandEnvValues(e.env as Record<string, unknown>) : undefined,
+        ...tasks,
       };
-    } else if (classification.kind === 'http') {
-      const e = entry as Record<string, unknown>;
+    } else {
       const oauthResult = parseOAuthConfig(e.oauth);
       if (oauthResult.reason) {
         skippedServers.push({ name, reason: oauthResult.reason });
@@ -328,9 +346,8 @@ export function validateConfig(raw: unknown): McpConfig {
             ? expandHeaderEnvVars(e.headers as Record<string, unknown>)
             : undefined,
         oauth: oauthResult.config,
+        ...tasks,
       };
-    } else {
-      skippedServers.push({ name, reason: classification.reason! });
     }
   }
 
@@ -342,6 +359,31 @@ export function validateConfig(raw: unknown): McpConfig {
     result.skippedServers = skippedServers;
   }
   return result;
+}
+
+/** Largest delay Node timers accept; matches the bound `@mastra/mcp` enforces for task options. */
+const MAX_TASK_TIMER_MS = 2_147_483_647;
+
+function parseTasksConfig(raw: unknown): { config?: boolean | McpServerTasksConfig; reason?: string } {
+  if (raw === undefined || raw === false) return {};
+  if (raw === true) return { config: true };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { reason: 'Invalid tasks config: expected true, false, or an object with "pollIntervalMs"/"maxWaitMs"' };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const config: McpServerTasksConfig = {};
+  for (const key of ['pollIntervalMs', 'maxWaitMs'] as const) {
+    const value = obj[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0 || value > MAX_TASK_TIMER_MS) {
+      return {
+        reason: `Invalid tasks config: "${key}" must be a positive integer of at most ${MAX_TASK_TIMER_MS} (milliseconds)`,
+      };
+    }
+    config[key] = value;
+  }
+  return { config };
 }
 
 function parseOAuthConfig(raw: unknown): { config?: McpHttpOAuthConfig; reason?: string } {
