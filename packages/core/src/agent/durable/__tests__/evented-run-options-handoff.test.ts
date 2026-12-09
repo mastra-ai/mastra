@@ -19,17 +19,21 @@ import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { noopLogger } from '../../../logger/noop-logger';
 import { Mastra } from '../../../mastra';
-import type { ErrorProcessor, InputProcessor } from '../../../processors';
+import type { ErrorProcessor, InputProcessor, OutputProcessor } from '../../../processors';
+import { ModelSelectionProcessor, TokenLimiter } from '../../../processors';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import type { AgentConfig, PublicAgentExecutionOptions } from '../../types';
 
 /**
- * Every step calls `note`; the first is held open until `hold` resolves. With `failAfterFirst`, every
- * later step fails with a 400 instead.
+ * Every step calls `note`, after writing `text` when given; the first is held open until `hold`
+ * resolves. With `failAfterFirst`, every later step fails with a 400 instead.
  */
-function model(gate: { entered: () => void; hold?: Promise<void> }, { failAfterFirst }: { failAfterFirst: boolean }) {
+function model(
+  gate: { entered: () => void; hold?: Promise<void> },
+  { failAfterFirst, text }: { failAfterFirst: boolean; text?: string },
+) {
   let call = 0;
   const llm = new MockLanguageModelV2({
     doStream: async () => {
@@ -50,6 +54,13 @@ function model(gate: { entered: () => void; hold?: Promise<void> }, { failAfterF
       const parts: LanguageModelV2StreamPart[] = [
         { type: 'stream-start', warnings: [] },
         { type: 'response-metadata', id: `r-${call}`, modelId: 'mock', timestamp: new Date(0) },
+        ...(text
+          ? ([
+              { type: 'text-start', id: `t-${call}` },
+              { type: 'text-delta', id: `t-${call}`, delta: text },
+              { type: 'text-end', id: `t-${call}` },
+            ] satisfies LanguageModelV2StreamPart[])
+          : []),
         { type: 'tool-call', toolCallId: `call-${call}`, toolName: 'note', input: JSON.stringify({ text: 'hi' }) },
         { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
       ];
@@ -84,14 +95,22 @@ describe('evented run whose later steps run on a process that did not start it',
   async function run({
     handOff,
     failAfterFirst,
+    text,
     agentConfig,
     streamOptions,
   }: {
     handOff: boolean;
     failAfterFirst: boolean;
-    agentConfig: (host: string) => {
+    text?: string;
+    /** `llm` is the model the run's steps call, held open on the first step to hand the run off. */
+    agentConfig: (
+      host: string,
+      llm: LanguageModelV2,
+    ) => {
+      model?: AgentConfig['model'];
       errorProcessors?: ErrorProcessor[];
       inputProcessors?: InputProcessor[];
+      outputProcessors?: OutputProcessor[];
       defaultOptions?: AgentConfig['defaultOptions'];
     };
     streamOptions: Record<string, unknown>;
@@ -103,15 +122,15 @@ describe('evented run whose later steps run on a process that did not start it',
     const modelStarted = new Promise<void>(resolve => (entered = resolve));
     const { llm, calls } = model(
       { entered, hold: handOff ? new Promise<void>(resolve => (release = resolve)) : undefined },
-      { failAfterFirst },
+      { failAfterFirst, text },
     );
     const instance = (host: string) => {
-      const { errorProcessors, inputProcessors, defaultOptions } = agentConfig(host);
+      const { model, errorProcessors, inputProcessors, outputProcessors, defaultOptions } = agentConfig(host, llm);
       const agent = new Agent({
         id: 'call-options-agent',
         name: 'Call options agent',
         instructions: 'Take a note.',
-        model: llm,
+        model: model ?? llm,
         tools: {
           note: createTool({
             id: 'note',
@@ -122,6 +141,7 @@ describe('evented run whose later steps run on a process that did not start it',
         },
         errorProcessors,
         inputProcessors,
+        outputProcessors,
         defaultOptions,
         durable: { executionEngine: 'evented' },
       });
@@ -221,6 +241,80 @@ describe('evented run whose later steps run on a process that did not start it',
           /^\[DurableAgent:call-options-agent\] Run \S+ continues in a process that did not start it\. .*: inputProcessors\.$/,
         ),
       ]);
+    });
+  });
+
+  describe("the built-in processors' run state", () => {
+    const routedRun = async (handOff: boolean) => {
+      const configured = model({ entered: () => {} }, { failAfterFirst: false });
+      const decisions: unknown[] = [];
+      const result = await run({
+        handOff,
+        failAfterFirst: false,
+        agentConfig: (_host, llm) => {
+          const router = new ModelSelectionProcessor({
+            model: {
+              specificationVersion: 'v1',
+              provider: 'mock',
+              modelId: 'router',
+              supportedQuestionTypes: ['choice'],
+            } as any,
+            choices: [
+              { name: 'small', model: llm, criteria: 'A short note' },
+              { name: 'large', model: configured.llm, criteria: 'A long report' },
+            ],
+            onDecision: decision => void decisions.push(decision.choice),
+          });
+          // The classifier answers without calling a model.
+          (router as any).classifierOrId.decide = async () => ({
+            answers: { model: { choice: 'small' } },
+            usage: { totalTokens: 1 },
+            warnings: [],
+            response: { modelId: 'router', timestamp: new Date(0) },
+          });
+          return { model: configured.llm, inputProcessors: [router] };
+        },
+        streamOptions: { maxSteps: 2 },
+      });
+      return { ...result, configuredCalls: configured.calls(), decisions };
+    };
+
+    it.each([
+      { where: 'when one process runs every step', handOff: false },
+      { where: 'on the other process', handOff: true },
+    ])('keeps the model ModelSelectionProcessor chose $where, without choosing again', async ({ handOff }) => {
+      const result = await routedRun(handOff);
+
+      expect(result.modelCalls).toBe(2);
+      expect(result.configuredCalls).toBe(0);
+      expect(result.decisions).toEqual(['small']);
+    });
+
+    // Ten tokens a step: the first step's text fits under the limit, the second's does not.
+    const limitedRun = async (handOff: boolean) => {
+      const result = await run({
+        handOff,
+        failAfterFirst: false,
+        text: 'one two three four five six seven eight nine ten',
+        agentConfig: () => ({ outputProcessors: [new TokenLimiter({ limit: 15 })] }),
+        streamOptions: { maxSteps: 2 },
+      });
+      return {
+        ...result,
+        texts: result.chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.payload.text),
+        limitReached: result.chunks.filter(chunk => chunk.type === 'data-token-limit-reached'),
+      };
+    };
+
+    it.each([
+      { where: 'when one process runs every step', handOff: false },
+      { where: 'on the other process', handOff: true },
+    ])("counts TokenLimiter's limit across the run's steps $where", async ({ handOff }) => {
+      const result = await limitedRun(handOff);
+
+      expect(result.modelCalls).toBe(2);
+      expect(result.texts).toEqual(['one two three four five six seven eight nine ten']);
+      expect(result.limitReached).toHaveLength(1);
     });
   });
 

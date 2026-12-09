@@ -317,6 +317,7 @@ Before enabling routing, run a sample of your traffic with and without the proce
 ## Behavior notes
 
 - The classifier runs **once per request**, in `processInput`, not once per step. The decision is stashed in per-request state and read on each step.
+- On a [durable agent](/docs/harness/durable-agents), later steps can run in a process that didn't classify the request. The processor carries its decision to that process in the run's request context, as the choice name with `choices` or the model ID with `select`, and doesn't classify again. A `select` callback that returns a model instance can't be carried, so steps in another process use the agent's configured model.
 - Only the **latest user message** is classified. The system prompt, retrieved context, and earlier turns aren't sent to the classifier, which keeps the routing call flat as context grows. A terse follow-up such as `"now apply that to the rest"` is therefore routed on that sentence alone. If your follow-ups often re-open hard reasoning rather than applying an earlier result, keep them on the capable model by leaving it as the default.
 - Only downgrade. Keep the capable model as the agent's configured default and use the processor to move down. An incorrect decision then costs quality on that request. With the default `scope: 'run'`, a bad downgrade applies to every step of the run. A run that turns out harder than its first message stays on the cheaper model.
 - The processor adds a classifier round-trip to the critical path of every request, including those it ends up abstaining on.

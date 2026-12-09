@@ -1,7 +1,7 @@
 import type { LanguageModelV2Prompt } from '@ai-sdk/provider-v5';
 import type { CoreMessage as CoreMessageV4 } from '@internal/ai-sdk-v4';
 import { estimateTokenCount } from 'tokenx';
-import type { MastraDBMessage } from '../../agent/message-list';
+import type { MastraDBMessage, MessageList } from '../../agent/message-list';
 import { parseDataUri, resolveFilePartMediaTypeAndData } from '../../agent/message-list/prompt/image-utils';
 import { TripWire } from '../../agent/trip-wire';
 import { groupLinkedToolMessages } from '../../memory/load-message-history';
@@ -610,7 +610,7 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
   }
 
   async processOutputStream(args: ProcessOutputStreamArgs<TokenLimiterTripWireMetadata>): Promise<ChunkType | null> {
-    const { part, state, abort, writer } = args;
+    const { part, state, abort, writer, messageList } = args;
     if (this.trimMode === 'memory-only') return part;
     const limit = this.maxTokens;
 
@@ -624,7 +624,14 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
 
     // Count tokens in the current part
     const chunkTokens = await this.countTokensInChunk(part);
-    const previousTokens = typeof state.currentTokens === 'number' ? state.currentTokens : 0;
+    // A process that streams later steps of a run it did not start, such as a durable run continuing
+    // on another worker, begins with empty state, so its count starts from the run's earlier answers.
+    const previousTokens =
+      typeof state.currentTokens === 'number'
+        ? state.currentTokens
+        : this.countMode === 'cumulative'
+          ? this.countAnsweredText(messageList)
+          : 0;
     const currentTokens = this.countMode === 'cumulative' ? previousTokens + chunkTokens : chunkTokens;
     state.currentTokens = currentTokens;
 
@@ -664,6 +671,18 @@ export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLi
     }
 
     return result;
+  }
+
+  /** Tokens in the text the run's earlier steps answered with, counted as the stream counts text. */
+  private countAnsweredText(messageList: MessageList | undefined): number {
+    let tokens = 0;
+    for (const message of messageList?.get.response.db() ?? []) {
+      if (message.role !== 'assistant') continue;
+      for (const part of message.content.parts) {
+        if (part.type === 'text') tokens += this.countTokens(part.text);
+      }
+    }
+    return tokens;
   }
 
   private async countTokensInChunk(part: ChunkType): Promise<number> {

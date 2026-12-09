@@ -5,6 +5,7 @@ import { Agent } from '../../agent';
 import type { MastraDBMessage } from '../../agent/message-list';
 import { Classifier } from '../../classifier';
 import { Mastra } from '../../mastra';
+import { RequestContext } from '../../request-context';
 import { ModelSelectionProcessor } from './model-selection';
 
 function userMessage(text: string): MastraDBMessage {
@@ -441,6 +442,65 @@ describe('ModelSelectionProcessor', () => {
 
     expect(evaluate).not.toHaveBeenCalled();
     expect(processor.processInputStep({ stepNumber: 0, state } as any)).toEqual({});
+  });
+
+  describe('on a process that did not run processInput', () => {
+    // A durable run persists its request context; the process running a later step restores it.
+    const decideOn = async (processor: ModelSelectionProcessor<any>, text: string, requestContext: RequestContext) => {
+      await processor.processInput({
+        messages: [userMessage(text)],
+        systemMessages: [],
+        state: {},
+        requestContext,
+        abort: (() => {
+          throw new Error('aborted');
+        }) as never,
+      } as any);
+    };
+    const laterStep = (processor: ModelSelectionProcessor<any>, requestContext: RequestContext) =>
+      processor.processInputStep({
+        stepNumber: 1,
+        state: {},
+        requestContext: new RequestContext(JSON.parse(JSON.stringify([...requestContext.entries()]))),
+      } as any);
+
+    it('applies the choice made where the run started, without classifying again', async () => {
+      const { classifier, evaluate } = stubClassifier({ complexity: { choice: 'trivial' } });
+      const requestContext = new RequestContext([['tenant', 'acme']]);
+      await decideOn(choicesFrom(classifier), 'what is 2+2', requestContext);
+
+      expect(await laterStep(choicesFrom(classifier), requestContext)).toEqual({ model: 'openai/gpt-4o-mini' });
+      expect(evaluate).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies a model id a select function returned, but cannot carry a model instance', async () => {
+      const { classifier } = stubClassifier({ complexity: { choice: 'complex' } });
+      const byId = new RequestContext();
+      await decideOn(new ModelSelectionProcessor({ classifier, select: () => 'openai/gpt-4o' }), 'hard', byId);
+      const byInstance = new RequestContext();
+      const instance = { specificationVersion: 'v2', provider: 'mock', modelId: 'big' } as any;
+      await decideOn(new ModelSelectionProcessor({ classifier, select: () => instance }), 'hard', byInstance);
+
+      const select = () => undefined;
+      expect(await laterStep(new ModelSelectionProcessor({ classifier, select }), byId)).toEqual({
+        model: 'openai/gpt-4o',
+      });
+      expect(await laterStep(new ModelSelectionProcessor({ classifier, select }), byInstance)).toEqual({});
+    });
+
+    it("keeps each router's decision apart and drops one a later request abstained on", async () => {
+      const trivial = stubClassifier({ complexity: { choice: 'trivial' } }).classifier;
+      const requestContext = new RequestContext();
+      await decideOn(choicesFrom(trivial, { id: 'first' }), 'what is 2+2', requestContext);
+      await decideOn(choicesFrom(trivial, { id: 'second' }), 'what is 2+2', requestContext);
+      // The same request context, reused for a request with no text to route on.
+      await decideOn(choicesFrom(trivial, { id: 'second' }), '', requestContext);
+
+      expect(await laterStep(choicesFrom(trivial, { id: 'first' }), requestContext)).toEqual({
+        model: 'openai/gpt-4o-mini',
+      });
+      expect(await laterStep(choicesFrom(trivial, { id: 'second' }), requestContext)).toEqual({});
+    });
   });
 
   describe('validation', () => {

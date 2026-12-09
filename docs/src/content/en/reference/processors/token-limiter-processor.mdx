@@ -146,6 +146,8 @@ const processor = new TokenLimiterProcessor({
 
 As an output processor, only parts that carry generated output count against the limit: `text-delta` and `object`. Lifecycle parts (such as `step-start`), reasoning deltas, response metadata, and tool parts (`tool-call`, `tool-result`) are neither counted nor withheld, so tool calls always reach the agentic loop and get executed.
 
+With `countMode: 'cumulative'`, the count covers every step of the run. When a [durable agent](/docs/harness/durable-agents) continues the run in another process, that process starts its count from the text of the run's earlier answers.
+
 With the default `truncate` strategy, the first time output is withheld the processor emits a transient `data-token-limit-reached` part on the stream:
 
 ```typescript oxfmt:false
