@@ -103,6 +103,20 @@ describe('reviewBodyFormatProblems', () => {
     ).toEqual([]);
   });
 
+  it('rejects an unlinked Where cell', () => {
+    expect(
+      reviewBodyFormatProblems(requestChanges.replace(/\[a\.test\.ts:9\]\([^)]*\)/, 'a.test.ts:9')).join('\n'),
+    ).toMatch(/Findings row 2: Where must be a linked file:line/);
+  });
+
+  it('rejects bare issue references in the approval fallback comment', () => {
+    const fallback = `## Verdict: approve (approval not recorded)\nReviewed head: ${head}\n\nGitLab refused the approval.\n\n${footer}`;
+    expect(reviewBodyFormatProblems(fallback)).toEqual([]);
+    expect(reviewBodyFormatProblems(fallback.replace('refused', 'refused, see #123,')).join('\n')).toMatch(
+      /never by "#n"/,
+    );
+  });
+
   it('requires the review notes markers in order', () => {
     const shuffled = approve.replace(
       notes.join('\n'),

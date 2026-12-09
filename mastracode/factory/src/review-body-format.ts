@@ -19,7 +19,10 @@ const FINDING_TYPES = [
   'Verification',
 ];
 const BARE_ISSUE_REFERENCE = /(?:^|[\s(])#\d+\b/;
+const LINKED_LOCATION = /^\[[^\]]+\]\(https?:\/\/\S+\)$/;
 const FOOTER = /^<sub>\[Factory session\]\(\S+\).*<\/sub>$/;
+const BARE_REFERENCE_PROBLEM =
+  'Name findings by subject and file:line, never by "#n": GitHub turns "#n" into an issue link.';
 const FOOTER_PROBLEM = 'End with the session footer "<sub>[Factory session](<sessionUrl>)…</sub>" as the last line.';
 
 /** True when a review or comment body opens with a `Verdict:` line, so it is a Factory review verdict. */
@@ -64,6 +67,7 @@ export function reviewBodyFormatProblems(body: string): string[] {
   }
   if (verdict?.[2] && !requestsChanges) {
     if (!FOOTER.test(lines.at(-1) ?? '')) problems.push(FOOTER_PROBLEM);
+    if (lines.some(line => BARE_ISSUE_REFERENCE.test(line))) problems.push(BARE_REFERENCE_PROBLEM);
     return problems;
   }
 
@@ -96,7 +100,8 @@ export function reviewBodyFormatProblems(body: string): string[] {
       if (rowCells.length !== 6)
         problems.push(`${label}: give exactly six cells (#, Severity, Blocks merge, Type, Finding, Where).`);
       if (!finding) problems.push(`${label}: Finding must say what breaks.`);
-      if (!where) problems.push(`${label}: Where must be a linked file:line, or "—" when there is no code location.`);
+      if (!where || (where !== '—' && !LINKED_LOCATION.test(where)))
+        problems.push(`${label}: Where must be a linked file:line, or "—" when there is no code location.`);
       if (number !== String(rowIndex + 1)) problems.push(`${label}: number rows 1, 2, 3… in order.`);
       if (!SEVERITIES.includes(severity ?? '')) {
         problems.push(`${label}: Severity must be one of ${SEVERITIES.map(s => `"${s}"`).join(', ')}.`);
@@ -133,7 +138,7 @@ export function reviewBodyFormatProblems(body: string): string[] {
   }
 
   if (lines.some(line => BARE_ISSUE_REFERENCE.test(line))) {
-    problems.push('Name findings by subject and file:line, never by "#n": GitHub turns "#n" into an issue link.');
+    problems.push(BARE_REFERENCE_PROBLEM);
   }
 
   return problems;
