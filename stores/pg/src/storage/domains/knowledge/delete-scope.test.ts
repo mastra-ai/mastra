@@ -34,6 +34,113 @@ async function setup(id: string) {
 }
 
 describe('host-only Knowledge scope deletion on PostgreSQL', () => {
+  it('waits at the structural fence before deleting a scope with an uncommitted move', async () => {
+    const { knowledge, store, scope, page, schemaName } = await setup('forced_move');
+    const moved = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const move = store.transaction(async tx => {
+      await tx.movePage({
+        id: page.id,
+        expectedVersion: page.version,
+        parentId: scope.id,
+        provenance: { author: 'host:race' },
+      });
+      moved.resolve();
+      await release.promise;
+    });
+    // Surface an unexpected move failure instead of leaving the barrier unresolved.
+    void move.catch(moved.reject);
+    await moved.promise;
+    const deletion = knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:race' });
+    void deletion.catch(() => {});
+    try {
+      const key = `"${schemaName}"."mastra_knowledge_pages":structure`;
+      await vi.waitFor(
+        async () => {
+          const { rows } = await pool.query(
+            `SELECT mode FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+            AND classid = ((hashtext($1)::bigint >> 32) & 4294967295)::oid
+            AND objid = (hashtext($1)::bigint & 4294967295)::oid AND objsubid = 1`,
+            [key],
+          );
+          expect(rows).toEqual([{ mode: 'ExclusiveLock' }]);
+        },
+        { timeout: 2000, interval: 10 },
+      );
+    } finally {
+      release.resolve();
+      await Promise.allSettled([move, deletion]);
+    }
+    await move;
+    await expect(deletion).rejects.toThrow(/version conflict/);
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.parentId).toBe(scope.id);
+    expect(await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:race' })).toMatchObject(
+      { deleted: 3, kept: 0 },
+    );
+    expect(await store.getScopesByAddress(['docs:acme'])).toEqual([]);
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeTruthy();
+  });
+
+  it.each(['child scope', 'same-scope move', 'cross-scope move'])(
+    'preserves live parents during 200 deletion races with %s',
+    async operation => {
+      const { knowledge, store, schemaName } = await setup(
+        `race_${operation.replaceAll(' ', '_').replaceAll('-', '_')}`,
+      );
+      const provenance = { author: 'host:race' };
+      for (let iteration = 0; iteration < 200; iteration++) {
+        const address = `docs:race${iteration}`;
+        const { scope } = await store.materializeScope({
+          address,
+          declaration: 'docs:$orgId',
+          name: address,
+          provenance,
+        });
+        const parent = await store.createPage({ parentId: scope.id, name: 'Parent', provenance });
+        const inner = await store.createPage({ id: `z-${iteration}`, parentId: parent.id, name: 'Inner', provenance });
+        await store.createPage({
+          id: `a-${iteration}`,
+          parentId: inner.id,
+          name: 'Descendant sorts first',
+          provenance,
+        });
+        const destination =
+          operation === 'cross-scope move'
+            ? (
+                await store.materializeScope({
+                  address: `docs:other${iteration}`,
+                  declaration: 'docs:$orgId',
+                  name: 'Other',
+                  provenance,
+                })
+              ).scope
+            : scope;
+        const results = await Promise.allSettled([
+          knowledge.deleteScope({ scope: address, expectedPages: 4, deletedBy: 'host:race' }),
+          operation === 'child scope'
+            ? store.materializeScope({
+                address: `team:child${iteration}`,
+                declaration: 'team:$teamId',
+                name: 'Child',
+                parentId: inner.id,
+                provenance,
+              })
+            : store.movePage({ id: inner.id, expectedVersion: inner.version, parentId: destination.id, provenance }),
+        ]);
+        for (const result of results) {
+          if (result.status === 'rejected') {
+            expect(String(result.reason)).not.toMatch(/deadlock|40P01|lock timeout/i);
+            expect(String(result.reason)).toMatch(/not found|deleted|conflict|changed|children|live|expected/i);
+          }
+        }
+        const { rows } = await pool.query(
+          `SELECT p.id FROM "${schemaName}".mastra_knowledge_pages p LEFT JOIN "${schemaName}".mastra_knowledge_pages parent ON parent.id=p."parentId" WHERE p."deletedAt" IS NULL AND p."parentId" IS NOT NULL AND (parent.id IS NULL OR parent."deletedAt" IS NOT NULL)`,
+        );
+        expect(rows).toEqual([]);
+      }
+    },
+    180_000,
+  );
   it.each([false, true])(
     'keeps structural lock state correct after savepoint rollback (outer lock: %s)',
     async outerLock => {
