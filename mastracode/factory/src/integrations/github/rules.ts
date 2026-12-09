@@ -25,7 +25,7 @@ import type {
 import {
   boardEventHandlers,
   boardForWorkItem,
-  cardBoardFlow,
+  pullRequestReviewPhase,
   eventBoardId,
   isTerminalWorkItem,
   cardOwnsBranch,
@@ -36,7 +36,7 @@ import {
   trustedPullRequestSource,
   rulePhaseField,
   withBoardClosure,
-  withBoardFlow,
+  withPullRequestLoop,
   workingPullRequest,
   workItemPhaseSemantics,
 } from '../../boards/index.js';
@@ -1321,7 +1321,7 @@ export class GithubRules {
               itemRevision: item.revision,
               ...withBoardClosure(this.#boards(project), item),
               ...rulePhaseField(this.#boards(project), item),
-              ...withBoardFlow(this.#boards(project), item),
+              ...withPullRequestLoop(this.#boards(project), item),
             }
           : {}),
         ...(intake ? { intake } : {}),
@@ -1840,7 +1840,7 @@ export class GithubRules {
       (input.factoryAuthored || input.authorTrusted) &&
       input.matchedItem &&
       wroteIt(input.matchedItem) &&
-      cardBoardFlow(this.#boards(input), input.matchedItem).pullRequestReview !== undefined
+      pullRequestReviewPhase(this.#boards(input).get(boardForWorkItem(input.matchedItem))) !== undefined
     ) {
       return { card: input.matchedItem, reason: 'authored', alsoCloses: alsoCloses(input.matchedItem) };
     }

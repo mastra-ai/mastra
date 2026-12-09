@@ -312,6 +312,8 @@ export async function createSourceControlTools({
     phaseToolRefusal(tool: FactoryPhaseTool, target: ChangeTarget): Promise<string | undefined>;
     /** Records `target` as the card's repository when the card names none. */
     recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
+    /** Records this run's context as the author of the card's change request, when `target` is the card's repository. */
+    recordChangeRequestAuthor(target: ChangeTarget): Promise<void>;
     /**
      * The connection a brokered review must be authored with, resolved for the
      * session at call time. Only GitHub consults it: a verdict posted in an
@@ -520,6 +522,7 @@ export async function createSourceControlTools({
         });
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, { branch });
         await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+        await workItem?.recordChangeRequestAuthor(changeTarget(target));
         await emitAgentAudit(audit, requestContext, {
           action: 'factory.agent.push',
           targets: [{ type: 'repository', id: target.repository.slug }],
@@ -607,7 +610,16 @@ export async function createSourceControlTools({
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, {
           changeRequestUrl: created.url,
         });
-        await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+        // The change request exists now: a failed card write must not report it as not opened.
+        try {
+          await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+          await workItem?.recordChangeRequestAuthor(changeTarget(target));
+        } catch (error) {
+          console.warn('[Factory] Opened a change request but could not record it on the card', {
+            url: created.url,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         await emitAgentAudit(audit, requestContext, {
           action: 'factory.agent.pr_opened',
           targets: [

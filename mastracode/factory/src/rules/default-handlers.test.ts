@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { defineBoard } from '../boards/define-board.js';
 import { phaseRunDecision } from '../boards/phase-runner.js';
 import { createBoardRegistry } from '../boards/registry.js';
-import { boardFlow, intakeTarget, rulePhaseField, withBoardClosure, withBoardFlow } from '../boards/semantics.js';
+import { intakeTarget, rulePhaseField, withBoardClosure, withPullRequestLoop } from '../boards/semantics.js';
 import { selfReviewWorkBoard, createTriageWorkRegistry, triageWorkBoard } from '../boards/test-utils.js';
 import { BUILD_OBJECTIVE, workBoard } from '../boards/work.js';
 import { defaultGithubRules } from '../integrations/github/default-rules.js';
@@ -19,6 +19,7 @@ import { defaultGitLabRules } from '../integrations/gitlab/default-rules.js';
 import { defaultIncidentioRules } from '../integrations/incidentio/default-rules.js';
 import { defaultJiraRules } from '../integrations/jira/default-rules.js';
 import { defaultLinearRules } from '../integrations/linear/default-rules.js';
+import type { Card } from '../storage/domains/work-items/base.js';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import { splitCardMetadata, workItemProviderAdapter } from '../work-items/providers/index.js';
 
@@ -49,7 +50,14 @@ const base = {
   causalChain: [],
   configVersion: 'deployment-1',
   intake: intakeTarget(workBoards)!,
-  flow: boardFlow(workBoard),
+  // An authoring card whose Work session opened its pull request.
+  ...withPullRequestLoop(workBoards, {
+    board: 'work',
+    metadata: { changeRequestAuthorContext: 'work' },
+    sessions: {},
+    stages: ['intake'],
+    stageHistory: [],
+  }),
 };
 const item = ruleItem({
   id: 'item-1',
@@ -97,9 +105,16 @@ function onBoard(board: string, stages: string[], source: string = item.source) 
 
 const allBoards = createBoardRegistry({ boards: [releaseBoard, plainBoard] });
 
-/** Binds `context` to `card` on `board` the way a rule runner does: closure, phase and flow included. */
+/** Binds `context` to `card` on `board` the way a rule runner does: closure, phase and pull request loop included. */
 function bind<T extends FactoryGithubRuleContext>(context: T, card: FactoryRuleItemContext, board = 'work'): T {
-  const row = { board, externalSource: null, stages: card.stages };
+  const row = {
+    board,
+    externalSource: null,
+    stages: card.stages,
+    metadata: card.metadata ?? {},
+    sessions: {},
+    stageHistory: [],
+  };
   return {
     ...context,
     item: card,
@@ -107,7 +122,7 @@ function bind<T extends FactoryGithubRuleContext>(context: T, card: FactoryRuleI
     itemRevision: 5,
     ...withBoardClosure(allBoards, row),
     ...rulePhaseField(allBoards, row),
-    ...withBoardFlow(allBoards, row),
+    ...withPullRequestLoop(allBoards, row),
   };
 }
 
@@ -694,6 +709,63 @@ describe('built-in board and integration handlers', () => {
       });
     });
 
+    it("sends feedback on a custom board to the session that authored the pull request, back to the phase its review's outcome names", async () => {
+      const delivery = defineBoard({
+        id: 'delivery',
+        name: 'Delivery',
+        initialPhase: 'todo',
+        phases: {
+          todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+          make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['qa', 'done'] },
+          qa: {
+            name: 'QA',
+            kind: 'working',
+            runner: { context: 'review' },
+            outcomes: [
+              { key: 'fix', label: 'Needs fixes', to: 'make' },
+              { key: 'ship', label: 'Ship it', to: 'qa' },
+            ],
+            nextPhases: ['make', 'done'],
+          },
+          done: { name: 'Done', kind: 'terminal' },
+        },
+      });
+      const boards = createBoardRegistry({ boards: [delivery] });
+      const session = { sessionId: 's', threadId: 't', branch: 'factory/x' };
+      const on = (stage: string, card: Partial<Pick<Card, 'metadata' | 'sessions'>>) =>
+        reviewContext({
+          item: ruleItem({ ...item, stages: [stage] }),
+          board: 'delivery',
+          ...withPullRequestLoop(boards, {
+            board: 'delivery',
+            metadata: {},
+            sessions: {},
+            stages: [stage],
+            stageHistory: [],
+            ...card,
+          }),
+        });
+      const rule = defaultGithubRules.pullRequestReviewSubmitted;
+      // The Dev session opened it: in QA the card goes back to Make with the feedback for Dev.
+      expect(await rule?.(on('qa', { metadata: { changeRequestAuthorContext: 'dev' } }))).toMatchObject({
+        type: 'transition',
+        board: 'delivery',
+        stage: 'make',
+        afterRun: true,
+        message: { role: 'dev' },
+      });
+      // A pull request opened before Factory recorded its author reaches the card's Dev session.
+      expect(await rule?.(on('make', { sessions: { review: session, dev: session } }))).toMatchObject({
+        type: 'sendMessage',
+        role: 'dev',
+      });
+      // Nobody outside review worked the card yet: Make's Dev context is told to fix it.
+      expect(await rule?.(on('make', { sessions: { review: session } }))).toMatchObject({
+        type: 'sendMessage',
+        role: 'dev',
+      });
+    });
+
     it('stays quiet for reviews that are not asking for changes', async () => {
       const rule = defaultGithubRules.pullRequestReviewSubmitted;
       for (const state of ['approved', 'commented', 'dismissed']) {
@@ -1219,7 +1291,12 @@ describe('built-in board and integration handlers', () => {
     const context = githubContext('pullRequestMerged');
     context.pullRequest = { ...context.pullRequest!, number: 17, state: 'closed', merged: true };
     const decision = await defaultGithubRules.pullRequestMerged?.(
-      bind(context, ruleItem({ ...item, metadata: { openPullRequestNumber: 18 } }), 'work'),
+      // Its Work session opened the pull requests, which Factory records on the card.
+      bind(
+        context,
+        ruleItem({ ...item, metadata: { openPullRequestNumber: 18, changeRequestAuthorContext: 'work' } }),
+        'work',
+      ),
     );
     expect(decision).toMatchObject({ type: 'sendMessage', role: 'work', message: expect.stringContaining('#18') });
   });

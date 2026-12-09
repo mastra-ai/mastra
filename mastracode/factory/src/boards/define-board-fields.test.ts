@@ -62,8 +62,8 @@ describe('defineBoard phase fields', () => {
       });
       expect(board.allowsTransition('backlog', 'build')).toBe(true);
       expect(board.allowsTransition('backlog', 'done')).toBe(false);
-      expect(board.roleForPhase('build')).toBe('review');
-      expect(board.phaseForRole('review')).toBe('build');
+      expect(board.contextForPhase('build')).toBe('review');
+      expect(board.phaseForContext('review')).toBe('build');
     }
     expect(current.transitions).toEqual(legacy.transitions);
     expect(legacy.phases.backlog.next).toBe('build');
@@ -158,7 +158,7 @@ describe('defineBoard phase fields', () => {
       backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
       build: { name: 'Build', kind: 'working' },
     });
-    expect(board.roleForPhase('build')).toBe('work');
+    expect(board.contextForPhase('build')).toBe('work');
     expect(() =>
       release({
         backlog: { name: 'Backlog', kind: 'resting' },

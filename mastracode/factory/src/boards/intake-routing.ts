@@ -22,8 +22,9 @@ import type {
 import type { StoredBoardsStorage, StoredIntakeRouteRecord } from '../storage/domains/boards/base.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { cardRuleFacts } from './card-facts.js';
+import { REVIEW_CONTEXT } from './define-board.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
-import { boardFlow, boardForWorkItem, hasPullRequest, isTerminalWorkItem } from './semantics.js';
+import { boardForWorkItem, hasPullRequest, isTerminalWorkItem, pullRequestReviewPhase } from './semantics.js';
 
 /** Reads a project's intake routes and intake order, and logs how intake decided each arrival. */
 export type IntakeRoutesReader = Pick<
@@ -132,12 +133,14 @@ function placementTakesCard(
   facts: RuleFacts,
   carriesPullRequest = false,
 ): boolean {
-  const flow = boardFlow(board);
-  const review = flow.pullRequestReview;
+  const review = pullRequestReviewPhase(board);
   if (!review) return true;
   if (facts['source.kind'] !== 'pull_request') {
-    // A board that reviews pull requests but builds nothing (the retired Review board) holds only them.
-    if (flow.build === undefined) return false;
+    // A board whose every working phase reviews (the retired Review board) holds only pull requests.
+    const makes = Object.values(board.phases).some(
+      phase => phase.kind === 'working' && phase.runner.context !== REVIEW_CONTEXT,
+    );
+    if (!makes) return false;
     return phase !== review || carriesPullRequest;
   }
   return phase === review || board.phaseKind(phase) !== 'working';

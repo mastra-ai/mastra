@@ -220,7 +220,7 @@ import { FactoryReplyCredentialProcessor } from './session/reply-credential-proc
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
-import { phaseToolRefusal, recordRunRepositoryChoice } from './session/self-review-gate.js';
+import { phaseToolRefusal, recordChangeRequestAuthor, recordRunRepositoryChoice } from './session/self-review-gate.js';
 import { registerSessionHydration } from './session/session-hydration.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
 import { createSessionActivityMiddleware, SessionUnloader } from './session/session-unloader.js';
@@ -2381,6 +2381,8 @@ export class MastraFactory {
                             sourceControl,
                             target,
                           }),
+                        recordChangeRequestAuthor: target =>
+                          recordChangeRequestAuthor({ requestContext, workItems: workItemsStorage, target }),
                         // Only GitHub separates the reviewer's identity from the
                         // App's. A review session signs its verdict with the
                         // configured reviewer PAT (a plain token, never a

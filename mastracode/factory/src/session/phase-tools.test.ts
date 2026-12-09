@@ -6,7 +6,7 @@ import type { BoardRegistry } from '../boards/index.js';
 import { exitResultOutcome } from '../boards/phase-outcomes.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { phaseToolRefusal } from './self-review-gate.js';
+import { phaseToolRefusal, recordChangeRequestAuthor } from './self-review-gate.js';
 
 /*
  * A board of a project's own decides which phase opens change requests: the phase that grants
@@ -119,7 +119,12 @@ describe('opening a change request from a card', () => {
   const boards: BoardRegistry = new Map([['delivery', deliveryBoard()]]);
 
   /** An issue card on the delivery board in `stage`, bound to this session. */
-  async function boundCard(storage: WorkItemsStorage, stage: string, metadata: Record<string, unknown> = {}) {
+  async function boundCard(
+    storage: WorkItemsStorage,
+    stage: string,
+    metadata: Record<string, unknown> = {},
+    role = stage === 'qa' ? 'review' : 'work',
+  ) {
     const prepared = await storage.prepareRunStart({
       orgId: 'org-1',
       userId: 'user-1',
@@ -134,7 +139,7 @@ describe('opening a change request from a card', () => {
           metadata: { authorTrusted: true, ...metadata },
         },
       },
-      role: stage === 'qa' ? 'review' : 'work',
+      role,
       session: { sessionId: 'resource-1', branch: 'factory/item', threadId: 'thread-1' },
       resourceId: 'resource-1',
       kickoffKey: 'kickoff-1',
@@ -148,6 +153,48 @@ describe('opening a change request from a card', () => {
     target = { slug: 'acme/app', ownRepository: true },
     registry: BoardRegistry = boards,
   ) => phaseToolRefusal({ requestContext: requestContext(), workItems: storage, boards: registry, tool: OPEN, target });
+
+  it('records the context of the run that pushed or opened the change request, never a review run', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const made = await boundCard(storage, 'make', {}, 'dev');
+    await recordChangeRequestAuthor({
+      requestContext: requestContext(),
+      workItems: storage,
+      target: { slug: 'acme/app', ownRepository: true },
+    });
+    expect((await storage.get({ orgId: 'org-1', id: made }))?.metadata).toMatchObject({
+      changeRequestAuthorContext: 'dev',
+    });
+
+    const reviewing = (await createFactoryStorageForTests()).workItems;
+    const reviewed = await boundCard(reviewing, 'qa');
+    await recordChangeRequestAuthor({
+      requestContext: requestContext(),
+      workItems: reviewing,
+      target: { slug: 'acme/app', ownRepository: true },
+    });
+    expect((await reviewing.get({ orgId: 'org-1', id: reviewed }))?.metadata).not.toHaveProperty(
+      'changeRequestAuthorContext',
+    );
+  });
+
+  it("keeps the card's change request author when a run pushes another repository", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const made = await boundCard(
+      storage,
+      'make',
+      { repository: 'acme/app', changeRequestAuthorContext: 'build' },
+      'dev',
+    );
+    const record = (target: { slug: string; ownRepository: boolean }) =>
+      recordChangeRequestAuthor({ requestContext: requestContext(), workItems: storage, target });
+    const author = async () => (await storage.get({ orgId: 'org-1', id: made }))?.metadata?.changeRequestAuthorContext;
+
+    await record({ slug: 'acme/docs', ownRepository: false });
+    expect(await author()).toBe('build');
+    await record({ slug: 'acme/app', ownRepository: true });
+    expect(await author()).toBe('dev');
+  });
 
   it('is refused outside the phase that grants it, naming that phase', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;

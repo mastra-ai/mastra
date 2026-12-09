@@ -5,7 +5,7 @@ import type {
   IntakeSkippedResponse,
   IntakeTestResponse,
 } from '@mastra/client-js';
-import type { StoredPhaseInfo, RuleEvent } from '..';
+import type { BoardParts, StoredPhaseInfo, RuleEvent } from '..';
 import {
   boardFlow,
   arrivalFallback,
@@ -25,7 +25,7 @@ import {
 } from '..';
 
 export type RuleSkips = IntakeSkippedResponse['skipped'][number];
-export type BoardFlowParts = NonNullable<InstalledBoardInfo['flow']>;
+export type BoardFlowParts = BoardParts;
 type IntakeOrderBoard = IntakeOrderResponse['boards'][number];
 
 /** Triggers new items arrive on come first, so the intake line plugs into the top of a phase's rules. */
@@ -235,7 +235,9 @@ export function triggerFallback(event: RuleEvent, context: FallbackContext): str
   const completed = context.phaseName(context.flow?.completed);
   if (event === 'work_item.closed' && lane.length === 0 && completed) {
     const canceled = context.phaseName(context.flow?.canceled);
-    return canceled ? `No rule: ${completed}, or ${canceled} if not planned` : `No rule: ${completed}`;
+    return canceled && canceled !== completed
+      ? `No rule: ${completed}, or ${canceled} if not planned`
+      : `No rule: ${completed}`;
   }
   if (event === 'pull_request.merged' && completed) return `Otherwise: Factory moves it to ${completed}`;
   // Merges and closes still fall back to the integration's move; opens, pushes and review requests

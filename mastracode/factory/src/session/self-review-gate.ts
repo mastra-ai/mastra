@@ -2,10 +2,16 @@ import { isPullRequestCard, workItemSource } from '@internal/factory-contract';
 import type { FactoryPhaseTool } from '@internal/factory-contract';
 
 import type { RequestContext } from '@mastra/core/request-context';
+import { REVIEW_CONTEXT } from '../boards/define-board.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
-import { boardForWorkItem, grantsTool, roleWorksPhase } from '../boards/semantics.js';
+import {
+  boardForWorkItem,
+  CHANGE_REQUEST_AUTHOR_METADATA_KEY,
+  grantsTool,
+  roleWorksPhase,
+} from '../boards/semantics.js';
 import { resolveFactorySessionAddress } from '../rules/binding-context.js';
 import { openingForSelfReview, SELF_REVIEW_TOOL } from '../rules/self-review-tool.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
@@ -121,5 +127,39 @@ export async function recordRunRepositoryChoice(options: {
   } catch (error) {
     // The card moved under the write; the next push records it.
     if (!(error instanceof WorkItemUpdateConflictError)) throw error;
+  }
+}
+
+/**
+ * Record the session context of a run that pushed the card's branch or opened its change request in the
+ * card's repository, so
+ * feedback on the change request reaches that session. A review run never becomes the author:
+ * feedback routed to it would set the reviewer against its own review.
+ */
+export async function recordChangeRequestAuthor(options: {
+  requestContext: RequestContext | undefined;
+  workItems: WorkItemsStorage;
+  target: ChangeTarget;
+}): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const bound = await boundCard(options.requestContext, options.workItems);
+    if (!bound) return;
+    const { binding, item } = bound;
+    if (binding.role === REVIEW_CONTEXT || item.metadata?.[CHANGE_REQUEST_AUTHOR_METADATA_KEY] === binding.role) return;
+    // A push to another repository leaves the card's change request, and its author, as they were.
+    const cardRepository = typeof item.metadata?.repository === 'string' ? item.metadata.repository : undefined;
+    if (cardRepository !== undefined ? cardRepository !== options.target.slug : !options.target.ownRepository) return;
+    try {
+      await options.workItems.update({
+        orgId: binding.orgId,
+        id: item.id,
+        userId: `agent:${binding.id}`,
+        expectedRevision: item.revision,
+        patch: { metadata: { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: binding.role } },
+      });
+      return;
+    } catch (error) {
+      if (!(error instanceof WorkItemUpdateConflictError)) throw error;
+    }
   }
 }

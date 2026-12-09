@@ -1038,7 +1038,9 @@ describe.each([
       const publishRequest = requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'));
       expect(publishRequest).toContain('Keep it short.');
       expect(publishRequest).toContain('This phase ends with task_check. An approved call reports done (Done) → Done;');
-      expect(publishRequest).toContain('Outcomes: done: Done → Done; backlog: Backlog → Backlog');
+      expect(publishRequest).toContain(
+        'Outcomes: done: Done → Done (done, completed) [task_check approved]; backlog: Backlog → Backlog (backlog, resting)',
+      );
 
       // The high-effort card reaches Build too, but its run waits for a person: nothing ran.
       await vi.waitFor(

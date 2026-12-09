@@ -320,8 +320,8 @@ export interface FactoryGithubRuleContext extends FactoryRuleContextBase {
   itemRevision?: number;
   /** Where the card's board sends it when its tracked source closes. */
   boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
+  /** How the card's board runs its pull request loop, read from its phases; absent without a card. */
+  pullRequestLoop?: FactoryRulePullRequestLoop;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -431,22 +431,26 @@ export interface FactoryRuleBoardClosurePhase {
 }
 
 /**
- * The phases a card's board runs its pull request loop through, read from what each phase declares
- * (see `boardFlow`). Every field is absent when the board has no such phase.
+ * How a card's board runs its pull request loop, read from what its phases declare, and which of the
+ * card's sessions authored its change request.
  */
-export interface FactoryRuleBoardFlow {
+export interface FactoryRulePullRequestLoop {
   /** Where a card on the board rests before work starts and goes back to when its pull request is abandoned. */
   readonly initialPhase?: string;
-  /** Phase that takes pull requests: reviews them, records verdicts on them, and re-reviews pushes. */
+  /**
+   * Phase that takes pull requests: a review-context phase with an outcome that keeps the card in it.
+   * A pull request's own card is reviewed there, an attached one too, and a push re-enters it.
+   */
   readonly pullRequestReview?: string;
-  /** Working phase that sorts new cards before anyone accepts them: on a board that builds, the first one that neither builds nor reviews. */
-  readonly triage?: string;
-  /** Working phase that reviews the builder's branch before a pull request opens. */
-  readonly selfReview?: string;
-  /** Working phase that builds the change and opens the pull request. */
-  readonly build?: string;
-  /** Seat that runs {@link build}; pull request feedback wakes it. */
-  readonly buildRole?: string;
+  /** Working phases outside review that may move into {@link pullRequestReview}: opening a pull request there sends the card out for review. */
+  readonly authorPhases?: readonly string[];
+  /** Working phase outside review that {@link pullRequestReview}'s outcomes send a card back to when changes are requested. */
+  readonly sendBack?: string;
+  /**
+   * Session context that authored the card's change request and receives its feedback: the context
+   * of the run that pushed or opened it, else the card's most recently visited context outside review.
+   */
+  readonly authorContext?: string;
   /** Terminal phase a merge finishes the card in: the board's `sourceClosed.completed`, else its first terminal phase. */
   readonly completed?: Readonly<FactoryRuleBoardClosurePhase>;
   /** Terminal phase a pull request closed unmerged ends its own card in: `sourceClosed.canceled`, else the next terminal phase. */
@@ -461,8 +465,8 @@ export interface FactoryGitLabRuleContext extends FactoryRuleContextBase {
   itemRevision?: number;
   /** Where the card's board sends it when its tracked source closes. */
   boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
+  /** How the card's board runs its pull request loop, read from its phases; absent without a card. */
+  pullRequestLoop?: FactoryRulePullRequestLoop;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   intake?: FactoryRuleIntakeTarget;
@@ -528,8 +532,6 @@ export interface FactoryLinearRuleContext extends FactoryRuleContextBase {
   itemRevision?: number;
   /** Where the card's board sends it when its tracked source closes. */
   boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -562,8 +564,6 @@ export interface FactoryJiraRuleContext extends FactoryRuleContextBase {
   itemRevision?: number;
   /** Where the card's board sends it when its tracked source closes. */
   boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -596,8 +596,6 @@ export interface FactoryIncidentioRuleContext extends FactoryRuleContextBase {
   itemRevision?: number;
   /** Where the card's board sends it when its tracked source closes. */
   boardClosure?: FactoryRuleBoardClosure;
-  /** The phases the card's board runs its pull request loop through; absent without a card. */
-  flow?: FactoryRuleBoardFlow;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */

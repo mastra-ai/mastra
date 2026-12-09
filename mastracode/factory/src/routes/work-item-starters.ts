@@ -6,10 +6,9 @@
 
 import { metadataLabels, workItemBranchSource } from '@internal/factory-contract';
 
-import type { FactoryRuleBoardFlow } from '@internal/factory-contract';
 import type { z } from 'zod';
 import type { InstalledBoard } from '../boards/index.js';
-import { boardFlow, boardForWorkItem, isPullRequestCard } from '../boards/index.js';
+import { authoringPhase, boardForWorkItem, isPullRequestCard, triagePhase } from '../boards/index.js';
 import { changeRequestReview } from '../boards/phase-outcomes.js';
 import type { ChangeRequestReview } from '../boards/phase-outcomes.js';
 import type { Card, FactoryDeferredDecisionRecord } from '../storage/domains/work-items/base.js';
@@ -108,21 +107,23 @@ interface StarterSeats {
   working: string[];
 }
 
-function starterSeats(board: InstalledBoard, flow: FactoryRuleBoardFlow): StarterSeats {
+function starterSeats(board: InstalledBoard): StarterSeats {
   const working = Object.keys(board.phases).filter(phase => board.phaseKind(phase) === 'working');
-  const triageContext = flow.triage === undefined ? undefined : board.roleForPhase(flow.triage);
-  const build = flow.build;
+  const triage = triagePhase(board);
+  const triageContext = triage === undefined ? undefined : board.contextForPhase(triage);
+  const build = authoringPhase(board);
+  const planner = build === undefined ? undefined : board.contextForPhase(build);
   return {
     working,
-    ...(flow.triage !== undefined && triageContext !== undefined
-      ? { triage: { phase: flow.triage, context: triageContext } }
+    ...(triage !== undefined && triageContext !== undefined
+      ? { triage: { phase: triage, context: triageContext } }
       : {}),
-    ...(flow.buildRole !== undefined ? { planner: flow.buildRole } : {}),
+    ...(planner !== undefined ? { planner } : {}),
     ...(build !== undefined
       ? {
           planPhase: working.find(
             phase =>
-              phase !== build && board.roleForPhase(phase) === flow.buildRole && board.allowsTransition(phase, build),
+              phase !== build && board.contextForPhase(phase) === planner && board.allowsTransition(phase, build),
           ),
         }
       : {}),
@@ -168,10 +169,9 @@ export function workItemStarters({
   };
   if (!board) return starters;
 
-  const flow = boardFlow(board);
-  const seats = starterSeats(board, flow);
+  const seats = starterSeats(board);
   const firstPhase = Object.keys(board.phases)[0];
-  const triagePhase = flow.triage;
+  const triage = seats.triage?.phase;
   const horizon = now - REVIEW_HORIZON_MS;
   const areas = new Map<string, number>();
   let oldestOpenedAt = Number.POSITIVE_INFINITY;
@@ -212,7 +212,7 @@ export function workItemStarters({
       else if (awaitsTriageDecision(board, seats, card)) starters.undecided += 1;
     }
 
-    const notStarted = resting || (triagePhase !== undefined && card.stages.includes(triagePhase));
+    const notStarted = resting || (triage !== undefined && card.stages.includes(triage));
     if (!notStarted) continue;
     const labels = metadataLabels(sourceMetadata(card));
     if (
