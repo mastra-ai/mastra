@@ -73,7 +73,8 @@ function setup(engine: 'plain' | 'evented') {
     modules = thisProcess,
     pubsub = new EventEmitterPubSub(),
     workers = true,
-  }: { modules?: Modules; pubsub?: PubSub; workers?: boolean } = {}) => {
+    channelAutoApprove = false,
+  }: { modules?: Modules; pubsub?: PubSub; workers?: boolean; channelAutoApprove?: boolean } = {}) => {
     const model = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
     const agent = new modules.Agent({
       id: 'approval-agent',
@@ -99,6 +100,7 @@ function setup(engine: 'plain' | 'evented') {
       workspace: modules.createMockWorkspace(),
       initialState: { yolo: true, smartEditing: true },
       modes: [{ id: 'build', name: 'Build', default: true, agent }],
+      ...(channelAutoApprove && { channels: { adapters: { slack: { name: 'slack', userName: 'bot' } as any } } }),
     });
     const mastra = new modules.Mastra({
       agents: { agent },
@@ -111,6 +113,11 @@ function setup(engine: 'plain' | 'evented') {
     });
     await controller.init();
     if (workers) await mastra.startWorkers();
+    if (channelAutoApprove) {
+      // What an inbound message from an adapter that can't render approval buttons records on the
+      // host that received it: this resource's runs auto-approve.
+      (controller.getChannels() as unknown as { autoApproveResourceIds: Set<string> }).autoApproveResourceIds.add('r');
+    }
     hosts.push(mastra as Mastra);
     return controller as AgentController<State>;
   };
@@ -163,9 +170,9 @@ function overTheWire(pubsub: PubSub, onEvent?: (event: { data?: unknown }) => vo
  * broker. Records each approval request the worker puts on the wire: the session answers an approval
  * it allows on its own, so a run that finishes can still have paused for one.
  */
-async function apiAndWorker(env: ReturnType<typeof setup>) {
+async function apiAndWorker(env: ReturnType<typeof setup>, { channelAutoApprove = false } = {}) {
   const broker = sharedBroker({ leases: true });
-  const api = await env.host({ pubsub: overTheWire(broker.connect()), workers: false });
+  const api = await env.host({ pubsub: overTheWire(broker.connect()), workers: false, channelAutoApprove });
   const approvalRequests: string[] = [];
   const workerPubsub = overTheWire(broker.connect(), event => {
     const data = event.data as { type?: string; chunk?: unknown; payload?: { toolName?: string } } | undefined;
@@ -204,6 +211,21 @@ describe('a tool step a worker runs from the saved session', () => {
       const session = await api.createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
       await session.thread.create();
       await session.state.set({ yolo: true });
+
+      expect(await env.callTool(session)).toBe('ran');
+      expect(approvalRequests).toEqual([]);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs without asking for a channel whose adapter cannot show approval buttons', async () => {
+    const env = setup('evented');
+    try {
+      const { api, approvalRequests } = await apiAndWorker(env, { channelAutoApprove: true });
+      const session = await api.createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await session.thread.create();
+      await session.state.set({ yolo: false });
 
       expect(await env.callTool(session)).toBe('ran');
       expect(approvalRequests).toEqual([]);
@@ -274,6 +296,40 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       await onA.state.set({ yolo: false });
 
       expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('asks once another host stops allowing the tool', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      await onA.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(onB.permissions.getRules().tools.lookup).toBe('allow');
+      await onB.permissions.setForTool({ toolName: 'lookup', policy: 'ask' });
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs without asking once another host allows the tool', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      await onB.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      expect(await env.callTool(onA)).toBe('ran');
     } finally {
       await env.stop();
     }

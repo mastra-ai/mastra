@@ -1328,10 +1328,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         getLiveRunRequestContext(registryEntry, runId, requestContext),
         effectiveScopeGrant(),
       );
+      // A serialized `false` is the starting host's decision for this turn (Auto-approve, or a channel
+      // that can't show approval buttons, which only that host knows about), so it is kept as is.
       const effectiveRequireToolApproval =
         registryRequireToolApproval ??
-        (await restoreWorkerApprovalPolicy(mastra as Mastra | undefined, approvalRequestContext, logger)) ??
-        agentOptions.requireToolApproval;
+        (agentOptions.requireToolApproval === false
+          ? false
+          : ((await restoreWorkerApprovalPolicy(mastra as Mastra | undefined, approvalRequestContext, logger)) ??
+            agentOptions.requireToolApproval));
       const requiresApproval = await toolRequiresApproval(tool, effectiveRequireToolApproval, args, {
         toolName,
         requestContext: Object.fromEntries(

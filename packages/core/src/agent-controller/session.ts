@@ -861,22 +861,36 @@ export class SessionThread {
 
   /**
    * Adopt preferences another host saved for this session after this host last saved or read them,
-   * such as Auto-approve turned off elsewhere while this host kept the session loaded. Runs at the
-   * start of a turn and on resume, so a change made mid-turn applies from the next one. Adopted
-   * values are not saved back. A failed lookup keeps the values this host already has.
+   * such as Auto-approve turned off elsewhere while this host kept the session loaded, and the bound
+   * thread's saved permission rules. Runs at the start of a turn and on resume, so a change made
+   * mid-turn applies from the next one. Adopted values are not saved back. A failed lookup keeps the
+   * values this host already has.
    */
   async refreshSessionPreferences(): Promise<void> {
     if (!this.#sessionPreferencesRestored) return;
     const result = await this.#newestSessionPreferences();
     if (!result.found) return;
     this.#sessionPreferencesSavedAt = Math.max(this.#sessionPreferencesSavedAt, result.savedAt);
+    const threadId = this.#threadId;
     // Compared when the update runs, after any local change queued ahead of it has been saved.
-    const newer = () => {
+    const newer = async () => {
       const current = this.#owner.state.get() as Record<string, unknown>;
       const updates: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(result.values)) {
         if (current[key] === value) continue;
         if ((result.keySavedAt[key] ?? 0) > (this.#preferenceKnownAt[key] ?? 0)) updates[key] = value;
+      }
+      // Local rule changes are saved before their queued update finishes, so the bound thread's saved
+      // rules are at least as new as this host's.
+      if (threadId !== null && threadId === this.#threadId) {
+        try {
+          const rules = await this.#store?.getMetadata({ threadId, key: 'permissionRules' });
+          if (rules !== undefined && JSON.stringify(rules) !== JSON.stringify(current.permissionRules)) {
+            updates.permissionRules = rules;
+          }
+        } catch {
+          // Keep the rules this host already has.
+        }
       }
       return updates;
     };
@@ -3905,13 +3919,13 @@ class SessionState<TState = unknown> {
   }
 
   /**
-   * Apply session-wide values another host saved, over this host's own earlier writes. `updates` is
-   * read when the queued update runs. The values are not saved again.
+   * Apply values another host saved, over this host's own earlier writes. `updates` is read when
+   * the queued update runs. The values are not saved again.
    */
-  adoptSaved(updates: () => Partial<TState>, onApply: () => void): Promise<boolean> {
+  adoptSaved(updates: () => Promise<Partial<TState>>, onApply: () => void): Promise<boolean> {
     const source = this.#source;
     return this.#enqueue(source, async () => {
-      const pending = updates();
+      const pending = await updates();
       if (Object.keys(pending).length === 0) {
         onApply();
         return false;
