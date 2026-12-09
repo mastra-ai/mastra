@@ -9,6 +9,7 @@ import { readNotificationRoutingRequirement } from './routing';
 import { createNotificationSignal, createNotificationSummarySignal, summarizeNotifications } from './signals';
 import type { NotificationsStorage } from './storage';
 import type { NotificationDeliveryDecision, NotificationDeliveryThreadState, NotificationRecord } from './types';
+import { requeueNotificationIfWakeFails } from './wake-outcome';
 
 type NotificationDispatchAgent = {
   id?: string;
@@ -215,7 +216,7 @@ async function sendNotificationRecord({
   batchThreadState?: NotificationDeliveryThreadState;
 }): Promise<{ record: NotificationRecord; signal: CreatedAgentSignal } | null> {
   const current = await storage.getNotification({ threadId: record.threadId, id: record.id });
-  if (!current || current.status !== 'pending' || current.deliveredSignalId) return null;
+  if (!current || current.status !== 'pending') return null;
   if (!current.agentId) throw new Error(`Notification ${current.id} is missing agentId`);
   if (!current.resourceId) throw new Error(`Notification ${current.id} is missing resourceId`);
 
@@ -228,12 +229,18 @@ async function sendNotificationRecord({
     );
   if (current.priority === 'high' && current.summarySignalId && threadState === 'active') return null;
 
-  const signal = createNotificationSignal({
-    ...current,
-    status: 'delivered',
-    deliveredAt: now,
-    lastDeliveryAttemptAt: now,
-  });
+  // A pending record that already has a signal ID was put back in the queue
+  // because the run it woke ended before the model read it. Resend the same
+  // signal so the thread keeps a single copy of it.
+  const signal = createNotificationSignal(
+    {
+      ...current,
+      status: 'delivered',
+      deliveredAt: now,
+      lastDeliveryAttemptAt: now,
+    },
+    current.deliveredSignalId,
+  );
   const { streamOptions, hold } = await resolveDeliveryTimeDecision(agent, {
     record: current,
     threadState,
@@ -265,6 +272,13 @@ async function sendNotificationRecord({
     status: 'delivered',
     deliveredSignalId: result.signal.id,
     lastDeliveryAttemptAt: now,
+  });
+  requeueNotificationIfWakeFails({
+    mastra,
+    storage,
+    record: updated,
+    signalId: result.signal.id,
+    accepted,
   });
   return { record: updated, signal: result.signal };
 }
