@@ -48,3 +48,5 @@ const result = await tool.execute({
   runId: 'run-1', // Optional: Run identifier
 })
 ```
+
+This calls `POST /tools/:toolId/execute`, which runs the tool immediately. Tools with [`requireApproval`](/reference/tools/create-tool) aren't paused for approval, because approval only applies to calls an agent makes. Use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga) to control who can run a tool.
