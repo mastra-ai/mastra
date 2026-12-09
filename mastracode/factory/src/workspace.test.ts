@@ -2926,6 +2926,52 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
   });
 
+  it('pins the root for a later turn that reuses a warm remote workspace, so planning after triage can submit_plan', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-reuse-plan-'));
+    onTestFinished(() => fs.rm(home, { recursive: true, force: true }));
+    await fs.mkdir(path.join(home, 'hello'), { recursive: true });
+    const resolver = createWorkspaceFactory({
+      sandbox: new CallbackFactorySandbox(mocks.createSandbox as any),
+      github: fakeGithubIntegration() as any,
+      workItems: { findActiveRunBindingForSession: mocks.findActiveRunBindingForSession } as any,
+    });
+    addProject();
+    addSession({ id: 'session-a' });
+
+    // Triage: the first turn resolves the workspace and touches a file, which
+    // resolves the remote workdir.
+    const workspace = (await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') }))!;
+    const sandbox = mocks.createSandbox.mock.results[0]!.value as any;
+    sandbox.exec.mockImplementation(async (command: string, args?: string[]) => {
+      await sandbox.ensureRunning();
+      try {
+        const result = await promisify(execFile)(args ? command : 'sh', args ?? ['-c', command], { cwd: home });
+        return { exitCode: 0, ...result };
+      } catch (error: any) {
+        return { exitCode: error.code, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
+      }
+    });
+    const relative = '.artifacts/plans/issue-81.md';
+    await workspace.filesystem!.writeFile(relative, '# Planned\n\nDo the thing.\n');
+
+    // Planning: a fresh controller context with no root reuses the warm
+    // workspace. Its workdir is memoized, so no file operation re-pins it.
+    const planningContext = createGithubRequestContext('project-1', 'session-a');
+    const planningController = planningContext.get('controller') as any;
+    expect(planningController.getState().projectPath).toBeUndefined();
+    expect(await resolver({ requestContext: planningContext })).toBe(workspace);
+    expect(planningController.getState().projectPath).toBe(path.join(home, 'hello'));
+
+    const suspend = vi.fn();
+    const result = await createSubmitPlanTool({ plansDir: '.artifacts/plans' }).execute!({ path: relative }, {
+      requestContext: planningContext,
+      workspace,
+      agent: { suspend },
+    } as never);
+    expect(result).not.toMatchObject({ isError: true });
+    expect(suspend).toHaveBeenCalledTimes(1);
+  });
+
   function createRemoteFactory() {
     // No localRoot: the factory takes the remote path (in-VM workdirs).
     return eager(

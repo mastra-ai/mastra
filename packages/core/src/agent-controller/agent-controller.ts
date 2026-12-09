@@ -890,22 +890,32 @@ export class AgentController<TState = {}> {
       await this.#requireRecoverableThread(effectiveResourceId, tags, initialState, overrides.threadId);
     }
     const defaultMode = this.#defaultMode;
+    // A dynamic workspace can hold this context past session creation (e.g. a
+    // remote sandbox pins its root on the first file operation). Once the
+    // session exists, route state through it so late writes are not lost on
+    // this pre-session copy.
+    let liveSession: Session<TState> | undefined;
+    const readState = (): Readonly<TState> =>
+      liveSession ? liveSession.state.get() : (initialState as Readonly<TState>);
+    const writeState = async (updates: Partial<TState>): Promise<void> => {
+      if (liveSession) await liveSession.state.set(updates);
+      else initialState = { ...initialState, ...updates };
+    };
+    const updateState = async <TResult>(
+      updater: AgentControllerRequestStateUpdater<TState, TResult>,
+    ): Promise<TResult> => {
+      if (liveSession) return liveSession.state.update(updater);
+      const result = await updater(initialState as Readonly<TState>);
+      if (result.updates) initialState = { ...initialState, ...result.updates };
+      return result.result;
+    };
     requestContext.set('controller', {
       controllerId: this.id,
       harnessId: this.id,
       state: initialState,
-      getState: () => initialState,
-      setState: (updates: Partial<TState>) => {
-        initialState = { ...initialState, ...updates };
-      },
-      updateState: (updater: AgentControllerRequestStateUpdater<TState, unknown>) => {
-        return Promise.resolve(updater(initialState as Readonly<TState>)).then(result => {
-          if (result.updates) {
-            initialState = { ...initialState, ...result.updates };
-          }
-          return result.result;
-        });
-      },
+      getState: readState,
+      setState: writeState,
+      updateState,
       threadId: null,
       resourceId: effectiveResourceId,
       sessionId: id,
@@ -915,21 +925,7 @@ export class AgentController<TState = {}> {
         resourceId: effectiveResourceId,
         modeId: defaultMode.id,
         modelId: defaultMode.defaultModelId ?? '',
-        state: {
-          get: () => initialState as Readonly<TState>,
-          set: (updates: Partial<TState>) => {
-            initialState = { ...initialState, ...updates };
-            return Promise.resolve();
-          },
-          update: <TResult>(updater: AgentControllerRequestStateUpdater<TState, TResult>) => {
-            return Promise.resolve(updater(initialState as Readonly<TState>)).then(result => {
-              if (result.updates) {
-                initialState = { ...initialState, ...result.updates };
-              }
-              return result.result;
-            });
-          },
-        },
+        state: { get: readState, set: writeState, update: updateState },
       },
       getSubagentModelId: (params?: { agentType?: string }) => {
         const sub = this.config.subagents?.find(s => s.id === params?.agentType);
@@ -967,6 +963,7 @@ export class AgentController<TState = {}> {
         browser: browserToConnect,
       }),
     );
+    liveSession = session;
 
     if (overrides?.threadId) {
       const existingThread = await session.thread.getById({ threadId: overrides.threadId });
