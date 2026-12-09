@@ -1105,11 +1105,37 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
           () => undefined,
         );
       }
-      if (state === 'RUNNING') {
-        this._endpoint ??= endpoint;
-        this.processes.resumeReaders();
-      }
+      if (state === undefined) void this.#settleAfterFailedStop(record.microvmId, endpoint);
+      else this.#settleStopped(record.microvmId, state, endpoint);
       throw e;
+    }
+  }
+
+  /**
+   * After a failed suspend, what AWS says the VM is: RUNNING, the sandbox carries on with it and its handles read on;
+   * ended, its handles end (137). Suspended, they stay paused until the next start. A start meanwhile decides instead.
+   */
+  #settleStopped(vm: string, state: string, endpoint: Endpoint | undefined): void {
+    if (this._endpoint && this._endpoint !== endpoint) return;
+    if (state === 'RUNNING') {
+      this._endpoint ??= endpoint;
+      this.processes.resumeReaders();
+    } else if (state === 'TERMINATED' || state === 'TERMINATING') {
+      this.processes.vmEnded(vm, 'the VM ended while the sandbox was stopping');
+    }
+  }
+
+  /** The state could not be read after a failed suspend: read it again later (never resuming the VM) and settle then. */
+  async #settleAfterFailedStop(vm: string, endpoint: Endpoint | undefined): Promise<void> {
+    for (const ms of [2_000, 10_000, 30_000, 60_000]) {
+      // Unref'd: these checks never keep the host process alive.
+      await new Promise<void>(resolve => setTimeout(resolve, ms).unref?.());
+      if (this._endpoint) return; // started again meanwhile
+      const state = await this.describe(vm).then(
+        d => d.state,
+        () => undefined,
+      );
+      if (state !== undefined) return this.#settleStopped(vm, state, endpoint);
     }
   }
 

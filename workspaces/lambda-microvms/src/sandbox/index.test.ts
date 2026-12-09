@@ -1150,6 +1150,43 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(await registry.get('sandbox-1')).toBeUndefined();
   });
 
+  it('reads the VM again later when every state check after a failed suspend fails, and reads on', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 0.3; echo done');
+    // SuspendMicrovm fails, then the three GetMicrovm calls right after it; a later one works.
+    const send = aws.client.send.bind(aws.client);
+    let suspendFailed = false;
+    let reads = 0;
+    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
+      const name = cmd.constructor.name;
+      if (name === 'SuspendMicrovmCommand') {
+        suspendFailed = true;
+        throw awsError('ServiceException');
+      }
+      if (name === 'GetMicrovmCommand' && suspendFailed && reads++ < 3) throw awsError('ServiceException');
+      return send(cmd as never);
+    }) as never);
+    await expect(sandbox.stop()).rejects.toThrow('ServiceException');
+    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 8_000, 'stuck'))]);
+    expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
+  }, 15_000);
+
+  it('ends the handles when the VM turns out to have ended after a failed suspend', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 30');
+    const send = aws.client.send.bind(aws.client);
+    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
+      if (cmd.constructor.name === 'SuspendMicrovmCommand') {
+        aws.endOnItsOwn('mvm-1');
+        throw awsError('ServiceException');
+      }
+      return send(cmd as never);
+    }) as never);
+    await expect(sandbox.stop()).rejects.toThrow('ServiceException');
+    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 5_000, 'stuck'))]);
+    expect(r).toMatchObject({ exitCode: 137 });
+  }, 10_000);
+
   it('carries on with a VM whose suspend failed when the first state check after it fails too', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 0.3; echo done');
