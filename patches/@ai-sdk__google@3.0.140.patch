@@ -1,0 +1,26 @@
+diff --git a/dist/index.d.mts b/dist/index.d.mts
+index e738e0896cd9c24e708456f7d478a5945a605691..614a58d1eaa697e7a6d5fd04a19d571e6a20ef12 100644
+--- a/dist/index.d.mts
++++ b/dist/index.d.mts
+@@ -184,7 +184,7 @@ declare const responseSchema: _ai_sdk_provider_utils.LazySchema<{
+         } | null | undefined;
+     }[] | null | undefined;
+     usageMetadata?: {
+-        [x: string]: z.core.util.JSONType;
++        [x: string]: z.core.util.JSONType | undefined;
+         cachedContentTokenCount?: number | null | undefined;
+         thoughtsTokenCount?: number | null | undefined;
+         promptTokenCount?: number | null | undefined;
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index e738e0896cd9c24e708456f7d478a5945a605691..614a58d1eaa697e7a6d5fd04a19d571e6a20ef12 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -184,7 +184,7 @@ declare const responseSchema: _ai_sdk_provider_utils.LazySchema<{
+         } | null | undefined;
+     }[] | null | undefined;
+     usageMetadata?: {
+-        [x: string]: z.core.util.JSONType;
++        [x: string]: z.core.util.JSONType | undefined;
+         cachedContentTokenCount?: number | null | undefined;
+         thoughtsTokenCount?: number | null | undefined;
+         promptTokenCount?: number | null | undefined;
