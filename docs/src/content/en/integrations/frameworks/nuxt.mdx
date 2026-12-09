@@ -16,7 +16,7 @@ You'll use [AI SDK UI](https://ai-sdk.dev/docs/ai-sdk-ui/overview) to create a b
 
 ## Before you begin
 
-- You'll need an API key from a supported [model provider](/models/). If you don't have a preference, use [OpenAI](/models/providers/openai).
+- You'll need an API key from a supported [model provider](/models/). If you don't have a preference, use [Mastra Gateway](/docs/mastra-platform/gateway/quickstart). One Gateway API key reaches OpenAI, Anthropic, Google, and other providers.
 - Install Node.js `v22.13.0` or later
 
 ## Create a new Nuxt app (optional)
@@ -50,6 +50,8 @@ The interactive command also asks whether to enable Mastra Observability, which 
 ```bash npm2yarn
 npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example
 ```
+
+To use Mastra Gateway, run the command with `--llm openai`. Then add `MASTRA_GATEWAY_API_KEY` to `.env` and change the `model` in `src/mastra/agents/weather-agent.ts` to `'mastra/__GATEWAY_OPENAI_MODEL__'`.
 
 This creates a `mastra` folder with an example weather agent and the following files:
 
