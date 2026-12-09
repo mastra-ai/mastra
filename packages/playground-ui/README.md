@@ -642,10 +642,13 @@ Product code never writes the `font-mono` class, and lint rejects it outside the
 
 At the same font size, a monospace face usually looks larger than the body face because its lowercase letters are taller. Set `--font-mono-size-adjust` to the body face's x-height ratio and mono text scales to match it. Measure the ratio for your body face; `fonts.css` sets `0.508` for Mona Sans. Keycaps (`kbd`) keep their full size, because they are single capitals and x-height matching would only shrink them.
 
+`fonts.css` also gives Commit Mono ascent and descent overrides so mono text shares the body face's baseline, which moves its box up a little; `--font-mono-box-shift` tells `InlineCode` and Markdown code how far, so their background stays centered. With another face, set it to `0em`.
+
 ```css
 :root {
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   --font-mono-size-adjust: ex-height 0.508;
+  --font-mono-box-shift: 0em;
 }
 ```
 
