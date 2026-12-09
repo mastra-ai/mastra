@@ -127,6 +127,36 @@ describe('observeSessionRunReports', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  it('reports a kickoff run as board-started when it ends after a pause the Factory answered itself', () => {
+    const session = fakeSession();
+    const report = vi.fn(async () => {});
+    observeSessionRunReports(session, report, { answersItself: toolCallId => toolCallId === 'call-1' });
+
+    session.emit({ type: 'agent_start' } as AgentControllerEvent);
+    session.emit({
+      type: 'message_start',
+      message: {
+        role: 'signal',
+        content: { format: 2, parts: [], metadata: { signal: { metadata: { factoryKickoff: 'decision-1' } } } },
+      },
+    } as unknown as AgentControllerEvent);
+    session.emit({
+      type: 'tool_suspended',
+      toolCallId: 'call-1',
+      toolName: 'submit_plan',
+      args: {},
+      suspendPayload: {},
+    } as AgentControllerEvent);
+    session.emit(end('suspended'));
+    expect(report).not.toHaveBeenCalled();
+    // The approved plan resumes as a run of its own, with no kickoff in it.
+    session.emit({ type: 'agent_start' } as AgentControllerEvent);
+    session.emit({ type: 'tool_end', toolCallId: 'call-1', result: {}, isError: false } as AgentControllerEvent);
+    session.emit(end('complete'));
+
+    expect(report.mock.calls.map(([outcome]) => outcome)).toEqual([{ status: 'done', boardStarted: true }]);
+  });
+
   it("quotes the run's error in a failed report", () => {
     const session = fakeSession();
     const report = vi.fn(async () => {});
@@ -148,7 +178,10 @@ describe('observeSessionRunReports', () => {
     const report = vi.fn(async () => {});
     observeSessionRunReports(session, report);
     // A kickoff whose model call fails: the run carried its prompt and nothing else.
-    session.emit({ type: 'message_start', message: { role: 'signal' } } as AgentControllerEvent);
+    session.emit({
+      type: 'message_start',
+      message: { role: 'signal', content: { format: 2, parts: [] } },
+    } as unknown as AgentControllerEvent);
     session.emit({ type: 'error', error } as AgentControllerEvent);
     session.emit(end('error'));
     return report.mock.calls.map(([outcome]) => outcome)[0];

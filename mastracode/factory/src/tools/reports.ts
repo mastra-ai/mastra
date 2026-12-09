@@ -146,21 +146,18 @@ export async function repeatsLastFailure(
 
 /**
  * Whether the newest report `senderSessionId` put on the recipient thread
- * already says it finished under `role`. A session woken again after it
- * finished (a PR it subscribed to gets comments, reviews and CI results) ends
- * each of those runs with nothing new to say, so the follower hears "finished"
- * once, not per wake. A card runs all its stages in one session, so a `done`
- * under another role belongs to an earlier stage and this stage's end still
- * needs reporting. A side session's reports carry no role, so one `done` covers
- * its later runs.
+ * already says it is done. A session woken again after it finished (a PR it
+ * subscribed to gets comments, reviews and CI results) ends each of those runs
+ * with nothing new to say, so the follower hears "finished" once, not per wake.
+ * Skipped for a run that took a kickoff: a card runs all its stages in one
+ * session, so that `done` belongs to an earlier stage.
  */
 async function alreadyReportedDone(
   notifications: FactoryReporting['notifications'],
-  target: { senderSessionId: string; recipientThreadId: string; role: string | undefined },
+  target: { senderSessionId: string; recipientThreadId: string },
 ): Promise<boolean> {
   const last = await lastReport(notifications, target);
-  const saidDone = last?.kind === 'done' || (last?.kind === 'reply' && last.attributes?.status === 'done');
-  return saidDone && last?.attributes?.role === target.role;
+  return last?.kind === 'done' || (last?.kind === 'reply' && last.attributes?.status === 'done');
 }
 
 export function reportNotification({
@@ -232,7 +229,11 @@ export async function workItemReportAttributes(
 }
 
 export type FactoryRunOutcome =
-  | { status: 'done' }
+  | {
+      status: 'done';
+      /** The run took a board kickoff, so its end is a stage's end and not a wake's. */
+      boardStarted?: boolean;
+    }
   | { status: 'failed'; reason: string; failureCode?: string }
   | {
       status: 'blocked';
@@ -324,10 +325,10 @@ export async function sendRunEndReport(
     }
     if (
       outcome.status === 'done' &&
+      !outcome.boardStarted &&
       (await alreadyReportedDone(reporting.notifications, {
         senderSessionId: sender.sessionId,
         recipientThreadId: recipient.threadId,
-        role: attributes.role,
       }))
     ) {
       continue;
