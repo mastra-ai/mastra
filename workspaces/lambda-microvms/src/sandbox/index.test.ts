@@ -1136,6 +1136,18 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
 });
 
 describe('LambdaMicrovmSandbox configuration', () => {
+  it('refuses a workspace mount overlapping a volume that a volumes function gives, before the first start', async () => {
+    const sandbox = make({ volumes: async () => [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/workspace' }] });
+    const s3 = {
+      id: 'fs-1',
+      name: 'TestFS',
+      provider: 's3',
+      status: 'ready',
+      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+    } as never;
+    await expect(sandbox.mount(s3, '/mnt/workspace/data')).rejects.toThrow('overlaps the volume at /mnt/workspace');
+  });
+
   it('fails a start with auto-resume and workspace mounts, rather than start without the mounts', async () => {
     const sandbox = make({ idlePolicy: { autoResumeEnabled: true } });
     sandbox.mounts.add({

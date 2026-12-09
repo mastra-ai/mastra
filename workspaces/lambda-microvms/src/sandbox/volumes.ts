@@ -157,7 +157,12 @@ export class S3FilesVolumes {
     this.#count = 0;
   }
 
-  async #list(region: string): Promise<LambdaMicrovmVolume[]> {
+  /** The volume mount paths as listed now (a `volumes` function is called), without mounting anything. */
+  async currentPaths(): Promise<string[]> {
+    return (await this.#list(await this.opts.region(), false)).map(v => v.mountPath);
+  }
+
+  async #list(region: string, checkReserved = true): Promise<LambdaMicrovmVolume[]> {
     const v = typeof this.opts.volumes === 'function' ? await this.opts.volumes() : this.opts.volumes;
     const paths = new Set<string>();
     for (const x of v) {
@@ -182,7 +187,7 @@ export class S3FilesVolumes {
       const nested = [...paths].find(p => x.mountPath.startsWith(`${p}/`) || p.startsWith(`${x.mountPath}/`));
       if (nested)
         throw new VolumeMountError(`Volumes at ${nested} and ${x.mountPath} overlap: one is inside the other`);
-      const mount = this.opts.reserved?.().find(p => overlaps(p, x.mountPath));
+      const mount = checkReserved ? this.opts.reserved?.().find(p => overlaps(p, x.mountPath)) : undefined;
       if (mount) throw new VolumeMountError(`The volume at ${x.mountPath} overlaps the workspace mount at ${mount}`);
       paths.add(x.mountPath);
     }

@@ -1172,7 +1172,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    */
   async mount(filesystem: WorkspaceFilesystem, mountPath: string): Promise<MountResult> {
     validateMountPath(mountPath);
-    const volume = this.#volumes?.paths.find(p => overlaps(p, mountPath));
+    // As listed now: a `volumes` function may not have been called yet (before the first start).
+    const volume = (await this.#volumes?.currentPaths())?.find(p => overlaps(p, mountPath));
     if (volume) throw new Error(`Invalid mount path: ${mountPath} overlaps the volume at ${volume}.`);
     if (this.idle.autoResumeEnabled) {
       throw this.#autoResumeError('workspace mounts');
