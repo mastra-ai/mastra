@@ -475,7 +475,7 @@ export function EnvironmentBuildLog({
   /** The last read returned no new lines. */
   caughtUp: boolean;
   error: string | undefined;
-  onLoadMore: () => void;
+  onLoadMore: () => Promise<unknown> | void;
   /** A repository's clone directory: the log opens at that repository's failed step, or else its setup step. */
   focusRepo?: string;
 }) {
@@ -513,11 +513,13 @@ export function EnvironmentBuildLog({
     });
     // Later lines of a named phase (`[resize-disk] resize-disk: free …`) sit under its first line.
     // E2B prints a phase's details either tagged with the phase or as a plain line that starts with its name.
-    const continues = parsed.map((line, index) => {
-      const phase = parsed.slice(0, index).findLast(previous => previous.kind === 'step');
-      const name = phase && !phase.step ? phase.label?.toLowerCase() : undefined;
+    let phase: BuildLogLine | undefined;
+    const continues = parsed.map(line => {
+      const previous = phase;
+      if (line.kind === 'step') phase = line;
+      const name = previous && !previous.step ? previous.label?.toLowerCase() : undefined;
       if (!name || !(name in PHASES)) return false;
-      if (line.kind === 'step') return !line.step && line.label === phase?.label;
+      if (line.kind === 'step') return !line.step && line.label === previous?.label;
       return line.kind === 'plain' && line.text.toLowerCase().startsWith(`${name}:`);
     });
     // Line ids are 1-based positions in `parsed`.
@@ -570,17 +572,18 @@ export function EnvironmentBuildLog({
   const scrolledToFailure = useRef(false);
   useEffect(() => {
     if (live || readingForRepo || scrolledToFailure.current) return;
+    const failedIndex = failedStep?.split('/')[0];
     const line = focusId
       ? shown?.find(candidate => candidate.id === focusId)
-      : failedStep
-        ? shown?.find(candidate => candidate.step === failedStep)
+      : failedIndex
+        ? shown?.find(candidate => candidate.step?.split('/')[0] === failedIndex)
         : undefined;
     if (!line) return;
     scrolledToFailure.current = true;
     listRef.current?.scrollToLog(line.id);
   }, [shown, live, readingForRepo, failedStep, focusId]);
   useEffect(() => {
-    if (readingForRepo) onLoadMore();
+    if (readingForRepo) void onLoadMore();
   }, [readingForRepo, lines?.length, onLoadMore]);
 
   const failure =

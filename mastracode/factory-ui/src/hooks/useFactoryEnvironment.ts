@@ -29,7 +29,7 @@ export function useFactoryEnvironmentQuery(factoryId: string | undefined) {
 
 /** How often, and how many times, the page looks for the build a save started. */
 const SAVED_BUILD_POLL_MS = 2_000;
-const SAVED_BUILD_MAX_READS = 10;
+const SAVED_BUILD_MAX_READS = 20;
 
 /**
  * Persist environment changes. The response carries the whole environment, so
@@ -46,12 +46,14 @@ export function useSaveFactoryEnvironmentMutation() {
   const followSavedBuild = async (factoryId: string, before: string | undefined) => {
     for (let read = 0; read < SAVED_BUILD_MAX_READS; read += 1) {
       await new Promise(resolve => setTimeout(resolve, SAVED_BUILD_POLL_MS));
-      const environment = await queryClient.fetchQuery({
-        queryKey: queryKeys.factoryEnvironment(factoryId),
-        queryFn: () => getFactoryEnvironment(baseUrl, factoryId),
-        staleTime: 0,
-      });
-      if (environment.build?.buildId && environment.build.buildId !== before) {
+      const environment = await queryClient
+        .fetchQuery({
+          queryKey: queryKeys.factoryEnvironment(factoryId),
+          queryFn: () => getFactoryEnvironment(baseUrl, factoryId),
+          staleTime: 0,
+        })
+        .catch(() => undefined);
+      if (environment?.build?.buildId && environment.build.buildId !== before) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.factoryEnvironmentBuilds(factoryId) });
         return;
       }
@@ -173,6 +175,7 @@ export function useEnvironmentBuildLog(factoryId: string, build: EnvironmentBuil
       }));
     } catch (err) {
       setLog(previous => ({ ...previous, error: err instanceof Error ? err.message : 'Failed to load the build log' }));
+      return { isError: true };
     } finally {
       reading.current = false;
     }

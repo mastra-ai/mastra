@@ -7,7 +7,7 @@ description: "Browse LLM Gateway model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/llmgateway-providers.svg" alt="LLM Gateway logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />LLM Gateway
 
-Access 522 LLM Gateway models through Mastra's model router. Authentication is handled automatically using the `LLMGATEWAY_API_KEY` environment variable.
+Access 524 LLM Gateway models through Mastra's model router. Authentication is handled automatically using the `LLMGATEWAY_API_KEY` environment variable.
 
 Learn more in the [LLM Gateway documentation](https://llmgateway.io/docs).
 
@@ -256,7 +256,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": false,
-    "contextWindow": 131072,
+    "contextWindow": 1000000,
     "maxOutput": 32000,
     "inputCost": 0.4,
     "outputCost": 1.2
@@ -2122,6 +2122,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.65
   },
   {
+    "model": "llmgateway-providers/consensusprotocol/dsv41-flash-1017",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.1,
+    "outputCost": 0.3
+  },
+  {
     "model": "llmgateway-providers/consensusprotocol/gemma-4-31b-it",
     "imageInput": false,
     "audioInput": false,
@@ -2144,6 +2156,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 943717,
     "inputCost": 0.1,
     "outputCost": 0.25
+  },
+  {
+    "model": "llmgateway-providers/consensusprotocol/glm-5.3-flash-cybersecurity",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 0.1,
+    "outputCost": 0.3
   },
   {
     "model": "llmgateway-providers/consensusprotocol/gpt-oss-20b",
@@ -2336,18 +2360,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.07,
     "outputCost": 0.281
-  },
-  {
-    "model": "llmgateway-providers/deepinfra/hy4-preview",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 0.834,
-    "outputCost": 2.501
   },
   {
     "model": "llmgateway-providers/deepinfra/inkling-2-mini",
@@ -2840,6 +2852,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 0.1455,
     "outputCost": 0.582
+  },
+  {
+    "model": "llmgateway-providers/flexai/qwen4-35b-a3b",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.0582,
+    "outputCost": 0.3492
   },
   {
     "model": "llmgateway-providers/google-ai-studio/gemini-3-flash-preview",
@@ -3532,10 +3556,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 512000,
+    "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.6,
-    "outputCost": 2.4
+    "inputCost": 0.3,
+    "outputCost": 1.2
   },
   {
     "model": "llmgateway-providers/minimax/minimax-m3.1-flash",
@@ -3662,7 +3686,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "imageInput": true,
     "audioInput": false,
     "videoInput": false,
-    "toolUsage": false,
+    "toolUsage": true,
     "reasoning": false,
     "contextWindow": 262144,
     "maxOutput": 262144,
@@ -3683,15 +3707,15 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
   },
   {
     "model": "llmgateway-providers/mistral/mistral-large-latest",
-    "imageInput": false,
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 128000,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 4,
-    "outputCost": 12
+    "inputCost": 0.7,
+    "outputCost": 2.1
   },
   {
     "model": "llmgateway-providers/mistral/mistral-medium-3-5",
