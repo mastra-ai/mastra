@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod/v4';
+import type { z } from 'zod/v4';
 import { createTextStreamModel } from '../agent/__tests__/signals-test-utils';
 import { Agent } from '../agent/agent';
 import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
