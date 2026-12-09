@@ -1,4 +1,5 @@
 import type { MastraAuthWorkos } from '@mastra/auth-workos';
+import { factoryAccess } from '../access.js';
 import type { McpCaller } from './token.js';
 
 type WorkOS = ReturnType<MastraAuthWorkos['getWorkOS']>;
@@ -30,7 +31,11 @@ export function createWorkosMcpCallerResolver(userManagement: UserManagement): M
       throw userResult.reason;
     }
     const user = userResult.value;
-    if (!membershipsResult.value.data.some(membership => membership.organizationId === orgId)) return null;
+    const membership = membershipsResult.value.data.find(membership => membership.organizationId === orgId);
+    if (!membership) return null;
+    const roles = (membership.roles?.length ? membership.roles.map(role => role.slug) : [membership.role?.slug]).filter(
+      (slug): slug is string => typeof slug === 'string',
+    );
     const name = [user.firstName, user.lastName].filter(Boolean).join(' ');
     return {
       userId: user.id,
@@ -40,6 +45,7 @@ export function createWorkosMcpCallerResolver(userManagement: UserManagement): M
         ...(user.email ? { email: user.email } : {}),
         ...(user.profilePictureUrl ? { avatarUrl: user.profilePictureUrl } : {}),
       },
+      access: factoryAccess({ roles, rolesReported: true }),
     };
   };
 }

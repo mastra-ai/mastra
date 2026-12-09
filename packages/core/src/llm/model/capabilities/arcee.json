@@ -25,12 +25,6 @@
     "zai-org/glm-5.3-flash"
   ],
   "reasoning": {
-    "deepseek/deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
     "deepseek/deepseek-v4-flash-latest": [
       {
         "type": "effort",
@@ -55,19 +49,25 @@
         "values": ["high", "max"]
       }
     ],
+    "deepseek/deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
     "zai-org/glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["high", "max"]
       }
     ],
-    "zai-org/glm-5.2": [
+    "zai-org/glm-5.3": [
       {
         "type": "effort",
         "values": ["high", "max"]
       }
     ],
-    "zai-org/glm-5.3": [
+    "zai-org/glm-5.2": [
       {
         "type": "effort",
         "values": ["high", "max"]

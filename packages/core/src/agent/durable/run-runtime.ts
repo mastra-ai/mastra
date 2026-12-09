@@ -56,7 +56,7 @@ export type DurableRunAgent = Pick<
 export interface DurableRunRuntimeOptions {
   agent: DurableRunAgent;
   /** The agent's local run registry; a subclass may redeclare it. */
-  registry: ExtendedRunRegistry;
+  registry: () => ExtendedRunRegistry;
   getMastra: () => Mastra | undefined;
   engine: () => DefaultAgentExecutionEngine;
   streamBus: () => AgentStreamBus;
@@ -89,8 +89,6 @@ export interface DurableRunHooks {
  */
 export class DurableRunRuntime {
   readonly #agent: DurableRunAgent;
-  /** The agent's local run registry. */
-  readonly registry: ExtendedRunRegistry;
   readonly #options: DurableRunRuntimeOptions;
   readonly #hooks: DurableRunHooks;
   /** The stream segment that currently owns each run's shared state. */
@@ -104,8 +102,12 @@ export class DurableRunRuntime {
   constructor(options: DurableRunRuntimeOptions) {
     this.#options = options;
     this.#agent = options.agent;
-    this.registry = options.registry;
     this.#hooks = options.hooks;
+  }
+
+  /** The agent's local run registry. */
+  get registry(): ExtendedRunRegistry {
+    return this.#options.registry();
   }
 
   hasRecoveryAttempt(runId: string): boolean {

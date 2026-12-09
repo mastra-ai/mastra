@@ -220,10 +220,12 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       failTools = false,
       rewriteToolErrors = false,
       holdSuspension,
+      onSuspensionHeld,
       holdRunning,
       refuseUndispatchedSettle = false,
       holdWorkflowsCalls,
       ownPubSub = false,
+      localCache = false,
     }: {
       workers: boolean;
       engine?: 'evented' | 'default' | 'plain';
@@ -241,6 +243,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       rewriteToolErrors?: boolean;
       /** This process's writes that save a run as suspended wait for this promise. */
       holdSuspension?: Promise<void>;
+      /** Called as each write that saves a run as suspended is held. */
+      onSuspensionHeld?: () => void;
       /** This process's writes that save a run as running wait for `until`; `onHeld` is called as each is held. */
       holdRunning?: { until: Promise<void>; onHeld?: () => void };
       /**
@@ -252,10 +256,13 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       holdWorkflowsCalls?: (method: string, args: unknown[]) => Promise<unknown> | undefined;
       /** The agent gets a pubsub of its own, a second connection to the same broker. */
       ownPubSub?: boolean;
+      /** The process keeps its own in-memory server cache, so its run logs stay in it while the broker reaches others. */
+      localCache?: boolean;
     },
   ) {
     vi.resetModules();
     const { Mastra } = await import('../../mastra');
+    const { InMemoryServerCache: ProcessCache } = await import('../../cache');
     const { Agent } = await import('../agent');
     const { createTool } = await import('../../tools');
     const { MockMemory } = await import('../../memory/mock');
@@ -263,7 +270,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     const process = killableProcess({
       storage: fencing ? storage : withoutRunFencing(storage),
       pubsub: connection,
-      cache,
+      cache: localCache ? new ProcessCache() : cache,
     });
     const tool = (id: string, requireApproval: boolean) =>
       createTool({
@@ -317,7 +324,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       agents: { agent },
       ...(engine === 'plain' ? {} : { durable: { executionEngine: engine } }),
       storage: holdSuspension
-        ? holdingStatusWrites(process.storage, holdSuspension, 'suspended')
+        ? holdingStatusWrites(process.storage, holdSuspension, 'suspended', onSuspensionHeld)
         : holdRunning
           ? holdingStatusWrites(process.storage, holdRunning.until, 'running', holdRunning.onHeld)
           : refuseUndispatchedSettle
@@ -1894,19 +1901,21 @@ describe('stopping a produced run through the process that holds it', () => {
 });
 
 describe('stopping a produced run while its suspension is being saved', () => {
-  // The holder counts the run as parked once it read the approval part, before the worker saved the suspension. The
-  // stop goes to the workers until the run leaves running, then cancels the run once it parked.
+  // The stop arrives while the worker saves the suspension, before anyone saw the approval. The stop goes to the
+  // workers until the run leaves running, then cancels the run once it parked.
   it('cancels the run once its suspension is saved, and followers get one aborted end', async () => {
     const c = await cluster({ toolCalls: 1, approval: true });
     const saved = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
     const api = await c.boot('api', { workers: false });
-    await c.boot('worker', { workers: true, holdSuspension: saved.promise });
+    await c.boot('worker', { workers: true, holdSuspension: saved.promise, onSuspensionHeld: () => held.resolve() });
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
     c.openTools();
 
     const { runId } = await startRun(api.agent, c.threadId);
-    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    await held.promise;
+    expect(follower.types()).not.toContain('tool-call-approval');
     const workflows = await api.mastra.getStorage()!.getStore('workflows');
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('running');
     expect(api.agent.abortRunStream(runId)).toBe(true);
@@ -1925,9 +1934,39 @@ describe('stopping a produced run while its suspension is being saved', () => {
   }, 60_000);
 });
 
+describe('the approval of a produced run whose run logs stay in each process', () => {
+  // The worker that saves the suspension publishes the approval the tool step captured, without reading the run's log
+  // from another process (COR-1627).
+  it('reaches followers only once the suspension is saved', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const saved = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const api = await c.boot('api', { workers: false, localCache: true });
+    await c.boot('worker', {
+      workers: true,
+      localCache: true,
+      holdSuspension: saved.promise,
+      onSuspensionHeld: () => held.resolve(),
+    });
+    const session = await c.boot('session', { workers: false, localCache: true });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    await startRun(api.agent, c.threadId);
+    await held.promise;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(follower.types()).not.toContain('tool-call-approval');
+
+    saved.resolve();
+    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('suspended'));
+    expect(follower.types().filter(type => type === 'tool-call-approval')).toHaveLength(1);
+  }, 60_000);
+});
+
 describe('stopping a produced run while its suspension is being saved, when its stored signals cannot be closed', () => {
-  // The stop's close of the run's stored signals fails, while the worker still saves the suspension under the run's
-  // claim. The thread's stored input still starts a follow-up only once the worker let go of the run.
+  // The stop's close of the run's stored signals fails, after the worker saved the suspension the stop arrived during.
+  // The thread's stored input still starts a follow-up only once the worker let go of the run.
   it('the stored input starts a follow-up only after the worker released its claim', async () => {
     const c = await cluster({ toolCalls: 1, approval: true });
     const saved = Promise.withResolvers<void>();
@@ -1941,7 +1980,8 @@ describe('stopping a produced run while its suspension is being saved, when its 
         return undefined;
       },
     });
-    await c.boot('worker', { workers: true, holdSuspension: saved.promise });
+    const held = Promise.withResolvers<void>();
+    await c.boot('worker', { workers: true, holdSuspension: saved.promise, onSuspensionHeld: () => held.resolve() });
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
     c.openTools();
@@ -1951,24 +1991,30 @@ describe('stopping a produced run while its suspension is being saved, when its 
 
     const { runId } = await startRun(api.agent, c.threadId);
     watch.runId = runId;
-    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    await held.promise;
+    expect(follower.types()).not.toContain('tool-call-approval');
     await session.agent.queueMessage('second message', { resourceId: RESOURCE, threadId: c.threadId }).accepted;
     // The check of the thread after the stop reads the thread's stored input in this process.
     const memory = (await api.mastra.getStorage()!.getStore('memory')) as any;
     const leftoverReads = vi.spyOn(memory, 'listPendingSignals');
     expect(api.agent.abortRunStream(runId)).toBe(true);
-    await waitFor(() => expect(closes).toHaveBeenCalled());
-    await (closes.mock.results[0]!.value as Promise<unknown>).catch(() => {});
-    // The close failed and the claim was read since: a check that didn't wait for the claim would have run.
-    const readsAtClose = watch.claimReads;
-    await waitFor(() => expect(watch.claimReads).toBeGreaterThan(readsAtClose + 1));
+    // While the worker still saves the suspension the run is not parked, so the stop leaves its stored signals alone
+    // and no follow-up starts.
+    await waitFor(() =>
+      expect(c.published.some(event => event.topic === `agent.control.${runId}` && event.process === 'api')).toBe(true),
+    );
     const followUpRegistered = () =>
       c.threadEvents().some(event => event.type === 'run-registered' && event.data.runId !== runId);
+    expect(closes).not.toHaveBeenCalled();
     expect(followUpRegistered()).toBe(false);
     expect(leftoverReads).not.toHaveBeenCalled();
     saved.resolve();
 
+    await waitFor(() => expect(closes).toHaveBeenCalled());
+    await (closes.mock.results[0]!.value as Promise<unknown>).catch(() => {});
+    // The close failed, so the follow-up starts only from the claim, read and found released.
     await waitFor(() => expect(followUpRegistered()).toBe(true));
+    expect(watch.claimReads).toBeGreaterThan(0);
     expect(leftoverReads).toHaveBeenCalled();
     expect(c.runsStarted.filter(text => text === 'second message')).toHaveLength(1);
   }, 60_000);

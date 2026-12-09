@@ -1094,7 +1094,14 @@ export class ObservationalMemory {
         requestContext: options.requestContext,
       })) as ResolvedInvocationModel;
     }
-    const mainModelId = mainModel ? getModelId(mainModel) : getCurrentModel(options?.currentModel);
+    // A router without an id can't be rebuilt from its id alone, so it is kept as is, unless the
+    // host resolves picks itself: then its provider and model name are enough to choose a sibling.
+    const mainModelId = mainModel
+      ? (getModelId(mainModel) ??
+        (this.resolveAutoModelHook && typeof mainModel === 'object' && !Array.isArray(mainModel)
+          ? getCurrentModel(mainModel as { provider?: string; modelId?: string })
+          : undefined))
+      : getCurrentModel(options?.currentModel);
     const pick = resolveAutoModelId(mainModelId, this.autoModelOptions(options?.requestContext));
 
     // No cheaper sibling is known: reuse the main model exactly as configured.

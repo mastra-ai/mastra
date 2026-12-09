@@ -17,19 +17,21 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "hy4-preview": [
       {
-        "type": "toggle"
-      },
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
+    "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "hy4-preview": [
+    "MiniMax-M3": [
       {
-        "type": "effort",
-        "values": ["none", "high"]
+        "type": "toggle"
       }
     ],
     "qwen3.8-max": [
@@ -46,7 +48,7 @@
         "max": 262144
       }
     ],
-    "kimi-k3": [
+    "deepseek-v4.1-flash": [
       {
         "type": "toggle"
       },
@@ -55,7 +57,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3": [
+    "kimi-k3": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -68,11 +73,6 @@
       {
         "type": "budget_tokens",
         "max": 262144
-      }
-    ],
-    "MiniMax-M3": [
-      {
-        "type": "toggle"
       }
     ]
   }
