@@ -248,56 +248,46 @@ describe('Onboarding GitHub on the GitHub app', () => {
     expect(calls.switches).toBe(1);
   });
 
-  // Switching moves every project in the org and can't be undone, so an org already on the legacy app only
-  // switches from Settings, after confirming. Onboarding keeps its working connection, even with the app in.
-  it('lets an org already on the legacy app pick a repository, and never switches it', async () => {
-    const calls = serve({
-      githubStatus: {
-        ...notConnected,
-        connected: true,
-        reason: 'ready',
-        installations: [{ installationId: 7, accountLogin: 'acme', accountType: 'Organization' }],
-      },
-      switchStatus: {
-        mode: 'legacy',
-        switchedAt: null,
-        connections: [activeApp()],
-        available: [],
-        plan: { ready: true, missing: noneMissing() },
-      },
+  // Switching moves every project in the org and can't be undone, so an org with anything on the legacy app
+  // switches only once the admin confirms. Its legacy installation isn't offered or used here any more.
+  for (const [label, legacy] of [
+    ['connected', { connected: true, reason: 'ready' as const }],
+    ['disconnected', {}],
+  ] as const) {
+    it(`asks an org with a ${label} legacy installation to confirm the switch, and never offers the legacy app`, async () => {
+      const calls = serve({
+        githubStatus: {
+          ...notConnected,
+          ...legacy,
+          installations: [{ installationId: 7, accountLogin: 'acme', accountType: 'Organization' }],
+        },
+        switchStatus: {
+          mode: 'legacy',
+          switchedAt: null,
+          connections: [activeApp()],
+          available: [],
+          plan: { ready: true, missing: noneMissing() },
+        },
+      });
+      renderStep();
+      const user = userEvent.setup();
+
+      await screen.findByRole('heading', { name: `Switch to the ${APP}` });
+      const switchRow = appRow(`Switch to the ${APP}`);
+      expect(screen.queryByText(LEGACY)).not.toBeInTheDocument();
+      expect(screen.queryByRole('radio', { name: 'acme/api' })).not.toBeInTheDocument();
+      expect(calls.repoReads).toBe(0);
+      expect(calls.switches).toBe(0);
+
+      await user.click(within(switchRow).getByRole('button', { name: 'Switch' }));
+      const dialog = await screen.findByRole('dialog', { name: `Switch GitHub to the ${APP}?` });
+      expect(calls.switches).toBe(0);
+      await user.click(within(dialog).getByRole('button', { name: 'Switch' }));
+
+      expect(await screen.findByRole('radio', { name: 'acme/api' })).toBeInTheDocument();
+      expect(calls.switches).toBe(1);
     });
-    renderStep();
-
-    const choice = await screen.findByRole('radio', { name: 'acme/api' });
-    await userEvent.click(choice);
-
-    expect(choice).toBeChecked();
-    expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
-    expect(calls.switchReads).toBe(0);
-    expect(calls.switches).toBe(0);
-  });
-
-  it('offers the legacy app, not the new one, to an org whose legacy installation is disconnected', async () => {
-    const calls = serve({
-      githubStatus: {
-        ...notConnected,
-        installations: [{ installationId: 7, accountLogin: 'acme', accountType: 'Organization' }],
-      },
-      switchStatus: {
-        mode: 'legacy',
-        switchedAt: null,
-        connections: [activeApp()],
-        available: [],
-        plan: { ready: true, missing: noneMissing() },
-      },
-    });
-    renderStep();
-
-    expect(await screen.findByText(LEGACY)).toBeInTheDocument();
-    expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
-    expect(calls.switchReads).toBe(0);
-    expect(calls.switches).toBe(0);
-  });
+  }
 
   it('lists what else stands in the way, and does not switch until it is cleared', async () => {
     const calls = serve({
@@ -351,11 +341,15 @@ describe('Onboarding GitHub on the GitHub app', () => {
     expect(calls.switches).toBe(2);
   });
 
-  it('connects the legacy app as before for a member who may not switch the org', async () => {
+  it('tells a member who may not switch the org that an admin connects GitHub, and never offers the legacy app', async () => {
     const calls = serve({ githubStatus: notConnected, switchStatus: 'forbidden' });
     renderStep();
 
-    expect(await screen.findByText(LEGACY)).toBeInTheDocument();
+    await screen.findByRole('heading', { name: ROW });
+    const row = appRow(ROW);
+    expect(within(row).getByText('An organization admin connects GitHub for Factory.')).toBeInTheDocument();
+    expect(within(row).queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText(LEGACY)).not.toBeInTheDocument();
     expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
     expect(calls.switches).toBe(0);
   });

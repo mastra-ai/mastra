@@ -45,7 +45,8 @@ function GithubConnectionRow() {
       />
     );
   }
-  if (!status) return null;
+  // An org that hasn't switched sets GitHub up on the GitHub app (GithubAppsSwitchRows); the legacy app isn't shown.
+  if (!status || status.mode === 'legacy') return null;
   const access = accessDescription(
     status.authRequired ? 'auth_required' : status.organizationRequired ? 'organization_required' : status.reason,
     'GitHub',
