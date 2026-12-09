@@ -6,7 +6,11 @@ import path from 'node:path';
 
 import type { Agent } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
-import { AgentController, migratePersistedModelSelection } from '@mastra/core/agent-controller';
+import {
+  AgentController,
+  CONTROLLER_RUN_BINDING_KEY,
+  migratePersistedModelSelection,
+} from '@mastra/core/agent-controller';
 import type {
   IntervalHandler,
   AgentControllerConfig,
@@ -15,6 +19,7 @@ import type {
   AgentControllerSubagent,
   AgentControllerRequestContext,
   BuiltinToolId,
+  ControllerRunBinding,
   Session,
 } from '@mastra/core/agent-controller';
 import { createCodingAgent } from '@mastra/core/coding-agent';
@@ -1227,6 +1232,22 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     // turn (`buildAgentMessageStreamOptions` in core). Any difference rewrites
     // the cached prompt prefix for the wake and again for the next turn.
     const toolsets = await session.machinery.buildToolsets(requestContext);
+    // `ask_user` and `submit_plan` reach the run as call-time toolsets, which the
+    // run input records only by name. A step on another process rebuilds them
+    // from this binding, as it does for a normal turn; without it the step fails.
+    // `runId` is claimed when the run starts.
+    const binding: ControllerRunBinding = {
+      controllerId: controller.id,
+      agentId: codeAgent.id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId,
+      modeId,
+      ...(modelId && { modelId }),
+      pins: {},
+    };
+    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
     const activeTools = session.machinery.resolveModeActiveTools(modeId, requestContext);
     const modeInstructions = modes.find(mode => mode.id === modeId)?.instructions;
     let instructions: string | undefined;
