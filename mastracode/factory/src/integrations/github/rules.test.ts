@@ -8216,8 +8216,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       },
     );
 
-    // With no route on the close, it falls back to the integration's own move only for a pull
-    // request the card works on: an outsider's linked one nobody picked settles nothing.
+    // With no route on the close, nothing moves the card, whoever's pull request closed.
     async function withoutCloseRoutes(h: Awaited<ReturnType<typeof harness>>) {
       const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
       for (const route of await h.boards.listIntakeRoutes(scope)) {
@@ -8238,7 +8237,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
     });
 
-    it("moves issue 42's card back to Intake when the pull request a person picked closes on a board with no close route", async () => {
+    it("keeps issue 42's card in PR review when the pull request a person picked closes on a board with no close route", async () => {
       const h = await harness('read');
       await withoutCloseRoutes(h);
       const issue = await h.issueCard(42, 'pr-review');
