@@ -1,5 +1,95 @@
 # @mastra/playground-ui
 
+## 74.0.0
+
+### Minor Changes
+
+- Added `GatewayCreditsProvider`, `GatewayCreditsNotice`, `AddGatewayCreditsAction` and `GatewayCreditsRunError` to `@mastra/playground-ui/domains/llm`: one Mastra Gateway out-of-credits notice and "Add credits" action for every host. A host passes the credits its server read from the gateway, with `addCreditsUrl` to link to a page or `onAddCredits` to open its own Add credits flow in place. `withGatewayCreditsNotice(providers, credits)` puts the same notice on the Mastra Gateway in a model picker's providers, and the Factory session's model picker now shows it. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+  **Migration** (a host that passed `SessionHost.slots.gatewayCreditsAction`)
+
+  The slot is removed, and `AddGatewayCreditsAction` now reads its credits from `GatewayCreditsProvider` instead of a `credits` prop. Wrap the session in the provider instead. Pass `addCreditsUrl` to link to a page, or `onAddCredits` to open your own Add credits flow in place.
+
+  ```tsx
+  // Before
+  const host = { ...route, data, slots: { gatewayCreditsAction: <AddGatewayCreditsAction credits={credits} /> } };
+
+  // After
+  import { GatewayCreditsProvider } from '@mastra/playground-ui/domains/llm';
+
+  <SessionHostContext.Provider value={host}>
+    <GatewayCreditsProvider credits={credits && { ...credits, onAddCredits: openAddCreditsDialog }}>
+      {children}
+    </GatewayCreditsProvider>
+  </SessionHostContext.Provider>;
+  ```
+
+- Studio now shows when the Mastra Gateway has no credits left. The model picker warns "No Gateway credits left" with an "Add credits" link, and a chat run the gateway refuses for credits shows "Out of Mastra Gateway credits" with the same link instead of the provider's raw error. Keys that route through your own provider keys are never shown as out of credits. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+- Added `ToolApprovalCard`, a card for a tool call waiting on a person, and `toolApproval` on `AgentChatFeatures` so a chat host can choose it. The host can rename the decisions (for example Allow and Deny) and offer **Always allow** for the tools it can keep allowed. Chats that don't set `toolApproval` keep the inline Approve and Decline. ([#32904](https://github.com/mastra-ai/mastra/pull/32904))
+
+  ```tsx
+  <AgentChatFeaturesProvider
+    value={{
+      toolApproval: {
+        variant: 'card',
+        labels: { approve: 'Allow', decline: 'Deny' },
+        alwaysAllow: { canAlwaysAllow: name => askTools.has(name), alwaysAllow: name => saveAsAllowed(name) },
+      },
+    }}
+  >
+    <AgentChat agentId="support" threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  ```
+
+### Patch Changes
+
+- Fixed icons and logos in `Avatar.Group` being pushed off-center. They are centered in their circles again; only initials shift into the visible part of overlapping avatars. ([#32838](https://github.com/mastra-ai/mastra/pull/32838))
+
+- Added a **Tools** section to a working phase's settings in the Factory board editor. Turn on **Opens change requests** in a phase, and sessions open pull requests and merge requests only for cards in a phase that has it on (a card that already has a change request, a pull request's own card and a change request in another repository aren't restricted). Under **Exit tool**, **Approved →** picks the outcome an approved call reports or leaves it to the call or the agent (**Call or agent names it**), and **Refused →** picks the outcome a refused call reports or keeps the card in the phase so the agent revises. ([#32714](https://github.com/mastra-ai/mastra/pull/32714))
+
+- Removed the toggles for Factory's retired review tools from the board phase editor. Review phases now end with outcomes, and saving a board keeps the tools its phases grant. ([#32693](https://github.com/mastra-ai/mastra/pull/32693))
+
+- Fixed search boxes on list pages flickering while you type. After each pause, the box briefly showed the previous search, so the last letters (or the whole word) vanished and came back. The box now keeps your text on screen until the search is applied. ([#32845](https://github.com/mastra-ai/mastra/pull/32845))
+
+- In the managed agents thread list, hovering a thread's avatars names every agent in it, such as "Ada, Kit". The row's other marks (Private, From Slack, Scheduled run, Shared by) now name themselves in the same tooltip instead of the browser's. ([#32875](https://github.com/mastra-ai/mastra/pull/32875))
+
+- The Factory board views now work out each board's triage, build, review and closing phases from its phases, since the board catalog no longer sends `flow`. ([#32711](https://github.com/mastra-ai/mastra/pull/32711))
+
+- `EnvironmentBuildLog` takes an optional `focusRepo` that scrolls to that repository's failed or setup step, reading more of the log until it appears. `EnvironmentBuildHistory` takes `openLatest` to open the newest build whatever its status, and `RepositoryList` items take `lastBuildErrorLink` to show a link under a repository's build error. `EnvironmentBuildHistory`'s `renderDetail` is optional again: without it, an opened build shows the error and log lines it already carries. ([#32752](https://github.com/mastra-ai/mastra/pull/32752))
+
+- Added `EnvironmentBuildLog`, a build log viewer built on `LogView`: times count up from the build's start (hover for the full time), per-level toggles that start without DEBUG and are remembered in the browser, step numbers like `8/15` with a lightning icon on steps loaded from cache, copy, and loading more lines as you scroll. A failed build opens at its failed step. Repository steps read as a status, the step number, the repository as a badge (full name on hover) and what the step did (`Cloned into /home/user/widgets`, `Setup pnpm i`), and a failed setup's output ends with its exit code. The workspace setup command reads as `Setup <command>` behind a folder icon. A running step shows a spinner and how long it has taken, lines a step wrote to stderr are marked, and E2B's build phases show by icon. `EnvironmentBuild` gains `failedStep`. `EnvironmentBuildHistory` now takes a `renderDetail(build)` for each expanded row and an optional `label`, shows how long ago each build ran, and keeps a build open when it finishes while you read it. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+  `LogView.List` gains `timeSince` to show times as seconds since a moment, and log lines gain an optional `content` to render instead of the plain message.
+
+  ```tsx
+  import { EnvironmentBuildHistory, EnvironmentBuildLog } from '@mastra/playground-ui/components/EnvironmentBuild';
+
+  <EnvironmentBuildHistory
+    builds={builds}
+    error={historyError}
+    renderDetail={build => (
+      <EnvironmentBuildLog
+        build={build}
+        lines={lines}
+        live={live}
+        caughtUp={caughtUp}
+        error={error}
+        onLoadMore={loadMore}
+      />
+    )}
+  />;
+  ```
+
+- Workspace setup steps in `EnvironmentBuildLog` now show how they went, like repository steps: a spinner while running, a check once done, an X when the build failed in that step, and the cached mark when cached. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`a962ac1`](https://github.com/mastra-ai/mastra/commit/a962ac14fe245a559f6e9fb38428266641a6457a), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5d7f086`](https://github.com/mastra-ai/mastra/commit/5d7f086ceaece3a21278a6017c0199b037ba3eea), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`a5dec98`](https://github.com/mastra-ai/mastra/commit/a5dec9819db8ed6fa35256c90a038c9828cd3737), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0
+  - @mastra/client-js@1.65.0
+  - @mastra/memory@1.44.0
+  - @mastra/react@1.18.1
+  - @mastra/ai-sdk@1.12.3
+
 ## 74.0.0-alpha.1
 
 ### Minor Changes
