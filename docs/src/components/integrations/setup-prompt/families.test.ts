@@ -166,6 +166,7 @@ describe('projectMode', () => {
       'agentic-ui/copilotkit.mdx': 'new',
       'agentic-ui/openui.mdx': 'new',
       'deploy/aws-bedrock-agentcore.mdx': 'new',
+      'deploy/cloudflare.mdx': 'new',
       'deploy/render.mdx': 'new',
     })
   })

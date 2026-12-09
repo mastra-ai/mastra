@@ -1,6 +1,8 @@
 ---
 title: 'Cloudflare | Deploy'
 description: 'Run a Mastra server on Cloudflare Workers with a hand-written @mastra/hono Worker entry, D1 storage, and the cf CLI for local development and deployment.'
+setup_prompt:
+  project: new
 ---
 
 import Steps from '@site/src/components/Steps';
@@ -266,15 +268,21 @@ curl -X POST http://localhost:8787/api/agents/assistant/generate \
 
     `cf deploy` creates the D1 database if it doesn't exist yet. Only keys declared in `cloudflare.config.ts` are uploaded. To change a secret later, run `npx cf workers secrets update OPENAI_API_KEY`.
   </StepItem>
-
-  <StepItem>
-    Open `https://mastra-worker.<your-subdomain>.workers.dev/api/agents`. The response is a JSON list of your agents.
-
-    :::note
-    Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
-    :::
-  </StepItem>
 </Steps>
+
+## Verify the deployment
+
+Call the agents endpoint of your deployed Worker:
+
+```bash
+curl https://mastra-worker.<your-subdomain>.workers.dev/api/agents
+```
+
+The response is a JSON object keyed by agent ID, with an `assistant` entry for the agent from [Create the Mastra instance](#create-the-mastra-instance). If you configured authentication, add your credentials to the request, for example an `Authorization: Bearer <token>` header.
+
+:::note
+Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
+:::
 
 ## Reduce startup time
 
