@@ -5,8 +5,9 @@
  * reattached later (`get` after the host process restarts) reads from offset 0.
  *
  * Every command has a time limit, as with Mastra's E2B provider: the caller's `timeout`, else the manager's default
- * (5 minutes, E2B's), enforced by sandboxd inside the VM, which ends the processes in the command's session at the limit
- * (exit 124). A job whose output goes elsewhere is not ended once the command has finished. `timeout: 0` asks for none.
+ * (5 minutes, E2B's), enforced by sandboxd inside the VM: at the limit it ends the processes in the command's session,
+ * and the command exits 124 if its main process is still running. The limit ends when the command's output closes, so a
+ * job that redirected all its output outlives it only once nothing else holds the output. `timeout: 0` asks for none.
  *
  * Handles and the idle policy: Lambda MicroVMs measures idleness by traffic through the VM's endpoint (inbound requests
  * only, never the VM's CPU), so only this host's calls keep a VM awake. A reader's long poll is such a call: while a

@@ -194,8 +194,9 @@ export interface LambdaMicrovmSandboxOptions extends Omit<MastraSandboxOptions, 
   /** Where logical ids map to VMs, for a store Mastra's storage can't reach. Takes precedence over `storage`. */
   registry?: MicrovmRegistry;
   /**
-   * A command's time limit when the caller gives none, in ms: 5 minutes (`DEFAULT_COMMAND_TIMEOUT_MS`) by
-   * default, as Mastra's E2B provider; 0 for none. At the limit sandboxd ends the processes in the command's session (exit 124).
+   * A command's time limit when the caller gives none, in ms: 5 minutes (`DEFAULT_COMMAND_TIMEOUT_MS`) by default, as
+   * Mastra's E2B provider; 0 for none. At the limit sandboxd ends the processes in the command's session; the command
+   * exits 124 if its main process is still running.
    */
   timeout?: number;
   /**

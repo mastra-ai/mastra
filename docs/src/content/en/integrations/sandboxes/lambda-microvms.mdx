@@ -322,7 +322,7 @@ For an image in `us-east-1` with the default connectors:
     name: 'timeout',
     type: 'number',
     description:
-      "Default command time limit in milliseconds, for commands that set none. At the limit `sandboxd` ends the processes in the command's session, and the command exits with code 124. Set `0` for no limit.",
+      "Default command time limit in milliseconds, for commands that set none. At the limit `sandboxd` ends the processes in the command's session. Set `0` for no limit.",
     isOptional: true,
     defaultValue: '300000 (5 minutes)',
   },
@@ -494,7 +494,7 @@ await handle.kill()
 
 A command returns when its main process exits, even if a child it started in the background still holds its output open. That child keeps running until it exits, the time limit ends it, or you kill the process.
 
-Every command has a time limit, as with the E2B provider: the command's `timeout`, else the sandbox's, else 5 minutes. At the limit `sandboxd` sends `SIGTERM` to the processes in the command's session, then `SIGKILL` 2 seconds later, and the command exits with code 124 and `timedOut: true`. A background job is ended at the limit only while it holds the command's output open: one whose output goes elsewhere (`cmd >file &`) keeps running after the command finishes. Pass `timeout: 0` for a process that should run until you kill it, such as a dev server.
+Every command has a time limit, as with the E2B provider: the command's `timeout`, else the sandbox's, else 5 minutes. At the limit `sandboxd` sends `SIGTERM` to the processes in the command's session, then `SIGKILL` 2 seconds later. A command whose main process is still running exits with code 124 and `timedOut: true`. One that already exited keeps its exit code. The limit lasts until the command's output closes, so a job that redirects all its output (`cmd >file 2>&1 &`) keeps running once the command and anything else holding its output have exited. Pass `timeout: 0` for a process that should run until you kill it, such as a dev server.
 
 A job started with `setsid` runs in a session of its own, so the time limit doesn't end it.
 
