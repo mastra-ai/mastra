@@ -2046,6 +2046,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
 
   // A serverless environment can scale to zero right after it starts, so `sleeping` is a successful deploy too.
   if (finalStatus.status === 'running' || finalStatus.status === 'sleeping') {
+    p.log.info(`  Deploy ID: ${deployResult.id}`);
     p.log.info(`  Studio: ${pc.cyan(publicUrls.studioUrl)}`);
     p.log.info(`  ${publicUrls.serverLabel}: ${pc.cyan(publicUrls.serverUrl)}`);
     p.outro(`Deploy succeeded in ${elapsed(performance.now() - tTotal)}!`);
