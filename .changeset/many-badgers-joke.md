@@ -2,4 +2,6 @@
 '@mastra/core': patch
 ---
 
-Fixed answering a tool approval from a second process. When a session waiting on a tool approval was reopened on another process, such as during a deploy when old and new processes both serve requests, that process approved the call itself using its own default auto-approve setting, failed, and left nothing to answer, so the person's approval was rejected and the tool never ran. The reopened session now waits until the parked call is saved, applies only saved rules (not auto-approve or session grants), and offers the call to the person, whose answer resumes the run once. If the person answers on the process that parked the call instead, the reopened session stops offering it.
+Fixed a tool approval that stayed listed as waiting on another process after it was answered. When a session is reopened on a second process, such as during a deploy when old and new processes both serve requests, it offers the parked approval too. If the person then answered on the process that parked the call, the reopened session kept showing the approval as waiting. It now stops offering it once the call is answered.
+
+A failed attempt to resume an approved call also no longer drops the approval when the follow-up check of the run's state briefly fails: the check is retried, and the approval is offered again so it can be retried.
