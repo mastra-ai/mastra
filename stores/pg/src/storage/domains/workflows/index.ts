@@ -1424,7 +1424,8 @@ export class WorkflowsPG extends WorkflowsStorage {
    * stored run whose status isn't in it is left as is and nothing is returned. With `fenced`,
    * nothing is written unless the statement's `claim` CTE ({@link runFenceCte}) has a row. With
    * `requireStored`, nothing is written unless the run is stored: its row is locked against a
-   * delete for the statement, and a run deleted first isn't created again.
+   * delete for the statement, and a run deleted first isn't created again. With `runTokenParam`, a
+   * stored run with another `runToken` (its id reused after a delete) is left as is.
    */
   #upsertHeaderSql(
     checkpoint: boolean,
@@ -1432,6 +1433,7 @@ export class WorkflowsPG extends WorkflowsStorage {
     fenced?: boolean,
     lastTriggerParam?: string,
     requireStored?: boolean,
+    runTokenParam?: string,
   ): string {
     const startStateSeq = checkpoint
       ? { insert: '$7::int', update: 'r."lastSeq" + EXCLUDED."lastSeq"' }
@@ -1446,6 +1448,7 @@ export class WorkflowsPG extends WorkflowsStorage {
       ...(lastTriggerParam
         ? [`(r.header -> 'appliedTriggerEventIds' ->> -1) IS NOT DISTINCT FROM ${lastTriggerParam}::text`]
         : []),
+      ...(runTokenParam ? [`r."runToken" = ${runTokenParam}::text`] : []),
     ];
     return `INSERT INTO ${this.#runsTable()} AS r
          (workflow_name, run_id, "resourceId", "threadId", status, header, step_graph, "lastSeq", "startStateSeq",
@@ -1501,6 +1504,7 @@ export class WorkflowsPG extends WorkflowsStorage {
     expectedStatus,
     expectedLastTriggerEventId,
     requireStoredRun,
+    expectedRunToken,
     steps,
     state,
     stateBase,
@@ -1515,11 +1519,13 @@ export class WorkflowsPG extends WorkflowsStorage {
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
     expectedLastTriggerEventId?: string | null;
     requireStoredRun?: boolean;
+    expectedRunToken?: string;
   }): Promise<{ lastSeq: number; runToken: string } | null> {
     const entries = journalEntries(steps, { state, stateBase, statePatch }, true);
     const fence = resolveRunFence(this, explicitFence, run.runId);
     const expected = expectedStatus === undefined ? [] : [[expectedStatus].flat()];
     const lastTrigger = expectedLastTriggerEventId === undefined ? [] : [expectedLastTriggerEventId];
+    const expectedToken = expectedRunToken === undefined ? [] : [expectedRunToken];
     try {
       // Flights: the fence check, the base lock and the upsert; with a state base, the base update and
       // its check; then the entries with COMMIT. The upsert goes out before the fence check's result
@@ -1537,6 +1543,7 @@ export class WorkflowsPG extends WorkflowsStorage {
             ...this.#headerParams(run, entries.length, stateColumnsWrite({ state, stateBase, statePatch }, true)),
             ...expected,
             ...lastTrigger,
+            ...expectedToken,
           ],
         );
         const [baseRow, header] = await runFencedFlight(
@@ -1564,6 +1571,7 @@ export class WorkflowsPG extends WorkflowsStorage {
                   false,
                   lastTrigger.length ? `$${18 + expected.length}` : undefined,
                   requireStoredRun,
+                  expectedToken.length ? `$${18 + expected.length + lastTrigger.length}` : undefined,
                 ),
                 headerValues,
               ),

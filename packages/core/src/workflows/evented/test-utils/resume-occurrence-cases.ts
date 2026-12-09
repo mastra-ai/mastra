@@ -648,6 +648,53 @@ export function describeResumeOccurrenceCases({
       20_000,
     );
 
+    // COR-1669. As above, but the run's id is used again for a new run before the stalled copy
+    // writes. The new run is stored and has applied no trigger either, so only the stored-run
+    // identity tells it from the run the copy read. Storage v1 keeps no such identity.
+    it.skipIf(storageVersion === 1)(
+      "keeps a new run under a reused id when a stalled copy of the deleted run's resume writes late",
+      async () => {
+        const wf = linearWorkflow({
+          options: { shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus !== 'success' },
+        });
+        await withHost({ [wf.workflow.id]: wf.workflow }, async ({ driver }) => {
+          const stall = await stallTriggerWrite(wf.workflow.id);
+          const run = await wf.workflow.createRun();
+          const loadRun = () => stall.store.loadWorkflowSnapshot({ workflowName: wf.workflow.id, runId: run.runId });
+          try {
+            expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
+            stall.watch(run.runId);
+            const from = driver.events.length;
+            const result = run.resume({ step: 'gate', resumeData: { ok: true } });
+            await stall.stalled.promise;
+            await driver.redeliverEvent(
+              driver.events.slice(from).find(event => event.type === 'workflow.resume' && event.runId === run.runId)!,
+            );
+            expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
+            await expect.poll(loadRun).toBeNull();
+
+            const reused = await wf.workflow.createRun({ runId: run.runId });
+            expect(await reused.start({ inputData: { n: 5 } })).toMatchObject({ status: 'suspended' });
+
+            stall.release();
+            const afterLateWrite = await stall.lateWrite;
+            await drainHandlers();
+
+            expect(afterLateWrite).toMatchObject({ status: 'suspended', context: { input: { n: 5 } } });
+            expect(await loadRun()).toMatchObject({
+              status: 'suspended',
+              context: { input: { n: 5 }, gate: { status: 'suspended' } },
+            });
+            expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
+          } finally {
+            stall.restore();
+            wf.releaseAll();
+          }
+        });
+      },
+      20_000,
+    );
+
     // A step after a resume delivered again after it finished, while the run is still in the next
     // step. The workflow declines running snapshots, so the finished-step check cannot tell and
     // only the guard decides. With the event's own ID the guard refuses it. Under a new ID it is
