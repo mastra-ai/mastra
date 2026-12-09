@@ -8,13 +8,19 @@ interface FamilyLines {
 const GETTING_STARTED_URL = 'https://mastra.ai/docs.md'
 const GATEWAY_URL = 'https://mastra.ai/docs/mastra-platform/gateway/quickstart.md'
 
+const MERGE_EXISTING =
+  'Add to the existing `Mastra` instance, agents, and config files, and keep what they already contain. Never replace a whole file with one the guide shows in full. '
+
+const VERIFY_HANDOFF =
+  "If a check needs something you can't do yourself, such as my credentials, a deployment, or an external event, tell me exactly what to run or trigger and what result to expect."
+
 const CONNECT_BENEFITS =
   'the Mastra platform stores the credentials and refreshes OAuth tokens, so the app keeps no provider secrets and connections can change without code changes.'
 
 const CONNECT_STEPS =
-  "include the packages and environment variables from the guide's Connect section, and from the Connect setup page it links to, in steps 3 and 4. " +
-  'After step 4, ask me to run each `mastra connect add` command from that section myself, because it signs in to the Mastra platform and may open a browser or ask for the provider credentials, ' +
-  'and wait until I confirm before step 5.'
+  "include the packages and environment variables from the guide's Connect section, and from the Connect setup page it links to, in steps 4 and 5. " +
+  'After step 5, ask me to run each `mastra connect add` command from that section myself, because it signs in to the Mastra platform and may open a browser or ask for the provider credentials, ' +
+  'and wait until I confirm before step 6.'
 
 const CONNECT_ADDITIVE =
   `This guide also has a Mastra Connect section that adds to its main setup. Recommend it to me: ${CONNECT_BENEFITS} ` +
@@ -128,25 +134,32 @@ export function buildSetupPrompt(input: {
     project === 'new'
       ? 'This guide creates the project it uses. If I already have a Mastra project, ask me whether to add ' +
         `${product} to it, adapting the guide's steps to the existing code, or to create the project the guide describes, and wait for my answer. ` +
+        'If you add it to an existing project: ' +
+        MERGE_EXISTING +
         "When creating the project, run the guide's setup commands with the flags it shows."
       : family === 'framework'
         ? `Find the ${product} app and check whether it already uses Mastra: a package.json with Mastra dependencies and a file that creates the \`Mastra\` instance (usually src/mastra/index.ts). ` +
           "If it doesn't, add Mastra to the app yourself by making the changes the guide's setup steps produce, instead of running scaffolding commands. " +
+          MERGE_EXISTING +
           `The getting started guide at ${GETTING_STARTED_URL} shows what a Mastra project contains.`
         : 'Find the Mastra project: a package.json with Mastra dependencies and the file that creates the `Mastra` instance (usually src/mastra/index.ts). ' +
           `Read it and the agents, and work out what to change to add ${product} to the existing code. ` +
           'Make the edits yourself instead of running scaffolding commands. ' +
+          MERGE_EXISTING +
           `If there's no Mastra project yet, stop and point me to the getting started guide at ${GETTING_STARTED_URL}.`,
     ...(connect === 'none' ? [] : [CONNECT_TEXT[connect]]),
+    'Before changing anything, tell me your plan in a few lines: the project you will change, the option you chose where the guide offers more than one, ' +
+      'the packages you will install, the environment variables needed, and the files you will edit. Wait for my OK.',
     "Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
     "List the environment variables the guide needs that aren't set in .env yet, and ask me to add them to .env myself. " +
       "Don't ask me to paste credentials into the chat, and never invent values. Wait until I confirm before continuing. " +
-      'If the project has no model provider key yet, suggest Mastra Gateway: one `MASTRA_GATEWAY_API_KEY` calls OpenAI, Anthropic, Google, and other providers through `mastra/<provider>/<model>` model IDs. ' +
-      `It only needs one API key from the Mastra platform: ${GATEWAY_URL}`,
+      'Keep the models the project already uses, and ask me before changing one. ' +
+      'If the project has no model provider key yet, suggest Mastra Gateway: a single `MASTRA_GATEWAY_API_KEY` from the Mastra platform reaches OpenAI, Anthropic, Google, and other providers through `mastra/<provider>/<model>` model IDs. ' +
+      `Setup takes a few minutes: ${GATEWAY_URL}`,
     lines.register,
     family === 'connect'
-      ? lines.verify
-      : `Verify the setup as the guide's verification section describes. ${lines.verify}`,
+      ? `${lines.verify} ${VERIFY_HANDOFF}`
+      : `Verify the setup as the guide's verification section describes. ${lines.verify} ${VERIFY_HANDOFF}`,
   ]
 
   return [
@@ -156,8 +169,12 @@ export function buildSetupPrompt(input: {
         ? `Add Mastra to my ${product} app.`
         : `Add ${product} to my Mastra project.`,
     `Read this guide first and follow it: ${mdUrl}`,
-    'If a command would prompt for input, open a browser sign-in, or print a secret such as an access token, ask me to run it myself.',
+    "Installed Mastra packages often include more docs for coding agents in the package's dist/docs folder, starting with dist/docs/SKILL.md.",
+    "Don't ask me about anything I've already told you in this conversation, and treat choices I've made as decided. " +
+      'If a command would prompt for input, open a browser sign-in, or print a secret such as an access token, ask me to run it myself.',
     ...steps.map((step, index) => `${index + 1}. ${step}`),
-    "Only make the changes the guide describes, adapted to the existing code. When you're done, list the files you changed and tell me how to check the result.",
+    "Only make the changes the guide describes, adapted to the existing code. When you're done, end with this summary: " +
+      'files changed; packages installed; environment variables I still need to add; commands I need to run myself; ' +
+      'and the verification result (passed, failed, or not run, with the reason).',
   ]
 }
