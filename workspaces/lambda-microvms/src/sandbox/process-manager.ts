@@ -361,8 +361,9 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     if (!/^\d+$/.test(pid)) return tracked;
     const endpoint = await this.sandbox.endpoint();
     // The OS may have given a pid to more than one process the VM still knows: the running one, else the latest.
+    const vm = endpoint.target.microvmId;
     const known = (await endpoint.json<SandboxdProcess[]>('/v1/processes'))
-      .filter(p => p.pid === pid)
+      .filter(p => p.pid === pid && !this.#dismissed.has(`${vm}/${p.id}`))
       .sort((a, b) => Number(b.running) - Number(a.running) || Number(b.id) - Number(a.id))[0];
     if (!known) return tracked;
     // Another get() (or a spawn) may have installed a handle for this pid while this one listed: use it, rather than

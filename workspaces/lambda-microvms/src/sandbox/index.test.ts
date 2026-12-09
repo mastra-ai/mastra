@@ -244,6 +244,26 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     expect(r).not.toBe('stuck');
   });
 
+  it('never finds a dismissed record by pid when an older record has the same pid', async () => {
+    const sandbox = make();
+    const older = (await sandbox.processes.spawn('echo older')) as LambdaMicrovmProcessHandle;
+    await older.wait();
+    await until(() => older.exitCode !== undefined);
+    const newer = (await sandbox.processes.spawn('echo newer')) as LambdaMicrovmProcessHandle;
+    await newer.wait();
+    await until(() => newer.exitCode !== undefined);
+    expect(await sandbox.processes.get(newer.pid)).toBeDefined(); // the newer one is read, so dismissed
+    // As when the OS gave the older process that pid too.
+    aws.rewriteAnswer = (p, body) =>
+      p === '/v1/processes'
+        ? (body as { id: string; pid: string }[]).map(r => (r.id === older.ref ? { ...r, pid: newer.pid } : r))
+        : body;
+    expect((await sandbox.processes.list()).filter(p => p.pid === newer.pid).map(p => p.command)).toEqual([
+      'echo older',
+    ]);
+    expect((await sandbox.processes.get(newer.pid))?.command).toBe('echo older');
+  });
+
   it('records an exit learned after wait() on a @mastra/core without notifyExited (1.80 to 1.87)', async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (e: unknown) => unhandled.push(e);
