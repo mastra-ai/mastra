@@ -1,0 +1,8 @@
+packages:
+  - '.'
+
+overrides:
+  '@mastra/core': link:../../packages/core
+  '@mastra/libsql': link:../../stores/libsql
+  '@mastra/memory': link:../../packages/memory
+  mastra: link:../../packages/cli
