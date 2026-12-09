@@ -187,9 +187,7 @@ export class Knowledge extends MastraBase {
     }
     this.#schemas = new KnowledgeSchemaRuntime(
       {
-        ...(config.propertySchemas === undefined
-          ? {}
-          : checkKnowledgeSchemas(config.propertySchemas, { allowQualifiedNames: true })),
+        ...(config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas)),
         ...knowledgeImporterPropertySchemas(
           (config.importers ?? []).map(importer => importer.constructor as KnowledgeImporterClass),
         ),

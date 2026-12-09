@@ -325,12 +325,8 @@ export function checkKnowledgeSchemaRef(name: unknown, path = 'itemSchema'): ass
 /**
  * Checks a whole `propertySchemas` map: at most {@link MAX_KNOWLEDGE_PROPERTY_SCHEMAS} entries, each
  * named by {@link KNOWLEDGE_SCHEMA_NAME} and passing {@link checkKnowledgeSchema}.
- * Hosts may allow {@link KNOWLEDGE_SCHEMA_REF} keys to supply registered importer schemas.
  */
-export function checkKnowledgeSchemas(
-  input: unknown,
-  { allowQualifiedNames = false }: { allowQualifiedNames?: boolean } = {},
-): Record<string, KnowledgePropertySchema> {
+export function checkKnowledgeSchemas(input: unknown): Record<string, KnowledgePropertySchema> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     schemaInvalid('propertySchemas', 'must be a plain object keyed by schema name.');
   }
@@ -340,8 +336,7 @@ export function checkKnowledgeSchemas(
   }
   const out: Record<string, KnowledgePropertySchema> = {};
   for (const name of names) {
-    if (allowQualifiedNames) checkKnowledgeSchemaRef(name, `propertySchemas.${name}`);
-    else checkKnowledgeSchemaName(name, `propertySchemas.${name}`);
+    checkKnowledgeSchemaName(name, `propertySchemas.${name}`);
     out[name] = checkKnowledgeSchema((input as Record<string, unknown>)[name], `propertySchemas.${name}`);
   }
   return out;
