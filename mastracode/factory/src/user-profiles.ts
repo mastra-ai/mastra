@@ -36,6 +36,20 @@ export function createUserProfileRecorder(profiles: UserProfilesStorage): Middle
   };
 }
 
+/** Asks the provider for people in one batch, then one by one if the batch fails. */
+async function lookUp(users: UserDirectory, userIds: string[]): Promise<Array<User | null>> {
+  if (users.getUsers) {
+    try {
+      return await users.getUsers(userIds);
+    } catch (error) {
+      console.warn('[factory] Bulk user lookup failed; looking users up one by one', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return Promise.all(userIds.map(userId => users.getUser(userId).catch(() => null)));
+}
+
 /**
  * Names people from the profiles the Factory remembered first, then asks the auth provider
  * for anyone it never saw sign in.
@@ -64,10 +78,7 @@ export function createUserDirectory(profiles: UserProfilesStorage, users: UserDi
       const missing = userIds.filter(userId => !known.has(userId));
       const looked = new Map<string, User>();
       if (users && missing.length > 0) {
-        const found = users.getUsers
-          ? await users.getUsers(missing)
-          : await Promise.all(missing.map(userId => users.getUser(userId).catch(() => null)));
-        for (const user of found) if (user) looked.set(user.id, user);
+        for (const user of await lookUp(users, missing)) if (user) looked.set(user.id, user);
       }
       return userIds.map(userId => {
         const profile = known.get(userId);

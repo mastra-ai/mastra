@@ -71,6 +71,22 @@ describe('user profiles', () => {
     expect(await directory.getUser('user_a')).toEqual({ id: 'user_a', name: 'Remembered A' });
   });
 
+  it('keeps remembered profiles when the batch lookup for the rest fails', async () => {
+    const { userProfiles } = await createFactoryStorageForTests();
+    await userProfiles.remember({ id: 'user_a', name: 'Remembered A' });
+    const directory = createUserDirectory(userProfiles, {
+      getUsers: async () => {
+        throw new Error('member list refused');
+      },
+      getUser: async id => (id === 'user_b' ? { id, name: 'Provider B' } : null),
+    });
+
+    expect(await directory.getUsers!(['user_a', 'user_b'])).toEqual([
+      { id: 'user_a', name: 'Remembered A' },
+      { id: 'user_b', name: 'Provider B' },
+    ]);
+  });
+
   it('records nothing for requests without a signed-in user', async () => {
     const { userProfiles } = await createFactoryStorageForTests();
     const app = appSignedInAs(undefined, createUserProfileRecorder(userProfiles));

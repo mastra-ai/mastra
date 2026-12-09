@@ -20,6 +20,9 @@ export const USER_PROFILES_SCHEMA: CollectionSchema = {
   uniqueIndexes: [{ name: 'user_profiles_user_key', columns: ['user_id'] }],
 };
 
+/** How long a replica trusts its own last write before checking the shared row again. */
+const SAVED_PROFILE_TTL_MS = 5 * 60_000;
+
 interface UserProfileDbRow extends Record<string, unknown> {
   id: string;
   user_id: string;
@@ -35,8 +38,11 @@ interface UserProfileDbRow extends Record<string, unknown> {
  * members, and people who left never resolve), so the Factory keeps its own copy.
  */
 export class UserProfilesStorage extends FactoryStorageDomain {
-  /** What this process last saved per user, so a signed-in request only writes when the profile changed. */
-  readonly #saved = new Map<string, string>();
+  /**
+   * What this process last saw stored per user, so a signed-in request skips the database while
+   * it is fresh. Another replica may write in between, so entries expire and the row is reread.
+   */
+  readonly #saved = new Map<string, { signature: string; expiresAt: number }>();
 
   constructor() {
     super('user-profiles');
@@ -56,14 +62,21 @@ export class UserProfilesStorage extends FactoryStorageDomain {
     if (!profile.id || !name) return;
     const avatarUrl = profile.avatarUrl?.trim() || null;
     const signature = JSON.stringify([name, avatarUrl]);
-    if (this.#saved.get(profile.id) === signature) return;
+    const now = Date.now();
+    const cached = this.#saved.get(profile.id);
+    if (cached && cached.expiresAt > now && cached.signature === signature) return;
+    const stored = await this.ops.findOne<UserProfileDbRow>('user_profiles', { user_id: profile.id });
+    if (stored && JSON.stringify([stored.name, stored.avatar_url]) === signature) {
+      this.#saved.set(profile.id, { signature, expiresAt: now + SAVED_PROFILE_TTL_MS });
+      return;
+    }
     await this.ops.upsertOne<UserProfileDbRow>('user_profiles', ['user_id'], {
       user_id: profile.id,
       name,
       avatar_url: avatarUrl,
       updated_at: new Date(),
     });
-    this.#saved.set(profile.id, signature);
+    this.#saved.set(profile.id, { signature, expiresAt: now + SAVED_PROFILE_TTL_MS });
   }
 
   async list(userIds: readonly string[]): Promise<Map<string, UserProfile>> {

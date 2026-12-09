@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { createFactoryStorageForTests } from '../../test-utils.js';
+import { createFactoryStorageForTests, createSharedFactoryDatabaseForTests } from '../../test-utils.js';
 
 describe('UserProfilesStorage', () => {
   it('keeps the latest profile per user', async () => {
@@ -15,6 +15,24 @@ describe('UserProfilesStorage', () => {
       { id: 'user_a', name: 'Joe B.' },
       { id: 'user_b', name: 'Ana Lima' },
     ]);
+  });
+
+  it("corrects another replica's write once its own record of the row expires", async () => {
+    const database = await createSharedFactoryDatabaseForTests();
+    const { userProfiles: replicaA } = await database.connect('replica-a');
+    const { userProfiles: replicaB } = await database.connect('replica-b');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await replicaA.remember({ id: 'user_a', name: 'Joe' });
+      await replicaB.remember({ id: 'user_a', name: 'Joseph' });
+      vi.advanceTimersByTime(5 * 60_000 + 1);
+
+      await replicaA.remember({ id: 'user_a', name: 'Joe' });
+
+      expect((await replicaA.list(['user_a'])).get('user_a')?.name).toBe('Joe');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ignores profiles without a name', async () => {
