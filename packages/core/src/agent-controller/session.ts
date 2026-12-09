@@ -3875,7 +3875,8 @@ class SessionState<TState = unknown> {
     this.#state = validatedState;
     // Start clearing before the event goes out: the in-memory grants drop right
     // away, so a client that re-reads grants on `state_changed` sees them gone.
-    // A failed save of the cleared grants rejects below, like a failed state save.
+    // Other settings save best-effort, but turning Auto-approve off must stick:
+    // a failed save of `yolo` or of the cleared grants rejects below.
     const clearingGrants =
       autoApproveTurnedOff && source.threadId
         ? this.#onAutoApproveOff?.(source.threadId).catch((error: unknown) => {
@@ -3896,7 +3897,10 @@ class SessionState<TState = unknown> {
 
     const persistedValues: Record<string, unknown> = {};
     for (const key of changedKeys) persistedValues[key] = state[key];
-    await Promise.all([this.#persistSettings(persistedValues as Partial<TState>, persistSetting), clearingGrants]);
+    await Promise.all([
+      this.#persistSettings(persistedValues as Partial<TState>, persistSetting, autoApproveTurnedOff),
+      clearingGrants,
+    ]);
     return true;
   }
 
@@ -3929,19 +3933,32 @@ class SessionState<TState = unknown> {
     });
   }
 
-  async #persistSettings(updates: Partial<TState>, persistSetting?: PersistSettingFn): Promise<void> {
+  async #persistSettings(
+    updates: Partial<TState>,
+    persistSetting: PersistSettingFn | undefined,
+    autoApproveTurnedOff: boolean,
+  ): Promise<void> {
     if (!persistSetting) return;
     const values = updates as Record<string, unknown>;
     const has = (key: string) => Object.prototype.hasOwnProperty.call(values, key);
     // One snapshot carries every session-wide key, so save it once.
     const sessionKey = SESSION_PERSISTED_STATE_KEYS.find(has);
+    let autoApproveSaveError: unknown;
     for (const key of [...threadDerivedStateKeys(values), ...(sessionKey ? [sessionKey] : [])]) {
       if (!has(key)) continue;
       try {
         await persistSetting({ key, value: values[key] });
-      } catch {
-        // Storage unavailable or write failed — keep the in-memory update.
+      } catch (error) {
+        // Storage unavailable or write failed — keep the in-memory update. Only
+        // a lost "Auto-approve off" is reported: it would turn back on after a reload.
+        if (autoApproveTurnedOff && key === sessionKey) autoApproveSaveError = error;
       }
+    }
+    if (autoApproveSaveError !== undefined) {
+      throw new Error(
+        `Auto-approve is off here, but the change could not be saved and it will turn back on after a reload. Turn Auto-approve on and off again to retry. ${autoApproveSaveError instanceof Error ? autoApproveSaveError.message : String(autoApproveSaveError)}`,
+        { cause: autoApproveSaveError },
+      );
     }
   }
 

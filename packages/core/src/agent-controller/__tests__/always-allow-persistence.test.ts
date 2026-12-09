@@ -330,6 +330,36 @@ describe.each(['plain', 'native evented'] as const)('"Always allow" persistence 
     }
   }, 30_000);
 
+  it('fails turning Auto-approve off when that choice cannot be saved, so it would not come back on silently', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadId = first.thread.requireId();
+      await first.state.set({ yolo: true });
+
+      await env.failNextThreadSave();
+      await expect(first.state.set({ yolo: false })).rejects.toThrow('could not be saved');
+      // Off here regardless; the lost save is what would turn it back on after a reload.
+      expect(first.state.get().yolo).toBe(false);
+      expect(await env.callTool(first)).toBe('asked');
+      agentThreadStreamRuntime.resetForTests();
+      const reloaded = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+      expect(reloaded.state.get().yolo).toBe(true);
+
+      // Toggling again retries the save.
+      await reloaded.state.set({ yolo: false });
+      agentThreadStreamRuntime.resetForTests();
+      const restarted = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+      expect(restarted.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('fails a revoke whose save is lost instead of reporting success', async () => {
     const env = backend(engine);
     try {
