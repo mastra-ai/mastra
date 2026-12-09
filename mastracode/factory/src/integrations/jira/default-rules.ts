@@ -1,5 +1,4 @@
 import type { FactoryJiraEventName, FactoryJiraRuleContext, FactoryRuleHandler } from '@internal/factory-contract';
-import { closedByRoutes } from '../../rules/event-rules.js';
 
 export type JiraEventRules = Readonly<Record<FactoryJiraEventName, FactoryRuleHandler<FactoryJiraRuleContext> | null>>;
 
@@ -35,29 +34,7 @@ function jiraIssueObserved(context: FactoryJiraRuleContext) {
   } as const;
 }
 
-function jiraIssueClosed(context: FactoryJiraRuleContext) {
-  if (!context.item || context.item.source !== 'jira-issue') return;
-  // The project's intake routes decide where a closed source sends the card. The board's
-  // `sourceClosed` mapping applies only when no route on the board handles closes; without
-  // one the close goes to the routes alone (see `routeEventDecision`).
-  const closure = context.boardClosure;
-  if (!context.board || !closure || closure.itemTerminal) return;
-  // Only terminal state types trigger close.
-  const stateType = context.issue.stateType;
-  if (stateType !== 'completed' && stateType !== 'canceled') return;
-  const canceled = stateType === 'canceled';
-  const target = canceled ? closure.canceled : closure.completed;
-  return closedByRoutes(canceled, {
-    idempotencyKey: `${context.ingress.id}:issue-closed`,
-    board: context.board,
-    stage: target.phase,
-    message: {
-      text: `Jira issue ${context.issue.identifier} was ${canceled ? 'canceled' : 'completed'}; this ${closure.boardTitle} card was moved to ${target.title}.`,
-    },
-  });
-}
-
 export const defaultJiraRules = Object.freeze({
   issueObserved: jiraIssueObserved,
-  issueClosed: jiraIssueClosed,
+  issueClosed: null,
 } satisfies JiraEventRules);

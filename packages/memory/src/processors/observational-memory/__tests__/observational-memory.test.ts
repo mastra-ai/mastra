@@ -4155,7 +4155,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'anthropic', modelId: 'claude-opus-4-6', model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
     });
 
     it('serializes auto as selection metadata without resolving it as a routed model', async () => {
@@ -4175,7 +4175,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'openai', modelId: 'gpt-5.5', model: 'openai/gpt-5.5' },
         }),
-      ).resolves.toMatchObject({ model: 'google/gemini-2.5-flash' });
+      ).resolves.toMatchObject({ model: 'google/gemini-3.5-flash-lite' });
     });
 
     it.each([
@@ -4427,7 +4427,7 @@ describe('Observer Agent Helpers', () => {
 
     it('routes the pick through resolveModel with the request context', async () => {
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
       const resolveModel = vi.fn(async () => routedModel);
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
       const requestContext = new RequestContext();
@@ -4437,7 +4437,7 @@ describe('Observer Agent Helpers', () => {
         currentModel: { model: 'anthropic/claude-opus-4-6' },
       });
 
-      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
       expect(resolved.model).toBe(routedModel);
     });
 
@@ -4465,7 +4465,7 @@ describe('Observer Agent Helpers', () => {
         } as any,
       ]);
       expect(actorModel.id).toBeUndefined();
-      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
       const resolveModel = vi.fn(async () => routedModel);
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
       const requestContext = new RequestContext();
@@ -4475,7 +4475,7 @@ describe('Observer Agent Helpers', () => {
         currentModel: { model: actorModel },
       });
 
-      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
       expect(resolved.model).toBe(routedModel);
     });
 
@@ -4495,7 +4495,7 @@ describe('Observer Agent Helpers', () => {
           requestContext: autoContext,
           currentModel: { model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
       await expect(
         (om as any).resolveObservationModel(1, {
           requestContext: pinnedContext,
@@ -4520,7 +4520,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
         }),
-      ).resolves.toMatchObject({ model: 'deepseek/deepseek-v4-flash' });
+      ).resolves.toMatchObject({ model: 'deepseek/deepseek-flash' });
       await expect(
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },

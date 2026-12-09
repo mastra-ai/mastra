@@ -1399,6 +1399,7 @@ export class Memory extends MastraMemory {
       const generatedIds = new Set(generatedMessageIds);
       const mixedTrustedBatch = generatedIds.size > 0 && generatedIds.size < messages.length;
       const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
+      const latestGeneratedTupleByThread = new Map<string, { createdAt: Date; id: string }>();
       const generatedLowerBoundByThread = new Map<string, number>();
       const validatedMessages: MastraDBMessage[] = [];
 
@@ -1461,17 +1462,27 @@ export class Memory extends MastraMemory {
           }
         }
 
+        // An earlier mixed save may have moved a stored row; a later copy of it can still carry its
+        // old timestamp. Keep the stored one, since some adapters overwrite it and others ignore it.
+        if (existing && mixedTrustedBatch && !generatedIds.has(message.id)) {
+          message = { ...message, createdAt: existing.createdAt };
+        }
+
         const previousAccepted = latestTupleByThread.get(message.threadId!);
+        const previousGenerated = latestGeneratedTupleByThread.get(message.threadId!);
         // A row re-saved at its stored timestamp keeps its stored place, which generated-message
         // normalization may already have put before a generated row from an earlier save.
         const unchangedStoredRow =
           existing && new Date(existing.createdAt).getTime() === new Date(message.createdAt).getTime();
+        // Only a generated row's place depends on the rows before it, so a row the caller lists after a
+        // generated row must sort after it. Other rows may be out of order with each other, as they may
+        // in a batch without generated rows: a signal anchored before another input row is one.
         if (
-          !existingGenerated &&
+          !generatedIds.has(message.id) &&
           !unchangedStoredRow &&
           mixedTrustedBatch &&
-          previousAccepted &&
-          compareMessageTuples(message, previousAccepted) <= 0
+          previousGenerated &&
+          compareMessageTuples(message, previousGenerated) <= 0
         ) {
           throw createThreadBranchError(
             'BRANCH_MUTATION_CONFLICT',
@@ -1485,6 +1496,15 @@ export class Memory extends MastraMemory {
         ) {
           const watermark = existingGenerated ? existing! : message;
           latestTupleByThread.set(message.threadId!, { createdAt: new Date(watermark.createdAt), id: watermark.id });
+        }
+        if (generatedIds.has(message.id)) {
+          const generatedTuple = existingGenerated ? existing! : message;
+          if (!previousGenerated || compareMessageTuples(generatedTuple, previousGenerated) > 0) {
+            latestGeneratedTupleByThread.set(message.threadId!, {
+              createdAt: new Date(generatedTuple.createdAt),
+              id: generatedTuple.id,
+            });
+          }
         }
 
         if (ownerBranch) {

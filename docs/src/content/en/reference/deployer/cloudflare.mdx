@@ -9,6 +9,10 @@ packages:
 
 The `CloudflareDeployer` bundles your Mastra server and generates a `wrangler.jsonc` file conforming to Cloudflare's [wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/). Cloudflare deploys this as a Cloudflare Worker.
 
+:::note
+For new projects, the recommended route is the [Deploy to Cloudflare](/integrations/deploy/cloudflare) guide. It runs Mastra in a Worker entry you write yourself with the Hono adapter and the `cf` CLI.
+:::
+
 ## Installation
 
 To use `CloudflareDeployer`, install the `@mastra/deployer-cloudflare` package:

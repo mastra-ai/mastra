@@ -1201,7 +1201,7 @@ describe('pollEnvironmentDeploy', () => {
     await expect(promise).resolves.toMatchObject({ status: 'running' });
   });
 
-  it.each(['crashed', 'cancelled'])('stops polling once the deploy is %s', async status => {
+  it.each(['sleeping', 'crashed', 'cancelled'])('stops polling once the deploy is %s', async status => {
     statusResponses.push(
       () => statusResponse('deploying'),
       () => statusResponse(status),

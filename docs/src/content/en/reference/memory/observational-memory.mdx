@@ -63,7 +63,7 @@ By default, live date hints follow the observation block rather than changing it
     name: 'model',
     type: "'auto' | string | LanguageModel | DynamicModel | ModelByInputTokens | ModelWithRetries[]",
     description:
-      'Model for both the Observer and Reflector agents. Cannot be used together with `observation.model` or `reflection.model`. When all model fields are omitted, each role defaults to `"auto"`. Automatic selection prefers `google/gemini-2.5-flash` when `GOOGLE_GENERATIVE_AI_API_KEY` is configured, then a low-cost model for the active provider, then the active main model. Use `"default"` for the legacy fixed default.',
+      'Model for both the Observer and Reflector agents. Cannot be used together with `observation.model` or `reflection.model`. When all model fields are omitted, each role defaults to `"auto"`. Automatic selection prefers `google/gemini-3.5-flash-lite` when `GOOGLE_GENERATIVE_AI_API_KEY` is configured, then a low-cost model for the active provider, then the active main model. Use `"default"` for the legacy fixed default.',
     isOptional: true,
     defaultValue: "'auto'",
   },
@@ -280,9 +280,9 @@ By default, live date hints follow the observation block rather than changing it
             name: 'providerOptions',
             type: 'ProviderOptions',
             description:
-              'Provider-specific options passed to the Observer agent, such as Google thinking configuration.',
+              'Provider-specific options passed to the Observer agent, such as Google thinking configuration. The default sends `thinkingBudget: 215` instead when the Observer runs on a Gemini 2.x model.',
             isOptional: true,
-            defaultValue: '{ google: { thinkingConfig: { thinkingBudget: 215 } } }',
+            defaultValue: "{ google: { thinkingConfig: { thinkingLevel: 'low' } } }",
           },
           {
             name: 'bufferTokens',
@@ -448,9 +448,9 @@ By default, live date hints follow the observation block rather than changing it
             name: 'providerOptions',
             type: 'ProviderOptions',
             description:
-              'Provider-specific options passed to the Reflector agent, such as Google thinking configuration.',
+              'Provider-specific options passed to the Reflector agent, such as Google thinking configuration. The default sends `thinkingBudget: 1024` instead when the Reflector runs on a Gemini 2.x model.',
             isOptional: true,
-            defaultValue: '{ google: { thinkingConfig: { thinkingBudget: 1024 } } }',
+            defaultValue: "{ google: { thinkingConfig: { thinkingLevel: 'low' } } }",
           },
           {
             name: 'bufferActivation',
