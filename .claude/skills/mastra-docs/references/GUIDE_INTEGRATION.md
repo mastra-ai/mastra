@@ -76,9 +76,9 @@ Compare new and edited pages against the gold standard for their category.
 
 ## Setup prompt
 
-Every integration page, unless it opts out, shows a generated "Copy prompt" callout directly below its H1. Users paste the prompt into a coding agent, which reads the page's `.md` twin and follows it to set the integration up in a new or existing Mastra project. That only works when the page meets the [setup checklist](#setup-checklist).
+Every integration page, unless it opts out, shows a generated "Copy prompt" callout before its first H2, after the intro and any callouts that precede the first section. Users paste the prompt into a coding agent, which reads the page's `.md` twin and follows it to set the integration up in a new or existing Mastra project. That only works when the page meets the [setup checklist](#setup-checklist).
 
-- The remark plugin in `docs/src/plugins/remark-setup-prompt/` inserts `<SetupPrompt />` after the H1. It runs on the integrations docs instance only and skips `integrations/index.mdx`.
+- The remark plugin in `docs/src/plugins/remark-setup-prompt/` inserts `<SetupPrompt />` before the first H2 (directly after the H1 on a page without an H2). Keep the intro and any warnings a reader needs before starting above the first H2. It runs on the integrations docs instance only and skips `integrations/index.mdx`.
 - `docs/src/components/integrations/setup-prompt/` builds the text. `families.ts` maps each integrations directory to a template family, and `build-setup-prompt.ts` holds each family's registration and verification steps.
 - The product name is the part of the frontmatter `title` before `|`.
 - Every page with a `## Connect` section declares how Connect relates to the rest of the page in frontmatter. The Connect generator writes it on generated pages, and authors write it on handwritten ones. A Vitest corpus test fails if a page with `## Connect` doesn't declare it, if a page without `## Connect` does, or if the value isn't one of the three below:
