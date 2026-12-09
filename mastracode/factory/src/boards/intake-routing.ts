@@ -500,9 +500,10 @@ export function planEventMove(
     settling && (event.type === 'pull_request.merged' || cardRuleFacts(item)['source.kind'] === 'pull_request');
   const defaulted = { outcome: 'rule_default' as const, phase: fallback?.stage ?? null };
   if (!routesHandleEvent(routes, event, board)) {
-    if (!isPullRequestEvent(event.type)) return { ...defaulted, rules: [] };
-    const fallsBack = keepsRuleMove || (settling && event.pullRequestWorking === true);
-    return fallsBack ? { ...defaulted, rules: [] } : { outcome: 'stays', rules: [] };
+    // With no move of the integration's own to keep, an event no route handles leaves the card put.
+    const fallsBack =
+      !isPullRequestEvent(event.type) || keepsRuleMove || (settling && event.pullRequestWorking === true);
+    return fallback && fallsBack ? { ...defaulted, rules: [] } : { outcome: 'stays', rules: [] };
   }
   const facts = { ...cardRuleFacts(item), ...(stage !== undefined ? { 'card.phase': stage } : {}) };
   const { move, rules } = traceEventRoute(
