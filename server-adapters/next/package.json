@@ -37,7 +37,7 @@
     "@mastra/core": "workspace:*",
     "@mastra/server-adapters-test-suite": "workspace:*",
     "@types/node": "22.19.15",
-    "hono": "^5.0.0",
+    "hono": "^4.13.13",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:"

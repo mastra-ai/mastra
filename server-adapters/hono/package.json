@@ -52,7 +52,7 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@types/node": "22.19.15",
     "@types/ws": "^8.18.2",
-    "hono": "^5.0.0",
+    "hono": "^4.13.13",
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:",
