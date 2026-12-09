@@ -366,6 +366,32 @@ describe('sandboxd over HTTP', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  it('refuses to copy a directory onto an existing one without overwriting, and leaves it as it was', async () => {
+    const src = path.join(tmp, 'src');
+    fs.mkdirSync(path.join(src, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'sub', 'f'), 'new');
+    const dest = path.join(tmp, 'dest');
+    fs.mkdirSync(path.join(dest, 'other'), { recursive: true });
+    const r = await api('/v1/fs/op', {
+      method: 'POST',
+      body: JSON.stringify({ op: 'copy', src, dest, recursive: true }),
+    });
+    expect(r.status).toBe(409);
+    expect(fs.readdirSync(dest)).toEqual(['other']);
+  });
+
+  it('moves a symlink without overwriting as a symlink, not as the file it points to', async () => {
+    fs.writeFileSync(path.join(tmp, 'data'), 'x');
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync('data', link);
+    const dest = path.join(tmp, 'moved-link');
+    const r = await api('/v1/fs/op', { method: 'POST', body: JSON.stringify({ op: 'move', src: link, dest }) });
+    expect(r.status).toBe(200);
+    expect(fs.lstatSync(dest).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(dest)).toBe('data');
+    expect(fs.existsSync(link)).toBe(false);
+  });
+
   it('keeps a relative symlink relative when it moves a directory without overwriting', async () => {
     const src = path.join(tmp, 'src');
     fs.mkdirSync(src);

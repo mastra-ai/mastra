@@ -577,12 +577,9 @@ async function fsOp(b) {
           dest = abs(b.dest, 'dest');
         if (!b.overwrite && fs.existsSync(dest)) throw new HttpError(409, 'destination exists', 'EEXIST');
         await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-        if (b.op === 'copy')
-          await fs.promises.cp(src, dest, {
-            recursive: b.recursive === true,
-            force: b.overwrite === true,
-            errorOnExist: !b.overwrite,
-          });
+        if (b.op === 'copy' && b.overwrite)
+          await fs.promises.cp(src, dest, { recursive: b.recursive === true, force: true });
+        else if (b.op === 'copy') await copyNoReplace(src, dest, { recursive: b.recursive === true });
         else if (b.overwrite) {
           try {
             await fs.promises.rename(src, dest);
@@ -600,34 +597,49 @@ async function fsOp(b) {
 }
 
 /**
+ * A copy that never replaces or merges into what is at `dest`, on any Node 24: fs.cp's errorOnExist refuses an existing
+ * destination directory only from 24.14.0 (24.13.0 merges into it). A directory is claimed first (mkdir fails with EEXIST,
+ * atomically) and filled entry by entry, each new inside it; it is removed again if the copy fails. A symlink is copied
+ * as a link (symlink(2) fails with EEXIST), and a file with COPYFILE_EXCL.
+ */
+async function copyNoReplace(src, dest, { recursive = true, verbatimSymlinks = false } = {}) {
+  const st = await fs.promises.lstat(src);
+  if (st.isSymbolicLink()) {
+    // As fs.cp copies one: a relative target is resolved against the source unless kept verbatim (a move).
+    const target = await fs.promises.readlink(src);
+    return fs.promises.symlink(verbatimSymlinks ? target : path.resolve(path.dirname(src), target), dest);
+  }
+  if (!st.isDirectory()) return fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
+  if (!recursive) throw new HttpError(400, 'is a directory: pass recursive to copy it', 'EISDIR');
+  // Claimed private, then given the source's mode once the copy is in: never wider than the source meanwhile.
+  await fs.promises.mkdir(dest, { mode: 0o700 });
+  try {
+    for (const name of await fs.promises.readdir(src)) {
+      await fs.promises.cp(path.join(src, name), path.join(dest, name), {
+        recursive: true,
+        force: false,
+        errorOnExist: true,
+        verbatimSymlinks,
+      });
+    }
+    await fs.promises.chmod(dest, st.mode & 0o7777);
+  } catch (e) {
+    await fs.promises.rm(dest, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+/**
  * A move that never replaces what is at `dest`, even a file another writer created after the caller's check: rename(2)
  * would replace it. A file is hard-linked (link(2) fails with EEXIST, atomically) or, where links don't work (another
- * file system, a FUSE mount), copied with COPYFILE_EXCL; a directory is copied without replacing anything in it, as
- * Mastra's local filesystem moves one. The source is removed only once the destination is in place.
+ * file system, a FUSE mount), copied with COPYFILE_EXCL; a symlink or a directory is copied without replacing anything
+ * (relative links kept relative), as Mastra's local filesystem moves one. The source is removed only once the
+ * destination is in place.
  */
 async function moveNoReplace(src, dest) {
-  if ((await fs.promises.lstat(src)).isDirectory()) {
-    // The destination is claimed first (mkdir fails with EEXIST, atomically), so the copy never merges into a
-    // directory another writer made meanwhile; it is removed again if the copy fails.
-    // Claimed private, then given the source's mode once the copy is in: never wider than the source meanwhile.
-    await fs.promises.mkdir(dest, { mode: 0o700 });
-    try {
-      // Entry by entry into the claimed directory (fs.cp refuses a destination directory that exists).
-      for (const name of await fs.promises.readdir(src)) {
-        // verbatimSymlinks: a relative link stays relative (cp would point it into the source, removed below).
-        await fs.promises.cp(path.join(src, name), path.join(dest, name), {
-          recursive: true,
-          force: false,
-          errorOnExist: true,
-          verbatimSymlinks: true,
-        });
-      }
-      await fs.promises.chmod(dest, (await fs.promises.stat(src)).mode & 0o7777);
-    } catch (e) {
-      await fs.promises.rm(dest, { recursive: true, force: true });
-      throw e;
-    }
-  } else {
+  const st = await fs.promises.lstat(src);
+  if (st.isDirectory() || st.isSymbolicLink()) await copyNoReplace(src, dest, { verbatimSymlinks: true });
+  else {
     try {
       await fs.promises.link(src, dest);
     } catch (e) {
