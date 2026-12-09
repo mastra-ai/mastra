@@ -8,6 +8,7 @@ import type { BoardRequest } from './use-board-request';
 
 const NO_PEOPLE: readonly ProviderPerson[] = [];
 const NO_LABELS: readonly string[] = [];
+const NO_REPOSITORIES: NonNullable<BoardChromeData['filterOptions']>['repositories'] = [];
 
 /** The board's filters, sort, layout and saved views, with the run queue and the board's settings beside them. */
 export function BoardContentToolbar({
@@ -33,6 +34,8 @@ export function BoardContentToolbar({
       view={request.view}
       participants={participants}
       availableLabels={data.filterOptions?.labels ?? NO_LABELS}
+      // Older servers list no repositories.
+      availableRepositories={data.filterOptions?.repositories ?? NO_REPOSITORIES}
       currentUserId={host.viewer?.userId}
       filterSources={host.filterSources}
       aside={

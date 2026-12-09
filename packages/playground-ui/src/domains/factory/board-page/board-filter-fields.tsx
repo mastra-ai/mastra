@@ -1,4 +1,5 @@
-import { factoryParticipantId, PULL_REQUEST_SOURCE_FILTER } from '@internal/factory-contract';
+import { BOARD_PERSON_FIELDS, factoryParticipantId, PULL_REQUEST_SOURCE_FILTER } from '@internal/factory-contract';
+import type { WorkItemFilterOptionsResponse } from '@mastra/client-js';
 import type { LucideIcon } from 'lucide-react';
 import { BOARD_FILTER_OPERATORS, boardFilterOptions, boardFilterSummary } from '../board';
 import type { BoardFilterField as SharedBoardFilterField, BoardFilterOption } from '../board';
@@ -11,6 +12,7 @@ import { BOARD_SOURCE_OPTIONS } from './board-source-filters';
 import { BoardSourceIcon } from './board-source-icon';
 import { Avatar } from '@/ds/components/Avatar';
 import type { FilterBarOption } from '@/ds/components/FilterBar';
+import { IconBranch } from '@/ds/icons/central/IconBranch';
 import { IconElectrocardiogram } from '@/ds/icons/central/IconElectrocardiogram';
 import { IconInboxEmpty } from '@/ds/icons/central/IconInboxEmpty';
 import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
@@ -28,12 +30,15 @@ export interface BoardFilterSources {
   connectedSources: ReadonlySet<string>;
   linearProjects?: readonly { id: string; name: string }[];
 }
+/** The repositories cards' pull and merge requests live in, as the filter options list them. */
+export type BoardFilterRepositories = WorkItemFilterOptionsResponse['repositories'];
 export type FactoryBoardFilterField = SharedBoardFilterField<BoardFilterFieldId>;
 
 const FIELD_PRESENTATION: Record<BoardFilterFieldId, { label: string; icon: LucideIcon }> = {
   source: { label: 'Intake source', icon: IconInboxEmpty },
   linearProject: { label: 'Linear project', icon: IconKanbanView },
   pullRequest: { label: 'Pull request', icon: IconPullRequest },
+  repository: { label: 'Repository', icon: IconBranch },
   trust: { label: 'Trust', icon: IconShieldCheck },
   teammate: { label: 'Involves', icon: IconUserDuo },
   author: { label: 'Author', icon: IconUserEdit },
@@ -65,6 +70,7 @@ interface BoardFilterFieldsOptions {
   filters: BoardFilterState;
   participants: readonly BoardParticipant[];
   availableLabels: readonly string[];
+  availableRepositories?: BoardFilterRepositories;
   currentUserId?: string;
   connectedSources?: ReadonlySet<string>;
   linearProjects?: readonly { id: string; name: string }[];
@@ -75,6 +81,7 @@ export function boardFilterFields({
   filters,
   participants,
   availableLabels,
+  availableRepositories = [],
   currentUserId,
   connectedSources,
   linearProjects = [],
@@ -100,6 +107,14 @@ export function boardFilterFields({
       { value: 'with', label: 'Has a pull request', start: <IconPullRequest aria-hidden /> },
       { value: 'without', label: 'No pull request', start: <IconPullRequest aria-hidden /> },
     ],
+    repository: availableRepositories.map(repository => {
+      const option = BOARD_SOURCE_OPTIONS.find(source => source.value === repository.provider);
+      return {
+        value: repository.id,
+        label: repository.name,
+        start: option ? <BoardSourceIcon option={option} /> : <IconBranch aria-hidden />,
+      };
+    }),
     trust: [
       { value: 'trusted', label: 'Trusted', start: <IconShieldCheck aria-hidden /> },
       { value: 'untrusted', label: 'From outside', start: <IconShieldCheck aria-hidden /> },
@@ -112,13 +127,17 @@ export function boardFilterFields({
     label: availableLabels.map(label => ({ value: label, start: <IconTag aria-hidden /> })),
   };
   const linearProjectOffered = filters.source.has('linear') || filters.linearProject.size > 0;
+  // One repository leaves nothing to pick between, unless the view already picks one.
+  const repositoryOffered = availableRepositories.length > 1 || filters.repository.size > 0;
+  const personFields = new Set<BoardFilterFieldId>(BOARD_PERSON_FIELDS);
 
   return boardFilterFieldIds(reviewsPullRequests).map(fieldId => ({
     id: fieldId,
     ...FIELD_PRESENTATION[fieldId],
     operators: ['in'],
     strict: true,
-    hidden: fieldId === 'linearProject' && !linearProjectOffered,
+    hidden: (fieldId === 'linearProject' && !linearProjectOffered) || (fieldId === 'repository' && !repositoryOffered),
+    group: personFields.has(fieldId) ? 'People' : undefined,
     suggestions: suggestions[fieldId],
   }));
 }

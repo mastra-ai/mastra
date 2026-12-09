@@ -1,4 +1,5 @@
-import { boardFilterSummary } from './board-filter-fields';
+import { Fragment } from 'react';
+import { boardFilterOptions, boardFilterSummary } from './board-filter-fields';
 import type { BoardFilterField } from './board-filter-fields';
 import { BoardFilterSubmenu } from './board-filter-submenu';
 import { boardFilterValuesActive } from './board-view-state';
@@ -35,6 +36,10 @@ export function BoardPropertiesMenu<Sort extends string, FieldId extends string 
       .filter(field => selected(field.id).length > 0)
       .map(field => `${field.label}: ${boardFilterSummary(field, selected(field.id))}`),
   ];
+  // A field with nothing to pick is left out, so a group heading never stands alone.
+  const visibleFields = fields.filter(
+    field => !field.hidden && boardFilterOptions(field, selected(field.id)).length > 0,
+  );
   const canSaveAsView = !view.savedViews.applied && boardFilterValuesActive(view.filters);
 
   return (
@@ -53,16 +58,21 @@ export function BoardPropertiesMenu<Sort extends string, FieldId extends string 
         value={view.sort}
         onValueChange={value => view.setSort(value)}
       />
-      {fields
-        .filter(field => !field.hidden)
-        .map(field => (
+      {visibleFields.map((field, index) => (
+        <Fragment key={field.id}>
+          {field.group && field.group !== visibleFields[index - 1]?.group && (
+            <>
+              <DropdownMenu.Separator />
+              <DropdownMenu.Label>{field.group}</DropdownMenu.Label>
+            </>
+          )}
           <BoardFilterSubmenu
-            key={field.id}
             field={field}
             selected={selected(field.id)}
             onChange={values => onFilterChange(field.id, values)}
           />
-        ))}
+        </Fragment>
+      ))}
       {canSaveAsView && (
         <>
           <DropdownMenu.Separator />

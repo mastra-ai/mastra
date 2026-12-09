@@ -6,9 +6,10 @@ export const BOARD_FILTER_FIELDS = [
   'source',
   'linearProject',
   'pullRequest',
+  'repository',
   'trust',
-  ...BOARD_PERSON_FIELDS,
   'label',
+  ...BOARD_PERSON_FIELDS,
 ] as const;
 export type BoardFilterFieldId = (typeof BOARD_FILTER_FIELDS)[number];
 
@@ -26,6 +27,7 @@ function boardFilterState(reviewsPullRequests: boolean, valuesOf: (fieldId: Boar
     source: new Set(),
     linearProject: new Set(),
     pullRequest: new Set(),
+    repository: new Set(),
     trust: new Set(),
     teammate: new Set(),
     author: new Set(),

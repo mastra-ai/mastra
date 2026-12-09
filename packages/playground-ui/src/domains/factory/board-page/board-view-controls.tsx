@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { BoardViewControls as SharedBoardViewControls } from '../board';
-import type { BoardFilterSources } from './board-filter-fields';
+import type { BoardFilterRepositories, BoardFilterSources } from './board-filter-fields';
 
 import { boardFilterFields } from './board-filter-fields';
 import type { BoardParticipant } from './board-people';
@@ -12,6 +12,7 @@ export function FactoryBoardViewControls({
   view,
   participants,
   availableLabels,
+  availableRepositories,
   currentUserId,
   filterSources,
   aside,
@@ -20,6 +21,7 @@ export function FactoryBoardViewControls({
   view: BoardView;
   participants: readonly BoardParticipant[];
   availableLabels: readonly string[];
+  availableRepositories?: BoardFilterRepositories;
   currentUserId?: string;
   filterSources: BoardFilterSources;
   aside?: ReactNode;
@@ -30,6 +32,7 @@ export function FactoryBoardViewControls({
     filters: view.filters,
     participants,
     availableLabels,
+    availableRepositories,
     connectedSources,
     linearProjects,
     currentUserId,

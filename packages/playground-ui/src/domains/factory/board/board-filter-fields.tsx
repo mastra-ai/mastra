@@ -6,6 +6,8 @@ export type BoardFilterOption = FilterBarOption & { alsoMatches?: string };
 
 export type BoardFilterField<Id extends string = string> = FilterBarField & {
   id: Id;
+  /** A heading the menu lists the field under, after the fields with none. */
+  group?: string;
   suggestions: BoardFilterOption[];
 };
 
