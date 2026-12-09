@@ -331,8 +331,8 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * order, and start its state over: from `state`, or from `stateBase` with `statePatch` applied, or
    * from `{}`. Earlier state entries are kept, so a nested run built on an earlier version of this
    * run's state still reads it. Writes the header, creating the run if it isn't stored. Returns the
-   * run's `lastSeq`, or null when `expectedStatus` or `expectedLastTriggerEventId` rejected the write
-   * (see `appendWorkflowRunEntries` and `persistWorkflowSnapshot`).
+   * run's `lastSeq`, or null when `expectedStatus`, `expectedLastTriggerEventId` or `requireStoredRun`
+   * rejected the write (see `appendWorkflowRunEntries` and `persistWorkflowSnapshot`).
    * Throws when `stateBase` names a version that isn't stored (its run was deleted, or a checkpoint
    * of it dropped that version), rather than starting the run's state from `{}`, or one past its
    * run's `lastSeq` (not written yet): a run only builds on state that already exists.
@@ -354,6 +354,7 @@ export abstract class WorkflowsStorage extends StorageDomain {
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
     expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<{ lastSeq: number; runToken?: string } | null> {
     throw runJournalNotSupportedError(this.constructor.name);
   }
@@ -633,6 +634,10 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * write by stores whose `supportsWorkflowStepGuards()` is true; others ignore it. The evented
    * engine sets it so a stalled copy of a resume or time travel event cannot write the run back as
    * it read it after another copy applied the event.
+   *
+   * With `expectedLastTriggerEventId`, `requireStoredRun` also rejects the write when the run isn't
+   * stored, instead of creating it: a run that was read and then deleted (a finished run whose
+   * snapshot its workflow declined) must not come back from a stale write.
    */
   abstract persistWorkflowSnapshot(_: {
     workflowName: string;
@@ -644,6 +649,7 @@ export abstract class WorkflowsStorage extends StorageDomain {
     fence?: RunFence;
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
     expectedLastTriggerEventId?: string | null;
+    requireStoredRun?: boolean;
   }): Promise<boolean | void>;
 
   /**

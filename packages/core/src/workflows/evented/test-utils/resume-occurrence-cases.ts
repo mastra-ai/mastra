@@ -563,6 +563,73 @@ export function describeResumeOccurrenceCases({
       20_000,
     );
 
+    // COR-1669. A workflow that declines its finished snapshot has its run deleted when it ends. A
+    // copy of the resume or time travel event that comes after that must not create the run again
+    // and run its steps a second time: neither a copy that read the run and stalled before its
+    // write, nor one delivered again after the run was deleted.
+    it.each([
+      ['resume', 'stalled'],
+      ['resume', 'redelivered'],
+      ['time travel', 'stalled'],
+      ['time travel', 'redelivered'],
+    ] as const)(
+      'keeps a finished run whose snapshot was declined deleted when a copy of its %s event comes late (%s)',
+      async (kind, mode) => {
+        const wf = linearWorkflow({
+          options: { shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus !== 'success' },
+        });
+        await withHost({ [wf.workflow.id]: wf.workflow }, async ({ driver }) => {
+          const stall = await stallTriggerWrite(wf.workflow.id);
+          const loadRun = () => stall.store.loadWorkflowSnapshot({ workflowName: wf.workflow.id, runId: run.runId });
+          const run = await wf.workflow.createRun();
+          try {
+            expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
+            if (mode === 'stalled') stall.watch(run.runId);
+            const from = driver.events.length;
+            const result =
+              kind === 'resume'
+                ? run.resume({ step: 'gate', resumeData: { ok: true } })
+                : run.timeTravel({ step: 'gate', resumeData: { ok: true } });
+            const trigger = () =>
+              driver.events
+                .slice(from)
+                .find(event =>
+                  kind === 'resume'
+                    ? event.type === 'workflow.resume' && event.runId === run.runId
+                    : event.type === 'workflow.start' && event.runId === run.runId && event.data.timeTravel,
+                )!;
+            if (mode === 'stalled') {
+              await stall.stalled.promise;
+              // The pubsub hands the same event to another worker, which applies it.
+              await driver.redeliverEvent(trigger());
+            }
+            expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
+            await expect.poll(loadRun).toBeNull();
+
+            if (mode === 'stalled') {
+              stall.release();
+              expect(await stall.lateWrite).toBeNull();
+            } else {
+              await driver.redeliverEvent(trigger());
+            }
+            await drainHandlers();
+
+            expect(await loadRun()).toBeNull();
+            expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
+            const ends = driver.events.filter(
+              event =>
+                event.type === 'workflow.end' && event.runId === run.runId && event.data.workflowId === wf.workflow.id,
+            );
+            expect(ends).toHaveLength(1);
+          } finally {
+            stall.restore();
+            wf.releaseAll();
+          }
+        });
+      },
+      20_000,
+    );
+
     // A step after a resume delivered again after it finished, while the run is still in the next
     // step. The workflow declines running snapshots, so the finished-step check cannot tell and
     // only the guard decides. With the event's own ID the guard refuses it on both storage
