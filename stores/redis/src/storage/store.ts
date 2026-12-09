@@ -9,22 +9,6 @@ import type { RedisClient, RedisConfig } from './types';
 import { isClientConfig, isConnectionStringConfig } from './utils';
 
 /**
- * The clients RedisStore creates keep three node-redis 5 defaults that
- * node-redis 6 changed: maintenance notifications off (6 turns them on with
- * RESP3), a 5 second keep-alive delay (6 uses 30), and no command timeout (6
- * rejects a command still queued after 5 seconds, for example while the
- * client reconnects). A `client` passed in the config keeps its own options.
- */
-function createStoreClient(url: string): RedisClient {
-  return createClient({
-    url,
-    maintNotifications: 'disabled',
-    socket: { keepAliveInitialDelay: 5000 },
-    commandOptions: { timeout: undefined },
-  }) as unknown as RedisClient;
-}
-
-/**
  * Redis storage adapter for Mastra.
  *
  * Provides storage functionality for direct Redis connections using the official redis package.
@@ -121,7 +105,7 @@ export class RedisStore extends MastraStorage {
         throw new Error('RedisStore: connectionString is required and cannot be empty.');
       }
       return {
-        client: createStoreClient(config.connectionString),
+        client: createClient({ url: config.connectionString }) as RedisClient,
         shouldManageConnection: true,
       };
     }
@@ -137,7 +121,7 @@ export class RedisStore extends MastraStorage {
     });
 
     return {
-      client: createStoreClient(url),
+      client: createClient({ url }) as RedisClient,
       shouldManageConnection: true,
     };
   }

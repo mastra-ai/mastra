@@ -20,3 +20,5 @@ new RedisStreamsPubSub({
 ```ts
 new RedisStreamsPubSub({ url: process.env.REDIS_URL, redisOptions: { RESP: 2 } });
 ```
+
+That client's other defaults follow `redis` 6: TCP keep-alive probes start after 30 seconds of idle time (was 5), and `maintNotifications` is `auto`. It still has no command timeout unless you set one.

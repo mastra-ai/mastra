@@ -67,43 +67,15 @@ type ClientOptions = RedisClientOptions<RedisModules, RedisFunctions, RedisScrip
 type ClusterOptions = RedisClusterOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
 
 /**
- * Clients this package creates use node-redis 6's defaults, RESP3 included,
- * except for three that keep their node-redis 5 value unless the caller sets
- * the option:
- * - `maintNotifications: 'disabled'` (6 turns it on with RESP3).
- * - `socket.keepAliveInitialDelay: 5000` (6 uses 30000): readers only notice a
- *   silently dropped connection through keep-alive probes.
- * - No `commandOptions.timeout` (6 uses 5000): it rejects commands still
- *   queued when it runs out, so acks issued during an outage longer than that
- *   would be dropped and their events redelivered.
- *
- * An injected `client` keeps its own options.
+ * node-redis 6 rejects a command that is still queued after 5 seconds, for
+ * example while the client reconnects. Acks and lease calls are not retried,
+ * so with that timeout an outage longer than 5 seconds would drop acks (their
+ * events are then redelivered) and fail lease calls. Clients this package
+ * creates therefore have no command timeout unless the caller sets one, as on
+ * node-redis 5. An injected `client` keeps its own.
  */
-function standaloneOptions(options: ClientOptions): ClientOptions {
-  return {
-    maintNotifications: 'disabled',
-    ...options,
-    socket: keepAliveSocket(options.socket),
-    commandOptions: { timeout: undefined, ...options.commandOptions },
-  };
-}
-
-/** {@link standaloneOptions} for a cluster, whose node clients take socket options from `defaults`. */
-function clusterOptions(options: ClusterOptions): ClusterOptions {
-  return {
-    ...options,
-    defaults: {
-      maintNotifications: 'disabled',
-      ...options.defaults,
-      socket: keepAliveSocket(options.defaults?.socket),
-    },
-    commandOptions: { timeout: undefined, ...options.commandOptions },
-  };
-}
-
-function keepAliveSocket(socket: ClientOptions['socket']): ClientOptions['socket'] {
-  // The TLS option types omit `keepAliveInitialDelay`; node-redis applies it to TLS sockets too.
-  return { keepAliveInitialDelay: 5000, ...socket } as ClientOptions['socket'];
+function withoutCommandTimeout<T extends ClientOptions | ClusterOptions>(options: T): T {
+  return { ...options, commandOptions: { timeout: undefined, ...options.commandOptions } };
 }
 
 type XaddTrimOptions = { TRIM?: { strategy: 'MAXLEN'; strategyModifier: '~'; threshold: number } };
@@ -427,16 +399,16 @@ export interface RedisStreamsPubSubConfig {
   keyPrefix?: string;
   blockMs?: number;
   /**
-   * Options for the `redis` client this pubsub creates. Three defaults differ
-   * from node-redis 6's unless set here: `maintNotifications: 'disabled'`,
-   * `socket.keepAliveInitialDelay: 5000` and no `commandOptions.timeout`.
+   * Options for the `redis` client this pubsub creates. `commandOptions.timeout`
+   * is unset unless you set it here; every other option keeps its `redis`
+   * default.
    */
   redisOptions?: ClientOptions;
   /**
    * Connect to a Redis Cluster instead of a standalone server. Options are
-   * passed to `createCluster()` from `redis`, with the same defaults as
-   * `redisOptions` (socket and `maintNotifications` under `defaults`).
-   * Mutually exclusive with `url`/`redisOptions`/`client`.
+   * passed to `createCluster()` from `redis`, with `commandOptions.timeout`
+   * unset unless you set it. Mutually exclusive with
+   * `url`/`redisOptions`/`client`.
    */
   cluster?: ClusterOptions;
   // `client` is typed so that a client on either protocol version is accepted,
@@ -451,7 +423,7 @@ export interface RedisStreamsPubSubConfig {
    * rest of your app. Mutually exclusive with `url`/`redisOptions`/`cluster`.
    *
    * Must be a node-redis 6 client, on RESP2 or RESP3. It keeps its own
-   * options, so node-redis 6's defaults apply unless you set them.
+   * options, including node-redis 6's 5 second `commandOptions.timeout`.
    */
   client?: RedisClientType<{}, {}, {}, RespVersions> | RedisClusterType<{}, {}, {}, any>;
   /**
@@ -726,10 +698,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       return options.client as RedisClientType;
     }
     if (options.cluster) {
-      return createCluster(clusterOptions(options.cluster)) as unknown as RedisClientType;
+      return createCluster(withoutCommandTimeout(options.cluster)) as unknown as RedisClientType;
     }
     const url = options.url ?? options.redisOptions?.url ?? 'redis://localhost:6379';
-    return createClient(standaloneOptions({ ...options.redisOptions, url })) as RedisClientType;
+    return createClient(withoutCommandTimeout({ ...options.redisOptions, url })) as RedisClientType;
   }
 
   /**

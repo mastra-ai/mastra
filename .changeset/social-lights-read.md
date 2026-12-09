@@ -18,4 +18,6 @@ await client.connect();
 const storage = new RedisStore({ id: 'redis-storage', client });
 ```
 
+**Breaking:** a storage call that waits more than 5 seconds to be sent, for example while the client reconnects, now fails instead of waiting. This is the `redis` 6 default `commandOptions.timeout`. To keep the old behavior, pass your own client created with `commandOptions: { timeout: undefined }`.
+
 The `client` option now accepts a client from `createClient()` without a type cast.
