@@ -2,6 +2,7 @@
  * sandboxd (server/sandboxd.mjs) on its own, through its HTTP API: what it shares with the provider (port, protocol),
  * its grep, how long it keeps finished processes, and that a costly pattern never stalls its other calls.
  */
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -390,6 +391,21 @@ describe('sandboxd over HTTP', () => {
     expect(fs.lstatSync(dest).isSymbolicLink()).toBe(true);
     expect(fs.readlinkSync(dest)).toBe('data');
     expect(fs.existsSync(link)).toBe(false);
+  });
+
+  it('refuses to copy or move a named pipe without overwriting, rather than wait for a writer', async () => {
+    const fifo = path.join(tmp, 'pipe');
+    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+    for (const op of ['copy', 'move']) {
+      const r = await api('/v1/fs/op', {
+        method: 'POST',
+        body: JSON.stringify({ op, src: fifo, dest: path.join(tmp, `${op}-of-pipe`) }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      expect(r.status).toBe(400);
+      expect(await r.json()).toMatchObject({ code: 'EINVAL' });
+    }
+    expect(fs.existsSync(fifo)).toBe(true);
   });
 
   it('refuses a recursive rmdir of a file, and leaves the file in place', async () => {

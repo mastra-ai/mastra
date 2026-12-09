@@ -616,6 +616,8 @@ export async function copyNoReplace(src, dest, { recursive = true, verbatimSymli
     const target = await fs.promises.readlink(src);
     return fs.promises.symlink(verbatimSymlinks ? target : path.resolve(path.dirname(src), target), dest);
   }
+  // A FIFO, socket or device would block copyFile (a pipe waits for a writer) or copy nothing useful: refused, as fs.cp does.
+  if (!st.isDirectory() && !st.isFile()) throw new HttpError(400, 'not a regular file, directory or link', 'EINVAL');
   if (!st.isDirectory()) return fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL);
   if (!recursive) throw new HttpError(400, 'is a directory: pass recursive to copy it', 'EISDIR');
   // Claimed private, then given the source's mode once the copy is in: never wider than the source meanwhile.
@@ -645,7 +647,7 @@ export async function copyNoReplace(src, dest, { recursive = true, verbatimSymli
  */
 async function moveNoReplace(src, dest) {
   const st = await fs.promises.lstat(src);
-  if (st.isDirectory() || st.isSymbolicLink()) await copyNoReplace(src, dest, { verbatimSymlinks: true });
+  if (!st.isFile()) await copyNoReplace(src, dest, { verbatimSymlinks: true });
   else {
     try {
       await fs.promises.link(src, dest);
