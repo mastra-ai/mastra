@@ -3875,8 +3875,16 @@ class SessionState<TState = unknown> {
     this.#state = validatedState;
     // Start clearing before the event goes out: the in-memory grants drop right
     // away, so a client that re-reads grants on `state_changed` sees them gone.
+    // A failed save of the cleared grants rejects below, like a failed state save.
     const clearingGrants =
-      autoApproveTurnedOff && source.threadId ? this.#onAutoApproveOff?.(source.threadId).catch(() => {}) : undefined;
+      autoApproveTurnedOff && source.threadId
+        ? this.#onAutoApproveOff?.(source.threadId).catch((error: unknown) => {
+            throw new Error(
+              `Auto-approve is off, but its "Always allow" choices could not be cleared from the thread. Turn Auto-approve on and off again, or revoke them with revokeCategoryGrant(). ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          })
+        : undefined;
     const visibleKeys = changedKeys.filter(
       key =>
         source === this.#source ||
@@ -3888,8 +3896,7 @@ class SessionState<TState = unknown> {
 
     const persistedValues: Record<string, unknown> = {};
     for (const key of changedKeys) persistedValues[key] = state[key];
-    await this.#persistSettings(persistedValues as Partial<TState>, persistSetting);
-    await clearingGrants;
+    await Promise.all([this.#persistSettings(persistedValues as Partial<TState>, persistSetting), clearingGrants]);
     return true;
   }
 

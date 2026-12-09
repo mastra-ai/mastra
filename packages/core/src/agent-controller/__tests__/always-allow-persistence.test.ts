@@ -157,7 +157,21 @@ function backend(engine: Engine) {
     vi.spyOn(memory!, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
   };
 
-  return { host, callTool, savedGrants, failNextThreadSave, stop };
+  /** Fail the next save that drops the thread's saved grants, leaving other saves alone. */
+  const failGrantClear = async () => {
+    const memory = await storage.getStore('memory');
+    const real = memory!.saveThread.bind(memory);
+    let failed = false;
+    vi.spyOn(memory!, 'saveThread').mockImplementation(async (args: any) => {
+      if (!failed && !(args.thread?.metadata && 'toolGrants' in args.thread.metadata)) {
+        failed = true;
+        throw new Error('storage down');
+      }
+      return real(args);
+    });
+  };
+
+  return { host, callTool, savedGrants, failNextThreadSave, failGrantClear, stop };
 }
 
 afterEach(() => {
@@ -288,6 +302,29 @@ describe.each(['plain', 'native evented'] as const)('"Always allow" persistence 
         await env.host()
       ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
       expect(await env.callTool(restarted)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('fails turning Auto-approve off when its grants cannot be cleared from the thread', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadId = first.thread.requireId();
+      expect(await env.callTool(first, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () => expect(await env.savedGrants(first, threadId)).toEqual({ categories: ['mcp'] }));
+
+      await first.state.set({ yolo: true });
+      await env.failGrantClear();
+      await expect(first.state.set({ yolo: false })).rejects.toThrow('could not be cleared');
+      expect(first.hasCategoryGrant('mcp')).toBe(false);
+      expect(await env.savedGrants(first, threadId)).toEqual({ categories: ['mcp'] });
+
+      // Toggling again retries the clear.
+      await first.state.set({ yolo: true });
+      await first.state.set({ yolo: false });
+      expect(await env.savedGrants(first, threadId)).toBeUndefined();
     } finally {
       await env.stop();
     }
