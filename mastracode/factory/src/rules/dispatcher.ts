@@ -14,7 +14,12 @@ import type {
   FactoryDispatchFailureCode,
 } from '@internal/factory-contract';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
-import type { AgentController, AgentControllerEventListener, Session } from '@mastra/core/agent-controller';
+import type {
+  AgentController,
+  AgentControllerEventListener,
+  AgentControllerRequestStateUpdater,
+  Session,
+} from '@mastra/core/agent-controller';
 import { classifyProviderError } from '@mastra/core/error';
 
 import { RequestContext } from '@mastra/core/request-context';
@@ -571,6 +576,10 @@ function factoryRequestContext(input: {
   requestContext.set('controller', {
     state: session.state.get(),
     getState: () => session.state.get(),
+    // The workspace factory pins the session root through this context.
+    setState: (updates: Partial<MastraCodeState>) => session.state.set(updates),
+    updateState: <TResult>(updater: AgentControllerRequestStateUpdater<MastraCodeState, TResult>) =>
+      session.state.update(updater),
     sessionId: binding.sessionId,
     threadId: binding.threadId,
     resourceId: binding.resourceId,
