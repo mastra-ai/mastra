@@ -4083,7 +4083,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     userId: string;
     factoryProjectId: string;
     input: CreateWorkItemInput;
-    reuseMode?: 'update' | 'preserve' | 'non-stage';
+    reuseMode?: 'update' | 'preserve' | 'claim' | 'non-stage';
   }): Promise<UpsertWorkItemResult> {
     const run = (ops: FactoryStorageOps) => this.#upsert(params, ops);
     const execute = () =>
@@ -4111,7 +4111,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       userId: string;
       factoryProjectId: string;
       input: CreateWorkItemInput;
-      reuseMode?: 'update' | 'preserve' | 'non-stage';
+      reuseMode?: 'update' | 'preserve' | 'claim' | 'non-stage';
     },
     ops: FactoryStorageOps,
   ): Promise<UpsertWorkItemResult> {
@@ -4126,6 +4126,17 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       if (!existing) return null;
       if (reuseMode === 'preserve') {
         return { created: false, item: toWorkItem(existing), previous: priorState(existing) };
+      }
+      if (reuseMode === 'claim') {
+        // Handed over unchanged, but its time moves so a concurrent creator's guarded rollback
+        // sees that someone else now holds the card.
+        const touched = await this.#cards(ops, { transaction: true }).updateAtomic(
+          { org_id: orgId, factory_project_id: factoryProjectId, source_key: key },
+          () => ({}),
+          { touch: true },
+        );
+        // Rolled back since the read: there is no card to hand over, so file a new one.
+        return touched ? { created: false, item: toWorkItem(touched), previous: priorState(existing) } : null;
       }
 
       let previous = emptyPrior();

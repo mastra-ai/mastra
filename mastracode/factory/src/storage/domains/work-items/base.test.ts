@@ -1310,6 +1310,31 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await cards('project-a')).toHaveLength(1);
     });
 
+    it('files a new card when a claimed card is rolled back between the read and the claim', async () => {
+      const { workItems, orgId, cards } = await setup();
+      const factoryProjectId = `claim-${orgId}`;
+      const claim = () =>
+        workItems.upsert({ orgId, userId: 'user-1', factoryProjectId, input: record, reuseMode: 'claim' });
+      const first = await claim();
+      expect(first.created).toBe(true);
+
+      // A concurrent creator's rollback lands after this upsert read the card, before it claims it.
+      const updateAtomic = Cards.prototype.updateAtomic;
+      const spy = vi.spyOn(Cards.prototype, 'updateAtomic').mockImplementationOnce(async function (
+        this: Cards,
+        ...args
+      ) {
+        await this.deleteMany({ org_id: orgId, id: first.item.id });
+        return updateAtomic.apply(this, args);
+      });
+      onTestFinished(() => spy.mockRestore());
+
+      const second = await claim();
+      expect(second.created).toBe(true);
+      expect(second.item.id).not.toBe(first.item.id);
+      expect((await cards('claim')).map(card => card.id)).toEqual([second.item.id]);
+    });
+
     it('approves a proposed run without invalidating the board revision', async () => {
       const { workItems, orgId, upsert } = await setup();
       const { item } = await upsert('approval');

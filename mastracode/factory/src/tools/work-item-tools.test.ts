@@ -5,10 +5,17 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { createBoardRegistry } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
+import type { IntakeItemLookup, IntakeLookupResult } from '../boards/intake-lookup.js';
 import { boardRegistryOf } from '../boards/registry.js';
 import { compileStoredBoard } from '../boards/stored-board.js';
 import { workSeedWithTriage } from '../boards/work-seeds.js';
 import { workBoard } from '../boards/work.js';
+import type { IntakeIssueDetail } from '../capabilities/intake.js';
+import { defaultLinearRules } from '../integrations/linear/default-rules.js';
+import { issueToIngress } from '../integrations/linear/intake-discovery.js';
+import { linearIntakeLookup } from '../integrations/linear/intake-lookup.js';
+import { LinearIssueAmbiguousError } from '../integrations/linear/issue-card.js';
+import { LinearRules } from '../integrations/linear/rules.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { FactoryDeferredDecisionRecord } from '../storage/domains/work-items/base.js';
@@ -41,8 +48,10 @@ async function setup({
   interactive = true,
   withoutRules = false,
   boards = createBoardRegistry(),
+  intakeLookups,
 }: {
   boards?: BoardRegistry;
+  intakeLookups?: IntakeItemLookup[];
   interactive?: boolean;
   /** Starts the project with no intake rules, not even the default ones. */
   withoutRules?: boolean;
@@ -94,6 +103,7 @@ async function setup({
       auditRecorder,
       sessions: { getSourceControlBySessionId: async () => sourceControl },
       intakeRoutes: seed.boards,
+      ...(intakeLookups ? { intakeLookups } : {}),
     },
   ) as Record<string, { requireApproval?: boolean; execute: (input: unknown, context: unknown) => Promise<unknown> }>;
   const run = <T>(name: string, input: unknown) => tools[name]!.execute(input, {}) as Promise<T>;
@@ -266,6 +276,386 @@ describe('factory_create_work_item', () => {
     expect(schema.safeParse({ title: 't', description: 'b' }).success).toBe(true);
     expect(schema.safeParse({ title: 't', description: 'b', stage: 'execute' }).success).toBe(false);
     expect(schema.safeParse({ title: 't', description: 'b', board: 'review' }).success).toBe(true);
+  });
+});
+
+const linearIssue: IntakeIssueDetail = {
+  id: 'issue-1',
+  identifier: 'ENG-42',
+  title: 'Fix intake sync',
+  url: 'https://linear.app/acme/issue/ENG-42/fix-intake-sync',
+  author: 'grace',
+  state: 'Todo',
+  stateType: 'unstarted',
+  priority: 'High',
+  assignee: 'ada',
+  source: 'ENG',
+  projectId: 'linear-project-1',
+  labels: ['bug'],
+  commentCount: 0,
+  createdAt: '2026-07-01T00:00:00Z',
+  updatedAt: '2026-07-02T00:00:00Z',
+  description: 'Reconcile files a second card.',
+  comments: [],
+};
+
+/** A Linear connection that knows ENG-42 by its key and its id, read through the real Linear lookup. */
+function linearLookup(
+  options: { issue?: IntakeIssueDetail; connected?: boolean; getIssue?: () => Promise<IntakeIssueDetail | null> } = {},
+) {
+  const issue = options.issue ?? linearIssue;
+  const getIssue = vi.fn(
+    options.getIssue ??
+      (async ({ issueId }: { issueId: string }) =>
+        issueId === issue.identifier || issueId === issue.id ? issue : null),
+  );
+  return Object.assign(
+    linearIntakeLookup({
+      loadConnection: async () => (options.connected === false ? null : ({ orgId: 'org-1' } as never)),
+      getFreshAccessToken: async () => 'token',
+      intake: { getIssue } as never,
+    }),
+    { getIssue },
+  );
+}
+
+const githubIssueUrl = 'https://github.com/mastra-ai/mastra/issues/12';
+const githubSource = {
+  integrationId: 'github',
+  type: 'issue',
+  externalId: 'github:2:issue:12',
+  url: githubIssueUrl,
+} as const;
+
+/** What the GitHub lookup returns for issue 12 of mastra-ai/mastra (its own tests cover how it reads it). */
+function githubLookup(result: Partial<Extract<IntakeLookupResult, { status: 'found' }>> = {}): IntakeItemLookup {
+  return {
+    lookup: async (_scope, url) =>
+      url.startsWith('https://github.com/')
+        ? {
+            status: 'found',
+            title: 'Crash on start',
+            url: githubIssueUrl,
+            facts: {},
+            kind: 'issue',
+            filing: {
+              description: 'It crashes.',
+              externalSource: githubSource,
+              metadata: { githubRepositoryId: 2, githubIssueNumber: 12, state: 'open', labels: ['bug'] },
+              candidateSources: [{ ...githubSource, externalId: 'github-issue:12' }, githubSource],
+            },
+            ...result,
+          }
+        : undefined,
+  };
+}
+
+describe('linking an issue', () => {
+  const linkedCards = async (workItems: Awaited<ReturnType<typeof setup>>['workItems'], integrationId: string) =>
+    (await workItems.list({ orgId: 'org-1', factoryProjectId: 'project-1' })).filter(
+      item => item.externalSource?.integrationId === integrationId,
+    );
+
+  it("files a GitHub issue's card under the source and metadata GitHub intake files it under", async () => {
+    const { run, workItems } = await setup({ intakeLookups: [linearLookup(), githubLookup()] });
+
+    const created = await run<{ id: string; title: string; alreadyTracked?: boolean }>('factory_create_work_item', {
+      issue: githubIssueUrl,
+    });
+
+    expect(created).toMatchObject({ title: 'Crash on start' });
+    expect(created.alreadyTracked).toBeUndefined();
+    const item = await workItems.getForProject('org-1', 'project-1', created.id);
+    expect(item).toMatchObject({
+      title: 'Crash on start',
+      description: 'It crashes.',
+      externalSource: githubSource,
+      workItem: { metadata: expect.objectContaining({ githubRepositoryId: 2, githubIssueNumber: 12 }) },
+    });
+    expect(item!.metadata?.cardNumber).toBeUndefined();
+  });
+
+  it('returns a GitHub issue’s card filed under its older key', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [githubLookup()] });
+    const older = await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'someone-else',
+      factoryProjectId: 'project-1',
+      input: {
+        title: 'Issue 12',
+        stages: ['intake'],
+        externalSource: { ...githubSource, externalId: 'github-issue:12' },
+        metadata: {},
+      },
+    });
+
+    await expect(run('factory_create_work_item', { issue: githubIssueUrl })).resolves.toMatchObject({
+      id: older.item.id,
+      title: 'Issue 12',
+      alreadyTracked: true,
+    });
+    expect(await linkedCards(workItems, 'github')).toHaveLength(1);
+  });
+
+  it('returns an issue’s finished card when it has no live one', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [githubLookup()] });
+    const finished = await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'someone-else',
+      factoryProjectId: 'project-1',
+      input: {
+        title: 'Issue 12',
+        board: 'work',
+        stages: ['done'],
+        externalSource: { ...githubSource, externalId: 'github-issue:12' },
+        metadata: {},
+      },
+    });
+
+    await expect(run('factory_create_work_item', { issue: githubIssueUrl })).resolves.toMatchObject({
+      id: finished.item.id,
+      alreadyTracked: true,
+    });
+    expect(await linkedCards(workItems, 'github')).toHaveLength(1);
+  });
+
+  it("files a Linear issue's card, with the source and metadata Linear sync files it under", async () => {
+    const lookup = linearLookup();
+    const { run, workItems } = await setup({ intakeLookups: [lookup] });
+
+    const created = await run<{ id: string; title: string; alreadyTracked?: boolean }>('factory_create_work_item', {
+      issue: 'ENG-42',
+    });
+
+    expect(lookup.getIssue).toHaveBeenCalledWith(expect.objectContaining({ issueId: 'ENG-42' }));
+    expect(created).toMatchObject({ title: 'ENG-42: Fix intake sync' });
+    expect(created.alreadyTracked).toBeUndefined();
+    const item = await workItems.getForProject('org-1', 'project-1', created.id);
+    expect(item).toMatchObject({
+      title: 'ENG-42: Fix intake sync',
+      description: 'Reconcile files a second card.',
+      externalSource: {
+        integrationId: 'linear',
+        type: 'issue',
+        externalId: 'linear:ENG-42',
+        url: 'https://linear.app/acme/issue/ENG-42/fix-intake-sync',
+      },
+      workItem: {
+        metadata: expect.objectContaining({ linearIssueId: 'issue-1', linearProjectId: 'linear-project-1' }),
+      },
+    });
+    // A card with an issue behind it takes no card number of its own.
+    expect(item!.metadata?.cardNumber).toBeUndefined();
+  });
+
+  it('is the card a later Linear sync of the issue updates, even after the issue was renamed', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [linearLookup()] });
+    const created = await run<{ id: string }>('factory_create_work_item', { issue: 'ENG-42' });
+
+    const rules = new LinearRules({
+      projects: { get: async () => ({ id: 'project-1', orgId: 'org-1' }) as never },
+      storage: workItems,
+      configVersion: 'factory-config-v1',
+      boards: createBoardRegistry(),
+      linearRules: defaultLinearRules,
+    });
+    const ingest = (issue: IntakeIssueDetail) =>
+      rules.ingest({
+        orgId: 'org-1',
+        userId: 'factory-rule-dispatcher',
+        factoryProjectId: 'project-1',
+        issues: [issueToIngress(issue)],
+      });
+
+    const evaluate = vi.spyOn(workItems, 'commitRuleEvaluation');
+    await ingest({ ...linearIssue, updatedAt: '2026-07-03T00:00:00Z' });
+    await ingest({ ...linearIssue, identifier: 'ENG-99', updatedAt: '2026-07-04T00:00:00Z' });
+
+    expect((await linkedCards(workItems, 'linear')).map(item => item.id)).toEqual([created.id]);
+    // Both sightings were evaluated against the filed card, and neither asked to file another.
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    for (const [request] of evaluate.mock.calls) expect(request).toMatchObject({ workItemId: created.id });
+    expect(await workItems.listDeferredDecisions('org-1', 'project-1')).toEqual([]);
+  });
+
+  it('returns the card an issue already has, unchanged, by its key or its link', async () => {
+    const { run, workItems, auditRecorder } = await setup({ intakeLookups: [linearLookup()] });
+    const created = await run<{ id: string }>('factory_create_work_item', { issue: 'ENG-42' });
+    auditRecorder.record.mockClear();
+
+    for (const issue of ['ENG-42', 'https://linear.app/acme/issue/ENG-42/fix-intake-sync']) {
+      await expect(run('factory_create_work_item', { issue, title: 'Another title' })).resolves.toMatchObject({
+        id: created.id,
+        title: 'ENG-42: Fix intake sync',
+        alreadyTracked: true,
+      });
+    }
+    expect(await linkedCards(workItems, 'linear')).toHaveLength(1);
+    expect(auditRecorder.record).not.toHaveBeenCalled();
+  });
+
+  it('refuses a Linear key another workspace’s issue already holds, leaving that card as it is', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [linearLookup()] });
+    const other = await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'someone-else',
+      factoryProjectId: 'project-1',
+      input: {
+        title: 'ENG-42: Another workspace',
+        description: 'Not this issue.',
+        stages: ['intake'],
+        externalSource: { integrationId: 'linear', type: 'issue', externalId: 'linear:ENG-42' },
+        metadata: { linearIssueId: 'issue-elsewhere' },
+      },
+    });
+
+    await expect(run('factory_create_work_item', { issue: 'ENG-42' })).rejects.toThrow(
+      /already tracks a different Linear issue with key ENG-42/,
+    );
+    const cards = await linkedCards(workItems, 'linear');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({
+      id: other.item.id,
+      title: 'ENG-42: Another workspace',
+      description: 'Not this issue.',
+      workItem: { metadata: expect.objectContaining({ linearIssueId: 'issue-elsewhere' }) },
+    });
+  });
+
+  it('returns a card filed under the issue’s source since the check, unchanged', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [githubLookup()] });
+    // The provider's sync files the card after the tool looked for it.
+    const listShared = workItems.listShared.bind(workItems);
+    let racing: Awaited<ReturnType<typeof workItems.upsert>> | undefined;
+    vi.spyOn(workItems, 'listShared').mockImplementation(async (...args) => {
+      const cards = await listShared(...args);
+      racing = await workItems.upsert({
+        orgId: 'org-1',
+        userId: 'someone-else',
+        factoryProjectId: 'project-1',
+        input: {
+          title: 'Synced title',
+          description: 'Synced description',
+          stages: ['intake'],
+          externalSource: githubSource,
+          metadata: { githubRepositoryId: 2, githubIssueNumber: 12, state: 'open' },
+        },
+      });
+      return cards;
+    });
+
+    const result = await run<{ id: string; alreadyTracked?: boolean }>('factory_create_work_item', {
+      issue: githubIssueUrl,
+      title: 'My title',
+      description: 'My description',
+    });
+
+    expect(result).toMatchObject({ id: racing!.item.id, alreadyTracked: true });
+    expect(await workItems.getForProject('org-1', 'project-1', racing!.item.id)).toMatchObject({
+      title: 'Synced title',
+      description: 'Synced description',
+    });
+    expect(await linkedCards(workItems, 'github')).toHaveLength(1);
+  });
+
+  it('refuses a card another workspace’s issue was filed under since the check', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [linearLookup()] });
+    const listShared = workItems.listShared.bind(workItems);
+    let racing: Awaited<ReturnType<typeof workItems.upsert>> | undefined;
+    vi.spyOn(workItems, 'listShared').mockImplementation(async (...args) => {
+      const cards = await listShared(...args);
+      racing ??= await workItems.upsert({
+        orgId: 'org-1',
+        userId: 'someone-else',
+        factoryProjectId: 'project-1',
+        input: {
+          title: 'ENG-42: Another workspace',
+          stages: ['intake'],
+          externalSource: { integrationId: 'linear', type: 'issue', externalId: 'linear:ENG-42' },
+          metadata: { linearIssueId: 'issue-elsewhere' },
+        },
+      });
+      return cards;
+    });
+
+    await expect(run('factory_create_work_item', { issue: 'ENG-42' })).rejects.toThrow(
+      /already tracks a different Linear issue with key ENG-42/,
+    );
+    expect(await linkedCards(workItems, 'linear')).toMatchObject([
+      { id: racing!.item.id, title: 'ENG-42: Another workspace' },
+    ]);
+  });
+
+  it('takes the title, description and repository the person gives over the issue’s', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [linearLookup()] });
+    const created = await run<{ id: string }>('factory_create_work_item', {
+      issue: 'issue-1',
+      title: 'Stop duplicate Linear cards',
+      description: 'Match the card by issue id.',
+      repository: 'mastra-ai/platform',
+    });
+    const item = await workItems.getForProject('org-1', 'project-1', created.id);
+    expect(item).toMatchObject({
+      title: 'Stop duplicate Linear cards',
+      description: 'Match the card by issue id.',
+      metadata: expect.objectContaining({ repository: 'mastra-ai/platform' }),
+      externalSource: expect.objectContaining({ externalId: 'linear:ENG-42' }),
+    });
+  });
+
+  it('refuses an issue it cannot link, and files nothing', async () => {
+    const cases: Array<[IntakeItemLookup[], string, RegExp]> = [
+      [
+        [linearLookup(), githubLookup()],
+        'https://acme.atlassian.net/browse/ABC-1',
+        /isn.t an issue this Factory can link/,
+      ],
+      [[], 'ENG-42', /isn.t an issue this Factory can link/],
+      [[linearLookup()], 'ENG-404', /Couldn.t find ENG-404/],
+      // The same key in another workspace is another issue.
+      [[linearLookup()], 'https://linear.app/other/issue/ENG-42', /Couldn.t find/],
+      [[linearLookup({ connected: false })], 'ENG-42', /isn.t connected to/],
+      [[{ lookup: async () => ({ status: 'not_linked' }) }], githubIssueUrl, /isn.t connected to/],
+      [
+        [
+          linearLookup({
+            getIssue: async () => {
+              throw new LinearIssueAmbiguousError();
+            },
+          }),
+        ],
+        'ENG-42',
+        /ENG-42 exists in more than one connected Linear workspace/,
+      ],
+      [
+        [githubLookup({ kind: 'pull-request' })],
+        'https://github.com/mastra-ai/mastra/pull/12',
+        /is a pull request. Link an issue/,
+      ],
+      [
+        [linearLookup({ getIssue: () => Promise.reject(new Error('token revoked')) })],
+        'ENG-42',
+        /Couldn.t read ENG-42: token revoked/,
+      ],
+    ];
+    for (const [intakeLookups, issue, error] of cases) {
+      const { run, workItems } = await setup({ intakeLookups });
+      await expect(run('factory_create_work_item', { issue })).rejects.toThrow(error);
+      expect(await workItems.list({ orgId: 'org-1', factoryProjectId: 'project-1' })).toEqual([]);
+    }
+  });
+
+  it('still needs a title and description without an issue', async () => {
+    const { run, tools } = await setup({ intakeLookups: [linearLookup()] });
+    await expect(run('factory_create_work_item', { title: 'Only a title' })).resolves.toMatchObject({
+      error: true,
+      message: expect.stringMatching(/Give a title and description, or an issue/),
+    });
+    const schema = (
+      tools.factory_create_work_item as unknown as { inputSchema: { safeParse(input: unknown): { success: boolean } } }
+    ).inputSchema;
+    expect(schema.safeParse({ description: 'x' }).success).toBe(false);
+    expect(schema.safeParse({ issue: 'ENG-42' }).success).toBe(true);
   });
 });
 

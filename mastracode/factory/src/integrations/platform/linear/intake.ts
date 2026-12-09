@@ -41,6 +41,7 @@ import type {
   LinearIssueTarget,
   LinearGraphqlWorkflowState,
 } from '../../linear/graphql.js';
+import { LinearIssueAmbiguousError } from '../../linear/issue-card.js';
 import type { LinearWorkspaceListingError } from '../../linear/routes.js';
 import { PlatformConnectionNotConnectedError } from '../foundation/connect-binding.js';
 import type { PlatformConnection } from '../foundation/connect-binding.js';
@@ -350,9 +351,22 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     return { transport: this.#transport(workspace), id: issue.id, teamId: issue.team.id };
   }
 
-  async getIssue({ connection, sourceId, issueId }: GetIntakeIssueInput): Promise<IntakeIssueDetail | null> {
+  async getIssue({
+    connection,
+    sourceId,
+    issueId,
+    workspaceUrlKey,
+    requireDisambiguation,
+  }: GetIntakeIssueInput): Promise<IntakeIssueDetail | null> {
     requireLinearConnection(connection);
-    const located = await this.#findIssue(sourceId, issueId);
+    const located = await this.#findIssue(
+      sourceId,
+      issueId,
+      undefined,
+      undefined,
+      requireDisambiguation === true && workspaceUrlKey === undefined ? 'when-several-match' : false,
+      workspaceUrlKey,
+    );
     if (!located) return null;
     const comments = await this.#loadComments(located);
     return parseIssueDetail(located.issue, comments, located.workspace.linearWorkspaceId);
@@ -668,7 +682,13 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     issueId: string,
     sourceIds?: string[],
     routedSourceIds?: string[],
-    requireDisambiguation = false,
+    /**
+     * For an unscoped key (not a UUID) across several workspaces: `true` refuses before reading,
+     * `'when-several-match'` reads every workspace and refuses only when more than one holds the key.
+     */
+    requireDisambiguation: boolean | 'when-several-match' = false,
+    /** Search only the connected workspace with this URL key (from a linear.app link). */
+    workspaceUrlKey?: string,
   ): Promise<LocatedIssue | null> {
     const scopedSourceIds = sourceIds ?? (sourceId ? [sourceId] : undefined);
     const scopedSources = scopedSourceIds?.map(sourceKey => ({ sourceKey, source: parseSourceId(sourceKey) }));
@@ -678,12 +698,28 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     const inventory = await this.inventory();
     const workspaces = inventory.workspaces;
     if (requireDisambiguation && !scopedSources && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(issueId)) {
+      if (requireDisambiguation === 'when-several-match') {
+        const found: LocatedIssue[] = [];
+        for (const workspace of workspaces) {
+          const issue = await getIssue(this.#transport(workspace), issueId, { commentsFirst: COMMENT_PAGE_SIZE });
+          if (issue) found.push({ workspace, issue });
+        }
+        if (found.length > 1) throw new LinearIssueAmbiguousError();
+        if (found[0]) return found[0];
+        // Not found anywhere reachable is not gone while a workspace is out of reach.
+        this.#assertEveryWorkspaceReachable(issueId, inventory, unreachable);
+        return null;
+      }
       if (workspaces.length > 1) {
-        throw new Error(
-          'Use the issue UUID or pass a sourceId from linear_list_projects to identify the Linear workspace.',
-        );
+        throw new LinearIssueAmbiguousError();
       }
       this.#assertEveryWorkspaceReachable(issueId, inventory, unreachable);
+    }
+    if (workspaceUrlKey !== undefined) {
+      const named = workspaces.find(workspace => workspace.urlKey?.toLowerCase() === workspaceUrlKey.toLowerCase());
+      if (!named) return null;
+      const issue = await getIssue(this.#transport(named), issueId, { commentsFirst: COMMENT_PAGE_SIZE });
+      return issue ? { workspace: named, issue } : null;
     }
     const workspaceIds = routedSourceIds
       ? [...new Set(routedSourceIds.map(sourceKey => parseSourceId(sourceKey).workspaceId))]

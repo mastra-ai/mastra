@@ -1981,6 +1981,8 @@ export interface ReconcileIssueState {
   author?: string;
   createdAt?: string;
   updatedAt?: string;
+  /** The issue body, when read for a card filed by hand. */
+  body?: string;
 }
 
 export type GithubIssueFetcher = (input: {

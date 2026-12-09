@@ -1498,6 +1498,7 @@ export class GithubIntegration implements FactoryIntegration {
           .map(label => (typeof label === 'string' ? label : label.name))
           .filter((name): name is string => Boolean(name)),
         ...(issue.user?.login ? { author: issue.user.login } : {}),
+        ...(issue.body ? { body: issue.body } : {}),
         createdAt: issue.created_at,
         updatedAt: issue.updated_at,
       };

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { GitLabIssue, GitLabMergeRequest } from './api.js';
 import { gitlabIntakeLookup } from './intake-lookup.js';
+import { encodeIssueReference } from './integration.js';
 
 async function setup() {
   const seed = await createFactoryStorageForTests();
@@ -49,6 +50,7 @@ async function setup() {
     title: 'Crash on start',
     state: 'opened',
     web_url: 'https://gitlab.example.com/acme/platform/api/-/issues/3',
+    description: 'It crashes.',
     author: { id: 1, username: 'outsider', name: 'Outsider' },
     assignees: [{ id: 2, username: 'ana', name: 'Ana' }],
     labels: ['bug'],
@@ -80,7 +82,8 @@ async function setup() {
       throw new Error('404 Not Found');
     },
     // Direct-token mode answers only to its own connection id, not the one the link stored.
-    resolveConnection: async (stored, host) => (stored === 'conn-1' && host === 'gitlab.example.com' ? 'direct-1' : stored),
+    resolveConnection: async (stored, host) =>
+      stored === 'conn-1' && host === 'gitlab.example.com' ? 'direct-1' : stored,
     getProjectMemberAccessLevel: async (connectionId, projectId, username) => {
       reads.push(`access ${connectionId} ${projectId} ${username}`);
       return username === 'maintainer' ? 30 : 10;
@@ -139,5 +142,23 @@ describe('gitlabIntakeLookup', () => {
     if (result) expect(found).toMatchObject(result);
     else expect(found).toBeUndefined();
     if (reads) expect(seeded.reads).toEqual(reads);
+  });
+
+  it('returns the card GitLab intake would file', async () => {
+    const seeded = await setup();
+    const found = await seeded.lookup.lookup(seeded.scope, `${host}/acme/platform/api/-/issues/3`);
+    expect(found).toMatchObject({
+      status: 'found',
+      kind: 'issue',
+      filing: {
+        description: 'It crashes.',
+        externalSource: {
+          integrationId: 'gitlab',
+          type: 'issue',
+          externalId: encodeIssueReference({ host: 'gitlab.example.com', projectId: '55', issueIid: 3 }),
+        },
+        metadata: { gitlabHost: 'gitlab.example.com', gitlabProjectId: 55, gitlabIssueIid: 3, state: 'open' },
+      },
+    });
   });
 });

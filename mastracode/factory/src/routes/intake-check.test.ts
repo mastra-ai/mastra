@@ -83,6 +83,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
           title: pullRequest ? 'Fresh pull request' : 'Fresh issue',
           url,
           facts: { 'item.labels': ['docs'], 'source.kind': pullRequest ? 'pull_request' : 'issue' },
+          kind: pullRequest ? 'pull-request' : 'issue',
+          filing: {
+            description: null,
+            externalSource: { integrationId: 'github', type: pullRequest ? 'pull-request' : 'issue', externalId: url },
+            metadata: {},
+          },
         };
       },
     };

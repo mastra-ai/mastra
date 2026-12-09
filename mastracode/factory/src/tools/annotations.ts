@@ -19,7 +19,8 @@ export const FACTORY_TOOL_ANNOTATIONS: Record<string, ToolAnnotations> = {
   factory_inspect_work_item: { ...read, title: 'Inspect a work item' },
   factory_list_attention: { ...read, title: 'List items that need attention' },
   factory_list_audit_events: { ...read, title: 'List audit events' },
-  factory_create_work_item: { ...additive, title: 'Create a work item' },
+  // It can read the linked issue from GitHub, GitLab or Linear.
+  factory_create_work_item: { ...additive, openWorldHint: true, title: 'Create a work item' },
   factory_update_work_item: { ...changes, title: 'Update a work item' },
   factory_transition_work_item: { ...changes, title: 'Move a work item to another stage' },
   factory_retry_decision: { ...additive, title: 'Retry a failed decision' },

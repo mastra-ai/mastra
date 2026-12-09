@@ -1830,6 +1830,8 @@ export class MastraFactory {
       },
       messaging: factoryMessaging,
       liveSessions: () => liveSessions,
+      // Each lookup checks its own repository link or connection, so a card links only what the project can read.
+      intakeLookups: integrations.flatMap(integration => (integration.intakeLookup ? [integration.intakeLookup] : [])),
     };
     // Proactive environment builds exist only when the sandbox can build
     // templates on its own; the workflow is registered on the host's Mastra

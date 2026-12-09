@@ -1,5 +1,6 @@
 import type { FactoryLinearEventName, FactoryLinearRuleContext, FactoryRuleHandler } from '@internal/factory-contract';
 import { closedByRoutes } from '../../rules/event-rules.js';
+import { linearIssueCardMetadata, linearIssueCardTitle, linearIssueSourceKey } from './issue-card.js';
 
 export type LinearEventRules = Readonly<
   Record<FactoryLinearEventName, FactoryRuleHandler<FactoryLinearRuleContext> | null>
@@ -13,25 +14,11 @@ function linearIssueObserved(context: FactoryLinearRuleContext) {
     // Filed on the default board's first phase; the project's intake routes place it from there.
     board: context.intake.board,
     source: 'linear-issue',
-    sourceKey: `linear:${context.issue.identifier}`,
-    title: `${context.issue.identifier}: ${context.issue.title}`,
+    sourceKey: linearIssueSourceKey(context.issue.identifier),
+    title: linearIssueCardTitle(context.issue),
     url: context.issue.url,
     stage: context.intake.initialPhase,
-    metadata: {
-      linearIssueId: context.issue.id,
-      ...(context.issue.projectId ? { linearProjectId: context.issue.projectId } : {}),
-      identifier: context.issue.identifier,
-      sourceCreatedAt: context.issue.createdAt,
-      linearState: context.issue.state,
-      linearStateType: context.issue.stateType,
-      linearPriority: context.issue.priorityLabel,
-      linearAssignee: context.issue.assignee,
-      linearCreator: context.issue.creator,
-      linearTeam: context.issue.team,
-      labels: [...context.issue.labels] as string[],
-      ...(context.issue.assignee ? { assignee: context.issue.assignee } : {}),
-      ...(context.issue.creator ? { creator: context.issue.creator, author: context.issue.creator } : {}),
-    },
+    metadata: linearIssueCardMetadata(context.issue),
   } as const;
 }
 
