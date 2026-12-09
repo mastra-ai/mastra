@@ -127,10 +127,10 @@ const DEFAULT_SERVER_CONNECT_TIMEOUT_MSEC = 3000;
 
 /**
  * Total ceiling for a progress-tracked tool call when the caller does not set
- * `progressMaxTotalTimeout`. It is never shorter than the per-request timeout, so enabling
+ * `progressTracking.maxDuration`. It is never shorter than the per-request timeout, so enabling
  * progress tracking cannot make a call time out sooner than it does today.
  */
-const DEFAULT_PROGRESS_MAX_TOTAL_TIMEOUT_MSEC = 5 * 60_000;
+const DEFAULT_PROGRESS_MAX_DURATION_MSEC = 5 * 60_000;
 
 /** Largest delay `setTimeout` accepts; a bigger deadline would fire immediately. */
 const MAX_TIMER_MSEC = 2_147_483_647;
@@ -143,13 +143,13 @@ type TrackedDeadline = {
   dispose: () => void;
 };
 
-function resolveProgressMaxTotalTimeout(configured: number | undefined, timeout: number): number {
+function resolveProgressMaxDuration(configured: number | undefined, timeout: number): number {
   if (configured === undefined) {
-    return Math.min(MAX_TIMER_MSEC, Math.max(DEFAULT_PROGRESS_MAX_TOTAL_TIMEOUT_MSEC, timeout));
+    return Math.min(MAX_TIMER_MSEC, Math.max(DEFAULT_PROGRESS_MAX_DURATION_MSEC, timeout));
   }
   if (!Number.isInteger(configured) || configured <= 0 || configured > MAX_TIMER_MSEC) {
     throw new Error(
-      `progressMaxTotalTimeout must be a positive integer no greater than ${MAX_TIMER_MSEC}, got ${String(configured)}`,
+      `progressTracking.maxDuration must be a positive integer no greater than ${MAX_TIMER_MSEC}, got ${String(configured)}`,
     );
   }
   return configured;
@@ -554,7 +554,7 @@ export class InternalMastraMCPClient extends MastraBase {
   private logHandler?: LogHandler;
   private readonly serverLogLevel?: LoggingLevel;
   private enableProgressTracking: boolean;
-  private readonly progressMaxTotalTimeout: number;
+  private readonly progressMaxDuration: number;
   private progressHandler?: ProgressHandler;
   private serverConfig: MastraMCPServerDefinition;
   private transport?: Transport;
@@ -628,8 +628,9 @@ export class InternalMastraMCPClient extends MastraBase {
     this.serverLogLevel =
       (server.enableServerLogs ?? true) ? (server.serverLogLevel ?? DEFAULT_SERVER_LOG_LEVEL) : undefined;
     this.serverConfig = server;
-    this.enableProgressTracking = !!server.enableProgressTracking;
-    this.progressMaxTotalTimeout = resolveProgressMaxTotalTimeout(server.progressMaxTotalTimeout, timeout);
+    const progressTracking = server.progressTracking ?? (server.enableProgressTracking ? {} : undefined);
+    this.enableProgressTracking = progressTracking !== undefined;
+    this.progressMaxDuration = resolveProgressMaxDuration(progressTracking?.maxDuration, timeout);
     this.requireToolApproval = server.requireToolApproval;
     this.onToolError = server.onToolError ?? 'throw';
     this.jsonSchemaValidator = server.jsonSchemaValidator;
@@ -661,7 +662,7 @@ export class InternalMastraMCPClient extends MastraBase {
       this.client.setRequestHandler('elicitation/create', async (request, ctx) => {
         this.log('debug', `Answering input request '${String(ctx.mcpReq.id)}'`);
         // Time spent answering (often a person) is not request time, so it doesn't count toward
-        // the tracked call's progressMaxTotalTimeout. Only input rounds the SDK drives from an
+        // the tracked call's progressTracking.maxDuration. Only input rounds the SDK drives from an
         // `input_required` result run inside the call; a mid-call request from an older server
         // carries nothing that links it to the call, so there's no deadline to pause.
         const resume = this.trackedDeadlineStore.getStore()?.pause();
@@ -1658,7 +1659,7 @@ export class InternalMastraMCPClient extends MastraBase {
    */
   private trackedRequestSignal(callerSignal: AbortSignal | undefined): TrackedDeadline {
     const controller = new AbortController();
-    let remaining = this.progressMaxTotalTimeout;
+    let remaining = this.progressMaxDuration;
     let startedAt = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pauses = 0;
@@ -1668,7 +1669,7 @@ export class InternalMastraMCPClient extends MastraBase {
       timer = setTimeout(() => {
         controller.abort(
           new DOMException(
-            `MCP request exceeded progressMaxTotalTimeout (${this.progressMaxTotalTimeout} ms)`,
+            `MCP request exceeded progressTracking.maxDuration (${this.progressMaxDuration} ms)`,
             'TimeoutError',
           ),
         );

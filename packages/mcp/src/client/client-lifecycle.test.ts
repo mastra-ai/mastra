@@ -175,7 +175,7 @@ describe('InternalMastraMCPClient - input rounds', () => {
     expect(journal.rounds).toEqual(['start', 'address', 'confirm']);
   });
 
-  it('does not count time spent answering input rounds toward progressMaxTotalTimeout', async () => {
+  it('does not count time spent answering input rounds toward progressTracking.maxDuration', async () => {
     const inputRequests: MCPInputRequestHandler = async ({ params }) => {
       if (params.mode === 'url') return { action: 'decline' };
       // A person answering each round takes longer than the per-request timeout, and both
@@ -186,7 +186,7 @@ describe('InternalMastraMCPClient - input rounds', () => {
     };
     client = new InternalMastraMCPClient({
       name: 'slow-rounds',
-      server: { url: served.url, inputRequests, enableProgressTracking: true, progressMaxTotalTimeout: 1500 },
+      server: { url: served.url, inputRequests, progressTracking: { maxDuration: 1500 } },
       timeout: 800,
     });
     await client.connect();

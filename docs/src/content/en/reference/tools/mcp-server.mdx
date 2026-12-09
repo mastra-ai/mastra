@@ -1209,7 +1209,7 @@ execute: async ({ location }, context) => {
 
 ## Progress notifications
 
-Long-running tools can report progress to the calling client with `notifications/progress`. Progress is only sent when the caller requested progress tracking by including a `progressToken` in the request's `_meta` (the Mastra `MCPClient` does this when `enableProgressTracking` is set). When no token was sent, `context.mcp.progress()` is a no-op.
+Long-running tools can report progress to the calling client with `notifications/progress`. Progress is only sent when the caller requested progress tracking by including a `progressToken` in the request's `_meta` (the Mastra `MCPClient` does this when `progressTracking` is set). When no token was sent, `context.mcp.progress()` is a no-op.
 
 ### `context.mcp.progress()`
 

@@ -2322,7 +2322,7 @@ describe('MastraMCPClient - Progress Tests', () => {
       name: 'progress-keepalive-client',
       server: {
         url: testServer.baseUrl,
-        enableProgressTracking: true,
+        progressTracking: {},
       },
       timeout: 300,
     });
@@ -2354,7 +2354,7 @@ describe('MastraMCPClient - Progress Tests', () => {
       name: 'progress-keepalive-unsubscribed-client',
       server: {
         url: testServer.baseUrl,
-        enableProgressTracking: true,
+        progressTracking: {},
       },
       timeout: 300,
     });
@@ -2367,10 +2367,48 @@ describe('MastraMCPClient - Progress Tests', () => {
     expect(result).toMatchObject({ content: [{ type: 'text', text: 'done:job' }] });
   });
 
+  it('keeps a long call alive with the deprecated enableProgressTracking option', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-keepalive-legacy-client',
+      server: { url: testServer.baseUrl, enableProgressTracking: true },
+      timeout: 300,
+    });
+
+    await client.connect();
+    const tools = await client.tools();
+    const result = await tools['slowJob']?.execute?.({ durationMs: 900, intervalMs: 100 });
+
+    expect(result).toMatchObject({ content: [{ type: 'text', text: 'done:job' }] });
+  });
+
+  it('lets progressTracking win over enableProgressTracking: false', async () => {
+    client = new InternalMastraMCPClient({
+      name: 'progress-precedence-client',
+      server: { url: testServer.baseUrl, enableProgressTracking: false, progressTracking: {} },
+      timeout: 300,
+    });
+
+    await client.connect();
+    const tools = await client.tools();
+    const result = await tools['slowJob']?.execute?.({ durationMs: 900, intervalMs: 100 });
+
+    expect(result).toMatchObject({ content: [{ type: 'text', text: 'done:job' }] });
+  });
+
+  it('rejects an invalid progressTracking.maxDuration', () => {
+    expect(
+      () =>
+        new InternalMastraMCPClient({
+          name: 'progress-invalid-client',
+          server: { url: testServer.baseUrl, progressTracking: { maxDuration: 0 } },
+        }),
+    ).toThrow(/progressTracking\.maxDuration must be a positive integer/);
+  });
+
   it('still times out a tracked call that reports no progress', async () => {
     client = new InternalMastraMCPClient({
       name: 'progress-stalled-client',
-      server: { url: testServer.baseUrl, enableProgressTracking: true },
+      server: { url: testServer.baseUrl, progressTracking: {} },
       timeout: 400,
     });
 
@@ -2397,13 +2435,12 @@ describe('MastraMCPClient - Progress Tests', () => {
     expect(Date.now() - startedAt).toBeLessThan(2000);
   });
 
-  it('stops a progressing call at progressMaxTotalTimeout', async () => {
+  it('stops a progressing call at progressTracking.maxDuration', async () => {
     client = new InternalMastraMCPClient({
       name: 'progress-deadline-client',
       server: {
         url: testServer.baseUrl,
-        enableProgressTracking: true,
-        progressMaxTotalTimeout: 700,
+        progressTracking: { maxDuration: 700 },
       },
       timeout: 400,
     });
@@ -2413,7 +2450,7 @@ describe('MastraMCPClient - Progress Tests', () => {
     const startedAt = Date.now();
 
     await expect(tools['slowJob']?.execute?.({ durationMs: 5000, intervalMs: 50, label: 'deadline' })).rejects.toThrow(
-      /progressMaxTotalTimeout/,
+      /progressTracking\.maxDuration/,
     );
     const elapsed = Date.now() - startedAt;
     expect(elapsed).toBeGreaterThanOrEqual(600);
@@ -2426,7 +2463,7 @@ describe('MastraMCPClient - Progress Tests', () => {
   it('cancels a progressing call when the caller aborts', async () => {
     client = new InternalMastraMCPClient({
       name: 'progress-caller-abort-client',
-      server: { url: testServer.baseUrl, enableProgressTracking: true },
+      server: { url: testServer.baseUrl, progressTracking: {} },
       timeout: 400,
     });
 
@@ -2452,7 +2489,7 @@ describe('MastraMCPClient - Progress Tests', () => {
 
     client = new InternalMastraMCPClient({
       name: 'progress-overlap-client',
-      server: { url: baseUrl, enableProgressTracking: true },
+      server: { url: baseUrl, progressTracking: {} },
       timeout: 400,
     });
 
