@@ -151,10 +151,12 @@ export class SessionRetirementCoordinator {
   async restartSessionSandbox(input: RecreateSessionSandboxInput): Promise<'restarted' | 'not-found' | 'not-here'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return 'not-found';
+    // No VM yet: a held instance would provision one rather than restart it.
+    if (!session.sandboxId) return 'not-here';
     const held = peekSessionSandbox(session.id)?.sandbox;
     const sandbox: WorkspaceSandbox | undefined =
       held ??
-      (session.sandboxId && this.#sandbox
+      (this.#sandbox
         ? this.#sandbox.create(
             { sessionId: session.id, sandboxId: session.sandboxId, getRepositoryAccess: undefined },
             {},

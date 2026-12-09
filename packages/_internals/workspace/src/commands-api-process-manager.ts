@@ -112,6 +112,11 @@ export class CommandsApiProcessHandle extends ProcessHandle {
   readonly pid: string;
   /** The exit code `wait()` saw, for a handle that doesn't update its own. */
   private waitedExitCode?: number;
+  /** Settles `wait()` when a sandbox restart stopped the process, since its stream never will. */
+  private markRestarted?: () => void;
+  private readonly restarted = new Promise<{ exitCode: number }>(resolve => {
+    this.markRestarted = () => resolve({ exitCode: 1 });
+  });
   constructor(
     protected inner: CommandsApiHandle,
     protected readonly manager: CommandsApiProcessManager<any>,
@@ -135,7 +140,7 @@ export class CommandsApiProcessHandle extends ProcessHandle {
 
   async wait(): Promise<CommandResult> {
     try {
-      const result = await this.waitForExit();
+      const result = await Promise.race([this.waitForExit(), this.restarted]);
       this.waitedExitCode = result.exitCode;
       return {
         success: result.exitCode === 0,
@@ -190,6 +195,7 @@ export class CommandsApiProcessHandle extends ProcessHandle {
     if (this.exitCode !== undefined) return;
     this.waitedExitCode = 1;
     this.emitStderr(`${this.stderr && !this.stderr.endsWith('\n') ? '\n' : ''}${SANDBOX_RESTARTED}\n`);
+    this.markRestarted?.();
     this.notifyExited();
   }
 

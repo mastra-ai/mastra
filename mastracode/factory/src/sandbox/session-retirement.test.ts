@@ -1134,6 +1134,18 @@ describe('SessionRetirementCoordinator.restartSessionSandbox', () => {
     await expect(restart(coordinator, storage, session.sessionId)).rejects.toMatchObject({ status: 410 });
   });
 
+  it("doesn't start a VM for a session that has none yet, even with a held instance", async () => {
+    const storage = new SourceControlStorageInMemory();
+    seedRepositoryLink(storage);
+    const session = await seedSession(storage);
+    const sandbox = new RestartableVmSandbox({ vmId: 'vm-new' });
+    getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+    const coordinator = new SessionRetirementCoordinator({ invalidateSession: vi.fn() });
+
+    await expect(restart(coordinator, storage, session.sessionId)).resolves.toBe('not-here');
+    expect(sandbox.restarted).toEqual([]);
+  });
+
   it("is not-here without an instance that can restart, and not-found for another org's session", async () => {
     const storage = new SourceControlStorageInMemory();
     const session = await seedStartedSession(storage);
