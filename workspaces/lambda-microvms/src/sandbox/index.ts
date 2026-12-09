@@ -273,9 +273,9 @@ const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : S
  * Suspends and terminates in flight, by VM, in this process: a second `stop()` or `destroy()` of the same VM (from
  * another sandbox instance on the same id, or `_reset()`) joins the first rather than racing it.
  */
-const transitions = new Map<string, Promise<void>>();
-function once(key: string, fn: () => Promise<void>): Promise<void> {
-  let p = transitions.get(key);
+const transitions = new Map<string, Promise<unknown>>();
+function once<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  let p = transitions.get(key) as Promise<T> | undefined;
   if (!p) {
     p = fn().finally(() => transitions.delete(key));
     transitions.set(key, p);
@@ -1039,19 +1039,20 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * SuspendMicrovm, once per VM at a time. A VM already suspending, suspended or ending needs nothing; one still
    * starting is waited for; a ConflictException (another transition under way) is waited out by AWS's state.
    */
-  private suspend(microvmId: string): Promise<void> {
+  /** Suspend the VM; resolves with the state it was found in when it wasn't running (TERMINATED: already gone). */
+  private suspend(microvmId: string): Promise<string | undefined> {
     return once(`suspend:${microvmId}`, async () => {
       const deadline = Date.now() + TRANSITION_WAIT_MS;
       for (;;) {
         const { state } = await this.describe(microvmId);
-        if (state !== 'RUNNING' && state !== 'PENDING') return;
+        if (state !== 'RUNNING' && state !== 'PENDING') return state;
         if (state === 'RUNNING') {
           try {
             await this.client.send(new SuspendMicrovmCommand({ microvmIdentifier: microvmId }));
-            return;
+            return undefined;
           } catch (e) {
             const name = errorName(e);
-            if (name === 'ResourceNotFoundException') return;
+            if (name === 'ResourceNotFoundException') return 'TERMINATED';
             if (name !== 'ConflictException') throw e;
           }
         }
@@ -1096,7 +1097,12 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     this.processes.pauseReaders();
     if (!record) return;
     try {
-      await this.suspend(record.microvmId);
+      const found = await this.suspend(record.microvmId);
+      // Already gone: its handles end (137), and it is forgotten. A suspended one keeps them paused for the next start.
+      if (found === 'TERMINATED' || found === 'TERMINATING') {
+        this.processes.vmEnded(record.microvmId, 'the VM had ended when the sandbox stopped');
+        await this.registry.delete(this.id, record.microvmId).catch(() => {});
+      }
     } catch (e) {
       // Still running after a suspend that failed: the sandbox carries on with it, and its handles read on. GetMicrovm is
       // tried a few times (it never resumes the VM), so one failed read doesn't leave the handles paused.

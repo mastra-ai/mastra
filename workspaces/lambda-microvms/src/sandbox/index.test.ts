@@ -1189,6 +1189,17 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
   }, 15_000);
 
+  it('ends the handles when stop() finds the VM already ended, rather than leave them paused', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 30');
+    // AWS ends the VM just as the sandbox stops: stop() pauses the readers before any of them sees the end.
+    aws.endOnItsOwn('mvm-1');
+    await sandbox.stop();
+    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 5_000, 'stuck'))]);
+    expect(r).toMatchObject({ exitCode: 137 });
+    expect(await registry.get('sandbox-1')).toBeUndefined();
+  }, 10_000);
+
   it('ends the handles when the VM turns out to have ended after a failed suspend', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 30');
