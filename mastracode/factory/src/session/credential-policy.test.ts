@@ -162,11 +162,16 @@ afterEach(() => {
 
 /**
  * A second preparation of the same context object reuses its policy for 15 s (each model
- * invocation prepares a copy and always looks it up). Moves the clock past that window.
+ * invocation prepares a copy and always looks it up). Call before the first preparation; the
+ * window runs on the monotonic clock, the credential snapshot's age on the wall clock.
  */
+function useReuseClock() {
+  vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+}
+
+/** Moves both clocks past the reuse window. */
 function afterPolicyReuseWindow() {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(Date.now() + 15_000);
+  vi.advanceTimersByTime(15_000);
 }
 
 describe('trusted Factory credential policy', () => {
@@ -221,6 +226,7 @@ describe('trusted Factory credential policy', () => {
 
   it('refreshes reused contexts after both directions of a scope change', async () => {
     const { seed, project, context } = await setup();
+    useReuseClock();
     const ctx = context();
     for (const [modelScope, key] of [
       ['factory', 'org-key'],
@@ -238,6 +244,7 @@ describe('trusted Factory credential policy', () => {
   it('invalidates prior policy and refuses execution on project read failure or deletion', async () => {
     const { seed, project, context } = await setup();
     await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });
+    useReuseClock();
     const ctx = context();
     await prepareCredentialTenant(ctx);
     afterPolicyReuseWindow();
@@ -281,6 +288,7 @@ describe('trusted Factory credential policy', () => {
 
   it('refuses orphaned Factory sessions instead of falling back to the sender', async () => {
     const { sourceControl, sourceSession, project, context } = await setup();
+    useReuseClock();
     const ctx = context();
     await prepareCredentialTenant(ctx);
     const stored = await sourceControl.sessions.getBySessionId(sourceSession.sessionId);
@@ -751,6 +759,7 @@ describe('trusted Factory credential policy', () => {
 
   it('resolves unattended wake identity from the durable session before binding fresh execution policy', async () => {
     const { seed, project, sourceSession, deps } = await setup();
+    useReuseClock();
     const wake = new RequestContext();
     await expect(
       prepareSessionRunContext(wake, sourceSession.sessionId, { sessions: deps.sourceControl }),

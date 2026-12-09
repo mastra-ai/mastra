@@ -156,6 +156,11 @@ export interface CredentialStore {
   allowsDeploymentCredentials?(provider: string): boolean;
   /** Refresh any cached view (no-op for sources that are always fresh). */
   reload(): void;
+  /**
+   * Bring a cached view up to date when it is older than the store's own bound, and wait for it.
+   * Resolves without I/O while the view is fresh. Optional: stores with no cache omit it.
+   */
+  ensureFresh?(): Promise<void>;
   /** Credential in the provider's main slot (`anthropic`, `openai-codex`, …). */
   get(provider: string): AuthCredential | undefined;
   /** Dedicated stored API key for a provider, if any. */

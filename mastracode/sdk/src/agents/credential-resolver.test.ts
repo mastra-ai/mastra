@@ -259,25 +259,56 @@ describe('credential store provider registry', () => {
     });
 
     it('looks the policy up again once the reuse window has passed', async () => {
-      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.useFakeTimers({ toFake: ['Date', 'performance'] });
       const { resolver, ctx } = preparedSession();
       await prepareCredentialTenant(ctx);
 
-      vi.setSystemTime(Date.now() + 14_000);
+      vi.advanceTimersByTime(14_000);
       await prepareCredentialTenant(ctx);
       expect(resolver).toHaveBeenCalledTimes(1);
 
-      vi.setSystemTime(Date.now() + 1_000);
+      vi.advanceTimersByTime(1_000);
       await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
+    // The window is measured on the monotonic clock, so a wall clock set back does not extend it.
+    it('looks the policy up again after the window even when the wall clock was set back', async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+
+      vi.setSystemTime(Date.now() - 3_600_000);
+      vi.advanceTimersByTime(15_000);
+      await prepareCredentialTenant(ctx);
+
       expect(resolver).toHaveBeenCalledTimes(2);
     });
 
     it.each([
       ['user', (ctx: RequestContext) => ctx.set('user', { workosId: 'user_2', organizationId: 'org_1' })],
       [
+        "user's organization, changed in place",
+        (ctx: RequestContext) => {
+          (ctx.get('user') as { organizationId: string }).organizationId = 'org_2';
+        },
+      ],
+      [
         'controller session',
         (ctx: RequestContext) =>
           ctx.set('controller', { sessionId: 'session-2', resourceId: 'session-1', threadId: 'thread-1' }),
+      ],
+      [
+        'session, changed in place',
+        (ctx: RequestContext) => {
+          (ctx.get('controller') as { sessionId: string }).sessionId = 'session-2';
+        },
+      ],
+      [
+        'resource, changed in place',
+        (ctx: RequestContext) => {
+          (ctx.get('controller') as { resourceId: string }).resourceId = 'resource-2';
+        },
       ],
       [
         'thread, changed in place',
@@ -313,6 +344,72 @@ describe('credential store provider registry', () => {
       expect(resolver).toHaveBeenCalledTimes(3);
       newer.resolve(tenant);
       await second;
+    });
+
+    // A failed lookup installs a policy with no tenant; a later preparation must try again rather
+    // than keep the failure for the window.
+    it('looks the policy up again after a failed lookup', async () => {
+      const { resolver, ctx } = preparedSession();
+      resolver.mockRejectedValueOnce(new Error('database unavailable'));
+      await expect(prepareCredentialTenant(ctx)).rejects.toThrow('database unavailable');
+
+      await prepareCredentialTenant(ctx);
+
+      expect(resolver).toHaveBeenCalledTimes(2);
+      expect(resolveTenantFromRequestContext(ctx)).toEqual(tenant);
+    });
+
+    // A derived context (a subagent's, or memory's own) resolves against the parent that holds the
+    // session, so the parent's principal is what a reuse must still match.
+    it("looks a derived context's policy up again after its parent's principal changed", async () => {
+      const { resolver, ctx: parent } = preparedSession();
+      await prepareCredentialTenant(parent);
+      const child = new RequestContext(parent.entries());
+      child.set('controller', { resourceId: '', threadId: null });
+      await prepareCredentialTenant(child);
+      await prepareCredentialTenant(child);
+      expect(resolver).toHaveBeenCalledTimes(2);
+
+      parent.set('user', { workosId: 'user_2', organizationId: 'org_1' });
+      await prepareCredentialTenant(child);
+
+      expect(resolver).toHaveBeenCalledTimes(3);
+      expect(resolver).toHaveBeenLastCalledWith(parent);
+    });
+
+    // When the parent no longer holds a session, the derived context becomes its own source, and a
+    // policy resolved against the parent must not stand in for one resolved against it.
+    it('looks the policy up again when a derived context stops resolving against its parent', async () => {
+      const { resolver, ctx: parent } = preparedSession();
+      await prepareCredentialTenant(parent);
+      // Shares the parent's user and controller objects.
+      const child = new RequestContext(parent.entries());
+      await prepareCredentialTenant(child);
+      expect(resolver).toHaveBeenLastCalledWith(parent);
+
+      parent.set('controller', { sessionId: 'session-1', threadId: 'thread-1' });
+      await prepareCredentialTenant(child);
+
+      expect(resolver).toHaveBeenCalledTimes(3);
+      expect(resolver).toHaveBeenLastCalledWith(child);
+    });
+
+    // The lookup a reuse skips also refreshes the tenant's credential snapshot in Factory.
+    it('brings the credential store up to date when it reuses the policy', async () => {
+      const { resolver, ctx } = preparedSession();
+      const ensureFresh = vi.fn(async () => {});
+      setCredentialStoreProvider(() => ({ ...fakeStore({}), ensureFresh }), resolver);
+      await prepareCredentialTenant(ctx);
+      expect(ensureFresh).not.toHaveBeenCalled();
+
+      await prepareCredentialTenant(ctx);
+      expect(ensureFresh).toHaveBeenCalledOnce();
+      expect(resolver).toHaveBeenCalledOnce();
+
+      // A store that cannot refresh leaves the decision to a full preparation.
+      ensureFresh.mockRejectedValueOnce(new Error('storage unavailable'));
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
     });
   });
 

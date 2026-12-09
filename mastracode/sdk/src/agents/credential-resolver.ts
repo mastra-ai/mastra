@@ -45,7 +45,8 @@ let credentialTenantResolver: CredentialTenantResolver | undefined;
 
 /** What a lookup was resolved for, read from its source context when the lookup started. */
 interface PolicyIdentity {
-  user: unknown;
+  principalUserId: unknown;
+  principalOrgId: unknown;
   controller: unknown;
   sessionId: unknown;
   resourceId: unknown;
@@ -55,7 +56,10 @@ interface PolicyIdentity {
 interface TrustedPolicy {
   tenant?: CredentialTenant;
   sourceContext: RequestContext;
-  /** Set once installed: the context object it was installed on, with what it was resolved for. */
+  /**
+   * Set once installed: the context object it was installed on, with what it was resolved for and
+   * when that lookup started, on the monotonic clock so a wall-clock step cannot extend reuse.
+   */
   resolved?: { installedOn: RequestContext; identity: PolicyIdentity; startedAt: number };
 }
 
@@ -66,8 +70,11 @@ function policyIdentity(sourceContext: RequestContext): PolicyIdentity {
   const controller = sourceContext.get('controller') as
     | { sessionId?: unknown; resourceId?: unknown; threadId?: unknown }
     | undefined;
+  // The principal fields the tenant resolver reads, so a `user` entry changed in place is seen too.
+  const principal = resolveAuthenticatedCredentialTenant(sourceContext);
   return {
-    user: sourceContext.get('user'),
+    principalUserId: principal?.userId,
+    principalOrgId: principal?.orgId,
     controller,
     sessionId: controller?.sessionId,
     resourceId: controller?.resourceId,
@@ -127,11 +134,11 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
     inheritedPolicy && sourceController?.resourceId ? inheritedPolicy.sourceContext : requestContext;
   const identity = policyIdentity(sourceContext);
   const order = preparationOrder.get(requestContext) ?? { started: 0, installed: 0 };
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   // Reuse leaves the context untouched, so Agent can keep resolutions made since. Only on the
   // object the policy was installed on: a clone (each model invocation prepares its own) never
-  // reuses, and neither does a context whose identity changed or that a newer preparation is
-  // still resolving for.
+  // reuses, and neither does a context whose identity changed, whose source context changed, or
+  // that a newer preparation is still resolving for.
   const resolved = inheritedPolicy?.resolved;
   if (
     inheritedPolicy?.tenant &&
@@ -141,7 +148,14 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
     startedAt - resolved.startedAt < POLICY_REUSE_MS &&
     sameIdentity(resolved.identity, identity)
   ) {
-    return;
+    try {
+      // A host's tenant lookup may also refresh the tenant's credential snapshot (Factory's does).
+      // This keeps the snapshot as fresh as that lookup would, with no round trip while it is fresh.
+      await credentialStoreProvider?.(inheritedPolicy.tenant)?.ensureFresh?.();
+      return;
+    } catch {
+      // A store that cannot refresh is left to a full preparation, which decides as before.
+    }
   }
   const token = {};
   requestContext.set(CREDENTIAL_POLICY_KEY, token);
