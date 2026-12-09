@@ -30,8 +30,11 @@ export type DeepSeekChatOptions = Omit<DeepSeekLanguageModelChatOptions, 'thinki
   reasoningEffort?: DeepSeekLanguageModelChatOptions['reasoningEffort'] | 'medium' | 'xhigh';
 };
 
-// Alias for consistency
-export type GoogleProviderOptions = GoogleGenerativeAIProviderOptions;
+// Types come from v7 because v6's declarations fail strict consumers without skipLibCheck (TS2411), but the
+// built-in Google provider runs on v6, which rejects 'AUDIO' response modalities.
+export type GoogleProviderOptions = Omit<GoogleGenerativeAIProviderOptions, 'responseModalities'> & {
+  responseModalities?: ('TEXT' | 'IMAGE')[];
+};
 export type OpenAITransport = 'auto' | 'websocket' | 'fetch';
 export type ResponsesWebSocketOptions = {
   /**

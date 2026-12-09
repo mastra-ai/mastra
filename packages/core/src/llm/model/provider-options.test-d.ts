@@ -45,9 +45,8 @@ describe('ProviderOptions type tests', () => {
     expectTypeOf(options.azure?.previousResponseId).toEqualTypeOf<string | null | undefined>();
   });
 
-  // @ai-sdk/google v3 declarations fail strict consumers without skipLibCheck (TS2411 on usageMetadata), and core
-  // ships the declarations its public types reference. The v4 declarations don't have that problem.
-  it('uses @ai-sdk/google v4 types for Google options', () => {
-    expectTypeOf<GoogleProviderOptions>().toEqualTypeOf<GoogleGenerativeAIProviderOptions>();
+  it('accepts only the Google response modalities the built-in provider supports', () => {
+    expectTypeOf<GoogleProviderOptions>().toExtend<GoogleGenerativeAIProviderOptions>();
+    expectTypeOf<GoogleProviderOptions['responseModalities']>().toEqualTypeOf<('TEXT' | 'IMAGE')[] | undefined>();
   });
 });
