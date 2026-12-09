@@ -102,7 +102,7 @@ const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled:
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
 const FACTORY_WORKSPACE_TOOLS = {
   ...createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR),
-  // Sessions get their own `restart_sandbox`, which goes through the session lock and keeps the session's records right.
+  // Sessions get their own `restart_sandbox`, whose recreate also clears the session's stored sandbox records.
   [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { enabled: false },
 };
 const bundleDirectory = dirname(fileURLToPath(import.meta.url));

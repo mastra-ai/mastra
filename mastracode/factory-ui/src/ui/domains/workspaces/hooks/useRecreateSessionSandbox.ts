@@ -25,7 +25,7 @@ export function useRecreateSessionSandbox(
       recreate ? recreateSessionSandbox(baseUrl, sessionId) : restartSessionSandbox(baseUrl, sessionId),
     onSuccess: result => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceChanges(workspacePath) });
-      // Every listed folder and every open file belonged to the destroyed sandbox.
+      // A recreate replaced every file; a restart keeps them, but a fresh read costs little.
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceTreeScope(workspacePath) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceFileScope(workspacePath) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.userSession(sessionId) });

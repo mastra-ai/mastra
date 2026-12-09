@@ -258,7 +258,6 @@ export abstract class CommandsApiProcessManager<
   /** Run `fn` against the provider's current commands handle. */
   abstract runCommands<T>(operation: CommandsApiOperation, fn: (commands: CommandsApi) => Promise<T>): Promise<T>;
 
-  /** Wrap a started or attached command. Providers override this to supply their own handle. */
   /** Marks every tracked process as ended, for a sandbox that rebooted and dropped them all. */
   endAll(reason: string): void {
     for (const handle of this._tracked.values()) {
@@ -266,6 +265,7 @@ export abstract class CommandsApiProcessManager<
     }
   }
 
+  /** Wrap a started or attached command. Providers override this to supply their own handle. */
   protected createHandle(
     inner: CommandsApiHandle,
     stdinMode: SpawnProcessOptions['stdinMode'],
