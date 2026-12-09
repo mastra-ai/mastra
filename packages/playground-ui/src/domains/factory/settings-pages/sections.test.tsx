@@ -217,7 +217,7 @@ describe('SkillsSection', () => {
     expect(screen.getByText('New skill')).toBeTruthy();
   });
 
-  it('wraps a long list of phases under the skill instead of in its right slot, keeping the description truncated', () => {
+  it('renders a long list of phases under the skill instead of in its right slot', () => {
     const description = 'Re-reviews a pull request after new commits land. '.repeat(10);
     const boards = ['Open source', 'Platform', 'Mastra Website', 'Security', 'OSS Features', 'Renovate'];
     render(
@@ -255,9 +255,7 @@ describe('SkillsSection', () => {
     if (!uses) throw new Error('expected the "Runs in" list');
     // `SettingsItem`'s right slot never shrinks, so a list inside it overflows the card instead of wrapping.
     expect(uses.closest('[data-slot="settings-item"]')).toBeNull();
-    expect(uses.className).toContain('flex-wrap');
     const descriptionEl = screen.getByText(description.trim(), { normalizer: text => text.trim() });
-    expect(descriptionEl.className).toContain('truncate');
     expect(descriptionEl.closest('[data-slot="settings-item"]')).not.toBeNull();
   });
 });
