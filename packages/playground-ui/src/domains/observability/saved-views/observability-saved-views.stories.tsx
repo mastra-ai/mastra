@@ -35,7 +35,7 @@ function PageUrl({ page }: { page: SavedViewPage }) {
   return (
     <div className="flex flex-col gap-4">
       {views && <ObservabilitySavedViews page={page} views={views} />}
-      <Txt variant="caption" tone="muted" className="font-mono break-all">
+      <Txt variant="caption" tone="muted" font="mono" wrap="anywhere">
         ?{searchParams.toString()}
       </Txt>
     </div>

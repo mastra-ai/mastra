@@ -126,9 +126,18 @@ const pubsub = new RedisStreamsPubSub({
   {
     name: 'maxStreamLength',
     type: 'number',
-    description: 'Approximate maximum number of entries kept per stream. Set to 0 to disable trimming.',
+    description:
+      "Approximate maximum number of entries kept per stream. Set to 0 to disable trimming. On the topics in `deleteAcknowledgedTopics`, trimming never removes an entry that an existing `group` still holds or hasn't read yet, so those streams can grow past this value. See [acknowledged entries](#acknowledged-entries).",
     isOptional: true,
     defaultValue: '10000',
+  },
+  {
+    name: 'deleteAcknowledgedTopics',
+    type: 'readonly string[]',
+    description:
+      'Topics whose entries are deleted once every consumer group on the stream has acknowledged them. Other topics keep acknowledged entries, up to `maxStreamLength`. Pass `[]` to keep acknowledged entries on every topic. See [acknowledged entries](#acknowledged-entries).',
+    isOptional: true,
+    defaultValue: "['workflows', 'workflows-finish']",
   },
   {
     name: 'streamIdleTtlMs',
@@ -166,7 +175,7 @@ const pubsub = new RedisStreamsPubSub({
     name: 'inFlightTimeoutMs',
     type: 'number',
     description:
-      "How long a handler may hold an event without acking or nacking before the reclaim loop nacks it on its behalf. The event is republished with an incremented `deliveryAttempt`, so `maxDeliveryAttempts` still applies. Set this to recover hung handlers in single-consumer groups. The reclaim loop checks the timeout on each pass, and the orchestration worker's heartbeat resets it every `leaseRenewIntervalMs` (10 seconds by default). Keep it above that interval, or an evented workflow step that's still running can be delivered again. `0` disables it.",
+      "Deprecated: leave it at `0`. A value above `0` logs a warning when the pubsub is created. How long a handler may hold an event without acking or nacking before the reclaim loop nacks it on its behalf. The event is republished with an incremented `deliveryAttempt`, so `maxDeliveryAttempts` still applies. The nack happens while the handler may still be running, so a slow handler and the event's redelivery run at the same time. Instead, renew long-running handlers with `extend`; reclaim redelivers the events of a consumer that stopped renewing them. The reclaim loop checks the timeout on each pass, and the orchestration worker's heartbeat resets it every `leaseRenewIntervalMs` (10 seconds by default). `0` disables it.",
     isOptional: true,
     defaultValue: '0',
   },
@@ -304,11 +313,27 @@ done
 
 The loop only touches streams without a TTL, so it's safe to run more than once. After step 2, a stream that's still in use keeps its data, because every write refreshes the TTL.
 
+## Acknowledged entries
+
+On the topics in `deleteAcknowledgedTopics`, an entry is deleted as soon as it's acknowledged, unless another consumer group hasn't read it yet or still holds it unacknowledged. In that case the entry stays until the last of those groups acknowledges it, or until a subscriber without a `group` unsubscribes and leaves its entries to the groups that remain. The check and the delete run in one Lua script, so they work on Redis 7.0 and later and on Redis Cluster.
+
+The default list holds `workflows` and `workflows-finish`. The evented workflow engine publishes large events to these topics, and each event is read once. Without deletion, a busy deployment keeps up to `maxStreamLength` events it has already handled, which can reach gigabytes.
+
+A deleted entry is gone for every reader. A consumer group created later, or a subscriber that starts from `earliest`, doesn't receive it. All other topics, such as agent run streams, keep acknowledged entries so that late subscribers can replay them. Only add your own topic to the list when nothing needs to replay its handled events.
+
+`maxStreamLength` trims the listed topics too, but never removes an entry that a consumer group passed as `group` still holds or hasn't read yet. A step that runs for a long time under heavy traffic, or a backlog published while every worker is down, stays in the stream until it's handled. Such a stream can grow past `maxStreamLength`, and the pubsub logs a warning with its length at most once a minute per topic. Subscribers without a `group` don't keep entries from being trimmed, because a process that crashes leaves its group behind and nothing would ever read the entries it kept. Other topics trim to `maxStreamLength` regardless of consumer groups.
+
+This protection starts when the first `group` subscribes to the topic. Until a worker has subscribed once, the stream has no such group and trims to `maxStreamLength`, so a backlog published before the first worker ever starts can lose its oldest entries.
+
+A `group` that nothing reads anymore, for example one left by a deployment that used another group name, keeps every later entry on a listed topic. Remove it with `XGROUP DESTROY` when you see the warning and your workers are up.
+
 ## Redelivery and reclaim
 
 When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
 
-A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. In a single-consumer group there's no sibling to do that, so set `inFlightTimeoutMs` to have the subscription nack the event itself after that long.
+A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. A handler that runs longer than that calls `extend` to keep the event.
+
+Only the consumer that holds an event can acknowledge it. Once another consumer has reclaimed the event, a late `ack` or `nack` from the consumer that lost it does nothing: the event isn't acknowledged, republished, or deleted, and stays with the consumer that holds it. If that consumer stops too, the event is reclaimed again. The check and the acknowledgement run in one Lua script.
 
 ### Evented agent worker takeover
 

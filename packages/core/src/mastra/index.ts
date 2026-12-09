@@ -1173,6 +1173,12 @@ export class Mastra<
     Array<{ processor: Processor; agentId: string; type: 'input' | 'output'; source?: DefinitionSource }>
   > = new Map();
   #memory?: TMemory;
+  // Every memory an agent resolved or the registry holds, so shutdown can wait for its background
+  // writes. Weak, so per-request memories from dynamic factories are not kept alive; a memory with
+  // background work still running stays reachable through that work.
+  #memoriesInUse = new Set<WeakRef<MastraMemory>>();
+  #memoriesInUseSeen = new WeakSet<MastraMemory>();
+  #memoriesInUsePruneAt = 64;
   #knowledge: TKnowledge;
   #workspace?: Workspace;
   #workspaces: Record<string, RegisteredWorkspace> = {};
@@ -6448,6 +6454,54 @@ export class Mastra<
   }
 
   /**
+   * Internal method called when a memory registers with this Mastra instance, whether through the
+   * registry or an agent resolving it, so `shutdown()` can wait for its background work.
+   * @internal
+   */
+  __trackMemoryInUse(memory: MastraMemory): void {
+    if (this.#memoriesInUseSeen.has(memory)) return;
+    this.#memoriesInUseSeen.add(memory);
+    this.#memoriesInUse.add(new WeakRef(memory));
+    if (this.#memoriesInUse.size >= this.#memoriesInUsePruneAt) {
+      for (const ref of this.#memoriesInUse) {
+        if (!ref.deref()) this.#memoriesInUse.delete(ref);
+      }
+      this.#memoriesInUsePruneAt = Math.max(64, this.#memoriesInUse.size * 2);
+    }
+  }
+
+  /**
+   * Wait, until `deadline`, for the background work of every memory this instance has seen. Memories
+   * first used while waiting are joined too. A rejection is logged and does not stop the others.
+   */
+  async #settleMemories(deadline: number): Promise<void> {
+    const joined = new WeakSet<MastraMemory>();
+    for (;;) {
+      const pending: MastraMemory[] = [];
+      for (const ref of this.#memoriesInUse) {
+        const memory = ref.deref();
+        if (memory && !joined.has(memory)) pending.push(memory);
+      }
+      if (pending.length === 0) return;
+      pending.forEach(memory => joined.add(memory));
+      const settled = await this.#awaitBounded(
+        Promise.all(
+          pending.map(memory =>
+            Promise.resolve()
+              .then(() => memory.settled())
+              .catch(error => {
+                this.#logger?.error('Memory background work failed during shutdown', { memoryId: memory.id, error });
+              }),
+          ),
+        ),
+        Math.max(0, deadline - Date.now()),
+        `background work of ${pending.length} memory instance(s)`,
+      );
+      if (!settled) return;
+    }
+  }
+
+  /**
    * Returns all registered workflows as a record keyed by their IDs.
    *
    * @example Listing all workflows
@@ -9211,6 +9265,11 @@ export class Mastra<
         });
       }
     });
+
+    // Runs, workers and harnesses can no longer start memory work, but work they started may still be
+    // writing in the background (for example a buffered observation). Join it while storage is open.
+    // Past the deadline the rest of teardown runs anyway, and unfinished memory writes may fail.
+    await this.#settleMemories(deadline);
 
     // Workers and runs are stopped, so nothing publishes anymore. Close transports
     // that hold connections (e.g. Redis) so they don't keep the process alive.

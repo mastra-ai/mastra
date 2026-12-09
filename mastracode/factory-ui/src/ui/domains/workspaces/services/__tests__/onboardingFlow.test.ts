@@ -111,6 +111,12 @@ describe('Factory onboarding flow', () => {
     expect(readOnboardingDraft()).toEqual({ modelScope: 'factory', codeHostSync: false });
   });
 
+  it('keeps a custom factory name across draft reads', () => {
+    persistOnboardingDraft({ modelScope: 'factory', name: 'Platform Core' });
+
+    expect(readOnboardingDraft()).toEqual({ modelScope: 'factory', name: 'Platform Core' });
+  });
+
   it('resumes the open Model section for its pending Factory', () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     persistOnboardingStep('model');

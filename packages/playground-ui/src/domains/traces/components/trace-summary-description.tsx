@@ -76,8 +76,8 @@ export interface TraceStatusMetaProps {
 /** The trace's status badge as a `DataPanel.Meta` item: the run's recorded outcome, else its error-based status. */
 export function TraceStatusMeta({ rootSpan }: TraceStatusMetaProps) {
   return (
-    // `px-0`: the badge is already a pill, so it sits flush with the panel's content edge.
-    <DataPanel.Meta tooltip="Trace status" className="px-0">
+    // `flush`: the badge is already a pill, so it sits flush with the panel's content edge.
+    <DataPanel.Meta tooltip="Trace status" flush>
       <TraceStatusValue status={computeTraceStatus(rootSpan)} outcome={rootSpan.outcome} />
     </DataPanel.Meta>
   );

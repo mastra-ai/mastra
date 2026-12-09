@@ -370,7 +370,6 @@ export class EventedExecutionEngine extends ExecutionEngine {
             actor: params.actor,
             format: params.format,
             perStep: params.perStep,
-            initialState: resumeState,
             state: resumeState,
             outputOptions: params.outputOptions,
             forEachIndex: params.resume.forEachIndex,

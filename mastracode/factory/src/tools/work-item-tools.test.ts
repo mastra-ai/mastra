@@ -39,13 +39,13 @@ async function setup({
   transition,
   actorProfile,
   interactive = true,
-  intakeOrder = false,
+  withoutRules = false,
   boards = createBoardRegistry(),
 }: {
   boards?: BoardRegistry;
   interactive?: boolean;
-  /** Files by intake order over the project's stored rules, which start out empty. */
-  intakeOrder?: boolean;
+  /** Starts the project with no intake rules, not even the default ones. */
+  withoutRules?: boolean;
   transition?: Transition;
   actorProfile?: FactoryToolScope['actorProfile'];
 } = {}) {
@@ -93,14 +93,11 @@ async function setup({
       boardEngine: { requestMove: transitionService.transition },
       auditRecorder,
       sessions: { getSourceControlBySessionId: async () => sourceControl },
-      // Without intake rules to read, the route list, as before intake order.
-      ...(intakeOrder
-        ? { intakeRoutes: seed.boards, intakeEvaluator: 'intake-order' as const }
-        : { intakeEvaluator: 'route-list' as const }),
+      intakeRoutes: seed.boards,
     },
   ) as Record<string, { requireApproval?: boolean; execute: (input: unknown, context: unknown) => Promise<unknown> }>;
   const run = <T>(name: string, input: unknown) => tools[name]!.execute(input, {}) as Promise<T>;
-  if (intakeOrder) {
+  if (withoutRules) {
     const project = { orgId: 'org-1', factoryProjectId: 'project-1' };
     for (const route of (await seed.boards.listIntakeRoutes(project)).toReversed()) {
       await seed.boards.deleteIntakeRoute(project, route.id, { expectedRevision: route.revision });
@@ -140,7 +137,7 @@ function failedDecision(overrides: Partial<FactoryDeferredDecisionRecord> = {}):
 
 describe('factory_create_work_item', () => {
   it('files on the board the person names when no intake rule takes the item', async () => {
-    const { run, workItems } = await setup({ intakeOrder: true });
+    const { run, workItems } = await setup({ withoutRules: true });
     await expect(run('factory_create_work_item', { title: 'Odd one', description: 'x' })).rejects.toThrow(
       /Pick the board/,
     );
@@ -160,7 +157,7 @@ describe('factory_create_work_item', () => {
     const renamed = (key: string, name: string) =>
       compileStoredBoard({ ...workSeedWithTriage(), key, name }, workBoard);
     const { run, workItems } = await setup({
-      intakeOrder: true,
+      withoutRules: true,
       boards: boardRegistryOf([renamed('work', 'Open source')]),
     });
     const created = await run<{ id: string }>('factory_create_work_item', {
@@ -174,7 +171,7 @@ describe('factory_create_work_item', () => {
     });
 
     const shared = await setup({
-      intakeOrder: true,
+      withoutRules: true,
       boards: boardRegistryOf([renamed('work', 'Platform'), renamed('platform-two', 'Platform')]),
     });
     await expect(
@@ -775,7 +772,7 @@ describe("a card's work requested from a chat", () => {
         boardEngine: new DispatcherBoardEngine({ transitionService: service, workItems: seed.workItems, boards }),
         auditRecorder: { record: vi.fn(async () => null) } as never,
         sessions: { getSourceControlBySessionId: async () => null },
-        intakeEvaluator: 'route-list',
+        intakeRoutes: seed.boards,
       }),
       ...createFactoryReadTools(toolScope, { workItems: seed.workItems, audit: seed.audit, boards }),
     } as Record<string, { execute: (input: unknown, context: unknown) => Promise<unknown> }>;

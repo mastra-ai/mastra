@@ -1,5 +1,157 @@
 # mastra
 
+## 1.42.0-alpha.9
+
+### Minor Changes
+
+- Added commands for building on Mastra Platform from the terminal: `mastra projects`, `mastra agents` (the Agents CLI), `mastra memory`, `mastra knowledge`, `mastra filesystems`, and `mastra sandboxes`. ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+  ```bash
+  mastra projects create "Support Desk"
+  export MASTRA_PROJECT_ID=<projectId>
+
+  mastra agents create --name Support --instructions "Answer billing questions."
+  mastra agents run <agentId> "Where is my invoice?" --resource user-1
+  mastra agents chat <agentId> --resource user-1
+
+  mastra memory create support-memory
+  mastra sandboxes create
+  mastra sandboxes exec <sandboxId> -- ls -la
+  mastra projects delete <projectId> --yes
+  ```
+
+  Every option is available as a flag, so they run unattended in CI. Deleting a project, managed agent, Memory or Knowledge instance, file system, dataset, or experiment can't be undone, so it asks you to confirm unless you pass `--yes`. When it can't ask (stdin or stdout isn't a terminal, in CI, or with `--json`) it exits with an error and deletes nothing. `mastra agents chat` is an interactive conversation that also reads messages from stdin. `memory create`, `knowledge create`, and `filesystems create` wait until the resource is ready, and take `--no-wait` to return right away. Pass `--json` for machine-readable output (except from `agents chat`).
+
+- Added more Mastra Platform commands: ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+  - `mastra agents show`, `update`, `threads`, and `messages` to inspect and change a managed agent and read its conversations.
+  - `mastra env restore` to bring back a deleted environment, and `mastra env vars unset` to remove variables while keeping the rest. `mastra env delete` now prints until when the environment can be restored.
+  - `mastra browsers` to start, watch (`live-view`), drive (`cdp-url`), and end hosted browser sessions, and to read their activity and recordings.
+  - `mastra datasets` to create datasets, add items from a JSON or JSONL file, and read, compare, and delete experiments.
+  - `mastra gateway` to create, cap, and revoke Mastra Gateway keys, list models, and report the project's usage.
+
+  ```bash
+  mastra gateway keys create ci --model openai/gpt-5-mini --spend-limit 25 --spend-reset month
+  mastra datasets items add <datasetId> --file items.jsonl
+  mastra browsers create --record
+  ```
+
+### Patch Changes
+
+- Fixed misleading sign-in errors when using `MASTRA_API_TOKEN` ([#32507](https://github.com/mastra-ai/mastra/issues/32507)). ([#32683](https://github.com/mastra-ai/mastra/pull/32683))
+
+  **Rejected tokens:** previously, when the platform rejected the token in `MASTRA_API_TOKEN`, commands such as `mastra deploy` and `mastra env list` said "Session expired. Run: mastra auth login". That advice doesn't apply to headless runs. They now report `MASTRA_API_TOKEN was rejected (401)` with steps to fix the token, and stop instead of retrying the same token (including deploy upload confirmation, status polling and server log polling). The CLI no longer falls back to a saved browser session after the token is rejected. Browser login sessions are unaffected: their 401s are never reported as a rejected `MASTRA_API_TOKEN`, and requests that already refreshed the session automatically still do.
+
+  **`mastra auth whoami`:** it now checks `MASTRA_API_TOKEN` with the platform before reporting "Authenticated via MASTRA_API_TOKEN". If the token can't be verified, it prints an error and exits with code 1.
+
+- `mastra agents delete`, `mastra filesystems delete`, `mastra datasets delete`, and `mastra datasets experiments delete` now ask before deleting, like project, Memory, and Knowledge deletes, since none of them can be undone. Pass `--yes` to skip the question. ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+  Deletes no longer wait on a question nobody can see. Without `--yes`, a delete now refuses and deletes nothing when stdout is redirected, in CI, or with `--json`, not only when stdin isn't a terminal:
+
+  ```bash
+  mastra datasets delete <datasetId> --yes --json > result.json
+  ```
+
+- `mastra sandboxes exec` now says when the Platform cut a command's output short. It prints a note on stderr, and `--json` output includes `truncated`. The exit code is still the command's own. ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+- Errors from Mastra Platform show the reason it gave (for example `Thread not found (HTTP 404)`) instead of the raw response, and malformed option values such as `--viewport 12by7` print a one-line error instead of a stack trace. ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+- Platform CLI fixes: ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+  - `mastra env restore --json` no longer prints the environment's variable values, matching the other `env` commands.
+  - `mastra sandboxes exec` passes the program as typed too, so a path with a space stays one word. Run pipes and other shell syntax through a shell, for example `-- sh -c 'ls -la | wc -l'`.
+  - `mastra datasets items delete` says which items it already deleted when a later one fails.
+  - Platform errors with an empty reason field fall back to the next field that has one.
+
+- `mastra sandboxes` now always runs sandboxes on E2B, whatever `SANDBOX_PROVIDER` is set to. ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+- Platform CLI fixes from a live run against Mastra Platform: ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+  - `mastra projects delete`, `mastra memory delete`, and `mastra knowledge delete` now ask before deleting, since none of them can be undone. Pass `--yes` to skip the prompt, which scripts and CI need.
+  - A failed `mastra agents run` or `mastra agents chat` prints the reason once, instead of also dumping the agent's log of the failure.
+  - `mastra browsers live-view` tells you to pass `--interactive` when the browser provider has no read-only live view, instead of failing with a provider error.
+
+- `mastra sandboxes exec` no longer prints a malformed `--var` value in its error, since it may be a secret. The error names the `--var` by position instead, for example `--var 2 expects KEY=VALUE`. ([#31657](https://github.com/mastra-ai/mastra/pull/31657))
+
+- Fixed preview registry detection, dist-tag lookup, and package version resolution when running under pnpm 11+ with `pnpm_config_registry`. ([#32719](https://github.com/mastra-ai/mastra/pull/32719))
+
+- `mastra api factory intake-order get` no longer returns the evaluator fields, and `mastra api factory intake-order set` needs `boardKeys` and refuses `evaluator`, now that every Factory project files new items by its intake order. ([#32697](https://github.com/mastra-ai/mastra/pull/32697))
+
+- Fixed Studio requesting a workflow's details over and over when they fail to load. The workflow page now shows the error once in a toast and keeps the graph on screen. A failed reload of the workflow list, the workflow switcher, the recent runs or the open run now keeps what was already shown instead of replacing it with an error. ([#32722](https://github.com/mastra-ai/mastra/pull/32722))
+
+- Studio now keeps workspace search results on screen when reloading them fails, instead of replacing them with an error. ([#32780](https://github.com/mastra-ai/mastra/pull/32780))
+
+- Updated dependencies [[`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e)]:
+  - @mastra/core@1.88.0-alpha.9
+  - @mastra/deployer@1.88.0-alpha.9
+  - @mastra/platform@0.4.0-alpha.9
+
+## 1.42.0-alpha.8
+
+### Patch Changes
+
+- `mastra env restart` now waits until the restarted service is running before saying saved env vars are live, and exits with an error if the restart fails or its status can't be confirmed. `mastra deploy` also stops waiting as soon as a deploy crashes or is cancelled, instead of polling until it times out. ([#32679](https://github.com/mastra-ai/mastra/pull/32679))
+
+- Fixed Studio missing agents beyond the first 100 when it shows which agents use a prompt block. The prompt block page and a shared prompt's menu in the agent editor now check every stored agent, and show the list loading until all of them have arrived. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+- Fixed the Studio prompts page replacing the loaded prompts with an error when reloading them failed: it now keeps showing them. An ended session or a removed permission still replaces them, so you can log in again. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  Improved the prompt block editor in Studio: it shows the editor's outline while the prompt block loads, instead of a full-page loader, and Publish stays available when the prompt block's versions fail to load.
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/deployer@1.88.0-alpha.8
+
+## 1.42.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/core@1.88.0-alpha.7
+  - @mastra/deployer@1.88.0-alpha.7
+
+## 1.42.0-alpha.6
+
+### Minor Changes
+
+- Added Factory naming during onboarding and renaming in Factory settings. ([#32585](https://github.com/mastra-ai/mastra/pull/32585))
+
+  - **Onboarding**: Added an editable "Factory name" field in the codebase step that defaults to the selected repository name without adding an extra step.
+  - **Factory settings**: Added a "Factory name" setting in the General subsection to rename an existing Factory.
+
+### Patch Changes
+
+- Fixed `mastra dev` ignoring `bundler.transpilePackages`, so listed packages with uncompiled TypeScript now load in the dev server. A package listed in both `externals` and `transpilePackages` stays external, as in `mastra build`. Fixes [#19380](https://github.com/mastra-ai/mastra/issues/19380). ([#31743](https://github.com/mastra-ai/mastra/pull/31743))
+
+- Added shared-history conversation branching to Studio. Each message now carries a "Branch from here" action that forks the conversation at that point into a new thread sharing history up to the fork; both the source and branch views render an inline marker at the fork point with links between parent and branch, and the memory sidebar lists a thread's branches with links to each (the first 100, with a note when there are more). ([#24498](https://github.com/mastra-ai/mastra/pull/24498))
+
+  `@mastra/react` exports `useThreadBranches`, `useBranchThread` and the `ThreadBranchesInfo` type for listing a thread's branches and fetching a branch's message history, and `@mastra/playground-ui` exports the branch action and fork marker components plus `messageFooter`/`afterMessage` slots on the chat thread for rendering per-message controls.
+
+- Keep sequence previews live-only with `includeDeleted: false`, while preserving deleted items in full lists. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+- Raised the `@mastra/core` peer dependency to `>=1.86.0`, which the thread branch routes in `@mastra/server` require. ([#24112](https://github.com/mastra-ai/mastra/pull/24112))
+
+- Projects created from a Mastra preview build now keep working after setup. When `create-mastra` runs against the Mastra preview registry, the new project gets an `.npmrc` that points there, so later installs with package managers that read the project's `.npmrc` (npm, pnpm, Yarn 1 and Bun) can still find the preview packages. Yarn 2+ ignores `.npmrc`; set `npmRegistryServer` in `.yarnrc.yml` to the same registry instead. ([#32496](https://github.com/mastra-ai/mastra/pull/32496))
+
+  ```bash
+  npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ \
+    pnpm dlx create-mastra@my-branch
+  ```
+
+- Updated dependencies [[`d4097b0`](https://github.com/mastra-ai/mastra/commit/d4097b040d8bb78f5b3603d20197c81446b0f431), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`6933bea`](https://github.com/mastra-ai/mastra/commit/6933beac61e8fcdee63ac951a351cdd2efa06eb1), [`b15906f`](https://github.com/mastra-ai/mastra/commit/b15906f76933bc095c4de110b17084fa775f2efd), [`74b4613`](https://github.com/mastra-ai/mastra/commit/74b461344300f563c5b0201047a958d76afd4d1d), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`6942535`](https://github.com/mastra-ai/mastra/commit/694253537f56f74d7868aa922e35f14400f2fb32), [`9d7b811`](https://github.com/mastra-ai/mastra/commit/9d7b81121c50f1e31598bb1087ba5d0e93d07939), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`b92c7ed`](https://github.com/mastra-ai/mastra/commit/b92c7ed7633d3ddaa5828063d6fdec97f5796b3e), [`96abf27`](https://github.com/mastra-ai/mastra/commit/96abf2714048d81348c26ab1a859c1184b41062f), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`6ac6d1d`](https://github.com/mastra-ai/mastra/commit/6ac6d1d258a0d9a9b21716469b97d4e303e53aa6), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`b2bb835`](https://github.com/mastra-ai/mastra/commit/b2bb8356fef9f2cd053e86e82e5109d0c7e5fcbe), [`16ca0e9`](https://github.com/mastra-ai/mastra/commit/16ca0e97c216b06ba62da5eea8efa03c1773abd1), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`0fc8f8c`](https://github.com/mastra-ai/mastra/commit/0fc8f8c5effecf351a20b227e5edfcc02c6e492a), [`3e79b09`](https://github.com/mastra-ai/mastra/commit/3e79b09d6cc30b117386c34480386e04bd23993b), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`a96a4a2`](https://github.com/mastra-ai/mastra/commit/a96a4a228d2bc7b3c5d793f3807dd7e3d56d9138), [`b685438`](https://github.com/mastra-ai/mastra/commit/b68543805ca431c9d0b1e060f8b020ad70c94fe3), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`dc37a6b`](https://github.com/mastra-ai/mastra/commit/dc37a6b10471b28f28bdc054c76d9d752d672d67), [`91aac8f`](https://github.com/mastra-ai/mastra/commit/91aac8f1818496b193e2fe295646e0f8596f6e6a), [`d41b19d`](https://github.com/mastra-ai/mastra/commit/d41b19de4d1a357f26e92e406fd4ceb1449b7bf7), [`54fbace`](https://github.com/mastra-ai/mastra/commit/54fbacebe4cd140ca248eb30822ad21d5da6c832), [`946fc32`](https://github.com/mastra-ai/mastra/commit/946fc32862fa4fbab435085185fe0edd4e8ce733), [`3eaae72`](https://github.com/mastra-ai/mastra/commit/3eaae72c333d65346aa2d4ab309cff12414e0b1c), [`361c853`](https://github.com/mastra-ai/mastra/commit/361c853070915977d69afd4d82c4728184328b65), [`9b230de`](https://github.com/mastra-ai/mastra/commit/9b230de5b75d8b3d4bb86c51be8e0f4f4a391d22), [`8ad4f8d`](https://github.com/mastra-ai/mastra/commit/8ad4f8d7d486eb89e70c1abbde95e2ef323e243b), [`d333ff8`](https://github.com/mastra-ai/mastra/commit/d333ff8cf2a0eeb4338dfbc3c4587148db56420c), [`d1c69df`](https://github.com/mastra-ai/mastra/commit/d1c69df1d4227783c13b23dd5cf6ec9980ba9998), [`515b2e4`](https://github.com/mastra-ai/mastra/commit/515b2e421ccdd28605834a252c3349ed4ffbc2d9), [`4d167db`](https://github.com/mastra-ai/mastra/commit/4d167db092d3e6af82991da99f31475202631290), [`42c184e`](https://github.com/mastra-ai/mastra/commit/42c184eed72e6f5f5528c0ca4614ec84e368de03)]:
+  - @mastra/core@1.88.0-alpha.6
+  - @mastra/deployer@1.88.0-alpha.6
+
+## 1.42.0-alpha.5
+
+### Patch Changes
+
+- Added a link to the Knowledge docs on Studio's Knowledge page when there is nothing to browse. When the server lists no instances, the page now says you may not have access to any, instead of asking you to set Knowledge up. ([#32521](https://github.com/mastra-ai/mastra/pull/32521))
+
+- Updated dependencies [[`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15)]:
+  - @mastra/core@1.88.0-alpha.5
+  - @mastra/deployer@1.88.0-alpha.5
+
 ## 1.42.0-alpha.4
 
 ### Patch Changes

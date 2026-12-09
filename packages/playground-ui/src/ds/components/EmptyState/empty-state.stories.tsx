@@ -55,6 +55,17 @@ export const WithoutAction: Story = {
   },
 };
 
+/** `framed` draws a dashed frame: the spot an empty list's first item will take. */
+export const Framed: Story = {
+  args: {
+    framed: true,
+    iconSlot: null,
+    titleSlot: 'No MCP clients configured yet.',
+    descriptionSlot: 'Add one to get started.',
+    actionSlot: <Button size="sm">Add MCP client</Button>,
+  },
+};
+
 export const CustomHeading: Story = {
   args: {
     as: 'h1',

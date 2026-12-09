@@ -50,10 +50,15 @@ class EmulatedTerminal implements Terminal {
   private stdinBuffer?: StdinBuffer;
   private terminalColumns: number;
   private terminalRows: number;
+  private backgroundColor = '#000000';
+  private colorSchemeNotifications = false;
+  private focusReporting = false;
+  private readonly sendsColorSchemeReports: boolean;
 
-  constructor(terminalColumns: number, terminalRows: number) {
+  constructor(terminalColumns: number, terminalRows: number, { sendsColorSchemeReports = true } = {}) {
     this.terminalColumns = terminalColumns;
     this.terminalRows = terminalRows;
+    this.sendsColorSchemeReports = sendsColorSchemeReports;
     this.xterm = new XtermTerminal({
       cols: terminalColumns,
       rows: terminalRows,
@@ -94,10 +99,25 @@ class EmulatedTerminal implements Terminal {
   /** Text written to the clipboard through OSC 52, oldest first. */
   readonly clipboardWrites: string[] = [];
 
+  /** How many times the app cleared the terminal's scrollback (`ESC[3J`, pi-tui's full redraw). */
+  scrollbackClears = 0;
+
   write(data: string): void {
     this.writeToXterm(data);
+    this.scrollbackClears += data.split('\x1b[3J').length - 1;
     for (const match of data.matchAll(/\x1b\]52;c;([^\x07]*)\x07/g)) {
       this.clipboardWrites.push(Buffer.from(match[1]!, 'base64').toString('utf8'));
+    }
+    if (data.includes('\x1b[?2031h')) this.colorSchemeNotifications = true;
+    if (data.includes('\x1b[?2031l')) this.colorSchemeNotifications = false;
+    if (data.includes('\x1b[?1004h')) this.focusReporting = true;
+    if (data.includes('\x1b[?1004l')) this.focusReporting = false;
+    if (data.includes('\x1b]11;?')) {
+      // Answer background color queries (OSC 11) like a real terminal would.
+      const [r, g, b] = [1, 3, 5].map(index => this.backgroundColor.slice(index, index + 2).repeat(2));
+      this.outputQueue = this.outputQueue
+        .then(() => this.inputHandler?.(`\x1b]11;rgb:${r}/${g}/${b}\x1b\\`))
+        .catch(() => undefined);
     }
     if (data.includes('\x1b[6n')) {
       // Headless xterm runs with stdin disabled, so answer cursor position
@@ -109,6 +129,11 @@ class EmulatedTerminal implements Terminal {
         })
         .catch(() => undefined);
     }
+  }
+
+  /** Scrolls the terminal's own view, like the wheel in a terminal that doesn't pass it to the app. */
+  scrollViewport(lines: number): void {
+    this.xterm.scrollLines(lines);
   }
 
   mouseTracking(): string {
@@ -168,6 +193,19 @@ class EmulatedTerminal implements Terminal {
   }
 
   setProgress(_active: boolean): void {}
+
+  /** Switch the terminal's appearance, as the OS does in light/dark mode, and report it when mode 2031 is on. */
+  setColorScheme(scheme: 'light' | 'dark', backgroundColor: string): void {
+    this.backgroundColor = backgroundColor;
+    if (this.sendsColorSchemeReports && this.colorSchemeNotifications) {
+      this.sendInput(`\x1b[?997;${scheme === 'light' ? 2 : 1}n`);
+    }
+  }
+
+  /** Bring the window back to the front, reporting focus-in when mode 1004 is on. */
+  focus(): void {
+    if (this.focusReporting) this.sendInput('\x1b[I');
+  }
 
   sendInput(data: string): void {
     this.inputQueue = this.inputQueue
@@ -264,6 +302,12 @@ function createScenarioTerminal(terminal: EmulatedTerminal): McE2eTerminal {
       terminal.sendInput(`\x1b[<0;${col + toOffset};${row}m`);
       return terminal.flushInput();
     },
+    scrollbackClears() {
+      return terminal.scrollbackClears;
+    },
+    scrollViewport(lines: number) {
+      terminal.scrollViewport(lines);
+    },
     clipboardWrites() {
       return [...terminal.clipboardWrites];
     },
@@ -280,6 +324,12 @@ function createScenarioTerminal(terminal: EmulatedTerminal): McE2eTerminal {
     },
     mouseTracking() {
       return terminal.mouseTracking();
+    },
+    setColorScheme(scheme: 'light' | 'dark', backgroundColor: string) {
+      terminal.setColorScheme(scheme, backgroundColor);
+    },
+    focus() {
+      terminal.focus();
     },
     resize(columns: number, rows: number) {
       terminal.resize(columns, rows);
@@ -527,7 +577,9 @@ export async function runTerminalScenario(
     throw new Error(`Terminal backend does not yet support custom entrypoint scenarios: ${scenario.name}`);
   }
 
-  const terminal = new EmulatedTerminal(runConfig.columns, runConfig.rows);
+  const terminal = new EmulatedTerminal(runConfig.columns, runConfig.rows, {
+    sendsColorSchemeReports: scenario.terminalSendsColorSchemeReports,
+  });
   const scenarioTerminal = createScenarioTerminal(terminal);
   const runtime: McE2eScenarioRuntime = {
     printScreen(label, terminal) {

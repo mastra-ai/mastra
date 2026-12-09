@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { ReactNode } from 'react';
 import { ModelPackTimeline } from './model-pack-timeline';
 import type { ModelPack } from './model-packs';
@@ -14,6 +15,8 @@ interface ModelPackSectionProps<Pack extends ModelPack> {
   disabled: boolean;
   onPick: (pack: Pack) => void;
   renderProviderIcon: (provider: string) => ReactNode;
+  /** A caption under the heading, for what holds for every pack on this host. */
+  note?: string;
 }
 
 const DEFAULT_BADGE = 'Default';
@@ -26,13 +29,20 @@ export function ModelPackSection<Pack extends ModelPack>({
   disabled,
   onPick,
   renderProviderIcon,
+  note,
 }: ModelPackSectionProps<Pack>) {
+  const noteId = useId();
   if (!packs.length) return null;
   return (
-    <section aria-label="Packs" className="flex flex-col gap-1 p-1.5">
-      <Txt as="h3" variant="caption" tone="muted" className="px-2">
+    <section aria-label="Packs" aria-describedby={note ? noteId : undefined} className="flex flex-col gap-1 p-1.5">
+      <Txt as="h3" variant="caption" tone="muted" className="mx-2">
         Packs
       </Txt>
+      {note ? (
+        <Txt id={noteId} variant="caption" tone="muted" className="mx-2">
+          {note}
+        </Txt>
+      ) : null}
       <ul className="flex max-h-48 flex-col overflow-y-auto overscroll-contain">
         {packs.map(pack => {
           const active = pack.id === selectedPackId;
@@ -53,7 +63,7 @@ export function ModelPackSection<Pack extends ModelPack>({
                 aria-label={pack.name}
                 disabled={disabled}
                 onClick={() => onPick(pack)}
-                className="flex w-full items-center gap-2.5 text-left text-body-sm outline-none after:absolute after:inset-0 after:rounded-lg"
+                className="flex w-full items-center gap-2 text-left text-body-sm outline-none after:absolute after:inset-0 after:rounded-lg"
               >
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate">{pack.name}</span>

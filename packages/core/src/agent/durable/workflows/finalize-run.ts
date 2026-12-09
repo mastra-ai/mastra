@@ -106,19 +106,22 @@ function mergeRequestContextForFinalization(
   entries: Record<string, unknown> | undefined,
   fallback: RequestContext | undefined,
   liveRunContext: RequestContext | undefined,
+  scopeGrant: unknown,
 ): RequestContext {
-  if (liveRunContext) return liveRunContext;
-  if (!entries) return fallback ?? new RequestContext();
+  if (liveRunContext) {
+    restoreRunAgentScopes(liveRunContext, scopeGrant, true);
+    return liveRunContext;
+  }
 
   const restored = new RequestContext<unknown>(fallback?.entries());
   // The snapshot's token and signed-in user belong to whoever started the run;
   // the live ones in `fallback` are kept.
   const controller = fallback?.get('controller');
-  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries))) {
+  for (const [key, value] of Object.entries(withoutLiveRequestKeys(entries ?? {}))) {
     if (key === 'controller' && isRestoredWorkerControllerContext(controller)) continue;
     restored.set(key, value);
   }
-  restoreRunAgentScopes(restored);
+  restoreRunAgentScopes(restored, scopeGrant);
   return restored;
 }
 
@@ -211,6 +214,7 @@ export async function runDurableFinishSideEffects({
     initData.requestContextEntries,
     requestContext,
     getLiveRunRequestContext(registryEntry, runId, requestContext),
+    durableState?.scopeGrant,
   );
   // Snapshots drop MastraMemory (it holds a live instance), but memory processors read
   // memoryConfig (e.g. readOnly) from it. Restore it from durable state when it's missing.
@@ -677,6 +681,7 @@ export async function runDurableDeadlineOutputPass({
     initData.requestContextEntries,
     undefined,
     getLiveRunRequestContext(entry, runId, undefined, executionId),
+    durableState?.scopeGrant,
   );
   if (!requestContext.has('MastraMemory') && durableState?.threadId) {
     requestContext.set('MastraMemory', {

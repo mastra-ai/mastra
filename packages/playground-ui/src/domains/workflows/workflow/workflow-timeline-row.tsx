@@ -79,7 +79,7 @@ export function WorkflowTimelineRow({
         title={row.stepId}
         className={cn(
           'text-foreground',
-          'flex min-h-9 min-w-0 cursor-pointer items-center gap-2.5 text-left focus-visible:rounded-sm aria-disabled:cursor-default',
+          'flex min-h-9 min-w-0 cursor-pointer items-center gap-2 text-left focus-visible:rounded-sm aria-disabled:cursor-default',
           focusRing,
         )}
       >
@@ -90,19 +90,22 @@ export function WorkflowTimelineRow({
           <StatusIcon aria-hidden className={cn('size-3.5', row.status === 'running' && 'motion-safe:animate-spin')} />
         </span>
         <span className="min-w-0">
-          <Txt as="span" variant="meta" className="block truncate">
+          <Txt as="span" variant="meta" truncate className="block">
             {label}
           </Txt>
           {row.isNestedEntry && (
-            <Txt as="span" variant="meta" tone="muted" className="flex min-w-0 items-center gap-1">
-              <IconArrowCornerDownRight aria-hidden className="size-icon-xs shrink-0" />
-              <span className="truncate">{parentPath}</span>
-            </Txt>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <IconArrowCornerDownRight aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+              <Txt as="span" variant="meta" tone="muted" truncate>
+                {parentPath}
+              </Txt>
+            </span>
           )}
         </span>
       </button>
+      {/* On a narrow timeline the bar drops under the label: the status tile (size-6) plus the button's gap-2. */}
       <div
-        className="relative h-5 min-w-0 overflow-hidden rounded-sm bg-muted @max-[540px]/workflow-timeline:col-span-full @max-[540px]/workflow-timeline:row-start-2 @max-[540px]/workflow-timeline:ml-[34px]"
+        className="relative h-5 min-w-0 overflow-hidden rounded-sm bg-muted @max-[540px]/workflow-timeline:col-span-full @max-[540px]/workflow-timeline:row-start-2 @max-[540px]/workflow-timeline:ml-8"
         aria-hidden
       >
         {row.timing && (
@@ -119,7 +122,8 @@ export function WorkflowTimelineRow({
         as="span"
         variant="meta"
         tone="muted"
-        className="text-right whitespace-nowrap"
+        align="end"
+        wrap="nowrap"
         title={row.timing && row.spansSuspension ? 'Includes time spent suspended waiting for input' : undefined}
       >
         {row.timing ? (

@@ -80,10 +80,11 @@ function TracesChart() {
   </SpanDataPanel.Tab>
 </TracePanel.SpanDetail>
 ```
+
 - `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton`, `TurnMessagesError` and `OlderTurnsError` (put it before the rows when an older page failed; its "Try again" calls `onRetry`). `ThreadTrace.SpanDetail` takes a `fallback`.
 - `TracePanel.Spans`, `ThreadTrace.Spans` and `useExpandedSpanIds` keep the rows the reader collapsed when the spans refresh or more arrive; spans that arrive later start open. A new search in `TracePanel.Spans` opens every row again, so a match is never hidden under a collapsed one.
 - `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.
-- `FeedbackThread` is a compound. The root lays out its parts, and `FeedbackThread.Composer` holds the draft and takes `onSubmit` (a promise; text typed while a comment sends is kept). Under the composer, put `FeedbackThread.ListSkeleton` while the page loads, `FeedbackThread.ListError` (with `onRetry`) when it failed, then `FeedbackThread.Items` (`items`, `onDelete`, `onMarkReviewed`) and `FeedbackThread.Pagination` (`page`, `hasMore`, `onPageChange`). Each row tracks its own review and deletion, and says on the row when marking it reviewed failed. The composer and its draft stay mounted whichever list part shows, so key the thread by the trace or span it is about. `FeedbackThread.List`, `FeedbackThreadSkeleton` and `FeedbackThreadError` are removed.
+- `FeedbackThread` is a compound. The root lays out its parts, and `FeedbackThread.Composer` holds the draft and takes `onSubmit` (a promise; text typed while a comment sends is kept). Under the composer, put `FeedbackThread.ListSkeleton` while the page loads, `FeedbackThread.ListError` (with `onRetry`) when it failed, then `FeedbackThread.Items` (`items`, `onDelete`, `onMarkReviewed`) and a `TablePagination` from `@mastra/playground-ui/components/Table` (`page`, `hasMore`, `onPageChange`). Each row tracks its own review and deletion, and says on the row when marking it reviewed failed. The composer and its draft stay mounted whichever list part shows, so key the thread by the trace or span it is about. `FeedbackThread.List`, `FeedbackThreadSkeleton` and `FeedbackThreadError` are removed.
 
 **Observability pages**
 

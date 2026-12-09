@@ -112,7 +112,7 @@ function TrafficCard(args: ComponentProps<typeof MetricsLineChart>) {
           </Button>
         </MetricsCard.Actions>
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex flex-col gap-4 overflow-visible">
+      <MetricsCard.Content variant="chart">
         <MetricsCard.Toolbar>
           <MetricsLineChartLegend series={chart.series} />
         </MetricsCard.Toolbar>
@@ -223,12 +223,14 @@ export const EdgeLabels: Story = {
 
 function FillCard({ title, total, children }: { title: string; total: string; children: ReactNode }) {
   return (
-    <MetricsCard className="min-h-0! min-w-0!">
+    <MetricsCard fill>
       <MetricsCard.TopBar>
         <MetricsCard.Title>{title}</MetricsCard.Title>
         <MetricsCard.Total value={total} />
       </MetricsCard.TopBar>
-      <MetricsCard.Content className="flex h-full flex-col">{children}</MetricsCard.Content>
+      <MetricsCard.Content variant="chart" className="h-full">
+        {children}
+      </MetricsCard.Content>
     </MetricsCard>
   );
 }

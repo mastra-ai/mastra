@@ -37,6 +37,13 @@ export type WidgetKindProps<Options> = {
   comparisonLabel: string;
   /** Display name for a project id, when the page spans several projects. */
   projectLabel?: (projectId: string) => string;
+  /**
+   * The host's control beside each column header of a table, called with the column's id, e.g. a
+   * widget editor's column settings in its preview. Return `undefined` to leave a column without one.
+   * Each control needs an accessible name that names its column; see
+   * `MetricsTableColumn.headerActions`. Other kinds ignore it.
+   */
+  columnActions?: (columnId: string) => ReactNode;
   /** What the user picked on the widget, held by the host. */
   state: WidgetState;
   /** Called with the whole next state when the user picks a view, sorts, or compares. */

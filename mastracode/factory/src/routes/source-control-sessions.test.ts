@@ -113,10 +113,15 @@ async function seedGitLabRepository() {
   return { seed, sourceControl, projectRepository, project };
 }
 
-async function startOwnershipController(id: string, storage = new InMemoryStore({ id })) {
+async function startOwnershipController(
+  id: string,
+  storage = new InMemoryStore({ id }),
+  initialState?: Partial<MastraCodeState>,
+) {
   const controller = new AgentController<MastraCodeState>({
     id,
     stateSchema,
+    ...(initialState ? { initialState: initialState as MastraCodeState } : {}),
     storage,
     workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),
     modes: [
@@ -2181,5 +2186,47 @@ describe('scenario: a finished pull request run reopened from the browser', () =
     const prompt = await reopenAndPrompt(checkout);
 
     expect(prompt).not.toContain(pullRequestInstruction);
+  });
+});
+
+describe('scenario: Auto-approve turned off on another thread, then the session is reopened from the browser', () => {
+  it('reopens on the session thread with Auto-approve and smart editing still off', async () => {
+    const sessionId = 'auto-approve-reopen';
+    const { seed, sourceControl, projectRepository, project } = await seedGitLabRepository();
+    await sourceControl.sessions.create({
+      sessionId,
+      projectRepositoryId: projectRepository.id,
+      factoryProjectId: project.id,
+      orgId: 'org-1',
+      userId: 'user-1',
+      branch: 'factory/auto-approve',
+      baseBranch: 'main',
+      visibility: 'private',
+    });
+    // Factory hosts start sessions with Mastra Code's default, Auto-approve on.
+    const controller = await startOwnershipController(sessionId, undefined, { yolo: true });
+    onTestFinished(() => controller.deleteSession({ sessionId }));
+    const app = buildApp([sourceControl], seed, controller, seed.workItems);
+    // The route rebuilds a cold session before starting its sandbox; the test workspace has no sandbox, so it
+    // answers 409 after the rebuild.
+    const start = async () => {
+      const response = await app.request(`/web/user-sessions/${sessionId}/sandbox/start`, { method: 'POST' });
+      expect(response.status).toBe(409);
+    };
+
+    await start();
+    const first = (await controller.getSession(sessionId))!;
+    expect(first.thread.requireId()).toBe(sessionId);
+    expect(first.state.get()).toMatchObject({ yolo: true, smartEditing: true });
+    await first.thread.create();
+    await first.state.set({ yolo: false, smartEditing: false });
+
+    // Idle unload, then the user opens the session again.
+    await controller.deleteSession({ sessionId });
+    await start();
+
+    const reopened = (await controller.getSession(sessionId))!;
+    expect(reopened.thread.requireId()).toBe(sessionId);
+    expect(reopened.state.get()).toMatchObject({ yolo: false, smartEditing: false });
   });
 });

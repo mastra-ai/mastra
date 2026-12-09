@@ -56,7 +56,7 @@ export interface LogViewPageLoadingProps {
 export function LogViewPageLoading({ label }: LogViewPageLoadingProps) {
   return (
     <>
-      <Spinner size="sm" aria-hidden className="text-muted-foreground" />
+      <Spinner size="sm" aria-hidden tone="muted" />
       <span className="sr-only">{label}</span>
     </>
   );

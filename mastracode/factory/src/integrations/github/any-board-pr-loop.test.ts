@@ -25,7 +25,7 @@ import {
   createIsolatedFactoryPostgresForTests,
   finishQueuedRunsForTests,
 } from '../../storage/test-utils.js';
-import { resolveGithubRules } from './default-rules.js';
+import { defaultGithubRules } from './default-rules.js';
 import { GithubIntegration } from './integration.js';
 import { GithubRules } from './rules.js';
 
@@ -343,7 +343,7 @@ async function harness(
   const transitionService = new FactoryTransitionService({ storage: workItems, configVersion, boards });
   const rules = new GithubRules({
     github: {
-      rules: resolveGithubRules(),
+      rules: defaultGithubRules,
       slug: 'factory-app',
       // GitHub never lists an app bot as a collaborator: its permission lookup answers nothing.
       getRepositoryCollaboratorPermission: vi.fn(async (_installationId: number, _repository: string, login: string) =>

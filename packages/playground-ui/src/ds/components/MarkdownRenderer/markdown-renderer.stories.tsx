@@ -183,6 +183,15 @@ For more details, check out the [documentation](https://mastra.ai/docs).`,
   },
 };
 
+/** `size="caption"` for markdown inside a detail or a fold; `tone="muted"` for text that steps back. Bold text and links keep their ink. */
+export const CaptionMuted: Story = {
+  args: {
+    size: 'caption',
+    tone: 'muted',
+    children: 'A suggested reply, **set back** from the answer, with a [link](https://mastra.ai) that keeps its ink.',
+  },
+};
+
 export const HorizontalRule: Story = {
   args: {
     children: `## Section One
