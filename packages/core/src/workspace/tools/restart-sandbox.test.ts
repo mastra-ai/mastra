@@ -138,7 +138,7 @@ describe('createRestartSandboxTool', () => {
   });
 
   it('asks a person to approve recreating, not restarting, when the host wants that', async () => {
-    const tool = createRestartSandboxTool({ requireApprovalToRecreate: true });
+    const tool = createRestartSandboxTool({ requireApproval: ({ recreate }) => recreate === true });
     const approve = tool.requireApproval as (input: { reason: string; recreate?: boolean }) => boolean;
 
     expect(approve({ reason: 'hung' })).toBe(false);

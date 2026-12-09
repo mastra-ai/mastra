@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { createTool } from '../../tools';
-import type { ToolExecutionContext } from '../../tools/types';
+import type { ToolAction, ToolExecutionContext } from '../../tools/types';
 import { isEnvironmentGoneError } from '../sandbox/mastra-sandbox';
 import { requireSandbox } from './helpers';
 import { resetWorkspaceSandbox } from './recreate-sandbox';
@@ -22,9 +22,14 @@ export interface RestartSandboxToolOptions {
    * finds it gone. Defaults to the workspace sandbox's `_reset()`.
    */
   reset?: HostAction;
-  /** Ask a person to approve before the agent recreates the sandbox. Defaults to `false`. */
-  requireApprovalToRecreate?: boolean;
+  /**
+   * Ask a person to approve a call, like any tool's `requireApproval`. Pass
+   * `({ recreate }) => recreate === true` to approve only recreates.
+   */
+  requireApproval?: ToolAction<RestartSandboxInput, unknown>['requireApproval'];
 }
+
+type RestartSandboxInput = { reason: string; recreate?: boolean };
 
 const RECREATED_NEXT =
   'Your next command starts a fresh sandbox, which runs setup again, so it may take a while. Check the state of your files before going on.';
@@ -56,7 +61,7 @@ export function createRestartSandboxTool(options: RestartSandboxToolOptions = {}
           .describe('Destroy the sandbox and start a fresh one instead of restarting it. Loses every file.'),
       })
       .strict(),
-    requireApproval: options.requireApprovalToRecreate ? ({ recreate }) => recreate === true : undefined,
+    requireApproval: options.requireApproval,
     execute: async ({ reason, recreate }, context) => {
       const key = context?.workspace?.sandbox ?? options;
       const next = (inFlight.get(key) ?? Promise.resolve())

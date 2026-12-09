@@ -369,7 +369,7 @@ When the agent passes `recreate: true`, the tool calls the sandbox's [`_reset()`
 The tool accepts these options:
 
 - `restart` and `reset`: Run your own recovery, such as clearing state you keep about the sandbox. Each receives the agent's `reason` and the tool's execution context. `reset` should end in `_reset()` on the sandbox the run holds.
-- `requireApprovalToRecreate`: Ask a person to approve before the agent recreates the environment. Restarts don't need approval.
+- `requireApproval`: Ask a person to approve a call, as on any tool. Pass `({ recreate }) => recreate === true` to approve only recreates.
 - `id`: Change the tool's name.
 
 `createRecreateSandboxTool()` is still available when you only want to replace the environment.

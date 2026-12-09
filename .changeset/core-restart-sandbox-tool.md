@@ -10,7 +10,7 @@ import { createRestartSandboxTool } from '@mastra/core/workspace';
 const agent = new Agent({
   // ...
   workspace,
-  tools: { restart_sandbox: createRestartSandboxTool({ requireApprovalToRecreate: true }) },
+  tools: { restart_sandbox: createRestartSandboxTool({ requireApproval: ({ recreate }) => recreate === true }) },
 });
 ```
 
