@@ -943,6 +943,22 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\n');
   });
 
+  it("doesn't send an append to a new VM after the endpoint's 502, when the VM turns out to be gone", async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const f = path.join(tmp, 'log.txt');
+    await sandbox.filesystem.writeFile(f, 'one\n');
+    // The endpoint answers 502, and AWS then says the VM is gone: sandboxd may have taken the append first.
+    aws.vm('mvm-1').state = 'SUSPENDED';
+    aws.failNext('GetMicrovm', awsError('ResourceNotFoundException'));
+    await expect(sandbox.filesystem.appendFile(f, 'two\n')).rejects.toMatchObject({
+      name: 'MicrovmGoneError',
+      requestMaybeDelivered: true,
+    });
+    expect(count('RunMicrovm')).toBe(1);
+    expect(fs.readFileSync(f, 'utf8')).toBe('one\n');
+  });
+
   it('does not send a write with expectedMtime to a new VM once it may have reached the ended one', async () => {
     const sandbox = make({ unresponsiveTimeoutMs: 1 });
     await sandbox.start();
