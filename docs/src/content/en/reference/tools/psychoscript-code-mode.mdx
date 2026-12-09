@@ -51,6 +51,8 @@ An input processor. On every step it adds the `execute` tool and a system prompt
 
 Returns `Tool<{ code: string }, PsychoscriptCodeModeResult>` with the id from `options.id`. It throws the same errors as the processor constructor. It doesn't add system prompt instructions.
 
+Approval and `suspend()` need an agent run. When you call the tool's `execute` directly, for example in a test, a tool that asks for approval or suspends fails with an error the program can catch.
+
 `options` is `PsychoscriptToolOptions`: [`PsychoscriptCodeModeOptions`](#options) plus `tools`.
 
 <PropertiesTable
@@ -193,7 +195,8 @@ Returns `Tool<{ code: string }, PsychoscriptCodeModeResult>` with the id from `o
   {
     name: 'suspendedCheckpointTtlMs',
     type: 'number',
-    description: 'How long a checkpoint of a program waiting for approval or resume data is kept, in milliseconds.',
+    description:
+      'How long a checkpoint of a program waiting for approval or resume data is kept, in milliseconds. An approval answered after that starts the program over. Resume data sent after that fails with a `CheckpointError`.',
     isOptional: true,
     defaultValue: '604800000 (7 days)',
   },
@@ -209,6 +212,8 @@ Returns `Tool<{ code: string }, PsychoscriptCodeModeResult>` with the id from `o
 />
 
 Counts and durations must be positive integers. `maxResultBytes`, `maxOutputBytes`, `maxLogBytes`, `maxLogLines`, `maxEventValueBytes`, and `maxToolCallsBytes` also accept `0`. An invalid value throws a `RangeError` at construction.
+
+Programs run on [psychoscript](https://github.com/anomalyco/psychoscript). Its documentation covers the supported language and the interpreter's own limits.
 
 ## Program globals
 
@@ -301,6 +306,8 @@ interface CodeModeSuspendPayload {
 - `suspendPayload` is what the nested tool passed to `suspend()`, capped at `maxEventValueBytes`.
 - `resumeSchema` is the JSON Schema of the resume data the nested tool expects. Absent for tools without a resume schema.
 - `toolCalls` are the nested calls so far, in the same shape as the result's `toolCalls`. The payload can reach the model, so the output of a tool with `toModelOutput` is what that function returns.
+
+Before `execute` pauses, the program's other running calls get up to 30 seconds to finish, and their results are saved in the checkpoint. Calls still running after that are stopped and run again on resume.
 
 Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `execute` call's `toolCallId`.
 
