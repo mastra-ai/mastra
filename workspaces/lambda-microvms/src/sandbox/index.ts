@@ -195,7 +195,7 @@ export interface LambdaMicrovmSandboxOptions extends Omit<MastraSandboxOptions, 
   registry?: MicrovmRegistry;
   /**
    * A command's time limit when the caller gives none, in ms: 5 minutes (`DEFAULT_COMMAND_TIMEOUT_MS`) by
-   * default, as Mastra's E2B provider; 0 for none. At the limit sandboxd ends everything the command started (exit 124).
+   * default, as Mastra's E2B provider; 0 for none. At the limit sandboxd ends the processes in the command's session (exit 124).
    */
   timeout?: number;
   /**

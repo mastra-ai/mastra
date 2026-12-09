@@ -322,7 +322,7 @@ For an image in `us-east-1` with the default connectors:
     name: 'timeout',
     type: 'number',
     description:
-      'Default command time limit in milliseconds, for commands that set none. At the limit `sandboxd` ends everything the command started, and the command exits with code 124. Set `0` for no limit.',
+      "Default command time limit in milliseconds, for commands that set none. At the limit `sandboxd` ends the processes in the command's session, and the command exits with code 124. Set `0` for no limit.",
     isOptional: true,
     defaultValue: '300000 (5 minutes)',
   },
@@ -492,9 +492,9 @@ await handle.kill()
 
 `sandboxd` keeps a process's output until the process is released, up to 2 MiB per process. It keeps the 64 most recently finished processes that weren't released, and forgets older ones. A handle that reattaches with `processes.get(pid)`, for example after your server restarts, reads the output from the start.
 
-A command returns when its main process exits, even if a child it started in the background still holds its output open, and that child is killed with it.
+A command returns when its main process exits, even if a child it started in the background still holds its output open. That child keeps running until it exits, the time limit ends it, or you kill the process.
 
-Every command has a time limit, as with the E2B provider: the command's `timeout`, else the sandbox's, else 5 minutes. At the limit `sandboxd` sends `SIGTERM` to everything the command started, background jobs included, then `SIGKILL` 2 seconds later, and the command exits with code 124 and `timedOut: true`. Pass `timeout: 0` for a process that should run until you kill it, such as a dev server.
+Every command has a time limit, as with the E2B provider: the command's `timeout`, else the sandbox's, else 5 minutes. At the limit `sandboxd` sends `SIGTERM` to the processes in the command's session, then `SIGKILL` 2 seconds later, and the command exits with code 124 and `timedOut: true`. A background job is ended at the limit only while it holds the command's output open: one whose output goes elsewhere (`cmd >file &`) keeps running after the command finishes. Pass `timeout: 0` for a process that should run until you kill it, such as a dev server.
 
 A job started with `setsid` runs in a session of its own, so the time limit doesn't end it.
 

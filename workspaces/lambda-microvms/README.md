@@ -81,17 +81,17 @@ A VM lives at most 8 hours, suspended time included. When AWS ends it, its proce
 
 ### Options
 
-| Option             | Default                                                        | Description                                                                              |
-| ------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `image`            | required                                                       | MicroVM image ARN. The image must run `sandboxd`.                                        |
-| `id`               | generated                                                      | Logical sandbox id. The same id finds the same VM.                                       |
-| `storage`          | this process's memory                                          | The app's Mastra storage, where the sandbox records its VM.                              |
-| `region`, `client` | AWS SDK defaults                                               | Where and how to call Lambda MicroVMs.                                                   |
-| `workingDirectory` | `/`                                                            | Where commands run and relative paths resolve. Must exist in the image.                  |
-| `timeout`          | 5 minutes                                                      | Default command time limit. At the limit `sandboxd` ends everything the command started. |
-| `idlePolicy`       | suspend after 300 s idle, keep while suspended, no auto-resume | Sent with every `RunMicrovm`.                                                            |
-| `executionRoleArn` | none                                                           | IAM role the VM runs with. Without it, commands have no AWS credentials.                 |
-| `volumes`          | none                                                           | S3 Files file systems to mount in the VM.                                                |
+| Option             | Default                                                        | Description                                                                                      |
+| ------------------ | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `image`            | required                                                       | MicroVM image ARN. The image must run `sandboxd`.                                                |
+| `id`               | generated                                                      | Logical sandbox id. The same id finds the same VM.                                               |
+| `storage`          | this process's memory                                          | The app's Mastra storage, where the sandbox records its VM.                                      |
+| `region`, `client` | AWS SDK defaults                                               | Where and how to call Lambda MicroVMs.                                                           |
+| `workingDirectory` | `/`                                                            | Where commands run and relative paths resolve. Must exist in the image.                          |
+| `timeout`          | 5 minutes                                                      | Default command time limit. At the limit `sandboxd` ends the processes in the command's session. |
+| `idlePolicy`       | suspend after 300 s idle, keep while suspended, no auto-resume | Sent with every `RunMicrovm`.                                                                    |
+| `executionRoleArn` | none                                                           | IAM role the VM runs with. Without it, commands have no AWS credentials.                         |
+| `volumes`          | none                                                           | S3 Files file systems to mount in the VM.                                                        |
 
 The [integration guide](https://mastra.ai/integrations/sandboxes/lambda-microvms) describes every option, shows how to build the image, and gives the IAM permissions the provider needs.
 
