@@ -289,6 +289,15 @@ describe('readKnowledgePage by reference', () => {
     expect(names(view?.ancestors ?? [])).toEqual(['Acme', 'Support', 'Policies', 'Guides']);
   });
 
+  it('finds nothing for a deleted page by its ref, and still opens its parent', async () => {
+    const { store, disputes } = await keyed();
+    await store.deletePage({ id: disputes.id, expectedVersion: disputes.version, deletedBy: 'host' });
+    expect(
+      await readKnowledgePage(store, { pageId: 'team:acme:support#policies/guides/disputes', read: 'all' }),
+    ).toBeNull();
+    expect(await readKnowledgePage(store, { pageId: 'team:acme:support#policies/guides', read: 'all' })).not.toBeNull();
+  });
+
   it('finds nothing the caller cannot read, nor a ref that names no page', async () => {
     const { store } = await keyed();
     expect(await readKnowledgePage(store, { pageId: 'team:acme:eng', read: supportOnly })).toBeNull();
