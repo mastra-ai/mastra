@@ -54,9 +54,9 @@ export interface GithubSwitchPlan {
 
 /**
  * Plans an org's switch from the legacy app to the Mastra GitHub App on
- * Connect. Each account the org has a legacy installation on needs the app
- * installed, and its installation must reach every repository linked to a
- * project, matched by GitHub repository id.
+ * Connect. Each account with repositories linked through the legacy app needs
+ * the app installed, and its installation must reach every repository linked
+ * to a project, matched by GitHub repository id.
  */
 export function planGithubSwitch(input: {
   scans: readonly GithubAppInstallationScan[];
@@ -99,7 +99,8 @@ export function planGithubSwitch(input: {
   const moves: SourceControlInstallationMove[] = [];
   for (const [key, { accountLogin, rows }] of legacyByAccount) {
     const scan = byAccount.get(key);
-    if (!scan) missing.accounts.push({ accountLogin });
+    // A row Factory kept after the legacy app left its account has nothing to move.
+    if (!scan && rows.some(row => row.linkedRepositories.length > 0)) missing.accounts.push({ accountLogin });
     for (const row of rows) {
       for (const repository of row.linkedRepositories) {
         if (!scan?.repositoryIds.has(repository.externalId)) {
