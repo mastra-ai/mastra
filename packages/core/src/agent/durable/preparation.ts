@@ -60,6 +60,7 @@ import type {
   ToolsetsInput,
   ToolsInput,
 } from '../types';
+import { withoutApprovalMetadata } from '../utils';
 import {
   applyClientToolModelOutput,
   fireClientToolOutputHooks,
@@ -409,7 +410,9 @@ async function prepareInScope<OUTPUT>(
 
   // 4. Resolve thread/memory context
   const thread =
-    typeof execOptions?.memory?.thread === 'string' ? { id: execOptions.memory.thread } : execOptions?.memory?.thread;
+    typeof execOptions?.memory?.thread === 'string'
+      ? { id: execOptions.memory.thread }
+      : execOptions?.memory?.thread && withoutApprovalMetadata(execOptions.memory.thread);
   const threadId = thread?.id;
   const resourceId = execOptions?.memory?.resource;
   let threadObject: StorageThreadType | undefined;
