@@ -22,6 +22,7 @@ import {
 } from '../../server/sandboxd.mjs';
 import { freePort, hookUrl, launchSandboxd, stopSandboxd } from '../testing/fake-lambda-microvms';
 import type { LocalSandboxd } from '../testing/fake-lambda-microvms';
+import { shellQuote } from '../utils/shell-quote';
 import { API_PORT } from './endpoint';
 import { SANDBOXD_PROTOCOL } from './index';
 
@@ -446,7 +447,7 @@ describe('sandboxd over HTTP', () => {
       json<{ id: string; pid: string }>('/v1/processes', {
         method: 'POST',
         headers: { 'x-mastra-request-id': 'req-1' },
-        body: JSON.stringify({ command: `echo x >> ${runs}`, cwd: tmp }),
+        body: JSON.stringify({ command: `echo x >> ${shellQuote(runs)}`, cwd: tmp }),
       });
     const first = await send();
     expect(await send()).toEqual(first);
@@ -454,7 +455,7 @@ describe('sandboxd over HTTP', () => {
     await json('/v1/processes', {
       method: 'POST',
       headers: { 'x-mastra-request-id': 'req-2' },
-      body: JSON.stringify({ command: `echo y >> ${runs}`, cwd: tmp }),
+      body: JSON.stringify({ command: `echo y >> ${shellQuote(runs)}`, cwd: tmp }),
     });
     for (let i = 0; i < 100 && (fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8') : '').length < 4; i++) {
       await new Promise(r => setTimeout(r, 20));
