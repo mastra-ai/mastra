@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { EnvironmentBuildLog } from './build-log';
 import { EnvironmentBuildTime } from './build-time';
 import { ENVIRONMENT_BUILD_STATUS, isEnvironmentBuildActive } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
@@ -14,20 +15,21 @@ import { cn } from '@/lib/utils';
 
 /**
  * Builds, newest first. A row opens to `renderDetail`, which reads that
- * build's error and log. The newest build starts open while it runs or when
+ * build's error and log; without it, a row shows the error and log lines the
+ * build already carries. The newest build starts open while it runs or when
  * it failed.
  */
 export function EnvironmentBuildHistory({
   builds,
   error,
   label = 'Build history',
-  renderDetail,
+  renderDetail = carriedDetail,
   openLatest = false,
 }: {
   builds: EnvironmentBuild[] | undefined;
   error: string | undefined;
   label?: string;
-  renderDetail: (build: EnvironmentBuild) => ReactNode;
+  renderDetail?: (build: EnvironmentBuild) => ReactNode;
   /** Opens the newest build whatever its status, e.g. when a link asked for its log. */
   openLatest?: boolean;
 }) {
@@ -109,6 +111,20 @@ function BuildHistoryRows({
         );
       })}
     </>
+  );
+}
+
+/** The error and log lines a build already carries, for callers that don't read each build. */
+function carriedDetail(build: EnvironmentBuild): ReactNode {
+  return (
+    <EnvironmentBuildLog
+      build={build}
+      lines={build.logs ?? []}
+      live={false}
+      caughtUp
+      error={undefined}
+      onLoadMore={() => {}}
+    />
   );
 }
 
