@@ -482,7 +482,7 @@ The store throws specific errors for different failure cases:
 try {
   await store.query({
     indexName: 'missing_index',
-    queryVector: queryVector,
+    queryVector: [0.1, 0.2, 0.3],
   })
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error)

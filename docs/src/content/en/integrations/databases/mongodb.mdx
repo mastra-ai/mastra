@@ -72,7 +72,7 @@ export const mongodbAgent = new Agent({
 
 ### Using the agent
 
-Use `memory.options` to scope recall for this request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget. Semantic recall also needs a vector store and an embedder on `Memory`. See [MongoDB](/integrations/vectors/mongodb) to add them.
+Use `memory.options` to scope recall on the follow-up request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget. Semantic recall also needs a vector store and an embedder on `Memory`. See [MongoDB](/integrations/vectors/mongodb) to add them.
 
 ```typescript title="src/test-mongodb-agent.ts"
 import 'dotenv/config'
