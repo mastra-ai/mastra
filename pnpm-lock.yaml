@@ -1476,8 +1476,8 @@ importers:
         specifier: 'catalog:'
         version: 5.1.0(vitest@5.1.0)
       psychoscript:
-        specifier: 0.9.0
-        version: 0.9.0
+        specifier: 0.15.0
+        version: 0.15.0
       tsdown:
         specifier: 0.23.1
         version: 0.23.1(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
@@ -29341,8 +29341,8 @@ packages:
   psl@1.15.0:
     resolution: {integrity: sha512-JZd3gMVBAVQkSs6HdNZo9Sdo0LNcQeMNP3CozBJb3JYC/QUYZTnKxP+f8oWRX4rHP5EurWxqAHTSwUCjlNKa1w==}
 
-  psychoscript@0.9.0:
-    resolution: {integrity: sha512-f7vIFdA6XmgU+AEQB34ihFmSt3GowosPBDiz23S4V2S9FI1k2lhHUCwXjUZxDqLssADAtPCYe+7RZc+rXLFPsg==}
+  psychoscript@0.15.0:
+    resolution: {integrity: sha512-OgJ860QthpB8zK8VqXEWkV2RGmsZWiVLj6aXx2uJT2DkosjYAgvIWF6vDjr6h+b85oKDFADZV1YJjNjIv6cj8w==}
     engines: {bun: '>=1.4', node: '>=24'}
     peerDependencies:
       effect: ^4.1.0
@@ -54332,7 +54332,7 @@ snapshots:
     dependencies:
       punycode: 2.3.1
 
-  psychoscript@0.9.0:
+  psychoscript@0.15.0:
     dependencies:
       acorn: 8.16.0
 
