@@ -9,9 +9,12 @@ export function SetupPrompt() {
   const { siteConfig } = useDocusaurusContext()
 
   const permalink = metadata.permalink.replace(/\/$/, '')
-  const mode = connectMode(toc.filter(item => item.level === 2).map(item => item.id))
-  const family = familyFor(permalink, mode)
   const setupPrompt = 'setup_prompt' in frontMatter ? frontMatter.setup_prompt : undefined
+  const mode = connectMode(
+    toc.filter(item => item.level === 2).map(item => item.id),
+    setupPrompt,
+  )
+  const family = familyFor(permalink, mode)
 
   if (!family || !shouldRender({ setupPrompt, family })) {
     return null

@@ -81,13 +81,23 @@ Every integration page, unless it opts out, shows a generated "Copy prompt" call
 - The remark plugin in `docs/src/plugins/remark-setup-prompt/` inserts `<SetupPrompt />` after the H1. It runs on the integrations docs instance only and skips `integrations/index.mdx`.
 - `docs/src/components/integrations/setup-prompt/` builds the text. `families.ts` maps each integrations directory to a template family, and `build-setup-prompt.ts` holds each family's registration and verification steps.
 - The product name is the part of the frontmatter `title` before `|`.
-- The Connect mode comes from the page's H2 ids. A page whose only H2 is `## Connect` (the Connect-generated pages) uses the `connect` family. A page with `## Connect` and `## Self-managed setup` (id `self-managed-setup`) offers two setups, so the prompt has the agent explain what each covers, as the page states it, and follow only the sections the user chooses. State on the page what each path covers. A page with `## Connect` and other H2s treats Connect as an addition, so the prompt asks whether the user wants it too. Keep these headings exact: the prompt depends on their ids.
+- A Connect-generated page, whose only H2 is `## Connect`, uses the `connect` family.
+- A handwritten page with a `## Connect` section declares how Connect relates to the rest of the page in frontmatter. A Vitest corpus test fails if a page with `## Connect` doesn't declare it, if a page without `## Connect` does, or if the value isn't one of the two below:
+
+  ```yaml
+  setup_prompt:
+    connect: alternative # or: additive
+  ```
+
+  - `alternative`: the page offers Connect and its own setup (for example `## Connect` and `## Self-managed setup`) as two ways to set up the same integration, and the user picks one. Connect may cover more than the self-managed path, as on Slack, where Connect sets up tools and chat but the self-managed setup covers chat only. The prompt has the agent explain what each covers, as the page states it, and follow only the sections the user chooses. State on the page what each path covers.
+  - `additive`: Connect adds a capability with a different purpose on top of the page's own setup, such as agent tools next to a storage adapter, exporter, or voice provider. The prompt asks whether the user wants it too.
+
 - `mastra connect add` signs in to the Mastra platform and may ask for credentials or open a browser, so the prompt has the agent complete the Connect section's prerequisites and then asks the user to run the command.
 - The prompt never contains the integration's install commands, package names, or Connect provider IDs. Apart from asking the user to run `mastra connect add`, its only commands are the non-interactive `npm create mastra` and `mastra init` forms for creating a project. The agent takes them from the page, so keep them accurate there.
 - Except on Connect-generated pages, the last step tells the agent to follow the page's verification section and only gives the family's usual check as a hint. Keep the verification section specific to the integration, for example the speech-to-text call for a provider that only transcribes.
 - The prompt tells the agent to pass flags or hand the user any command that prompts interactively. Show the non-interactive form of commands such as `mastra init` on the page where one exists.
 - Don't hand-write prompts or `CopyPrompt` blocks on integration pages. Change the family text in `build-setup-prompt.ts` instead.
-- Set `setup_prompt: false` in the frontmatter only for a page that isn't a setup guide, such as a page that only links elsewhere.
+- Set `setup_prompt: false` in the frontmatter only for a page that isn't a setup guide, such as a page that only links elsewhere. Don't combine it with `setup_prompt.connect`.
 
 ## Integration categories
 
