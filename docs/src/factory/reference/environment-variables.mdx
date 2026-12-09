@@ -134,7 +134,7 @@ Metric records count toward your observability usage. See [Health metrics](/conf
 
 | Variable | Default | Purpose |
 | - | - | - |
-| `MASTRA_PLATFORM_GITHUB_POLLING_ENABLED` | Enabled | Platform GitHub event polling. |
+| `MASTRA_PLATFORM_GITHUB_POLLING_ENABLED` | Enabled | Event polling for the Mastra GitHub App. The GitHub app on Connect gets its events from the Platform events service instead. |
 | `MASTRA_PLATFORM_GITHUB_POLLING_INTERVAL_MS` | 20000 | Positive polling interval in milliseconds. |
 | `MASTRA_PLATFORM_GITHUB_RECONCILE_ENABLED` | Enabled | State reconciliation for missed GitHub events. |
 | `MASTRACODE_GITHUB_RECONCILE_ENABLED` | Enabled | Reconciliation for a self-managed GitHub integration. |
@@ -143,8 +143,6 @@ Metric records count toward your observability usage. See [Health metrics](/conf
 | `MASTRACODE_GITHUB_PR_RECONCILE_INTERVAL_MS` | Value of the interval above | Self-managed GitHub pull-request reconciliation interval in milliseconds. |
 | `MASTRACODE_GITHUB_PR_DISCOVERY_INTERVAL_MS` | 300000 | How often the GitHub reconciler looks for pull-request cards it hasn't created yet. |
 | `MASTRACODE_GITLAB_RECONCILE_INTERVAL_MS` | 300000 | GitLab issue reconciliation interval in milliseconds. `MASTRACODE_GITLAB_ISSUE_RECONCILE_INTERVAL_MS` is the older name and is used when this one is unset. |
-| `MASTRA_PLATFORM_GITLAB_POLLING_ENABLED` | Enabled | Platform GitLab event polling. |
-| `MASTRA_PLATFORM_GITLAB_POLLING_INTERVAL_MS` | 20000 | Positive polling interval in milliseconds. |
 | `MASTRACODE_JIRA_RECONCILE_INTERVAL_MS` | 300000 | Jira reconciliation interval in milliseconds. |
 | `MASTRACODE_INCIDENT_IO_RECONCILE_INTERVAL_MS` | 300000 | incident.io reconciliation interval in milliseconds. |
 
