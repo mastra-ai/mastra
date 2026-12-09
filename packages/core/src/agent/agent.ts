@@ -232,7 +232,7 @@ import type {
 import type { DelegationRefInput, DelegationRefRegistry } from './delegation-refs';
 import { createDelegationRefRegistry, resolveDelegationRefs } from './delegation-refs';
 import { releaseRemoteAbortListener } from './durable/abort-transport';
-import { checkCallScopedOptions, resolveCallScopedOptionsPolicy } from './durable/call-scoped-options';
+import { checkCallScopedOptions, isCallOnly, resolveCallScopedOptionsPolicy } from './durable/call-scoped-options';
 import type { CallScopedOptionsPolicy } from './durable/call-scoped-options';
 import {
   AgentStreamEventTypes,
@@ -330,7 +330,11 @@ import type {
   RunRegistryEntry,
   SerializableModelListEntry,
 } from './durable/types';
-import { DurableProcessorRebuildError } from './durable/utils/resolve-runtime';
+import {
+  callReplacedErrorProcessors,
+  DurableProcessorRebuildError,
+  rebuildProcessorPipeline,
+} from './durable/utils/resolve-runtime';
 import { restoreCompletionPolicy } from './durable/utils/restore-completion';
 import { normalizeResumeGenerateArgs } from './durable/utils/resume-generate-args';
 import {
@@ -14233,23 +14237,19 @@ export class Agent<
     const backgroundTasksConfig = this.getBackgroundTasksConfig?.();
     const backgroundTaskManager = this.#mastra?.backgroundTaskManager;
 
-    let inputProcessors: any[] = [];
-    let llmRequestInputProcessors: any[] = [];
-    let outputProcessors: any[] = [];
-    let errorProcessors: any[] = [];
-    try {
-      inputProcessors = (await (wrapped as any).listInputProcessors?.(requestContext)) ?? [];
-      llmRequestInputProcessors = (await (wrapped as any).__listLLMRequestProcessors?.(requestContext)) ?? [];
-      outputProcessors = (await (wrapped as any).listOutputProcessors?.(requestContext)) ?? [];
-      errorProcessors = (await (wrapped as any).listErrorProcessors?.(requestContext)) ?? [];
-    } catch (error) {
-      // Running the recovered turn without its processors would silently skip guardrails.
-      this.#mastra?.getLogger?.()?.error?.(`[DurableAgent] recover(${runId}) processor resolution failed: ${error}`);
-      throw new DurableProcessorRebuildError(this.id, error);
-    }
+    // Running the recovered turn without its processors would silently skip guardrails, so a
+    // failure here throws. The call's own processors died with the process that started the run.
+    const { inputProcessors, llmRequestInputProcessors, outputProcessors, errorProcessors, processorStates } =
+      await rebuildProcessorPipeline({
+        agent: wrapped,
+        agentId: this.id,
+        requestContext,
+        noErrorProcessors: callReplacedErrorProcessors(workflowInput.options),
+        noInputProcessors: isCallOnly(workflowInput.options, 'inputProcessors'),
+        logger: this.#mastra?.getLogger?.(),
+      });
     executionFence.throwIfLost();
 
-    const processorStates = new Map<string, any>();
     const origAgentSpanData = workflowInput.agentSpanData as ExportedSpan<SpanType.AGENT_RUN> | undefined;
     const origModelSpanData = workflowInput.modelSpanData as ExportedSpan<SpanType.MODEL_GENERATION> | undefined;
     let recoverAgentSpan: Span<SpanType.AGENT_RUN> | undefined;

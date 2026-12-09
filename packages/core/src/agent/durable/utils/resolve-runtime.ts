@@ -266,11 +266,14 @@ export async function resolveRunAgent(
  * Whether the call that started the run replaced the error processors. Its own exist only in the
  * process that started the run, so other processes run neither them nor the agent's.
  */
-function callReplacedErrorProcessors(options: SerializableDurableOptions | undefined): boolean {
+export function callReplacedErrorProcessors(options: SerializableDurableOptions | undefined): boolean {
   return options?.emptyErrorProcessorOverride === true || isCallOnly(options, 'errorProcessors');
 }
 
-async function rebuildProcessorPipeline(options: {
+/**
+ * Lists a run's processors on a process that did not prepare it, by the rules the run started with.
+ */
+export async function rebuildProcessorPipeline(options: {
   agent: any;
   agentId: string;
   requestContext: RequestContext;
@@ -296,11 +299,14 @@ async function rebuildProcessorPipeline(options: {
 
   try {
     // The call's own processors exist only in the process that started the run, so a call that
-    // passed them leaves only the derived ones (memory, workspace, skills) here.
-    const inputProcessorOverride = noInputProcessors ? [] : undefined;
+    // passed them leaves only the derived ones (memory, workspace, skills) here. Otherwise the run
+    // took them from the Agent's defaultOptions, if those set them, which resolve again here.
+    const defaults =
+      noInputProcessors && noErrorProcessors ? undefined : await agent.getDefaultOptions?.({ requestContext });
+    const inputProcessorOverride = noInputProcessors ? [] : defaults?.inputProcessors;
     const inputProcessors = await agent.__listInputProcessors?.(requestContext, inputProcessorOverride);
     const outputProcessors = skipOutputProcessors ? undefined : await agent.listOutputProcessors?.(requestContext);
-    const errorProcessorOverride = noErrorProcessors ? [] : undefined;
+    const errorProcessorOverride = noErrorProcessors ? [] : defaults?.errorProcessors;
     const errorProcessors = (await agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
       ?.errorProcessors;
     const llmRequestInputProcessors = await agent.__listLLMRequestProcessors?.(
