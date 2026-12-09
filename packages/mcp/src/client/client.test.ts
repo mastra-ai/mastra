@@ -2412,9 +2412,9 @@ describe('MastraMCPClient - Progress Tests', () => {
     const tools = await client.tools();
     const startedAt = Date.now();
 
-    await expect(
-      tools['slowJob']?.execute?.({ durationMs: 5000, intervalMs: 50, label: 'deadline' }),
-    ).rejects.toThrow(/progressMaxTotalTimeout/);
+    await expect(tools['slowJob']?.execute?.({ durationMs: 5000, intervalMs: 50, label: 'deadline' })).rejects.toThrow(
+      /progressMaxTotalTimeout/,
+    );
     const elapsed = Date.now() - startedAt;
     expect(elapsed).toBeGreaterThanOrEqual(600);
     expect(elapsed).toBeLessThan(3000);
@@ -2738,11 +2738,9 @@ describe('MastraMCPClient - Custom _meta', () => {
     // The SDK stamps the wire token from its own request id when `onprogress` is passed, and
     // only that token resumes the request timeout.
     expect(callArgs._meta).not.toHaveProperty('progressToken');
-    expect(callToolSpy.mock.calls[0]![1]).toMatchObject({
-      resetTimeoutOnProgress: true,
-      // Five-minute default, never shorter than the 60s request timeout.
-      maxTotalTimeout: 300_000,
-    });
+    expect(callToolSpy.mock.calls[0]![1]).toMatchObject({ resetTimeoutOnProgress: true });
+    // Mastra enforces the total cap itself so input rounds don't count toward it.
+    expect(callToolSpy.mock.calls[0]![1]).not.toHaveProperty('maxTotalTimeout');
     expect(typeof callToolSpy.mock.calls[0]![1]?.onprogress).toBe('function');
   });
 

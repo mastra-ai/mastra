@@ -135,6 +135,14 @@ const DEFAULT_PROGRESS_MAX_TOTAL_TIMEOUT_MSEC = 5 * 60_000;
 /** Largest delay `setTimeout` accepts; a bigger deadline would fire immediately. */
 const MAX_TIMER_MSEC = 2_147_483_647;
 
+/** The total deadline of a progress-tracked tool call; it pauses while input rounds are answered. */
+type TrackedDeadline = {
+  signal: AbortSignal;
+  /** Stops the clock until the returned function is called. */
+  pause: () => () => void;
+  dispose: () => void;
+};
+
 function resolveProgressMaxTotalTimeout(configured: number | undefined, timeout: number): number {
   if (configured === undefined) {
     return Math.min(MAX_TIMER_MSEC, Math.max(DEFAULT_PROGRESS_MAX_TOTAL_TIMEOUT_MSEC, timeout));
@@ -568,6 +576,8 @@ export class InternalMastraMCPClient extends MastraBase {
    * which belong to the connection rather than to the handler that produced them.
    */
   private replyContextStore = new AsyncLocalStorage<RequestContext | null>();
+  /** The total deadline of the progress-tracked tool call an input round belongs to. */
+  private trackedDeadlineStore = new AsyncLocalStorage<TrackedDeadline>();
   private releaseProcessHooks?: () => void;
   private serverInstructions?: string;
   private serverImplementation?: MCPServerImplementation;
@@ -650,7 +660,14 @@ export class InternalMastraMCPClient extends MastraBase {
       const handler = server.inputRequests;
       this.client.setRequestHandler('elicitation/create', async (request, ctx) => {
         this.log('debug', `Answering input request '${String(ctx.mcpReq.id)}'`);
-        return handler({ key: String(ctx.mcpReq.id), params: request.params, signal: ctx.mcpReq.signal });
+        // Time spent answering (often a person) is not request time, so it doesn't count toward
+        // the tracked call's progressMaxTotalTimeout.
+        const resume = this.trackedDeadlineStore.getStore()?.pause();
+        try {
+          return await handler({ key: String(ctx.mcpReq.id), params: request.params, signal: ctx.mcpReq.signal });
+        } finally {
+          resume?.();
+        }
       });
     }
 
@@ -1635,23 +1652,50 @@ export class InternalMastraMCPClient extends MastraBase {
    * Composes the caller's abort signal with an independent total deadline for a progress-tracked
    * request. The SDK only checks `maxTotalTimeout` when progress arrives, so a call whose last
    * notification lands just before the ceiling would otherwise keep renewing its inactivity
-   * timeout forever.
+   * timeout forever. The deadline pauses while an `inputRequests` round is being answered.
    */
-  private trackedRequestSignal(callerSignal: AbortSignal | undefined): { signal: AbortSignal; dispose: () => void } {
+  private trackedRequestSignal(callerSignal: AbortSignal | undefined): TrackedDeadline {
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort(
-        new DOMException(
-          `MCP request exceeded progressMaxTotalTimeout (${this.progressMaxTotalTimeout} ms)`,
-          'TimeoutError',
-        ),
-      );
-    }, this.progressMaxTotalTimeout);
-    timer.unref?.();
+    let remaining = this.progressMaxTotalTimeout;
+    let startedAt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pauses = 0;
+
+    const arm = () => {
+      startedAt = Date.now();
+      timer = setTimeout(() => {
+        controller.abort(
+          new DOMException(
+            `MCP request exceeded progressMaxTotalTimeout (${this.progressMaxTotalTimeout} ms)`,
+            'TimeoutError',
+          ),
+        );
+      }, remaining);
+      timer.unref?.();
+    };
+    arm();
 
     return {
       signal: callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal,
-      dispose: () => clearTimeout(timer),
+      // Concurrent input requests of one round share the pause.
+      pause: () => {
+        if (pauses++ === 0 && timer) {
+          clearTimeout(timer);
+          timer = undefined;
+          remaining = Math.max(0, remaining - (Date.now() - startedAt));
+        }
+        let resumed = false;
+        return () => {
+          if (resumed) return;
+          resumed = true;
+          if (--pauses === 0 && !controller.signal.aborted) arm();
+        };
+      },
+      dispose: () => {
+        clearTimeout(timer);
+        timer = undefined;
+        pauses = Number.POSITIVE_INFINITY;
+      },
     };
   }
 
@@ -2091,30 +2135,31 @@ export class InternalMastraMCPClient extends MastraBase {
               // timeout on each progress notification) only when `onprogress` is passed, so the
               // tracked path lets the SDK own the wire token and forwards updates to the public
               // subscriber under the call's run id.
-              const progressToken = this.enableProgressTracking
-                ? context?.runId || crypto.randomUUID()
-                : undefined;
+              const progressToken = this.enableProgressTracking ? context?.runId || crypto.randomUUID() : undefined;
               const _meta = this.requestMeta(context?._meta, context?.tracingContext?.currentSpan);
               const deadline = progressToken ? this.trackedRequestSignal(context?.abortSignal) : undefined;
 
               let callResult;
               try {
-                callResult = await this.client.callTool(
-                  { name: tool.name, arguments: input, ...(_meta ? { _meta } : {}) },
-                  {
-                    timeout: this.timeout,
-                    signal: deadline?.signal ?? context?.abortSignal,
-                    ...(progressToken
-                      ? {
-                          onprogress: (progress: Progress) => {
-                            this.progressHandler?.({ ...progress, progressToken });
-                          },
-                          resetTimeoutOnProgress: true,
-                          maxTotalTimeout: this.progressMaxTotalTimeout,
-                        }
-                      : {}),
-                  },
-                );
+                const callTool = () =>
+                  this.client.callTool(
+                    { name: tool.name, arguments: input, ...(_meta ? { _meta } : {}) },
+                    {
+                      timeout: this.timeout,
+                      signal: deadline?.signal ?? context?.abortSignal,
+                      ...(progressToken
+                        ? {
+                            onprogress: (progress: Progress) => {
+                              this.progressHandler?.({ ...progress, progressToken });
+                            },
+                            resetTimeoutOnProgress: true,
+                          }
+                        : {}),
+                    },
+                  );
+                // The total cap is enforced by `deadline` rather than the SDK's `maxTotalTimeout`,
+                // which would also count time spent answering input rounds.
+                callResult = deadline ? await this.trackedDeadlineStore.run(deadline, callTool) : await callTool();
               } finally {
                 deadline?.dispose();
               }

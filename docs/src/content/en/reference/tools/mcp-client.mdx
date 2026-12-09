@@ -364,7 +364,7 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
     isOptional: true,
     defaultValue: 'The greater of 300000 (5 minutes) and `timeout`',
     description:
-      'Total time in milliseconds a progress-tracked tool call can run, however much progress it reports. Must be a positive integer. Only applies when `enableProgressTracking` is true.',
+      "Total time in milliseconds the `tools/call` request of a progress-tracked tool call can run, however much progress it reports. Time spent answering input rounds in `inputRequests` doesn't count. When the server answers with a task, the wait for that task isn't covered: use `tasks.maxWaitMs` to limit it. Must be a positive integer. Only applies when `enableProgressTracking` is true.",
   },
   {
     name: 'traceContext',
@@ -1233,7 +1233,7 @@ Notes:
 - When `enableProgressTracking` is true, tool calls include a `progressToken`. Servers only send progress for requests that carry a token. The token sent to the server is an opaque per-request value, so concurrent calls never share one.
 - The `progressToken` your handler receives is the `runId` you passed when executing the tool, or a generated ID when there is none. Use it to correlate updates with a run.
 - Each progress update restarts the server's `timeout`, so a tool that keeps reporting progress can run past it. A call that stops reporting still times out after `timeout`.
-- `progressMaxTotalTimeout` caps the total time a tracked call can run, however much progress it reports. When the cap is reached, the client cancels the request and the call fails.
+- `progressMaxTotalTimeout` caps the total time a tracked call's `tools/call` request can run, however much progress it reports. When the cap is reached, the client cancels the request and the call fails. Time spent in your `inputRequests` handler doesn't count toward the cap. If the server answers with a task, the cap ends there: `tasks.maxWaitMs` limits the wait for the task.
 
 ### `events` property (experimental)
 

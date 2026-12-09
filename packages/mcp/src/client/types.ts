@@ -293,9 +293,12 @@ export type BaseServerOptions = {
   /** Whether to enable progress tracking (default: false) */
   enableProgressTracking?: boolean;
   /**
-   * Total time in milliseconds a progress-tracked tool call may run, however much progress it
-   * reports. Defaults to the greater of five minutes and the server's `timeout`, so enabling
-   * progress tracking never shortens a call's timeout.
+   * Total time in milliseconds the `tools/call` request of a progress-tracked tool call may run,
+   * however much progress it reports. Defaults to the greater of five minutes and the server's
+   * `timeout`, so enabling progress tracking never shortens a call's timeout.
+   *
+   * Time spent answering input rounds in `inputRequests` doesn't count. When the server answers
+   * with a task, waiting for the task isn't covered either: `tasks.maxWaitMs` bounds that wait.
    */
   progressMaxTotalTimeout?: number;
   /**
