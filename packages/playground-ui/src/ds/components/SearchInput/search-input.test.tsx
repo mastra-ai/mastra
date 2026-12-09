@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SearchInput } from './search-input';
@@ -307,6 +307,45 @@ describe('SearchInput controlled and debounced', () => {
     act(() => vi.advanceTimersByTime(50));
     expect(screen.getByRole('status').textContent).toBe('mast');
     expect(input.value).toBe('mast');
+    vi.useRealTimers();
+  });
+
+  it('never shows the applied search once the parent goes back to its earlier value', () => {
+    vi.useFakeTimers();
+    // Each render the parent commits, as [its value, the text in the field].
+    const commits: [string, string][] = [];
+    function GoesBack() {
+      const [value, setValue] = useState('');
+      const inputRef = useRef<HTMLInputElement>(null);
+      useLayoutEffect(() => {
+        commits.push([value, inputRef.current?.value ?? '']);
+      });
+      return (
+        <>
+          <SearchInput
+            ref={inputRef}
+            label="Search agents"
+            value={value}
+            onValueChange={next => setTimeout(() => setValue(next), 50)}
+            debounceMs={300}
+          />
+          <button type="button" onClick={() => setValue('')}>
+            Back
+          </button>
+        </>
+      );
+    }
+    render(<GoesBack />);
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search agents' });
+
+    fireEvent.change(input, { target: { value: 'mast' } });
+    act(() => vi.advanceTimersByTime(350));
+    expect(input.value).toBe('mast');
+
+    commits.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+    expect(commits).toEqual([['', '']]);
     vi.useRealTimers();
   });
 

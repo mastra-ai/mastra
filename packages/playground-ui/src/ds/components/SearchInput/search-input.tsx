@@ -98,10 +98,11 @@ export function SearchInput({
 
   // When the parent's value moves, the draft and any search still waiting on the debounce are stale
   // (a Reset or URL change replaced the text) unless the parent is only applying what this field
-  // already sent.
+  // already sent; then only text typed since is still a draft.
   useEffect(() => {
     if (value !== undefined && value === sentRef.current) {
       sentRef.current = undefined;
+      setDraft(d => (d?.text === value ? undefined : d));
       return;
     }
     sentRef.current = undefined;
