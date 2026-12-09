@@ -62,8 +62,8 @@ type Handler = (context: ConnectEventHandlerContext<UntypedConnectEvent>) => Pro
  * Every replica reads every event, keeping its cursor in memory, so handlers
  * must be idempotent (they dedupe on `dedupeKey`). Each integration
  * reconciles when the worker starts, since events from before then aren't
- * read; when the events service reports a gap; and when a handler still
- * fails after its retries.
+ * read; when the events service reports a gap or rejects the worker's cursor;
+ * and when an event still can't be delivered after its retries.
  */
 export class PlatformEventsWorker extends ConnectEventWorker<Record<string, unknown>, true> {
   readonly #routes: readonly PlatformConnectEventRoute[];
@@ -76,6 +76,10 @@ export class PlatformEventsWorker extends ConnectEventWorker<Record<string, unkn
       onGap: async (gap: EventStreamGap) => {
         for (const route of routes) route.reconcile();
         await options.onGap?.(gap);
+      },
+      onCursorRejected: async () => {
+        for (const route of routes) route.reconcile();
+        await options.onCursorRejected?.();
       },
     });
     this.#routes = routes;
@@ -121,17 +125,19 @@ async function deliver(
 ): Promise<void> {
   // End-user connections carry users' tokens, not the integration's webhooks.
   if (event.resourceId) return;
-  if (!(await ownsConnection(route.binding, event.connectionId))) {
-    logger.warn("Platform events: skipped an event for a connection outside the Factory's project", {
-      integration: route.binding.integrationId,
-      eventId: event.id,
-      provider: event.provider,
-      connectionId: event.connectionId,
-    });
-    return;
-  }
   const key = `${route.binding.integrationId}:${event.id}`;
   try {
+    // A failing lookup counts as a failed delivery, so an event it keeps failing for is repaired too.
+    if (!(await ownsConnection(route.binding, event.connectionId))) {
+      logger.warn("Platform events: skipped an event for a connection outside the Factory's project", {
+        integration: route.binding.integrationId,
+        eventId: event.id,
+        provider: event.provider,
+        connectionId: event.connectionId,
+      });
+      failures.delete(key);
+      return;
+    }
     await route.handle({ ...event, dedupeKey: event.sourceEventId ?? event.id });
     failures.delete(key);
   } catch (error) {

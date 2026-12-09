@@ -155,6 +155,42 @@ describe('PlatformEventsWorker', () => {
     expect(platform.streamRequests.at(-1)!.lastEventId).toBe(read);
   });
 
+  it('asks every integration to reconcile when the events service rejects a cursor it cannot resume from by time', async () => {
+    const platform = await platformWith([{ id: 'conn-pylon', integrationId: 'pylon' }]);
+    const pylon = recordingRoute(platform, 'pylon');
+    // The worker starts at the newest event, so its cursor is the stream's start cursor, which has no time.
+    const start = platform.publishConnect(issue('conn-pylon', 'pylon'));
+    await startWorker(platform, [pylon.route]);
+    await vi.waitFor(() => expect(platform.openStreams).toBe(1));
+    pylon.route.reconcile.mockClear();
+
+    platform.rejectedCursors.add(start);
+    platform.dropStreams();
+
+    await vi.waitFor(() => expect(pylon.route.reconcile).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+    expect(platform.streamRequests.map(request => request.lastEventId)).toEqual([undefined, start, undefined]);
+    await vi.waitFor(() => expect(platform.openStreams).toBe(1));
+    const next = platform.publishConnect(issue('conn-pylon', 'pylon'));
+    await vi.waitFor(() => expect(pylon.handled.map(event => event.id)).toEqual([next]));
+  });
+
+  it('reconciles an integration whose connection lookup keeps failing for an event, and moves on', async () => {
+    const platform = await platformWith([{ id: 'conn-pylon', integrationId: 'pylon' }]);
+    const pylon = recordingRoute(platform, 'pylon');
+    await startWorker(platform, [pylon.route]);
+    pylon.route.reconcile.mockClear();
+
+    const unavailable = { status: 503, body: { error: 'unavailable' } };
+    platform.nextListingReplies.push(...Array.from({ length: 20 }, () => unavailable));
+    platform.publishConnect(issue('conn-pylon', 'pylon'));
+
+    await vi.waitFor(() => expect(pylon.route.reconcile).toHaveBeenCalledTimes(1), { timeout: 15_000 });
+    expect(pylon.handled).toEqual([]);
+    platform.nextListingReplies.length = 0;
+    const good = platform.publishConnect(issue('conn-pylon', 'pylon'));
+    await vi.waitFor(() => expect(pylon.handled.map(event => event.id)).toEqual([good]));
+  });
+
   it('retries a failing handler, then reconciles its integration and moves on', async () => {
     const platform = await platformWith([{ id: 'conn-pylon', integrationId: 'pylon' }]);
     const pylon = recordingRoute(platform, 'pylon');
