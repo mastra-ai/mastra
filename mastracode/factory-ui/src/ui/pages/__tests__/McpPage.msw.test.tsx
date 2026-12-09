@@ -117,6 +117,16 @@ describe('McpPage', () => {
     const { router } = renderRoute();
     await waitFor(() => expect(router.state.location.pathname).not.toBe(MCP_PATH));
   });
+
+  it('stays on a shared link when the feature lookup fails', async () => {
+    stubFactory();
+    server.use(http.get(`${TEST_BASE_URL}/web/config/features`, () => HttpResponse.json({}, { status: 500 })));
+    const { router } = renderRoute();
+
+    expect(await screen.findByRole('heading', { name: 'Connect the MCP server' })).toBeInTheDocument();
+    await expectSnippet(MCP_URL);
+    expect(router.state.location.pathname).toBe(MCP_PATH);
+  });
 });
 
 describe('SidebarMcpLink', () => {

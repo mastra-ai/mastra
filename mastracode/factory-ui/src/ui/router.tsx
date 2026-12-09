@@ -259,7 +259,8 @@ function McpRoute() {
 
   if (!factoryId) return null;
   if (features.isPending) return <AppPageLoader />;
-  if (!features.data?.mcp) return <Navigate to={`/factories/${factoryId}`} replace />;
+  // A failed lookup is not a disabled endpoint: keep the shared link, and the page offers a retry.
+  if (!features.isError && !features.data?.mcp) return <Navigate to={`/factories/${factoryId}`} replace />;
   return <McpPage />;
 }
 
