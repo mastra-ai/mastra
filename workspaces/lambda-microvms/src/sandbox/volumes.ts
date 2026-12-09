@@ -291,9 +291,15 @@ export class S3FilesVolumes {
       // init system, which a MicroVM's sandboxd is not, so it is started here: once per VM, in its own session so it
       // outlives this command. The name is assembled in the shell so this command's own command line never contains it
       // (pgrep -f would find the shell running this, and never start the watchdog).
-      await run(
+      const w = await run(
         `w=amazon-efs-mount; pgrep -f "$w-watchdog" >/dev/null || setsid -f "$w-watchdog" >/dev/null 2>&1 </dev/null`,
       );
+      // Without it a mount's TLS certificate is never renewed: failed, so the next call tries again.
+      if (w.exitCode !== 0) {
+        throw new VolumeMountError(
+          `Could not start amazon-efs-mount-watchdog: ${w.stderr || w.stdout || `exit ${w.exitCode}`}`,
+        );
+      }
     }
     this.#count = volumes.length;
     return { removed };

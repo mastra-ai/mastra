@@ -222,6 +222,11 @@ describe('S3FilesVolumes', () => {
     await expect(volumes([]).apply(vm.run)).rejects.toThrow(/Could not read which volumes are mounted/);
   });
 
+  it('fails an apply when the watchdog cannot be started, so the next call tries again', async () => {
+    const vm = fakeVm({ watchdogFails: true });
+    await expect(volumes([workspace]).apply(vm.run)).rejects.toThrow(/Could not start amazon-efs-mount-watchdog/);
+  });
+
   it('refuses unsafe ids and paths before running anything', async () => {
     const vm = fakeVm();
     await expect(volumes([{ ...workspace, mountPath: '/mnt/$(reboot)' }]).apply(vm.run)).rejects.toBeInstanceOf(
