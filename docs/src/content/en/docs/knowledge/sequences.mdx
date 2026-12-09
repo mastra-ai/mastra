@@ -196,7 +196,7 @@ Caused by [[ops:acme#deploys/web-app@01M99BH3AGYKJ92A5BQK8HBFR6]].
 
 Links work both ways. Reading an item returns `links: { in, out }`: the pages and items it links to, and the ones that link to it. Reading a page returns `linkedFromItems`, the items whose bodies link to it. Each list shows up to 20 refs, with a cursor for more. A link to an item that the run can't read doesn't show.
 
-When a page moves or is renamed, Knowledge re-resolves the links in items that point to it. It doesn't rewrite item bodies, so a link by the page's old path or name stops resolving until the item is edited.
+When a page moves or is renamed, Knowledge re-resolves the links in items that point to it, but it doesn't rewrite item bodies. A link by the page's name still resolves after a move within its scope, as long as no other page there shares the name. A link by its old path, or by its old name after a rename, stops resolving until the item is edited. Re-resolving stops at the limits described under [`reindexLinks()`](/reference/knowledge/knowledge-class#reindexlinks); items past them keep their old links until they're edited or `knowledge.reindexLinks()` runs.
 
 ## Who can read and write items
 
