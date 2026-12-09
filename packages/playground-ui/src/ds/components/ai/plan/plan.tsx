@@ -6,6 +6,7 @@ import { Button } from '@/ds/components/Button';
 import { CollapsibleBox, DEFAULT_COLLAPSED_HEIGHT, useCollapsibleBox } from '@/ds/components/CollapsibleBox';
 import type { CollapsibleBoxState } from '@/ds/components/CollapsibleBox';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import { useOptionalMessageScroller } from '@/ds/components/MessageScroller';
 import { Txt } from '@/ds/components/Txt';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconClipboard2 } from '@/ds/icons/central/IconClipboard2';
@@ -269,9 +270,16 @@ export type PlanExpandButtonProps = Omit<
 
 export function PlanExpandButton({ className, variant = 'default', ...props }: PlanExpandButtonProps) {
   const { isExpanded, isClipped, toggleExpanded } = usePlanContext();
+  const scroller = useOptionalMessageScroller();
 
   // Nothing to expand: the collapsed card already shows the whole plan.
   if (!isClipped && !isExpanded) return null;
+
+  const toggle = () => {
+    // In a chat that follows its end, keep the plan's start in view instead of riding its growth down.
+    if (!isExpanded) scroller?.stopFollowing();
+    toggleExpanded();
+  };
 
   return (
     <Button
@@ -281,7 +289,7 @@ export function PlanExpandButton({ className, variant = 'default', ...props }: P
       variant={variant}
       size="sm"
       aria-label={isExpanded ? 'Collapse plan' : 'Expand plan'}
-      onClick={toggleExpanded}
+      onClick={toggle}
       icon={isExpanded ? <IconMinimize45 /> : <IconExpand45 />}
     >
       {isExpanded ? 'Collapse plan' : 'Expand plan'}
