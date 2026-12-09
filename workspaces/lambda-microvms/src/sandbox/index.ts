@@ -320,6 +320,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   #mountsCheck?: Promise<void>;
   /** VMs a start launched and could neither record nor end: each later start and destroy() tries to end them. */
   readonly #unrecorded = new Set<string>();
+  /** A resume happened and its mounts haven't been checked since (the volume check before it can fail first). */
+  #mountsDue = false;
   /** A resume's checks, the volumes then the mounts, from the resume until both are done: calls wait for them. */
   #resumeCheck?: Promise<void>;
   /**
@@ -417,7 +419,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       // the check after a resume is still running waits for it too, rather than use a path that isn't mounted yet.
       // A volume operation's own commands don't wait on a resume's checks, which wait on the volumes.
       const resumeCheck = this.#volumeOp.getStore() ? undefined : this.#resumeCheck;
-      if (!this.#mountOp.getStore() && (this.#lost.size || this.#mountsCheck || resumeCheck)) {
+      const mountsDue = this.#mountsDue && !this.#volumeOp.getStore();
+      if (!this.#mountOp.getStore() && (this.#lost.size || this.#mountsCheck || resumeCheck || mountsDue)) {
         // Its failure is the resuming call's to report: this call tries the mounts again below and fails on its own.
         await resumeCheck?.catch(() => {});
         await this.#checkMounts();
@@ -603,6 +606,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * caused is only counted: the next call checks.
    */
   async #afterResume(endpoint: Endpoint): Promise<void> {
+    this.#mountsDue = true;
     if (this.#volumes) this.#resumes++;
     if (!this.#volumes || this.#volumeOp.getStore()) return this.#checkMounts();
     // Calls are held for the mount check from the resume on, not only once the volumes are checked: one that came
@@ -632,7 +636,10 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     const toCheck = [...this.mounts.entries]
       .filter(([path, e]) => e.state === 'mounted' || this.#lost.has(path))
       .map(([path]) => path);
-    if (!toCheck.length && !this.#mountsCheck) return;
+    if (!toCheck.length && !this.#mountsCheck) {
+      this.#mountsDue = false;
+      return;
+    }
     this.#mountsCheck ??= this.#mountOp
       .run(true, async () => {
         for (const path of toCheck) this.mounts.set(path, { state: 'pending', error: undefined });
@@ -644,6 +651,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       })
       .finally(() => (this.#mountsCheck = undefined));
     await this.#mountsCheck;
+    this.#mountsDue = false;
     // Fail closed: a path whose mount is gone would otherwise be the VM's own directory, and a write there would never
     // reach the bucket.
     if (this.#lost.size) {
@@ -660,6 +668,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   /** Mounts this instance made, or that failed, are tried again at the next start. */
   private mountsToPending(): void {
     this.#lost.clear();
+    this.#mountsDue = false;
     for (const [path, entry] of this.mounts.entries) {
       if (entry.state === 'mounted' || entry.state === 'mounting' || entry.state === 'error') {
         this.mounts.set(path, { state: 'pending', error: undefined });
