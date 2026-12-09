@@ -1193,6 +1193,9 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     // The VM in use may be another process's, launched with auto-resume on: its policy, not this sandbox's, decides.
     const vm = endpoint.target.microvmId;
     if ((await this.describe(vm)).autoResume) throw this.#autoResumeError('workspace mounts', vm);
+    // And against the volumes the start applied: a `volumes` function can return another list by then.
+    const applied = this.#volumes?.paths.find(p => overlaps(p, mountPath));
+    if (applied) throw new Error(`Invalid mount path: ${mountPath} overlaps the volume at ${applied}.`);
     const ctx = this.mountContext(endpoint);
     this.logger.debug(`Mounting "${mountPath}"...`);
 
