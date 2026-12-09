@@ -44,7 +44,7 @@ You only need `@mastra/observability` if you configure [tracing](#send-traces). 
 
 ## Configure the project
 
-Replace `cloudflare.config.ts` with a configuration that enables the `nodejs_compat` flag, binds a D1 database, and declares your model provider API key as a secret:
+Replace `cloudflare.config.ts` with a configuration that enables the `nodejs_compat` flag, binds a D1 database, and declares your Mastra Gateway API key as a secret:
 
 ```typescript title="cloudflare.config.ts"
 import { bindings, defineConfig } from 'cf/config'
@@ -58,7 +58,7 @@ export default defineConfig({
     entrypoint,
     env: {
       DB: bindings.d1({ name: 'mastra-db' }),
-      OPENAI_API_KEY: bindings.secret(),
+      MASTRA_GATEWAY_API_KEY: bindings.secret(),
     },
   },
 })
@@ -134,7 +134,7 @@ export function createMastra() {
     id: 'assistant',
     name: 'Assistant',
     instructions: 'You are a helpful assistant.',
-    model: '__GATEWAY_OPENAI_MODEL__',
+    model: 'mastra/__GATEWAY_OPENAI_MODEL__',
     memory: new Memory({
       options: { generateTitle: true },
     }),
@@ -220,10 +220,10 @@ Keep it if you configure [observability](/docs/observability/overview); without 
 
 ## Run locally
 
-Add your model provider API key to a `.env` file in the project root:
+Add your [Mastra Gateway](/docs/mastra-platform/gateway/quickstart) API key to a `.env` file in the project root. One Gateway key calls OpenAI, Anthropic, Google, and other providers through `mastra/` model IDs:
 
 ```bash title=".env"
-OPENAI_API_KEY=sk-...
+MASTRA_GATEWAY_API_KEY=msk-gateway-...
 ```
 
 Start the Worker in workerd:
@@ -266,7 +266,7 @@ curl -X POST http://localhost:8787/api/agents/assistant/generate \
     npx cf deploy --secrets-file .env
     ```
 
-    `cf deploy` creates the D1 database if it doesn't exist yet. Only keys declared in `cloudflare.config.ts` are uploaded. If you use another key, such as `MASTRA_GATEWAY_API_KEY` for [Mastra Gateway](/docs/mastra-platform/gateway/quickstart) models, declare it under `env` with `bindings.secret()` first. To change a secret later, run `npx cf workers secrets update OPENAI_API_KEY`.
+    `cf deploy` creates the D1 database if it doesn't exist yet. Only keys declared in `cloudflare.config.ts` are uploaded. To use a provider key directly instead, such as `OPENAI_API_KEY` with an `openai/` model ID, declare it under `env` with `bindings.secret()` first. To change a secret later, run `npx cf workers secrets update MASTRA_GATEWAY_API_KEY`.
   </StepItem>
 </Steps>
 
@@ -309,7 +309,7 @@ const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
   instructions: 'You are a helpful assistant.',
-  model: '__GATEWAY_OPENAI_MODEL__',
+  model: 'mastra/__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: { generateTitle: true },
   }),
