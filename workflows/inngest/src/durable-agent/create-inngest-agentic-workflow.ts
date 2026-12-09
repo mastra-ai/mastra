@@ -13,6 +13,7 @@ import {
   emitChunkEvent,
   emitErrorEvent,
   emitFinishEvent,
+  fireDurableAbortHooks,
   fireDurableErrorHooks,
   fireDurableFinishHooks,
   fireDurableStepFinishHooks,
@@ -219,6 +220,30 @@ function segmentAgentSpan(
 }
 
 /**
+ * What the run hooks report for a run this process knows only from its stored snapshot. Undefined when the snapshot
+ * is gone or names no agent.
+ */
+export function snapshotRunHookRun(
+  mastra: Mastra | undefined,
+  runId: string,
+  snapshot: WorkflowRunState | null | undefined,
+): DurableRunHookRun | undefined {
+  const input = snapshot?.context?.input as DurableAgenticWorkflowInput | undefined;
+  if (!input?.agentId) return undefined;
+  return {
+    mastra,
+    runId,
+    agentId: input.agentId,
+    agentVersionId: input.agentVersionId,
+    threadId: input.state?.threadId,
+    resourceId: input.state?.resourceId,
+    requestContext: () =>
+      restoreRequestContext(input.requestContextEntries, undefined, undefined, input.state?.scopeGrant),
+    logger: mastra?.getLogger?.(),
+  };
+}
+
+/**
  * Ends a resumed segment Inngest failed or cancelled, which never reaches the finalize step that
  * would: marks the run failed or canceled, ends its stream and releases its claim. The run is not
  * parked again, since a nested segment Inngest did not cancel can still be running its tools.
@@ -245,14 +270,26 @@ function createResumeClaimReleaseFunction(inngest: Inngest, workflow: InngestWor
       if (!held.renewed) return;
       const cancelled = event.name === 'inngest/function.cancelled';
       await setLoopStatus(store, original.runId, cancelled ? 'canceled' : 'failed', 'running');
+      const message = (event.data as { error?: { message?: string } }).error?.message;
+      const failure = new Error(message ?? 'The resumed agent run failed.');
+      // The resume event carries no agent, so the hooks read the run from its snapshot.
+      const hookRun = snapshotRunHookRun(
+        mastra,
+        original.runId,
+        await store
+          .loadWorkflowSnapshot({ runId: original.runId, workflowName: InngestDurableStepIds.AGENTIC_LOOP })
+          .catch(() => null),
+      );
+      if (hookRun) {
+        await (cancelled ? fireDurableAbortHooks(hookRun) : fireDurableErrorHooks(hookRun, failure));
+      }
       const defaultPubsub = new InngestPubSub(inngest, workflow.id, mastra?.getLogger?.());
       const pubsub = workflow.__getPubsubFactory()?.(defaultPubsub) ?? defaultPubsub;
       try {
         if (cancelled) {
           await emitAbortEvent(pubsub, original.runId, { steps: [], text: '' });
         } else {
-          const message = (event.data as { error?: { message?: string } }).error?.message;
-          await emitErrorEvent(pubsub, original.runId, new Error(message ?? 'The resumed agent run failed.'));
+          await emitErrorEvent(pubsub, original.runId, failure);
         }
       } catch (error) {
         mastra?.getLogger?.()?.warn?.(`[InngestAgent] run ${original.runId} failed to publish its end`, error);

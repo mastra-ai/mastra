@@ -83,13 +83,13 @@ const OPTION_REACH = {
 const DURABLE_CALL_ONLY = ['onSuspended'] as const;
 
 /** Callbacks that only report on the run, with the run hook that reports from every process. */
-const REPORTING: Record<string, string | undefined> = {
+const REPORTING: Record<string, string> = {
   onStepFinish: 'runHooks.onStepFinish',
   onFinish: 'runHooks.onFinish',
   onError: 'runHooks.onError',
   onSuspended: 'runHooks.onSuspend',
   'memory.onTitleGenerated': 'runHooks.onTitleGenerated',
-  onAbort: undefined,
+  onAbort: 'runHooks.onAbort',
 };
 
 /** What a step on another process does instead, for options that change how the run executes. */
@@ -178,11 +178,10 @@ function callOnlyOptions(
 function explain(label: string, source: string): string {
   const key = label.split('.')[0]!;
   if (label in REPORTING) {
-    const runHook = REPORTING[label];
     return (
       `${label} ${source} runs only in the process that started the run. On durable engines the run continues ` +
-      `if that process stops, and ${label} stops being called.` +
-      (runHook ? ` Use ${runHook} on the Agent or Mastra for callbacks that must run for the whole run.` : '')
+      `if that process stops, and ${label} stops being called. Use ${REPORTING[label]} on the Agent or Mastra ` +
+      `for callbacks that must run for the whole run.`
     );
   }
   const where = DECIDING.has(key) ? "in the Agent's defaultOptions" : 'on the Agent';

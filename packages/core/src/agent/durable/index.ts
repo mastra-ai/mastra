@@ -232,6 +232,7 @@ export {
 } from './utils/resolve-runtime';
 export { resolveRunDecisionCallbacks, type DecisionCallbacks } from './utils/restore-decision-callbacks';
 export {
+  fireDurableAbortHooks,
   fireDurableErrorHooks,
   fireDurableFinishHooks,
   fireDurableStepFinishHooks,

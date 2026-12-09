@@ -24,6 +24,7 @@ import {
 
 const lookupCall = { id: 'call_lookup', name: 'lookup', arguments: { query: 'alpha' } };
 const ANSWER = 'Alpha is fine.';
+const LONG_REPLY = 'Alpha is fine, and here is a long explanation that the user cancels before it finishes.';
 
 function lookupTool() {
   return createTool({
@@ -47,6 +48,7 @@ function recordingHooks(level: string, log: Logged[]): RunHooks {
     onFinish: record('onFinish'),
     onError: record('onError'),
     onSuspend: record('onSuspend'),
+    onAbort: record('onAbort'),
     onTitleGenerated: record('onTitleGenerated'),
   };
 }
@@ -270,6 +272,84 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(log[3]!.event.totalUsage).toEqual({ inputTokens: 7, outputTokens: 11, totalTokens: 18 });
     expect(new Set(log.map(entry => entry.event.runId)).size).toBe(1);
   });
+
+  it('report a run aborted while it streams once, after the steps that finished, and no finish', async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    llm.on(
+      { endpoint: 'chat', hasToolResult: false },
+      { toolCalls: [lookupCall], usage: { input_tokens: 3, output_tokens: 5 } },
+    );
+    llm.on({ endpoint: 'chat', hasToolResult: true }, { content: LONG_REPLY }, { chunkSize: 4, latency: 30 });
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      runHooks: recordingHooks('agent', log),
+    });
+    const onAbort = vi.fn();
+    const controller = new AbortController();
+
+    const result: any = await agent.stream('What is the status of alpha?', {
+      maxSteps: 5,
+      abortSignal: controller.signal,
+      onAbort,
+    });
+    const output = result.output ?? result;
+    try {
+      for await (const chunk of output.fullStream) {
+        if (chunk.type === 'text-delta') controller.abort();
+      }
+    } catch {
+      // Durable streams can reject with AbortError after the abort chunk.
+    }
+    result.cleanup?.();
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
+    await vi.waitFor(() => expect(onAbort).toHaveBeenCalledTimes(1));
+    // Give a late duplicate or finish the chance to land before asserting absence.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const reports = sequence(log).filter(entry => entry !== 'agent:onStepFinish');
+    expect(reports).toEqual(['agent:onAbort']);
+    expect(sequence(log)[0]).toBe('agent:onStepFinish');
+    const abort = log.find(entry => entry.hook === 'onAbort')!.event;
+    expect(abort).toMatchObject({ runId: output.runId, agentId: expect.any(String) });
+    expect(abort.eventId).toBe(`${output.runId}:abort`);
+  });
+
+  it('report a run aborted while it waits for approval', async () => {
+    const log: Logged[] = [];
+    const llm = getMock();
+    toolThenAnswer(llm);
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      tools: { lookup: lookupTool() },
+      runHooks: recordingHooks('agent', log),
+    });
+
+    const output = await agent.stream('What is the status of alpha?', {
+      requireToolApproval: true,
+      maxSteps: 5,
+      memory: { thread: `abort-parked-${engine}`, resource: 'user-1' },
+      requestContext: new RequestContext([['tenant', 'acme']]),
+    });
+    for await (const chunk of output.fullStream) {
+      if (chunk.type === 'tool-call-approval') break;
+    }
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onSuspend'));
+
+    expect(agent.abortRunStream(output.runId)).toBe(true);
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onAbort'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(sequence(log)).toEqual(['agent:onSuspend', 'agent:onAbort']);
+    expect(log[1]!.event).toMatchObject({
+      runId: output.runId,
+      eventId: `${output.runId}:abort`,
+      threadId: `abort-parked-${engine}`,
+      resourceId: 'user-1',
+    });
+    expect(log[1]!.event.requestContext.get('tenant')).toBe('acme');
+  }, 30_000);
 
   it('report the title memory generates for a new thread', async () => {
     const log: Logged[] = [];
