@@ -26,7 +26,7 @@ export type DurableRunHookRun = {
   agentVersionId?: string;
   threadId?: string;
   resourceId?: string;
-  /** The run's request context. Read only when a hook runs. */
+  /** The run's request context. Read each time hooks fire. */
   requestContext: () => RequestContext;
   logger?: IMastraLogger;
 };
@@ -34,7 +34,7 @@ export type DurableRunHookRun = {
 type RunHookName = keyof RunHooks;
 type RunHookDetails<K extends RunHookName> = Omit<Parameters<NonNullable<RunHooks[K]>>[0], keyof RunHookEvent>;
 
-async function durableRunHookLevels(run: DurableRunHookRun): Promise<RunHooks[]> {
+async function durableRunHookLevels(run: DurableRunHookRun, requestContext: RequestContext): Promise<RunHooks[]> {
   const { mastra, runId, agentId, agentVersionId } = run;
   let agent = run.agent ?? getRunRegistryEntry(runId, mastra)?.agent;
   if (!agent && mastra) {
@@ -42,12 +42,12 @@ async function durableRunHookLevels(run: DurableRunHookRun): Promise<RunHooks[]>
       agent = await resolveRunAgent(mastra, agentId, runId, agentVersionId);
     } catch (error) {
       run.logger?.warn?.(
-        `[DurableAgent:${agentId}] Run ${runId}: this process could not load the agent, so only Mastra's run hooks run`,
+        `[DurableAgent:${agentId}] Run ${runId}: this process could not load the agent, so its own run hooks don't run`,
         { error },
       );
     }
   }
-  return runHookLevels(mastra, agent);
+  return runHookLevels(mastra, agent, requestContext);
 }
 
 /**
@@ -61,7 +61,8 @@ export async function fireDurableRunHooks<K extends RunHookName>(
   details: () => RunHookDetails<K>,
 ): Promise<void> {
   try {
-    const levels = (await durableRunHookLevels(run)).filter(hooks => hooks[name]);
+    const requestContext = run.requestContext();
+    const levels = (await durableRunHookLevels(run, requestContext)).filter(hooks => hooks[name]);
     if (!levels.length) return;
     const event = {
       eventId,
@@ -70,7 +71,7 @@ export async function fireDurableRunHooks<K extends RunHookName>(
       runId: run.runId,
       threadId: run.threadId,
       resourceId: run.resourceId,
-      requestContext: run.requestContext(),
+      requestContext,
       ...details(),
     } as Parameters<NonNullable<RunHooks[K]>>[0];
     await fireRunHooks(levels, name, event, run.logger);

@@ -1,4 +1,6 @@
 import { Agent } from '../agent';
+import { runHookLevels, runHookUsage } from '../agent/run-hooks';
+import type { RunHookUsage, RunStepFinishEvent } from '../agent/run-hooks';
 import { InMemoryStore } from '../storage/mock';
 import { Workspace } from '../workspace/workspace';
 import { AgentController } from './agent-controller';
@@ -73,4 +75,35 @@ export async function createTestSession<TState = {}>(
   await controller.init();
   const session = await controller.createSession({ id: 'test-session', ownerId: 'test-owner' });
   return { controller, session };
+}
+
+/**
+ * Report finished steps of a run the session started on `threadId` (the session's
+ * current thread by default), the way the run engine does: the run is bound to the
+ * controller in its request context, and each step goes to the run hooks that
+ * request context resolves to.
+ */
+export async function runStepRecorder(session: Session<any>, threadId = session.thread.requireId()) {
+  const agent = session.machinery.getAgent();
+  const mastra = agent.getMastraInstance();
+  const requestContext = await session.machinery.buildRequestContext(undefined, { threadId, execution: true });
+  session.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id });
+  return async ({ usage }: { usage: RunHookUsage }) => {
+    const event: RunStepFinishEvent = {
+      eventId: crypto.randomUUID(),
+      mastra,
+      agentId: agent.id,
+      runId: 'usage-run',
+      threadId,
+      resourceId: session.identity.getResourceId(),
+      requestContext,
+      finishReason: 'stop',
+      text: '',
+      toolCalls: [],
+      toolResults: [],
+      usage: runHookUsage(usage),
+      totalUsage: runHookUsage(usage),
+    };
+    for (const hooks of runHookLevels(mastra, agent, requestContext)) await hooks.onStepFinish?.(event);
+  };
 }

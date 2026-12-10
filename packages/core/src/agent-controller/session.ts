@@ -555,10 +555,8 @@ export interface ThreadDataStore {
   getModeIds(): string[];
 }
 
-/** Options every controller execution carries, including its usage recorder. */
-export type SharedRunOptions = Record<string, unknown> & {
-  onStepFinish?: (step: { usage?: unknown }) => Promise<void>;
-};
+/** Options every controller execution carries. */
+export type SharedRunOptions = Record<string, unknown>;
 
 /**
  * The AgentController-owned machinery a Session leverages to drive an agent run. In the
@@ -608,8 +606,12 @@ export interface SessionMachinery {
      */
     threadId?: string;
   }): Promise<Record<string, unknown>>;
-  /** The run budget every initial stream and resume must carry (maxSteps, provider fallbacks, …). */
-  buildSharedRunOptions(requestContext?: RequestContext): SharedRunOptions;
+  /**
+   * The run budget every initial stream and resume must carry (maxSteps, provider fallbacks, …).
+   * Given the run's agent, it also binds the run to the controller in `requestContext`, so the
+   * controller's run hooks record the run's usage and title in whichever process runs it.
+   */
+  buildSharedRunOptions(requestContext?: RequestContext, run?: { agentId: string; modeId?: string }): SharedRunOptions;
   /**
    * The `activeTools` allowlist of `modeId` (the session's current mode when
    * omitted or unknown), or `undefined` when the mode does not restrict tools.
@@ -7522,16 +7524,6 @@ export class Session<TState = unknown> {
     }
   }
 
-  /**
-   * Usage recorder for a resumed run. When the run's original stream continues
-   * across suspensions in this process, that stream's recorder already counts
-   * the resumed steps; otherwise the resume records them itself.
-   */
-  #resumeUsageRecorder(agent: Agent, runId: string, requestContext: RequestContext) {
-    if (agentThreadStreamRuntime.hasRunContinuation(runId, agent.getPubSub())) return undefined;
-    return this.machinery.buildSharedRunOptions(requestContext).onStepFinish;
-  }
-
   async #approveToolCall(
     {
       toolCallId,
@@ -7590,8 +7582,7 @@ export class Session<TState = unknown> {
       // Without the shared budget the resumed run falls back to the agent's
       // default maxSteps (~5) and ends mid-task as "complete".
       streamOptions: {
-        ...this.machinery.buildSharedRunOptions(requestContext),
-        onStepFinish: this.#resumeUsageRecorder(agent, runId, requestContext),
+        ...this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId: runModeId }),
         // Without it the continuation sees every agent tool, not the mode's subset.
         ...(activeTools !== undefined && { activeTools }),
       },
@@ -7683,8 +7674,7 @@ export class Session<TState = unknown> {
       // Without the shared budget the resumed run falls back to the agent's
       // default maxSteps (~5) and ends mid-task as "complete".
       streamOptions: {
-        ...this.machinery.buildSharedRunOptions(requestContext),
-        onStepFinish: this.#resumeUsageRecorder(agent, runId, requestContext),
+        ...this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId: runModeId }),
         // Without it the continuation sees every agent tool, not the mode's subset.
         ...(activeTools !== undefined && { activeTools }),
       },
@@ -7999,8 +7989,7 @@ export class Session<TState = unknown> {
       if (!sourceIsActive()) observer = await this.observeSourceResume(agent, address, requestContext);
       this.suspensions.delete(address);
       this.displayState.deletePendingSuspension(address);
-      const sharedOptions = this.machinery.buildSharedRunOptions(requestContext);
-      sharedOptions.onStepFinish = this.#resumeUsageRecorder(agent, suspension.runId, requestContext);
+      const sharedOptions = this.machinery.buildSharedRunOptions(requestContext, { agentId: agent.id, modeId });
       const activeTools = this.machinery.resolveModeActiveTools(modeId, requestContext);
       await agent.sendStreamResume({
         threadId,
