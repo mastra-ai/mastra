@@ -63,6 +63,22 @@
     "@opencode/theme": "2.5.1",
     "zod": "catalog:"
   },
+  "peerDependencies": {
+    "@opentui/core": ">=0.9.4",
+    "@opentui/solid": ">=0.9.4",
+    "solid-js": "^1.9.12"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
