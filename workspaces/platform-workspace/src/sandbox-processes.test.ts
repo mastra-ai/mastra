@@ -261,6 +261,16 @@ describe('PlatformSandbox.processes', () => {
     expect(bodies.filter(Boolean)).toEqual([JSON.stringify({ timeoutMs: 25 * 60_000 })]);
   });
 
+  it("keeps the sandbox awake for a background process running under the sandbox's own limit", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease());
+    const { sandbox } = makeSandbox(fetchMock, undefined, { timeout: 30 * 60_000 });
+
+    await sandbox.processes!.spawn('pnpm build');
+
+    const bodies = fetchMock.mock.calls.filter(isLeaseCall).map(call => call[1]?.body);
+    expect(bodies.filter(Boolean)).toEqual([JSON.stringify({ timeoutMs: 35 * 60_000 })]);
+  });
+
   it('reports a running process as stopped once the sandbox restarts', async () => {
     const fetchMock = vi
       .fn()

@@ -320,7 +320,8 @@ const keepAwakeFor = Symbol('keepAwakeFor');
 class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformSandbox> {
   async spawn(command: string, options: SpawnProcessOptions = {}): Promise<ProcessHandle> {
     const { cwd, ...rest } = options;
-    await this.sandbox[keepAwakeFor](rest.timeout);
+    // A process without its own limit runs under the sandbox's, as in `CommandsApiProcessManager.spawn`.
+    await this.sandbox[keepAwakeFor](rest.timeout ?? this.defaultTimeout);
     return super.spawn(commandInCwd(command, cwd, this.sandbox.workingDirectory), rest);
   }
 
@@ -508,6 +509,8 @@ export class PlatformSandbox extends MastraSandbox {
    * is refreshed on every call.
    */
   private _lease: CachedExecLease | null = null;
+  /** Until when a keep-awake lease holds the sandbox running, so repeat commands skip it. */
+  private _awakeUntil = 0;
   /**
    * In-flight mint request; concurrent `_ensureLease` callers on a cold or
    * near-expiry cache all await this single promise so we don't burn N
@@ -824,6 +827,7 @@ export class PlatformSandbox extends MastraSandbox {
     // Drop the exec lease with the sandbox — the JWT is tied to the provider
     // instance id and would be rejected against a fresh one.
     this._lease = null;
+    this._awakeUntil = 0;
   }
 
   /**
@@ -844,6 +848,7 @@ export class PlatformSandbox extends MastraSandbox {
     await this._request(`/sandbox/${encodeURIComponent(sandboxId)}/restart`, { method: 'POST' });
     // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
     this._lease = null;
+    this._awakeUntil = 0;
     (this.processes as PlatformCommandsProcessManager)._handleSandboxRestart();
   }
 
@@ -967,6 +972,7 @@ export class PlatformSandbox extends MastraSandbox {
     if (this._reattach !== 'required') this._sandboxId = undefined;
     this._createdAt = null;
     this._lease = null;
+    this._awakeUntil = 0;
     this.status = 'pending';
   }
 
@@ -1213,10 +1219,15 @@ export class PlatformSandbox extends MastraSandbox {
   async [keepAwakeFor](timeoutMs: number | undefined): Promise<void> {
     const idleMs = this._idleTimeoutMinutes != null ? this._idleTimeoutMinutes * 60_000 : DEFAULT_IDLE_TIMEOUT_MS;
     if (!timeoutMs || timeoutMs <= idleMs) return;
+    // An earlier keep-awake already covers this command's limit: skip the round trip.
+    if (Date.now() + timeoutMs <= this._awakeUntil) return;
     await this.ensureRunning();
     if (!this._sandboxId) return;
     try {
-      await this._mintLease(this._sandboxId, Math.min(timeoutMs + idleMs, MAX_KEEP_AWAKE_MS));
+      const keepMs = Math.min(timeoutMs + idleMs, MAX_KEEP_AWAKE_MS);
+      const mintedAt = Date.now();
+      await this._mintLease(this._sandboxId, keepMs);
+      this._awakeUntil = mintedAt + keepMs;
     } catch {
       // Best effort: the command still runs, and its own lease reports a sandbox
       // that's gone or unreachable as the usual typed errors.
