@@ -1510,6 +1510,16 @@ export class Agent<
     this.#hooks = config.hooks;
     this.#pubsub = config.pubsub;
 
+    // Set processors before registering with Mastra, which wires a Mastra
+    // instance into each configured processor.
+    if (config.inputProcessors) {
+      this.#inputProcessors = config.inputProcessors;
+    }
+
+    if (config.outputProcessors) {
+      this.#outputProcessors = config.outputProcessors;
+    }
+
     if (config.mastra) {
       this.__registerMastra(config.mastra);
       this.__registerPrimitives({
@@ -1614,14 +1624,6 @@ export class Agent<
     this.#knowledge = config.knowledge;
     if (config.workspace) {
       this.#workspace = config.workspace;
-    }
-
-    if (config.inputProcessors) {
-      this.#inputProcessors = config.inputProcessors;
-    }
-
-    if (config.outputProcessors) {
-      this.#outputProcessors = config.outputProcessors;
     }
 
     // Deliberately no default for `#maxProcessorRetries`. The retry gate is
