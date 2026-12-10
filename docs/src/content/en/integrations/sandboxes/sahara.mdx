@@ -229,7 +229,7 @@ The script prints `Sandbox works`. The output comes from `echo` in the microVM, 
     name: 'readyTimeoutMs',
     type: 'number',
     description:
-      'How long `start()`, or a call that resumes a sandbox paused by `stop()`, may wait for the sandbox to run. A call to a sandbox the install paused for idleness is sent without this bound; the deadline starts only if that call fails, and then bounds its retries while the sandbox starts or resumes. A call to a running sandbox that gets no answer is sent once more, and a long call to a running sandbox is not cut short.',
+      'How long `start()`, or a call that resumes a sandbox paused by `stop()`, may wait for the sandbox to run. A call (or a retry) sent while the sandbox was last seen running has no bound, even if the install pauses it meanwhile, for idleness say, and the call then waits for it to resume. The deadline bounds only the waits for a sandbox last seen starting or resuming. A call to a running sandbox that gets no answer is sent once more, and a long call to a running sandbox is not cut short.',
     isOptional: true,
   },
   {
