@@ -66,8 +66,8 @@ export interface KnowledgeItemTypeAccess {
    * only the principals named here reach items of this type.
    */
   inheritAccess?: boolean;
-  /** Rules with the shape of the scope's `access`; `$params` bind the same way. */
-  access: KnowledgeAccessRule[];
+  /** Grant-only rules; `$params` bind as in the scope's `access`. */
+  access: Array<KnowledgeAccessRule & { role: KnowledgeRole }>;
 }
 
 /** @experimental */

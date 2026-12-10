@@ -156,6 +156,7 @@ describe('itemTypeAccess: access to sequence items by type', () => {
         declarations({
           'org:$orgId': {
             access: [{ principal: 'self', role: 'editor' }],
+            // @ts-expect-error Untyped callers still receive the runtime validation error.
             itemTypeAccess: { refund: { access: [{ principal: 'team:$orgId:finance', role: 'none' }] } },
           },
         }),
