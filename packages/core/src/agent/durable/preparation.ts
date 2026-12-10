@@ -477,18 +477,7 @@ async function prepareInScope<OUTPUT>(
 
   // Per-call `options.system` is appended as an additional system message after
   // context. Mirrors the non-durable Agent.stream() prepare-memory-step path.
-  if (execOptions?.system) {
-    const sys = execOptions.system;
-    if (typeof sys === 'string') {
-      messageList.addSystem(sys);
-    } else if (Array.isArray(sys)) {
-      for (const s of sys) {
-        messageList.addSystem(s);
-      }
-    } else {
-      messageList.addSystem(sys);
-    }
-  }
+  addSystemMessage(messageList, execOptions?.system, 'user-provided');
 
   // Add user messages
   messageList.add(messages, 'input');
