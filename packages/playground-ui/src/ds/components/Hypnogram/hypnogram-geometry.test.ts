@@ -33,6 +33,52 @@ describe('hypnogramGeometry', () => {
     expect(boxes[0].x1 - boxes[0].x0).toBe(4);
   });
 
+  it('starts the next segment where a very short one ends, so two are never drawn at once', () => {
+    const { boxes, joins } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'awake', 0, 0.001), segment('b', 'deep', 0.001, 1)],
+      204,
+    );
+
+    expect(boxes.map(({ segment: { id }, x0, x1 }) => [id, x0, x1])).toEqual([
+      ['a', 2, 6],
+      ['b', 6, 202],
+    ]);
+    // The band sits where one hands over to the next, not under the short one.
+    expect(joins.map(({ x }) => x)).toEqual([6]);
+  });
+
+  it('ends the segment before a just-started one where the new bar begins, at the right edge', () => {
+    const { boxes, joins } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'awake', 0, 0.999), segment('b', 'deep', 0.999, 1)],
+      204,
+    );
+
+    expect(boxes.map(({ segment: { id }, x0, x1 }) => [id, x0, x1])).toEqual([
+      ['a', 2, 198],
+      ['b', 198, 202],
+    ]);
+    expect(joins.map(({ x }) => x)).toEqual([198]);
+  });
+
+  it('lays a run of very short segments end to end, each still visible', () => {
+    const quick = Array.from({ length: 6 }, (_, index) =>
+      segment(String(index), index % 2 ? 'deep' : 'awake', index * 0.001, (index + 1) * 0.001),
+    );
+    const { boxes } = hypnogramGeometry(lanes, [...quick, segment('rest', 'light', 0.006, 1)], 204);
+
+    expect(boxes.map(({ x0, x1 }) => [x0, x1])).toEqual([
+      [2, 6],
+      [6, 10],
+      [10, 14],
+      [14, 18],
+      [18, 22],
+      [22, 26],
+      [26, 202],
+    ]);
+  });
+
   it('shares one container between segments that follow each other in a lane', () => {
     const { shells, joins } = hypnogramGeometry(
       lanes,

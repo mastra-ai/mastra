@@ -74,6 +74,29 @@ function box(segment: HypnogramSegment, lane: number, width: number): HypnogramB
   return { segment, lane, x0, x1, cy, block: { x: x0, y: cy - BLOCK / 2, width: span, height: BLOCK, radius: 4 } };
 }
 
+/**
+ * Lays the bars end to end where a short one, held at its minimum width, would run into the next one:
+ * segments come one at a time, so two bars never overlap and the band between them sits where one hands
+ * over. Forward, a bar starts no earlier than the one before it ends; back from the right edge, it ends no
+ * later than the next one starts.
+ */
+function lineUp(bars: readonly HypnogramBox[], width: number) {
+  let prev: HypnogramBox | undefined;
+  for (const b of bars) {
+    if (prev) b.x0 = Math.max(b.x0, prev.x1);
+    b.x1 = Math.max(b.x1, b.x0 + MIN_WIDTH);
+    prev = b;
+  }
+  let next: HypnogramBox | undefined;
+  for (const b of bars.toReversed()) {
+    b.x1 = Math.min(b.x1, next ? next.x0 : width - PAD);
+    b.x0 = Math.min(b.x0, b.x1 - MIN_WIDTH);
+    b.block.x = b.x0;
+    b.block.width = b.x1 - b.x0;
+    next = b;
+  }
+}
+
 function shellRect(b: HypnogramBox): HypnogramRect {
   if (b.segment.shape === 'point') {
     return {
@@ -235,6 +258,10 @@ export function hypnogramGeometry(
       return lane === undefined ? [] : [box(segment, lane, width)];
     })
     .toSorted((a, b) => a.segment.start - b.segment.start);
+  lineUp(
+    boxes.filter(b => b.segment.shape !== 'point'),
+    width,
+  );
   // A point sits over the bar it follows or leads into, even across a gap in the data, so the band
   // between them always lands inside both containers instead of hanging beside one.
   boxes.forEach((b, index) => {
