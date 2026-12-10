@@ -21,15 +21,17 @@ describe('factoryAccess', () => {
     expect(factoryAccess({})).toBe('write');
   });
 
-  it("makes a factory:write key a writer, an admin's a master key, and a factory:read key a reader", () => {
-    for (const permissions of [['factory:write'], ['factory:*'], ['*'], ['factory:read', 'factory:write']]) {
-      expect(factoryAccess({ apiKeyPermissions: permissions })).toBe('write');
-      expect(factoryAccess({ apiKeyPermissions: permissions, roles: ['member'] })).toBe('write');
-      // A key can't do more than the person who made it.
-      expect(factoryAccess({ apiKeyPermissions: permissions, roles: ['admin'] })).toBe('admin');
-      expect(factoryAccess({ apiKeyPermissions: permissions, roles: ['owner'] })).toBe('admin');
+  it('gives a key what its scope grants, whatever role it reports', () => {
+    for (const roles of [undefined, ['member'], ['owner']]) {
+      const access = (permissions: string[]) =>
+        factoryAccess({ apiKeyPermissions: permissions, ...(roles && { roles }) });
+      for (const permissions of [['factory:manage'], ['factory:*'], ['*'], ['factory:read', 'factory:manage']]) {
+        expect(access(permissions)).toBe('admin');
+      }
+      expect(access(['factory:write'])).toBe('write');
+      expect(access(['factory:read', 'factory:write'])).toBe('write');
+      expect(access(['factory:read'])).toBe('read');
     }
-    expect(factoryAccess({ apiKeyPermissions: ['factory:read'], roles: ['owner'] })).toBe('read');
   });
 
   it('refuses a key not scoped to the Factory', () => {
