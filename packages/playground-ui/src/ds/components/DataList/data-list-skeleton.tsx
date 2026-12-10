@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react';
 import { DataListCell } from './data-list-cells';
 import { useDataListColumnCount } from './data-list-reorder-context';
 import { DataListRoot } from './data-list-root';
@@ -6,6 +5,7 @@ import type { DataListFit, DataListVariant } from './data-list-root';
 import { DataListTop } from './data-list-top';
 import { DataListTopCell } from './data-list-top-cell';
 import { dataListRowOuterStyles, splitColumns } from './shared';
+import type { DataListAlign } from './shared';
 import { Skeleton } from '@/ds/components/Skeleton/skeleton';
 import { LOADING_ROWS, SkeletonCell } from '@/ds/components/Skeleton/skeleton-cell';
 import { cn } from '@/lib/utils';
@@ -16,12 +16,15 @@ function SkeletonBar({ width, className }: { width: string; className?: string }
   return <Skeleton aria-hidden className={cn('h-3.5', className)} style={{ width }} />;
 }
 
+/** A loading column: the `align` its header and loaded cells have. */
+export type DataListLoadingColumn = { align?: DataListAlign };
+
 export type DataListLoadingRowsProps = {
   /** Announced while loading, e.g. "Loading agents". */
   label?: string;
   rows?: number;
-  /** Defaults to the list's own column count. */
-  columnCount?: number;
+  /** One entry per column when some are centered or right-aligned. Without it, every column of the list loads from the start. */
+  columns?: readonly DataListLoadingColumn[];
 };
 
 /**
@@ -34,13 +37,9 @@ export type DataListLoadingRowsProps = {
  * </DataList>
  * ```
  */
-export function DataListLoadingRows({
-  label = 'Loading',
-  rows = LOADING_ROWS,
-  columnCount: columnCountProp,
-}: DataListLoadingRowsProps) {
+export function DataListLoadingRows({ label = 'Loading', rows = LOADING_ROWS, columns }: DataListLoadingRowsProps) {
   const listColumnCount = useDataListColumnCount();
-  const columnCount = columnCountProp ?? listColumnCount;
+  const cells: readonly DataListLoadingColumn[] = columns ?? Array.from({ length: listColumnCount }, () => ({}));
 
   return (
     <div role="status" aria-label={label} data-slot="data-list-loading-rows" className="contents">
@@ -50,9 +49,9 @@ export function DataListLoadingRows({
           aria-hidden
           className={cn('data-list-cells grid grid-cols-subgrid gap-4 px-3', ...dataListRowOuterStyles)}
         >
-          {Array.from({ length: columnCount }, (_, colIdx) => (
+          {cells.map(({ align }, colIdx) => (
             <DataListCell key={colIdx}>
-              <SkeletonCell row={rowIdx} column={colIdx} />
+              <SkeletonCell row={rowIdx} column={colIdx} align={align} />
             </DataListCell>
           ))}
         </div>
@@ -68,15 +67,18 @@ export type DataListSkeletonRowsProps = {
 
 /** @deprecated Use `DataList.LoadingRows`, which reads the column count from its list. */
 export function DataListSkeletonRows({ columnCount, numberOfRows = 3 }: DataListSkeletonRowsProps) {
-  return <DataListLoadingRows columnCount={columnCount} rows={numberOfRows} />;
+  return <DataListLoadingRows columns={Array.from({ length: columnCount }, () => ({}))} rows={numberOfRows} />;
 }
+
+/** A loaded column's label, with its `align` when the column isn't start-aligned. */
+export type DataListSkeletonHeader = string | { label: string; align?: DataListAlign };
 
 export type DataListSkeletonProps = {
   /** Announced while loading, e.g. "Loading datasets". */
   label?: string;
   columns?: string;
-  /** The loaded list's column labels, one per column; leave a column without a label empty. */
-  headers?: ReactNode[];
+  /** The loaded list's column labels, one per column; pass `''` for a column without one. */
+  headers?: readonly DataListSkeletonHeader[];
   numberOfRows?: number;
   fit?: DataListFit;
   variant?: DataListVariant;
@@ -95,6 +97,7 @@ export function DataListSkeleton({
   variant,
 }: DataListSkeletonProps) {
   const columnParts = splitColumns(columns);
+  const labels = headers?.map(header => (typeof header === 'string' ? { label: header } : header));
   const skeletonColumns = columnParts.map(col => (col === 'auto' ? 'minmax(6rem, auto)' : col)).join(' ');
 
   return (
@@ -102,16 +105,20 @@ export function DataListSkeleton({
       <DataListRoot columns={skeletonColumns} fit={fit} variant={variant}>
         <DataListTop>
           {columnParts.map((_, colIdx) => (
-            <DataListTopCell key={colIdx}>
-              {headers ? (
-                headers[colIdx]
+            <DataListTopCell key={colIdx} align={labels?.[colIdx]?.align}>
+              {labels ? (
+                labels[colIdx]?.label
               ) : (
                 <SkeletonBar width={headerWidths[colIdx % headerWidths.length] ?? headerWidths[0]} className="h-3" />
               )}
             </DataListTopCell>
           ))}
         </DataListTop>
-        <DataListLoadingRows label={label} rows={numberOfRows} />
+        <DataListLoadingRows
+          label={label}
+          rows={numberOfRows}
+          columns={labels && columnParts.map((_, i) => ({ align: labels[i]?.align }))}
+        />
       </DataListRoot>
     </div>
   );

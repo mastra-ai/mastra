@@ -10,11 +10,18 @@ const columns = 'minmax(12rem,1.5fr) minmax(7rem,0.6fr) minmax(8rem,0.7fr) minma
 export interface EntityIndexListProps {
   entities: readonly ThemeLearningEntity[];
   hasSearch: boolean;
+  isLoading?: boolean;
   getEntityHref: (entity: ThemeLearningEntity) => string;
   LinkComponent: LinkComponent;
 }
 
-export function EntityIndexList({ entities, hasSearch, getEntityHref, LinkComponent }: EntityIndexListProps) {
+export function EntityIndexList({
+  entities,
+  hasSearch,
+  isLoading = false,
+  getEntityHref,
+  LinkComponent,
+}: EntityIndexListProps) {
   return (
     <section aria-label="Trace Intelligence agents" className="min-h-0">
       <DataList columns={columns} fit="container">
@@ -25,7 +32,10 @@ export function EntityIndexList({ entities, hasSearch, getEntityHref, LinkCompon
           <DataList.TopCell>Status</DataList.TopCell>
           <DataList.TopCell>Updated</DataList.TopCell>
         </DataList.Top>
-        {entities.length === 0 && hasSearch ? <DataList.NoMatch message="No agents match your search" /> : null}
+        {isLoading ? <DataList.LoadingRows label="Loading Trace Intelligence agents" /> : null}
+        {!isLoading && entities.length === 0 && hasSearch ? (
+          <DataList.NoMatch message="No agents match your search" />
+        ) : null}
         {entities.map(entity => {
           const metadata = entityIndexMetadata(entity);
           const key = `${entity.entityType}:${entity.entityId}`;

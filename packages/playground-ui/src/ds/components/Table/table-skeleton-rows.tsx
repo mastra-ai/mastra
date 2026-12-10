@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react';
 import { Cell } from './Cells';
 import { Row } from './Table';
+import { resolveTableAlign } from './table-align';
 import { LOADING_ROWS, SkeletonCell } from '@/ds/components/Skeleton/skeleton-cell';
 
 /** The loaded column's own cell props, so a right-aligned or hidden column loads the same way. */
@@ -32,11 +33,7 @@ export function TableSkeletonRows({ columns, rows = LOADING_ROWS }: TableSkeleto
     <Row key={row} aria-hidden>
       {cells.map(({ align, className }, column) => (
         <Cell key={column} align={align} className={className}>
-          <SkeletonCell
-            row={row}
-            column={column}
-            className={align === 'end' || align === 'right' ? 'ml-auto' : undefined}
-          />
+          <SkeletonCell row={row} column={column} align={resolveTableAlign(align)} />
         </Cell>
       ))}
     </Row>

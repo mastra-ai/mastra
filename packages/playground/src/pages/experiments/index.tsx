@@ -186,7 +186,7 @@ function ExperimentsPageContent({ onRunExperiment }: { onRunExperiment: () => vo
   if (experiments.isPending || datasets.isPending) {
     return (
       <ExperimentsPageLayout breadcrumbs={breadcrumbs} headerActions={runButton} toolbar={toolbar}>
-        <ExperimentsList.Skeleton showUsage={supportsMetrics} />
+        <ExperimentsList.Skeleton showUsage={supportsMetrics} sort={sort} onSortChange={onSortChange} />
       </ExperimentsPageLayout>
     );
   }

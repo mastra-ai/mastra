@@ -1,6 +1,6 @@
 import type { McpServerInfo, McpServerTaskSurface, McpToolInfo } from '@mastra/client-js';
 import { Badge } from '@mastra/playground-ui/components/Badge';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -118,45 +118,50 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
         </div>
       </div>
 
-      {isLoading ? (
-        <DataListSkeleton columns={columns} />
-      ) : (
-        <DataList columns={columns} fit="container" scrollRef={containerRef}>
-          <DataList.Top>
-            <DataList.TopCell>Name</DataList.TopCell>
-            <DataList.TopCell>Description</DataList.TopCell>
-            <DataList.TopCell align="center">Type</DataList.TopCell>
-            {showTasks && <DataList.TopCell>Task</DataList.TopCell>}
-          </DataList.Top>
+      <DataList columns={columns} fit="container" scrollRef={containerRef}>
+        <DataList.Top>
+          <DataList.TopCell>Name</DataList.TopCell>
+          <DataList.TopCell>Description</DataList.TopCell>
+          <DataList.TopCell align="center">Type</DataList.TopCell>
+          {showTasks && <DataList.TopCell>Task</DataList.TopCell>}
+        </DataList.Top>
 
-          {filteredTools.length === 0 && search ? <DataList.NoMatch message="No tools match your search" /> : null}
+        {isLoading ? (
+          <DataList.LoadingRows
+            label="Loading tools"
+            columns={[{}, {}, { align: 'center' }, ...(showTasks ? [{}] : [])]}
+          />
+        ) : null}
 
-          {filteredTools.map((tool, index) => (
-            <DataList.RowLink
-              key={tool.name}
-              to={paths.mcpServerToolLink(server.id, tool.name)}
-              LinkComponent={Link}
-              {...getRowProps(index)}
-            >
-              <DataList.NameCell>
-                <span className="flex items-center gap-2">
-                  {tool.name}
-                  {hasAppUi(tool._meta) && <Badge size="xs">App</Badge>}
-                </span>
-              </DataList.NameCell>
-              <DataList.DescriptionCell>{tool.description}</DataList.DescriptionCell>
-              <DataList.TextCell align="center">
-                <ToolTypeIcon type={tool.toolType ?? 'tool'} />
-              </DataList.TextCell>
-              {showTasks && (
-                <DataList.Cell>
-                  <TaskModeBadge surface={surfaces.get(tool.name)} />
-                </DataList.Cell>
-              )}
-            </DataList.RowLink>
-          ))}
-        </DataList>
-      )}
+        {!isLoading && filteredTools.length === 0 && search ? (
+          <DataList.NoMatch message="No tools match your search" />
+        ) : null}
+
+        {filteredTools.map((tool, index) => (
+          <DataList.RowLink
+            key={tool.name}
+            to={paths.mcpServerToolLink(server.id, tool.name)}
+            LinkComponent={Link}
+            {...getRowProps(index)}
+          >
+            <DataList.NameCell>
+              <span className="flex items-center gap-2">
+                {tool.name}
+                {hasAppUi(tool._meta) && <Badge size="xs">App</Badge>}
+              </span>
+            </DataList.NameCell>
+            <DataList.DescriptionCell>{tool.description}</DataList.DescriptionCell>
+            <DataList.TextCell align="center">
+              <ToolTypeIcon type={tool.toolType ?? 'tool'} />
+            </DataList.TextCell>
+            {showTasks && (
+              <DataList.Cell>
+                <TaskModeBadge surface={surfaces.get(tool.name)} />
+              </DataList.Cell>
+            )}
+          </DataList.RowLink>
+        ))}
+      </DataList>
     </section>
   );
 }

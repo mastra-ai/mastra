@@ -13,7 +13,6 @@ import type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from '.
 import { PermissionDenied } from '@/domains/auth/components/permission-denied';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
-import { DataListSkeleton } from '@/ds/components/DataList';
 import { EmptyState } from '@/ds/components/EmptyState';
 import { SearchInput, listSearchProps } from '@/ds/components/SearchInput';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
@@ -22,8 +21,6 @@ import { IconListBullets } from '@/ds/icons/central/IconListBullets';
 import { is401UnauthorizedError, is403ForbiddenError } from '@/utils/errors';
 
 export type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from './entity-index-model';
-
-const listColumns = 'minmax(12rem,1.5fr) minmax(7rem,0.6fr) minmax(8rem,0.7fr) minmax(8rem,0.7fr) minmax(12rem,1fr)';
 
 export interface TraceIntelligenceEntityIndexProps {
   entityType: string;
@@ -148,24 +145,19 @@ export function TraceIntelligenceEntityIndex({
     <EntityIndexList
       entities={entities}
       hasSearch={hasSearch}
+      isLoading={entitiesQuery.isPending}
       getEntityHref={getEntityHref}
       LinkComponent={LinkComponent}
     />
   );
-  if (entitiesQuery.isPending) {
-    body = (
-      <div role="status" aria-label="Loading Trace Intelligence agents">
-        <DataListSkeleton columns={listColumns} />
-      </div>
-    );
-  } else if (entitiesQuery.data.entities.length === 0 && !hasSearch) {
+  if (!entitiesQuery.isPending && entitiesQuery.data.entities.length === 0 && !hasSearch) {
     body = (
       <EmptyState
         titleSlot="No Trace Intelligence agents yet"
         descriptionSlot="Agents appear after Trace Intelligence begins collecting generated signal data."
       />
     );
-  } else if (view === 'compact') {
+  } else if (!entitiesQuery.isPending && view === 'compact') {
     body = (
       <EntityIndexCompactGrid
         entities={entities}

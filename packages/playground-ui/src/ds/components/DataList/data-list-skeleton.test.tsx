@@ -2,6 +2,7 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import { DataList } from './data-list';
 import { DataListSkeleton } from './data-list-skeleton';
 
 describe('DataListSkeleton', () => {
@@ -12,7 +13,7 @@ describe('DataListSkeleton', () => {
   });
 
   it('shows the column labels it is given while the rows load', () => {
-    const { container } = render(<DataListSkeleton columns="auto 1fr auto" headers={['Name', 'Region', null]} />);
+    const { container } = render(<DataListSkeleton columns="auto 1fr auto" headers={['Name', 'Region', '']} />);
     const top = container.querySelector('.data-list-top');
     expect(top?.children).toHaveLength(3);
     expect(top?.textContent).toBe('NameRegion');
@@ -20,8 +21,7 @@ describe('DataListSkeleton', () => {
 });
 
 describe('DataList.LoadingRows', () => {
-  it('fills every column of its list under the real header', async () => {
-    const { DataList } = await import('./data-list');
+  it('fills every column of its list under the real header', () => {
     const { getByRole, container } = render(
       <DataList columns="auto minmax(0, 1fr) auto">
         <DataList.Top>

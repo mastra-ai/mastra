@@ -1,5 +1,5 @@
 import type { ScheduleResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -45,10 +45,6 @@ export function SchedulesList({ schedules, isLoading, search = '', sort, onSortC
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filtered.length, global: true });
 
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
-
   const header = (key: SchedulesSortKey, label: string) =>
     onSortChange ? (
       <DataList.SortableTopCell
@@ -73,8 +69,12 @@ export function SchedulesList({ schedules, isLoading, search = '', sort, onSortC
         {header('lastFireAt', 'Last run')}
       </DataList.Top>
 
-      {filtered.length === 0 && search ? <DataList.NoMatch message="No schedules match your search" /> : null}
-      {filtered.length === 0 && !search ? <DataList.NoMatch message="No schedules configured" /> : null}
+      {isLoading ? <DataList.LoadingRows label="Loading schedules" /> : null}
+
+      {!isLoading && filtered.length === 0 && search ? (
+        <DataList.NoMatch message="No schedules match your search" />
+      ) : null}
+      {!isLoading && filtered.length === 0 && !search ? <DataList.NoMatch message="No schedules configured" /> : null}
 
       {filtered.map((s, index) => (
         <DataList.RowLink key={s.id} to={paths.scheduleLink(s.id)} LinkComponent={Link} {...getRowProps(index)}>

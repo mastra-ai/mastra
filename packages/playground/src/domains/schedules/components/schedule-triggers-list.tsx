@@ -1,5 +1,5 @@
 import type { ScheduleTriggerResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
@@ -39,11 +39,7 @@ export function ScheduleTriggersList({
   const { containerRef, getRowProps } = useDataListKeyboard({ count: interactiveCount });
   let interactiveIndex = -1;
 
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
-
-  if (triggers.length === 0) {
+  if (!isLoading && triggers.length === 0) {
     return (
       <div className="p-4">
         <Txt variant="body" tone="muted">
@@ -62,6 +58,8 @@ export function ScheduleTriggersList({
         <DataList.TopCell>Duration</DataList.TopCell>
         <DataList.TopCell> </DataList.TopCell>
       </DataList.Top>
+
+      {isLoading ? <DataList.LoadingRows label="Loading trigger history" /> : null}
 
       {triggers.map(t => {
         const driftMs = t.actualFireAt - t.scheduledFireAt;

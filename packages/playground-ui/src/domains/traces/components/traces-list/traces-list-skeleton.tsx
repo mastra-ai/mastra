@@ -20,7 +20,7 @@ export function TracesListSkeleton({ columns, listId, label, header = <TracesLis
     <div className="h-full min-h-0">
       <TracesListRoot rows={[]} columns={columns} listId={listId}>
         {header}
-        <DataList.LoadingRows label={label} />
+        <DataList.LoadingRows label={label} columns={columns} />
       </TracesListRoot>
     </div>
   );

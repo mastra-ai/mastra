@@ -1,4 +1,4 @@
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
 import { IconFileArrowRightIn } from '@mastra/playground-ui/icons/central/IconFileArrowRightIn';
@@ -28,6 +28,9 @@ const sortAccessors = {
   agents: (processor: ProcessorInfo) => processor.agentIds?.length ?? 0,
 };
 
+const CENTERED = { align: 'center' } as const;
+const LOADING_COLUMNS = [{}, {}, CENTERED, CENTERED, CENTERED, CENTERED, CENTERED, CENTERED];
+
 export function ProcessorsList({ processors, isLoading, search = '', sort, onSortChange }: ProcessorsListProps) {
   const { paths, Link } = useLinkComponent();
 
@@ -46,10 +49,6 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
   }, [processorData, search, sort]);
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
-
-  if (isLoading) {
-    return <DataListSkeleton columns="auto 1fr auto auto auto auto auto auto" />;
-  }
 
   const sortFor = (key: ProcessorsSortKey) => (sort?.key === key ? sort.direction : undefined);
 
@@ -119,7 +118,11 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
         )}
       </DataList.Top>
 
-      {filteredData.length === 0 && search ? <DataList.NoMatch message="No Processors match your search" /> : null}
+      {isLoading ? <DataList.LoadingRows label="Loading processors" columns={LOADING_COLUMNS} /> : null}
+
+      {!isLoading && filteredData.length === 0 && search ? (
+        <DataList.NoMatch message="No Processors match your search" />
+      ) : null}
 
       {filteredData.map((processor, index) => {
         const name = truncateString(processor.name || processor.id, 50);

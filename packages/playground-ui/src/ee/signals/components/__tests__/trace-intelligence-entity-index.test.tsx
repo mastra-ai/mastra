@@ -144,7 +144,7 @@ describe('TraceIntelligenceEntityIndex', () => {
       useEntityFixture();
       renderIndex();
 
-      await screen.findByRole('region', { name: 'Trace Intelligence agents' });
+      await screen.findByText('support-agent');
       const row = closestEntityRow('support-agent');
       expect(within(row).getByText('12,480')).toBeTruthy();
       expect(within(row).getByText('5 of 5')).toBeTruthy();

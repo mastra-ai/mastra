@@ -1,5 +1,5 @@
 import type { GetAgentResponse, GetToolResponse } from '@mastra/client-js';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
+import { DataList, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
@@ -29,6 +29,8 @@ const sortAccessors = {
   agents: (tool: ToolWithAgents) => tool.agents.length,
 };
 
+const LOADING_COLUMNS = [{}, {}, { align: 'center' }] as const;
+
 export function ToolsList({
   tools,
   agents,
@@ -53,10 +55,6 @@ export function ToolsList({
   );
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
-
-  if (isLoading) {
-    return <DataListSkeleton columns="auto 1fr auto" />;
-  }
 
   const sortFor = (key: ToolsSortKey) => (sort?.key === key ? sort.direction : undefined);
 
@@ -85,7 +83,11 @@ export function ToolsList({
         )}
       </DataList.Top>
 
-      {filteredData.length === 0 && search ? <DataList.NoMatch message="No Tools match your search" /> : null}
+      {isLoading ? <DataList.LoadingRows label="Loading tools" columns={LOADING_COLUMNS} /> : null}
+
+      {!isLoading && filteredData.length === 0 && search ? (
+        <DataList.NoMatch message="No Tools match your search" />
+      ) : null}
 
       {filteredData.map((tool, index) => {
         const name = truncateString(tool.id, 50);

@@ -101,6 +101,7 @@ export const statusColumn: TracesListColumn = {
 export const durationColumn: TracesListColumn = {
   key: 'duration',
   width: '7rem',
+  align: 'end',
   header: <TracesDataList.TopCell align="end">Duration</TracesDataList.TopCell>,
   cell: row => (
     <DataList.NumberCell font="mono">
@@ -112,6 +113,7 @@ export const durationColumn: TracesListColumn = {
 export const traceCountColumn: TracesListColumn = {
   key: 'traceCount',
   width: '6rem',
+  align: 'end',
   header: (
     <TracesDataList.TopCellWithTooltip
       tooltip="Messages sent in this thread, counting the whole thread, not just the selected time range"
@@ -130,6 +132,7 @@ export const traceCountColumn: TracesListColumn = {
 export const timeToFirstChunkColumn: TracesListColumn = {
   key: 'timeToFirstChunk',
   width: '7rem',
+  align: 'end',
   header: (
     <TracesListSortableHeaderCell
       field="timeToFirstChunkMs"
@@ -150,6 +153,7 @@ export const timeToFirstChunkColumn: TracesListColumn = {
 export const timeToFirstTokenColumn: TracesListColumn = {
   key: 'timeToFirstToken',
   width: '7rem',
+  align: 'end',
   header: (
     <TracesListSortableHeaderCell
       field="timeToFirstTokenMs"
@@ -191,6 +195,7 @@ function usageColumn(metric: TracesListUsageMetric, label: string): TracesListCo
   return {
     key: metric,
     width: '8rem',
+    align: 'end',
     header: <TracesDataList.TopCell align="end">{label}</TracesDataList.TopCell>,
     cell: row => <TracesListUsageCell row={row} metric={metric} />,
   };
