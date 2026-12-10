@@ -560,6 +560,15 @@ export interface KnowledgeGraphScopeGrant {
   role: KnowledgeRole;
 }
 
+function scopeParentAddress(page: KnowledgePage, byId: ReadonlyMap<string, KnowledgePage>): string | null | undefined {
+  if (page.address?.includes('/')) {
+    const owner = page.parentId ? byId.get(page.parentId) : undefined;
+    if (!owner?.address || page.address.slice(0, page.address.lastIndexOf('/')) !== owner.address) return undefined;
+    page = owner;
+  }
+  return page.parentId ? (byId.get(page.parentId)?.address ?? undefined) : null;
+}
+
 /**
  * The declared grants onto the scope pages in `pages`, for drawing who can reach what. `grantsFor` is
  * `knowledge.scopeGrants`. A principal is kept only when `read` can read its scope page; with `'all'`,
@@ -581,7 +590,7 @@ export async function readKnowledgeScopeGrants(
   const wanted: Array<{ principal: string; target: string; role: KnowledgeRole }> = [];
   for (const page of pages) {
     if (!page.isScope || !page.address || page.deletedAt || page.mergedInto) continue;
-    const parentAddress = page.parentId ? (byId.get(page.parentId)?.address ?? null) : null;
+    const parentAddress = scopeParentAddress(page, byId);
     for (const grant of input.grantsFor({ address: page.address, parentAddress })) {
       if (grant.principal !== page.address) wanted.push({ ...grant, target: page.id });
     }
@@ -643,7 +652,7 @@ export async function readKnowledgeScopeDenials(
   const wanted: KnowledgeGraphScopeDenial[] = [];
   for (const page of pages) {
     if (!page.isScope || !page.address || page.deletedAt || page.mergedInto) continue;
-    const parentAddress = page.parentId ? (byId.get(page.parentId)?.address ?? null) : null;
+    const parentAddress = scopeParentAddress(page, byId);
     for (const denial of input.denialsFor({ address: page.address, parentAddress })) {
       wanted.push({ ...denial, target: page.id });
     }

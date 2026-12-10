@@ -273,9 +273,15 @@ export interface KnowledgeAccessGrant {
   via: 'self' | 'rule' | 'belongsTo';
 }
 
+function parentParamsFor(declaration: CompiledKnowledgeDeclaration, parentAddress?: string | null) {
+  if (parentAddress === null) return null;
+  const belongsTo = (declaration.child?.parent ?? declaration).belongsTo;
+  return belongsTo && parentAddress ? (matchKnowledgePattern(belongsTo, parentAddress) ?? undefined) : undefined;
+}
+
 /**
  * Every rule that gives one of `principals` (or, with `'any'`, any principal) a role on one scope.
- * `parentAddress` is the address of the scope page's tree parent, needed for rules that bind through
+ * `parentAddress` is the address of the owner scope's tree parent (the owner itself for a non-template scope), needed for rules that bind through
  * `belongsTo`.
  *
  * @experimental
@@ -289,10 +295,7 @@ export function knowledgeAccessGrants(
   const match = compiled.match(scope.address);
   if (!match) return [];
   const held = principals === 'any' ? null : new Set(principals);
-  const belongsToParams =
-    match.compiled.belongsTo && scope.parentAddress
-      ? matchKnowledgePattern(match.compiled.belongsTo, scope.parentAddress)
-      : null;
+  const belongsToParams = parentParamsFor(match.compiled, scope.parentAddress);
 
   if (held && knowledgeAccessDenials(compiled, [...held], scope).length) return [];
   const grants: KnowledgeAccessGrant[] = [];
@@ -323,7 +326,7 @@ export function knowledgeAccessGrants(
 
 /**
  * The `none` rules that hide one scope from `principals`. A denied scope gets no role, whatever grants
- * it. `parentAddress` is the address of the scope page's tree parent, needed for rules that bind
+ * it. `parentAddress` is the address of the owner scope's tree parent (the owner itself for a non-template scope), needed for rules that bind
  * through `belongsTo`.
  *
  * @experimental
@@ -335,12 +338,7 @@ export function knowledgeAccessDenials(
 ): KnowledgeAccessDenial[] {
   const match = compiled.match(scope.address);
   if (!match) return [];
-  const parentParams =
-    scope.parentAddress === null
-      ? null
-      : match.compiled.belongsTo && scope.parentAddress
-        ? (matchKnowledgePattern(match.compiled.belongsTo, scope.parentAddress) ?? undefined)
-        : undefined;
+  const parentParams = parentParamsFor(match.compiled, scope.parentAddress);
   return denialsFor([...match.compiled.denials, ...match.concreteDenials], principals, match.params, parentParams);
 }
 
@@ -354,7 +352,7 @@ export interface KnowledgeScopeDenial {
 
 /**
  * The declared `none` principals on one scope, bound for its params where they can be. `parentAddress`
- * is the address of the scope page's tree parent, for rules that bind through `belongsTo`.
+ * is the address of the owner scope's tree parent (the owner itself for a non-template scope), for rules that bind through `belongsTo`.
  *
  * @experimental
  */
@@ -364,10 +362,7 @@ export function knowledgeScopeDenials(
 ): KnowledgeScopeDenial[] {
   const match = compiled.match(scope.address);
   if (!match) return [];
-  const parentParams =
-    match.compiled.belongsTo && scope.parentAddress
-      ? matchKnowledgePattern(match.compiled.belongsTo, scope.parentAddress)
-      : null;
+  const parentParams = parentParamsFor(match.compiled, scope.parentAddress);
   const seen = new Set<string>();
   const found: KnowledgeScopeDenial[] = [];
   for (const denial of [...match.compiled.denials, ...match.concreteDenials]) {
@@ -391,7 +386,7 @@ export function knowledgeScopeDenials(
 
 /**
  * The strongest role `principals` give on one scope, or null. `parentAddress` is the address of the
- * scope page's tree parent, needed for rules that bind through `belongsTo`.
+ * owner scope's tree parent (the owner itself for a non-template scope), needed for rules that bind through `belongsTo`.
  *
  * @experimental
  */

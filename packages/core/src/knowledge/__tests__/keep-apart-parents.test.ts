@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
+import { knowledgeAccessDenials, knowledgeScopeDenials } from '../access';
 import { compileKnowledgeScopes, KnowledgeDeclarationError } from '../declarations';
+import { readKnowledgeScopeDenials } from '../explorer-pages';
 import { KnowledgeScopeRuntime } from '../scope-runtime';
 
 const declarations = {
@@ -21,6 +23,72 @@ const declarations = {
 };
 
 describe('parent-aware scope placement', () => {
+  it('places a scope without its denied optional parent', async () => {
+    const storage = (await new InMemoryStore().getStore('knowledge'))!;
+    await storage.init();
+    const warn = vi.fn();
+    const runtime = new KnowledgeScopeRuntime(
+      {
+        'org:$orgId': {},
+        'audience:$orgId:public': {},
+        'team:$teamId': {
+          belongsTo: 'org:$orgId',
+          access: [{ principal: 'audience:$orgId:public', role: 'none' }],
+        },
+        'project:$projectId': { belongsTo: 'team:$teamId' },
+      },
+      async () => storage,
+      warn,
+    );
+    const project = await runtime.materializeScope('project:p1', ['org:o1', 'team:t1', 'audience:o1:public'], {
+      author: 'test',
+    });
+    expect(project.parentId).toBeNull();
+    expect(await storage.getScopesByAddress(['team:t1'])).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('uses the owner placement for inherited template-child denials', async () => {
+    const storage = (await new InMemoryStore().getStore('knowledge'))!;
+    await storage.init();
+    const runtime = new KnowledgeScopeRuntime(
+      {
+        ...declarations,
+        'project:$projectId': {
+          ...declarations['project:$projectId'],
+          children: [{ name: 'internal' }],
+        },
+      },
+      async () => storage,
+      () => {},
+    );
+    const principals = ['team:o2:t1', 'audience:o1:public'];
+    await runtime.materializeScope('project:p1', principals, { author: 'test' });
+    const children = await storage.getScopesByAddress(['project:p1/internal']);
+    expect(children).toHaveLength(1);
+    const explanation = await runtime.explainAccess(principals, { scope: 'project:p1/internal' });
+    expect(explanation.denials).toEqual([]);
+    expect(explanation.role).toBeNull();
+    const compiled = compileKnowledgeScopes({
+      ...declarations,
+      'project:$projectId': {
+        ...declarations['project:$projectId'],
+        children: [{ name: 'internal' }],
+      },
+    });
+    for (const parentAddress of ['team:o1:t1', 'invalid:parent', undefined]) {
+      expect(
+        knowledgeAccessDenials(compiled, principals, { address: 'project:p1/internal', parentAddress }),
+      ).toHaveLength(1);
+    }
+    const pages = await storage.getScopesByAddress(['team:o2:t1', 'project:p1', 'project:p1/internal']);
+    const graph = await readKnowledgeScopeDenials(storage, {
+      pages,
+      read: 'all',
+      denialsFor: scope => knowledgeScopeDenials(compiled, scope),
+    });
+    expect(graph.find(edge => edge.target === children[0]!.id)?.principal).toBe('audience:o2:public');
+  });
   it.each([false, true])('requires adapter support only for guarded placement: %s', async guarded => {
     const storage = (await new InMemoryStore().getStore('knowledge'))!;
     await storage.init();

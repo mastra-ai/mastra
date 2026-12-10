@@ -363,6 +363,13 @@ export class KnowledgeScopeRuntime {
 
   // A stale parent row (its address now matches another declaration) must not bind belongsTo rules.
   async #currentParentAddress(storage: KnowledgeStorage, scope: KnowledgePage): Promise<string | null | undefined> {
+    if (scope.address && this.compiled.match(scope.address)?.compiled.child) {
+      if (!scope.parentId) return undefined;
+      const owner = await storage.getPage({ id: scope.parentId, read: 'all' });
+      if (!owner || !this.#isCurrent(owner) || owner.address !== scope.address.slice(0, scope.address.lastIndexOf('/')))
+        return undefined;
+      scope = owner;
+    }
     if (!scope.parentId) return null;
     const parent = await storage.getPage({ id: scope.parentId, read: 'all' });
     return parent && this.#isCurrent(parent) ? (parent.address ?? undefined) : undefined;
@@ -668,7 +675,12 @@ export class KnowledgeScopeRuntime {
             );
           }
         } else if (!ancestors.includes(candidates[0]) && candidates[0] !== address) {
-          parentId = (await this.#materialize(candidates[0], principals, provenance, [...ancestors, address], run)).id;
+          try {
+            parentId = (await this.#materialize(candidates[0], principals, provenance, [...ancestors, address], run))
+              .id;
+          } catch (error) {
+            if (!(error instanceof KnowledgeNotFoundError)) throw error;
+          }
         } else {
           this.warn(
             `Knowledge scope "${address}" cannot be placed under "${candidates[0]}" because that would form a cycle.`,
@@ -677,21 +689,16 @@ export class KnowledgeScopeRuntime {
       }
     }
     const declaration = match.compiled.declaration;
+    let parentAddress: string | null | undefined;
     if (belongsTo) {
       const parent = parentId
         ? (known?.byId.get(parentId) ?? (await storage.getPage({ id: parentId, read: 'all' })))
         : null;
-      if (
-        this.#denied(
-          run.principals,
-          address,
-          !parentId ? null : parent && this.#isCurrent(parent) ? parent.address : undefined,
-        )
-      )
-        throw new KnowledgeNotFoundError(address);
+      parentAddress = !parentId ? null : parent && this.#isCurrent(parent) ? parent.address : undefined;
+      if (this.#denied(run.principals, address, parentAddress)) throw new KnowledgeNotFoundError(address);
     }
     const children = match.compiled.children.filter(
-      child => !this.#denied(run.principals, `${address}/${child.child!.name}`),
+      child => !this.#denied(run.principals, `${address}/${child.child!.name}`, parentAddress),
     );
     // Placed already: nothing to link, and no template pages to restore or child scopes to create.
     if (
