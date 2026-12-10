@@ -2612,6 +2612,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                         requestContext,
                         messageList,
                         streamWriter: outputStreamWriter,
+                        abortSignal: runAbortSignal,
                         emitChunk: async emitted => {
                           // A processor may return a new part without the transform metadata computed
                           // for clientChunk. Compute it from what was emitted, as the regular loop does
