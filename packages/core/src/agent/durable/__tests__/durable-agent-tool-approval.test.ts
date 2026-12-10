@@ -376,7 +376,7 @@ describe('DurableAgent tool approval', () => {
     it.each<[string, typeof DurableAgent]>([
       ['durable', DurableAgent],
       ['evented', EventedAgent],
-    ])('starts the %s engine workers before resuming', async (kind, Base) => {
+    ])('starts the %s engine workers again before resuming after they stopped', async (kind, Base) => {
       class WorkerCountingAgent extends Base {
         workerStarts = 0;
         #counted = false;
@@ -451,6 +451,8 @@ describe('DurableAgent tool approval', () => {
         for await (const chunk of result.fullStream) {
           if (chunk.type === 'tool-call-approval') break;
         }
+        // Without a restart, nothing consumes the evented approval and the resume hangs.
+        await mastra.stopWorkers();
         const startsBeforeResume = agent.workerStarts;
 
         const resumed = await agent.approveToolCall({ runId: result.runId });

@@ -91,4 +91,35 @@ describeForAllEngines('AIMock loop scenario: MCP server guidance', engine => {
       .map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
     expect(system).toEqual([INSTR, `## Guidance from MCP server "tickets"\n\n${GUIDANCE}`, 'PROCESSOR_NOTE']);
   });
+
+  // A file-routed agent's tools are static, so there is no `tools` resolver to fail.
+  // A failing resolver fails a non-durable agent's stream instead.
+  const itResolves = engine === 'fs' || engine === 'normal' ? it.skip : it;
+  itResolves('never sends the tool without its guidance when the tools resolver fails once', async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: 'ok' });
+    let resolverCalls = 0;
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      instructions: INSTR,
+      tools: (): ToolsInput => {
+        if (resolverCalls++ === 0) throw new Error('tools backend unavailable');
+        return { lookupTicket: ticketTool };
+      },
+    });
+
+    const result: any = await agent.stream('hi');
+    const output = result.output ?? result;
+    for await (const _ of result.fullStream) {
+      // drain
+    }
+    expect(await output.text).toBe('ok');
+
+    const body = llm.getRequests()[0]!.body as any;
+    const sendsTool = (body.tools ?? []).some((tool: any) => tool.function.name === 'lookupTicket');
+    const system = (body.messages as Array<{ role: string; content: unknown }>)
+      .filter(m => m.role === 'system' || m.role === 'developer')
+      .map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+    expect(system.includes(`## Guidance from MCP server "tickets"\n\n${GUIDANCE}`)).toBe(sendsTool);
+  });
 });
