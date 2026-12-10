@@ -848,6 +848,14 @@ Custom model packs can also set a memory model in `/models`. The pack's memory m
 | Observation threshold | 30,000 tokens | Token count that triggers an observation pass |
 | Reflection threshold | 40,000 tokens | Token count that triggers a reflection pass |
 
+## Prompt suggestions
+
+When a reply ends and the input is empty, Mastra Code predicts the message you're likely to send next and shows it dimmed in the input. Press `Tab` to fill it in, then edit it or press `Enter` to send it. Typing anything else dismisses it.
+
+The prediction comes from the same low-cost model the automatic memory roles pick for the active main model, with thinking off, and uses the credentials you already set up. Starting a run, switching threads, or opening a new conversation cancels a prediction that hasn't arrived yet.
+
+Suggestions are on by default. Run `/settings` and set **Prompt suggestions** to **Off** to stop them, which saves `preferences.promptSuggestions: false` in the global settings file.
+
 ## Color theme
 
 Mastra Code detects your terminal's color scheme and applies a matching dark or light theme. Pick a bundled theme, follow your terminal with a theme pair, or load your own theme JSON. See [Themes](/themes) for the bundled list and the file format.

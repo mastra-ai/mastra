@@ -37,6 +37,7 @@ export const MODEL_TOKENS: Record<string, string> = {
 
   // Google
   __GATEWAY_GOOGLE_MODEL_FLASH__: 'google/gemini-3.8-flash',
+  __GATEWAY_GOOGLE_MODEL_FLASH_LITE__: 'google/gemini-3.5-flash-lite',
   __MASTRA_GATEWAY_GOOGLE_VIDEO_MODEL__: 'google/veo-3.1',
 
   // Cohere
@@ -44,6 +45,9 @@ export const MODEL_TOKENS: Record<string, string> = {
 
   // TypeSafe AI
   __AI_SDK_TYPESAFE_DECISION_MODEL__: 'jev-latest',
+
+  // DeepSeek
+  __GATEWAY_DEEPSEEK_MODEL_FLASH__: 'deepseek/deepseek-flash',
 
   // Alibaba
   __GATEWAY_ALIBABA_MODEL__: 'alibaba/qwen3.8-max',

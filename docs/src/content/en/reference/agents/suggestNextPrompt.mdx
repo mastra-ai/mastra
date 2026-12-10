@@ -1,0 +1,169 @@
+---
+title: "Reference: Agent.suggestNextPrompt() | Agents"
+description: "API reference for Agent.suggestNextPrompt(), which predicts the message a user is likely to send next in a memory thread."
+packages:
+  - "@mastra/core"
+---
+
+# Agent.suggestNextPrompt()
+
+The `.suggestNextPrompt()` method predicts the message a user is likely to send next in a memory thread, from the agent's latest reply. Use it to offer the prediction in a chat composer. The agent needs memory and the `promptSuggestions` option. See [Prompt suggestions](/docs/agents/prompt-suggestions) for setup and composer behavior.
+
+## Usage example
+
+```typescript
+const suggestion = await agent.suggestNextPrompt({
+  threadId: 'thread-123',
+  resourceId: 'user-123',
+})
+
+if (suggestion) {
+  console.log(suggestion.text)
+}
+```
+
+## Parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'options',
+    type: 'SuggestNextPromptOptions',
+    description: 'The thread to suggest for.',
+    properties: [
+      {
+        type: 'SuggestNextPromptOptions',
+        parameters: [
+          {
+            name: 'threadId',
+            type: 'string',
+            description: 'Memory thread whose conversation the suggestion continues.',
+          },
+          {
+            name: 'resourceId',
+            type: 'string',
+            isOptional: true,
+            description: 'Owner of the thread. When set, a thread owned by another resource returns `null`.',
+          },
+          {
+            name: 'requestContext',
+            type: 'RequestContext',
+            isOptional: true,
+            defaultValue: 'new RequestContext()',
+            description:
+              "Request context used to resolve the agent's memory and model, and the `promptSuggestions` options that are functions.",
+          },
+          {
+            name: 'abortSignal',
+            type: 'AbortSignal',
+            isOptional: true,
+            description:
+              'Stops waiting for the suggestion. The model call itself stops once no caller for the same thread and reply is waiting for it.',
+          },
+        ],
+      },
+    ],
+  },
+]}
+/>
+
+## Returns
+
+<PropertiesTable
+  content={[
+  {
+    name: 'suggestion',
+    type: 'Promise<PromptSuggestion | null>',
+    description:
+      "The predicted message, or `null` when `promptSuggestions` is off, the agent has no memory, the thread doesn't exist or belongs to another resource, the thread's latest message isn't a finished reply, the model finds no likely next message, or the call fails or is aborted. The method doesn't throw.",
+    properties: [
+      {
+        type: 'PromptSuggestion',
+        parameters: [
+          {
+            name: 'text',
+            type: 'string',
+            description: 'The message the user is predicted to send next, on one line.',
+          },
+          {
+            name: 'afterMessageId',
+            type: 'string',
+            description: 'ID of the agent reply the suggestion follows. A newer reply makes the suggestion stale.',
+          },
+        ],
+      },
+    ],
+  },
+]}
+/>
+
+Callers that ask for the same thread and reply share one model call, and its result is kept for later callers. A failed call isn't kept.
+
+## `promptSuggestions` options
+
+Pass `promptSuggestions: true` on the [`Agent` constructor](/reference/agents/agent) for the defaults, or an object to change them:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  instructions: 'You help customers with their orders.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  memory: new Memory(),
+  promptSuggestions: {
+    model: '__GATEWAY_ANTHROPIC_MODEL_HAIKU__',
+    maxMessages: 8,
+  },
+})
+```
+
+<PropertiesTable
+  content={[
+  {
+    name: 'model',
+    type: "'auto' | MastraModelConfig | ({ requestContext, mastra }) => 'auto' | MastraModelConfig | Promise<'auto' | MastraModelConfig>",
+    isOptional: true,
+    defaultValue: "'auto'",
+    description:
+      "Model that writes the suggestion. `'auto'` picks a low-cost model from the provider of the agent's model, such as `__GATEWAY_ANTHROPIC_MODEL_HAIKU__` for an Anthropic agent, and uses the agent's own model when the provider has no such model or the agent's model is an AI SDK model instance.",
+  },
+  {
+    name: 'instructions',
+    type: 'string | ({ requestContext, mastra }) => string | Promise<string>',
+    isOptional: true,
+    description:
+      "System prompt for the suggestion call. Replaces the built-in prompt, which asks for the user's next message on one line, or `NONE` when no next message is likely.",
+  },
+  {
+    name: 'providerOptions',
+    type: 'ProviderOptions',
+    isOptional: true,
+    description:
+      'Provider options for the suggestion call. By default the call asks the model to think as little as it can. Setting this replaces that default.',
+  },
+  {
+    name: 'maxMessages',
+    type: 'number',
+    isOptional: true,
+    defaultValue: '12',
+    description: 'Most recent stored messages the model reads.',
+  },
+  {
+    name: 'maxLength',
+    type: 'number',
+    isOptional: true,
+    defaultValue: '200',
+    description:
+      'Longest suggestion, in characters. A longer one is discarded rather than cut, and the method returns `null`.',
+  },
+]}
+/>
+
+## Related
+
+- [Prompt suggestions](/docs/agents/prompt-suggestions)
+- [Agents API in the client SDK](/reference/client-js/agents#suggestnextprompt)
+- [Agent controller session](/reference/agent-controller/session#suggestnextprompt-requestcontext-abortsignal-)

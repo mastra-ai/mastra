@@ -311,6 +311,16 @@ Sends a notification signal to the session. The agent's delivery policy decides 
 
 Returns: `Promise<SendNotificationResult>`
 
+### `suggestNextPrompt(options?)`
+
+Predicts the message the user is likely to send next on the session's current thread, from the agent's latest reply. Pass `{ abortSignal }` to stop waiting, for example when the user starts typing. The route requires `agent-controller:execute` permission, and memory read access to the thread when fine-grained authorization is enabled.
+
+```typescript
+const suggestion = await session.suggestNextPrompt({ abortSignal: controller.signal })
+```
+
+Returns: `Promise<AgentPromptSuggestion | null>`. The result is `null` when the session's agent has [prompt suggestions](/docs/agents/prompt-suggestions) turned off, no thread is selected, the thread isn't waiting on the user, or the model finds no likely next message.
+
 ## Events
 
 `onEvent` receives every event the session emits, discriminated by `event.type`:
