@@ -758,15 +758,17 @@ function holdsProcessorPipeline(entry: RunRegistryEntry, skipOutputProcessors: b
  * not build the tools again. That rebuild left the tools, memory, workspace and save queue, but no model,
  * and no processors when the tool steps left output processing to the caller. Only those are resolved.
  *
- * @returns Whether the entry is now complete. On `false` the caller rebuilds in full, under the failure
- * rules of a full rebuild, so a failure here changes no outcome.
+ * @returns `completed` when the entry is now complete. Otherwise the caller rebuilds in full, under the
+ * failure rules of a full rebuild, so a failure here changes no outcome. `tools-for-another-model` says
+ * the entry's tools were built for a model other than this step's, so they must not reach this step even
+ * if that rebuild fails.
  */
 async function completeEntryFromToolStepBuild(
   mastra: Mastra | undefined,
   entry: RunRegistryEntry | undefined,
   options: ResolveRuntimeOptions,
-): Promise<boolean> {
-  if (!mastra || !entry || !holdsToolStepBuildFor(entry, options)) return false;
+): Promise<'completed' | 'tools-for-another-model' | 'not-completed'> {
+  if (!mastra || !entry || !holdsToolStepBuildFor(entry, options)) return 'not-completed';
   const { runId, agentId, input, logger } = options;
   const restore = await openRestoreSpan(options.restoreTrace, runId, {
     reason: coldReason(entry),
@@ -790,7 +792,7 @@ async function completeEntryFromToolStepBuild(
     // Rebuilt in full, as before completion existed, so the tools are built for this model.
     if (!toolsFitModel(entry.toolsBuild?.model, model)) {
       toolsBuiltForAnotherModel = true;
-      return false;
+      return 'tools-for-another-model';
     }
     const rawModelList = await restore.phase('modelList', () => (agent as any).getModelList?.(requestContext));
 
@@ -814,14 +816,14 @@ async function completeEntryFromToolStepBuild(
       modelList: toRegistryModelList(rawModelList) ?? entry.modelList,
       isPlaceholder: false,
     });
-    return true;
+    return 'completed';
   } catch (error) {
     restore.fail(error);
     restore.swallow();
     logger?.debug?.(
       `[DurableAgent:${agentId}] Completing the tool step's rebuild failed, rebuilding in full: ${error}`,
     );
-    return false;
+    return 'not-completed';
   } finally {
     closeScope?.();
     restore.end(toolsBuiltForAnotherModel ? { toolsBuiltForAnotherModel } : {});
@@ -878,17 +880,21 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // placeholders and metadata-only stubs do not).
   const globalEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
   let hasHydratedEntry = isHydratedRegistryEntry(globalEntry);
-  let completedToolStepBuild = false;
+  let completion: Awaited<ReturnType<typeof completeEntryFromToolStepBuild>> | undefined;
   if (!hasHydratedEntry) {
     // Writes the model, model list and missing processors into the entry when its tools came from tool steps.
-    completedToolStepBuild = await completeEntryFromToolStepBuild(mastra, globalEntry, options);
-    hasHydratedEntry = completedToolStepBuild;
+    completion = await completeEntryFromToolStepBuild(mastra, globalEntry, options);
+    hasHydratedEntry = completion === 'completed';
   }
+  const completedToolStepBuild = completion === 'completed';
   // Prefer the full toolset over `tools`: after the first step `tools` holds the
   // per-step snapshot the model was shown (possibly narrowed by processors such
   // as ToolSearchProcessor), and seeding from it would drop every tool the
   // processors withheld on the previous step (issue #22933).
   let tools: Record<string, CoreTool> = globalEntry?.baseTools ?? globalEntry?.tools ?? {};
+  // Tools built for another model must not reach this step, even when the full rebuild below fails and the
+  // step goes on with what it starts from: it goes on without tools, as if no tool step had built any.
+  if (completion === 'tools-for-another-model') tools = {};
   let model: MastraLanguageModel = globalEntry?.model as MastraLanguageModel;
   let modelList: RegistryModelListEntry[] | undefined = globalEntry?.modelList;
   let workspace: Workspace | undefined = globalEntry?.workspace;

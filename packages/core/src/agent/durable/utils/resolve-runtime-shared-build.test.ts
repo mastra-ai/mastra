@@ -40,6 +40,7 @@ interface ProcessConfig {
   modelFor?: (call: number) => LanguageModelV2;
   /** What the agent's `tools` callback returns instead of the `lookup` tool. */
   tools?: ToolsInput;
+  outputProcessors?: Processor[];
 }
 
 /**
@@ -101,6 +102,7 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
       };
     },
     inputProcessors: () => [marker],
+    ...(config.outputProcessors ? { outputProcessors: config.outputProcessors } : {}),
   });
   const durableAgent = createDurableAgent({ agent });
   const mastra = new Mastra({ logger: false, agents: { [AGENT_ID]: durableAgent as unknown as Agent }, storage });
@@ -794,6 +796,39 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
         supportsStructuredOutputs: false,
       });
     });
+
+    // The full rebuild that replaces rejected tools can fail too. Recovered, the step goes on without the
+    // agent's tools, as it would with no tool step before it; never with the tools built for the gateway.
+    // An agent with output processors recovers too here: the tool step installed them and their states, so
+    // the step keeps them (the kept-processors rule) and still gets no tools.
+    it.each([
+      { processors: 'no output processors', outputProcessors: undefined },
+      {
+        processors: 'output processors the tool step installed',
+        outputProcessors: [{ id: 'redact', processOutputResult: async ({ messages }) => messages }],
+      },
+    ] as Array<{ processors: string; outputProcessors?: Processor[] }>)(
+      'does not hand the rejected tools to a step whose full rebuild failed ($processors)',
+      async ({ outputProcessors }) => {
+        const sameModel = { provider: 'openrouter', modelId: 'openai/gpt-4o' };
+        const throughGateway = () =>
+          Object.assign(new MockLanguageModelV2(sameModel), { gatewayId: 'mastra' }) as LanguageModelV2;
+        const run = await prepareRun({
+          modelFor: call => (call === 1 ? throughGateway() : (new MockLanguageModelV2(sameModel) as LanguageModelV2)),
+          tools: { search: webSearchTool },
+          outputProcessors,
+        });
+        await toolStepRebuild(run);
+
+        const step = modelStep(run);
+
+        const runtime = await step;
+
+        expect(run.worker.calls.tools).toBe(2);
+        expect(runtime.tools).toEqual({});
+        if (outputProcessors) expect(runtime.outputProcessors?.length).toBeGreaterThan(0);
+      },
+    );
 
     // A function that returns a new instance of the same model on each call.
     it('completes the build when the model step resolves the same model', async () => {
