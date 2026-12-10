@@ -477,6 +477,16 @@ function missingDefaults(lock: IntakeRouteLockRow): (typeof DEFAULT_INTAKE_ROUTE
   return DEFAULT_INTAKE_ROUTES.filter(({ key }) => !seeded.has(key));
 }
 
+/**
+ * Whether {@link ensureIntakeRoutesWith} would change the project's routes: its route lock row
+ * lacks a stored-route migration or a default route. Null while the project has no lock row.
+ */
+export async function intakeRoutesDue(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<boolean | null> {
+  const lock = await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
+  if (!lock) return null;
+  return missingDefaults(lock).length > 0 || pendingRouteMigrations(lock).length > 0;
+}
+
 const BOARDS = 'factory_boards';
 const PHASES = 'factory_board_phases';
 const VERSIONS = 'factory_board_definition_versions';
