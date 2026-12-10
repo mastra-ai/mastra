@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { RequestContext } from '@mastra/core/request-context';
 import { Hono } from 'hono';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GitLabApiClient } from '../integrations/gitlab/api.js';
 import { buildGitLabVersionControl } from '../integrations/gitlab/version-control.js';
@@ -35,6 +35,11 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   let gitlabRequests: string[];
   /** Runs when GitLab accepts a rebase, while its background job is still going. */
   let whileGitLabRebases: (() => void) | undefined;
+  /** When set, GitLab accepts a rebase but its background job only runs once `finishGitLabJob` is called. */
+  let slowGitLabJob: boolean;
+  let finishGitLabJob: (() => void) | undefined;
+  /** How many merge request reads GitLab fails after it accepted a rebase. */
+  let failedReadsAfterRebase: number;
   let audited: Array<{ action: string; metadata?: Record<string, unknown> }>;
   let sourceControl: SourceControlStorageHandle;
   let session: SourceControlSession;
@@ -74,22 +79,33 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   /** GitLab at the wire: reads describe the real branch, and a rebase replays it onto main in a real repository. */
   function fakeGitLab() {
     let mergeError: string | null = null;
+    let accepted = false;
     return async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const { pathname } = new URL(String(url));
       gitlabRequests.push(`${init?.method} ${pathname}`);
       if (!pathname.includes('/merge_requests/17')) return json({ message: '404 Not Found' }, 404);
       if (init?.method === 'PUT' && pathname.endsWith('/rebase')) {
-        git(host, 'fetch', 'origin');
-        git(host, 'checkout', '-B', BRANCH, `origin/${BRANCH}`);
-        if (tryGit(host, 'rebase', 'origin/main').status === 0) {
-          git(host, 'push', '--force', 'origin', BRANCH);
-          mergeError = null;
-        } else {
-          git(host, 'rebase', '--abort');
-          mergeError = 'Rebase failed: Rebase locally, resolve all conflicts, then push the branch.';
-        }
+        const job = () => {
+          git(host, 'fetch', 'origin');
+          git(host, 'checkout', '-B', BRANCH, `origin/${BRANCH}`);
+          if (tryGit(host, 'rebase', 'origin/main').status === 0) {
+            git(host, 'push', '--force', 'origin', BRANCH);
+            mergeError = null;
+          } else {
+            git(host, 'rebase', '--abort');
+            mergeError = 'Rebase failed: Rebase locally, resolve all conflicts, then push the branch.';
+          }
+          finishGitLabJob = undefined;
+        };
+        if (slowGitLabJob) finishGitLabJob = job;
+        else job();
+        accepted = true;
         whileGitLabRebases?.();
         return json({ rebase_in_progress: true }, 202);
+      }
+      if (accepted && failedReadsAfterRebase > 0) {
+        failedReadsAfterRebase -= 1;
+        return json({ message: '502 Bad Gateway' }, 502);
       }
       const behind =
         tryGit(origin, 'merge-base', '--is-ancestor', 'refs/heads/main', `refs/heads/${BRANCH}`).status !== 0;
@@ -106,7 +122,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         merge_status: 'can_be_merged',
         detailed_merge_status: behind ? 'need_rebase' : 'mergeable',
         diverged_commits_count: Number(git(origin, 'rev-list', '--count', `refs/heads/${BRANCH}..refs/heads/main`)),
-        rebase_in_progress: false,
+        rebase_in_progress: finishGitLabJob !== undefined,
         merge_error: mergeError,
         created_at: '2026-12-01T00:00:00Z',
         updated_at: '2026-12-02T00:00:00Z',
@@ -130,6 +146,9 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     agentWorking = false;
     gitlabRequests = [];
     whileGitLabRebases = undefined;
+    slowGitLabJob = false;
+    finishGitLabJob = undefined;
+    failedReadsAfterRebase = 0;
     audited = [];
 
     git(root, 'init', '--bare', '--initial-branch=main', origin);
@@ -168,7 +187,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         host: 'gitlab.example.com',
         repositoryAccessToken: async () => 'glpat-secret',
       }),
-      rebasePolling: { intervalMs: 1, timeoutMs: 1_000 },
+      rebasePolling: { intervalMs: 1, timeoutMs: 200, pendingTimeoutMs: 20_000 },
     });
     versionControl.initialize({ storage: sourceControl });
     const installation = await versionControl.registerInstallation({
@@ -358,6 +377,78 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     // The agent's work sits on the rebased branch and pushes without force.
     git(checkout, 'push', 'origin', BRANCH);
     expect(git(origin, 'rev-list', '--count', `${rebasedHead}..refs/heads/${BRANCH}`)).toBe('1');
+  });
+
+  /** Whether the session's agent is still held a moment after it tries to take its next step. */
+  async function agentIsHeld(): Promise<boolean> {
+    const held = Symbol('held');
+    const outcome = await Promise.race([
+      agentReachesItsNextStep(),
+      new Promise<typeof held>(resolve => setTimeout(() => resolve(held), 50)),
+    ]);
+    return outcome === held;
+  }
+
+  // Technical: GitLab's job outlives the request's wait. Releasing the hold then would leave the
+  // checkout on the replaced head, and a retry would refuse it as "never pushed".
+  it('follows a rebase GitLab only finishes after Factory stopped waiting on it', async () => {
+    slowGitLabJob = true;
+
+    const response = await rebase();
+
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toEqual({ rebased: false, pending: true });
+    // GitLab has not moved the branch yet; the session's agent and a second click both wait for it.
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+    await expect(agentIsHeld()).resolves.toBe(true);
+    const again = await rebase();
+    expect(again.status).toBe(409);
+    await expect(again.json()).resolves.toEqual({ error: 'This session is already being rebased.' });
+
+    finishGitLabJob!();
+
+    await vi.waitFor(() => expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead()), { timeout: 10_000 });
+    const rebasedHead = remoteHead();
+    expect(rebasedHead).not.toBe(pushedHead);
+    await expect(agentReachesItsNextStep()).resolves.toBeUndefined();
+    expect(audited).toEqual([
+      expect.objectContaining({
+        action: 'factory.session.change_request_rebased',
+        metadata: expect.objectContaining({ previousHeadSha: pushedHead, headSha: rebasedHead }),
+      }),
+    ]);
+    // The session pushes its next commit without force.
+    await writeFile(path.join(checkout, 'feature.txt'), 'feature v2\n');
+    git(checkout, 'commit', '-am', 'Follow up');
+    git(checkout, 'push', 'origin', BRANCH);
+  });
+
+  it('follows a rebase GitLab finished while its API could not be read', async () => {
+    failedReadsAfterRebase = 3;
+
+    const response = await rebase();
+
+    expect(response.status).toBe(202);
+    await vi.waitFor(() => expect(git(checkout, 'rev-parse', 'HEAD')).toBe(remoteHead()), { timeout: 10_000 });
+    expect(remoteHead()).not.toBe(pushedHead);
+    await expect(agentReachesItsNextStep()).resolves.toBeUndefined();
+  });
+
+  it('gives the checkout back when a rebase GitLab finishes late turns out to have failed', async () => {
+    slowGitLabJob = true;
+    await writeFile(path.join(host, 'feature.txt'), 'main wrote this first\n');
+    git(host, 'add', '.');
+    git(host, 'commit', '-m', 'Conflicting change on main');
+    git(host, 'push', 'origin', 'main');
+
+    expect((await rebase()).status).toBe(202);
+    finishGitLabJob!();
+
+    // The agent is let go, on the head it had: nothing was rewritten.
+    await vi.waitFor(async () => expect(await agentIsHeld()).toBe(false), { timeout: 10_000 });
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+    expect(remoteHead()).toBe(pushedHead);
+    expect(audited).toEqual([]);
   });
 
   it('runs one rebase when the button is pressed twice', async () => {

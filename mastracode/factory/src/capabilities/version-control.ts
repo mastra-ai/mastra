@@ -119,6 +119,28 @@ export interface RebasePullRequestResult {
   headSha: string;
 }
 
+/**
+ * Thrown by `rebasePullRequest` when the provider accepted the rebase but its
+ * outcome was still unknown when the wait ended: the provider may yet rewrite
+ * the branch. The caller decides whether to keep waiting.
+ */
+export class RebasePendingError extends Error {
+  /** The head the rebase was asked to replace. */
+  readonly previousHeadSha: string;
+  /** Keeps asking the provider; settles as `rebasePullRequest` would have, or rejects when it never finishes. */
+  readonly waitForOutcome: () => Promise<RebasePullRequestResult>;
+
+  constructor(
+    message: string,
+    options: { previousHeadSha: string; waitForOutcome: () => Promise<RebasePullRequestResult>; cause?: unknown },
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = 'RebasePendingError';
+    this.previousHeadSha = options.previousHeadSha;
+    this.waitForOutcome = options.waitForOutcome;
+  }
+}
+
 export interface PullRequestComment {
   id: string;
   url: string;
@@ -319,7 +341,9 @@ export interface VersionControl {
    * Rebase the change request's head branch onto its base branch on the
    * provider, without merging it, and resolve once the provider has finished.
    * Rejects when the provider could not rebase (conflicts, a protected head
-   * branch). Optional because not every provider can rebase server-side.
+   * branch), and with a {@link RebasePendingError} when the provider accepted
+   * the rebase but had not reported an outcome by the end of the wait.
+   * Optional because not every provider can rebase server-side.
    */
   rebasePullRequest?(input: PullRequestRef): Promise<RebasePullRequestResult>;
   listComments(input: ListPullRequestCommentsInput): Promise<PullRequestCommentPage>;

@@ -44,7 +44,11 @@ export function useRebaseSessionChangeRequest(
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceFileScope(workspacePath) });
       void invalidateSessionQueries(queryClient, factoryId);
       // A checkout that could not follow comes with instructions; the caller keeps those on screen.
-      if (result.checkoutSynced) toast(`Rebased the ${noun}. The session is on the rebased branch.`);
+      if (result.pending) {
+        toast(`Still rebasing the ${noun}. The session moves onto the rebased branch when the code host finishes.`);
+      } else if (result.checkoutSynced) {
+        toast(`Rebased the ${noun}. The session is on the rebased branch.`);
+      }
       onSuccess?.(result);
     },
   });

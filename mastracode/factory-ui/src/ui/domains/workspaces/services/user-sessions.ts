@@ -111,12 +111,18 @@ export async function getSessionChangeRequest(baseUrl: string, sessionId: string
   return readJsonOrThrow<SessionChangeRequestState>(res, 'Failed to load the change request');
 }
 
-export interface RebasedSessionChangeRequest {
-  headSha: string;
-  /** False when the code host rebased but the session's checkout could not follow; `error` says why. */
-  checkoutSynced: boolean;
-  error?: string;
-}
+export type RebasedSessionChangeRequest =
+  | {
+      /** The code host took the rebase but has not finished; the session follows on its own when it does. */
+      pending: true;
+    }
+  | {
+      pending: false;
+      headSha: string;
+      /** False when the code host rebased but the session's checkout could not follow; `error` says why. */
+      checkoutSynced: boolean;
+      error?: string;
+    };
 
 /** Rebase the session's change request on its code host and move the session's checkout onto the result. */
 export async function rebaseSessionChangeRequest(
@@ -127,9 +133,13 @@ export async function rebaseSessionChangeRequest(
     method: 'POST',
     credentials: 'include',
   });
-  const body: { headSha?: string; checkoutSynced?: boolean; error?: string } = await res.json().catch(() => ({}));
+  const body: { headSha?: string; checkoutSynced?: boolean; pending?: boolean; error?: string } = await res
+    .json()
+    .catch(() => ({}));
+  if (res.ok && body.pending === true) return { pending: true };
   if (!res.ok || !body.headSha) throw new Error(body.error ?? `Failed to rebase (${res.status})`);
   return {
+    pending: false,
     headSha: body.headSha,
     checkoutSynced: body.checkoutSynced === true,
     ...(body.error ? { error: body.error } : {}),

@@ -9,6 +9,7 @@ import { UniqueViolationError } from '@mastra/core/storage';
 import type { Context } from 'hono';
 
 import { z } from 'zod';
+import { RebasePendingError } from '../capabilities/version-control.js';
 import type { PullRequest, VersionControl } from '../capabilities/version-control.js';
 import { reclaimDeletedSessionSandbox } from '../integrations/github/sandbox-release.js';
 import { syncSessionBranchToRemote } from '../integrations/github/sandbox.js';
@@ -963,6 +964,8 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         }
         const release = acquireCheckoutHold(session.sessionId);
         if (!release) return c.json({ error: 'This session is already being rebased.' }, 409);
+        // Set when a rebase the code host has not finished keeps the hold past this request.
+        let handedOff = false;
         try {
           let sandbox: ExecutableSandbox & { start?: () => Promise<void> };
           let workdir: string;
@@ -993,51 +996,69 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             return c.json({ error: errorMessage(error) }, 409);
           }
 
+          // The code host is rebased: record it, then move the checkout onto the rebased branch.
+          const followRebase = async (headSha: string) => {
+            await options.audit
+              ?.record({
+                orgId: session.orgId,
+                actorId: resolved.tenant.userId,
+                action: 'factory.session.change_request_rebased',
+                targets: [
+                  { type: 'session', id: session.id, name: session.title ?? session.branch },
+                  { type: 'pull_request', id: found.pullRequest.url },
+                ],
+                metadata: { provider, repository: repository.slug, branch: session.branch, previousHeadSha, headSha },
+                factoryProjectId: session.factoryProjectId ?? undefined,
+                projectRepositoryId: session.projectRepositoryId ?? undefined,
+              })
+              .catch(error => {
+                console.warn('[Factory Sessions] Failed to record the change request rebase', {
+                  sessionId: session.sessionId,
+                  error,
+                });
+              });
+            try {
+              await syncSessionBranchToRemote(sandbox, workdir, {
+                branch: session.branch,
+                expectedHeadSha: headSha,
+                pushedHeads: [previousHeadSha],
+                access,
+              });
+            } catch (error) {
+              // The code host is rebased either way; say so instead of reporting a failed rebase.
+              console.error('[Factory Sessions] Rebased the change request but could not update the checkout', {
+                sessionId: session.sessionId,
+                error,
+              });
+              return { rebased: true, headSha, checkoutSynced: false, error: errorMessage(error) };
+            }
+            return { rebased: true, headSha, checkoutSynced: true };
+          };
+
           let headSha: string;
           try {
             ({ headSha } = await rebasePullRequest(ref));
           } catch (error) {
-            return c.json({ error: errorMessage(error) }, 409);
+            if (!(error instanceof RebasePendingError)) return c.json({ error: errorMessage(error) }, 409);
+            // The code host took the rebase and may still rewrite the branch after this request ends.
+            // Letting go now would strand the checkout on the replaced head, so the hold stays and the
+            // checkout follows whenever the code host finishes; the agent waits until then.
+            handedOff = true;
+            void error
+              .waitForOutcome()
+              .then(outcome => followRebase(outcome.headSha))
+              .catch(outcomeError => {
+                console.error('[Factory Sessions] A change request rebase did not finish', {
+                  sessionId: session.sessionId,
+                  error: outcomeError,
+                });
+              })
+              .finally(release);
+            return c.json({ rebased: false, pending: true }, 202);
           }
-
-          await options.audit
-            ?.record({
-              orgId: session.orgId,
-              actorId: resolved.tenant.userId,
-              action: 'factory.session.change_request_rebased',
-              targets: [
-                { type: 'session', id: session.id, name: session.title ?? session.branch },
-                { type: 'pull_request', id: found.pullRequest.url },
-              ],
-              metadata: { provider, repository: repository.slug, branch: session.branch, previousHeadSha, headSha },
-              factoryProjectId: session.factoryProjectId ?? undefined,
-              projectRepositoryId: session.projectRepositoryId ?? undefined,
-            })
-            .catch(error => {
-              console.warn('[Factory Sessions] Failed to record the change request rebase', {
-                sessionId: session.sessionId,
-                error,
-              });
-            });
-
-          try {
-            await syncSessionBranchToRemote(sandbox, workdir, {
-              branch: session.branch,
-              expectedHeadSha: headSha,
-              pushedHeads: [previousHeadSha],
-              access,
-            });
-          } catch (error) {
-            // The code host is rebased either way; say so instead of reporting a failed rebase.
-            console.error('[Factory Sessions] Rebased the change request but could not update the checkout', {
-              sessionId: session.sessionId,
-              error,
-            });
-            return c.json({ rebased: true, headSha, checkoutSynced: false, error: errorMessage(error) });
-          }
-          return c.json({ rebased: true, headSha, checkoutSynced: true });
+          return c.json(await followRebase(headSha));
         } finally {
-          release();
+          if (!handedOff) release();
         }
       },
     }),

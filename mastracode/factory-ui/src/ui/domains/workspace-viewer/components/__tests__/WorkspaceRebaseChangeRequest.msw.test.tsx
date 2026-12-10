@@ -178,6 +178,22 @@ describe('Rebasing a merge request from the workspace panel', () => {
     expect(screen.getByRole('alertdialog')).toBe(dialog);
   });
 
+  it('says the session will follow when GitLab is still rebasing, and closes the dialog', async () => {
+    const counts = installHandlers({
+      rebase: () => HttpResponse.json({ rebased: false, pending: true }, { status: 202 }),
+    });
+    const { client } = renderPanel();
+
+    await confirmRebase();
+
+    await screen.findByText(
+      'Still rebasing the merge request. The session moves onto the rebased branch when the code host finishes.',
+    );
+    await waitForMutationsIdle(client);
+    expect(counts.rebase).toBe(1);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
   it('keeps what to do next on screen when GitLab rebased but the session checkout could not follow', async () => {
     const recovery =
       'The remote branch now tracks files this checkout holds as untracked or ignored local files: .env. Move or delete them, then run `git checkout -B factory/add-export bbbb` in the checkout.';

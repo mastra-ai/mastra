@@ -33,10 +33,10 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
     noun,
     // A checkout that could not follow leaves the dialog open: it says what to do next.
     onSuccess: result => {
-      if (result.checkoutSynced) setOpen(false);
+      if (result.pending || result.checkoutSynced) setOpen(false);
     },
   });
-  const unsynced = mutation.data && !mutation.data.checkoutSynced ? mutation.data : undefined;
+  const unsynced = mutation.data && !mutation.data.pending && !mutation.data.checkoutSynced ? mutation.data : undefined;
 
   const offered =
     state.data?.canRebase === true &&

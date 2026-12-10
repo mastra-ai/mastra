@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { RebasePendingError } from '../../capabilities/version-control.js';
 import { SourceControlStorageInMemory } from '../../storage/domains/source-control/inmemory.js';
 import { GitLabApiClient, GitLabApiError } from './api.js';
 import type { GitLabDiscussionPosition, GitLabMergeRequest, GitLabNote } from './api.js';
@@ -843,7 +844,7 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     const api = new GitLabApiClient({ baseUrl: 'https://gitlab.example.com', accessToken: 'glpat-secret', fetchImpl });
     const versionControl = buildGitLabVersionControl({
       contextForConnection: async () => ({ api, connection: CONNECTION, host: 'gitlab.example.com' }),
-      rebasePolling: { intervalMs: 1, timeoutMs: 40 },
+      rebasePolling: { intervalMs: 1, timeoutMs: 40, pendingTimeoutMs: 400 },
     });
     const rebasePullRequest = () =>
       versionControl.rebasePullRequest!({ connection: CONNECTION, sourceId: 'acme/app', pullRequestId: '17' });
@@ -945,10 +946,56 @@ describe('rebasing a merge request that fell behind its target branch', () => {
     await expect(rebasePullRequest()).rejects.toThrow(/protected from force push/);
   });
 
-  it('stops waiting when GitLab never finishes', async () => {
+  it('says the rebase is still pending when GitLab has not finished, and lets the caller keep waiting', async () => {
+    const rebased = 'd'.repeat(40);
+    const stillRunning = Array.from({ length: 80 }, () => ({ rebase_in_progress: true }));
+    const { rebasePullRequest } = gitlab([{}, ...stillRunning, { rebase_in_progress: false, sha: rebased }]);
+
+    const pending = await rebasePullRequest().catch(error => error);
+
+    expect(pending).toBeInstanceOf(RebasePendingError);
+    expect(pending.message).toMatch(/still rebasing/);
+    expect(pending.previousHeadSha).toBe(BEHIND.sha);
+    await expect(pending.waitForOutcome()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
+  });
+
+  // Technical: the PUT was accepted, so a failed read says nothing about whether the branch will move.
+  it('treats a read that fails after GitLab accepted the rebase as pending, not as a failed rebase', async () => {
+    const rebased = 'e'.repeat(40);
+    let reads = 0;
+    const requests: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const { pathname } = new URL(String(url));
+      requests.push(`${init?.method} ${pathname}`);
+      if (init?.method === 'PUT') return json({ rebase_in_progress: true }, 202);
+      reads += 1;
+      if (reads === 1) return json(BEHIND);
+      if (reads <= 3) return json({ message: '502 Bad Gateway' }, 502);
+      return json({ ...BEHIND, rebase_in_progress: false, sha: rebased });
+    });
+    const api = new GitLabApiClient({ baseUrl: 'https://gitlab.example.com', accessToken: 'glpat-secret', fetchImpl });
+    const versionControl = buildGitLabVersionControl({
+      contextForConnection: async () => ({ api, connection: CONNECTION, host: 'gitlab.example.com' }),
+      rebasePolling: { intervalMs: 1, timeoutMs: 40 },
+    });
+
+    const pending = await versionControl.rebasePullRequest!({
+      connection: CONNECTION,
+      sourceId: 'acme/app',
+      pullRequestId: '17',
+    }).catch(error => error);
+
+    expect(pending).toBeInstanceOf(RebasePendingError);
+    await expect(pending.waitForOutcome()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
+    expect(requests.filter(request => request.startsWith('PUT'))).toHaveLength(1);
+  });
+
+  it('gives up on a pending rebase GitLab never finishes', async () => {
     const { rebasePullRequest } = gitlab([{}, { rebase_in_progress: true }]);
 
-    await expect(rebasePullRequest()).rejects.toThrow(/still rebasing/);
+    const pending = await rebasePullRequest().catch(error => error);
+
+    await expect(pending.waitForOutcome()).rejects.toThrow(/did not finish rebasing/);
   });
 
   it('refuses a merge request that is already merged or closed', async () => {
