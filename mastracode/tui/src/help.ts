@@ -19,8 +19,9 @@ const MAX_LABEL_WIDTH = 40;
 
 /** The help column for `rows`: three spaces after the widest label that fits within `MAX_LABEL_WIDTH`. */
 function helpColumn(rows: readonly Row[]): number {
-  const fitting = rows.filter(row => row.label.length <= MAX_LABEL_WIDTH);
-  return Math.max(...fitting.map(row => row.label.length)) + 3;
+  const fitting = rows.map(row => row.label.length).filter(width => width <= MAX_LABEL_WIDTH);
+  // When no label fits, every row wraps and its help starts where the widest fitting label would end.
+  return (fitting.length > 0 ? Math.max(...fitting) : MAX_LABEL_WIDTH) + 3;
 }
 
 /** One row: its help at column `width`, or on the next line when the label reaches that column. */
@@ -30,7 +31,7 @@ function renderRow({ label, help }: Row, width: number): string {
 }
 
 /** Rows as an indented two-column block, the help column at `width` (by default, from `helpColumn`). */
-function renderRows(rows: readonly Row[], width = helpColumn(rows)): string {
+export function renderRows(rows: readonly Row[], width = helpColumn(rows)): string {
   return rows.map(row => renderRow(row, width)).join('\n');
 }
 
