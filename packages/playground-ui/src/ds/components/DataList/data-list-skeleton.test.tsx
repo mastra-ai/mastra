@@ -38,4 +38,19 @@ describe('DataList.LoadingRows', () => {
     expect(status.children[0]?.children).toHaveLength(3);
     expect(container.querySelector('.data-list-top')?.textContent).toBe('NamePurposeProvider');
   });
+
+  it('places each bar where the column aligns its values', () => {
+    const { getByRole } = render(
+      <DataList columns="1fr 1fr 1fr">
+        <DataList.LoadingRows rows={1} columns={[{}, { align: 'center' }, { align: 'end' }]} />
+      </DataList>,
+    );
+
+    const bars = [...getByRole('status').querySelectorAll('[data-shape]')].map(bar => getComputedStyle(bar));
+    expect(bars.map(bar => [bar.marginLeft === 'auto', bar.marginRight === 'auto'])).toEqual([
+      [false, false],
+      [true, true],
+      [true, false],
+    ]);
+  });
 });

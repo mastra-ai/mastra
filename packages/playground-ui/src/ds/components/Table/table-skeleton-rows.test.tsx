@@ -30,17 +30,26 @@ describe('TableSkeletonRows', () => {
     expect(within(first).getAllByRole('cell', { hidden: true })).toHaveLength(3);
   });
 
-  it('keeps the loaded columns alignment', () => {
+  it('places each bar where the column aligns its values', () => {
     render(
-      <Table aria-busy>
+      <Table variant="inset" aria-busy>
         <Tbody>
-          <TableSkeletonRows columns={[{}, { align: 'end' }]} rows={1} />
+          <TableSkeletonRows columns={[{}, { align: 'center' }, { align: 'end' }, { align: 'right' }]} rows={1} />
         </Tbody>
       </Table>,
     );
 
-    const [name, created] = screen.getAllByRole('cell', { hidden: true });
-    expect(name?.getAttribute('align')).not.toBe('right');
-    expect(created?.getAttribute('align')).toBe('right');
+    const autoMargins = screen.getAllByRole('cell', { hidden: true }).map(cell => {
+      const bar = cell.querySelector('[data-shape]');
+      if (!bar) throw new Error('no loading bar');
+      const { marginLeft, marginRight } = getComputedStyle(bar);
+      return { before: marginLeft === 'auto', after: marginRight === 'auto' };
+    });
+    expect(autoMargins).toEqual([
+      { before: false, after: false },
+      { before: true, after: true },
+      { before: true, after: false },
+      { before: true, after: false },
+    ]);
   });
 });

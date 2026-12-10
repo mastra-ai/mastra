@@ -1,5 +1,4 @@
 import { SkeletonText } from './skeleton-text';
-import { cn } from '@/lib/utils';
 
 /** Rows a loading table or list shows by default: about a page of a typical list, so most grow little or not at all. */
 export const LOADING_ROWS = 10;
@@ -7,13 +6,17 @@ export const LOADING_ROWS = 10;
 const COLUMN_WIDTHS = [8, 5, 6, 5.5, 7, 4.5] as const;
 const ROW_SCALES = [1, 0.8, 0.92, 0.7, 0.86, 0.76, 0.96] as const;
 
-const barAlignStyles = { start: undefined, center: 'mx-auto', end: 'ml-auto' } as const;
+const barMargins = {
+  start: {},
+  center: { marginLeft: 'auto', marginRight: 'auto' },
+  end: { marginLeft: 'auto' },
+} as const;
 
 export interface SkeletonCellProps {
   row: number;
   column: number;
   /** Where the column's loaded values sit, so the bar stands in the same place. */
-  align?: keyof typeof barAlignStyles;
+  align?: keyof typeof barMargins;
 }
 
 /**
@@ -30,8 +33,8 @@ export function SkeletonCell({ row, column, align = 'start' }: SkeletonCellProps
     <SkeletonText
       lineClassName="w-full min-w-0"
       // A cap, not a width: the bar fills its cell up to it, so it never widens a column or overflows a narrow one.
-      style={{ maxWidth: `${columnWidth * rowScale}rem` }}
-      className={cn('w-full', barAlignStyles[align])}
+      style={{ maxWidth: `${columnWidth * rowScale}rem`, ...barMargins[align] }}
+      className="w-full"
     />
   );
 }
