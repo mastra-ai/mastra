@@ -208,7 +208,11 @@ import { peekSessionSandbox } from './sandbox/session-sandbox.js';
 import { createPlaintextFactorySecretEncryption } from './secret-encryption.js';
 import type { FactorySecretEncryption } from './secret-encryption.js';
 import { handleServerError } from './server-error.js';
-import { resolveFactoryCredentialTenant, resolveFactoryModelPolicy } from './session/credential-policy.js';
+import {
+  factoryModelPolicyInputs,
+  resolveFactoryCredentialTenant,
+  resolveFactoryModelPolicy,
+} from './session/credential-policy.js';
 import { environmentSlugs, resolveSessionRepositories } from './session/environment-repositories.js';
 import { FactoryEnvironmentStateProcessor } from './session/environment-state-processor.js';
 import { createSourceControlSessionLookup } from './session/factory-session.js';
@@ -1421,8 +1425,11 @@ export class MastraFactory {
       workItems: workItemsStorage,
     };
     if (auth) {
-      registerTenantCredentialResolver(modelCredentialsStorage, deploymentModelProviders, requestContext =>
-        resolveFactoryCredentialTenant(requestContext, modelPolicyDependencies),
+      registerTenantCredentialResolver(
+        modelCredentialsStorage,
+        deploymentModelProviders,
+        requestContext => resolveFactoryCredentialTenant(requestContext, modelPolicyDependencies),
+        { policyInputs: factoryModelPolicyInputs },
       );
     }
 

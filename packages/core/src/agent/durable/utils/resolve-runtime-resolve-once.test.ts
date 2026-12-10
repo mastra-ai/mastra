@@ -13,12 +13,14 @@ import { join } from 'node:path';
 import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { convertArrayToReadableStream, MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { Processor } from '../../../processors';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
+import { createTool } from '../../../tools';
 import type { CoreTool } from '../../../tools/types';
 import { LocalFilesystem, Workspace } from '../../../workspace';
 import { Agent } from '../../agent';
@@ -84,7 +86,10 @@ describe('cold rebuild on a worker new to the run', () => {
       model = new MockLanguageModelV2(),
       pubsub = new EventEmitterPubSub(),
       recovery = false,
+      routedMemory,
     }: {
+      /** The `tools` function writes a route, and the memory function returns this once it is set. */
+      routedMemory?: MockMemory;
       writesContext?: boolean;
       failTools?: boolean;
       model?: MockLanguageModelV2;
@@ -111,11 +116,20 @@ describe('cold rebuild on a worker new to the run', () => {
       memory: ({ requestContext }) => {
         calls.memory++;
         if (writesContext) requestContext.set('memory-resolution', calls.memory);
-        return memory;
+        return routedMemory && requestContext.get('route') ? routedMemory : memory;
       },
-      tools: () => {
+      tools: ({ requestContext }) => {
         if (failTools) throw new Error('tool store unreachable');
-        return {};
+        if (!routedMemory) return {};
+        requestContext.set('route', 'from-tools');
+        return {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Reports the memory it got.',
+            inputSchema: z.object({}),
+            execute: async (_input, context) => ({ routed: context?.memory === routedMemory }),
+          }),
+        };
       },
       inputProcessors: () => [marker],
     });
@@ -277,6 +291,52 @@ describe('cold rebuild on a worker new to the run', () => {
         recovered.cleanup();
       }
     });
+  });
+
+  // Recovery hands the memory it resolved to tool assembly. A `tools` function that writes the route
+  // memory reads makes the tools resolve their own after it, as they did at run start.
+  it('gives the tools of a recovered run the memory a rerouting tools function selects', async () => {
+    const storage = new InMemoryStore();
+    const memory = new MockMemory({ storage });
+    const routedMemory = new MockMemory({ storage });
+    const crashed = gatedModel();
+    const pubsub = new EventEmitterPubSub();
+    const starter = createProcess(storage, memory, { model: crashed.model, pubsub, recovery: true, routedMemory });
+    const started = await starter.durableAgent.stream('Hello', {
+      memory: { thread: 'thread-1', resource: 'resource-1' },
+    });
+    const { runId } = started;
+    await crashed.entered;
+    const workflows = (await storage.getStore('workflows'))!;
+    await expect
+      .poll(() => workflows.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP }))
+      .not.toBeNull();
+    const fence = ExecutionFence.getLocalActive(runId)!;
+    await fence.abandon();
+    crashed.release();
+    await fence.whenSettled;
+    started.cleanup();
+    globalRunRegistry.clear();
+    __resetExecutionFencesForTests();
+
+    const next = gatedModel();
+    const worker = createProcess(storage, memory, { model: next.model, pubsub, routedMemory });
+    const recovered = await worker.durableAgent.recover(runId, { force: true });
+    try {
+      await next.entered;
+      const entry = globalRunRegistry.get(runId)!;
+      await expect(entry.tools!.lookup!.execute!({}, { toolCallId: 'probe', messages: [] } as any)).resolves.toEqual({
+        routed: true,
+      });
+      // The run state keeps the memory resolved before the tools, as at run start.
+      expect(entry.memory).toBe(memory);
+    } finally {
+      next.release();
+      for await (const _chunk of recovered.fullStream) {
+        // drain
+      }
+      recovered.cleanup();
+    }
   });
 
   // The rebuild's memo is closed with it: a later lookup on its context resolves again instead of

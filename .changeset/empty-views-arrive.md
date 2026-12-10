@@ -1,7 +1,13 @@
 ---
-'@mastra/code-sdk': patch
+'@mastra/code-sdk': minor
 ---
 
-Preparing tenant model credentials again on the same request context within 15 seconds, for the same signed-in user, organization and session, now reuses the resolved credential policy instead of looking it up again. Each model call still checks the policy on its own copy of the context.
+A host can now let the SDK reuse the tenant its credential resolver returned. Pass the new `policyInputs` option to `setCredentialStoreProvider`: a function that returns every request context value your resolver decides from. Preparing credentials again on the same request context within 15 seconds then reuses the resolved policy while those values, the signed-in user and organization, and the session, resource and thread are unchanged. Values your resolver reads from outside the request context, such as a database row, are not checked, so a change to them takes effect within 15 seconds. Each model call still checks the policy on its own copy of the context. When a policy is reused, the credential store's `reload()` is called so it can refresh stale cached credentials.
 
-If you register your own tenant resolver with `setCredentialStoreProvider`, it is now called less often: not again for the same request context within 15 seconds unless the signed-in user, organization, session, resource or thread changes. A resolver that reads other request context values is not asked again when those change. When a policy is reused, the credential store's `reload()` is called so it can refresh stale cached credentials.
+```ts
+setCredentialStoreProvider(provider, resolveTenant, {
+  policyInputs: requestContext => [requestContext.get('plan')],
+});
+```
+
+Without `policyInputs`, your resolver is called on every preparation, as before.
