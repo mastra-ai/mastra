@@ -690,7 +690,12 @@ export class KnowledgeScopeRuntime {
     ) {
       return existing;
     }
-    const checkParent = [...match.compiled.denials, ...match.concreteDenials].some(denial => denial.parentBound.length);
+    const potentialDenials = knowledgeAccessDenials(this.compiled, run.principals, { address });
+    const checkParent = [...match.compiled.denials, ...match.concreteDenials].some(
+      denial =>
+        denial.parentBound.length > 0 &&
+        potentialDenials.some(match => match.rule === denial.principal.key && match.declaredOn === denial.declaredOn),
+    );
     const templateCount = declaration.pages?.length ?? 0;
     const result = await storage.materializeScope({
       address,

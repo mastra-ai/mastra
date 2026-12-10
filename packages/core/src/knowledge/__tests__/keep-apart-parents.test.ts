@@ -78,7 +78,7 @@ describe('parent-aware scope placement', () => {
     },
   );
 
-  it('requests an atomic parent check only for parent-bound denials', async () => {
+  it.each([false, true])('requests an atomic parent check only when a held principal matches: %s', async matches => {
     const storage = (await new InMemoryStore().getStore('knowledge'))!;
     await storage.init();
     const runtime = new KnowledgeScopeRuntime(
@@ -87,11 +87,11 @@ describe('parent-aware scope placement', () => {
       () => {},
     );
     const materialize = vi.spyOn(storage, 'materializeScope');
-    const project = await runtime.materializeScope('project:p1', ['team:o2:t1'], { author: 'test' });
-    expect(materialize.mock.calls.find(([input]) => input.address === 'project:p1')?.[0]).toHaveProperty(
-      'expectedParentId',
-      project.parentId,
-    );
+    const principals = matches ? ['team:o2:t1', 'audience:o1:public'] : ['team:o2:t1'];
+    const project = await runtime.materializeScope('project:p1', principals, { author: 'test' });
+    const input = materialize.mock.calls.find(([input]) => input.address === 'project:p1')?.[0];
+    if (matches) expect(input).toHaveProperty('expectedParentId', project.parentId);
+    else expect(input).not.toHaveProperty('expectedParentId');
     expect(materialize.mock.calls.find(([input]) => input.address === 'team:o2:t1')?.[0]).not.toHaveProperty(
       'expectedParentId',
     );
