@@ -47,8 +47,12 @@ const runner = new InProcessRunner({ start, limits, catalog, signal: stop.signal
 
 const report = (run: number, running: Promise<RunOutcome>) =>
   running.then(
-    // The suspended state stays here, for `resume`.
-    outcome => post({ type: 'ran', run, outcome: outcome.ok === 'suspended' ? { ok: 'suspended' } : outcome }),
+    outcome => {
+      // On a single CPU, a short program can end before any timed memory check got to run.
+      beat();
+      // The suspended state stays here, for `resume`.
+      post({ type: 'ran', run, outcome: outcome.ok === 'suspended' ? { ok: 'suspended' } : outcome });
+    },
     error => post({ type: 'ran', run, error: errorData(error) }),
   );
 
