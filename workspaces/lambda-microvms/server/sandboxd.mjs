@@ -780,6 +780,7 @@ class Gitignores {
   scopes = new Map();
 
   async add(dir, { rootFile = false } = {}) {
+    dir = path.resolve(dir);
     if (this.scopes.has(dir)) return;
     let text;
     try {
@@ -794,16 +795,17 @@ class Gitignores {
 
   /** 'ignored', 'kept', or 'unknown' when an untrusted file could decide. */
   verdict(p, isDir) {
-    const applicable = [...this.scopes]
-      .map(([dir, scope]) => ({ rel: path.relative(dir, p), scope }))
-      // Outside a scope is `..` or `../...`; a name such as `..notes.txt` is inside it.
-      .filter(({ rel }) => rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
-      .sort((a, b) => a.rel.length - b.rel.length);
-    for (const { rel, scope } of applicable) {
-      if (!scope.trusted) return 'unknown';
-      if (excludedBy(scope.rules, rel.split(path.sep).join('/'), isDir)) return 'ignored';
+    // Only the files in p's own parent directories apply, the nearest first: looked up by walking up from p, so the
+    // files of subtrees the walk already left cost nothing.
+    p = path.resolve(p);
+    for (let dir = path.dirname(p); ; dir = path.dirname(dir)) {
+      const scope = this.scopes.get(dir);
+      if (scope) {
+        if (!scope.trusted) return 'unknown';
+        if (excludedBy(scope.rules, path.relative(dir, p).split(path.sep).join('/'), isDir)) return 'ignored';
+      }
+      if (dir === path.dirname(dir)) return 'kept';
     }
-    return 'kept';
   }
 }
 
