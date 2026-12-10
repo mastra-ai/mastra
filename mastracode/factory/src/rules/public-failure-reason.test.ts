@@ -125,9 +125,11 @@ describe('publicFailureReason', () => {
     // public reason never named; clone, fetch and checkout timeouts keep showing only the label.
     // `SessionSandboxGoneError` comes only from a read-only attach that the file read routes use,
     // which answer it with `reason: 'gone'`; no run or automation ever holds that sandbox.
+    // `RebasePendingError` never leaves the session rebase route, which answers it with `pending: true`.
     const notNamed = new Set([
       'FactoryDispatchError',
       'FactoryRuleRejectedError',
+      'RebasePendingError',
       'RunEndedInError',
       'SandboxCommandTimeoutError',
       'SessionSandboxGoneError',
