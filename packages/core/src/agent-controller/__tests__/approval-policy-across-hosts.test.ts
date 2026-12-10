@@ -722,6 +722,75 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('adopts a later Auto-approve off from another host after reading its thread failed during its own save', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onA.state.set({ yolo: false });
+      const memory = (await env.storage.getStore('memory'))!;
+      const read = vi.spyOn(memory, 'getThreadById').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await onA.state.set({ yolo: true });
+      } finally {
+        read.mockRestore();
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await onB.state.set({ yolo: true });
+      await onB.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps its own Auto-approve off while retrying a failed save, even when another host saved on later', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      const memory = (await env.storage.getStore('memory'))!;
+      const failed = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await expect(onA.state.set({ yolo: false })).rejects.toThrow('could not be saved');
+      } finally {
+        failed.mockRestore();
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await onB.state.set({ yolo: false });
+      await onB.state.set({ yolo: true });
+
+      const write = memory.saveThread.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // A retries its off; while that write waits, a refresh reads B's later on.
+      const slow = vi.spyOn(memory, 'saveThread').mockImplementationOnce(async input => {
+        entered();
+        await released;
+        return write(input);
+      });
+      try {
+        const retry = onA.thread.saveSessionPreferences({ threadId });
+        await writing;
+        await onA.thread.refreshSessionPreferences();
+        expect(onA.state.get().yolo).toBe(false);
+        release();
+        await retry;
+      } finally {
+        slow.mockRestore();
+      }
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('keeps Auto-approve off after a host with an older copy saves another preference', async () => {
     const env = setup(engine);
     try {

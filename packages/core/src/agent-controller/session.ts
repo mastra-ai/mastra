@@ -751,6 +751,11 @@ export class SessionThread {
    * when the key changes again or a save of it succeeds.
    */
   #failedPreferenceAt = new Map<string, number>();
+  /**
+   * Unsaved changes a save is writing right now, counted per key. A refresh never replaces one of
+   * them, including a retry of a change whose earlier save failed, until every write of it settles.
+   */
+  #writingPreferences = new Map<string, number>();
 
   constructor(getResourceId: () => string) {
     this.#getResourceId = getResourceId;
@@ -844,6 +849,22 @@ export class SessionThread {
       this.#unsavedPreferences.set(key, ++this.#preferenceGeneration);
       this.#failedPreferenceAt.delete(key);
     }
+  }
+
+  /** Protect the unsaved changes a save carries until it settles; call the returned function then. */
+  #writing(unsaved: ReadonlyMap<string, number>): () => void {
+    const keys = [...unsaved.keys()];
+    for (const key of keys) this.#writingPreferences.set(key, (this.#writingPreferences.get(key) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      for (const key of keys) {
+        const count = (this.#writingPreferences.get(key) ?? 1) - 1;
+        if (count > 0) this.#writingPreferences.set(key, count);
+        else this.#writingPreferences.delete(key);
+      }
+    };
   }
 
   /** Record a failed save's times for the unsaved changes it carried, unless they changed since. */
@@ -950,6 +971,7 @@ export class SessionThread {
     const unsaved = new Map(this.#unsavedPreferences);
     const sessionId = this.#owner.identity.getId();
     let saved: SavedPreferences | undefined;
+    const settled = this.#writing(unsaved);
     // If the write fails, the changed keys stay unsaved and the next save retries them.
     try {
       await this.setSettingsOn({
@@ -967,8 +989,14 @@ export class SessionThread {
         },
       });
     } catch (err) {
-      if (saved) this.#preferencesFailed(saved);
+      // A write that failed before reading the row gave no times; order the changes as if it had.
+      const failedAt = Math.max(Date.now(), this.#sessionPreferencesSavedAt + 1, newestElsewhere + 1);
+      this.#preferencesFailed(
+        saved ?? { unsaved, known: {}, stamped: Object.fromEntries([...unsaved.keys()].map(key => [key, failedAt])) },
+      );
       throw err;
+    } finally {
+      settled();
     }
     if (saved) this.#preferencesSaved(saved);
   }
@@ -1022,11 +1050,12 @@ export class SessionThread {
     let row: { metadata: Record<string, unknown> | undefined; mark: number | undefined } | undefined;
     let adopted: string[] = [];
     // A preference is adopted only while it is newer than what this host knows and this host has no
-    // unsaved change of it: one still writing, or one whose failed save gave it a time at or after the
-    // stored one. Checked again after the metadata read and through state application, because a
+    // unsaved change of it: one a save is writing, or one whose failed save gave it a time at or after
+    // the stored one. Checked again after the metadata read and through state application, because a
     // direct save can start or land while this refresh waits.
     const keep = (key: string) => {
       const storedAt = result.found && key in result.keySavedAt ? (result.keySavedAt[key] ?? 0) : undefined;
+      if (this.#writingPreferences.has(key)) return true;
       if (this.#unsavedPreferences.has(key)) {
         const failedAt = this.#failedPreferenceAt.get(key);
         return failedAt === undefined || storedAt === undefined || storedAt <= failedAt;
@@ -1652,6 +1681,7 @@ export class SessionThread {
         )
       : undefined;
     if (createdPreferences) Object.assign(metadata, createdPreferences.settings);
+    const settled = this.#writing(createdPreferences?.saved.unsaved ?? new Map());
     if (modelId) {
       metadata.currentModelId = modelId;
       metadata[MODEL_PERSISTENCE_VERSION_KEY] = MODEL_PERSISTENCE_VERSION;
@@ -1678,6 +1708,7 @@ export class SessionThread {
             // Best-effort re-acquire; original error is more important
           }
         }
+        settled();
         throw err;
       }
       if (oldThreadId) {
@@ -1704,6 +1735,7 @@ export class SessionThread {
         if (createdPreferences) this.#preferencesSaved(createdPreferences.saved);
       } catch (err) {
         if (createdPreferences) this.#preferencesFailed(createdPreferences.saved);
+        settled();
         // saveThread failed after lock was swapped; restore previous lock state.
         try {
           await store.releaseLock(thread.id);
@@ -1722,6 +1754,8 @@ export class SessionThread {
       }
     }
 
+    // Before the catch-up save below, which reads the live values.
+    settled();
     this.cleanupSubscription();
     this.#set({ threadId: thread.id, preserveStartupSelection });
 
