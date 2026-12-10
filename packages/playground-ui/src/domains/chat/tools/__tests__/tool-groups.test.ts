@@ -77,4 +77,43 @@ describe('collectToolGroups', () => {
       expect(groupKeys([anonymous, anonymous, anonymous])).toEqual({ firsts: [], members: [] });
     });
   });
+
+  describe('with context signals joining the run (managed-agents chat)', () => {
+    const scopes = (id: string): MessageFactoryPart => ({
+      type: 'data-signal',
+      data: { id, type: 'state', tagName: 'knowledge-scopes', contents: 'Your session has access to: org' },
+    });
+    const withSignals = (parts: MessageFactoryPart[], context = {}) => {
+      const { byFirstKey, memberKeys } = collectToolGroups(parts, context, { withContextSignals: true, min: 2 });
+      return { firsts: [...byFirstKey.keys()], members: [...memberKeys] };
+    };
+
+    it('folds as soon as a second member joins', () => {
+      expect(withSignals([call('a'), call('b')])).toEqual({ firsts: ['a'], members: ['b'] });
+      expect(withSignals([scopes('s1'), call('a')])).toEqual({ firsts: ['signal:s1'], members: ['a'] });
+      expect(withSignals([call('a')])).toEqual({ firsts: [], members: [] });
+    });
+
+    it('folds a knowledge-scopes signal and two calls into one run, led by the signal', () => {
+      expect(withSignals([scopes('s1'), call('a'), call('b')])).toEqual({ firsts: ['signal:s1'], members: ['a', 'b'] });
+    });
+
+    it('leaves the signal breaking the run where the chat does not ask for it', () => {
+      expect(groupKeys([scopes('s1'), call('a'), call('b')])).toEqual({ firsts: [], members: [] });
+    });
+
+    it('never folds signals without a call among them', () => {
+      expect(withSignals([scopes('s1'), scopes('s2'), scopes('s3')])).toEqual({ firsts: [], members: [] });
+    });
+
+    it('still keeps a call waiting on approval out of the fold, which ends the run before it', () => {
+      const approval = {
+        metadata: { requireApprovalMetadata: { view: { toolCallId: 'b', toolName: 'view', args: {} } } },
+      };
+      expect(withSignals([scopes('s1'), call('a'), call('b'), call('c')], approval)).toEqual({
+        firsts: ['signal:s1'],
+        members: ['a'],
+      });
+    });
+  });
 });
