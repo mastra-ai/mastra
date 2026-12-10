@@ -121,6 +121,8 @@ function releaseWhenDone(element: HTMLElement, property: string, animation: Anim
   };
   animation.addEventListener('finish', release);
   animation.addEventListener('cancel', release);
+  // The promise settles before the `finish` event, so whoever awaits the glide measures without the hold.
+  animation.finished?.then(release, release);
 }
 
 function animateStatus(
