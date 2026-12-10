@@ -96,6 +96,38 @@ describe('Hypnogram', () => {
     expect(screen.queryByText(/@/)).toBeNull();
   });
 
+  it('shows the tooltip beside the active segment while stepping with the keys, at its start', () => {
+    const tooltip = (at: number, segment: HypnogramSegment | undefined) => `${segment?.id} @ ${at.toFixed(2)}`;
+    render(<Chart active="b" tooltip={tooltip} />);
+    const plot = screen.getByTestId('plot');
+
+    fireEvent.focus(plot);
+    fireEvent.keyDown(plot, { key: 'ArrowLeft' });
+    expect(screen.getByText('b @ 0.20')).toBeTruthy();
+
+    // A click hands back to the pointer: the tooltip doesn't linger once it leaves.
+    fireEvent.pointerDown(plot);
+    expect(screen.queryByText(/@/)).toBeNull();
+    fireEvent.keyDown(plot, { key: 'ArrowRight' });
+    fireEvent.blur(plot);
+    expect(screen.queryByText(/@/)).toBeNull();
+  });
+
+  it('moves the tooltip to the selected segment when a key is pressed with the pointer still on the plot', () => {
+    const tooltip = (at: number, segment: HypnogramSegment | undefined) => `${segment?.id} @ ${at.toFixed(2)}`;
+    const { rerender } = render(<Chart tooltip={tooltip} />);
+    const plot = screen.getByTestId('plot');
+
+    fireEvent.pointerMove(plot, { clientX: 200 });
+    expect(screen.getByText('b @ 0.50')).toBeTruthy();
+    // The host moves its selection on the key, as a slider does; the pointer hasn't moved.
+    rerender(<Chart active="c" tooltip={tooltip} />);
+    fireEvent.keyDown(plot, { key: 'ArrowRight' });
+
+    expect(screen.getByText('c @ 0.70')).toBeTruthy();
+    expect(screen.queryByText('b @ 0.50')).toBeNull();
+  });
+
   it('reports the segment under the pointer while scrubbing', () => {
     const onScrub = vi.fn();
     render(<Chart onScrub={onScrub} />);
