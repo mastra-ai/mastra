@@ -42,6 +42,9 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, t
   return value;
 }
 
+/** Lets the wake-outcome watcher's continuation run after the run it awaited has settled. */
+const flushWatcher = () => new Promise(resolve => setImmediate(resolve));
+
 describe('a notification wake on an evented API process with a separate worker', () => {
   const cleanup: Array<() => Promise<unknown>> = [];
   afterEach(async () => {
@@ -118,11 +121,19 @@ describe('a notification wake on an evented API process with a separate worker',
       const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
       return messages.filter(message => message.id === signalId);
     };
-    return { api, agent, notifications, prompts, callers, state, getRecord, signalMessages };
+    const replies = async () => {
+      const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
+      return messages.filter(
+        message =>
+          message.role === 'assistant' &&
+          message.content.parts.some(part => part.type === 'text' && part.text.includes('Noted the verdict.')),
+      );
+    };
+    return { api, agent, notifications, prompts, callers, state, getRecord, signalMessages, replies };
   }
 
   it('puts the notification back in the queue when the woken run fails, and delivers it once on retry', async () => {
-    const { api, agent, notifications, prompts, callers, state, getRecord, signalMessages } = await setup({
+    const { api, agent, notifications, prompts, callers, state, getRecord, signalMessages, replies } = await setup({
       failing: true,
     });
 
@@ -166,11 +177,12 @@ describe('a notification wake on an evented API process with a separate worker',
     expect(delivered).toMatchObject({ deliveredSignalId: signalId, deliveryAttempts: 1 });
     // Both runs ran on the worker; the process that sent the notification ran no steps.
     expect(new Set(callers)).toEqual(new Set(['worker']));
+    // The retry run is done once its reply is saved; a successful run is never requeued.
     await waitFor(
-      () => signalMessages(signalId),
+      () => replies(),
       messages => messages.length > 0,
     );
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await flushWatcher();
     await expect(signalMessages(signalId)).resolves.toHaveLength(1);
     await expect(getRecord(result.record.id)).resolves.toMatchObject({ status: 'delivered', deliveryAttempts: 1 });
   });
@@ -191,11 +203,10 @@ describe('a notification wake on an evented API process with a separate worker',
     );
     expect(prompts.join('\n')).toContain(summary);
     expect(new Set(callers)).toEqual(new Set(['worker']));
-    await waitFor(
-      () => signalMessages(signalId),
-      messages => messages.length > 0,
-    );
-    await new Promise(resolve => setTimeout(resolve, 100));
+    const accepted = (await result.accepted) as { output: { status: string; _waitUntilFinished: () => Promise<void> } };
+    await accepted.output._waitUntilFinished();
+    expect(accepted.output.status).toBe('success');
+    await flushWatcher();
     await expect(signalMessages(signalId)).resolves.toHaveLength(1);
     await expect(getRecord(result.record.id)).resolves.toMatchObject({
       status: 'delivered',

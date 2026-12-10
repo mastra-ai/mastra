@@ -3,6 +3,7 @@ import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
 import type { AgentSignalIfIdleOptions, SendAgentSignalOptions, SendAgentSignalResult } from '../agent/types';
 import type { PubSub } from '../events';
 import type { Mastra } from '../mastra';
+import type { MastraMemory } from '../memory';
 import type { NotificationDeliveryPolicyInput } from './delivery-policy';
 import { resolveDeliveryFailureUpdate } from './delivery-policy';
 import { readNotificationRoutingRequirement } from './routing';
@@ -19,7 +20,37 @@ type NotificationDispatchAgent = {
   resolveNotificationDeliveryDecision?: (
     input: NotificationDeliveryPolicyInput,
   ) => Promise<NotificationDeliveryDecision> | NotificationDeliveryDecision;
+  getMemory?: () => Promise<MastraMemory | undefined>;
 };
+
+/**
+ * Whether the thread has an assistant reply newer than the notification's saved
+ * signal, meaning a later turn already had the notification in context.
+ */
+async function readByLaterTurn(agent: NotificationDispatchAgent, record: NotificationRecord): Promise<boolean> {
+  if (!record.deliveredAt || !record.resourceId) return false;
+  try {
+    const memory = await agent.getMemory?.();
+    if (!memory) return false;
+    const { messages } = await memory.recall({
+      threadId: record.threadId,
+      resourceId: record.resourceId,
+      perPage: 20,
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+      filter: { dateRange: { start: record.deliveredAt, startExclusive: true } },
+    });
+    return messages.some(
+      message =>
+        message.role === 'assistant' &&
+        message.content.parts.some(
+          part => (part.type === 'text' && part.text.trim().length > 0) || part.type === 'tool-invocation',
+        ),
+    );
+  } catch {
+    // Without a readable thread, fall back to resending.
+    return false;
+  }
+}
 
 /**
  * Deferred deliveries happen long after the originating send, so any stream
@@ -228,6 +259,19 @@ async function sendNotificationRecord({
       agent.getPubSub?.(),
     );
   if (current.priority === 'high' && current.summarySignalId && threadState === 'active') return null;
+
+  // A later turn (for example the user's reply) already read the saved signal,
+  // so a resend would start a run with nothing new to answer.
+  if (current.deliveredSignalId && (await readByLaterTurn(agent, current))) {
+    await storage.updateNotification({
+      id: current.id,
+      threadId: current.threadId,
+      status: 'delivered',
+      deliveredSignalId: current.deliveredSignalId,
+      lastDeliveryAttemptAt: now,
+    });
+    return null;
+  }
 
   // A pending record that already has a signal ID was put back in the queue
   // because the run it woke ended before the model read it. Resend the same

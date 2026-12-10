@@ -41,10 +41,7 @@ export function requeueNotificationIfWakeFails({
     if (output.status !== 'failed') return;
     // A finished model step may already have acted on the notification;
     // delivering it again could repeat those actions.
-    const readByModel = output
-      ._getImmediateSteps()
-      .some(step => step.finishReason !== 'error' && step.finishReason !== 'retry');
-    if (readByModel) return;
+    if (output._hasFinishedModelStep()) return;
 
     const current = await storage.getNotification({ threadId: record.threadId, id: record.id });
     // Only undo the delivery this wake made: leave records that were since
