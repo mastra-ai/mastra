@@ -245,6 +245,8 @@ export const mcpServer = new MCPServer({
 })
 ```
 
+Each agent becomes a tool named `ask_<key>` and each workflow becomes `run_<key>`. Their `description` is the tool description the client sees, so every agent and workflow you pass must set a non-empty `description`, or the `MCPServer` constructor throws.
+
 Register the server on the main `Mastra` instance:
 
 ```typescript title="src/mastra/index.ts"

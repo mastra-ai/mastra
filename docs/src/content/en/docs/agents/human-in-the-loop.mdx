@@ -723,32 +723,34 @@ const supervisorAgent = new Agent({
 
 const stream = await supervisorAgent.stream('Find user with ID 12345')
 
-for await (const chunk of stream.fullStream) {
-  // highlight-next-line
-  if (chunk.type === 'tool-call-approval') {
-    console.log('Tool requires approval:', chunk.payload.toolName)
-    console.log('Arguments:', chunk.payload.args)
-
-    // Approve the tool call
-    // highlight-start
-    const resumeStream = await supervisorAgent.approveToolCall({
-      runId: stream.runId,
-      toolCallId: chunk.payload.toolCallId,
-    })
-    //highlight-end
-
-    for await (const resumeChunk of resumeStream.textStream) {
-      process.stdout.write(resumeChunk)
+async function consumeSupervisorStream(currentStream: typeof stream) {
+  for await (const chunk of currentStream.fullStream) {
+    if (chunk.type === 'text-delta') {
+      process.stdout.write(chunk.payload.text)
     }
 
-    // To decline instead, use:
-    const declineStream = await supervisorAgent.declineToolCall({
-      runId: stream.runId,
-      toolCallId: chunk.payload.toolCallId,
-    })
+    // highlight-next-line
+    if (chunk.type === 'tool-call-approval') {
+      console.log('Tool requires approval:', chunk.payload.toolName)
+      console.log('Arguments:', chunk.payload.args)
+
+      // Approve the tool call. To decline instead, call supervisorAgent.declineToolCall() with the same arguments.
+      // highlight-start
+      const resumeStream = await supervisorAgent.approveToolCall({
+        runId: currentStream.runId,
+        toolCallId: chunk.payload.toolCallId,
+      })
+      // highlight-end
+
+      await consumeSupervisorStream(resumeStream)
+    }
   }
 }
+
+await consumeSupervisorStream(stream)
 ```
+
+Read the resumed stream's `fullStream`, not `textStream`. The resumed run can pause again for another approval, and `textStream` only carries text, so a loop over it never sees the next `tool-call-approval` chunk and the run stays suspended.
 
 ### Use `suspend()` in supervisor agents
 
@@ -797,8 +799,9 @@ for await (const chunk of stream.fullStream) {
       { runId: stream.runId },
     )
 
-    for await (const resumeChunk of resumeStream.textStream) {
-      process.stdout.write(resumeChunk)
+    // Read fullStream so a later approval or suspension in the resumed run isn't missed
+    for await (const resumeChunk of resumeStream.fullStream) {
+      if (resumeChunk.type === 'text-delta') process.stdout.write(resumeChunk.payload.text)
     }
   }
 }

@@ -11,6 +11,8 @@ Models use `provider/model` IDs, for example `__GATEWAY_OPENAI_MODEL__` or `__MA
 
 From a Mastra agent, add the `mastra/` prefix: `mastra/__GATEWAY_OPENAI_MODEL__`.
 
+Gateway IDs can differ from the provider's own model names. They use dots in version numbers (`anthropic/claude-sonnet-5.5`, where Anthropic uses `claude-sonnet-5-5`), so only use them through Gateway with the `mastra/` prefix. When you call a provider directly, use that provider's model name.
+
 ## Routes
 
 One model can be served by more than one route, such as the provider's own API and a partner provider. For each request, Gateway:
