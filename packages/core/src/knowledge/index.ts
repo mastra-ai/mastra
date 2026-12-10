@@ -2,9 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { MastraBase } from '../base';
 import type { Mastra } from '../mastra';
 import type { MastraCompositeStore } from '../storage';
-import { checkKnowledgeSchemas } from '../storage/domains/knowledge';
+import { checkKnowledgeSchemas, MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../storage/domains/knowledge';
 import type { KnowledgePropertySchema, KnowledgeReadScope, KnowledgeStorage } from '../storage/domains/knowledge';
-import type { KnowledgeNote, KnowledgePage } from '../storage/domains/knowledge/pages';
+import type {
+  KnowledgePageSearchHit,
+  SearchKnowledgePagesInput,
+  KnowledgeNote,
+  KnowledgePage,
+} from '../storage/domains/knowledge/pages';
 import { augmentWithInit, getStorageSource } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
 import { knowledgeAccessGrants } from './access';
@@ -17,6 +22,7 @@ import type {
   KnowledgeScopeDeclaration as ScopeDeclaration,
   KnowledgeScopeDeclarationInfo,
 } from './declarations';
+import { DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT, searchKnowledgeExplorerPages } from './explorer-pages';
 import type { HeldScopeEntry } from './held-scopes-state-processor';
 import {
   addKnowledgeNote,
@@ -68,6 +74,7 @@ import { deleteKnowledgeScope } from './scope-delete';
 import type { KnowledgeDeleteScopeInput } from './scope-delete';
 import { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeAccessExplanation } from './scope-runtime';
+import { fuse, readSemanticPageHit } from './search';
 
 export type { KnowledgeDeleteScopeInput } from './scope-delete';
 
@@ -334,6 +341,33 @@ export class Knowledge extends MastraBase {
           context as KnowledgeRunContext & { requestContext?: { delete?(key: string): void } }
         )?.requestContext?.delete?.(PINNED_READ_MEMO_KEY),
     );
+  }
+
+  /**
+   * Host-only page and note search under the caller's trusted read scope.
+   * Uses hybrid ranking when vector and embedder are configured, otherwise keyword search.
+   * Semantic failures warn and return keyword results. Defaults to 20 results, at most 100.
+   * @experimental
+   */
+  async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
+    const store = await this.getStorage();
+    if (input.scopeIds?.length === 0) return [];
+    if (!this.#semantic) return searchKnowledgeExplorerPages(store, input);
+    const limit = input.limit ?? DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge list limit must be a positive integer');
+    const max = Math.min(limit, MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const [lexical, semantic] = await Promise.all([
+      searchKnowledgeExplorerPages(store, { ...input, limit: max }),
+      !input.query.trim()
+        ? Promise.resolve([])
+        : this.#semantic
+            .search(input.query, max, candidate => readSemanticPageHit(store, candidate, input.read, input.scopeIds))
+            .catch(error => {
+              this.logger.warn(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
+              return [];
+            }),
+    ]);
+    return fuse([lexical, semantic], max);
   }
 
   /**
