@@ -1,4 +1,4 @@
-import { CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
+import { CREATE_CHANGE_REQUEST_TOOL, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 
 import type {
   BoardMigrationContext,
@@ -646,6 +646,34 @@ export const WORK_REVIEW_TOOLS_MIGRATION: StoredBoardMigration = {
   migrate: board => migrateWorkReviewTools(board),
 };
 
+/**
+ * Grants an older Work's Building the hand-off tool beside the create tool, so a build answering
+ * review feedback comments on the open change request instead of leaving no note.
+ */
+export function migrateWorkBuildHandOff(
+  board: StoredBoardRecord,
+): { board: Omit<StoredBoardInput, 'key'>; filled: string[] } | undefined {
+  // Building grants the hand-off beside the create tool; a Building that grants neither leaves
+  // both open to every phase already.
+  const filled: string[] = [];
+  const phases = board.phases.map(record => {
+    const phase = toInput(record);
+    const tools = phase.tools ?? [];
+    if (phase.key !== 'execute' || phase.kind !== 'working') return phase;
+    if (!tools.includes(CREATE_CHANGE_REQUEST_TOOL) || tools.includes(HAND_OFF_CHANGE_REQUEST_TOOL)) return phase;
+    filled.push('execute.tools');
+    return { ...phase, tools: [...tools, HAND_OFF_CHANGE_REQUEST_TOOL] };
+  });
+  if (filled.length === 0) return undefined;
+  return { board: { name: board.name, description: board.description, phases }, filled };
+}
+
+export const WORK_BUILD_HAND_OFF_MIGRATION: StoredBoardMigration = {
+  key: 'work-build-hand-off-v1',
+  boardKey: workBoard.id,
+  migrate: board => migrateWorkBuildHandOff(board),
+};
+
 /** The board migrations each project gets once, in order. */
 export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_PHASE_RUNNERS_MIGRATION,
@@ -654,4 +682,5 @@ export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_PHASE_OUTCOMES_MIGRATION,
   REVIEW_OUTCOMES_MIGRATION,
   WORK_REVIEW_TOOLS_MIGRATION,
+  WORK_BUILD_HAND_OFF_MIGRATION,
 ];

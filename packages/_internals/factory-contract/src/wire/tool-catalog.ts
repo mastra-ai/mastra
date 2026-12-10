@@ -44,6 +44,11 @@ export const FACTORY_SESSION_TOOLS: readonly FactoryCatalogTool[] = [
   ),
   sourceControl('source_control_create_change_request', 'Opens change requests', 'Open a pull or merge request.'),
   sourceControl(
+    'source_control_hand_off_change_request',
+    'Hands off to review',
+    'Open the change request, or comment on the open one with what changed.',
+  ),
+  sourceControl(
     'source_control_update_change_request',
     'Edits change requests',
     "Edit a change request's title or body.",

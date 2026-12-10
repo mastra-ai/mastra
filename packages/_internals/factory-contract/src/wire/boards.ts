@@ -8,6 +8,12 @@ import { cardRuleGroupSchema, ruleGroupSchema } from '../rules/rule-group.js';
 /** The tool that opens a pull or merge request. */
 export const CREATE_CHANGE_REQUEST_TOOL = 'source_control_create_change_request';
 
+/**
+ * Opens the session branch's change request, or comments on the open one with what changed: Work's Building
+ * phase ends with it, so a build that answers review feedback hands off the same way as the first.
+ */
+export const HAND_OFF_CHANGE_REQUEST_TOOL = 'source_control_hand_off_change_request';
+
 /** The longest tool id: model providers refuse tool names past 64 characters. */
 export const MAX_TOOL_ID_LENGTH = 64;
 
