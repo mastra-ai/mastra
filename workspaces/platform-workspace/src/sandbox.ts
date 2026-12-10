@@ -626,6 +626,11 @@ export class PlatformSandbox extends MastraSandbox {
    * fresh VM and reports `outcome: 'created'`.
    */
   async start(): Promise<SandboxStartResult> {
+    return this._attach();
+  }
+
+  /** Reattach or provision without the base class's start hooks; `restart()` uses it on a stuck sandbox. */
+  private async _attach(): Promise<SandboxStartResult> {
     const startedAt = Date.now();
     if (this._sandboxId) {
       try {
@@ -811,6 +816,27 @@ export class PlatformSandbox extends MastraSandbox {
     // Drop the exec lease with the sandbox — the JWT is tied to the provider
     // instance id and would be rejected against a fresh one.
     this._lease = null;
+  }
+
+  /**
+   * Reboot the sandbox, keeping its files.
+   *
+   * Running processes and memory are dropped; files on disk are kept. Works
+   * when the sandbox is too busy to answer commands. Rejects with a
+   * {@link PlatformApiError} (410) when the sandbox is gone.
+   *
+   * An instance that hasn't started yet (a new server process, say) first
+   * finds its sandbox through the proxy by its `id`. That skips the start
+   * hooks, which would run commands on a sandbox that may not answer.
+   */
+  async restart(): Promise<void> {
+    if (!this._sandboxId) await this._attach();
+    const sandboxId = this._sandboxId;
+    if (!sandboxId) throw new Error('The sandbox could not be found to restart it.');
+    await this._request(`/sandbox/${encodeURIComponent(sandboxId)}/restart`, { method: 'POST' });
+    // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
+    this._lease = null;
+    (this.processes as PlatformCommandsProcessManager)._handleSandboxRestart();
   }
 
   /** Persist the configured recovery checkpoint when available. */
