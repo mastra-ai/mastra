@@ -263,10 +263,16 @@ describe('a worker that cannot rebuild what the run needs', () => {
   // Review Q1, path 2: B's rebuild failed after the agent resolved, the error was swallowed, and with a
   // model list B ran the answer step on a real model with no output processors, unprocessed. The rebuild
   // now resolves the workspace before the tools and sets the model list only after them, so a failed
-  // lookup leaves B no model list whether or not the agent has output processors.
+  // lookup leaves B no rebuilt model list whether or not the agent has output processors. Without
+  // them, B falls back to the run's saved model config: a model such as 'openai/gpt-4o' would answer
+  // without the agent's tools; this mock provider cannot be rebuilt, so the step fails.
   it.each([
     { hasProcessor: true, label: 'fails the run instead of publishing unprocessed output' },
-    { hasProcessor: false, label: 'fails the step before the model runs when the agent has no output processors' },
+    {
+      hasProcessor: false,
+      label:
+        'fails the step before the model runs when the agent has no output processors and no model config to rebuild',
+    },
   ])(
     '$label',
     async ({ hasProcessor }) => {
@@ -298,8 +304,8 @@ describe('a worker that cannot rebuild what the run needs', () => {
         expect(tail.filter(event => event.data?.type === 'text-delta')).toEqual([]);
         expect(textOf(chunks)).toBe('');
       } else {
-        // The rebuild's cause is only logged; the step fails on the model it falls back to, a stub
-        // built from the run's model config.
+        // The rebuild's cause is only logged; the step fails rebuilding the model from the run's saved
+        // config.
         expect(String((full as { error?: unknown })?.error)).toContain('Could not find config for provider');
         expect(modelCalls).toEqual(['A']);
         expect(textOf(chunks)).toBe('');
@@ -310,36 +316,42 @@ describe('a worker that cannot rebuild what the run needs', () => {
 
   // The model step's output-processor check is skipped when B's tool step already filled the run's
   // entry with the processors and their states. B's model step rebuild then fails in its processor
-  // list lookup, inside the tool build, so the step falls back to the stub model and fails on it,
-  // not with a processor rebuild error.
+  // list lookup, inside the tool build, so the step falls back to the run's saved model config, which
+  // this mock provider cannot be rebuilt from, and fails on it, not with a processor rebuild error.
   it('skips the output-processor check when an earlier step on the worker installed the processors', async () => {
     const modelCalls: string[] = [];
     const seen: Array<{ host: string; type: string }> = [];
     // A runs the first model step; B runs the tool step, whose rebuild installs the processors, then
     // the answer step, whose rebuild fails.
-    const { chunks, full } = await runOnWorker((host, gate) => ({
-      model: [
-        {
-          id: 'primary',
-          model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+    const { chunks, full } = await runOnWorker((host, gate) => {
+      // B's tool step lists the processors before it runs the tool, and must succeed so it installs
+      // them; B's model step rebuild lists them after, and fails.
+      let toolRan = false;
+      return {
+        model: [
+          {
+            id: 'primary',
+            model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+          },
+        ],
+        tools: {
+          lookup: createTool({
+            id: 'lookup',
+            description: 'Look up the city.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              toolRan = true;
+              return { city: 'Paris' };
+            },
+          }),
         },
-      ],
-      tools: { lookup },
-      // Only the model step's rebuild (resolveRuntimeDependencies) fails on B; the tool step's rebuild
-      // (rebuildRunToolsFromMastra) lists the processors too, and must succeed so it installs them.
-      inputProcessors: () => {
-        // The rebuild's phases add frames, so read past the default ten.
-        const limit = Error.stackTraceLimit;
-        Error.stackTraceLimit = 100;
-        const stack = new Error().stack ?? '';
-        Error.stackTraceLimit = limit;
-        if (host === 'B' && stack.includes('resolveRuntimeDependencies')) {
-          throw new Error('processor store unreachable');
-        }
-        return [];
-      },
-      outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
-    }));
+        inputProcessors: () => {
+          if (host === 'B' && toolRan) throw new Error('processor store unreachable');
+          return [];
+        },
+        outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
+      };
+    });
 
     const error = String((full as { error?: unknown })?.error);
     expect(error).toContain('Could not find config for provider');
