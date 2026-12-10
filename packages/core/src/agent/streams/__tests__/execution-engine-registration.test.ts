@@ -214,8 +214,9 @@ describe('native Agent stored-registration policy', () => {
       host.addAgent(agent);
       const messages = warn.mock.calls.map(([message]) => String(message));
       expect(messages.filter(message => message.includes('does not support eagerToolExecution'))).toHaveLength(1);
-      // Every process that runs a step applies stopWhen from defaultOptions.
-      expect(messages.filter(message => message.includes('stopWhen'))).toHaveLength(0);
+      expect(messages.filter(message => message.includes('does not carry stopWhen to another process'))).toHaveLength(
+        executionEngine === 'evented' ? 1 : 0,
+      );
       expect(messages.every(message => !message.includes('activation is deferred'))).toBe(true);
     },
   );
@@ -235,7 +236,7 @@ describe('native Agent stored-registration policy', () => {
 
       const messages = warn.mock.calls.map(([message]) => String(message));
       expect(messages.filter(message => message.includes('does not support eagerToolExecution'))).toHaveLength(1);
-      // A call the engine rejects is not checked for options that exist only in this process.
+      // A call's own stopWhen is left to the call-scoped options check, which a rejected call never reaches.
       expect(messages.filter(message => message.includes('stopWhen'))).toHaveLength(0);
     },
   );
