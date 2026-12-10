@@ -17,7 +17,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3-vl": [
+    "gemma-4-e4b": [
       {
         "type": "toggle"
       }
@@ -31,7 +31,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "gemma-4-e4b": [
+    "qwen3-vl": [
       {
         "type": "toggle"
       }

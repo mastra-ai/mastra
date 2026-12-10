@@ -93,6 +93,32 @@ describe('runTui', () => {
     expect(config).toMatchObject({ createInitialThread: false, resumeLatestThread: false });
   });
 
+  it('lists every startup mode in --help, not only the headless options', async () => {
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      for (const argv of [['--help'], ['-h'], ['--acp', '--help']]) {
+        createMastraCode.mockReset();
+        stdout.mockClear();
+        process.argv = ['node', 'mastracode', ...argv];
+
+        await runTui();
+
+        const text = stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+        expect(text).toContain('mastracode --acp [--dangerous-auto-approve]');
+        expect(text).toContain('mastracode resume <thread-id>');
+        expect(text).toContain('mastracode --prompt <text> [options]');
+        expect(text).toMatch(/^ {2}login \[--provider <id>\]/m);
+        expect(text).toMatch(/^ {2}--dangerous-auto-approve +With --acp,/m);
+        expect(text).toContain('Headless (non-interactive) mode options:');
+        expect(text).toMatch(/^ {2}--output, -o /m);
+        expect(createMastraCode).not.toHaveBeenCalled();
+        expect(process.exitCode).toBeUndefined();
+      }
+    } finally {
+      stdout.mockRestore();
+    }
+  });
+
   it('rejects --new where it would be ignored', async () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {

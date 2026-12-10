@@ -1,5 +1,196 @@
 # @mastra/libsql
 
+## 1.34.0
+
+### Minor Changes
+
+- Knowledge importers can now set three more things on each item (all experimental): ([#32635](https://github.com/mastra-ai/mastra/pull/32635))
+
+  - `key` places an item at a page key you choose under its parent (or the target), instead of one derived from its source ID. Changing it re-keys the page and rewrites links to it. Stores that can't re-key pages refuse keyed items.
+  - Link markers in `body` (from `knowledgeImportLinkMarker(sourceId)`) render as inline `[[page]]` links once the target page lands, and update when the target moves.
+  - `fingerprint` (up to 256 characters) is stored with the item. `ctx.items.fingerprints(sourceIds)` reads it back, so an importer can skip refetching items that have not changed.
+
+  ```ts
+  await ctx.items.upsert({
+    sourceId: 'note-5',
+    parent: 'company-1',
+    key: 'note-5',
+    title: 'Call notes',
+    body: `Follow-up with ${knowledgeImportLinkMarker('contact-9')}`,
+    links: [{ sourceId: 'contact-9' }],
+    fingerprint: record.updatedAt,
+  });
+  ```
+
+  PostgreSQL and LibSQL add the `template` and `fingerprint` columns to the importer node table on startup. A custom importer store must keep a node's `template`, now a required field of `KnowledgeImporterNodeRecord`; the sink leaves an inline-linked body unchanged when the template is missing.
+
+  Importers now refuse an item with a newline in a link's `rel` or in a page key (its `key`, a `path` segment, or the `sourceId` it is keyed by). A link whose stored `rel` or target page key still holds a newline waits unresolved, so every links section line stays one line.
+
+- Knowledge sequence reads now hide items of a type a reader has no role on under the scope's `itemTypeAccess`. Item lists, search, single-item reads, item counts and item links all leave them out. ([#32655](https://github.com/mastra-ai/mastra/pull/32655))
+
+- Stored the resolved `[[Page]]` links of timeline items, so backlinks, link counts and graph edges include them. A stamped item's links are hidden from readers who cannot read one of its stamp scopes. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  Link rows now keep the item a `[[page@itemId]]` link points at, in a new nullable `toItemId` column that is added on init. Existing rows get the item the next time their links are repaired or reindexed. If you run with `disableInit`, add the column first (run init once, or apply the migration yourself): until then, link reads and writes fail on a database created before this release.
+
+  Init adds indexes on the item link tables, so the links of one item, the items linking a page, and a page's link totals are read by index. On Postgres with a million timeline items and 100,000 links to one page, these reads take under 0.35 s.
+
+### Patch Changes
+
+- Timeline item links no longer go stale when two link refreshes overlap. Each timeline item now keeps a link revision that every link write checks and moves on. A refresh that resolved its links before a newer write (a page created or renamed meanwhile, or the timeline moved to another scope) no longer overwrites that newer write; it resolves again once instead. LibSQL and Postgres add the column on startup, at 0 for stored items. ([#32776](https://github.com/mastra-ai/mastra/pull/32776))
+
+  Upgrade `@mastra/core`, `@mastra/libsql` and `@mastra/pg` together: a newer `@mastra/core` with an older LibSQL or Postgres store fails every timeline item link refresh.
+
+- Refuse sequence item text containing NUL before libSQL can truncate it, including search text derived from link titles and property values. Report-mode batches retain valid siblings, and throw-mode batches roll back. The writer checks every bound string as a final guard against truncation. ([#31902](https://github.com/mastra-ai/mastra/pull/31902))
+
+- Fixed Knowledge imports slowing down, and timing out on hosted Knowledge, when the import target already holds many pages. Creating or renaming a page used to re-check every page that links to another page with the same name, even pages that link to it by path, which the new name can't change. A site import into a target holding an earlier crawl of the same site re-checked hundreds of pages on every save. Now only pages that link by that name are re-checked, and the LibSQL, PostgreSQL, MySQL and MongoDB stores find them from their link index without reading any page body. A store without that index, such as an older remote server, reads those bodies to tell them apart only when they fit within one save's link refresh limit; past it, it re-checks them as before instead of reading every body. ([#32331](https://github.com/mastra-ai/mastra/pull/32331))
+
+- Knowledge search now finds Chinese, Japanese and Korean pages from sentences written without spaces. Before, a query such as `发票为什么被退单了` was searched as one long word and matched nothing. Now each run of Chinese, Japanese or Korean characters is split into overlapping two-character words (`发票`, `票为`, …), so a page that contains `发票` and `退单` ranks first. A single character stays one word, punctuation such as `，`, `。` and `（）` is dropped, also where it touches a Latin word, and Latin words and numbers inside or around those runs stay whole, so `API设计 v2` searches `api`, `设计` and `v2`, and `设计（v2）` searches `设计` and `v2`. Queries without these characters are split exactly as before. The 16-word limit applies to the split words, and the 128-character word limit still applies to each space-separated part of the query. ([#32735](https://github.com/mastra-ai/mastra/pull/32735))
+
+- Knowledge search now refuses a query that has any word longer than 128 characters, wherever the word is in the query. The search throws `KnowledgeInvalidSearchError`, and the message names the limit. Length counts code points as typed, so a decomposed character such as `e` plus a combining accent counts as two. Before, a very long word was searched as given, and each store scanned page text for it, which took up to 0.75 s for a 32,000-character word. A search still uses its first 16 distinct words as its keyword terms, so those terms total at most 2,048 characters as typed, or 4,096 code points after lowercasing, because some characters, such as `İ`, become two. The whole query is not capped: page-name ranking still compares each page's name with the entire normalized query, words after the 16th included. ([#32195](https://github.com/mastra-ai/mastra/pull/32195))
+
+  The `knowledge_search` tool returns that message to the agent, and the Knowledge search route answers HTTP 400 with it instead of 500. Catch the error by `name`, since each store adapter bundles its own copy of the class.
+
+- Knowledge sequence stores can write many items at once. `store.sequences.upsertItems` and `removeItems` apply a list of items in order in one transaction, each as `upsertItem` or `removeItem` would after the ones before it, so an item can name a position anchor written earlier in the same call. Results come back in input order, and one refused item refuses the whole call with nothing written. LibSQL and PostgreSQL read and write in chunks (58 rows on LibSQL, 100 on PostgreSQL), so a call costs a few statements per chunk instead of several per item. On a position-ordered sequence, explicit positions add one read, appends add one, and `after` / `before` anchors on stored items share one grouped read. Relative placement reuses a cached gap when it covers the anchor; an anchor the call itself placed can need an extra read when no cached gap covers it. When the call has moved stored neighbours away from an anchor, the extra read skips their old positions, so a run of moved neighbours costs one read rather than one per pair. `getItemsByExternalId` returns the stored items, deleted ones included, for a list of source IDs; it takes no read scope and is meant for hosts such as importers, not for agent-facing reads. ([#31892](https://github.com/mastra-ai/mastra/pull/31892))
+
+  On PostgreSQL, a call that would store a NUL byte (U+0000) in an item's text, links or properties, or a lone surrogate in its links or properties, is refused with nothing written. This holds when a later input in the same call replaces that mutation, and an earlier unstorable mutation is reported before a later refusal.
+
+  ```ts
+  // Two deploys in one call, written in order in one transaction.
+  const results = await store.sequences.upsertItems({
+    sequenceId,
+    items: [
+      {
+        externalId: 'deploy-4821',
+        occurredAt: new Date('2026-12-01T10:00Z'),
+        title: 'Deploy 4821',
+        writtenBy: 'importer:deploys',
+        resolvedSchema: null,
+      },
+      {
+        externalId: 'deploy-4822',
+        occurredAt: new Date('2026-12-01T10:05Z'),
+        title: 'Deploy 4822',
+        writtenBy: 'importer:deploys',
+        resolvedSchema: null,
+      },
+    ],
+  });
+  // results[0].status === 'created', results[1].status === 'created'
+  ```
+
+- Knowledge tree and graph reads no longer count every item of each timeline on the page. Each sequence stores a count of its live, unstamped items, kept by database triggers in the same transaction as the item write; a summary adds only the stamped items the reader can see. Existing databases get the count on their next `init()`. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+- Agent writes through `knowledge_sequence` no longer race importer flushes. Before, an importer could change or remove an item between the agent's ownership check and its write, so an agent could overwrite or remove an item it no longer owned. ([#31914](https://github.com/mastra-ai/mastra/pull/31914))
+
+  Sequence storage now has `lockSequence({ sequenceId })`. Inside a write transaction it holds off item writes on that sequence in every other transaction until the transaction ends, and returns the sequence record read under the lock (or `null` when the sequence isn't live). `knowledge_sequence` takes it right after the page lock, before it reads the items its write depends on.
+
+  ```ts
+  await storage.transaction(async tx => {
+    await tx.lockPages([pageId]);
+    const sequence = await tx.sequences!.lockSequence({ sequenceId: pageId });
+    // Reads of items here see no concurrent item writes until the transaction commits.
+  });
+  ```
+
+  PostgreSQL locks the sequence row. LibSQL and in-memory storage already run one write transaction at a time, so there it rereads the record.
+
+- Knowledge stores can now hold sequences: a page whose dated items, such as chat messages, deploys or build results, are stored as rows keyed by the source's own ID instead of one page per item. `store.sequences` marks a page as a sequence and upserts items by `(sequenceId, externalId)`. An item has an optional one-line title, body, up to 10 http(s) links, JSON properties of up to 16 KB and 2,500 nested object or array levels (counting the properties root) and a type such as `deploy`, and needs at least one of the first four. Items carry no author or reply link: a source's author or thread goes in its properties, under a type whose schema names them. Replaying an identical item changes nothing, and an older edit can't overwrite a newer one. Deletes are tombstones that clear the content, keep the type, and can't be brought back by a replay. A sequence orders its items by time (`orderBy: 'timeline'`, the default) or by position (`orderBy: 'position'`), fixed when the page is marked; on a position sequence an item goes at an explicit key no other item holds, or `after`/`before` another item, else last, and needs no time; a write naming a different key or anchor moves the item even when its content and edit time are unchanged, while a replay with the same placement keeps its key; concurrent writes get distinct keys. Search ranks equal matches by newest time on a timeline sequence and by position on a position sequence. Items are read in either direction with a cursor, filtered by time range or type. Search matches titles, bodies, link titles and string property values. An item is visible only when its sequence page is live and readable. An item may also carry up to 8 stamps (`stampScopeIds`), scope page ids like a note's: a stamped item is visible only to readers of the sequence page who can also read at least one stamp scope, on every read, with hidden items filtered before the limit. Leaving `stampScopeIds` out of an upsert keeps the stored stamps, `null` clears them, and a delete keeps them. Items of a deleted sequence are purged in bounded batches. A sequence names the property schema its items follow with `itemSchema`, a name such as `chat-message`; storage checks the name's form, not that it exists. A property schema (`KnowledgePropertySchema`) has an optional description, a `propertiesSchema` for untyped records and a `types` map (up to 50 types, each with an optional label, description and schema); `checkKnowledgeSchema` and `checkKnowledgeSchemas` check one or a named map. A properties schema names up to 50 properties of type string, number, boolean, date or a capped array, with required keys and enums; invalid schemas and malformed names, including ones nested deeper than 64 levels, are refused with `KnowledgeSequenceSchemaInvalidError`. Every item upsert passes the schema body as `resolvedSchema`, or `null` for free-form properties; leaving it out is refused with `KnowledgeSchemaRequiredError`. A typed item follows its type's schema, an untyped item the schema's `propertiesSchema`, and any other item stays free-form; writes that break it are refused with `KnowledgeSequenceItemPropertiesError`. Marking again with another `itemSchema` updates the name (`markSequence` returns `updated`, or `unchanged` for the same name), never re-validates stored items, and can't change `orderBy`; `getSequence` returns it. A sequence page's child pages are items too: marking a page with up to 1,000 live children gives each one an item (more is refused with `KnowledgeSequenceTooManyChildrenError`), and creating, renaming, reordering, moving, merging or deleting a child page keeps its item in step in the same write. A page item is titled with the page's name, dated by the page's creation on a timeline sequence and keyed by the page's position on a position sequence; a child page added without a position goes after every item, and a position another item holds is refused. Moving or deleting the page tombstones its item, and bringing it back revives it. Item writes to a page item's ID are refused with `KnowledgeSequencePageItemError`. This covers the in-memory and LibSQL stores. In-memory transactions no longer copy the whole store for each read. ([#31326](https://github.com/mastra-ai/mastra/pull/31326))
+
+  ```ts
+  const knowledge = (await storage.getStore('knowledge'))!;
+  await knowledge.sequences!.markSequence({ pageId: page.id, orderBy: 'timeline' });
+  await knowledge.sequences!.upsertItem({
+    sequenceId: page.id,
+    externalId: 'deploy-4821',
+    occurredAt: new Date('2026-11-23T12:00:00Z'),
+    body: 'Deploy is rolling back.',
+    resolvedSchema: null, // free-form properties
+    writtenBy: 'importer:deploys',
+  });
+  ```
+
+- Knowledge tree levels (`listKnowledgeTreeChildren`) and the page graph (`readKnowledgePageGraph`) now mark sequence pages with `sequence: { orderBy, itemCount }`, so a browsing UI can draw them differently and show how many items each holds. `itemCount` counts non-deleted items readable by the caller, including child-page items. Stamped items require at least one readable, non-deleted stamp scope; readers other than the host's `'all'` scope cannot read items whose stamp scopes are all deleted. Stores read this with the new `store.sequences.listSequenceSummaries({ pageIds, read })`, which replaces `listSequenceIds`. A store without it, or one that refuses it, leaves every page plain. A LibSQL or Postgres database provisioned before sequences, with init disabled, has no sequence tables; `getSequence` and `listSequenceSummaries` then report no sequences instead of failing, so page, tree and graph reads still work. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+- Sequence item writes can log page activity. Pass `activity` (the writer's provenance) to `upsertItem`, `upsertItems`, `removeItem` or `removeItems`: a call that created, updated or removed an item logs one `sequence-updated` event on the sequence page, in the same transaction as the write. The event records who wrote, not how many items changed. Unchanged writes, version mismatches and calls without `activity` log nothing. ([#31914](https://github.com/mastra-ai/mastra/pull/31914))
+
+  ```ts
+  await knowledgeStore.sequences!.upsertItems({
+    sequenceId: page.id,
+    items: [
+      {
+        externalId: 'deploy-42',
+        occurredAt: new Date(),
+        title: 'Deployed',
+        writtenBy: 'agent:ops',
+        resolvedSchema: null,
+      },
+    ],
+    activity: { author: 'agent:ops' },
+  });
+  ```
+
+- `[[Page]]` links in timeline item text now resolve like links in a page body. They count toward the linked page's backlinks and link counts, and draw as edges from the timeline page. Links to a page that does not exist yet resolve once it is created, and a rename updates them. Importers repair these links in bounded steps after each run, so large imports stay within their per-flush statement budget. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  `[[page@itemId]]` points at that one item, never at its page. A page whose name is the whole `page@itemId` text wins when the link is resolved. If a page-body link already points at an item before that whole-name page is created, it keeps its old target until `knowledge.reindexLinks()` runs. A link to an item counts only while the item is live and readable: a link to a removed item drops out, with no fallback to the timeline page.
+
+  `readKnowledgeItemLinks(await knowledge.getStorage(), { pageId, itemIds, read })` reads the links in and out of up to 20 items of a timeline at once. The window holds up to 100 links per direction, split between the items with at least one each, so many items with a small limit can return more than the limit; each item and direction has a `more` flag and a cursor for the rest.
+
+  `knowledge_read` shows agents the links in and out of an item when they read `<page>@<itemId>`, and the timeline items linking a page when they read the page, 20 at a time with a `linksCursor` for more.
+
+  When a page moves, the timeline items linking it are re-resolved one chunk of 100 at a time, as on a rename; the page keeps its id, so links left for later still point at it. When a timeline moves to another scope, up to 100 of its items that hold links are re-resolved there; past that the move warns, and `knowledge.reindexLinks()` repairs the rest.
+
+  A stamped item's links count only for readers who can read one of its stamp scopes.
+
+  For example, read one item's links with the caller's held scopes:
+
+  ```ts
+  import { readKnowledgeItemLinks } from '@mastra/core/knowledge';
+
+  const links = await readKnowledgeItemLinks(await knowledge.getStorage(), {
+    pageId: timelinePageId,
+    itemIds: [itemId],
+    read: await knowledge.readScopeFor(principals),
+  });
+  ```
+
+  Agent sequence writes return a `warning` alongside the saved item if link repair fails. The item stays saved; `knowledge.reindexLinks()` repairs its links.
+
+- Fixed LibSQL sequence item text containing a NUL byte being silently truncated. Report-mode batches now refuse the invalid item and keep valid siblings. Default throw mode refuses the write and rolls back the batch. ([#31902](https://github.com/mastra-ai/mastra/pull/31902))
+
+- Knowledge link repairs on LibSQL page through many linking timeline items faster: each lookup now reads about one page of matches instead of every match after the cursor (50,000 matches: 10.5s → 3.4–4.0s). ([#32776](https://github.com/mastra-ai/mastra/pull/32776))
+
+- Knowledge search on LibSQL now finds words written with a non-ASCII capital letter. Searching for "área", "возврат" or "über" used to miss pages and notes containing "Área", "Возврат" or "Über", because SQLite lowercases only ASCII letters. Each search word now matches any capital that lowercases to its letters, so LibSQL finds the same pages and notes as the in-memory store, without recursive pattern building that could exhaust the JavaScript call stack on long query words. Queries with more than three dotted-İ pairs retain all literal and mixed-case matches. One difference remains: a Greek "Σ" matches both "σ" and "ς" anywhere in a word, so a few extra Greek results can appear. ([#32071](https://github.com/mastra-ai/mastra/pull/32071))
+
+- Workflow run listings filtered by resource or status no longer scan and sort every stored run: `listWorkflowRuns` and its pagination count now use dedicated indexes on the workflow snapshot and run tables. Existing databases gain the indexes on their next initialization. The queries, their results and the public API are unchanged. ([#32330](https://github.com/mastra-ai/mastra/pull/32330))
+
+  Fixes #32117.
+
+- Workflow steps on storage v2 start with less data read from and written to LibSQL: the previous step is marked as continued in SQL from its stored row, instead of its result being read and written back. ([#32433](https://github.com/mastra-ai/mastra/pull/32433))
+
+- Fixed "object is not iterable" in Observational Memory after a reflection on older databases, where the observed message IDs column could hold `{}` instead of a list. ([#32733](https://github.com/mastra-ai/mastra/pull/32733))
+
+- Fixed Observational Memory reflections dropping the observation cursor saved with the current record, which made a restarted thread reload messages it had already observed. ([#24046](https://github.com/mastra-ai/mastra/pull/24046))
+
+- Fixed thread lists returning threads with the same `createdAt` or `updatedAt` in an unstable order. Threads that share a timestamp are now ordered by ID in the same direction, so paging never repeats or skips a thread. ([#24046](https://github.com/mastra-ai/mastra/pull/24046))
+
+- Fixed thread metadata updates dropping keys when two writers update the same thread at once, whether from two stores in one process or from separate processes. Concurrent `updateThread` and `updateThreadMetadata` calls now keep every key. Storage domains built from a local `url` now wrap their client the way `LibSQLStore` does, so two of them on one database file no longer stall each other until a timeout. ([#32260](https://github.com/mastra-ai/mastra/pull/32260))
+
+- Updated dependencies [[`d4097b0`](https://github.com/mastra-ai/mastra/commit/d4097b040d8bb78f5b3603d20197c81446b0f431), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`6933bea`](https://github.com/mastra-ai/mastra/commit/6933beac61e8fcdee63ac951a351cdd2efa06eb1), [`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`b15906f`](https://github.com/mastra-ai/mastra/commit/b15906f76933bc095c4de110b17084fa775f2efd), [`74b4613`](https://github.com/mastra-ai/mastra/commit/74b461344300f563c5b0201047a958d76afd4d1d), [`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154), [`6942535`](https://github.com/mastra-ai/mastra/commit/694253537f56f74d7868aa922e35f14400f2fb32), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`9d7b811`](https://github.com/mastra-ai/mastra/commit/9d7b81121c50f1e31598bb1087ba5d0e93d07939), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`b92c7ed`](https://github.com/mastra-ai/mastra/commit/b92c7ed7633d3ddaa5828063d6fdec97f5796b3e), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`6ac6d1d`](https://github.com/mastra-ai/mastra/commit/6ac6d1d258a0d9a9b21716469b97d4e303e53aa6), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`b2bb835`](https://github.com/mastra-ai/mastra/commit/b2bb8356fef9f2cd053e86e82e5109d0c7e5fcbe), [`16ca0e9`](https://github.com/mastra-ai/mastra/commit/16ca0e97c216b06ba62da5eea8efa03c1773abd1), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`0fc8f8c`](https://github.com/mastra-ai/mastra/commit/0fc8f8c5effecf351a20b227e5edfcc02c6e492a), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`3e79b09`](https://github.com/mastra-ai/mastra/commit/3e79b09d6cc30b117386c34480386e04bd23993b), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`a96a4a2`](https://github.com/mastra-ai/mastra/commit/a96a4a228d2bc7b3c5d793f3807dd7e3d56d9138), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`b685438`](https://github.com/mastra-ai/mastra/commit/b68543805ca431c9d0b1e060f8b020ad70c94fe3), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`dc37a6b`](https://github.com/mastra-ai/mastra/commit/dc37a6b10471b28f28bdc054c76d9d752d672d67), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`91aac8f`](https://github.com/mastra-ai/mastra/commit/91aac8f1818496b193e2fe295646e0f8596f6e6a), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`54fbace`](https://github.com/mastra-ai/mastra/commit/54fbacebe4cd140ca248eb30822ad21d5da6c832), [`946fc32`](https://github.com/mastra-ai/mastra/commit/946fc32862fa4fbab435085185fe0edd4e8ce733), [`3eaae72`](https://github.com/mastra-ai/mastra/commit/3eaae72c333d65346aa2d4ab309cff12414e0b1c), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`361c853`](https://github.com/mastra-ai/mastra/commit/361c853070915977d69afd4d82c4728184328b65), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e), [`9b230de`](https://github.com/mastra-ai/mastra/commit/9b230de5b75d8b3d4bb86c51be8e0f4f4a391d22), [`8ad4f8d`](https://github.com/mastra-ai/mastra/commit/8ad4f8d7d486eb89e70c1abbde95e2ef323e243b), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`d333ff8`](https://github.com/mastra-ai/mastra/commit/d333ff8cf2a0eeb4338dfbc3c4587148db56420c), [`d1c69df`](https://github.com/mastra-ai/mastra/commit/d1c69df1d4227783c13b23dd5cf6ec9980ba9998), [`515b2e4`](https://github.com/mastra-ai/mastra/commit/515b2e421ccdd28605834a252c3349ed4ffbc2d9), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`4d167db`](https://github.com/mastra-ai/mastra/commit/4d167db092d3e6af82991da99f31475202631290), [`42c184e`](https://github.com/mastra-ai/mastra/commit/42c184eed72e6f5f5528c0ca4614ec84e368de03), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/core@1.88.0
+
+## 1.34.0-alpha.5
+
+### Patch Changes
+
+- Timeline item links no longer go stale when two link refreshes overlap. Each timeline item now keeps a link revision that every link write checks and moves on. A refresh that resolved its links before a newer write (a page created or renamed meanwhile, or the timeline moved to another scope) no longer overwrites that newer write; it resolves again once instead. LibSQL and Postgres add the column on startup, at 0 for stored items. ([#32776](https://github.com/mastra-ai/mastra/pull/32776))
+
+  Upgrade `@mastra/core`, `@mastra/libsql` and `@mastra/pg` together: a newer `@mastra/core` with an older LibSQL or Postgres store fails every timeline item link refresh.
+
+- Knowledge link repairs on LibSQL page through many linking timeline items faster: each lookup now reads about one page of matches instead of every match after the cursor (50,000 matches: 10.5s → 3.4–4.0s). ([#32776](https://github.com/mastra-ai/mastra/pull/32776))
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+
 ## 1.34.0-alpha.4
 
 ### Minor Changes

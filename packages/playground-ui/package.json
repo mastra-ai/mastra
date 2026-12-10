@@ -1,7 +1,7 @@
 {
   "name": "@mastra/playground-ui",
   "type": "module",
-  "version": "73.0.0-alpha.9",
+  "version": "74.0.0",
   "description": "Mastra Playground components",
   "sideEffects": [
     "**/*.css"

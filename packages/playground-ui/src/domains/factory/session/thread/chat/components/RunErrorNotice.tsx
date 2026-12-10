@@ -5,7 +5,6 @@ import { useContext } from 'react';
 import type { ComponentType } from 'react';
 import { ChatSessionContext } from '../context/ChatSessionContext';
 import { ChatThreadMessagesContext } from '../context/ChatThreadMessagesContext';
-import { HostGatewayCreditsAction } from './AddGatewayCreditsAction';
 import { ChangeMemoryModelAction } from './ChangeMemoryModelAction';
 import { ContinueRunAction } from './ContinueRunAction';
 import { NewSessionAction } from './NewSessionAction';
@@ -13,6 +12,7 @@ import { NewSessionAction } from './NewSessionAction';
 import { ProviderReconnectAction } from './ProviderReconnectAction';
 import { RunErrorCredential } from './RunErrorCredential';
 import { ChangeModelAction } from './StatusLine/ModelPicker';
+import { AddGatewayCreditsAction } from '@/domains/llm/gateway-credits';
 import { Button } from '@/ds/components/Button';
 import { CodeBlock } from '@/ds/components/CodeBlock';
 import { Dialog, DialogBody, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/ds/components/Dialog';
@@ -23,7 +23,7 @@ import { formatModelName } from '@/utils/model';
 const RECOVERY_ACTIONS: Record<RunErrorRecovery, ComponentType<{ entryId: string }>> = {
   continue: ContinueRunAction,
   credentials: ProviderReconnectAction,
-  credits: HostGatewayCreditsAction,
+  credits: AddGatewayCreditsAction,
   model: ChangeModelAction,
   memory_model: ChangeMemoryModelAction,
   new_session: NewSessionAction,

@@ -48,6 +48,13 @@ class ProcessConnection extends LeasingBrokerConnection {
   rejectAfterPublish:
     | ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => Promise<unknown> | undefined)
     | undefined;
+  /** Holds a publish this process makes until the returned promise settles, before the broker gets it. */
+  holdPublish: ((topic: string, event: Omit<Event, 'id' | 'createdAt'>) => Promise<void> | undefined) | undefined;
+  /**
+   * The events a new subscription to a topic reads before the live ones, as a broker that keeps its topics (Redis
+   * Streams) replays them to every new subscriber.
+   */
+  backlog: ((topic: string) => Event[]) | undefined;
   /** Holds the delivery of an event to this process until the returned promise settles. */
   holdDelivery: ((topic: string, event: Event) => Promise<void> | undefined) | undefined;
   /** Never delivers an event to this process when it returns true, as for a subscription made after it went out. */
@@ -78,6 +85,8 @@ class ProcessConnection extends LeasingBrokerConnection {
     const type = (copy.data as { type?: string } | undefined)?.type ?? copy.type;
     if (!options?.localOnly) this.published.push({ process: this.name, topic, type, data: copy.data });
     const rejectAfter = this.rejectAfterPublish?.(topic, event);
+    const held = this.holdPublish?.(topic, event);
+    if (held) await held;
     await super.publish(topic, copy, options);
     if (rejectAfter) {
       await rejectAfter;
@@ -102,8 +111,18 @@ class ProcessConnection extends LeasingBrokerConnection {
       this.handled.push({ topic, type: (event.data as { type?: string } | undefined)?.type ?? event.type });
     };
     this.subscriptions.set(topic, (this.subscriptions.get(topic) ?? 0) + 1);
-    this.#delivering.set(cb, deliver);
-    return super.subscribe(topic, deliver, options);
+    const backlog = this.backlog?.(topic) ?? [];
+    if (!backlog.length) {
+      this.#delivering.set(cb, deliver);
+      return super.subscribe(topic, deliver, options);
+    }
+    // The kept events first, then the live ones, in order.
+    let delivered = Promise.resolve();
+    for (const event of backlog) delivered = delivered.then(() => deliver(event));
+    const inOrder = (event: Event, ack?: () => Promise<void>) =>
+      (delivered = delivered.then(() => deliver(event, ack)));
+    this.#delivering.set(cb, inOrder);
+    return super.subscribe(topic, inOrder, options);
   }
 
   /** Unsubscribe the delivery `subscribe` made for `cb`. */
@@ -220,10 +239,13 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       failTools = false,
       rewriteToolErrors = false,
       holdSuspension,
+      onSuspensionHeld,
       holdRunning,
       refuseUndispatchedSettle = false,
       holdWorkflowsCalls,
       ownPubSub = false,
+      memoryPerRequest = false,
+      localCache = false,
     }: {
       workers: boolean;
       engine?: 'evented' | 'default' | 'plain';
@@ -241,6 +263,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       rewriteToolErrors?: boolean;
       /** This process's writes that save a run as suspended wait for this promise. */
       holdSuspension?: Promise<void>;
+      /** Called as each write that saves a run as suspended is held. */
+      onSuspensionHeld?: () => void;
       /** This process's writes that save a run as running wait for `until`; `onHeld` is called as each is held. */
       holdRunning?: { until: Promise<void>; onHeld?: () => void };
       /**
@@ -252,10 +276,15 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       holdWorkflowsCalls?: (method: string, args: unknown[]) => Promise<unknown> | undefined;
       /** The agent gets a pubsub of its own, a second connection to the same broker. */
       ownPubSub?: boolean;
+      /** The agent resolves its memory for each request, as an app that picks memory per tenant does. */
+      memoryPerRequest?: boolean;
+      /** The process keeps its own in-memory server cache, so its run logs stay in it while the broker reaches others. */
+      localCache?: boolean;
     },
   ) {
     vi.resetModules();
     const { Mastra } = await import('../../mastra');
+    const { InMemoryServerCache: ProcessCache } = await import('../../cache');
     const { Agent } = await import('../agent');
     const { createTool } = await import('../../tools');
     const { MockMemory } = await import('../../memory/mock');
@@ -263,7 +292,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     const process = killableProcess({
       storage: fencing ? storage : withoutRunFencing(storage),
       pubsub: connection,
-      cache,
+      cache: localCache ? new ProcessCache() : cache,
     });
     const tool = (id: string, requireApproval: boolean) =>
       createTool({
@@ -285,7 +314,9 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       name: 'agent',
       instructions: 'Answer.',
       model,
-      memory: new MockMemory({ storage: process.storage as InMemoryStore }),
+      memory: memoryPerRequest
+        ? () => new MockMemory({ storage: process.storage as InMemoryStore })
+        : new MockMemory({ storage: process.storage as InMemoryStore }),
       tools: { inspect: tool('inspect', false), step: tool('step', true) },
       ...(ownPubSub ? { pubsub: new ProcessConnection(name, emitter, leases, published) } : {}),
       ...(tripwireOn || failToolResults || tripwireOnToolResult || stampStepFinish || rewriteToolErrors
@@ -317,7 +348,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       agents: { agent },
       ...(engine === 'plain' ? {} : { durable: { executionEngine: engine } }),
       storage: holdSuspension
-        ? holdingStatusWrites(process.storage, holdSuspension, 'suspended')
+        ? holdingStatusWrites(process.storage, holdSuspension, 'suspended', onSuspensionHeld)
         : holdRunning
           ? holdingStatusWrites(process.storage, holdRunning.until, 'running', holdRunning.onHeld)
           : refuseUndispatchedSettle
@@ -361,9 +392,18 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
 
   const threadId = `thread-${crypto.randomUUID()}`;
   const threadTopic = agentThreadStreamTopic(RESOURCE, threadId);
+  /** Every event the broker delivered on the thread's topic, as a broker that keeps its topics holds them. */
+  const threadLog: Event[] = [];
+  const recorder = new EventEmitterPubSub(emitter);
+  const record = (event: Event) => void threadLog.push(event);
+  await recorder.subscribe(threadTopic, record);
+  onTestFinished(() => recorder.unsubscribe(threadTopic, record));
   return {
     boot,
     threadId,
+    threadTopic,
+    /** The events kept on `topic`, for a process's `backlog`. */
+    keptEvents: (topic: string) => (topic === threadTopic ? [...threadLog] : []),
     openTools: () => toolGate.resolve(),
     /**
      * Hold the model's answer calls, as a final step still streaming its answer: `started` tells that one began,
@@ -538,6 +578,7 @@ async function follow(agent: any, threadId: string) {
   onTestFinished(() => subscription.unsubscribe());
   const ofType = (type: string) => parts.filter(part => part.type === type);
   return {
+    unsubscribe: () => subscription.unsubscribe(),
     parts,
     statuses: () => ofType('thread-run-status').map(part => part.payload.status),
     texts: () => ofType('text-delta').map(part => part.payload?.text),
@@ -1894,19 +1935,21 @@ describe('stopping a produced run through the process that holds it', () => {
 });
 
 describe('stopping a produced run while its suspension is being saved', () => {
-  // The holder counts the run as parked once it read the approval part, before the worker saved the suspension. The
-  // stop goes to the workers until the run leaves running, then cancels the run once it parked.
+  // The stop arrives while the worker saves the suspension, before anyone saw the approval. The stop goes to the
+  // workers until the run leaves running, then cancels the run once it parked.
   it('cancels the run once its suspension is saved, and followers get one aborted end', async () => {
     const c = await cluster({ toolCalls: 1, approval: true });
     const saved = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
     const api = await c.boot('api', { workers: false });
-    await c.boot('worker', { workers: true, holdSuspension: saved.promise });
+    await c.boot('worker', { workers: true, holdSuspension: saved.promise, onSuspensionHeld: () => held.resolve() });
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
     c.openTools();
 
     const { runId } = await startRun(api.agent, c.threadId);
-    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    await held.promise;
+    expect(follower.types()).not.toContain('tool-call-approval');
     const workflows = await api.mastra.getStorage()!.getStore('workflows');
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('running');
     expect(api.agent.abortRunStream(runId)).toBe(true);
@@ -1925,9 +1968,39 @@ describe('stopping a produced run while its suspension is being saved', () => {
   }, 60_000);
 });
 
+describe('the approval of a produced run whose run logs stay in each process', () => {
+  // The worker that saves the suspension publishes the approval the tool step captured, without reading the run's log
+  // from another process (COR-1627).
+  it('reaches followers only once the suspension is saved', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const saved = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const api = await c.boot('api', { workers: false, localCache: true });
+    await c.boot('worker', {
+      workers: true,
+      localCache: true,
+      holdSuspension: saved.promise,
+      onSuspensionHeld: () => held.resolve(),
+    });
+    const session = await c.boot('session', { workers: false, localCache: true });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    await startRun(api.agent, c.threadId);
+    await held.promise;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(follower.types()).not.toContain('tool-call-approval');
+
+    saved.resolve();
+    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('suspended'));
+    expect(follower.types().filter(type => type === 'tool-call-approval')).toHaveLength(1);
+  }, 60_000);
+});
+
 describe('stopping a produced run while its suspension is being saved, when its stored signals cannot be closed', () => {
-  // The stop's close of the run's stored signals fails, while the worker still saves the suspension under the run's
-  // claim. The thread's stored input still starts a follow-up only once the worker let go of the run.
+  // The stop's close of the run's stored signals fails, after the worker saved the suspension the stop arrived during.
+  // The thread's stored input still starts a follow-up only once the worker let go of the run.
   it('the stored input starts a follow-up only after the worker released its claim', async () => {
     const c = await cluster({ toolCalls: 1, approval: true });
     const saved = Promise.withResolvers<void>();
@@ -1941,7 +2014,8 @@ describe('stopping a produced run while its suspension is being saved, when its 
         return undefined;
       },
     });
-    await c.boot('worker', { workers: true, holdSuspension: saved.promise });
+    const held = Promise.withResolvers<void>();
+    await c.boot('worker', { workers: true, holdSuspension: saved.promise, onSuspensionHeld: () => held.resolve() });
     const session = await c.boot('session', { workers: false });
     const follower = await follow(session.agent, c.threadId);
     c.openTools();
@@ -1951,24 +2025,30 @@ describe('stopping a produced run while its suspension is being saved, when its 
 
     const { runId } = await startRun(api.agent, c.threadId);
     watch.runId = runId;
-    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    await held.promise;
+    expect(follower.types()).not.toContain('tool-call-approval');
     await session.agent.queueMessage('second message', { resourceId: RESOURCE, threadId: c.threadId }).accepted;
     // The check of the thread after the stop reads the thread's stored input in this process.
     const memory = (await api.mastra.getStorage()!.getStore('memory')) as any;
     const leftoverReads = vi.spyOn(memory, 'listPendingSignals');
     expect(api.agent.abortRunStream(runId)).toBe(true);
-    await waitFor(() => expect(closes).toHaveBeenCalled());
-    await (closes.mock.results[0]!.value as Promise<unknown>).catch(() => {});
-    // The close failed and the claim was read since: a check that didn't wait for the claim would have run.
-    const readsAtClose = watch.claimReads;
-    await waitFor(() => expect(watch.claimReads).toBeGreaterThan(readsAtClose + 1));
+    // While the worker still saves the suspension the run is not parked, so the stop leaves its stored signals alone
+    // and no follow-up starts.
+    await waitFor(() =>
+      expect(c.published.some(event => event.topic === `agent.control.${runId}` && event.process === 'api')).toBe(true),
+    );
     const followUpRegistered = () =>
       c.threadEvents().some(event => event.type === 'run-registered' && event.data.runId !== runId);
+    expect(closes).not.toHaveBeenCalled();
     expect(followUpRegistered()).toBe(false);
     expect(leftoverReads).not.toHaveBeenCalled();
     saved.resolve();
 
+    await waitFor(() => expect(closes).toHaveBeenCalled());
+    await (closes.mock.results[0]!.value as Promise<unknown>).catch(() => {});
+    // The close failed, so the follow-up starts only from the claim, read and found released.
     await waitFor(() => expect(followUpRegistered()).toBe(true));
+    expect(watch.claimReads).toBeGreaterThan(0);
     expect(leftoverReads).toHaveBeenCalled();
     expect(c.runsStarted.filter(text => text === 'second message')).toHaveLength(1);
   }, 60_000);
@@ -2709,5 +2789,100 @@ describe('what followers of a produced run receive', () => {
       'thread-run-status',
     ]);
     expect(follower.texts()).toEqual([ANSWER]);
+  }, 60_000);
+});
+
+describe('a message sent right after a produced run answered, from a chat that subscribed again', () => {
+  // A broker that keeps its topics (Redis Streams) replays the thread's events to every new subscription, so a chat
+  // that subscribes again reads the registration of the run it just watched answer. The process that started that run
+  // already ended its own record of it; the worker puts the run's end on the thread later. A chat that sends and then
+  // leaves before that end lands must still get its message answered.
+  it.each([
+    ['memory fixed on the agent', false],
+    ['memory resolved per request', true],
+  ])(
+    'starts a run for the message instead of handing it to the run that answered (%s)',
+    async (_, memoryPerRequest) => {
+      const c = await cluster({ toolCalls: 0 });
+      const api = await c.boot('api', { workers: false, memoryPerRequest });
+      const worker = await c.boot('worker', { workers: true, memoryPerRequest });
+      c.openTools();
+      api.connection.backlog = c.keptEvents;
+      const runEnd = Promise.withResolvers<void>();
+      worker.connection.holdPublish = (topic, event) =>
+        topic === c.threadTopic && (event.data as { type?: string }).type === 'run-completed'
+          ? runEnd.promise
+          : undefined;
+      onTestFinished(() => runEnd.resolve());
+      const target = { resourceId: RESOURCE, threadId: c.threadId };
+
+      const chat = await follow(api.agent, c.threadId);
+      await api.agent.sendMessage('first message', target).accepted;
+      await waitFor(() => expect(chat.types()).toContain('finish'));
+      await waitFor(() => expect(api.activeRunId()).toBeUndefined());
+      chat.unsubscribe();
+
+      // The new subscription is still shown the run that answered.
+      const again = await follow(api.agent, c.threadId);
+      await waitFor(() => expect(again.types()).toContain('finish'));
+      await api.agent.sendMessage('second message', target).accepted;
+      again.unsubscribe();
+      runEnd.resolve();
+
+      await waitFor(() => expect(c.runsStarted).toEqual(['first message', 'second message']));
+    },
+    60_000,
+  );
+
+  it('starts a run for the message when newer runs pushed the run that answered off the process list', async () => {
+    // A process lists the streams it registered, keeping only the newest, so newer runs can push out a long run's
+    // stream before that run ends.
+    const lists: { get(id: string): unknown; delete(id: string): void }[] = [];
+    vi.doMock('../recent-requests', async importOriginal => {
+      const actual = await importOriginal<typeof import('../recent-requests')>();
+      return {
+        ...actual,
+        createRecentRequests: <T>(max?: number) => {
+          const list = actual.createRecentRequests<T>(max);
+          lists.push(list);
+          return list;
+        },
+      };
+    });
+    onTestFinished(() => vi.doUnmock('../recent-requests'));
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    api.connection.backlog = c.keptEvents;
+    const runEnd = Promise.withResolvers<void>();
+    worker.connection.holdPublish = (topic, event) =>
+      topic === c.threadTopic && (event.data as { type?: string }).type === 'run-completed'
+        ? runEnd.promise
+        : undefined;
+    onTestFinished(() => runEnd.resolve());
+    const target = { resourceId: RESOURCE, threadId: c.threadId };
+
+    const chat = await follow(api.agent, c.threadId);
+    await api.agent.sendMessage('first message', target).accepted;
+    await waitFor(() => expect(chat.toolCalls()).toHaveLength(1));
+    const registration = c
+      .keptEvents(c.threadTopic)
+      .find(event => (event.data as { type?: string }).type === 'run-registered');
+    const streamId = (registration?.data as { streamId?: string } | undefined)?.streamId;
+    const listing = lists.filter(list => streamId !== undefined && list.get(streamId) === true);
+    expect(listing).toHaveLength(1);
+    for (const list of listing) list.delete(streamId!);
+    c.openTools();
+    await waitFor(() => expect(chat.types()).toContain('finish'));
+    await waitFor(() => expect(api.activeRunId()).toBeUndefined());
+    chat.unsubscribe();
+
+    const again = await follow(api.agent, c.threadId);
+    await waitFor(() => expect(again.types()).toContain('finish'));
+    await api.agent.sendMessage('second message', target).accepted;
+    again.unsubscribe();
+    runEnd.resolve();
+
+    await waitFor(() => expect(c.runsStarted).toEqual(['first message', 'second message']));
   }, 60_000);
 });

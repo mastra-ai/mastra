@@ -793,9 +793,35 @@ export type ConditionOperator =
   | 'in'
   | 'not_in'
   | 'exists'
-  | 'not_exists';
+  | 'not_exists'
+  | ArrayConditionOperator;
 
-/** Leaf rule: evaluates a single condition against a context field */
+/**
+ * Operators that test each element of an array field against an {@link ElementRuleGroup}:
+ * `some` passes when at least one element matches, `every` when all of them do.
+ */
+export type ArrayConditionOperator = 'some' | 'every';
+
+/**
+ * The conditions `some` and `every` test each array element against. Fields are paths inside the
+ * element; an empty field is the element itself. Element rules don't use `some` or `every`.
+ */
+export interface ElementRuleGroup {
+  operator: 'AND' | 'OR';
+  conditions: ElementRule[];
+}
+
+/** A condition on one array element: any operator but `some` and `every`. */
+export interface ElementRule {
+  field: string;
+  operator: Exclude<ConditionOperator, ArrayConditionOperator>;
+  value?: unknown;
+}
+
+/**
+ * Leaf rule: evaluates a single condition against a context field. For `some` and `every`, `value`
+ * is an {@link ElementRuleGroup}.
+ */
 export interface Rule {
   field: string;
   operator: ConditionOperator;

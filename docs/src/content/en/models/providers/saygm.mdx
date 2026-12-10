@@ -7,7 +7,7 @@ description: "Browse SayGM model IDs, capabilities, context windows, and pricing
 
 # <img src="https://models.dev/logos/saygm.svg" alt="SayGM logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />SayGM
 
-Access 54 SayGM models through Mastra's model router. Authentication is handled automatically using the `SAYGM_API_KEY` environment variable.
+Access 63 SayGM models through Mastra's model router. Authentication is handled automatically using the `SAYGM_API_KEY` environment variable.
 
 Learn more in the [SayGM documentation](https://saygm.com).
 
@@ -54,8 +54,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 9.785,
-    "outputCost": 48.925
+    "inputCost": 8.755,
+    "outputCost": 43.775
   },
   {
     "model": "saygm/claude-fable-5-1",
@@ -66,8 +66,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 9.785,
-    "outputCost": 48.925
+    "inputCost": 8.24,
+    "outputCost": 41.2
   },
   {
     "model": "saygm/claude-fable-5-2",
@@ -78,8 +78,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 7.828,
-    "outputCost": 39.14
+    "inputCost": 7.004,
+    "outputCost": 35.02
   },
   {
     "model": "saygm/claude-haiku-4-5",
@@ -90,8 +90,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 200000,
     "maxOutput": 64000,
-    "inputCost": 0.9785,
-    "outputCost": 4.8925
+    "inputCost": 0.824,
+    "outputCost": 4.12
   },
   {
     "model": "saygm/claude-haiku-5-5",
@@ -102,8 +102,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 0.09785,
-    "outputCost": 0.48925
+    "inputCost": 0.0824,
+    "outputCost": 0.412
   },
   {
     "model": "saygm/claude-opus-4-7",
@@ -114,8 +114,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 4.8925,
-    "outputCost": 24.4625
+    "inputCost": 4.3775,
+    "outputCost": 21.8875
   },
   {
     "model": "saygm/claude-opus-4-8",
@@ -126,8 +126,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 4.8925,
-    "outputCost": 24.4625
+    "inputCost": 4.3775,
+    "outputCost": 21.8875
   },
   {
     "model": "saygm/claude-opus-5",
@@ -138,8 +138,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 4.8925,
-    "outputCost": 24.4625
+    "inputCost": 4.3775,
+    "outputCost": 21.8875
   },
   {
     "model": "saygm/claude-opus-5-5",
@@ -150,8 +150,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 3.914,
-    "outputCost": 19.57
+    "inputCost": 3.502,
+    "outputCost": 17.51
   },
   {
     "model": "saygm/claude-sonnet-4-6",
@@ -162,8 +162,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 2.9355,
-    "outputCost": 14.6775
+    "inputCost": 2.472,
+    "outputCost": 12.36
   },
   {
     "model": "saygm/claude-sonnet-5",
@@ -174,8 +174,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 1.957,
-    "outputCost": 9.785
+    "inputCost": 1.648,
+    "outputCost": 8.24
   },
   {
     "model": "saygm/claude-sonnet-5-5",
@@ -186,8 +186,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 128000,
-    "inputCost": 1.957,
-    "outputCost": 9.785
+    "inputCost": 1.751,
+    "outputCost": 8.755
   },
   {
     "model": "saygm/deepseek-v3.2-tee",
@@ -248,6 +248,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 384000,
     "inputCost": 0.1986561,
     "outputCost": 0.7946244
+  },
+  {
+    "model": "saygm/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.927,
+    "outputCost": 2.781
+  },
+  {
+    "model": "saygm/gemini-3-pro-image",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": false,
+    "reasoning": true,
+    "contextWindow": 65536,
+    "maxOutput": 32768,
+    "inputCost": 1.648,
+    "outputCost": 9.888
   },
   {
     "model": "saygm/gemini-3.1-flash-image",
@@ -358,6 +382,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 8.24
   },
   {
+    "model": "saygm/gemini-4-hydrogen",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.236,
+    "outputCost": 6.18
+  },
+  {
+    "model": "saygm/gemini-4-neon",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 2.472,
+    "outputCost": 12.36
+  },
+  {
+    "model": "saygm/gemini-nano-banana-2.1",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": false,
+    "reasoning": true,
+    "contextWindow": 131072,
+    "maxOutput": 32768,
+    "inputCost": 1.236,
+    "outputCost": 6.18
+  },
+  {
     "model": "saygm/gemma-4-31b-turbo-tee",
     "imageInput": true,
     "audioInput": false,
@@ -426,8 +486,20 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 0.15,
-    "outputCost": 0.5
+    "inputCost": 0.146775,
+    "outputCost": 0.48925
+  },
+  {
+    "model": "saygm/glm-5.3-flash-tee",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 0.146775,
+    "outputCost": 0.48925
   },
   {
     "model": "saygm/gpt-5.4",
@@ -438,8 +510,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 2.186175,
-    "outputCost": 13.11705
+    "inputCost": 2.49775,
+    "outputCost": 14.9865
   },
   {
     "model": "saygm/gpt-5.4-mini",
@@ -450,8 +522,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 0.38625,
-    "outputCost": 2.3175
+    "inputCost": 0.749325,
+    "outputCost": 4.49595
   },
   {
     "model": "saygm/gpt-5.4-nano",
@@ -462,8 +534,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 400000,
     "maxOutput": 128000,
-    "inputCost": 0.103,
-    "outputCost": 0.64375
+    "inputCost": 0.19982,
+    "outputCost": 1.248875
   },
   {
     "model": "saygm/gpt-5.5",
@@ -474,8 +546,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 4.37235,
-    "outputCost": 26.2341
+    "inputCost": 4.9955,
+    "outputCost": 29.973
   },
   {
     "model": "saygm/gpt-5.5-pro",
@@ -486,8 +558,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 26.2341,
-    "outputCost": 157.4046
+    "inputCost": 29.973,
+    "outputCost": 179.838
   },
   {
     "model": "saygm/gpt-5.6-luna",
@@ -498,8 +570,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 0.1133,
-    "outputCost": 0.6798
+    "inputCost": 0.19982,
+    "outputCost": 1.19892
   },
   {
     "model": "saygm/gpt-5.6-sol",
@@ -510,8 +582,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 3.502,
-    "outputCost": 17.51
+    "inputCost": 4.9955,
+    "outputCost": 29.973
   },
   {
     "model": "saygm/gpt-5.6-terra",
@@ -522,8 +594,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 1.751,
-    "outputCost": 10.506
+    "inputCost": 1.9982,
+    "outputCost": 11.9892
   },
   {
     "model": "saygm/gpt-6-astra",
@@ -534,8 +606,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 8.755,
-    "outputCost": 43.775
+    "inputCost": 9.991,
+    "outputCost": 49.955
   },
   {
     "model": "saygm/gpt-6-luna",
@@ -546,8 +618,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 0.08652,
-    "outputCost": 0.4326
+    "inputCost": 0.09991,
+    "outputCost": 0.49955
   },
   {
     "model": "saygm/gpt-6-sol",
@@ -558,8 +630,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 1.751,
-    "outputCost": 8.755
+    "inputCost": 1.9982,
+    "outputCost": 9.991
   },
   {
     "model": "saygm/gpt-6.1-sol",
@@ -570,8 +642,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 1.751,
-    "outputCost": 8.755
+    "inputCost": 1.9982,
+    "outputCost": 9.991
   },
   {
     "model": "saygm/gpt-6.1-terra",
@@ -582,8 +654,32 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1050000,
     "maxOutput": 128000,
-    "inputCost": 0.8755,
-    "outputCost": 4.3775
+    "inputCost": 0.9991,
+    "outputCost": 4.9955
+  },
+  {
+    "model": "saygm/gpt-6.2-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 7.9928,
+    "outputCost": 39.964
+  },
+  {
+    "model": "saygm/gpt-6.2-sol",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 1.9982,
+    "outputCost": 9.991
   },
   {
     "model": "saygm/gpt-oss-20b",
@@ -654,8 +750,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 200000,
     "maxOutput": 100000,
-    "inputCost": 1.74894,
-    "outputCost": 6.99576
+    "inputCost": 1.9982,
+    "outputCost": 7.9928
   },
   {
     "model": "saygm/qwen3.6-27b-tee",
@@ -666,8 +762,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.2993592,
-    "outputCost": 1.995728
+    "inputCost": 0.29355,
+    "outputCost": 1.957
   },
   {
     "model": "saygm/qwen3.6-35b-a3b",
@@ -692,6 +788,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.5,
     "outputCost": 3
+  },
+  {
+    "model": "saygm/qwen3.8-27b-tee",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": 0.19469472,
+    "outputCost": 1.4602104
   }
 ]}
 />
@@ -732,7 +840,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "saygm/qwen3.8-27b"
+      ? "saygm/qwen3.8-27b-tee"
       : "saygm/claude-fable-5";
   }
 });

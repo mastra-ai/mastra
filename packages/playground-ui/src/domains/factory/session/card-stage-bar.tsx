@@ -1,6 +1,9 @@
+import { useState } from 'react';
+
 import { BoardStageIcon } from '../board/board-icons';
 import type { BoardPhaseKind } from '../board/board-icons';
 import { elapsedLabel, headerCapsuleClass } from './session-layout';
+import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Txt } from '@/ds/components/Txt';
@@ -18,6 +21,8 @@ export interface CardStagePhase {
   description?: string;
   /** Why the card can't move there right now. Disables the option. */
   blockedReason?: string;
+  /** Moving there starts or ends work on the card, so the move asks first. */
+  confirmMove?: boolean;
 }
 
 export interface CardStageBarProps {
@@ -35,7 +40,10 @@ export interface CardStageBarProps {
   onMove: (phaseId: string) => void;
 }
 
-/** The header pill that shows a card's phase and moves it: back, pick any phase, forward. */
+/**
+ * The header pill that shows a card's phase and moves it: back, pick any phase, forward.
+ * A move to a phase marked `confirmMove` waits for the person to confirm it.
+ */
 export function CardStageBar({
   current,
   track,
@@ -48,6 +56,15 @@ export function CardStageBar({
   onMove,
 }: CardStageBarProps) {
   const elapsed = useClock(now => (enteredAt === undefined ? undefined : formatElapsed(enteredAt, now)));
+  const [pending, setPending] = useState<{ from: string; to: CardStagePhase }>();
+  // A move asked about from one phase means nothing once the card is in another:
+  // confirming it then would re-enter the new phase and stop its run.
+  if (pending && pending.from !== current.id) setPending(undefined);
+  const confirming = pending?.from === current.id ? pending.to : undefined;
+  const requestMove = (phase: CardStagePhase) => {
+    if (phase.confirmMove) setPending({ from: current.id, to: phase });
+    else onMove(phase.id);
+  };
   const icon = (phase: CardStagePhase) => <BoardStageIcon stage={phase.id} kind={phase.kind} decorative />;
   const option = (phase: CardStagePhase) => {
     const own = phase.id === current.id;
@@ -75,7 +92,9 @@ export function CardStageBar({
 
   return (
     <div role="group" aria-label="Card stage" className={headerCapsuleClass}>
-      {previous ? <NeighbourButton direction="previous" phase={previous} disabled={moving} onMove={onMove} /> : null}
+      {previous ? (
+        <NeighbourButton direction="previous" phase={previous} disabled={moving} onMove={requestMove} />
+      ) : null}
       <DropdownMenu>
         <DropdownMenu.Trigger
           variant="subtle"
@@ -97,7 +116,8 @@ export function CardStageBar({
           <DropdownMenu.RadioGroup
             value={current.id}
             onValueChange={(stage: string) => {
-              if (stage !== current.id) onMove(stage);
+              const phase = [...track, ...stop].find(candidate => candidate.id === stage);
+              if (phase && stage !== current.id) requestMove(phase);
             }}
           >
             {track.map(option)}
@@ -106,7 +126,36 @@ export function CardStageBar({
           </DropdownMenu.RadioGroup>
         </DropdownMenu.Content>
       </DropdownMenu>
-      {next ? <NeighbourButton direction="next" phase={next} disabled={moving} onMove={onMove} /> : null}
+      {next ? <NeighbourButton direction="next" phase={next} disabled={moving} onMove={requestMove} /> : null}
+      <AlertDialog
+        open={confirming !== undefined}
+        onOpenChange={open => {
+          if (!open) setPending(undefined);
+        }}
+      >
+        {confirming ? (
+          <AlertDialog.Content>
+            <AlertDialog.Header>
+              <AlertDialog.Title>
+                Move the card from {current.name} to {confirming.name}?
+              </AlertDialog.Title>
+              {confirming.description ? (
+                <AlertDialog.Description>{confirming.description}</AlertDialog.Description>
+              ) : null}
+            </AlertDialog.Header>
+            <AlertDialog.Footer>
+              <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
+              <AlertDialog.Action
+                onClick={() => {
+                  if (confirming.id !== current.id) onMove(confirming.id);
+                }}
+              >
+                Move to {confirming.name}
+              </AlertDialog.Action>
+            </AlertDialog.Footer>
+          </AlertDialog.Content>
+        ) : null}
+      </AlertDialog>
     </div>
   );
 }
@@ -120,7 +169,7 @@ function NeighbourButton({
   direction: 'previous' | 'next';
   phase: CardStagePhase;
   disabled: boolean;
-  onMove: (phaseId: string) => void;
+  onMove: (phase: CardStagePhase) => void;
 }) {
   const action = direction === 'previous' ? `Move back to ${phase.name}` : `Move to ${phase.name}`;
   const reason = phase.blockedReason;
@@ -133,7 +182,7 @@ function NeighbourButton({
       aria-label={reason ? `${action}, ${reason}` : action}
       tooltip={reason ?? action}
       disabled={disabled || reason !== undefined}
-      onClick={() => onMove(phase.id)}
+      onClick={() => onMove(phase)}
       className="shrink-0"
     >
       <span className="hidden @2xl:inline">{phase.name}</span>

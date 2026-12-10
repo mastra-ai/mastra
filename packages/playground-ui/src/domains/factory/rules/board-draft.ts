@@ -1,4 +1,10 @@
-import { BOARD_IDENTIFIER_RE, cardRuleGroupSchema, MAX_BOARD_IDENTIFIER_LENGTH } from '@internal/factory-contract';
+import {
+  BOARD_IDENTIFIER_RE,
+  CREATE_CHANGE_REQUEST_TOOL,
+  cardRuleGroupSchema,
+  MAX_BOARD_IDENTIFIER_LENGTH,
+} from '@internal/factory-contract';
+import type { FactoryPhaseTool } from '@internal/factory-contract';
 import type { StoredBoardResponse } from '@mastra/client-js';
 import { phaseRunFieldsValid } from '../board/phase-run-fields';
 
@@ -15,11 +21,10 @@ type CodeBehaviour = StoredBoardInfo['codeBehaviour'];
 /** Runner context a phase gets when it names none. */
 export const DEFAULT_SESSION = 'work';
 
-/** Factory tools a phase can grant the session working a card there. */
-export const PHASE_TOOLS = [
-  { id: 'factory_record_review_verdict', label: 'Record a review verdict' },
-  { id: 'factory_review_source', label: 'Review the source of a change request' },
-] as const;
+/** The restricted tools a working phase can grant, as the phase editor names them. */
+export const PHASE_TOOLS: readonly { id: FactoryPhaseTool; label: string }[] = [
+  { id: CREATE_CHANGE_REQUEST_TOOL, label: 'Opens change requests' },
+];
 
 /** Starts a phase on its own or by hand. Turning it off drops the cards it was limited to. */
 export function withAutoStart<Phase extends { autoStart?: boolean; autoStartWhen?: unknown }>(
@@ -57,9 +62,10 @@ export function cardRuleProblem(rule: CardRule | null | undefined): string | und
 
 /**
  * Whether the server would refuse this phase as drafted: a rule it can't read, text over its limit, a goal run count
- * out of range, or an outcome without a usable key or label.
+ * out of range, an outcome without a usable key or label, or (given the board's phases) an exit tool whose approval
+ * names an outcome the phase doesn't report.
  */
-export function phaseHasProblem(phase: StoredPhaseInfo): boolean {
+export function phaseHasProblem(phase: StoredPhaseInfo, phases?: readonly StoredPhaseInfo[]): boolean {
   const goal = phase.runner?.goal;
   // A rule only counts while its switch is on.
   const ruleRefused = (active: boolean, rule: CardRule | null | undefined) =>
@@ -70,7 +76,12 @@ export function phaseHasProblem(phase: StoredPhaseInfo): boolean {
     (phase.outcomes?.length ?? 0) > MAX_OUTCOMES ||
     outcomeProblems(phase.outcomes ?? []).some(problem => problem.key || problem.label) ||
     ruleRefused(phase.autoStart === true, phase.autoStartWhen) ||
-    ruleRefused(phase.exitTool?.autoApprove === true, phase.exitTool?.autoApproveWhen)
+    ruleRefused(phase.exitTool?.autoApprove === true, phase.exitTool?.autoApproveWhen) ||
+    // An approval may map to no outcome (the agent then reports one), never to one the phase lacks.
+    (phases !== undefined &&
+      phase.kind === 'working' &&
+      phase.exitTool?.approved !== undefined &&
+      !approvedOutcome(phase, phases))
   );
 }
 
@@ -102,9 +113,34 @@ export function withNextPhases(phase: StoredPhaseInfo, nextPhases: string[]): St
   return { ...phase, nextPhases, outcomes: outcomes.length > 0 ? outcomes : null };
 }
 
+/** How an exit tool call ended: each maps to one of the phase's outcomes. */
+export type ExitResult = 'approved' | 'refused';
+
+/**
+ * A phase whose exit tool still names outcomes the phase reports. Once its outcomes or moves drop one, that mapping
+ * clears (approval goes back to the default, refusal keeps the card), as the server refuses an outcome the phase
+ * doesn't report.
+ */
+export function withExitOutcome(phase: StoredPhaseInfo, phases: readonly StoredPhaseInfo[]): StoredPhaseInfo {
+  if (!phase.exitTool) return phase;
+  const outcomes = phase.outcomes ?? defaultOutcomes(phase, phases);
+  const stale = (key: string | undefined) => key !== undefined && !outcomes.some(outcome => outcome.key === key);
+  const { approved, refused } = phase.exitTool;
+  if (!stale(approved) && !stale(refused)) return phase;
+  const exitTool = { ...phase.exitTool };
+  if (stale(approved)) delete exitTool.approved;
+  if (stale(refused)) delete exitTool.refused;
+  return { ...phase, exitTool };
+}
+
+/** The outcome an approved call of the phase's exit tool reports, as the server picks it. */
+export function approvedOutcome(phase: StoredPhaseInfo, phases: readonly StoredPhaseInfo[]): PhaseOutcome | undefined {
+  return exitToolOutcome(phase.outcomes ?? defaultOutcomes(phase, phases), phase.exitTool?.approved);
+}
+
 /** Takes a phase out, and out of every move other phases list. Unset moves already mean "every other phase". */
 export function removePhase(phases: StoredPhaseInfo[], phaseKey: string): StoredPhaseInfo[] {
-  return phases
+  const remaining = phases
     .filter(phase => phase.key !== phaseKey)
     .map(phase => {
       if (phase.nextPhases?.includes(phaseKey)) {
@@ -120,6 +156,7 @@ export function removePhase(phases: StoredPhaseInfo[], phaseKey: string): Stored
       }
       return phase;
     });
+  return remaining.map(phase => withExitOutcome(phase, remaining));
 }
 
 export type PhaseOutcome = NonNullable<StoredPhaseInfo['outcomes']>[number];
@@ -172,17 +209,11 @@ export function newOutcome(
 }
 
 /**
- * The outcome a phase's exit tool reports when it succeeds, as the server picks it: the `advance` outcome, else
- * the only outcome into a working phase. Undefined when neither picks one; the agent then reports one itself.
+ * The outcome an approved call of a phase's exit tool reports: the one the phase names for it. Undefined when it names
+ * none; the call then names the outcome itself, or the agent reports one once the call is approved.
  */
-export function exitToolOutcome(
-  outcomes: readonly PhaseOutcome[],
-  phases: readonly StoredPhaseInfo[],
-): PhaseOutcome | undefined {
-  const advance = outcomes.find(outcome => outcome.key === 'advance');
-  if (advance) return advance;
-  const working = outcomes.filter(outcome => phases.find(other => other.key === outcome.to)?.kind === 'working');
-  return working.length === 1 ? working[0] : undefined;
+export function exitToolOutcome(outcomes: readonly PhaseOutcome[], named?: string): PhaseOutcome | undefined {
+  return named === undefined ? undefined : outcomes.find(outcome => outcome.key === named);
 }
 
 /** A phase as another kind. Only a working phase has a runner, automation, an exit tool and tools; terminal moves nowhere. */
