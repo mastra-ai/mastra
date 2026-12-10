@@ -7,3 +7,5 @@ Fixed streamed Slack replies being posted twice when a durable agent's steps run
 This applies to agents that use `replyMode` with streaming on and register `reply_in_thread` on the agent, in runs with a memory thread and without tool authorization (FGA). In those runs the server that streams a reply now finishes it as soon as the model has written it, before the call runs, so the server that runs the tool call no longer posts it again.
 
 The `reply_in_thread` tool from `createChannelReplyTool` no longer asks for approval, also in runs that require approval for their other tools.
+
+With tool authorization (FGA) configured, replies are no longer streamed into the thread. The tool call posts each reply whole once the call is authorized, so a denied reply never shows.
