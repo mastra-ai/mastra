@@ -101,7 +101,7 @@ export const statusColumn: TracesListColumn = {
 export const durationColumn: TracesListColumn = {
   key: 'duration',
   width: '7rem',
-  header: <TracesDataList.TopCell className="justify-end text-right">Duration</TracesDataList.TopCell>,
+  header: <TracesDataList.TopCell align="end">Duration</TracesDataList.TopCell>,
   cell: row => (
     <DataList.NumberCell font="mono">
       {formatDuration(getSpanDurationMs(row.startedAt, row.endedAt))}
@@ -115,7 +115,7 @@ export const traceCountColumn: TracesListColumn = {
   header: (
     <TracesDataList.TopCellWithTooltip
       tooltip="Messages sent in this thread, counting the whole thread, not just the selected time range"
-      className="justify-end text-right"
+      align="end"
     >
       Messages
     </TracesDataList.TopCellWithTooltip>
@@ -136,7 +136,7 @@ export const timeToFirstChunkColumn: TracesListColumn = {
       label="Time to first chunk"
       align="end"
       fallback={
-        <TracesDataList.TopCellWithTooltip tooltip="Time to first chunk" className="justify-end text-right">
+        <TracesDataList.TopCellWithTooltip tooltip="Time to first chunk" align="end">
           TTFC
         </TracesDataList.TopCellWithTooltip>
       }
@@ -156,7 +156,7 @@ export const timeToFirstTokenColumn: TracesListColumn = {
       label="Time to first token"
       align="end"
       fallback={
-        <TracesDataList.TopCellWithTooltip tooltip="Time to first token" className="justify-end text-right">
+        <TracesDataList.TopCellWithTooltip tooltip="Time to first token" align="end">
           TTFT
         </TracesDataList.TopCellWithTooltip>
       }
@@ -191,7 +191,7 @@ function usageColumn(metric: TracesListUsageMetric, label: string): TracesListCo
   return {
     key: metric,
     width: '8rem',
-    header: <TracesDataList.TopCell className="justify-end text-right">{label}</TracesDataList.TopCell>,
+    header: <TracesDataList.TopCell align="end">{label}</TracesDataList.TopCell>,
     cell: row => <TracesListUsageCell row={row} metric={metric} />,
   };
 }

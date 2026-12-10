@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { KnowledgeReadScope } from '../../storage';
 import { KnowledgeUnsupportedCapabilityError } from '../../storage';
+import { InMemoryDB } from '../../storage/domains/inmemory-db';
+import { InMemoryKnowledgeStorage } from '../../storage/domains/knowledge/inmemory';
 import { InMemoryKnowledgePageStore } from '../../storage/domains/knowledge/pages-inmemory';
 import {
   listKnowledgeTreeChildren,
@@ -470,6 +472,51 @@ describe('page link readers', () => {
     });
   });
 
+  it('lists a timeline whose items link the page, but not through items the reader cannot see', async () => {
+    const storage = new InMemoryKnowledgeStorage();
+    const { scope: acme } = await storage.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      provenance: host,
+    });
+    const { scope: eng } = await storage.materializeScope({
+      address: 'team:acme:eng',
+      declaration: 'team:$orgId:$teamId',
+      name: 'Engineering',
+      parentId: acme.id,
+      provenance: host,
+    });
+    const incidents = await storage.createPage({ parentId: acme.id, name: 'Incidents', provenance: host });
+    const runbook = await storage.createPage({ parentId: acme.id, name: 'Runbook', provenance: host });
+    const plan = await storage.createPage({ parentId: acme.id, name: 'Plan', provenance: host });
+    await storage.sequences.markSequence({ pageId: incidents.id });
+    const item = (externalId: string, toPageId: string, ref: string, stampScopeIds?: string[]) =>
+      storage.sequences.upsertItem({
+        resolvedSchema: null,
+        sequenceId: incidents.id,
+        externalId,
+        occurredAt: new Date('2026-12-01T09:00:00Z'),
+        body: `see [[${ref}]]`,
+        writtenBy: 'importer:slack',
+        bodyLinks: [{ ref, toPageId, count: 1 }],
+        ...(stampScopeIds ? { stampScopeIds } : {}),
+      });
+    await item('open', runbook.id, 'Runbook');
+    await item('eng-only', plan.id, 'Plan', [eng.id]);
+    const orgReader: KnowledgeReadScope = { addresses: ['org:acme'], prefixes: [], children: [] };
+    const engReader: KnowledgeReadScope = { addresses: ['org:acme', 'team:acme:eng'], prefixes: [], children: [] };
+
+    const toRunbook = await readKnowledgePageLinks(storage, { pageId: runbook.id, read: orgReader });
+    expect(toRunbook?.edges).toEqual([{ fromPageId: incidents.id, toPageId: runbook.id, kind: 'body', count: 1 }]);
+    expect(toRunbook?.pages.map(page => page.id)).toEqual([incidents.id]);
+
+    const fromIncidents = async (read: KnowledgeReadScope) =>
+      (await readKnowledgePageLinks(storage, { pageId: incidents.id, read }))?.edges.map(edge => edge.toPageId).sort();
+    expect(await fromIncidents(orgReader)).toEqual([runbook.id]);
+    expect(await fromIncidents(engReader)).toEqual([runbook.id, plan.id].sort());
+  });
+
   it('answers null when the store has no link index', async () => {
     const { store, a } = await linked();
     const unsupported = Object.assign(store, {
@@ -478,5 +525,105 @@ describe('page link readers', () => {
     });
     expect(await readKnowledgePageLinkCounts(unsupported, { pageIds: [a.id], read: 'all' })).toBeNull();
     expect(await readKnowledgePageLinks(unsupported, { pageId: a.id, read: 'all' })).toBeNull();
+  });
+});
+
+describe('sequence summaries on tree and graph pages', () => {
+  async function seedSequences() {
+    const store = new InMemoryKnowledgeStorage({ db: new InMemoryDB() });
+    const acme = (
+      await store.materializeScope({ address: 'org:acme', declaration: 'org:$orgId', name: 'Acme', provenance: host })
+    ).scope;
+    const log = await store.createPage({ parentId: acme.id, name: 'Release log', provenance: host });
+    const runbook = await store.createPage({ parentId: acme.id, name: 'Refund runbook', provenance: host });
+    const plain = await store.createPage({ parentId: acme.id, name: 'Plain', provenance: host });
+    await store.sequences.markSequence({ pageId: log.id });
+    await store.sequences.markSequence({ pageId: runbook.id, orderBy: 'position' });
+    for (const id of ['a', 'b']) {
+      await store.sequences.upsertItem({
+        sequenceId: log.id,
+        externalId: id,
+        occurredAt: new Date(),
+        title: id,
+        writtenBy: 'importer:test',
+        resolvedSchema: null,
+      });
+    }
+    await store.createPage({ parentId: runbook.id, name: 'Approve the refund', provenance: host });
+    return { store, acme, log, runbook, plain };
+  }
+
+  it('attaches order and item count to sequence pages in a tree level, and nothing to others', async () => {
+    const { store, acme, log, runbook, plain } = await seedSequences();
+    const level = await listKnowledgeTreeChildren(store, { parentId: acme.id, read: 'all' });
+    const byId = new Map(level.pages.map(page => [page.id, page]));
+    expect(byId.get(log.id)?.sequence).toEqual({ orderBy: 'timeline', itemCount: 2 });
+    expect(byId.get(runbook.id)?.sequence).toEqual({ orderBy: 'position', itemCount: 1 });
+    expect(byId.get(plain.id)).not.toHaveProperty('sequence');
+    expect(byId.get(runbook.id)?.childCount).toBe(1);
+  });
+
+  it('attaches them to graph pages, batched by the page list limit', async () => {
+    const { store, acme, log, runbook } = await seedSequences();
+    for (let i = 0; i < 120; i++) await store.createPage({ parentId: acme.id, name: `p${i}`, provenance: host });
+    const sizes: number[] = [];
+    const sequences = store.sequences;
+    const summaries = sequences.listSequenceSummaries.bind(sequences);
+    sequences.listSequenceSummaries = async input => {
+      sizes.push(input.pageIds.length);
+      return summaries(input);
+    };
+    const graph = await readKnowledgePageGraph(store, { read: 'all' });
+    const byId = new Map(graph!.pages.map(page => [page.id, page]));
+    expect(byId.get(log.id)?.sequence).toEqual({ orderBy: 'timeline', itemCount: 2 });
+    expect(byId.get(runbook.id)?.sequence).toEqual({ orderBy: 'position', itemCount: 1 });
+    expect(graph!.pages.filter(page => page.sequence)).toHaveLength(2);
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
+  });
+
+  it.each(['tree', 'graph'] as const)('counts only readable items in %s summaries', async surface => {
+    const { store, acme, log } = await seedSequences();
+    const { scope: privateScope } = await store.materializeScope({
+      address: 'team:private',
+      declaration: 'team:$teamId',
+      name: 'Private',
+      provenance: host,
+    });
+    await store.sequences.upsertItem({
+      sequenceId: log.id,
+      externalId: 'hidden',
+      occurredAt: new Date(),
+      title: 'Hidden',
+      stampScopeIds: [privateScope.id],
+      writtenBy: 'importer:test',
+      resolvedSchema: null,
+    });
+    const read = { addresses: ['org:acme'], prefixes: [], children: [] };
+    const result =
+      surface === 'tree'
+        ? await listKnowledgeTreeChildren(store, { parentId: acme.id, read })
+        : await readKnowledgePageGraph(store, { read });
+    expect(result!.pages.find(page => page.id === log.id)?.sequence?.itemCount).toBe(2);
+    const full = await readKnowledgePageGraph(store, { read: 'all' });
+    expect(full!.pages.find(page => page.id === log.id)?.sequence?.itemCount).toBe(3);
+  });
+
+  it('shows plain pages when the store has no summaries or refuses them', async () => {
+    const { store, acme } = await seedSequences();
+    const tree = () => listKnowledgeTreeChildren(store, { parentId: acme.id, read: 'all' });
+    const sequences = store.sequences as { listSequenceSummaries?: unknown };
+    // An older adapter without the method.
+    sequences.listSequenceSummaries = undefined;
+    expect((await tree()).pages.some(page => page.sequence)).toBe(false);
+    expect((await readKnowledgePageGraph(store, { read: 'all' }))!.pages.some(page => page.sequence)).toBe(false);
+    sequences.listSequenceSummaries = async () => {
+      throw new KnowledgeUnsupportedCapabilityError('sequences');
+    };
+    expect((await tree()).pages.some(page => page.sequence)).toBe(false);
+    // A page store with no sequences at all.
+    expect(
+      (await listKnowledgeTreeChildren(new InMemoryKnowledgePageStore(), { parentId: null, read: 'all' })).pages,
+    ).toEqual([]);
   });
 });

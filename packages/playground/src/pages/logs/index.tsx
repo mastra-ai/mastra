@@ -2,7 +2,6 @@ import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { DateTimeRangePicker } from '@mastra/playground-ui/components/DateTimeRangePicker';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PropertyFilterCreator } from '@mastra/playground-ui/components/PropertyFilter';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { LogDataPanel } from '@mastra/playground-ui/domains/logs/components/log-data-panel';
 import { LogsErrorContent } from '@mastra/playground-ui/domains/logs/components/logs-error-content';
 import { LogsListView } from '@mastra/playground-ui/domains/logs/components/logs-list-view';
@@ -25,6 +24,7 @@ import { useEntityNames, useEnvironments, useServiceNames, useTags } from '@mast
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { TraceSpanPanel } from '@/domains/traces/components/trace-span-panel';
 
@@ -171,7 +171,7 @@ export default function LogsPage() {
         <h1 className="sr-only">Logs</h1>
         <div className="flex h-full items-center justify-center">
           <LogsErrorContent
-            sessionExpired={<SessionExpired />}
+            sessionExpired={<StudioSessionExpired />}
             error={logsError}
             resource="logs"
             errorTitle="Failed to load logs"

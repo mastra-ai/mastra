@@ -36,7 +36,7 @@ import { generateText } from 'ai'
 import { withMastra } from '@mastra/ai-sdk'
 import type { Processor } from '@mastra/core/processors'
 
-const loggingProcessor: Processor<'logger'> = {
+const loggingProcessor = {
   id: 'logger',
   async processInput({ messages }) {
     console.log('Input:', messages.length, 'messages')
@@ -46,7 +46,7 @@ const loggingProcessor: Processor<'logger'> = {
     console.log('Output:', messages.length, 'messages')
     return messages
   },
-}
+} satisfies Processor<'logger'>
 
 const model = withMastra(openai('gpt-5.4'), {
   inputProcessors: [loggingProcessor],

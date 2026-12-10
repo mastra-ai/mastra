@@ -17,21 +17,13 @@ import type { z } from 'zod';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 
 import type { IntakeItemLookup } from '../boards/intake-lookup.js';
-import {
-  arrivalRuleFacts,
-  compareIntakeOrder,
-  intakeTargetProblem,
-  projectIntakeEvaluator,
-  resolveIntake,
-  ROUTE_AGAIN_KEY_PREFIX,
-} from '../boards/intake-routing.js';
+import { arrivalRuleFacts, intakeTargetProblem, resolveIntake } from '../boards/intake-routing.js';
 import type { ProjectBoardCache } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { applyReroute, planReroute, summarizeReroute } from '../boards/reroute.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import { StoredBoardError } from '../storage/domains/boards/base.js';
 import type {
-  IntakeEvaluator,
   StoredBoardScope,
   StoredBoardsStorage,
   StoredIntakeDecisionRecord,
@@ -63,8 +55,6 @@ export interface IntakeRouteRoutesDeps extends RouteDependencies {
   >;
   /** The project's installed boards, to check route targets against. */
   boards: Pick<ProjectBoardCache, 'describe'>;
-  /** Forces an evaluator on every project; without it each project uses its own setting. */
-  intakeEvaluator?: IntakeEvaluator;
   /** Providers the tester can read an unseen item from by URL. */
   intakeLookups?: readonly IntakeItemLookup[];
 }
@@ -160,7 +150,7 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
   async #checkTarget(
     scope: Resolved,
     route: {
-      target: { boardKey: string; phaseKey?: string | null; joinClosedIssue?: boolean; moveToBoardKey?: string | null };
+      target: { boardKey: string; phaseKey?: string | null; moveToBoardKey?: string | null };
       on: readonly RouteEvent[];
       pullRequestOpenedMovesOnly?: boolean;
     },
@@ -169,25 +159,9 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
     if (problem) throw new Refusal(422, { error: problem.code, message: problem.message });
   }
 
-  #evaluator(scope: Resolved): Promise<IntakeEvaluator> {
-    return projectIntakeEvaluator(this.deps.intakeEvaluator, this.deps.storage, scope);
-  }
-
-  async #order(scope: Resolved, registry: BoardRegistry, evaluator: IntakeEvaluator): Promise<string[]> {
-    if (evaluator !== 'intake-order') return [];
+  async #order(scope: Resolved, registry: BoardRegistry): Promise<string[]> {
     const order = await this.deps.storage.readIntakeOrder(scope, { boards: [...registry.keys()] });
     return order.boardKeys.filter(key => registry.has(key));
-  }
-
-  /** Pull requests link to the card of the issue they close on their own; a route can't join them any more. */
-  #refuseJoin(target: { joinClosedIssue?: boolean } | undefined, current?: { joinClosedIssue: boolean }) {
-    if (target?.joinClosedIssue === true && current?.joinClosedIssue !== true) {
-      throw new Refusal(422, {
-        error: 'join_retired',
-        message:
-          'Pull requests link to the card of the issue they close on their own. Use a card-move rule on pull_request.opened to move that card.',
-      });
-    }
   }
 
   async #planReroute(scope: Resolved) {
@@ -196,8 +170,7 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
       this.deps.storage.listIntakeRoutes(scope),
       this.deps.workItems.listShared(scope),
     ]);
-    const evaluator = await this.#evaluator(scope);
-    return planReroute(routes, items, registry, { evaluator, order: await this.#order(scope, registry, evaluator) });
+    return planReroute(routes, items, registry, await this.#order(scope, registry));
   }
 
   async #canEdit(c: Context, scope: Resolved): Promise<boolean> {
@@ -217,23 +190,12 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
   /** The project's boards in intake order: the stored order, with any board it lacks slotted in as a new one is. */
   async #intakeOrder(c: Context, scope: Resolved) {
     const registry = await this.#registry(scope);
-    const [stored, routes, cards, projectEvaluator] = await Promise.all([
-      this.deps.storage.readIntakeOrder(scope, { boards: [...registry.keys()] }),
-      this.deps.storage.listIntakeRoutes(scope),
-      this.deps.workItems.listShared(scope),
-      this.deps.storage.intakeEvaluator(scope),
-    ]);
-    const forced = this.deps.intakeEvaluator;
+    const stored = await this.deps.storage.readIntakeOrder(scope, { boards: [...registry.keys()] });
     const listed = stored.boardKeys.filter(key => registry.has(key));
     const order = [...listed, ...[...registry.keys()].filter(key => !listed.includes(key))];
     return c.json({
       boards: order.map(boardKey => ({ boardKey, name: registry.get(boardKey)!.name })),
       origin: stored.origin,
-      evaluator: forced ?? projectEvaluator ?? 'route-list',
-      evaluatorSource: forced ? 'env' : projectEvaluator ? 'project' : 'legacy',
-      projectEvaluator,
-      // Worked out on every read, so it always describes the order in force and today's rules.
-      comparison: compareIntakeOrder({ routes, order, registry, cards }),
       canEdit: await this.#canEdit(c, scope),
     });
   }
@@ -262,11 +224,9 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
     }
     const arrival = decision.arrival as unknown as LinkedDecision;
     const [registry, routes] = await Promise.all([this.#registry(scope), storage.listIntakeRoutes(scope)]);
-    // Only intake order leaves an item Not routed, so it decides again whatever this replica runs.
     const resolution = resolveIntake({
-      evaluator: 'intake-order',
       routes,
-      order: await this.#order(scope, registry, 'intake-order'),
+      order: await this.#order(scope, registry),
       facts: await arrivalRuleFacts(arrival, {
         factoryProjectId: scope.factoryProjectId,
         registry,
@@ -280,7 +240,7 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
     if (resolution.routeId === null) {
       throw new Refusal(422, { error: 'intake_not_routed', message: "No board's intake rules match it." });
     }
-    const attempt = `${ROUTE_AGAIN_KEY_PREFIX}${decision.id}:${globalThis.crypto.randomUUID()}`;
+    const attempt = `intake-route-again:${decision.id}:${globalThis.crypto.randomUUID()}`;
     await workItems.commitRuleEvaluation({
       orgId: scope.orgId,
       factoryProjectId: scope.factoryProjectId,
@@ -383,14 +343,13 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
         const { scope, body, check, registry } = await this.#check(c, contracts.intakeDryRun.bodySchema);
         return c.json({
           ...(await check.dryRun(scope, registry, body)),
-          evaluator: await this.#evaluator(scope),
           canEdit: await this.#canEdit(c, scope),
         });
       }),
 
       this.#route(contracts.intakeTest, async c => {
         const { scope, body, check, registry } = await this.#check(c, contracts.intakeTest.bodySchema);
-        return c.json({ ...(await check.test(scope, registry, body)), evaluator: await this.#evaluator(scope) });
+        return c.json(await check.test(scope, registry, body));
       }),
 
       this.#route(contracts.intakeRouteList, async c => {
@@ -412,36 +371,20 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
       this.#route(contracts.intakeOrderUpdate, async c => {
         const scope = await this.#resolve(c);
         await this.#requireAdmin(c, scope);
-        const { boardKeys, evaluator } = await this.#body(c, contracts.intakeOrderUpdate.bodySchema);
+        const { boardKeys } = await this.#body(c, contracts.intakeOrderUpdate.bodySchema);
         const registry = await this.#registry(scope);
         const targets = [{ type: 'factory_project', id: scope.factoryProjectId }];
-        if (boardKeys) {
-          const before = await storage.readIntakeOrder(scope, { boards: [...registry.keys()] });
-          await storage.setIntakeOrder(scope, boardKeys, { boards: [...registry.keys()] });
-          await this.deps.audit.emit({
-            context: c,
-            input: {
-              action: 'factory.intake_order.updated',
-              factoryProjectId: scope.factoryProjectId,
-              targets,
-              metadata: { before: before.boardKeys, after: boardKeys },
-            },
-          });
-        }
-        if (evaluator) {
-          const before = await storage.setIntakeEvaluator(scope, evaluator);
-          if (before !== evaluator) {
-            await this.deps.audit.emit({
-              context: c,
-              input: {
-                action: 'factory.intake_order.evaluator_updated',
-                factoryProjectId: scope.factoryProjectId,
-                targets,
-                metadata: { before, after: evaluator },
-              },
-            });
-          }
-        }
+        const before = await storage.readIntakeOrder(scope, { boards: [...registry.keys()] });
+        await storage.setIntakeOrder(scope, boardKeys, { boards: [...registry.keys()] });
+        await this.deps.audit.emit({
+          context: c,
+          input: {
+            action: 'factory.intake_order.updated',
+            factoryProjectId: scope.factoryProjectId,
+            targets,
+            metadata: { before: before.boardKeys, after: boardKeys },
+          },
+        });
         return this.#intakeOrder(c, scope);
       }),
 
@@ -534,7 +477,6 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
         const scope = await this.#resolve(c);
         await this.#requireAdmin(c, scope);
         const input = await this.#body(c, contracts.intakeRouteCreate.bodySchema);
-        this.#refuseJoin(input.target);
         await this.#checkTarget(scope, {
           target: input.target,
           on: input.on ?? DEFAULT_ROUTE_EVENTS,
@@ -554,13 +496,8 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
           // Narrowing or widening `on` changes which targets are allowed, so check the route as it will be.
           const current = await storage.getIntakeRoute(scope, id);
           if (!current) throw new Refusal(404, { error: 'intake_route_not_found' });
-          this.#refuseJoin(patch.target, current.target);
-          // Under intake order a rule belongs to its board: it moves with it, never to another.
-          if (
-            (await this.#evaluator(scope)) === 'intake-order' &&
-            patch.target &&
-            patch.target.boardKey !== current.target.boardKey
-          ) {
+          // A rule belongs to its board: it moves with it, never to another.
+          if (patch.target && patch.target.boardKey !== current.target.boardKey) {
             throw new Refusal(422, {
               error: 'intake_route_board_fixed',
               message: `This rule belongs to board "${current.target.boardKey}"; add a rule on the other board instead.`,

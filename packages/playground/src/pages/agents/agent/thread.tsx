@@ -10,7 +10,6 @@ import {
 import { ActivatedSkillsProvider } from '@mastra/playground-ui/domains/agents/context/activated-skills-context';
 import { BrowserToolCallsProvider } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { cleanProviderId } from '@mastra/playground-ui/domains/llm';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
@@ -30,6 +29,7 @@ import { MemoryTimelineProvider, useMemoryTimeline } from '@/domains/agents/cont
 import { ThreadPreferencesProvider } from '@/domains/agents/context/thread-preferences-provider';
 import { buildAgentDefaultSettings } from '@/domains/agents/utils/agent-default-settings';
 import { getAgentSuggestedPrompts } from '@/domains/agents/utils/agent-suggested-prompts';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 import { AgentRunActions } from '@/domains/run-options/components/agent-run-actions';
 import { StudioRuntimeFeatures } from '@/lib/ai-ui/chat/chat-provider';
@@ -68,7 +68,7 @@ function AgentThread() {
   });
   const defaultSettings = useMemo(() => buildAgentDefaultSettings(agent), [agent]);
 
-  if (error && is401UnauthorizedError(error)) return <SessionExpired variant="fill" />;
+  if (error && is401UnauthorizedError(error)) return <StudioSessionExpired variant="fill" />;
   if (error && is403ForbiddenError(error)) return <PermissionDenied variant="fill" resource="agents" />;
   if (!auth && authError) {
     return (

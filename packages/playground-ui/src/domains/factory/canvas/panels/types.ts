@@ -42,9 +42,22 @@ export interface PanelPhase {
   runner?: PanelPhaseRunner | null;
   autoStart?: boolean;
   autoStartWhen?: PanelRuleGroup | null;
-  exitTool?: { id: string; autoApprove?: boolean; autoApproveWhen?: PanelRuleGroup } | null;
-  tools?: readonly string[] | null;
+  exitTool?: {
+    id: string;
+    autoApprove?: boolean;
+    autoApproveWhen?: PanelRuleGroup;
+    approved?: string;
+    refused?: string;
+  } | null;
   outcomes?: readonly PanelPhaseOutcome[] | null;
+  /** Restricted tools the phase grants. */
+  tools?: readonly string[] | null;
+}
+
+/** A restricted tool a phase can grant. */
+export interface PanelPhaseTool {
+  id: string;
+  label: string;
 }
 
 /** A phase rule a half-filled condition row can hold. */
@@ -199,8 +212,6 @@ export interface IntakeTestResultInfo {
   placement: { place: string; boardName: string; boardHref: string } | null;
   /** Why the item isn't routed. */
   reason: string | null;
-  /** The project still files new items with the old route list. */
-  legacyEvaluator: boolean;
   note: string | null;
   /** What each board answered, in the order intake asks them. */
   boards: readonly IntakeTestBoardAnswer[];

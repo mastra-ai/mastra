@@ -1,4 +1,5 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
+import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { ModelNotice, ModelPicker, cleanProviderId } from '@mastra/playground-ui/domains/llm';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
@@ -18,11 +19,12 @@ export const ComposerModelSwitcher = () => {
   if (!selection) return null;
   // Reserve the picker footprint so the action row doesn't collapse then pop in.
   if (providersLoading) {
-    // Lighter than the default `bg-muted`: the composer surface is already light, so the
-    // skeleton would otherwise read as a dark pill instead of a placeholder.
+    // The composer is itself `muted`, so the skeleton takes the subtle fill.
     return (
       <Skeleton
-        className="h-control-sm w-32 rounded-full bg-fill-subtle before:via-fill"
+        shape="pill"
+        tone="subtle"
+        className="h-control-sm w-32"
         data-testid="composer-model-switcher-skeleton"
       />
     );
@@ -97,9 +99,9 @@ export const ComposerModelWarning = () => {
         <ModelNotice data-testid="composer-model-stale-warning" role="alert">
           {modelWarning || (
             <>
-              <code>
+              <InlineCode>
                 {provider}/{selectedModel}
-              </code>{' '}
+              </InlineCode>{' '}
               is no longer allowed by admin policy. Pick a different model.
             </>
           )}

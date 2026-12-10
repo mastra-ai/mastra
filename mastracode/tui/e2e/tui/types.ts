@@ -15,6 +15,7 @@ export type ScenarioName =
   | 'account-rotation'
   | 'account-routing-targeted'
   | 'branch-context-long-name'
+  | 'branch-commands'
   | 'active-signal-followup'
   | 'agent-connections-cross-project'
   | 'agent-connections-expected-reply-watchdog'
@@ -22,12 +23,16 @@ export type ScenarioName =
   | 'agent-connections-notification-signal'
   | 'agents-md-autoload'
   | 'autocomplete-wrapping-navigation'
+  | 'slash-suggestions-prompt-row'
+  | 'always-allow-revoke'
+  | 'yolo-off-save-failure'
   | 'api-key-delete-env'
   | 'api-key-multi-provider-delete'
   | 'api-key-prompt'
   | 'api-key-reopen-stored'
   | 'approval-overlay-focus'
   | 'ask-user-advanced-prompts'
+  | 'ask-user-typed-abort'
   | 'automated-chat'
   | 'automated-chat-unix-pubsub'
   | 'background-adoption-deferred'
@@ -214,6 +219,7 @@ export type ScenarioName =
   | 'shell-passthrough-configured-settings'
   | 'shell-passthrough-env-override'
   | 'shell-passthrough-long-output'
+  | 'shell-box-streaming-scrollback'
   | 'shell-passthrough-nonpersistent'
   | 'skill-tab-autocomplete'
   | 'skills-command-activation'
@@ -268,6 +274,10 @@ export type McE2eTerminal = {
   dragText?: (text: string, fromOffset: number, toOffset: number) => Promise<void>;
   /** Texts the app copied through OSC 52, oldest first. */
   clipboardWrites?: () => string[];
+  /** How many times the app cleared the terminal's scrollback (a full redraw of the chat). */
+  scrollbackClears?: () => number;
+  /** Scroll the terminal's own view by `lines` (negative is up), the way a wheel scrolls the scrollback. */
+  scrollViewport?: (lines: number) => void;
   /** Move the mouse (no button held) over the first on-screen occurrence of `text`. */
   hoverText?: (text: string) => void;
   /** Send SGR wheel events at the screen centre. */

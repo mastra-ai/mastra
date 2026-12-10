@@ -356,7 +356,7 @@ export const MessageRowView = memo(function MessageRowView({
   }
 
   if (onlyTaskTools(parts)) return null;
-  const showActionBar = hasVisibleAssistantText(message, metadata);
+  const showActionBar = hasVisibleAssistantText(dbMessage, metadata);
 
   return (
     <Message

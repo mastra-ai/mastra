@@ -14,6 +14,7 @@ import { PoolAdapter } from '../../client';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 import { PgKnowledgePages } from './pages';
 import { initPgKnowledgePagesSchema, PgKnowledgeResetRequiredError, resetPgKnowledgePagesSchema } from './pages-schema';
+import { pgKnowledgeSequencesDDL } from './sequences';
 
 const connectionString = process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString;
 const schemaName = 'knowledge_pages_test';
@@ -352,6 +353,31 @@ describe('PgKnowledgePages (schema 4)', () => {
       ['list', 2],
       ['page', undefined],
     ]);
+    await pool.query(`DROP SCHEMA ${schema} CASCADE`);
+  });
+
+  it('adds the item target column to link tables from before it, keeping their rows', async () => {
+    const schema = 'link_item_target_upgrade_test';
+    const init = async () => {
+      await initPgKnowledgePagesSchema(client, schema);
+      for (const statement of pgKnowledgeSequencesDDL(schema)) await pool.query(statement);
+    };
+    const tables = ['mastra_knowledge_page_links', 'mastra_knowledge_sequence_item_links'];
+    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schema}`);
+    await init();
+    // The link tables as they shipped before item targets.
+    for (const table of tables) await pool.query(`ALTER TABLE ${schema}.${table} DROP COLUMN "toItemId"`);
+    await pool.query(`INSERT INTO ${schema}.mastra_knowledge_page_links VALUES ('from', 'runbook', 'to', 1)`);
+    await pool.query(
+      `INSERT INTO ${schema}.mastra_knowledge_sequence_item_links VALUES ('seq', 'item', 'runbook', 'to', 1)`,
+    );
+
+    await init();
+    await init();
+    for (const table of tables) {
+      expect((await pool.query(`SELECT "toItemId" FROM ${schema}.${table}`)).rows).toEqual([{ toItemId: null }]);
+    }
     await pool.query(`DROP SCHEMA ${schema} CASCADE`);
   });
 

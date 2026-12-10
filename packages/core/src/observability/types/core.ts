@@ -428,13 +428,14 @@ export enum SamplingStrategyType {
 }
 
 /**
- * Sampling strategy configuration
+ * Sampling strategy configuration.
+ * `type` accepts the `SamplingStrategyType` enum or its string value, for example `'ratio'`.
  */
 export type SamplingStrategy =
-  | { type: SamplingStrategyType.ALWAYS }
-  | { type: SamplingStrategyType.NEVER }
-  | { type: SamplingStrategyType.RATIO; probability: number }
-  | { type: SamplingStrategyType.CUSTOM; sampler: (options?: CustomSamplerOptions) => boolean };
+  | { type: `${SamplingStrategyType.ALWAYS}` }
+  | { type: `${SamplingStrategyType.NEVER}` }
+  | { type: `${SamplingStrategyType.RATIO}`; probability: number }
+  | { type: `${SamplingStrategyType.CUSTOM}`; sampler: (options?: CustomSamplerOptions) => boolean };
 
 /**
  * Options passed when using a custom sampler strategy
