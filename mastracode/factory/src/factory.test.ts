@@ -1565,6 +1565,78 @@ describe('MastraFactory.prepare', () => {
     await expect(extraTools({ requestContext })).resolves.toEqual({});
   });
 
+  it('refuses a configured tool outside the phases that grant it, and runs it in the one that does', async () => {
+    const storage = fakeStorage();
+    const deploy = vi.fn(async () => ({ url: 'https://preview.example' }));
+    const config = await prepareFactory({
+      storage,
+      boards: [
+        defineBoard({
+          id: 'delivery',
+          name: 'Delivery',
+          initialPhase: 'todo',
+          phases: {
+            todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+            make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa'] },
+            qa: {
+              name: 'QA',
+              kind: 'working',
+              runner: { context: 'review' },
+              nextPhases: ['done'],
+              tools: ['deploy_preview'],
+            },
+            done: { name: 'Done', kind: 'terminal' },
+          },
+        }),
+      ],
+      tools: {
+        deploy_preview: createTool({ id: 'deploy_preview', description: 'Deploy a preview', execute: deploy }),
+      },
+    });
+    const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+    const binding = {
+      id: 'binding-1',
+      orgId: 'org-1',
+      factoryProjectId: '11111111-2222-4333-8444-555555555555',
+      workItemId: 'item-1',
+      role: 'work',
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      branch: 'factory/item',
+      status: 'active' as const,
+      createdAt: new Date(),
+      revokedAt: null,
+    };
+    vi.spyOn(workItems, 'findActiveRunBinding').mockResolvedValue(binding);
+    const card = (stage: string) => ({ id: 'item-1', board: 'delivery', stages: [stage], metadata: {} }) as never;
+    const get = vi.spyOn(workItems, 'get').mockResolvedValue(card('make'));
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+    requestContext.set('controller', {
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      getState: () => ({ factoryProjectId: binding.factoryProjectId }),
+    });
+    const tools = await (
+      config.extraTools as (args: { requestContext: RequestContext }) => Promise<Record<string, any>>
+    )({
+      requestContext,
+    });
+
+    await expect(tools.deploy_preview.execute({}, { requestContext })).rejects.toThrow(
+      'Make does not grant deploy_preview; only QA may call it.',
+    );
+    expect(deploy).not.toHaveBeenCalled();
+
+    get.mockResolvedValue(card('qa'));
+    binding.role = 'review';
+    await expect(tools.deploy_preview.execute({}, { requestContext })).resolves.toEqual({
+      url: 'https://preview.example',
+    });
+  });
+
   describe('configured tools', () => {
     type ExtraTools = (args: { requestContext: RequestContext }) => Promise<Record<string, any>>;
 

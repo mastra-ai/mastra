@@ -216,11 +216,17 @@ import { observeSessionFirstMessage } from './session/first-message-capture.js';
 import { liveSessionsTouchingTheFeed } from './session/live-sessions.js';
 import type { LiveSessions } from './session/live-sessions.js';
 import { hasResolvedOrg } from './session/org-seed.js';
+import { guardPhaseTools } from './session/phase-tool-guard.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
-import { phaseToolRefusal, recordChangeRequestAuthor, recordRunRepositoryChoice } from './session/self-review-gate.js';
+import {
+  phaseGrantRefusal,
+  phaseToolRefusal,
+  recordChangeRequestAuthor,
+  recordRunRepositoryChoice,
+} from './session/self-review-gate.js';
 import { registerSessionHydration } from './session/session-hydration.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
 import { createSessionActivityMiddleware, SessionUnloader } from './session/session-unloader.js';
@@ -2515,7 +2521,11 @@ export class MastraFactory {
               }
             }
           }
-          return tools;
+          // Every tool, whichever source gave it, is refused outside the phases that grant it.
+          const grants = workItemsStorage;
+          return grants
+            ? guardPhaseTools(tools, tool => phaseGrantRefusal({ requestContext, workItems: grants, boards, tool }))
+            : tools;
         },
         postToolObserver: async (toolContext: IntegrationPostToolContext) => {
           const requestContext = (toolContext.context as { requestContext?: RequestContext } | undefined)
