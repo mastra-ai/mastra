@@ -14,8 +14,8 @@ import type { NotificationRecord } from './types';
  * A canceled run is left delivered. A user Stop can't be told apart from other
  * aborts (shutdown, lease loss), and a Stop must not start a new run. The
  * saved signal stays in the thread for the next turn.
- * The retry reuses the original signal ID (kept in `deliveredSignalId`), so the
- * thread still holds a single copy of the signal.
+ * The retry sends a new signal, so a same-key update made while the record was
+ * queued reaches the model; the copy saved by the failed wake stays in the thread.
  *
  * Only a `wake` carries the run's output. A signal that joined an active run or
  * was acknowledged by a remote owner (`deliver`) can't be observed here.
@@ -49,14 +49,31 @@ export function requeueNotificationIfWakeFails({
     if (current?.status !== 'delivered' || current.deliveredSignalId !== signalId) return;
 
     const now = new Date();
+    const failure = resolveDeliveryFailureUpdate(current);
+    const lastDeliveryError = output.error?.message ?? 'Woken run failed before the model read the notification';
+    if (failure.status === 'failed') {
+      // Out of attempts. Record the attempt but leave the status alone: this
+      // write isn't conditional, and an inbox read that lands after the check
+      // above must stay `seen` rather than be overwritten with `failed`.
+      await storage.updateNotification({
+        id: current.id,
+        threadId: current.threadId,
+        deliveryAttempts: failure.deliveryAttempts,
+        lastDeliveryAttemptAt: now,
+        lastDeliveryError,
+      });
+      return;
+    }
+    // A concurrent inbox read can still be overwritten here; the cost is one
+    // redundant resend of a notification the agent already read.
     await storage.updateNotification({
       id: current.id,
       threadId: current.threadId,
       status: 'pending',
       deliverAt: now,
-      ...resolveDeliveryFailureUpdate(current),
+      ...failure,
       lastDeliveryAttemptAt: now,
-      lastDeliveryError: output.error?.message ?? 'Woken run failed before the model read the notification',
+      lastDeliveryError,
     });
     await mastra?.__ensureNotificationDispatchReady();
   })().catch(error => {

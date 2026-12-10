@@ -230,17 +230,15 @@ async function sendNotificationRecord({
   if (current.priority === 'high' && current.summarySignalId && threadState === 'active') return null;
 
   // A pending record that already has a signal ID was put back in the queue
-  // because the run it woke failed before the model read it. Resend the same
-  // signal so the thread keeps a single copy of it.
-  const signal = createNotificationSignal(
-    {
-      ...current,
-      status: 'delivered',
-      deliveredAt: now,
-      lastDeliveryAttemptAt: now,
-    },
-    current.deliveredSignalId,
-  );
+  // because the run it woke failed before the model read it. Send a new signal
+  // rather than reusing that ID: a same-key update may have replaced the
+  // summary while it was queued, and reusing the ID would keep the old text.
+  const signal = createNotificationSignal({
+    ...current,
+    status: 'delivered',
+    deliveredAt: now,
+    lastDeliveryAttemptAt: now,
+  });
   const { streamOptions, hold } = await resolveDeliveryTimeDecision(agent, {
     record: current,
     threadState,
