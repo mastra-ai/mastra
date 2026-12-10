@@ -30,6 +30,10 @@ let mock: LLMock;
 let stops: Array<() => Promise<void> | void>;
 /** Model-written, so unique to each run as it is on a real server. */
 let TOOL_CALL_ID: string;
+/** Tool calls that have reached the pre-tool gate, whether or not it has let them through. */
+let callsAtGate: number;
+/** Tool calls the gate has finished with: let through, or refused. */
+let callsPastGate: number;
 
 beforeEach(async () => {
   directory = mkdtempSync(path.join(tmpdir(), 'factory-checkout-hold-'));
@@ -41,6 +45,8 @@ beforeEach(async () => {
   vi.stubEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB', '1');
   vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
   stops = [];
+  callsAtGate = 0;
+  callsPastGate = 0;
   TOOL_CALL_ID = `call_${randomUUID().replaceAll('-', '')}`;
   setCredentialStoreProvider(
     () => ({
@@ -96,7 +102,15 @@ describe('scenario: a tool call approved while the session checkout is being reb
       // The session asks a person before the tool runs, as a gated Factory tool does.
       initialState: { yolo: false },
       inputProcessors: [new FactoryCheckoutHoldProcessor()],
-      preToolGate: holdToolCallForCheckout,
+      // Factory passes `holdToolCallForCheckout` itself; the count only lets a test see a call arrive.
+      preToolGate: async toolCall => {
+        callsAtGate += 1;
+        try {
+          await holdToolCallForCheckout(toolCall);
+        } finally {
+          callsPastGate += 1;
+        }
+      },
       extraTools: {
         commit_work: createTool({
           id: 'commit_work',
@@ -111,14 +125,28 @@ describe('scenario: a tool call approved while the session checkout is being reb
         }),
       },
     });
+    const sessions: Array<{ thread: { detachFromCurrent(): void } }> = [];
     let stopped = false;
+    /** What a server going away does: its sessions let go of their threads, leaving suspended runs stored. */
     const stop = async () => {
       if (stopped) return;
       stopped = true;
-      await code.controller.shutdown?.();
+      for (const session of sessions) session.thread.detachFromCurrent();
+      await code.controller.destroy();
     };
     stops.push(stop);
-    return { code, stop };
+    const openSession = async (sessionId: string) => {
+      const session = await code.controller.createSession({
+        id: sessionId,
+        resourceId: sessionId,
+        threadId: sessionId,
+        ownerId: OWNER,
+        requestContext: ownerContext(),
+      });
+      sessions.push(session);
+      return session;
+    };
+    return { openSession, stop };
   }
 
   async function sessionWaitingForApproval(sessionId: string, committedOn: string[], checkout: { head: string }) {
@@ -128,13 +156,7 @@ describe('scenario: a tool call approved while the session checkout is being reb
     );
     mock.onMessage(/.*/, { content: 'Committed.' });
     const server = await factoryServer(committedOn, checkout);
-    const session = await server.code.controller.createSession({
-      id: sessionId,
-      resourceId: sessionId,
-      threadId: sessionId,
-      ownerId: OWNER,
-      requestContext: ownerContext(),
-    });
+    const session = await server.openSession(sessionId);
     const errors: string[] = [];
     session.subscribe(event => {
       if (event.type === 'error') errors.push(event.error.message);
@@ -192,9 +214,8 @@ describe('scenario: a tool call approved while the session checkout is being reb
       requestContext: ownerContext(),
     });
     expect(answered).toMatchObject({ accepted: true });
-    // The approval is taken and the run is on its way to the tool.
-    await vi.waitFor(() => expect(session.approval.list()).toEqual([]));
-    await new Promise(resolve => setTimeout(resolve, 1_000));
+    // The call has reached the tool and is held there.
+    await vi.waitFor(() => expect(callsAtGate).toBe(1), { timeout: 30_000 });
     expect(committedOn).toEqual([]);
 
     rebase.finish();
@@ -202,6 +223,27 @@ describe('scenario: a tool call approved while the session checkout is being reb
     await vi.waitFor(() => expect(committedOn).toEqual(['rebased']), { timeout: 30_000 });
     await runFinished(session, requestsBefore);
     expect(errors).toEqual([]);
+  });
+
+  // Technical: the held call must end with the run. Left waiting, it would run the tool when the
+  // hold is given back, after the person stopped the run.
+  it('never runs an approved tool whose run was stopped while it waited for the rebase', async () => {
+    const sessionId = randomUUID();
+    const checkout = { head: 'before-rebase' };
+    const committedOn: string[] = [];
+    const { session } = await sessionWaitingForApproval(sessionId, committedOn, checkout);
+    const rebase = rebaseInProgress(sessionId, checkout);
+    session.respondToToolApproval({ decision: 'approve', toolCallId: TOOL_CALL_ID, requestContext: ownerContext() });
+    await vi.waitFor(() => expect(callsAtGate).toBe(1), { timeout: 30_000 });
+
+    await session.abort();
+    rebase.finish();
+
+    // The gate is done with the call; a tool it let through would run in the next turn of the loop.
+    await vi.waitFor(() => expect(callsPastGate).toBe(1), { timeout: 30_000 });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(committedOn).toEqual([]);
+    expect(session.run.isRunning()).toBe(false);
   });
 
   it('runs an approved tool at once when no rebase is in progress', async () => {
@@ -220,8 +262,6 @@ describe('scenario: a tool call approved while the session checkout is being reb
 
   // Technical: after a restart nothing is parked in memory; the approval resumes the stored
   // suspended run by its id, again straight into the tool.
-  // Kept last: this server stops with its run still waiting, which leaves run state behind in
-  // this process, as a real restart does not.
   it('holds a stored tool call approved after the server restarted', async () => {
     const sessionId = randomUUID();
     const checkout = { head: 'before-rebase' };
@@ -229,14 +269,8 @@ describe('scenario: a tool call approved while the session checkout is being reb
     const first = await sessionWaitingForApproval(sessionId, committedOn, checkout);
     await first.stop();
 
-    const { code } = await factoryServer(committedOn, checkout);
-    const session = await code.controller.createSession({
-      id: sessionId,
-      resourceId: sessionId,
-      threadId: sessionId,
-      ownerId: OWNER,
-      requestContext: ownerContext(),
-    });
+    const { openSession } = await factoryServer(committedOn, checkout);
+    const session = await openSession(sessionId);
     expect(session.approval.list()).toEqual([]);
     await expect(session.hasPersistedToolApproval(TOOL_CALL_ID)).resolves.toBe(true);
     const rebase = rebaseInProgress(sessionId, checkout);
@@ -246,7 +280,7 @@ describe('scenario: a tool call approved while the session checkout is being reb
       approved: true,
       requestContext: ownerContext(),
     });
-    await new Promise(resolve => setTimeout(resolve, 1_000));
+    await vi.waitFor(() => expect(callsAtGate).toBe(1), { timeout: 30_000 });
     expect(committedOn).toEqual([]);
 
     rebase.finish();

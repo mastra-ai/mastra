@@ -36,10 +36,27 @@ export function acquireCheckoutHold(sessionId: string): (() => void) | null {
   };
 }
 
-/** Resolves once nothing holds the session's checkout; at once when nothing does. */
-export async function waitForCheckoutHold(sessionId: string): Promise<void> {
+/**
+ * Resolves once nothing holds the session's checkout; at once when nothing does.
+ * With an `abortSignal` it also stops waiting as soon as the signal aborts, and
+ * the caller must then check the signal: the checkout may still be held.
+ */
+export async function waitForCheckoutHold(sessionId: string, abortSignal?: AbortSignal): Promise<void> {
   // A second operation may take the hold as the first gives it back.
-  for (let held = holds.get(sessionId); held; held = holds.get(sessionId)) await held;
+  for (let held = holds.get(sessionId); held; held = holds.get(sessionId)) {
+    if (!abortSignal) {
+      await held;
+      continue;
+    }
+    if (abortSignal.aborted) return;
+    let onAbort!: () => void;
+    const aborted = new Promise<void>(resolve => {
+      onAbort = resolve;
+    });
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+    await Promise.race([held, aborted]);
+    abortSignal.removeEventListener('abort', onAbort);
+  }
 }
 
 function sessionIdFromContext(requestContext: RequestContext | undefined): string | null {
@@ -59,7 +76,8 @@ export class FactoryCheckoutHoldProcessor implements Processor<typeof HOLD_ID> {
 
   async processInputStep(args: ProcessInputStepArgs): Promise<undefined> {
     const sessionId = sessionIdFromContext(args.requestContext);
-    if (sessionId) await waitForCheckoutHold(sessionId);
+    // A stopped run stops waiting; its model call is then cancelled by the same signal.
+    if (sessionId) await waitForCheckoutHold(sessionId, args.abortSignal);
     return undefined;
   }
 }
@@ -68,8 +86,19 @@ export class FactoryCheckoutHoldProcessor implements Processor<typeof HOLD_ID> {
  * Keeps a tool call off a checkout that is being rewritten. Approving a tool
  * call a run stopped on resumes the run at that tool, with no model call
  * first, so the hold has to be checked here as well as before each step.
+ *
+ * A run stopped while its call waits here must not run the tool once the hold
+ * is given back, so the call is refused instead.
  */
 export async function holdToolCallForCheckout({ context }: { context: unknown }): Promise<void> {
-  const sessionId = sessionIdFromContext((context as { requestContext?: RequestContext } | undefined)?.requestContext);
-  if (sessionId) await waitForCheckoutHold(sessionId);
+  const { requestContext, abortSignal } = (context ?? {}) as {
+    requestContext?: RequestContext;
+    abortSignal?: AbortSignal;
+  };
+  const sessionId = sessionIdFromContext(requestContext);
+  if (!sessionId || !holds.has(sessionId)) return;
+  await waitForCheckoutHold(sessionId, abortSignal);
+  if (abortSignal?.aborted) {
+    throw new Error('The run was stopped while the session checkout was being updated, so this tool call did not run.');
+  }
 }
