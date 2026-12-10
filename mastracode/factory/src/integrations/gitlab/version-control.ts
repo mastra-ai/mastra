@@ -148,11 +148,13 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     for (;;) {
       const current = await context.api.getMergeRequest(input.sourceId, mergeRequestIid, {
         includeRebaseInProgress: true,
+        includeDivergedCommitsCount: true,
       });
       if (!current.rebase_in_progress) {
         // A moved head is the proof of a rebase; `merge_error` can be left over from an earlier attempt.
-        // An unmoved head is fine only when GitLab no longer asks for a rebase.
-        if (current.sha !== before.sha || current.detailed_merge_status !== 'need_rebase') {
+        // An unmoved head is fine only when GitLab counts no commits between the branch and its target:
+        // a status other than `need_rebase` proves nothing, since a failed rebase leaves `conflict` too.
+        if (current.sha !== before.sha || current.diverged_commits_count === 0) {
           return { previousHeadSha: before.sha, headSha: current.sha };
         }
         throw new Error(
@@ -459,7 +461,13 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         await new Promise(resolve => setTimeout(resolve, 250 * attempt));
       }
     }
-    return { id: String(status.id), name: status.name, headSha: status.sha, status: input.status, url: status.target_url };
+    return {
+      id: String(status.id),
+      name: status.name,
+      headSha: status.sha,
+      status: input.status,
+      url: status.target_url,
+    };
   };
 
   const listRequestedReviewers: VersionControl['listRequestedReviewers'] = async input => {

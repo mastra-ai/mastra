@@ -105,6 +105,7 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
         sha: remoteHead(),
         merge_status: 'can_be_merged',
         detailed_merge_status: behind ? 'need_rebase' : 'mergeable',
+        diverged_commits_count: Number(git(origin, 'rev-list', '--count', `refs/heads/${BRANCH}..refs/heads/main`)),
         rebase_in_progress: false,
         merge_error: mergeError,
         created_at: '2026-12-01T00:00:00Z',

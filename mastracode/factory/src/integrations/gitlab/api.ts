@@ -105,6 +105,8 @@ export interface GitLabMergeRequest {
   rebase_in_progress?: boolean;
   /** Why the last merge or rebase failed, when it did. */
   merge_error?: string | null;
+  /** Present only when the request asked for it; how many commits the source branch is behind its target. */
+  diverged_commits_count?: number;
   draft?: boolean;
   work_in_progress?: boolean;
   merged_at?: string | null;
@@ -336,12 +338,16 @@ export class GitLabApiClient {
   async getMergeRequest(
     projectId: string,
     mergeRequestIid: number,
-    options: { includeRebaseInProgress?: boolean } = {},
+    options: { includeRebaseInProgress?: boolean; includeDivergedCommitsCount?: boolean } = {},
   ): Promise<GitLabMergeRequest> {
+    const query = {
+      ...(options.includeRebaseInProgress ? { include_rebase_in_progress: 'true' } : {}),
+      ...(options.includeDivergedCommitsCount ? { include_diverged_commits_count: 'true' } : {}),
+    };
     return this.#request<GitLabMergeRequest>(
       'GET',
       `/api/v4/projects/${encodeURIComponent(projectId)}/merge_requests/${mergeRequestIid}`,
-      options.includeRebaseInProgress ? { query: { include_rebase_in_progress: 'true' } } : {},
+      Object.keys(query).length > 0 ? { query } : {},
     );
   }
 
