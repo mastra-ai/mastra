@@ -114,6 +114,8 @@ Start your Express server:
 npm run start
 ```
 
+The boilerplate's `start` script loads your API key from `.env`. If you use your own Express app, load `.env` when the server starts, for example with `tsx --env-file-if-exists=.env src/index.ts` or Node's `--env-file` flag. Otherwise the agent fails with a missing API key error.
+
 In a separate terminal window, use `curl` to ask the weather agent:
 
 ```bash
