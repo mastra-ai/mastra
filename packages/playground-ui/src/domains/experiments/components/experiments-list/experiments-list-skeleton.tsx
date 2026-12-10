@@ -7,17 +7,9 @@ export type ExperimentsListSkeletonProps = Pick<ExperimentsListProps, 'sort' | '
 
 const CENTERED = { align: 'center' } as const;
 
-/** The header's columns: what ran and its status, the centered figures, then the date and the row actions. */
+/** What ran and its status, then the centered figures. */
 function loadingColumns(showUsage: boolean) {
-  const figures = [
-    CENTERED,
-    CENTERED,
-    CENTERED,
-    CENTERED,
-    ...(showUsage ? [CENTERED, CENTERED, CENTERED] : []),
-    CENTERED,
-  ];
-  return [{}, {}, {}, {}, {}, ...figures, {}, {}];
+  return [{}, {}, {}, {}, {}, ...Array.from({ length: showUsage ? 8 : 5 }, () => CENTERED)];
 }
 
 /** The list's place while the host loads the first page: the real header over loading rows. */

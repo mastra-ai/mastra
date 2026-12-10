@@ -1,15 +1,17 @@
 import { PROMPTS_LIST_COLUMNS } from './prompts-list-columns';
-import { DataListSkeleton } from '@/ds/components/DataList';
+import { PromptsListHeader } from './prompts-list-header';
+import type { PromptsListHeaderProps } from './prompts-list-header';
+import { DataList } from '@/ds/components/DataList';
 
-const HEADERS = [
-  'Name',
-  'Description',
-  { label: 'Has Draft', align: 'center' },
-  { label: 'Is Published', align: 'center' },
-  'Updated',
-] as const;
+const CENTERED = { align: 'center' } as const;
+const LOADING_COLUMNS = [{}, {}, CENTERED, CENTERED];
 
-/** The list's place while the host loads the first page: the same columns and labels over loading rows. */
-export function PromptsListSkeleton() {
-  return <DataListSkeleton label="Loading prompt blocks" columns={PROMPTS_LIST_COLUMNS} headers={HEADERS} />;
+/** The list's place while the host loads the first page: the real header over loading rows. */
+export function PromptsListSkeleton({ updatedSort, onSortChange }: PromptsListHeaderProps) {
+  return (
+    <DataList columns={PROMPTS_LIST_COLUMNS}>
+      <PromptsListHeader updatedSort={updatedSort} onSortChange={onSortChange} />
+      <DataList.LoadingRows label="Loading prompt blocks" columns={LOADING_COLUMNS} />
+    </DataList>
+  );
 }

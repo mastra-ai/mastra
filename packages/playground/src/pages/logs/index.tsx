@@ -226,7 +226,9 @@ export default function LogsPage() {
 
 /** The list, or its skeleton while the first page loads. */
 function LogsList({ isLoading, ...list }: LogsListViewProps & { isLoading: boolean }) {
-  if (isLoading) return <LogsListView.Skeleton />;
+  if (isLoading) {
+    return <LogsListView.Skeleton timestampSort={list.timestampSort} onSortChange={list.onSortChange} />;
+  }
   return <LogsListView {...list} />;
 }
 

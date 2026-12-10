@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react';
 import { DatasetItemCells } from './dataset-item-cells';
-import { COLUMNS, datasetItemsGridColumns } from './dataset-items-columns';
-import type { DatasetItemsSortKey } from './dataset-items-columns';
+import { datasetItemsGridColumns } from './dataset-items-columns';
 import { useDatasetItemsContext } from './dataset-items-context';
+import { DatasetItemsHeaderCells } from './dataset-items-header-cells';
+import type { DatasetItemsHeaderCellsProps } from './dataset-items-header-cells';
 import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
-import type { ListSort } from '@/lib/sort/sort-by';
 
-export interface DatasetItemsListProps {
+export interface DatasetItemsListProps extends DatasetItemsHeaderCellsProps {
   /** Older versions are read-only: their rows get no checkbox. */
   selectable: boolean;
   onItemClick: (itemId: string) => void;
@@ -14,9 +14,6 @@ export interface DatasetItemsListProps {
   featuredItemId?: string;
   /** When false, arrow/page keyboard navigation only moves focus without opening the item. Defaults to true. */
   selectOnNavigate?: boolean;
-  /** Server-side sort; the Created header sorts when `onSortChange` is given. */
-  sort?: ListSort<DatasetItemsSortKey>;
-  onSortChange?: (direction: 'asc' | 'desc', key: DatasetItemsSortKey) => void;
   /** Under the rows: `DatasetItems.NoMatch`, `DatasetItems.NextPage` or `DatasetItems.LoadingMore`. */
   children?: ReactNode;
 }
@@ -48,20 +45,7 @@ export function DatasetItemsList({
   const isAllSelected = items.length > 0 && selection.selectedCount === items.length;
   const isIndeterminate = selection.selectedCount > 0 && selection.selectedCount < items.length;
 
-  const topCells = COLUMNS.map(column =>
-    column.sortKey && onSortChange ? (
-      <DataList.SortableTopCell
-        key={column.name}
-        sortKey={column.sortKey}
-        sort={sort?.key === column.sortKey ? sort.direction : undefined}
-        onSortChange={onSortChange}
-      >
-        {column.label}
-      </DataList.SortableTopCell>
-    ) : (
-      <DataList.TopCell key={column.name}>{column.label}</DataList.TopCell>
-    ),
-  );
+  const topCells = <DatasetItemsHeaderCells sort={sort} onSortChange={onSortChange} />;
 
   return (
     <DataList columns={datasetItemsGridColumns(selectable)} scrollRef={containerRef} fit="container">

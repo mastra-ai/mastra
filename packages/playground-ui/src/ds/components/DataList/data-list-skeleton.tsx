@@ -23,7 +23,10 @@ export type DataListLoadingRowsProps = {
   /** Announced while loading, e.g. "Loading agents". */
   label?: string;
   rows?: number;
-  /** One entry per column when some are centered or right-aligned. Without it, every column of the list loads from the start. */
+  /**
+   * Where each column's values sit, in order, when some are centered or right-aligned. Columns left out start at the
+   * start. The list gives the column count, except in one written with `repeat()`: pass an entry per column there.
+   */
   columns?: readonly DataListLoadingColumn[];
 };
 
@@ -39,7 +42,7 @@ export type DataListLoadingRowsProps = {
  */
 export function DataListLoadingRows({ label = 'Loading', rows = LOADING_ROWS, columns }: DataListLoadingRowsProps) {
   const listColumnCount = useDataListColumnCount();
-  const cells: readonly DataListLoadingColumn[] = columns ?? Array.from({ length: listColumnCount }, () => ({}));
+  const columnCount = Math.max(listColumnCount, columns?.length ?? 0);
 
   return (
     <div role="status" aria-label={label} data-slot="data-list-loading-rows" className="contents">
@@ -49,9 +52,9 @@ export function DataListLoadingRows({ label = 'Loading', rows = LOADING_ROWS, co
           aria-hidden
           className={cn('data-list-cells grid grid-cols-subgrid gap-4 px-3', ...dataListRowOuterStyles)}
         >
-          {cells.map(({ align }, colIdx) => (
+          {Array.from({ length: columnCount }, (_, colIdx) => (
             <DataListCell key={colIdx}>
-              <SkeletonCell row={rowIdx} column={colIdx} align={align} />
+              <SkeletonCell row={rowIdx} column={colIdx} align={columns?.[colIdx]?.align} />
             </DataListCell>
           ))}
         </div>
@@ -114,11 +117,7 @@ export function DataListSkeleton({
             </DataListTopCell>
           ))}
         </DataListTop>
-        <DataListLoadingRows
-          label={label}
-          rows={numberOfRows}
-          columns={labels && columnParts.map((_, i) => ({ align: labels[i]?.align }))}
-        />
+        <DataListLoadingRows label={label} rows={numberOfRows} columns={labels} />
       </DataListRoot>
     </div>
   );

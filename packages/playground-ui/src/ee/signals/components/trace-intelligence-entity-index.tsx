@@ -8,6 +8,7 @@ import { TraceIntelligenceExplainer } from '../trace-intelligence-explainer';
 import { useTraceIntelligence } from '../use-trace-intelligence';
 import { EntityIndexCompactGrid } from './entity-index-compact-grid';
 import { EntityIndexList } from './entity-index-list';
+import { EntityIndexListSkeleton } from './entity-index-list-skeleton';
 import { filterAndSortEntities } from './entity-index-model';
 import type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from './entity-index-model';
 import { PermissionDenied } from '@/domains/auth/components/permission-denied';
@@ -145,19 +146,20 @@ export function TraceIntelligenceEntityIndex({
     <EntityIndexList
       entities={entities}
       hasSearch={hasSearch}
-      isLoading={entitiesQuery.isPending}
       getEntityHref={getEntityHref}
       LinkComponent={LinkComponent}
     />
   );
-  if (!entitiesQuery.isPending && entitiesQuery.data.entities.length === 0 && !hasSearch) {
+  if (entitiesQuery.isPending) {
+    body = <EntityIndexListSkeleton />;
+  } else if (sourceEntities.length === 0 && !hasSearch) {
     body = (
       <EmptyState
         titleSlot="No Trace Intelligence agents yet"
         descriptionSlot="Agents appear after Trace Intelligence begins collecting generated signal data."
       />
     );
-  } else if (!entitiesQuery.isPending && view === 'compact') {
+  } else if (view === 'compact') {
     body = (
       <EntityIndexCompactGrid
         entities={entities}

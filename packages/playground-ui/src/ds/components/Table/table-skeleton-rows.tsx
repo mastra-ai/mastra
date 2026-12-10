@@ -9,7 +9,7 @@ export type TableSkeletonColumn = Pick<ComponentProps<typeof Cell>, 'align' | 'c
 
 export interface TableSkeletonRowsProps {
   /** How many columns the loaded table has, or one entry per column when some are aligned or hidden. */
-  columns: number | TableSkeletonColumn[];
+  columns: number | readonly TableSkeletonColumn[];
   /** Placeholder rows; pass the page size when the table is paginated. */
   rows?: number;
 }
@@ -26,7 +26,7 @@ export interface TableSkeletonRowsProps {
  * ```
  */
 export function TableSkeletonRows({ columns, rows = LOADING_ROWS }: TableSkeletonRowsProps) {
-  const cells: TableSkeletonColumn[] =
+  const cells: readonly TableSkeletonColumn[] =
     typeof columns === 'number' ? Array.from({ length: columns }, () => ({})) : columns;
 
   return Array.from({ length: rows }, (_, row) => (

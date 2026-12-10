@@ -13,6 +13,7 @@ import { ToolIconMap } from '@/domains/tools/components/ToolIcon';
 
 const COLUMNS = 'auto minmax(0, 1fr) auto';
 const COLUMNS_WITH_TASKS = 'auto minmax(0, 1fr) auto auto';
+const LOADING_COLUMNS = [{}, {}, { align: 'center' }] as const;
 
 const TOOL_TYPE_LABELS = { tool: 'Tool', agent: 'Agent', workflow: 'Workflow' } as const;
 
@@ -131,10 +132,7 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
         ) : null}
 
         {isLoading ? (
-          <DataList.LoadingRows
-            label="Loading tools"
-            columns={[{}, {}, { align: 'center' }, ...(showTasks ? [{}] : [])]}
-          />
+          <DataList.LoadingRows label="Loading tools" columns={LOADING_COLUMNS} />
         ) : (
           filteredTools.map((tool, index) => (
             <DataList.RowLink
