@@ -10,7 +10,6 @@ import { elapsedLabel } from './session-layout';
 import { Hypnogram, HypnogramAxis, HypnogramLaneLabels, HypnogramPlot } from '@/ds/components/Hypnogram';
 import type { HypnogramSegment } from '@/ds/components/Hypnogram';
 import { Txt } from '@/ds/components/Txt';
-import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 import { formatClock, formatDate } from '@/utils/date-format';
 
@@ -157,7 +156,6 @@ export function MovesGraph({
               />
             );
           }}
-          className={focusRing}
         />
         {ticks.length > 0 ? <HypnogramAxis ticks={ticks} /> : null}
       </Hypnogram>
