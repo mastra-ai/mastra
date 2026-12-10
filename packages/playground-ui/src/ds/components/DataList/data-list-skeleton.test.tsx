@@ -12,10 +12,15 @@ describe('DataListSkeleton', () => {
     expect(top?.children).toHaveLength(4);
   });
 
-  it('renders one header cell per track of a repeated template', () => {
-    const { container } = render(<DataListSkeleton columns="auto repeat(2, minmax(0, 1fr) auto)" />);
-    const top = container.querySelector('.data-list-top');
-    expect(top?.children).toHaveLength(5);
+  it.each([
+    ['auto repeat(2, minmax(0, 1fr) auto)', 5],
+    ['repeat(2, minmax(0, calc(100% - (2rem + 1px))))', 2],
+    ['[start] auto [content-start wide] 1fr [end]', 2],
+    ['repeat(2, [name] auto [value] 1fr)', 4],
+    ['auto repeat(auto-fill, minmax(8rem, 1fr))', 2],
+  ])('renders one header cell per track of %s', (columns, tracks) => {
+    const { container } = render(<DataListSkeleton columns={columns} />);
+    expect(container.querySelector('.data-list-top')?.children).toHaveLength(tracks);
   });
 
   it('shows the column labels it is given while the rows load', () => {

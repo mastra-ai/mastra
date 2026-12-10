@@ -150,8 +150,8 @@ export function splitColumns(columns: string): string[] {
   let depth = 0;
   let current = '';
   for (const char of columns) {
-    if (char === '(') depth++;
-    if (char === ')') depth--;
+    if (char === '(' || char === '[') depth++;
+    if (char === ')' || char === ']') depth--;
     if (/\s/.test(char) && depth === 0) {
       if (current) parts.push(current);
       current = '';
@@ -164,13 +164,17 @@ export function splitColumns(columns: string): string[] {
 }
 
 /**
- * The template's columns, with `repeat(3, auto)` written out. `auto-fill` and `auto-fit` depend on the list's width,
- * so they count as one.
+ * The template's columns, with `repeat(3, auto)` written out and line names (`[start]`) left out. `auto-fill` and
+ * `auto-fit` depend on the list's width, so they count as one.
  */
 export function expandColumns(columns: string): string[] {
-  const expanded = columns.replace(
-    /repeat\(\s*(\d+)\s*,((?:[^()]|\([^()]*\))*)\)/g,
-    (_, count: string, tracks: string) => Array.from({ length: Number(count) }, () => tracks.trim()).join(' '),
-  );
-  return splitColumns(expanded);
+  return splitColumns(columns).flatMap(part => {
+    if (part.startsWith('[')) return [];
+    if (!part.startsWith('repeat(')) return [part];
+    const comma = part.indexOf(',');
+    const count = Number(part.slice('repeat('.length, comma));
+    if (!Number.isInteger(count)) return [part];
+    const tracks = expandColumns(part.slice(comma + 1, -1));
+    return Array.from({ length: count }, () => tracks).flat();
+  });
 }
