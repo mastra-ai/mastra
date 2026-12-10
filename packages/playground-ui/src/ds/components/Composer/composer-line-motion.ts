@@ -206,10 +206,12 @@ export function morphComposerLine(root: HTMLElement, apply: () => void, running:
   }
 
   // Leaving, it hides at once: faded out where it stood, it would sit under the controls that close up over it.
+  // Arriving, it fades in only as the input lands, so the input never slides across it while it shows.
   for (const [detail, to] of last.details) {
     const from = first.details.get(detail);
     if (!from || !to.shown || from.opacity === to.opacity) continue;
-    animations.push(detail.animate({ opacity: [from.opacity, to.opacity] }, timing));
+    const opacity = [from.opacity, from.opacity, to.opacity];
+    animations.push(detail.animate({ opacity, offset: [0, 0.9, 1] }, timing));
   }
 
   for (const [element, to] of last.lineHidden) {
