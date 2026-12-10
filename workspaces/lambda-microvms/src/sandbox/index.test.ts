@@ -1549,6 +1549,17 @@ describe('LambdaMicrovmSandbox configuration', () => {
     await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
   });
 
+  it('gives up a workspace mount after a volume check refused the list for overlapping it', async () => {
+    let list: { fileSystemId: string; mountPath: string }[] = [];
+    const sandbox = make({ volumes: async () => list });
+    sandbox.mounts.add({ '/data': s3Fs() });
+    await sandbox._start();
+    list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
+    await expect(sandbox.refreshVolumes()).rejects.toThrow('overlaps the workspace mount at /data');
+    await sandbox.unmount('/data');
+    expect(sandbox.mounts.entries.has('/data')).toBe(false);
+  });
+
   it('refuses to unmount an applied volume, even where a workspace mount entry was added at its path', async () => {
     let list: { fileSystemId: string; mountPath: string }[] = [];
     const sandbox = make({ volumes: async () => list });
