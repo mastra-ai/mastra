@@ -1,5 +1,6 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
 
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
@@ -9,6 +10,7 @@ import { InMemoryNotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
 import { RequestContext } from '../../request-context';
 import { MastraCompositeStore } from '../../storage/base';
+import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable';
 import { createSignal } from '../signals';
@@ -530,12 +532,38 @@ describe('Agent signals: state and notification signals', () => {
       const storage = new MastraCompositeStore({ id: 'wake-failure-storage', domains: { notifications } });
       const memory = new MockMemory();
       const prompts: string[] = [];
+      const toolCalls: string[] = [];
       const model = {
         failing: true,
         hanging: false,
+        // First call finishes a step by calling `recordVerdict`; later calls fail.
+        toolCallThenFail: false,
+        // When set, a failing call waits for this before throwing.
+        failGate: undefined as Promise<void> | undefined,
         model: new MockLanguageModelV2({
           doStream: async ({ prompt, abortSignal }: { prompt: unknown; abortSignal?: AbortSignal }) => {
             prompts.push(JSON.stringify(prompt));
+            if (model.toolCallThenFail && prompts.length === 1) {
+              return {
+                rawCall: { rawPrompt: null, rawSettings: {} },
+                warnings: [],
+                stream: convertArrayToReadableStream([
+                  { type: 'stream-start', warnings: [] },
+                  {
+                    type: 'tool-call',
+                    toolCallId: 'call-1',
+                    toolName: 'recordVerdict',
+                    input: JSON.stringify({ verdict: 'approved' }),
+                  },
+                  {
+                    type: 'finish',
+                    finishReason: 'tool-calls',
+                    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+                  },
+                ]),
+              };
+            }
+            if (model.toolCallThenFail) throw new Error('provider unavailable');
             if (model.hanging) {
               // Never produces a step; ends only when the run is aborted.
               return {
@@ -553,7 +581,10 @@ describe('Agent signals: state and notification signals', () => {
                 }),
               };
             }
-            if (model.failing) throw new Error('provider unavailable');
+            if (model.failing) {
+              await model.failGate;
+              throw new Error('provider unavailable');
+            }
             return {
               rawCall: { rawPrompt: null, rawSettings: {} },
               warnings: [],
@@ -575,6 +606,17 @@ describe('Agent signals: state and notification signals', () => {
         model: model.model,
         memory,
         maxRetries: 0,
+        tools: {
+          recordVerdict: createTool({
+            id: 'recordVerdict',
+            description: 'Record a review verdict',
+            inputSchema: z.object({ verdict: z.string() }),
+            execute: async ({ verdict }) => {
+              toolCalls.push(verdict);
+              return { recorded: true };
+            },
+          }),
+        },
         notifications: {
           deliveryPolicy: {
             decide: () => ({
@@ -590,7 +632,7 @@ describe('Agent signals: state and notification signals', () => {
         const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
         return messages.filter(message => message.id === signalId);
       };
-      return { notifications, memory, prompts, model, agent, mastra, getRecord, signalMessages };
+      return { notifications, memory, prompts, toolCalls, model, agent, mastra, getRecord, signalMessages };
     }
 
     it('puts an immediately delivered notification back in the queue and delivers it on retry', async () => {
@@ -728,6 +770,85 @@ describe('Agent signals: state and notification signals', () => {
       await new Promise(resolve => setTimeout(resolve, 50));
       expect(prompts).toHaveLength(1);
       await expect(signalMessages(result.signal!.id)).resolves.toHaveLength(1);
+    });
+
+    it('does not redeliver a notification after the model finished a step on it', async () => {
+      const { notifications, prompts, toolCalls, model, agent, mastra, getRecord, signalMessages } = setup();
+      model.failing = false;
+      model.toolCallThenFail = true;
+
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'review', priority: 'urgent', summary },
+        { resourceId, threadId },
+      );
+      const accepted = (await result.accepted) as {
+        action: string;
+        output: { status: string; _waitUntilFinished: () => Promise<void> };
+      };
+      expect(accepted.action).toBe('wake');
+      await accepted.output._waitUntilFinished();
+      // The first step called the tool; the next model call failed.
+      expect(accepted.output.status).toBe('failed');
+      expect(toolCalls).toEqual(['approved']);
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      // The model already acted on the notification, so a retry would repeat the tool call.
+      await expect(getRecord(result.record.id)).resolves.toMatchObject({
+        status: 'delivered',
+        deliveredSignalId: result.signal!.id,
+        deliveryAttempts: 0,
+      });
+      const dispatch = await dispatchDueNotifications({
+        mastra,
+        storage: notifications,
+        now: new Date(Date.now() + 60_000),
+      });
+      expect(dispatch.delivered).toHaveLength(0);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(prompts).toHaveLength(2);
+      expect(toolCalls).toEqual(['approved']);
+      await expect(signalMessages(result.signal!.id)).resolves.toHaveLength(1);
+    });
+
+    it('leaves a notification seen when it is read through the inbox before its failed wake settles', async () => {
+      const { notifications, prompts, model, agent, mastra, getRecord } = setup();
+      let releaseFailure!: () => void;
+      model.failGate = new Promise(resolve => {
+        releaseFailure = resolve;
+      });
+
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'review', priority: 'urgent', summary },
+        { resourceId, threadId },
+      );
+      const accepted = (await result.accepted) as {
+        action: string;
+        output: { status: string; _waitUntilFinished: () => Promise<void> };
+      };
+      expect(accepted.action).toBe('wake');
+      await waitFor(
+        async () => prompts.length,
+        count => count > 0,
+      );
+
+      const inbox = createNotificationInboxTool({ storage: notifications });
+      await expect(
+        inbox.execute?.({ action: 'read', id: result.record.id }, {
+          agent: { agentId: agent.id, threadId, resourceId },
+          mastra,
+        } as any),
+      ).resolves.toMatchObject({ markedSeen: 1 });
+
+      releaseFailure();
+      await accepted.output._waitUntilFinished();
+      expect(accepted.output.status).toBe('failed');
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      await expect(getRecord(result.record.id)).resolves.toMatchObject({
+        status: 'seen',
+        deliveredSignalId: result.signal!.id,
+        deliveryAttempts: 0,
+      });
     });
 
     it('leaves a notification delivered when the woken run completes', async () => {
