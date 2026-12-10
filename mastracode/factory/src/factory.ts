@@ -2685,6 +2685,8 @@ export class MastraFactory {
             factoryTransitionService: transitionService,
             factoryBoardEngine: boardEngine,
             runSlots: () => this.#dispatcher?.runSlots(),
+            // A shared pubsub means other Factory processes run this deployment's sessions too.
+            crossProcess: Boolean(pubsub),
             onFactoryRuntime: ({
               transitionService: runtimeTransitionService,
               boardEngine: runtimeBoardEngine,

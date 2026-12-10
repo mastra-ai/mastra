@@ -44,6 +44,8 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
   let sourceControl: SourceControlStorageHandle;
   let session: SourceControlSession;
   let app: Hono;
+  /** A Factory server over the same storage and sandbox, deployed as described. */
+  let factoryServer: (deployment?: Partial<RouteOptions>) => Hono;
 
   function gitEnvironment() {
     return {
@@ -255,30 +257,35 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
       queryThreadById: async () => null,
     } as unknown as NonNullable<RouteOptions['controller']>;
 
-    app = new Hono();
-    app.use('*', async (context, next) => {
-      const viewer = context.req.header('x-test-user') === MEMBER.workosId ? MEMBER : OWNER;
-      context.set('factoryAuthUser' as never, viewer as never);
-      await next();
-    });
-    mountApiRoutes(
-      app as never,
-      buildSourceControlSessionRoutes({
-        auth: fakeRouteAuth({ isOrganizationAdmin: async () => false }),
-        sourceControls: [sourceControl],
-        versionControls: new Map([['gitlab', versionControl]]),
-        projects: seed.projects,
-        projectSessions: createProjectSessionsReader({ sourceControls: [sourceControl] }),
-        memorySettings: seed.memorySettings,
-        controller,
-        audit: {
-          record: async (event: { action: string; metadata?: Record<string, unknown> }) => {
-            audited.push(event);
-            return null;
-          },
-        } as unknown as NonNullable<RouteOptions['audit']>,
-      }),
-    );
+    factoryServer = (deployment = {}) => {
+      const app = new Hono();
+      app.use('*', async (context, next) => {
+        const viewer = context.req.header('x-test-user') === MEMBER.workosId ? MEMBER : OWNER;
+        context.set('factoryAuthUser' as never, viewer as never);
+        await next();
+      });
+      mountApiRoutes(
+        app as never,
+        buildSourceControlSessionRoutes({
+          auth: fakeRouteAuth({ isOrganizationAdmin: async () => false }),
+          sourceControls: [sourceControl],
+          versionControls: new Map([['gitlab', versionControl]]),
+          projects: seed.projects,
+          projectSessions: createProjectSessionsReader({ sourceControls: [sourceControl] }),
+          memorySettings: seed.memorySettings,
+          controller,
+          ...deployment,
+          audit: {
+            record: async (event: { action: string; metadata?: Record<string, unknown> }) => {
+              audited.push(event);
+              return null;
+            },
+          } as unknown as NonNullable<RouteOptions['audit']>,
+        }),
+      );
+      return app;
+    };
+    app = factoryServer();
   });
 
   afterEach(async () => {
@@ -493,6 +500,25 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     const response = await rebase(MEMBER);
 
     expect(response.status).toBe(403);
+    expect(remoteHead()).toBe(pushedHead);
+  });
+
+  // Technical: the hold that keeps the agent off the checkout lives in one process, so a deployment
+  // where another process can run the same session does not offer the rebase at all.
+  it('does not offer or run a rebase in a deployment with several Factory processes', async () => {
+    const replica = factoryServer({ crossProcess: true });
+    const path = `/web/user-sessions/${session.sessionId}`;
+    const headers = { 'x-test-user': OWNER.workosId };
+
+    await expect((await replica.request(`${path}/change-request`, { headers })).json()).resolves.toMatchObject({
+      changeRequest: { needsRebase: true },
+      canRebase: false,
+    });
+    const response = await replica.request(`${path}/change-request/rebase`, { method: 'POST', headers });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: expect.stringMatching(/several processes/) });
+    expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
     expect(remoteHead()).toBe(pushedHead);
   });
 

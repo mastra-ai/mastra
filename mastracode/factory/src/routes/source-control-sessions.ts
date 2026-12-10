@@ -65,6 +65,11 @@ export interface SourceControlSessionRoutesOptions {
   audit?: AuditRecorder;
   memorySettings: Pick<MemorySettingsStorage, 'get'>;
   sessionRetirement?: SessionRetirementCoordinator;
+  /**
+   * Whether other Factory processes can run this deployment's sessions. The hold that keeps an
+   * agent off a checkout being rebased lives in one process, so rebasing is off when this is set.
+   */
+  crossProcess?: boolean;
   /** Whether the host sandbox can recreate a session's sandbox (false for local). */
   sandboxRecreateSupported?: boolean;
   /** Whether the sandbox provider can reboot a session's sandbox in place. */
@@ -139,7 +144,11 @@ function canRebaseChangeRequest(
   options: SourceControlSessionRoutesOptions,
   sourceControl: SourceControlStorageHandle,
 ): boolean {
-  return Boolean(options.controller && options.versionControls?.get(sourceControl.integrationId)?.rebasePullRequest);
+  return Boolean(
+    !options.crossProcess &&
+    options.controller &&
+    options.versionControls?.get(sourceControl.integrationId)?.rebasePullRequest,
+  );
 }
 
 function canRestartSandbox(options: SourceControlSessionRoutesOptions): boolean {
@@ -917,6 +926,13 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           return c.json(
             { error: "Only the session's owner or an organization admin can rebase its change request." },
             403,
+          );
+        }
+        if (options.crossProcess) {
+          // Another process could run this session's agent on the checkout while this one moves it.
+          return c.json(
+            { error: 'Rebasing a change request is not available while Factory runs as several processes.' },
+            503,
           );
         }
         const provider = match.sourceControl.integrationId;
