@@ -596,6 +596,14 @@ export class DurableAgent<
     return this.#wrappedAgent.__getGoalConfig();
   }
 
+  override __getPromptSuggestionsConfig() {
+    return this.#wrappedAgent.__getPromptSuggestionsConfig();
+  }
+
+  override suggestNextPrompt(options: Parameters<Agent['suggestNextPrompt']>[0]) {
+    return this.#wrappedAgent.suggestNextPrompt(options);
+  }
+
   // --- Browser ---
   override get browser() {
     return this.#wrappedAgent.browser;

@@ -359,6 +359,9 @@ import { MessageList } from './message-list';
 import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { PlainAgentExecutionEngine } from './plain-execution-engine';
+import { PromptSuggestionCache } from './prompt-suggestion/cache';
+import { generatePromptSuggestion } from './prompt-suggestion/generate';
+import type { PromptSuggestion, PromptSuggestionsConfig, SuggestNextPromptOptions } from './prompt-suggestion/types';
 import { throwAgentRequestContextValidationError } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
 import { whenRunStepsSettle } from './run-lease-fence';
@@ -1264,6 +1267,8 @@ export class Agent<
    */
   #signalProviderProcessors: Array<InputProcessorOrWorkflow | OutputProcessorOrWorkflow> = [];
   #goal?: GoalConfig;
+  #promptSuggestions?: PromptSuggestionsConfig<any>;
+  #promptSuggestionCache?: PromptSuggestionCache<PromptSuggestion | null>;
   #toolPayloadTransform?: ToolPayloadTransformPolicy;
   #editorConfig?: AgentEditorConfig;
   /**
@@ -1643,6 +1648,10 @@ export class Agent<
       this.#goal = config.goal;
     }
 
+    if (config.promptSuggestions) {
+      this.#promptSuggestions = config.promptSuggestions === true ? {} : config.promptSuggestions;
+    }
+
     // Auto-wire the goal state-signal projection when a goal is configured but no
     // goal provider was supplied, so configuring `goal` alone keeps the model
     // aware of its current objective (mirrors the task-signal-provider footgun
@@ -1794,6 +1803,47 @@ export class Agent<
    */
   __getGoalConfig(): GoalConfig | undefined {
     return this.#goal;
+  }
+
+  /**
+   * The agent's `promptSuggestions` settings, or `undefined` when they are off.
+   * @internal
+   */
+  __getPromptSuggestionsConfig(): PromptSuggestionsConfig<any> | undefined {
+    return this.#promptSuggestions;
+  }
+
+  /**
+   * Predicts the message the user will send next in a thread, for a chat composer to offer as a
+   * shortcut. Reads the thread's stored messages, so the agent needs memory. Returns `null` when
+   * `promptSuggestions` is off, the thread's latest message isn't a finished reply, the model has no
+   * clear prediction, or the call fails. Callers of the same thread and reply share one model call.
+   *
+   * @example
+   * ```typescript
+   * const suggestion = await agent.suggestNextPrompt({ threadId, resourceId });
+   * if (suggestion) composer.placeholder = suggestion.text;
+   * ```
+   */
+  async suggestNextPrompt(options: SuggestNextPromptOptions): Promise<PromptSuggestion | null> {
+    const config = this.#promptSuggestions;
+    if (!config) return null;
+    this.#promptSuggestionCache ??= new PromptSuggestionCache();
+    return generatePromptSuggestion(
+      {
+        id: this.id,
+        name: this.name,
+        description: this.getDescription(),
+        config,
+        cache: this.#promptSuggestionCache,
+        mastra: this.#mastra,
+        logger: this.logger,
+        getMemory: requestContext => this.getMemory({ requestContext }),
+        getModel: requestContext => Promise.resolve(this.getModel({ requestContext })),
+        getLLM: (requestContext, model) => Promise.resolve(this.getLLM({ requestContext, model })),
+      },
+      options,
+    );
   }
 
   /**

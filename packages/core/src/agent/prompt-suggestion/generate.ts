@@ -1,0 +1,163 @@
+import type { MastraLLMVNext } from '../../llm/model/model.loop';
+import type { MastraModelConfig } from '../../llm/model/shared.types';
+import type { IMastraLogger } from '../../logger';
+import type { Mastra } from '../../mastra';
+import type { MastraMemory } from '../../memory/memory';
+import type { StorageThreadType } from '../../memory/types';
+import { resolveObservabilityContext } from '../../observability/context-factory';
+import { RequestContext } from '../../request-context';
+import type { DynamicArgument } from '../../types';
+import { resolveDynamicArgument } from '../../utils/dynamic-argument';
+import { MessageList } from '../message-list';
+import { isSupportedLanguageModel } from '../utils';
+import type { PromptSuggestionCache } from './cache';
+import { DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS } from './instructions';
+import { lookupIdOf, promptSuggestionProviderOptions, resolveAutoPromptSuggestionModel } from './model';
+import type { ResolvedPromptSuggestionModel } from './model';
+import { sanitizePromptSuggestion } from './sanitize';
+import { buildPromptSuggestionTranscript } from './transcript';
+import type { PromptSuggestionTranscript } from './transcript';
+import type { PromptSuggestion, PromptSuggestionsConfig, SuggestNextPromptOptions } from './types';
+
+const DEFAULT_MAX_MESSAGES = 12;
+const DEFAULT_MAX_LENGTH = 200;
+// Room for the few models whose thinking can't be switched off, plus a one-line answer.
+const MAX_OUTPUT_TOKENS = 1_024;
+
+/** What the generator needs from the agent it suggests for. */
+export interface PromptSuggestionHost {
+  id: string;
+  name: string;
+  description?: string;
+  config: PromptSuggestionsConfig<any>;
+  cache: PromptSuggestionCache<PromptSuggestion | null>;
+  mastra?: Mastra;
+  logger: IMastraLogger;
+  getMemory(requestContext: RequestContext): Promise<MastraMemory | undefined>;
+  getModel(requestContext: RequestContext): Promise<unknown>;
+  getLLM(requestContext: RequestContext, model?: MastraModelConfig): Promise<{ getModel(): unknown }>;
+}
+
+function currentTaskOf(thread: StorageThreadType): string | undefined {
+  const mastra = thread.metadata?.mastra;
+  if (!mastra || typeof mastra !== 'object') return undefined;
+  const om = (mastra as { om?: unknown }).om;
+  if (!om || typeof om !== 'object') return undefined;
+  const task = (om as { currentTask?: unknown }).currentTask;
+  return typeof task === 'string' && task.trim() ? task.trim() : undefined;
+}
+
+function buildUserContent(
+  host: PromptSuggestionHost,
+  thread: StorageThreadType,
+  transcript: PromptSuggestionTranscript,
+) {
+  const about = host.description ? `The assistant is ${host.name}: ${host.description}` : undefined;
+  const task = currentTaskOf(thread);
+  return [
+    about,
+    task ? `Current task: ${task}` : undefined,
+    `<conversation>\n${transcript.text}\n</conversation>`,
+    "Write the user's next message.",
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+async function resolveModel(
+  host: PromptSuggestionHost,
+  requestContext: RequestContext,
+): Promise<ResolvedPromptSuggestionModel> {
+  // Read as `unknown`: a union of 'auto' and every model ID is too large for the compiler to narrow.
+  const setting = host.config.model as DynamicArgument<unknown> | undefined;
+  const configured =
+    setting === undefined ? 'auto' : await resolveDynamicArgument(setting, { requestContext, mastra: host.mastra });
+  if (configured !== 'auto') {
+    return { model: configured as MastraModelConfig, lookupId: lookupIdOf(configured) };
+  }
+  return resolveAutoPromptSuggestionModel(await host.getModel(requestContext));
+}
+
+async function callModel(
+  host: PromptSuggestionHost,
+  args: {
+    thread: StorageThreadType;
+    transcript: PromptSuggestionTranscript;
+    requestContext: RequestContext;
+    abortSignal: AbortSignal;
+  },
+): Promise<PromptSuggestion | null> {
+  const { thread, transcript, requestContext, abortSignal } = args;
+  const resolved = await resolveModel(host, requestContext);
+  const llm = await host.getLLM(requestContext, resolved.model);
+  if (!isSupportedLanguageModel(llm.getModel() as any)) {
+    host.logger.debug('Prompt suggestions need an AI SDK v5 or later model', { agent: host.name });
+    return null;
+  }
+
+  const instructions = host.config.instructions
+    ? await resolveDynamicArgument(host.config.instructions, { requestContext, mastra: host.mastra })
+    : DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS;
+  const messageList = new MessageList()
+    .add([{ role: 'system', content: instructions || DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS }], 'system')
+    .add([{ role: 'user', content: buildUserContent(host, thread, transcript) }], 'input');
+
+  const result = (llm as MastraLLMVNext).stream({
+    methodType: 'generate',
+    requestContext,
+    ...resolveObservabilityContext({}),
+    messageList,
+    agentId: host.id,
+    agentName: host.name,
+    resultType: 'prompt_suggestion',
+    modelSettings: { maxOutputTokens: MAX_OUTPUT_TOKENS },
+    providerOptions: (host.config.providerOptions ?? promptSuggestionProviderOptions(resolved.lookupId)) as any,
+    options: { abortSignal },
+  });
+  const text = await result.text;
+  if (abortSignal.aborted) return null;
+
+  const suggestion = sanitizePromptSuggestion(text, host.config.maxLength ?? DEFAULT_MAX_LENGTH);
+  return suggestion ? { text: suggestion, afterMessageId: transcript.afterMessageId } : null;
+}
+
+/**
+ * Predicts the user's next message in a thread from its stored conversation. Returns `null` when the
+ * thread isn't waiting on the user, the model has no clear prediction, or the call fails or is aborted.
+ */
+export async function generatePromptSuggestion(
+  host: PromptSuggestionHost,
+  { threadId, resourceId, requestContext = new RequestContext(), abortSignal }: SuggestNextPromptOptions,
+): Promise<PromptSuggestion | null> {
+  try {
+    const memory = await host.getMemory(requestContext);
+    if (!memory || abortSignal?.aborted) return null;
+    const thread = await memory.getThreadById({ threadId });
+    if (!thread || (resourceId && thread.resourceId !== resourceId)) return null;
+
+    const maxMessages = host.config.maxMessages ?? DEFAULT_MAX_MESSAGES;
+    // A turn with tool calls is stored as several messages, so read more than `maxMessages`.
+    const { messages } = await memory.recall({
+      threadId,
+      resourceId: thread.resourceId,
+      page: 0,
+      perPage: Math.min(Math.max(maxMessages, 1) * 4, 100),
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+      hideSignals: true,
+    });
+    const transcript = buildPromptSuggestionTranscript([...messages].reverse(), maxMessages);
+    if (!transcript || abortSignal?.aborted) return null;
+
+    const key = `${thread.resourceId}\u0000${threadId}\u0000${transcript.afterMessageId}`;
+    return await host.cache.get(
+      key,
+      signal => callModel(host, { thread, transcript, requestContext, abortSignal: signal }),
+      abortSignal,
+    );
+  } catch (error) {
+    if (!abortSignal?.aborted) {
+      host.logger.warn('Failed to suggest a next prompt', { agent: host.name, threadId, error });
+    }
+    return null;
+  }
+}
