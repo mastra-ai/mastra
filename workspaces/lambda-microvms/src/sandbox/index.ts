@@ -308,7 +308,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   /** The last apply failed: the next call tries again. */
   #applyFailed = false;
   /** The volumes check under way and the VM it is for, shared by every call to that VM waiting on it. */
-  #checking?: { endpoint: Endpoint; done: Promise<void> };
+  #checking?: { endpoint: Endpoint; done: Promise<string[]> };
   /**
    * Set while a start or a volume operation runs: a resume that its own commands cause is counted, and left to it (or
    * the next call) to check, rather than waited on, since the check would queue behind the operation itself.
@@ -565,9 +565,10 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /**
    * Apply the volumes until no resume or failure leaves them due, once for every call waiting: a call that resumed the
-   * VM, or found it resumed since the last apply, is sent only after.
+   * VM, or found it resumed since the last apply, is sent only after. Returns the paths the applies it waited for unmounted.
    */
-  async #checkVolumes(endpoint: Endpoint): Promise<void> {
+  async #checkVolumes(endpoint: Endpoint): Promise<string[]> {
+    const removed: string[] = [];
     // Ends once `endpoint` is no longer the VM in use (replaced, or stopped): its volumes are no one's concern then.
     while (this.#volumesDue && this.#current(endpoint)) {
       const under = this.#checking;
@@ -575,15 +576,19 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       // records nothing once its VM is no longer current (#applyVolumes), ending after the apply it is in. This VM gets
       // its own check, which the calls on it share.
       if (!under || under.endpoint !== endpoint) {
-        const done: Promise<void> = (async () => {
-          while (this.#volumesDue && this.#current(endpoint)) await this.#applyVolumes(endpoint);
+        const done: Promise<string[]> = (async () => {
+          const paths: string[] = [];
+          while (this.#volumesDue && this.#current(endpoint))
+            paths.push(...(await this.#applyVolumes(endpoint)).removed);
+          return paths;
         })().finally(() => {
           if (this.#checking?.done === done) this.#checking = undefined;
         });
         this.#checking = { endpoint, done };
       }
-      await this.#checking!.done;
+      for (const p of await this.#checking!.done) if (!removed.includes(p)) removed.push(p);
     }
+    return removed;
   }
 
   /** Whether `endpoint` is the VM this sandbox uses (or is starting with, before it records one). */
@@ -726,10 +731,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     if (!this._endpoint || this.status !== 'running') await this.ensureRunning();
     const endpoint = this._endpoint;
     if (!endpoint) throw new SandboxNotReadyError(this.id);
-    const r = await this.#applyVolumes(endpoint);
-    // A resume during this apply (its own commands found the VM suspended) is checked before returning.
-    await this.#checkVolumes(endpoint);
-    return r;
+    const { removed } = await this.#applyVolumes(endpoint);
+    // A resume during this apply (its own commands found the VM suspended) is checked before returning, and what that
+    // check unmounts is reported too.
+    for (const p of await this.#checkVolumes(endpoint)) if (!removed.includes(p)) removed.push(p);
+    return { removed };
   }
 
   /**

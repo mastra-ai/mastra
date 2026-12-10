@@ -286,6 +286,23 @@ describe('S3 Files volumes', () => {
     expect(await sh(sandbox, `grep -c ' ${tmp}/[ab] ' /proc/self/mountinfo`)).toBe('1');
   });
 
+  it.skipIf(!root)('refreshVolumes reports what the check after its own resume unmounted too', async () => {
+    installTools();
+    const a = path.join(tmp, 'a');
+    const b = path.join(tmp, 'b');
+    const both = [
+      { fileSystemId: 'fs-0aaa', mountPath: a },
+      { fileSystemId: 'fs-0bbb', mountPath: b },
+    ];
+    // Listed at the start, then for the refresh's apply (whose command resumes the VM), then for the check after it.
+    const lists = [both, [both[1]!], []];
+    const sandbox = make({ volumes: async () => lists.shift() ?? [] });
+    await sandbox.start();
+    await aws.suspendFromOutside(sandbox.microvmId!);
+    expect(await sandbox.refreshVolumes()).toEqual({ removed: [a, b] });
+    expect(await sh(sandbox, `grep -c ' ${tmp}/[ab] ' /proc/self/mountinfo || true`)).toBe('0');
+  });
+
   it('fails the start when a volume cannot be mounted', async () => {
     // No mount helper on this PATH (unless the host has one): the start says what the image needs.
     if (fs.existsSync('/sbin/mount.s3files') || fs.existsSync('/usr/sbin/mount.s3files')) return;
