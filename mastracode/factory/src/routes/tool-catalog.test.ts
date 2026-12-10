@@ -67,7 +67,7 @@ describe('GET /web/factory/tools', () => {
           resolveTools: async () => ({
             tools: {
               linear_update_issue: { description: 'Update a Linear issue.', execute: async () => ({}) },
-              // Factory's own tool keeps the name, and sessions refuse to start with both, so the catalog says so.
+              // Factory's own tool keeps the name, and sessions can't get both, so the catalog says so.
               source_control_push_branch: { description: 'Shadowed.', execute: async () => ({}) },
             },
           }),
@@ -123,7 +123,7 @@ describe('GET /web/factory/tools', () => {
       { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview.', group: 'custom' },
     ]);
     expect(problem).toBe(
-      'Linear provides `source_control_push_branch`, which another source already provides; sessions with both fail to start. ' +
+      "Linear provides `source_control_push_branch`, which another source already provides. Factory can't give sessions both; rename or remove one. " +
         "Couldn't resolve some GitHub tools: GitHub is slow Couldn't resolve the Jira tools: Jira is down",
     );
   });
