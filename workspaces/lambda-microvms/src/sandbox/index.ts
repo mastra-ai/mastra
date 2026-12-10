@@ -309,7 +309,10 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   #applyFailed = false;
   /** The volumes check under way and the VM it is for, shared by every call to that VM waiting on it. */
   #checking?: { endpoint: Endpoint; done: Promise<string[]> };
-  /** Counts starts, stops and destroys: a failed stop's late state read settles only while no newer one has run. */
+  /**
+   * Counts stops, destroys and starts that got as far as the readers: a failed stop's late state read settles only while
+   * no newer one has run.
+   */
   #lifecycle = 0;
   /**
    * Set while a start or a volume operation runs: a resume that its own commands cause is counted, and left to it (or
@@ -469,7 +472,6 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * race to another process ends its own VM and connects to the winner's: that start is `'connected'`, not `'created'`.
    */
   override async start(options?: SandboxStartOptions): Promise<SandboxStartResult> {
-    this.#lifecycle++;
     // A resume while starting (the VM suspended between lookup and the status check) leaves the volumes to this start.
     return this.#volumeOp.run(true, () => this.#start(options));
   }
@@ -509,6 +511,9 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         outcome = await this.launch(signal);
       }
     }
+    // The readers are this start's now: a failed stop's pending state read no longer settles them. A start that failed
+    // before this leaves that read to settle them.
+    this.#lifecycle++;
     this.processes.resumeReaders();
     const endpoint = this._endpoint;
     if (!endpoint) throw new SandboxNotReadyError(this.id);
@@ -1143,7 +1148,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * decides instead.
    */
   #settleStopped(vm: string, state: string, endpoint: Endpoint | undefined, generation: number): void {
-    if (generation !== this.#lifecycle) return;
+    if (generation !== this.#lifecycle || (this._endpoint && this._endpoint !== endpoint)) return;
     if (state === 'RUNNING') {
       this._endpoint ??= endpoint;
       this.processes.resumeReaders();

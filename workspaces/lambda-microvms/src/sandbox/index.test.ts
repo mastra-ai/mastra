@@ -1328,6 +1328,40 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
   }, 15_000);
 
+  it('still reads the VM again later after a failed suspend when a start fails before it reaches the readers', async () => {
+    let registryDown = false;
+    const flaky: MicrovmRegistry = {
+      get: async id => {
+        if (registryDown) throw new Error('database unavailable');
+        return registry.get(id);
+      },
+      put: (id, record) => registry.put(id, record),
+      delete: (id, vm) => registry.delete(id, vm),
+    };
+    const sandbox = make({ registry: flaky });
+    const h = await sandbox.processes.spawn('sleep 0.3; echo done');
+    // SuspendMicrovm fails, then the three GetMicrovm calls right after it; a later one works.
+    const send = aws.client.send.bind(aws.client);
+    let suspendFailed = false;
+    let reads = 0;
+    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
+      const name = cmd.constructor.name;
+      if (name === 'SuspendMicrovmCommand') {
+        suspendFailed = true;
+        throw awsError('ServiceException');
+      }
+      if (name === 'GetMicrovmCommand' && suspendFailed && reads++ < 3) throw awsError('ServiceException');
+      return send(cmd as never);
+    }) as never);
+    await expect(sandbox._stop()).rejects.toThrow('ServiceException');
+    // A start fails at the registry, before it takes over the readers.
+    registryDown = true;
+    await expect(sandbox._start()).rejects.toThrow('database unavailable');
+    registryDown = false;
+    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 8_000, 'stuck'))]);
+    expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
+  }, 15_000);
+
   it('ends the handles when stop() finds the VM already ended, rather than leave them paused', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 30');
