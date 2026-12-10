@@ -117,7 +117,12 @@ describe('evented resume claimed by another host', () => {
         controllerState: 'A',
         closureResult: 'A',
       });
-      expect(resumed.every(entry => entry.host === 'A' && entry.pid === process.pid)).toBe(true);
+      // The resuming host builds tools to prepare its resume request; every resumed step runs on A.
+      expect(
+        resumed
+          .filter(entry => entry.event !== 'tools-built')
+          .every(entry => entry.host === 'A' && entry.pid === process.pid),
+      ).toBe(true);
 
       const toolExecution = resumed.find(entry => entry.event === 'tool-execute');
       // The approved tool runs with tools rebuilt for the resuming caller, so the starting caller's
