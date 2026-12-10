@@ -158,7 +158,6 @@ export class SandboxExecTransportError extends Error {
   readonly command: string;
   readonly attempts: number;
   readonly closeReason: string | undefined;
-  readonly wsEndpoint: string | undefined;
 
   constructor(
     message: string,
@@ -167,7 +166,6 @@ export class SandboxExecTransportError extends Error {
       command: string;
       attempts: number;
       closeReason?: string;
-      wsEndpoint?: string;
     },
   ) {
     super(message);
@@ -176,7 +174,6 @@ export class SandboxExecTransportError extends Error {
     this.command = diagnostics.command;
     this.attempts = diagnostics.attempts;
     this.closeReason = diagnostics.closeReason;
-    this.wsEndpoint = diagnostics.wsEndpoint;
   }
 }
 
