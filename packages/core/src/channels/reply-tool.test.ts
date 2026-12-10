@@ -503,7 +503,7 @@ describe('reply_in_thread run again for the same call', () => {
     }
   });
 
-  it('deletes the streamed preview of a call an earlier attempt already posted once the run ends', async () => {
+  it('deletes the streamed preview of a call an earlier attempt already posted', async () => {
     const { call, memory } = await sharedThread();
     const thread = streamingThread();
     const first = channelRun({ post: thread.post, adapter: thread.adapter });
@@ -526,11 +526,15 @@ describe('reply_in_thread run again for the same call', () => {
     await chunk('tool-call-input-streaming-start', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME });
     await chunk('tool-call-delta', { toolCallId: 'call-1', argsTextDelta: '{"text":"On it.' });
     await chunk('tool-call', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME, args: { text: 'On it.' } });
-    await (await replyTool(retry.requestContext)).execute({ text: 'On it.' }, call('call-1'));
-    await chunk('finish', {});
+    await expect((await replyTool(retry.requestContext)).execute({ text: 'On it.' }, call('call-1'))).resolves.toEqual({
+      posted: true,
+    });
 
     expect(thread.whole).toEqual([{ markdown: 'On it.' }]);
     expect(thread.deleted).toEqual(['On it.']);
+    expect(
+      (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplyPreviews,
+    ).toBeUndefined();
   });
 
   describe('the session link of a new thread', () => {

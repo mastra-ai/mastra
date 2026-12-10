@@ -105,6 +105,12 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
               runId: context.agent?.runId,
               toolCallId,
             });
+          // A retried model step streamed this reply again; the earlier attempt's post is the reply.
+          const repeat =
+            (toolCallId
+              ? takeContextPreview(requestContext, previewKey(context?.agent?.runId, toolCallId))
+              : undefined) ?? (await takeStoredPreview(context));
+          if (repeat) await deletePreview(await resolveRender(renderContext).catch(() => undefined), repeat);
           return answered();
         }
         // The message ChannelReplyStreamProcessor streamed while the model wrote this call, if any.
