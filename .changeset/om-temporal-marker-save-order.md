@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed agent runs aborting with "A mixed generated-message batch must preserve same-thread tuple order" when Observational Memory temporal-gap markers are enabled and the agent takes more than one step. Draining input and response messages from a `MessageList` now returns them in the same order as reading them, so a gap marker saves before the user message it precedes.
+Fixed `MessageList` input and response drains returning messages in insertion order instead of list order. Observational Memory temporal-gap markers now reach the save boundary before the user messages they precede, matching the order returned when reading the list.

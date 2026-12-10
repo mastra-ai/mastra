@@ -1,11 +1,10 @@
 /**
- * Temporal-gap markers must not abort multi-step runs (#32774)
+ * Temporal-gap markers must reach Memory before the user message they precede (#32774).
  *
  * With `temporalMarkers` on, Observational Memory adds a gap marker that is stamped 1 ms before
  * the user message but added to the run's MessageList after it. On step 1+, OM saves the
- * previous step's input and response together. If the input is drained in insertion order the
- * batch reaches Memory as [user, gap], which breaks same-thread tuple order and Memory refuses
- * the save with BRANCH_MUTATION_CONFLICT, aborting the run.
+ * previous step's input and response together. Assert the incoming save order, since stored
+ * reads sort by timestamp and cannot detect an insertion-ordered input drain.
  *
  * This runs a real Agent + Memory + ObservationalMemory turn through `agent.stream()` with a real
  * OpenAI provider pointed at AIMock: step 0 calls a tool, step 1 answers.
@@ -20,6 +19,7 @@ import { createTool } from '@mastra/core/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import type { GeneratedMessagePersistenceInput } from '../../../branching/core-compat';
 import { Memory } from '../../../index';
 
 const ACTOR = 'actor-model';
@@ -69,7 +69,17 @@ describe('OM temporal-gap markers in a multi-step run (#32774)', () => {
     const baseURL = `${mock.url.replace(/\/+$/, '')}/v1`;
     const openai = createOpenAI({ apiKey: 'aimock-test-key', baseURL });
     const storage = new InMemoryStore();
-    const memory = new Memory({
+    const savedBatches: string[][] = [];
+    class RecordingMemory extends Memory {
+      protected override __mastraPersistGeneratedMessages(
+        input: GeneratedMessagePersistenceInput,
+        generatedMessageIds: readonly string[],
+      ) {
+        savedBatches.push(input.messages.map(message => message.id));
+        return super.__mastraPersistGeneratedMessages(input, generatedMessageIds);
+      }
+    }
+    const memory = new RecordingMemory({
       storage,
       options: {
         observationalMemory: {
@@ -134,6 +144,11 @@ describe('OM temporal-gap markers in a multi-step run (#32774)', () => {
     const gapIndex = messages.findIndex(message => message.id.startsWith('__temporal_gap_'));
     expect(userIndex).toBeGreaterThan(-1);
     expect(gapIndex).toBeGreaterThan(-1);
+    const userId = messages[userIndex]!.id;
+    const gapId = messages[gapIndex]!.id;
+    const inputBatch = savedBatches.find(batch => batch.includes(userId) && batch.includes(gapId));
+    expect(inputBatch).toBeDefined();
+    expect(inputBatch!.filter(id => id === gapId || id === userId)).toEqual([gapId, userId]);
     // The marker is stored right before the message it precedes.
     expect(gapIndex).toBe(userIndex - 1);
     expect(JSON.stringify(messages.at(-1)?.content)).toContain(FINAL_ANSWER);
