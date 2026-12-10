@@ -131,11 +131,13 @@ export class S3FilesVolumes {
   #paths: string[] = [];
 
   /**
-   * The volume mount paths, as given (a static list) or as applied (a function): during an apply, and after one that
-   * failed, the paths before it as well, since a volume it was removing may still be mounted.
+   * The volume mount paths as applied: during an apply, and after one that failed, the paths before it as well, since a
+   * volume it was removing may still be mounted. A static list's paths count too, before its first apply and after the
+   * caller changes the array.
    */
   get paths(): string[] {
-    return Array.isArray(this.opts.volumes) ? this.opts.volumes.map(v => v.mountPath) : this.#paths;
+    if (!Array.isArray(this.opts.volumes)) return this.#paths;
+    return [...new Set([...this.#paths, ...this.opts.volumes.map(v => v.mountPath)])];
   }
 
   /** How many volumes the last start mounted. */

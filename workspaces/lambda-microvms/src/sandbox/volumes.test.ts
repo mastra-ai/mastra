@@ -113,6 +113,17 @@ const datasets: LambdaMicrovmVolume = { fileSystemId: 'fs-0abc', mountPath: '/mn
 const creds = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret', sessionToken: 'token' };
 
 describe('S3FilesVolumes', () => {
+  it('keeps the path of a volume removed from a static array until an apply unmounts it', async () => {
+    const vm = fakeVm();
+    const list = [workspace];
+    const v = volumes(list);
+    await v.apply(vm.run);
+    list.pop();
+    expect(v.paths).toEqual(['/mnt/workspace']);
+    expect(await v.apply(vm.run)).toEqual({ removed: ['/mnt/workspace'] });
+    expect(v.paths).toEqual([]);
+  });
+
   it('keeps a removed volume path reserved until the apply has unmounted it', async () => {
     const vm = fakeVm();
     let list = [workspace];
