@@ -117,16 +117,18 @@ describe('a program in a worker thread', () => {
       gapMs,
       rssGrowthMb,
     } = await watchMainThread(() =>
-      run(`const chunks = []; while (true) chunks.push(new Uint8Array(10_000_000).fill(1));`, {
-        workerOptions: { memoryLimitMb: 64 },
-        // A backstop: unbounded, this loop takes gigabytes a second.
-        limits: { timeoutMs: 1_000 },
-      }),
+      // A bounded loop, 1 GB at most: unchecked, the program returns and the test fails without
+      // taking the machine's memory. The time limit is generous so that a slow machine still
+      // reaches the memory check first.
+      run(
+        `const chunks = []; for (let i = 0; i < 100; i++) chunks.push(new Uint8Array(10_000_000).fill(1)); return chunks.length;`,
+        { workerOptions: { memoryLimitMb: 64 }, limits: { timeoutMs: 30_000 } },
+      ),
     );
 
     expect(result).toMatchObject({ success: false, error: { name: 'MemoryLimitExceeded' } });
     // Checked every 20 ms, so it overshoots by what the program allocates until the check runs,
-    // longer on a busy machine. Unchecked, this loop passes 2 GB before the time budget stops it.
+    // longer on a busy machine.
     expect(rssGrowthMb).toBeLessThan(1536);
     expect(gapMs).toBeLessThan(200);
   });
