@@ -407,7 +407,13 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     let untouched: Awaited<ReturnType<typeof stored>> | undefined;
     let updatedFirst: string | undefined;
     try {
-      await paused.promise;
+      // A run that ends before its first route batch fails here instead of waiting out the timeout.
+      await Promise.race([
+        paused.promise,
+        stale.then(report => {
+          throw new Error(`The run ended before its first route batch: ${JSON.stringify(report)}`);
+        }),
+      ]);
       await new Promise(resolve => setTimeout(resolve, 300));
       // Another run claims the lease and does nothing yet: whichever project the stale run did not
       // reach keeps its old routes.
@@ -496,13 +502,21 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
       joining: PRE_MIGRATION.joining!,
     });
     await apply(seed.storage);
-    const rewritten = [PULL_REQUEST_INTAKE_ROUTE.name, TOO_DEEP_NAME, PUSH_RULE_NAME, JOIN_ROUTE_NAME];
+    // The linked rule is a default the migration adds where the join rule is switched off.
+    const rewritten = [
+      PULL_REQUEST_INTAKE_ROUTE.name,
+      TOO_DEEP_NAME,
+      PUSH_RULE_NAME,
+      JOIN_ROUTE_NAME,
+      LINKED_PULL_REQUEST_ROUTE.name,
+    ];
     const pinned = async (scope: StoredBoardScope) => {
       const { routes, decisions, lock } = await stored(seed.storage, scope);
       return {
         routes: routes.filter(route => rewritten.includes(route.name as string)),
         decisions,
         routeMigrations: (lock[0] as { route_migrations: unknown }).route_migrations,
+        seededDefaults: (lock[0] as { seeded_defaults: unknown }).seeded_defaults,
       };
     };
     expect({ gated: await pinned(gated!), joining: await pinned(joining!) }).toMatchSnapshot();

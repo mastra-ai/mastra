@@ -5,3 +5,8 @@
 Added `0006_intake_routes` to the migrate command. `factory.migrate()` and `npm run migrate` now bring every project's intake rules up to date, including projects whose rules no one has opened since they were last changed. The migration writes the checks rules used to keep out of sight into their conditions, switches off rules that joined a pull request to its issue's card, and adds the default rules a project doesn't have yet.
 
 These are the same changes a project's first rule read makes. Both record them on the project, so whichever runs first updates the rules and the other leaves them as they are. A default rule an admin deleted is never added back. Projects whose rules were never read get the current default rules.
+
+```ts
+const report = await factory.migrate()
+if (!report.complete) console.log(report.entries.filter(entry => entry.status !== 'done'))
+```
