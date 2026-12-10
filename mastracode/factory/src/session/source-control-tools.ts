@@ -549,7 +549,8 @@ export async function createSourceControlTools({
         includeDrafts: true,
         ...(cursor !== undefined ? { cursor } : {}),
       });
-      found.push(...pullRequests.filter(isOurs));
+      // Offset pages shift as requests update, so one request can show up on two pages.
+      for (const pr of pullRequests.filter(isOurs)) if (!found.some(seen => seen.id === pr.id)) found.push(pr);
       if (!nextCursor) {
         if (found.length > 1) {
           throw new Error(

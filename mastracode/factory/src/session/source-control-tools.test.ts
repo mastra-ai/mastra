@@ -1656,6 +1656,16 @@ describe('source_control_hand_off_change_request', () => {
     expect(createComment).not.toHaveBeenCalled();
   });
 
+  it('counts a change request listed on two pages once', async () => {
+    const { call, listPullRequests, createComment } = await handOff();
+    listPullRequests
+      .mockResolvedValueOnce({ pullRequests: [openPr('21')], nextCursor: '2' as never })
+      .mockResolvedValueOnce({ pullRequests: [openPr('21')], nextCursor: null });
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
+    expect(createComment).toHaveBeenCalledOnce();
+  });
+
   it('opens its own change request when the provider names no source repository for a same-branch one', async () => {
     const { call, createComment } = await handOff([openPr('21', 'factory/issue-1', null)]);
 
