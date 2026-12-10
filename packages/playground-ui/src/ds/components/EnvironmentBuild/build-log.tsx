@@ -27,7 +27,6 @@ import { Txt } from '@/ds/components/Txt';
 import { IconZap } from '@/ds/icons/central/IconZap';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
 import { GitlabIcon } from '@/ds/icons/GitlabIcon';
-import { WorkspacesIcon } from '@/ds/icons/WorkspacesIcon';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { cn } from '@/lib/utils';
 
@@ -173,7 +172,8 @@ const SETUP_TOOLTIPS: Record<StepState, string> = {
 
 /** The tooltip on a step's status icon: what happened, with a failed setup's exit code. */
 function statusLabel(status: StepState, step: BuildLogLine['repoStep'], outcome: BuildLogLine['outcome']) {
-  const words = step?.action === 'setup' ? SETUP_TOOLTIPS[status] : step ? ACTIONS[step.action]?.[status] : undefined;
+  const setup = step?.action === 'setup' || step?.action === 'workspace-setup' || step?.action === 'workspace-done';
+  const words = setup ? SETUP_TOOLTIPS[status] : step ? ACTIONS[step.action]?.[status] : undefined;
   if (status === 'running') return words ?? 'Running';
   if (status === 'ok') return words ?? 'Succeeded';
   if (status === 'failed') {
@@ -222,8 +222,18 @@ function StepContent({
   phase?: { name: string; icon: ReactNode };
 }) {
   const repoStep = step && step.action in ACTIONS ? step : undefined;
-  const status = outcome?.status === 'failed' || stopped ? 'failed' : outcome ? 'ok' : running ? 'running' : 'none';
   const setupStep = step?.action === 'workspace-setup' || step?.action === 'workspace-done';
+  // A workspace setup command prints no result line: one that ran, isn't running and didn't stop the build succeeded.
+  const status =
+    outcome?.status === 'failed' || stopped
+      ? 'failed'
+      : outcome
+        ? 'ok'
+        : running
+          ? 'running'
+          : setupStep && !cached
+            ? 'ok'
+            : 'none';
   return (
     <span
       className={cn(
@@ -239,17 +249,13 @@ function StepContent({
             ? 'The build stopped during this step'
             : cached && status === 'none'
               ? 'Cached'
-              : setupStep && status === 'none'
-                ? 'Setup command'
-                : phase && status === 'none'
-                  ? phase.name
-                  : statusLabel(status, step, outcome)
+              : phase && status === 'none'
+                ? phase.name
+                : statusLabel(status, step, outcome)
         }
         idle={
           cached ? (
             <IconZap aria-label="Cached" className="size-icon-sm text-badge-green-foreground" />
-          ) : setupStep ? (
-            <WorkspacesIcon aria-label="Setup command" className="size-icon-sm" />
           ) : phase ? (
             <span aria-label={phase.name} className="inline-flex text-muted-foreground">
               {phase.icon}

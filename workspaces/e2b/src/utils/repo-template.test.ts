@@ -614,8 +614,8 @@ describe('createRepoTemplate with repos', () => {
       ...widgets.checkout,
       ...hello.setup,
       ...widgets.setup,
-      'touch .ready',
-      markerStep(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready'),
+      // The last workspace command writes the workspace marker first, so there is no separate marker step.
+      `${markerStep(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready')} && touch .ready`,
     ]);
   });
 
@@ -634,9 +634,9 @@ describe('createRepoTemplate with repos', () => {
     expect(steps.join('\n')).not.toContain('setup-failed');
   });
 
-  it('writes the workspace marker even without a workspace command', async () => {
+  it('adds no workspace step without a workspace command', async () => {
     const steps = runSteps(await serializedSteps(await resolve({ ...listOptions, workspaceSetupCommand: undefined })));
-    expect(steps.at(-1)).toBe(markerStep(WORKSPACE_SETUP_MARKER_PATH));
+    expect(steps.some(step => step.includes(WORKSPACE_SETUP_MARKER_PATH))).toBe(false);
   });
 
   it('names the list template apart from the single form of its first repo and tags it over every sha', async () => {

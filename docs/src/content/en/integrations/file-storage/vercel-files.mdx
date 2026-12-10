@@ -14,17 +14,25 @@ Use `FilesSDKFilesystem` when you want a single adapter that can target multiple
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/files-sdk files-sdk
+npm install @mastra/files-sdk@latest files-sdk
 ```
 
-`files-sdk` is a peer dependency you configure with the adapter you want to use.
+`@mastra/files-sdk` depends on `files-sdk`. Install it in your project as well, because your code imports the storage adapter from it.
 
 ## Usage
 
-Create a `Files` instance from FilesSDK with the adapter of your choice, then pass it to `FilesSDKFilesystem`:
+This example uses the FilesSDK S3 adapter. Add the bucket name and AWS credentials to `.env`. The adapter reads `AWS_REGION` and the AWS credential chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, an IAM role, or a shared profile) when you don't pass them:
 
-```typescript
-import { Agent } from '@mastra/core/agent'
+```bash title=".env"
+S3_BUCKET=my-bucket
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+Create a `Files` instance from FilesSDK with the adapter, then pass it to `FilesSDKFilesystem`. Create the workspace in its own file so agents and scripts can share it:
+
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { FilesSDKFilesystem } from '@mastra/files-sdk'
 import { Files } from 'files-sdk'
@@ -32,20 +40,38 @@ import { s3 } from 'files-sdk/s3'
 
 const files = new Files({
   adapter: s3({
-    bucket: 'my-bucket',
-    region: 'us-east-1',
+    bucket: process.env.S3_BUCKET!,
   }),
 })
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new FilesSDKFilesystem({ files }),
 })
+```
 
-const agent = new Agent({
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
 })
 ```
 
@@ -89,6 +115,29 @@ const filesystem = new FilesSDKFilesystem({
 ```
 
 All write operations (`writeFile`, `appendFile`, `deleteFile`, `copyFile`, `moveFile`, `mkdir`, `rmdir`) throw `WorkspaceReadOnlyError` while reads succeed.
+
+## Verify the setup
+
+Run a short script that writes a file through the workspace, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If it throws, check the bucket name, region, and that the credentials can read, write, and delete objects in the bucket.
 
 ## Constructor parameters
 

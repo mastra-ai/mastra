@@ -13,6 +13,7 @@ import {
   MessageScrollerViewport,
 } from './message-scroller';
 import type { MessageScrollerDefaultScrollPosition } from './message-scroller';
+import { useMessageScroller } from './message-scroller-hooks';
 import { startTrip } from './message-scroller-trip';
 
 vi.mock('./message-scroller-trip', () => ({
@@ -794,6 +795,80 @@ describe('MessageScroller autoScroll', () => {
     });
 
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 1000, behavior: 'auto' });
+  });
+
+  it('halts a smooth trip to the end where it has got to when following stops', () => {
+    const Controls = () => {
+      const { scrollToEnd, stopFollowing } = useMessageScroller();
+      return (
+        <>
+          <button type="button" onClick={() => scrollToEnd({ behavior: 'smooth' })}>
+            Glide to end
+          </button>
+          <button type="button" onClick={stopFollowing}>
+            Stop following
+          </button>
+        </>
+      );
+    };
+    render(
+      <MessageScrollerProvider autoScroll>
+        <MessageScrollerViewport data-testid="glide-viewport">
+          <MessageScrollerContent>
+            <MessageScrollerItem messageId="message-1">
+              <div>message-1</div>
+            </MessageScrollerItem>
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+        <Controls />
+      </MessageScrollerProvider>,
+    );
+
+    const viewport = screen.getByTestId('glide-viewport');
+    scrollReaderTo(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    scrollReaderTo(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 0 });
+    // The browser glides on its own: scrollTo starts it and leaves scrollTop where it is.
+    const scrollTo = vi.fn();
+    viewport.scrollTo = scrollTo;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Glide to end' }));
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 600, behavior: 'smooth' });
+
+    viewport.scrollTop = 250;
+    fireEvent.click(screen.getByRole('button', { name: 'Stop following' }));
+
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 250, behavior: 'auto' });
+  });
+
+  it('leaves the scroll alone when following stops with no trip under way', () => {
+    const Controls = () => {
+      const { stopFollowing } = useMessageScroller();
+      return (
+        <button type="button" onClick={stopFollowing}>
+          Stop following
+        </button>
+      );
+    };
+    render(
+      <MessageScrollerProvider autoScroll>
+        <MessageScrollerViewport data-testid="still-viewport">
+          <MessageScrollerContent>
+            <MessageScrollerItem messageId="message-1">
+              <div>message-1</div>
+            </MessageScrollerItem>
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+        <Controls />
+      </MessageScrollerProvider>,
+    );
+
+    const viewport = screen.getByTestId('still-viewport');
+    scrollReaderTo(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    const scrollTo = installScrollTo(viewport);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop following' }));
+
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it('follows the first reply of a fresh thread, which has nothing to scroll yet', () => {

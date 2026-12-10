@@ -33,7 +33,7 @@ Requires `inngest@^4` and Inngest Dev Server `v1.18.0` or later. Realtime is bui
 
 ## Building an Inngest workflow
 
-This guide walks through creating a workflow with Inngest and Mastra, demonstrating a counter application that increments a value until it reaches 10.
+This guide walks through creating a workflow with Inngest and Mastra, demonstrating a workflow with one step that increments a number.
 
 ### Inngest initialization
 
@@ -115,7 +115,7 @@ const incrementStep = createStep({
 
 ### Creating the workflow
 
-Compose the steps into a workflow using the `dountil` loop pattern. The `createWorkflow()` function creates a function on Inngest server that's invocable.
+Compose the steps into a workflow. The `createWorkflow()` function creates a function on the Inngest server that you can invoke.
 
 ```ts title="src/mastra/workflows/index.ts"
 // workflow that is registered as a function on inngest server
@@ -169,7 +169,7 @@ The path is `/inngest/api`, not `/api/inngest`. Mastra reserves the `/api` prefi
 
 ## Running workflows
 
-### Running locally
+### Run and verify locally
 
 1. Run `npx mastra dev` to start the Mastra server locally on port 4111
 
@@ -197,52 +197,31 @@ The path is `/inngest/api`, not `/api/inngest`. Mastra reserves the `/api` prefi
    }
    ```
 
-1. Monitor the workflow execution in the **Runs** tab to see step-by-step execution progress
+1. Monitor the workflow execution in the **Runs** tab. The run completes, and the `increment` step's output is `{ "value": 6 }`
 
 ### Running in production
 
 Before you begin, ensure you have:
 
-- Vercel account and Vercel CLI installed (`npm i -g vercel`)
-- Inngest account
-- Vercel token
+- A [Vercel](https://vercel.com/) account and the Vercel project set up as in the [Vercel deployer guide](/integrations/deploy/vercel)
+- An [Inngest](https://www.inngest.com/) account
+- The production Inngest client from [Inngest initialization](#inngest-initialization)
 
-1. Set your Vercel token in your environment:
-
-   ```bash title=".env"
-   export VERCEL_TOKEN=your_vercel_token
-   ```
-
-1. Add `VercelDeployer` to Mastra instance
+1. Add `VercelDeployer` to the Mastra instance, as the [Vercel deployer guide](/integrations/deploy/vercel#installation) shows:
 
    ```ts title="src/mastra/index.ts"
-   import { VercelDeployer } from '@mastra/deployer-vercel'
    import { Mastra } from '@mastra/core'
+   import { VercelDeployer } from '@mastra/deployer-vercel'
 
    export const mastra = new Mastra({
-     deployer: new VercelDeployer({
-       teamSlug: 'your_team_slug',
-       projectName: 'your_project_name',
-       // you can get your vercel token from the vercel dashboard by selecting on the user icon in the top right corner
-       // and then selecting on "Account Settings" and then selecting on "Tokens" on the left sidebar.
-       token: process.env.VERCEL_TOKEN,
-     }),
+     deployer: new VercelDeployer(),
+     // workflows and server.apiRoutes from the configuration above
    })
    ```
 
-1. Build the mastra instance
+1. In the Vercel project settings, add `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` from your Inngest account, plus the other environment variables your application needs. Don't set `INNGEST_DEV`.
 
-   ```bash
-   npx mastra build
-   ```
-
-1. Deploy to Vercel
-
-   ```bash
-   cd .mastra/output
-   vercel login
-   vercel --prod
-   ```
+1. Deploy to Vercel by pushing to the connected repository, as described in [Deploy](/integrations/deploy/vercel#deploy).
 
 1. Sync with the [Inngest dashboard](https://app.inngest.com/env/production/apps) by selecting **Sync new app with Vercel** and following the instructions
 
@@ -262,7 +241,7 @@ Before you begin, ensure you have:
    }
    ```
 
-1. Monitor execution in the **Runs** tab to see step-by-step progress
+1. Monitor execution in the **Runs** tab. The run completes, and the `increment` step's output is `{ "value": 6 }`
 
 ## Adding custom Inngest functions
 

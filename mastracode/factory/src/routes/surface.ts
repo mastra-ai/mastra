@@ -20,7 +20,7 @@ import type { FactorySandbox } from '@mastra/core/workspace';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
-  boardFlow,
+  pullRequestReviewPhase,
   boardForWorkItem,
   hasPullRequest,
   isPullRequestReviewPhase,
@@ -340,9 +340,9 @@ function reviewBranch(
  * the old `plan` role plans.
  */
 function restingExitLane(board: InstalledBoard | undefined, role: string, hasPullRequest: boolean): string | undefined {
-  const pullRequestReview = boardFlow(board).pullRequestReview;
+  const pullRequestReview = pullRequestReviewPhase(board);
   if (hasPullRequest && role === REVIEW_CONTEXT && pullRequestReview) return pullRequestReview;
-  return workLaneForRole(board, role) ?? board?.phaseForRole(role);
+  return workLaneForRole(board, role) ?? board?.phaseForContext(role);
 }
 
 /** What the autonomous start reads to decide who a phase session runs as. */
@@ -873,6 +873,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           // A local sandbox's destroy keeps the session directory, so recreate
           // couldn't deliver the fresh checkout it promises there.
           sandboxRecreateSupported: deps.sandbox !== undefined && deps.sandbox.provider !== 'local',
+          // Only Platform sandboxes reboot in place today.
+          sandboxRestartSupported: deps.sandbox?.provider === 'platform',
           ...(deps.factoryReady ? { workItems: deps.domains.workItems } : {}),
           ...(deps.moveThread ? { moveThread: deps.moveThread } : {}),
           ...(deps.renameThread ? { renameThread: deps.renameThread } : {}),

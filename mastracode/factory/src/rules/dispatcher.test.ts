@@ -12,7 +12,14 @@ import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/engine.js';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
-import { boardRegistryOf, createBoardRegistry, defineBoard, FACTORY_AGENT_ID, workBoard } from '../boards/index.js';
+import {
+  boardRegistryOf,
+  CHANGE_REQUEST_AUTHOR_METADATA_KEY,
+  createBoardRegistry,
+  defineBoard,
+  FACTORY_AGENT_ID,
+  workBoard,
+} from '../boards/index.js';
 import type { BoardPhaseDefinition, BoardRegistry } from '../boards/index.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import { toBoardSource } from '../boards/project-boards.js';
@@ -305,7 +312,10 @@ function createSession(
       } else if (!options?.signalAccepted && !options?.dropDeliveredSignal) {
         // Default landed-deliver path: the in-flight run drains the prompt and
         // finishes, which is what the dispatcher now waits to observe.
-        queueMicrotask(() => emitAgentEnd(options?.agentEndReason ?? 'complete'));
+        queueMicrotask(async () => {
+          await options?.beforeRunEnd?.();
+          emitAgentEnd(options?.agentEndReason ?? 'complete');
+        });
       }
       if (redelivered) return { accepted: Promise.resolve({ accepted: true as const, action: 'wake' }) };
       return { accepted: options?.signalAccepted ?? Promise.resolve({ accepted: true, action: 'deliver' }) };
@@ -528,12 +538,14 @@ function plansAutoApprovedBoards(): BoardRegistry {
     id: 'work',
     name: 'Work',
     initialPhase: 'intake',
-    sourceClosed: workBoard.sourceClosed,
     tools: workBoard.tools,
     phases: {
       ...workBoard.phases,
       planning: { ...workBoard.phases.planning, exitTool: { id: 'submit_plan', autoApprove: true } },
-      execute: { ...workBoard.phases.execute, exitTool: { id: 'submit_plan', autoApprove: true } },
+      execute: {
+        ...workBoard.phases.execute,
+        exitTool: { id: 'submit_plan', autoApprove: true, approved: 'review' },
+      },
     },
   });
   return new Map([[board.id, board]]);
@@ -5451,6 +5463,47 @@ describe('FactoryDecisionDispatcher', () => {
     expect(getAgentEndListenerCount()).toBe(0);
   });
 
+  it('runs a working phase again when its run only pushed, recording the change request author', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, {
+      type: 'invokeSkill',
+      role: 'work',
+      skillName: 'factory-build',
+      arguments: 'Continue building',
+      idempotencyKey: 'working-phase-push-only',
+    });
+    await bindWorkRun(storage, item.id);
+    const { controller } = createSession(undefined, {
+      agentEndReason: 'complete',
+      // The run's first push records it as the author of the card's change request, then it ends.
+      beforeRunEnd: async () => {
+        await storage.update({
+          orgId: 'org-1',
+          id: item.id,
+          userId: 'agent:binding',
+          patch: { metadata: { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: 'work' } },
+        });
+      },
+    });
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata).toMatchObject({
+      [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: 'work',
+    });
+    expect((await storage.listDeferredDecisions('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'retry',
+      failureCode: 'run_incomplete',
+    });
+  });
+
   it('does not succeed when a working-phase run ends complete mid-step without changing the card', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, transitionService } = await queueDecision(storage, {
@@ -6813,7 +6866,7 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['intake']);
   });
 
-  it('re-reviews a push to a Factory-authored PR without asking, even with automatic runs off', async () => {
+  it("waits for approval on a push to a Factory-authored PR when the phase doesn't start on its own", async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item } = await storage.upsert({
       orgId: 'org-1',
@@ -6851,19 +6904,16 @@ describe('FactoryDecisionDispatcher', () => {
     await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
 
     const rows = await storage.listDeferredDecisions('org-1', PROJECT_ID);
-    expect(rows.find(row => row.idempotencyKey === 're-review-f')?.status).toBe('succeeded');
-    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['pr-review']);
-    const run = rows.find(row => row.decision.type === 'invokeSkill');
-    // PR review runs its one stored skill; the skill picks the re-review procedure itself.
-    expect(run?.decision).toMatchObject({ skillName: 'factory-review' });
-    expect(run?.status).not.toBe('proposed');
+    // The bot's login doesn't vouch for the run: another Factory can share the same GitHub app.
+    expect(rows.find(row => row.idempotencyKey === 're-review-f')?.status).toBe('proposed');
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(['done']);
   });
 
   it.each([
-    ['pull-request', 'succeeded'],
+    ['pull-request', 'proposed'],
     ['issue', 'proposed'],
   ] as const)(
-    're-reviews a push to a Factory-authored %s card on the Work board only when it is the PR card (%s)',
+    'waits for approval on a push to a Factory-authored %s card on the Work board (%s)',
     async (type, status) => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const { item } = await storage.upsert({
@@ -6886,7 +6936,6 @@ describe('FactoryDecisionDispatcher', () => {
         id: 'work',
         name: 'Work',
         initialPhase: 'intake',
-        sourceClosed: workBoard.sourceClosed,
         phases: { ...selfReviewWorkBoard.phases, review: { ...review, autoStart: false } },
       });
       const boards: BoardRegistry = new Map([[board.id, board]]);
@@ -7343,6 +7392,55 @@ describe('FactoryDecisionDispatcher', () => {
     expect(session.sendSignal).not.toHaveBeenCalled();
   });
 
+  it("asks before reviewing a pull request with Factory's bot as author when the phase doesn't start on its own", async () => {
+    // A second Factory sharing the GitHub app sees the first one's pull requests as bot-authored.
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const item = (
+      await storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          externalSource: { integrationId: 'github', type: 'pull-request', externalId: 'github-pr:9' },
+          title: 'Factory change',
+          stages: ['review'],
+          sessions: {},
+          metadata: { authorTrusted: false, factoryAuthored: true },
+        },
+      })
+    ).item;
+    const transitionService = new FactoryTransitionService({
+      configVersion: 'rules-v1',
+      storage,
+    });
+    await storage.commitRuleEvaluation({
+      orgId: 'org-1',
+      factoryProjectId: PROJECT_ID,
+      workItemId: item.id,
+      ingress: { identity: 'factory-run-1' },
+      expectedRevision: item.revision,
+      actor: { type: 'github', login: 'factory[bot]', trusted: false, factoryAuthored: true },
+      outcome: { status: 'accepted' },
+      decisions: [
+        { type: 'invokeSkill', role: 'review', skillName: 'factory-review', idempotencyKey: 'factory-run-1' },
+      ],
+      causalChain: [],
+      now: new Date('2030-01-01T00:00:00Z'),
+    });
+    const { controller } = createSession();
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(record?.status).toBe('proposed');
+  });
+
   it("lets the Factory's own pull request run where the phase starts on its own, despite its untrusted bot author", async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const item = (
@@ -7353,7 +7451,7 @@ describe('FactoryDecisionDispatcher', () => {
         input: {
           externalSource: { integrationId: 'github', type: 'pull-request', externalId: 'github-pr:9' },
           title: 'Factory change',
-          stages: ['intake'],
+          stages: ['review'],
           sessions: {},
           metadata: { authorTrusted: false, factoryAuthored: true },
         },
@@ -11460,9 +11558,16 @@ describe('board phase automation', () => {
       id: 'work',
       name: 'Work',
       initialPhase: 'intake',
-      sourceClosed: workBoard.sourceClosed,
       transitionPolicy: workBoard.transitionPolicy,
-      phases: { ...workBoard.phases, execute: { ...workBoard.phases.execute, ...fields } },
+      phases: {
+        ...workBoard.phases,
+        execute: {
+          ...workBoard.phases.execute,
+          ...fields,
+          // An approved exit tool sends Building's change request to review.
+          ...(typeof fields.exitTool === 'object' ? { exitTool: { approved: 'review', ...fields.exitTool } } : {}),
+        },
+      },
     });
     return new Map([[board.id, board]]);
   }
@@ -11959,19 +12064,29 @@ describe('review status comment lifecycle', () => {
       initialPhase: 'inbox',
       phases: {
         inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['make'] },
-        make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['check', 'pr'] },
+        make: {
+          name: 'Make',
+          kind: 'working',
+          runner: { context: 'work' },
+          nextPhases: ['check', 'pr'],
+        },
         check: {
+          tools: ['source_control_create_change_request'],
+          exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
           name: 'Check',
           kind: 'working',
           runner: { context: 'review', skill: 'ship-check' },
-          tools: ['factory_record_review_verdict'],
+          outcomes: [
+            { key: 'pass', label: 'Passed', to: 'pr' },
+            { key: 'fix', label: 'Needs fixes', to: 'make' },
+          ],
           nextPhases: ['make', 'pr'],
         },
         pr: {
           name: 'PR',
           kind: 'working',
           runner: { context: 'review', skill: 'factory-review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [{ key: 'approve', label: 'Approved', to: 'pr' }],
           nextPhases: ['shipped'],
         },
         shipped: { name: 'Shipped', kind: 'terminal' },
@@ -12459,6 +12574,51 @@ describe('review status comment lifecycle', () => {
       expect(session.sendSignal).toHaveBeenCalledTimes(1);
       expect(events.map(event => event.phase)).toEqual(['queued', 'reviewing', 'completed']);
     });
+
+    it.each([
+      ['covered the pushed commit', HEAD, 60_000, 0],
+      ['ended on the commit before the push', EARLIER_HEAD, 60_000, 1],
+      ['came before a person asked again', HEAD, -60_000, 1],
+    ])('reads the review an outcome recorded the same way, when it %s', async (_case, headSha, after, passes) => {
+      const { session } = await queuedReReview(`re-review-outcome-${passes}-${after}`, requestedAt => ({
+        outcomeRecords: {
+          'pr-review': {
+            outcome: 'request-changes',
+            label: 'Changes requested',
+            to: 'execute',
+            reason: 'Needs work.',
+            at: new Date(requestedAt.getTime() + after).toISOString(),
+            context: 'review',
+            sentBack: true,
+            headSha,
+            changeRequestNumber: 7,
+          },
+        },
+      }));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(passes);
+    });
+
+    it("reviews the pushed commit when only the builder's self-review reported on it", async () => {
+      const { session, events } = await queuedReReview('re-review-self-review', requestedAt => ({
+        outcomeRecords: {
+          review: {
+            outcome: 'approve',
+            label: 'Approved',
+            to: 'review',
+            reason: 'Ready for review.',
+            at: new Date(requestedAt.getTime() + 60_000).toISOString(),
+            context: 'review',
+            sentBack: false,
+            headSha: HEAD,
+            changeRequestNumber: 7,
+          },
+        },
+      }));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(events.map(event => event.phase)).toEqual(['queued', 'reviewing', 'completed']);
+    });
   });
 });
 
@@ -12475,7 +12635,6 @@ describe('phase goals', () => {
       id: 'work',
       name: 'Work',
       initialPhase: 'intake',
-      sourceClosed: workBoard.sourceClosed,
       transitionPolicy: workBoard.transitionPolicy,
       phases: {
         ...workBoard.phases,

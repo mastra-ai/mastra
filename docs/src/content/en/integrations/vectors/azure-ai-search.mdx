@@ -7,9 +7,156 @@ packages:
 
 # Azure AI Search vector store
 
-The `AzureAISearchVector` class provides vector search using [Azure AI Search](https://learn.microsoft.com/azure/search/vector-search-overview), Microsoft's cloud search service with native vector search support. It offers metadata filtering, hybrid (vector + text) search, and semantic ranking on top of an existing Azure AI Search resource.
+`AzureAISearchVector` stores embeddings in [Azure AI Search](https://learn.microsoft.com/azure/search/vector-search-overview), Microsoft's cloud search service with native vector search. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/azure-ai-search` package and adds metadata filtering, hybrid (vector + text) search, and semantic ranking on top of an existing Azure AI Search service.
 
-## Constructor options
+## Installation
+
+```bash npm2yarn
+npm install @mastra/azure-ai-search@latest
+```
+
+## Usage
+
+### Configure the connection
+
+Create an Azure AI Search service in the [Azure portal](https://portal.azure.com/), then copy its URL and an admin API key from the service's **Keys** page. `AzureAISearchVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+AZURE_AI_SEARCH_ENDPOINT=https://your-service.search.windows.net
+AZURE_AI_SEARCH_API_KEY=your-admin-api-key
+```
+
+To use Microsoft Entra ID instead of an API key, pass a `TokenCredential` such as `DefaultAzureCredential` from `@azure/identity` as `credential`. Install `@azure/identity` for that:
+
+```bash npm2yarn
+npm install @azure/identity
+```
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { AzureAISearchVector } from '@mastra/azure-ai-search'
+
+export const mastra = new Mastra({
+  vectors: {
+    azureVector: new AzureAISearchVector({
+      id: 'azure-ai-search',
+      endpoint: process.env.AZURE_AI_SEARCH_ENDPOINT!,
+      credential: process.env.AZURE_AI_SEARCH_API_KEY!,
+    }),
+  },
+})
+```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('azureVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('azureVector')
+
+await store.createIndex({
+  indexName: 'my-index',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my-index',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my-index',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+Azure AI Search index names must be lowercase and can contain only letters, digits, and dashes.
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/azure-ai-search-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { AzureAISearchVector } from '@mastra/azure-ai-search'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new AzureAISearchVector({
+      id: 'azure-ai-search',
+      endpoint: process.env.AZURE_AI_SEARCH_ENDPOINT!,
+      credential: process.env.AZURE_AI_SEARCH_API_KEY!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('azureVector')
+  const indexName = 'verify-setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. Azure AI Search indexes new documents asynchronously, which is why the script retries the query. If it throws, check `AZURE_AI_SEARCH_ENDPOINT` and that `AZURE_AI_SEARCH_API_KEY` is an admin key, because query keys can't create indexes.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[

@@ -1453,6 +1453,16 @@ export class Agent<
     this.#hooks = config.hooks;
     this.#pubsub = config.pubsub;
 
+    // Set processors before registering with Mastra, which wires a Mastra
+    // instance into each configured processor.
+    if (config.inputProcessors) {
+      this.#inputProcessors = config.inputProcessors;
+    }
+
+    if (config.outputProcessors) {
+      this.#outputProcessors = config.outputProcessors;
+    }
+
     if (config.mastra) {
       this.__registerMastra(config.mastra);
       this.__registerPrimitives({
@@ -1557,14 +1567,6 @@ export class Agent<
     this.#knowledge = config.knowledge;
     if (config.workspace) {
       this.#workspace = config.workspace;
-    }
-
-    if (config.inputProcessors) {
-      this.#inputProcessors = config.inputProcessors;
-    }
-
-    if (config.outputProcessors) {
-      this.#outputProcessors = config.outputProcessors;
     }
 
     // Deliberately no default for `#maxProcessorRetries`. The retry gate is
@@ -11601,6 +11603,19 @@ export class Agent<
             results.push({ record: failed, decision });
             continue;
           }
+          // Another run holds the thread, so the summary was not taken. Keep it
+          // due for the dispatcher without counting a failed attempt.
+          if (summaryAccepted.action === 'blocked') {
+            const deferred = await notifications.updateNotification({
+              id: updated.id,
+              threadId: updated.threadId,
+              summaryAt: now,
+              lastDeliveryAttemptAt: new Date(),
+            });
+            needsDispatcher = true;
+            results.push({ record: deferred, decision, signal: result.signal, accepted: result.accepted });
+            continue;
+          }
           // The routing policy can resolve to `persist`/`discard` (no run, no
           // delivery). Only stamp `summarySignalId` when a run actually picked
           // the signal up (`wake`/`deliver`).
@@ -11668,6 +11683,21 @@ export class Agent<
         });
         needsDispatcher = true;
         results.push({ record: failed, decision });
+        continue;
+      }
+
+      // Another run holds the thread, so the signal was not taken. Schedule the
+      // record for the dispatcher without counting a failed attempt.
+      if (delivered.action === 'blocked') {
+        const deferred = await notifications.updateNotification({
+          id: record.id,
+          threadId: record.threadId,
+          deliverAt: now,
+          lastDeliveryAttemptAt: new Date(),
+          deliveryReason: decision.reason,
+        });
+        needsDispatcher = true;
+        results.push({ record: deferred, decision, signal: result.signal, accepted: result.accepted });
         continue;
       }
 

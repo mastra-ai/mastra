@@ -139,7 +139,7 @@ const ConnectPromptCard = ({ toolCallId, payload, paused, readOnly }: ConnectPro
     if (!outcome || resumedRef.current === outcome) return;
     resumedRef.current = outcome;
     const resume = connectPromptResumeFor(payload, cancelled, settled, createError);
-    if (resume) approveToolcall(toolCallId, resume);
+    if (resume) void approveToolcall(toolCallId, resume);
   }, [
     readOnly,
     paused,

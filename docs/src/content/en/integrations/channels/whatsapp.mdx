@@ -7,7 +7,7 @@ packages:
 
 # WhatsApp
 
-WhatsApp channels let a Mastra agent receive customer messages through WhatsApp Business Cloud. Mastra handles the agent wiring and webhook route; the Chat SDK WhatsApp adapter docs cover Meta app setup, credentials, and webhook configuration.
+WhatsApp channels let a Mastra agent receive customer messages through WhatsApp Business Cloud. Mastra handles the agent wiring, and this guide adds the webhook route Meta needs; the Chat SDK WhatsApp adapter docs cover Meta app setup, credentials, and webhook configuration.
 
 ## Install the adapter
 
@@ -64,19 +64,53 @@ WHATSAPP_VERIFY_TOKEN=your-webhook-verify-token
 
 ## Webhook URL
 
-Mastra generates the WhatsApp webhook route from the agent ID and adapter key:
+Meta verifies a callback URL with a `GET` request that carries `hub.mode`, `hub.verify_token`, and `hub.challenge` before it delivers any messages. The WhatsApp adapter answers that request using `WHATSAPP_VERIFY_TOKEN`. Mastra also generates a webhook route for the agent at `/api/agents/whatsapp-agent/channels/whatsapp/webhook`, but that route accepts `POST` requests only, so Meta can't verify it.
 
-```text
-/api/agents/whatsapp-agent/channels/whatsapp/webhook
+This snippet replaces the earlier `src/mastra/index.ts`. Register a custom route that forwards both `GET` and `POST` requests to the agent's channel handler:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { resolveWaitUntil } from '@mastra/core/channels'
+import { registerApiRoute, type ContextWithMastra } from '@mastra/core/server'
+import { whatsappAgent } from './agents/whatsapp-agent'
+
+const forwardToWhatsApp = async (c: ContextWithMastra) => {
+  const channels = c.get('mastra').getAgent('whatsappAgent').getChannels()
+  if (!channels) return c.json({ error: 'WhatsApp channel not configured' }, 500)
+  const { channelConfig } = channels
+  const waitUntil =
+    channelConfig.waitUntil ?? channelConfig.resolveWaitUntil?.(c) ?? resolveWaitUntil(c)
+  return channels.handleWebhookEvent('whatsapp', c.req.raw, waitUntil ? { waitUntil } : undefined)
+}
+
+export const mastra = new Mastra({
+  agents: { whatsappAgent },
+  server: {
+    apiRoutes: [
+      registerApiRoute('/whatsapp/webhook', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: forwardToWhatsApp,
+      }),
+      registerApiRoute('/whatsapp/webhook', {
+        method: 'POST',
+        requiresAuth: false,
+        handler: forwardToWhatsApp,
+      }),
+    ],
+  },
+})
 ```
 
-Use your public Mastra server URL as the base URL:
+The handler resolves `waitUntil` the same way the generated route does: the `waitUntil` or `resolveWaitUntil` option from the agent's `channels` config first, then the request's execution context. Cloudflare Workers resolve it from the request. On Vercel, AWS Lambda, and Netlify Functions, set `waitUntil` in the `channels` config so the agent can finish its reply after the webhook response.
 
-```text
-https://your-app.example.com/api/agents/whatsapp-agent/channels/whatsapp/webhook
-```
+In the Meta app dashboard, set the callback URL to your public server URL plus the custom route, for example `https://your-app.example.com/whatsapp/webhook`. Set the verify token to the exact value of `WHATSAPP_VERIFY_TOKEN`.
 
-Use this URL for incoming WhatsApp event delivery. The generated Mastra route handles POST events from WhatsApp. Follow the Chat SDK WhatsApp adapter docs for the Meta callback and webhook verification flow.
+## Test the setup
+
+1. Start the Mastra server and make the webhook URL reachable from WhatsApp. For local development, keep `npm run dev` running and expose `http://localhost:4111` with a tunnel, as described in the [Channels overview](/docs/channels#webhook-routes), then use the tunnel URL as the base URL.
+1. After Meta verifies the callback URL, send a message from your phone to the WhatsApp Business phone number.
+1. Confirm the agent replies in the same conversation.
 
 ## Related
 

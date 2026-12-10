@@ -175,7 +175,7 @@ const makeScoreRow = (
   entityId,
   entity: { id: entityId },
   scorerId,
-  scorer: { name: scorerId },
+  scorer: { name: `Answer ${scorerId}` },
   output: null,
   score,
   reason,

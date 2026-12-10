@@ -390,6 +390,45 @@ describe('evented step messages on storage v2', () => {
     expect(result.steps[inner.id].payload).toEqual(items);
   });
 
+  // A step message carries its sender's occurrence stamp of its own step, for the step guards
+  // (COR-1666). Foreach items carry none: they are not guarded, and the stamp would land on the
+  // aggregate record that a successor's start retires.
+  it('send the occurrence stamp on step messages, and none on foreach items', async () => {
+    const step = (id: string) =>
+      createStep({ id, inputSchema: z.any(), outputSchema: z.any(), execute: async () => ({ id }) });
+    const workflow = createWorkflow({
+      id: 'stamp-foreach-v2',
+      inputSchema: looseObject,
+      outputSchema: z.any(),
+      options: { storageVersion: 2 },
+    })
+      .then(
+        createStep({
+          id: 'list',
+          inputSchema: looseObject,
+          outputSchema: z.array(looseObject),
+          execute: async () => [{}, {}],
+        }),
+      )
+      .foreach(step('each'))
+      .then(step('after'))
+      .commit();
+
+    const { result, messages } = await runWorkflow(workflow);
+    expect(result.status).toBe('success');
+    const stepMessagesAt = (index: number) =>
+      messages
+        .filter(m => m.type === 'workflow.step.run' || m.type === 'workflow.step.end')
+        .map(m => JSON.parse(m.data))
+        .filter(data => data.executionPath[0] === index);
+    for (const index of [0, 2]) {
+      expect(stepMessagesAt(index).length).toBeGreaterThan(0);
+      for (const data of stepMessagesAt(index)) expect(data).toHaveProperty('sentStartedBy');
+    }
+    expect(stepMessagesAt(1).length).toBeGreaterThan(0);
+    for (const data of stepMessagesAt(1)) expect(data).not.toHaveProperty('sentStartedBy');
+  });
+
   // A branch's write returns only its own result on v2, so it loads its siblings' as of its write:
   // of two branches that both wrote before either loaded, only the later writer joins.
   it.each([1, 2] as const)(
