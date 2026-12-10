@@ -865,7 +865,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     args.push(limit + 1);
     const rows = await this.#query(
       this.#read,
-      `SELECT * FROM "${T.pages}" WHERE isScope = 1 AND parentId IS ?${filter}${after} ORDER BY position, id LIMIT ?`,
+      `SELECT * FROM "${T.pages}" WHERE isScope = 1 AND deletedAt IS NULL AND parentId IS ?${filter}${after} ORDER BY position, id LIMIT ?`,
       args,
     );
     return this.#pageOutput(rows, limit, row => [String(row.position), String(row.id)]);

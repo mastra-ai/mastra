@@ -42,9 +42,15 @@ function setup() {
 describe('Knowledge change events', () => {
   it('reports scope retirement only after its transaction commits', async () => {
     const { knowledge, events } = setup();
-    await knowledge.upsertPage({ scope: 'org:acme', path: 'guide', name: 'Guide' });
     const store = await knowledge.getStorage();
-    const scope = (await store.getScopesByAddress(['org:acme']))[0]!;
+    const scope = (
+      await store.materializeScope({
+        address: 'org:empty',
+        declaration: 'org:$orgId',
+        name: 'Empty',
+        provenance: { author: 'host' },
+      })
+    ).scope;
     events.length = 0;
     await expect(
       store.transaction(async tx => {

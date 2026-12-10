@@ -26,9 +26,35 @@ it('removes every note when deleting a page with more than one note batch', asyn
     status: 'completed',
     deleted: 2,
   });
-  const notes = await storage.listNotes({ pageId: page.id, read: 'all', includeDeleted: true, limit: 1000 });
-  expect(notes.notes).toHaveLength(501);
-  expect(notes.notes.filter(note => !note.deletedAt)).toEqual([]);
+  const notes = [];
+  let cursor: string | undefined;
+  do {
+    const batch = await storage.listNotes({ pageId: page.id, read: 'all', includeDeleted: true, cursor });
+    notes.push(...batch.notes);
+    cursor = batch.nextCursor;
+  } while (cursor);
+  expect(notes).toHaveLength(501);
+  expect(notes.filter(note => !note.deletedAt)).toEqual([]);
+});
+
+it('deletes a parent scope after its child scope retires', async () => {
+  const knowledge = setup();
+  const storage = await knowledge.getStorage();
+  const { scope } = await storage.materializeScope({
+    address: 'docs:acme',
+    declaration: 'docs:$orgId',
+    name: 'Docs',
+    provenance: { author: 'host' },
+    children: [{ address: 'docs:acme/internal', declaration: 'docs:$orgId/internal', name: 'Internal' }],
+  });
+  const child = (await storage.listChildScopes({ parentId: scope.id })).pages[0]!;
+  await storage.retireScope({ id: child.id, expectedVersion: child.version, deletedBy: 'host' });
+  expect(await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1 })).toMatchObject({
+    status: 'completed',
+    deleted: 1,
+    kept: 0,
+  });
+  expect(await storage.getScopesByAddress(['docs:acme'])).toEqual([]);
 });
 
 it('clears outgoing links while preserving links from live pages', async () => {
@@ -47,10 +73,10 @@ it('clears outgoing links while preserving links from live pages', async () => {
     body: '[[docs:other#target]]',
   });
   const storage = await knowledge.getStorage();
-  expect((await storage.listPageLinks({ pageIds: [target.id], direction: 'in', read: 'all' })).links).toHaveLength(2);
+  expect(await storage.listPageLinks({ pageIds: [target.id], direction: 'in', read: 'all' })).toHaveLength(2);
   await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 2 });
   const links = await storage.listPageLinks({ pageIds: [target.id], direction: 'in', read: 'all' });
-  expect(links.links.map(link => link.fromPageId)).toEqual([live.id]);
+  expect(links.map(link => link.fromPageId)).toEqual([live.id]);
   expect(await storage.listPageBodyLinkSources({ toPageIds: [target.id] })).toEqual([live.id]);
-  expect((await storage.listPageLinks({ pageIds: [source.id], direction: 'out', read: 'all' })).links).toEqual([]);
+  expect(await storage.listPageLinks({ pageIds: [source.id], direction: 'out', read: 'all' })).toEqual([]);
 });

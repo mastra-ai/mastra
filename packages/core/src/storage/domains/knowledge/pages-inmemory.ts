@@ -477,7 +477,10 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     const scopes = [...this.#pages.values()]
       .filter(
         page =>
-          page.isScope && page.parentId === input.parentId && (!input.read || this.#pageReadable(page, input.read)),
+          page.isScope &&
+          !page.deletedAt &&
+          page.parentId === input.parentId &&
+          (!input.read || this.#pageReadable(page, input.read)),
       )
       .sort(byPosition);
     const { items, nextCursor } = paginate(scopes, input.cursor, input.limit);

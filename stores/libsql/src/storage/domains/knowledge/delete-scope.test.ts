@@ -37,6 +37,25 @@ async function setup(id: string, vector?: MemoryVector, embedder = conceptEmbedd
 }
 
 describe('host-only Knowledge scope deletion on LibSQL', () => {
+  it('deletes a parent scope after its child scope retires', async () => {
+    const { knowledge, store } = await setup('retired-child');
+    const { scope } = await store.materializeScope({
+      address: 'docs:parent',
+      declaration: 'docs:$orgId',
+      name: 'Parent',
+      provenance: { author: 'host' },
+      children: [{ address: 'docs:parent/internal', declaration: 'docs:$orgId/internal', name: 'Internal' }],
+    });
+    const child = (await store.listChildScopes({ parentId: scope.id })).pages[0]!;
+    await store.retireScope({ id: child.id, expectedVersion: child.version, deletedBy: 'host' });
+    expect(await knowledge.deleteScope({ scope: 'docs:parent', expectedPages: 1 })).toMatchObject({
+      status: 'completed',
+      deleted: 1,
+      kept: 0,
+    });
+    expect(await store.getScopesByAddress(['docs:parent'])).toEqual([]);
+  });
+
   it('refreshes incoming links after deletion and recreation', async () => {
     const { knowledge, store, page } = await setup('incoming-links');
     const source = await knowledge.upsertPage({

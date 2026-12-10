@@ -122,15 +122,17 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
             itemCursor = batch.nextCursor ?? undefined;
           } while (itemCursor);
         }
+        const pageNotes: string[] = [];
         let cursor: string | undefined;
         do {
           const batch = await tx.listNotes({ pageId: page.id, read: 'all', cursor, limit: 500 });
-          for (const note of batch.notes) {
-            notes.push(note.id);
-            await tx.removeNote({ id: note.id, deletedBy, provenance: { author: deletedBy } });
-          }
+          pageNotes.push(...batch.notes.map(note => note.id));
           cursor = batch.nextCursor;
         } while (cursor);
+        for (const id of pageNotes) {
+          await tx.removeNote({ id, deletedBy, provenance: { author: deletedBy } });
+        }
+        notes.push(...pageNotes);
         const target = { id: page.id, expectedVersion: page.version, deletedBy };
         if (page.isScope) await tx.retireScope(target);
         else await tx.deletePage(target);
@@ -139,7 +141,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
     });
     deleted += chunk.length;
     await updateKnowledgeLinks(host.warn, async () => {
-      for (const page of chunk) await syncKnowledgePageBodyLinks(storage, page);
+      for (const page of chunk) await syncKnowledgePageBodyLinks(storage, { ...page, deletedAt: new Date() });
       await refreshKnowledgeLinksTo(storage, chunk, { maxSources: MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES });
     });
     const processed = new Set(chunk.map(page => page.id));
