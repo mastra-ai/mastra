@@ -202,6 +202,18 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     await found!.kill();
   });
 
+  it('reads a finished process found from a new manager before returning it, so that read dismisses it', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('echo out');
+    await h.wait();
+    const again = make();
+    await again.start();
+    const found = await again.processes.get(h.pid);
+    expect(found?.exitCode).toBe(0);
+    expect(found?.stdout).toBe('out\n');
+    expect((await again.processes.list()).find(p => p.pid === h.pid)).toBeUndefined();
+  });
+
   it('gives two lookups of one pid at once the same handle, so stopping the sandbox pauses its only reader', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 30');

@@ -19,6 +19,8 @@ import type { LambdaMicrovmSandbox } from './index';
 
 /** How long one output poll is held in sandboxd (it caps this at its own LIMITS.maxWaitMs, 25 s). */
 const POLL_WAIT_MS = 20_000;
+/** How long a lookup waits to read a finished process's output and exit before it returns the handle anyway. */
+const SETTLE_MS = 5_000;
 /** A failed poll is retried after this pause, doubled on each failure in a row up to the cap. */
 const POLL_RETRY_MS = 1_000;
 const POLL_RETRY_MAX_MS = 30_000;
@@ -66,6 +68,7 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
   #stopped = false;
   #paused?: { promise: Promise<void>; resume: () => void };
   #wake?: () => void;
+  #done: Promise<number>;
 
   constructor(
     pid: string,
@@ -78,7 +81,14 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
     this.pid = pid;
     this.ref = ref;
     this.#exited = new Promise<number>(resolve => (this.#reportExit = resolve));
-    void this.#pump().then(code => this.#reportExit(code));
+    this.#done = this.#pump().then(code => (this.#reportExit(code), code));
+  }
+
+  /** Wait (up to `ms`) for the reader to finish: for a process already done, its one poll reads the output and the exit. */
+  async settled(ms: number): Promise<void> {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.#done, new Promise<void>(resolve => (t = setTimeout(resolve, ms)))]);
+    clearTimeout(t);
   }
 
   /**
@@ -379,6 +389,9 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     const handle = new LambdaMicrovmProcessHandle(pid, known.id, endpoint, undefined);
     handle.command = known.command;
     this._tracked.set(pid, handle);
+    // One sandboxd reports done is returned with its output and exit code read, as from the manager that spawned it, so
+    // the get() that reads it dismisses it.
+    if (known.running === false) await handle.settled(SETTLE_MS);
     return handle;
   }
 
