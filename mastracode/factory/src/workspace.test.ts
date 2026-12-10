@@ -173,6 +173,7 @@ import {
   swapSessionSandboxVmId,
   takeFailedSetupMarkerDrop,
 } from './sandbox/session-sandbox.js';
+import { factoryModelPolicyInputs } from './session/credential-policy.js';
 import {
   __clearSessionEnvironmentsForTests,
   FactoryEnvironmentStateProcessor,
@@ -3918,78 +3919,88 @@ describe('GitHub session workspace preparation', () => {
   // lookup. Durable preparation reuses a resolution only while the request context is unchanged,
   // and every writer here used to change it, so a run start repeated each lookup (workspace 10,
   // memory 10, policy lookups 11 before #32931). The memo's floor is 3 for the workspace and memory:
-  // before `MastraMemory` is installed, after it, and after input processors.
-  it('resolves the workspace, memory and credential policy a bounded number of times per run start', async () => {
-    mocks.githubPat = 'ghp_worker';
-    const { resolver } = await createLocalFactory('mastracode-web-local-run-start-counts-');
-    addProject();
-    addSession({ id: 'session-a' });
-    const calls = { workspace: 0, memory: 0, policyLookups: 0 };
-    const tenant = { orgId: 'org-1', userId: 'user-1', credentialScope: 'user' as const };
-    setCredentialStoreProvider(
-      () => undefined,
-      async () => {
-        calls.policyLookups++;
-        return tenant;
-      },
-    );
-    onTestFinished(() => setCredentialStoreProvider(undefined));
-    const memory = new MockMemory();
-    const model = {
-      specificationVersion: 'v3' as const,
-      provider: 'test',
-      modelId: 'run-start-counts',
-      supportedUrls: {},
-      doGenerate: async () => {
-        throw new Error('not called during preparation');
-      },
-      doStream: async () => {
-        throw new Error('not called during preparation');
-      },
-    };
-    // Factory's processor-list callback reads the caller's memory settings row each time and
-    // records it when it changed; Mastra Code's own callback then resolves the workspace for its
-    // skills processor.
-    const storedSettings = { observerModelId: 'openai/observer' };
-    const agent: Agent = new Agent({
-      id: 'code-agent',
-      name: 'Code Agent',
-      instructions: 'You are a coding agent.',
-      model: withCredentialTenantPreparation(() => model as never),
-      memory: withCredentialTenantPreparation(() => {
-        calls.memory++;
-        return memory;
-      }),
-      workspace: async ({ requestContext, mastra }) => {
-        calls.workspace++;
-        return resolver({ requestContext, mastra });
-      },
-      inputProcessors: async ({ requestContext }) => {
-        const row = { ...storedSettings };
-        if (!isDeepStrictEqual(requestContext.get('mastra__factoryMemorySettings'), row)) {
-          requestContext.set('mastra__factoryMemorySettings', row);
-        }
-        await agent.getWorkspace({ requestContext });
-        return [];
-      },
-    });
-    const mastra = new Mastra({ logger: false, agents: { 'code-agent': agent }, storage: new InMemoryStore() });
-    // The session's workspace exists already, as on every run after the first.
-    await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a'), mastra });
-    calls.workspace = 0;
-    calls.memory = 0;
-    calls.policyLookups = 0;
+  // before `MastraMemory` is installed, after it, and after input processors. The policy is reused
+  // only because Factory declares its policy inputs; a host that does not is asked on every
+  // preparation.
+  it.each([
+    { declared: true, expected: { workspace: 3, memory: 3, policyLookups: 1 } },
+    // Each lookup installs a new policy token in the context, so the memo misses after it too.
+    { declared: false, expected: { workspace: 5, memory: 7, policyLookups: 8 } },
+  ])(
+    'resolves the workspace, memory and credential policy a bounded number of times per run start (policy inputs declared: $declared)',
+    async ({ declared, expected }) => {
+      mocks.githubPat = 'ghp_worker';
+      const { resolver } = await createLocalFactory('mastracode-web-local-run-start-counts-');
+      addProject();
+      addSession({ id: 'session-a' });
+      const calls = { workspace: 0, memory: 0, policyLookups: 0 };
+      const tenant = { orgId: 'org-1', userId: 'user-1', credentialScope: 'user' as const };
+      setCredentialStoreProvider(
+        () => undefined,
+        async () => {
+          calls.policyLookups++;
+          return tenant;
+        },
+        declared ? { policyInputs: factoryModelPolicyInputs } : undefined,
+      );
+      onTestFinished(() => setCredentialStoreProvider(undefined));
+      const memory = new MockMemory();
+      const model = {
+        specificationVersion: 'v3' as const,
+        provider: 'test',
+        modelId: 'run-start-counts',
+        supportedUrls: {},
+        doGenerate: async () => {
+          throw new Error('not called during preparation');
+        },
+        doStream: async () => {
+          throw new Error('not called during preparation');
+        },
+      };
+      // Factory's processor-list callback reads the caller's memory settings row each time and
+      // records it when it changed; Mastra Code's own callback then resolves the workspace for its
+      // skills processor.
+      const storedSettings = { observerModelId: 'openai/observer' };
+      const agent: Agent = new Agent({
+        id: 'code-agent',
+        name: 'Code Agent',
+        instructions: 'You are a coding agent.',
+        model: withCredentialTenantPreparation(() => model as never),
+        memory: withCredentialTenantPreparation(() => {
+          calls.memory++;
+          return memory;
+        }),
+        workspace: async ({ requestContext, mastra }) => {
+          calls.workspace++;
+          return resolver({ requestContext, mastra });
+        },
+        inputProcessors: async ({ requestContext }) => {
+          const row = { ...storedSettings };
+          if (!isDeepStrictEqual(requestContext.get('mastra__factoryMemorySettings'), row)) {
+            requestContext.set('mastra__factoryMemorySettings', row);
+          }
+          await agent.getWorkspace({ requestContext });
+          return [];
+        },
+      });
+      const mastra = new Mastra({ logger: false, agents: { 'code-agent': agent }, storage: new InMemoryStore() });
+      // The session's workspace exists already, as on every run after the first.
+      await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a'), mastra });
+      calls.workspace = 0;
+      calls.memory = 0;
+      calls.policyLookups = 0;
 
-    await prepareForDurableExecution({
-      agent,
-      mastra,
-      messages: 'Hello',
-      requestContext: createGithubRequestContext('project-1', 'session-a'),
-      options: { memory: { thread: 'session-a', resource: 'project-1' } },
-    });
+      await prepareForDurableExecution({
+        agent,
+        mastra,
+        messages: 'Hello',
+        requestContext: createGithubRequestContext('project-1', 'session-a'),
+        options: { memory: { thread: 'session-a', resource: 'project-1' } },
+      });
 
-    expect(calls).toEqual({ workspace: 3, memory: 3, policyLookups: 1 });
-  });
+      expect(calls).toEqual(expected);
+    },
+  );
 
   it('does not offer refresh to a chat-only session', async () => {
     const { resolver, github } = await createLocalFactory();

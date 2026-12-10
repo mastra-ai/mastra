@@ -197,7 +197,8 @@ describe('credential store provider registry', () => {
     });
   });
 
-  // Each model invocation prepares a clone of the run's context, so a clone never reuses.
+  // A host that declared no policy inputs gets its resolver called on every preparation, even of the
+  // same context object.
   it('refreshes policy for each invocation and invalidates it when lookup fails', async () => {
     const factory = { orgId: 'org_1', userId: 'owner', credentialScope: 'factory' as const };
     const user = { ...factory, credentialScope: 'user' as const };
@@ -211,29 +212,71 @@ describe('credential store provider registry', () => {
     const resolve = vi.fn(({ requestContext }) => resolveTenantFromRequestContext(requestContext));
     const model = withCredentialTenantPreparation(resolve);
     await expect(model({ requestContext: ctx })).resolves.toEqual(factory);
-    const invocation = new RequestContext(ctx.entries());
-    await expect(model({ requestContext: invocation })).resolves.toEqual(user);
-    const failing = new RequestContext(invocation.entries());
-    await expect(model({ requestContext: failing })).rejects.toThrow('database unavailable');
+    await expect(model({ requestContext: ctx })).resolves.toEqual(user);
+    await expect(model({ requestContext: ctx })).rejects.toThrow('database unavailable');
     expect(resolve).toHaveBeenCalledTimes(2);
-    expect(resolveTenantFromRequestContext(failing)).toBeUndefined();
+    expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
   });
 
-  describe('a second preparation of the same context object', () => {
+  // The same, on a context with a principal and a session, where a host that opted in would reuse.
+  it('calls a resolver registered without policy inputs on every preparation of the same context', async () => {
+    const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'factory' as const };
+    const resolver = vi.fn(async (_context: RequestContext) => tenant);
+    setCredentialStoreProvider(() => fakeStore({}), resolver);
+    const ctx = new RequestContext();
+    ctx.set('user', { workosId: 'user_1', organizationId: 'org_1' });
+    ctx.set('controller', { sessionId: 'session-1', resourceId: 'session-1', threadId: 'thread-1' });
+
+    await prepareCredentialTenant(ctx);
+    await prepareCredentialTenant(ctx);
+    await prepareCredentialTenant(ctx);
+
+    expect(resolver).toHaveBeenCalledTimes(3);
+  });
+
+  describe('a second preparation of the same context object, for a host that declared its policy inputs', () => {
     const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'factory' as const };
 
     afterEach(() => {
       vi.useRealTimers();
     });
 
+    /** A host whose policy also depends on a `plan` value it keeps in the context. */
     function preparedSession() {
       const resolver = vi.fn(async (_context: RequestContext) => tenant);
-      setCredentialStoreProvider(() => fakeStore({}), resolver);
+      setCredentialStoreProvider(() => fakeStore({}), resolver, { policyInputs: context => [context.get('plan')] });
       const ctx = new RequestContext();
       ctx.set('user', { workosId: 'user_1', organizationId: 'org_1' });
       ctx.set('controller', { sessionId: 'session-1', resourceId: 'session-1', threadId: 'thread-1' });
+      ctx.set('plan', 'team');
       return { resolver, ctx };
     }
+
+    it('looks the policy up again the moment a declared input changes', async () => {
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(1);
+
+      ctx.set('plan', 'enterprise');
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
+    // A host's declaration that throws cannot be compared, so it is treated as no declaration.
+    it('looks the policy up again when the declared inputs cannot be read', async () => {
+      const { resolver, ctx } = preparedSession();
+      setCredentialStoreProvider(() => fakeStore({}), resolver, {
+        policyInputs: () => {
+          throw new Error('broken');
+        },
+      });
+      await prepareCredentialTenant(ctx);
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
 
     // Agent reuses a workspace or memory resolution only while the context is unchanged, and
     // memory resolution prepares credentials first, so a write here made every reuse miss.
@@ -399,7 +442,9 @@ describe('credential store provider registry', () => {
     it('lets the credential store refresh its cached view when it reuses the policy', async () => {
       const { resolver, ctx } = preparedSession();
       const reload = vi.fn();
-      setCredentialStoreProvider(() => ({ ...fakeStore({}), reload }), resolver);
+      setCredentialStoreProvider(() => ({ ...fakeStore({}), reload }), resolver, {
+        policyInputs: context => [context.get('plan')],
+      });
       await prepareCredentialTenant(ctx);
       reload.mockClear();
 
@@ -531,9 +576,7 @@ describe('credential store provider registry', () => {
     await expect(older).rejects.toThrow('database unavailable');
     expect(resolveCredentialStore(ctx)).toBe(store);
 
-    // A preparation that starts after the success is newer, so its failure still revokes it. Within
-    // the reuse window it would reuse the success instead, so it starts on a new identity.
-    ctx.set('user', { workosId: 'user_2', organizationId: 'org_1' });
+    // A preparation that starts after the success is newer, so its failure still revokes it.
     const latest = readStore({ requestContext: ctx });
     await vi.waitFor(() => expect(lookups).toHaveLength(3));
     expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();

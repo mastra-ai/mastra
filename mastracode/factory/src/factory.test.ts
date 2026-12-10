@@ -58,6 +58,7 @@ import type * as terminalCleanupModule from './rules/terminal-cleanup.js';
 import type * as transitionServiceModule from './rules/transition-service.js';
 import { DEFAULT_FACTORY_CONFIG_VERSION } from './rules/validation.js';
 import { createFactorySecretEncryption } from './secret-encryption.js';
+import { factoryModelPolicyInputs } from './session/credential-policy.js';
 import { FactoryEnvironmentStateProcessor } from './session/environment-state-processor.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import type * as resourceMigrationModule from './session/resource-migration.js';
@@ -2570,8 +2571,9 @@ describe('MastraFactory.prepare', () => {
       // Install the resolver the factory registered, so tenant resolution needs
       // the policy token prepareSessionRunContext sets, as in a deployment.
       const actual = await vi.importActual<typeof tenantCredentialsModule>('./routes/tenant-credentials');
-      const [credentials, deploymentProviders, resolveTenant] = registerTenantCredentialResolverMock.mock.calls[0]!;
-      actual.registerTenantCredentialResolver(credentials, deploymentProviders, resolveTenant);
+      const [credentials, deploymentProviders, resolveTenant, resolverOptions] =
+        registerTenantCredentialResolverMock.mock.calls[0]!;
+      actual.registerTenantCredentialResolver(credentials, deploymentProviders, resolveTenant, resolverOptions);
       try {
         const prepareWake = config.prepareWakeRequestContext as (args: {
           requestContext: RequestContext;
@@ -3384,6 +3386,8 @@ describe('MastraFactory.prepare', () => {
     registerTenantCredentialResolverMock.mockClear();
     await prepareFactory({ storage: fakeStorage(), auth: fakeProvider() });
     expect(registerTenantCredentialResolverMock).toHaveBeenCalledTimes(1);
+    // Factory opts in to policy reuse by declaring what its policy reads from the request context.
+    expect(registerTenantCredentialResolverMock.mock.calls[0]![3]).toEqual({ policyInputs: factoryModelPolicyInputs });
   });
 
   it('skips the per-tenant credential resolver when auth is disabled (auth: null)', async () => {

@@ -23,7 +23,7 @@ import {
 } from '../routes/tenant-credentials.js';
 import { FactoryStartCoordinator } from '../rules/start-coordinator.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { resolveFactoryCredentialTenant } from './credential-policy.js';
+import { factoryModelPolicyInputs, resolveFactoryCredentialTenant } from './credential-policy.js';
 import { hydrateSessionDefaultModel } from './default-model-hydration.js';
 import { createSourceControlSessionLookup, ensureFactorySourceSession } from './factory-session.js';
 
@@ -70,8 +70,12 @@ async function setup() {
     sourceControl: createSourceControlSessionLookup([sourceControl]),
     workItems: seed.workItems,
   };
-  registerTenantCredentialResolver(seed.credentials, new Set(), context =>
-    resolveFactoryCredentialTenant(context, deps),
+  // Registered as MastraFactory registers it, policy inputs included.
+  registerTenantCredentialResolver(
+    seed.credentials,
+    new Set(),
+    context => resolveFactoryCredentialTenant(context, deps),
+    { policyInputs: factoryModelPolicyInputs },
   );
   for (const [userId, key] of [
     [OWNER, 'owner-key'],
@@ -161,9 +165,11 @@ afterEach(() => {
 });
 
 /**
- * A second preparation of the same context object reuses its policy for 15 s (each model
- * invocation prepares a copy and always looks it up). Call before the first preparation; the
- * window runs on the monotonic clock, the credential snapshot's age on the wall clock.
+ * Factory declares its policy inputs, so a second preparation of the same context object reuses its
+ * policy for 15 s while they are unchanged (each model invocation prepares a copy and always looks
+ * it up). A project, session or run-binding row is not an input any context value reflects, so the
+ * tests that change one move past the window. Call before the first preparation; the window runs on
+ * the monotonic clock, the credential snapshot's age on the wall clock.
  */
 function useReuseClock() {
   vi.useFakeTimers({ toFake: ['Date', 'performance'] });
@@ -175,6 +181,23 @@ function afterPolicyReuseWindow() {
 }
 
 describe('trusted Factory credential policy', () => {
+  it('reuses a policy while its declared inputs are unchanged and looks it up when one changes', async () => {
+    const { deps, context } = await setup();
+    const sessionLookup = vi.spyOn(deps.sourceControl, 'getBySessionId');
+    const ctx = context();
+    await prepareCredentialTenant(ctx);
+    await prepareCredentialTenant(ctx);
+    expect(sessionLookup).toHaveBeenCalledTimes(1);
+
+    (ctx.get('controller') as { threadId: string }).threadId = 'thread-2';
+    await prepareCredentialTenant(ctx);
+    expect(sessionLookup).toHaveBeenCalledTimes(2);
+
+    ctx.set('user', { id: 'victim', organizationId: ORG });
+    await prepareCredentialTenant(ctx);
+    expect(sessionLookup).toHaveBeenCalledTimes(3);
+  });
+
   it('uses the durable owner for interactive, tagged, and restarted sessions', async () => {
     const { seed, project, sourceSession, context } = await setup();
     await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });

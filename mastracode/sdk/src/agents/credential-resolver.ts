@@ -37,11 +37,27 @@ export type CredentialStoreProvider = (tenant: CredentialTenant) => CredentialSt
 
 export type CredentialTenantResolver = (requestContext: RequestContext) => Promise<CredentialTenant | undefined>;
 
+/** Options for a {@link CredentialTenantResolver} registered with {@link setCredentialStoreProvider}. */
+export interface CredentialTenantResolverOptions {
+  /**
+   * Lets a later preparation of the same request context object reuse the tenant the resolver
+   * returned, for up to 15 seconds, instead of calling the resolver again. Return every value the
+   * resolver's decision depends on, read from the context it receives. The values are compared by
+   * identity (`Object.is`), so return the values themselves, not a new object built from them. Any
+   * difference, or a change of the authenticated user or the `controller` session, resource or
+   * thread, calls the resolver again. Inputs outside the context (a database row) are not seen, so
+   * a change to them takes effect after at most 15 seconds. Without this option the resolver is
+   * called on every preparation.
+   */
+  policyInputs?: (requestContext: RequestContext) => readonly unknown[];
+}
+
 const CREDENTIAL_POLICY_KEY = 'mastracode__credentialPolicy';
 /** How long a policy resolved on a context is reused by later preparations of that same object. */
 const POLICY_REUSE_MS = 15_000;
 let credentialStoreProvider: CredentialStoreProvider | undefined;
 let credentialTenantResolver: CredentialTenantResolver | undefined;
+let credentialPolicyInputs: CredentialTenantResolverOptions['policyInputs'];
 
 /** What a lookup was resolved for, read from its source context when the lookup started. */
 interface PolicyIdentity {
@@ -60,7 +76,22 @@ interface TrustedPolicy {
    * Set once installed: the context object it was installed on, with what it was resolved for and
    * when that lookup started, on the monotonic clock so a wall-clock step cannot extend reuse.
    */
-  resolved?: { installedOn: RequestContext; identity: PolicyIdentity; startedAt: number };
+  resolved?: { installedOn: RequestContext; identity: PolicyIdentity; inputs?: readonly unknown[]; startedAt: number };
+}
+
+/** The host's declared policy inputs, or undefined when it declared none or reading them failed. */
+function readPolicyInputs(sourceContext: RequestContext): readonly unknown[] | undefined {
+  if (!credentialPolicyInputs) return undefined;
+  try {
+    const inputs = credentialPolicyInputs(sourceContext);
+    return Array.isArray(inputs) ? [...inputs] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sameInputs(a: readonly unknown[] | undefined, b: readonly unknown[] | undefined): boolean {
+  return !!a && !!b && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
 }
 
 let trustedTenants = new WeakMap<object, TrustedPolicy>();
@@ -109,13 +140,19 @@ const unavailableTenantCredentialStore: CredentialStore = {
   },
 };
 
-/** Register (or clear) the tenant credential store provider. Deployed-web only. */
+/**
+ * Register (or clear) the tenant credential store provider. Deployed-web only.
+ * @param resolveTenant - Resolves the tenant for a request; called on every preparation unless
+ * `options.policyInputs` declares what its decision depends on
+ */
 export function setCredentialStoreProvider(
   provider: CredentialStoreProvider | undefined,
   resolveTenant?: CredentialTenantResolver,
+  options?: CredentialTenantResolverOptions,
 ): void {
   credentialStoreProvider = provider;
   credentialTenantResolver = provider ? resolveTenant : undefined;
+  credentialPolicyInputs = provider && resolveTenant ? options?.policyInputs : undefined;
   trustedTenants = new WeakMap();
   preparationOrder = new WeakMap();
 }
@@ -133,12 +170,14 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
   const sourceContext =
     inheritedPolicy && sourceController?.resourceId ? inheritedPolicy.sourceContext : requestContext;
   const identity = policyIdentity(sourceContext);
+  const inputs = readPolicyInputs(sourceContext);
   const order = preparationOrder.get(requestContext) ?? { started: 0, installed: 0 };
   const startedAt = performance.now();
-  // Reuse leaves the context untouched, so Agent can keep resolutions made since. Only on the
-  // object the policy was installed on: a clone (each model invocation prepares its own) never
-  // reuses, and neither does a context whose identity changed, whose source context changed, or
-  // that a newer preparation is still resolving for.
+  // Reuse leaves the context untouched, so Agent can keep resolutions made since. Only for a host
+  // that declared its policy inputs, and only on the object the policy was installed on: a clone
+  // (each model invocation prepares its own) never reuses, and neither does a context whose
+  // identity or declared inputs changed, whose source context changed, or that a newer preparation
+  // is still resolving for.
   const resolved = inheritedPolicy?.resolved;
   if (
     inheritedPolicy?.tenant &&
@@ -146,7 +185,8 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
     inheritedPolicy.sourceContext === sourceContext &&
     order.started === order.installed &&
     startedAt - resolved.startedAt < POLICY_REUSE_MS &&
-    sameIdentity(resolved.identity, identity)
+    sameIdentity(resolved.identity, identity) &&
+    sameInputs(resolved.inputs, inputs)
   ) {
     // The lookup this skips may also have refreshed the tenant's cached credentials (Factory's does).
     // `reload()` lets a store refresh a stale view in the background. Nothing on this path awaits: a
@@ -173,7 +213,7 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
     trustedTenants.set(installed, {
       tenant,
       sourceContext,
-      resolved: { installedOn: requestContext, identity, startedAt },
+      resolved: { installedOn: requestContext, identity, inputs, startedAt },
     });
     requestContext.set(CREDENTIAL_POLICY_KEY, installed);
   };
