@@ -62,7 +62,13 @@ describeForAllEngines('notification summary backlog', engine => {
         llm.on(
           { endpoint: 'chat', predicate: req => !JSON.stringify(req).includes('DETAIL_LATER') },
           {
-            toolCalls: [{ id: 'read-summary', name: 'notification_inbox', arguments: { action: 'read', limit: 1 } }],
+            toolCalls: [
+              {
+                id: 'read-summary',
+                name: 'notification_inbox',
+                arguments: { action: 'read', order: 'newest', limit: 1 },
+              },
+            ],
           },
         );
         llm.on(

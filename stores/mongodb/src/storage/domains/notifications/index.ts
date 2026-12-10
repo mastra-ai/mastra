@@ -281,6 +281,11 @@ export class NotificationsMongoDB extends NotificationsStorage {
   }
 
   async listNotifications(input: ListNotificationsInput): Promise<NotificationRecord[]> {
+    const order = input.order ?? 'oldest';
+    if (input.cursor && input.cursor.order !== order)
+      throw new Error('Notification cursor order must match request order');
+    const field = order === 'oldest' ? 'createdAt' : 'updatedAt';
+    const direction = order === 'oldest' ? 1 : -1;
     const filter: Filter<Record<string, any>> = { threadId: input.threadId };
     if (input.status) filter.status = Array.isArray(input.status) ? { $in: input.status } : input.status;
     if (input.priority) filter.priority = Array.isArray(input.priority) ? { $in: input.priority } : input.priority;
@@ -293,17 +298,19 @@ export class NotificationsMongoDB extends NotificationsStorage {
     }
 
     if (input.cursor) {
+      const boundary = input.cursor.order === 'oldest' ? input.cursor.createdAt : input.cursor.updatedAt;
+      const comparison = order === 'oldest' ? '$gt' : '$lt';
       filter.$and = [
         {
-          $or: [
-            { updatedAt: { $lt: input.cursor.updatedAt } },
-            { updatedAt: input.cursor.updatedAt, id: { $lt: input.cursor.id } },
-          ],
+          $or: [{ [field]: { [comparison]: boundary } }, { [field]: boundary, id: { [comparison]: input.cursor.id } }],
         },
       ];
     }
     const collection = await this.getCollection();
-    const cursor = collection.find(filter).collation({ locale: 'simple' }).sort({ updatedAt: -1, id: -1 });
+    const cursor = collection
+      .find(filter)
+      .collation({ locale: 'simple' })
+      .sort({ [field]: direction, id: direction });
     if (input.limit) cursor.limit(input.limit);
     const rows = await cursor.toArray();
     return rows.map(row => rowToNotification(row));

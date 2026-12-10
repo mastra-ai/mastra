@@ -226,9 +226,9 @@ export const ciAgent = new Agent({
 })
 ```
 
-The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`. `list`, `search`, and `read` without `id` return newest-first pages and mark only returned unread records `seen`. `list` and `read` default to pending, delivered, and failed records. `search` spans all statuses. Summaries leave records unread until the agent views them.
+The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`. `list`, `search`, and `read` without `id` return oldest-first pages by default. Set `order: 'newest'` to sort by last update instead. Pages mark only returned unread records `seen`. `list` and `read` default to pending, delivered, and failed records. `search` spans all statuses. Summaries leave records unread until the agent views them.
 
-Pages default to 20 records. Pass the returned `nextCursor` as `cursor` with the same filters to fetch older records. `hasMore` indicates whether another page exists. Concurrent updates can move records ahead of a cursor, so restart without a cursor to check new activity.
+Pages default to 20 records. Pass the returned `nextCursor` as `cursor` with the same order and filters to fetch the next page. Changing order requires starting without a cursor. `hasMore` indicates whether another page exists. In newest-first order, concurrent updates can move records ahead of a cursor, so restart without a cursor to check new activity.
 
 Use `read` with a notification `id` to deliver that record's full contents as a notification signal. This works after viewing its page, even though the record is now `seen`. Records with a recorded full delivery aren't delivered again. Dismissed, archived, and discarded records aren't expanded.
 

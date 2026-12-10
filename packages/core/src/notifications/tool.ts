@@ -14,10 +14,17 @@ const notificationActionSchema = z
     priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
     source: z.string().optional(),
     query: z.string().optional(),
-    cursor: z
-      .object({ updatedAt: z.iso.datetime(), id: z.string().min(1) })
+    order: z
+      .enum(['oldest', 'newest'])
       .optional()
-      .describe('Pass nextCursor from the previous page to fetch older notifications.'),
+      .describe('Defaults to oldest creation first. Newest sorts by last update.'),
+    cursor: z
+      .discriminatedUnion('order', [
+        z.object({ order: z.literal('oldest'), createdAt: z.iso.datetime(), id: z.string().min(1) }),
+        z.object({ order: z.literal('newest'), updatedAt: z.iso.datetime(), id: z.string().min(1) }),
+      ])
+      .optional()
+      .describe('Pass nextCursor for the next page with the same order. A different order is rejected.'),
     limit: z
       .number()
       .int()
@@ -26,6 +33,9 @@ const notificationActionSchema = z
       .describe('Maximum records to return. Defaults to 20; the response reports hasMore when more remain.'),
   })
   .superRefine((input, ctx) => {
+    if (input.cursor && input.cursor.order !== (input.order ?? 'oldest')) {
+      ctx.addIssue({ code: 'custom', path: ['cursor'], message: 'Notification cursor order must match request order' });
+    }
     if (input.action === 'search' && !input.query?.trim()) {
       ctx.addIssue({ code: 'custom', path: ['query'], message: 'notification-inbox search requires query' });
     }
@@ -160,7 +170,7 @@ export function createNotificationInboxTool({ storage }: { storage: Notification
   return createTool({
     id: 'notification-inbox',
     description:
-      'Inspect and manage the current thread notification inbox. List, search, and read without an id return a newest-first page and mark only its unread items seen. Pass nextCursor as cursor for older pages. List and read default to unread and failed-delivery items. Read with an id delivers that item’s full details. Summaries do not mark items seen. You can also mark seen, dismiss, or archive items.',
+      'Inspect and manage the current thread notification inbox. List, search, and read without an id return a page and mark only its unread items seen. Order defaults to oldest creation first; newest sorts by last update. Pass nextCursor as cursor with the same order for the next page. List and read default to unread and failed-delivery items. Read with an id delivers that item’s full details. Summaries do not mark items seen. You can also mark seen, dismiss, or archive items.',
     inputSchema: notificationActionSchema,
     execute: async (input: NotificationInboxAction, context) => {
       const threadId = input.threadId ?? context?.agent?.threadId;
@@ -170,13 +180,21 @@ export function createNotificationInboxTool({ storage }: { storage: Notification
 
       if (input.action === 'list' || input.action === 'search' || (input.action === 'read' && !input.id)) {
         // Fetch one past the page so the response can report whether the inbox has more.
+        const order = input.order ?? 'oldest';
+        if (input.cursor && input.cursor.order !== order)
+          throw new Error('Notification cursor order must match request order');
         const limit = input.limit ?? DEFAULT_LIST_LIMIT;
         const notifications = await storage.listNotifications({
           threadId,
           // Default list to unread and failed: auto-seen bumps updatedAt (the sort key), so listing every
           // status would keep returning the page just viewed. Search spans all statuses.
           status: input.status ?? (input.action !== 'search' ? ['pending', 'delivered', 'failed'] : undefined),
-          cursor: input.cursor ? { updatedAt: new Date(input.cursor.updatedAt), id: input.cursor.id } : undefined,
+          order,
+          cursor: input.cursor
+            ? input.cursor.order === 'oldest'
+              ? { ...input.cursor, createdAt: new Date(input.cursor.createdAt) }
+              : { ...input.cursor, updatedAt: new Date(input.cursor.updatedAt) }
+            : undefined,
           priority: input.priority,
           source: input.source,
           ...(input.action === 'search' ? { search: input.query! } : {}),
@@ -186,7 +204,11 @@ export function createNotificationInboxTool({ storage }: { storage: Notification
         const last = page.at(-1);
         // Capture the boundary before acknowledgement changes updatedAt.
         const nextCursor =
-          notifications.length > limit && last ? { updatedAt: last.updatedAt.toISOString(), id: last.id } : null;
+          notifications.length > limit && last
+            ? order === 'oldest'
+              ? { order, createdAt: last.createdAt.toISOString(), id: last.id }
+              : { order, updatedAt: last.updatedAt.toISOString(), id: last.id }
+            : null;
         const seenIds = await markViewedNotificationsSeen({ threadId, notifications: page, storage });
         return {
           // A failed record keeps reporting `failed` on the listing that surfaces it, so the

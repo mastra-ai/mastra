@@ -154,6 +154,11 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
   }
 
   async listNotifications(input: ListNotificationsInput): Promise<NotificationRecord[]> {
+    const order = input.order ?? 'oldest';
+    if (input.cursor && input.cursor.order !== order)
+      throw new Error('Notification cursor order must match request order');
+    const field = order === 'oldest' ? 'createdAt' : 'updatedAt';
+    const direction = order === 'oldest' ? 1 : -1;
     const search = input.search?.toLowerCase();
     const results = [...this.#notifications.values()]
       .filter(record => record.threadId === input.threadId)
@@ -171,11 +176,13 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
       )
       .filter(record => {
         if (!input.cursor) return true;
-        const delta = record.updatedAt.getTime() - input.cursor.updatedAt.getTime();
-        return delta < 0 || (delta === 0 && Buffer.compare(Buffer.from(record.id), Buffer.from(input.cursor.id)) < 0);
+        const boundary = input.cursor.order === 'oldest' ? input.cursor.createdAt : input.cursor.updatedAt;
+        const delta = record[field].getTime() - boundary.getTime();
+        return direction * (delta || Buffer.compare(Buffer.from(record.id), Buffer.from(input.cursor.id))) > 0;
       })
       .sort(
-        (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || Buffer.compare(Buffer.from(b.id), Buffer.from(a.id)),
+        (a, b) =>
+          direction * (a[field].getTime() - b[field].getTime() || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id))),
       );
     return results.slice(0, input.limit ?? results.length).map(cloneRecord);
   }

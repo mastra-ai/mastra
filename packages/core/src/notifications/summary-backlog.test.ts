@@ -58,13 +58,17 @@ describe('notification inbox pages', () => {
     }
     for (const id of ['', '   ']) expect(schema.safeParse({ action: 'read', id }).success).toBe(false);
     expect(
-      schema.safeParse({ action: 'read', cursor: { updatedAt: '2026-01-01T00:00:00.000Z', id: 'a' } }).success,
+      schema.safeParse({
+        action: 'read',
+        order: 'newest',
+        cursor: { order: 'newest', updatedAt: '2026-01-01T00:00:00.000Z', id: 'a' },
+      }).success,
     ).toBe(true);
   });
   it('returns a bounded newest page without replaying detail signals or acknowledging lookahead', async () => {
     const { storage, sendSignal, context, tool, create } = await fixture();
     for (const id of ['a', 'b', 'c']) await create(id);
-    const result = await tool.execute!({ action: 'read', limit: 2 }, context);
+    const result = await tool.execute!({ action: 'read', order: 'newest', limit: 2 }, context);
     expect(result).toMatchObject({
       notifications: [
         { id: 'c', status: 'seen' },
@@ -80,13 +84,19 @@ describe('notification inbox pages', () => {
   it('pages all-status search through acknowledgement updates and timestamp ties', async () => {
     const { context, tool, create } = await fixture();
     for (const id of ['a', 'Z', '-', 'b']) await create(id);
-    const first = await tool.execute!({ action: 'search', query: 'update', limit: 2 }, context);
+    const first = await tool.execute!({ action: 'search', order: 'newest', query: 'update', limit: 2 }, context);
     expect(first).toMatchObject({
       notifications: [{ id: 'b' }, { id: 'a' }],
       nextCursor: { updatedAt: '2026-01-01T00:00:00.000Z', id: 'a' },
     });
     const second = await tool.execute!(
-      { action: 'search', query: 'update', limit: 2, cursor: { updatedAt: '2026-01-01T00:00:00.000Z', id: 'a' } },
+      {
+        action: 'search',
+        order: 'newest',
+        query: 'update',
+        limit: 2,
+        cursor: { order: 'newest', updatedAt: '2026-01-01T00:00:00.000Z', id: 'a' },
+      },
       context,
     );
     expect(second).toMatchObject({ notifications: [{ id: 'Z' }, { id: '-' }], hasMore: false, nextCursor: null });

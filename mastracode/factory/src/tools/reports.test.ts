@@ -11,9 +11,11 @@ import {
   createWorkItemRunEndReporter,
   hasFinalReport,
   reportNotification,
+  repeatsLastFailure,
   sendRunEndReport,
 } from './reports.js';
 import type { FactoryReporting, FactoryRunOutcome } from './reports.js';
+import { listSessionNotifications } from './side-sessions.js';
 
 const SENDER = { sessionId: 'session-w', threadId: 'thread-session-w', userId: 'user-1' };
 const PARENT = { sessionId: 'session-1', threadId: 'thread-session-1' };
@@ -75,6 +77,45 @@ describe('reportNotification', () => {
 });
 
 describe('hasFinalReport', () => {
+  it('keeps recent reports visible beyond the oldest hundred records', async () => {
+    const env = reporting();
+    for (let i = 0; i < 101; i++) {
+      await env.notifications.createNotification({
+        threadId: PARENT.threadId,
+        source: 'factory-session',
+        kind: 'done',
+        summary: 'old report',
+        createdAt: new Date('2020-01-01'),
+      });
+    }
+    const since = new Date(Date.now() - 1000);
+    const recent = await env.agentReport('done');
+    await expect(
+      hasFinalReport(env.notifications, {
+        senderSessionId: SENDER.sessionId,
+        recipientThreadId: PARENT.threadId,
+        since,
+        kinds: ['done'],
+      }),
+    ).resolves.toBe(true);
+    const page = await listSessionNotifications(env.notifications, PARENT.threadId);
+    expect(page).toHaveLength(100);
+    expect(page[0]?.id).toBe(recent.id);
+    await env.notifications.updateNotification({
+      threadId: PARENT.threadId,
+      id: recent.id,
+      kind: 'failed',
+      attributes: { ...recent.attributes, backstop: 'true' },
+    });
+    await expect(
+      repeatsLastFailure(env.notifications, {
+        senderSessionId: SENDER.sessionId,
+        recipientThreadId: PARENT.threadId,
+        summary: recent.summary,
+      }),
+    ).resolves.toBe(true);
+  });
+
   it('counts a reply that carries a final status', async () => {
     const env = reporting();
     const since = new Date(Date.now() - 1000);
