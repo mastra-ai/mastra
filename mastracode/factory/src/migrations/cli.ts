@@ -91,7 +91,8 @@ function summary(report: MigrationRunReport): string[] {
       .join(', ');
     const parts = [`  ${entry.id}  ${entry.status}`, counts && `(${counts})`, entry.note && `- ${entry.note}`];
     lines.push(parts.filter(Boolean).join(' '));
-    if (entry.estimate) lines.push(`    would change about ${entry.estimate.rows} rows`);
+    // Each migration counts in its own unit: rows, or projects for the board and intake rule migrations.
+    if (entry.estimate) lines.push(`    about ${entry.estimate.rows} left to change`);
     for (const missing of entry.missing ?? []) {
       lines.push(
         `    needs ${missing.collection}: ${missing.reason}${missing.createdBy ? ` (created by ${missing.createdBy})` : ''}`,
