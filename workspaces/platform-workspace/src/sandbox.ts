@@ -19,7 +19,7 @@ import type {
   SpawnProcessOptions,
 } from '@mastra/core/workspace';
 import { MastraSandbox, SandboxError, SandboxNotReadyError } from '@mastra/core/workspace';
-import { AuthenticationError, TimeoutError } from 'e2b';
+import { AuthenticationError } from 'e2b';
 import type { PlatformClientOptions, PlatformRequestOptions } from './client.js';
 import { PlatformApiError, PlatformClient } from './client.js';
 import type {
@@ -31,7 +31,7 @@ import type {
   E2BFilesFactory,
   ExecLease,
 } from './e2b-exec.js';
-import { attachViaE2BLease, commandsForLease, e2bFilesForLease, execViaE2BLease } from './e2b-exec.js';
+import { attachViaE2BLease, commandsForLease, e2bFilesForLease, execViaE2BLease, isStreamDrop } from './e2b-exec.js';
 import { isBrokenSandboxError, PlatformSandboxFilesystem } from './sandbox-filesystem.js';
 import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './template.js';
 import { getSandboxTemplateBuildEnvs, serializeSandboxTemplate } from './template.js';
@@ -332,11 +332,6 @@ class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformS
   }
 }
 
-/** envd ends the output stream when the lease it was opened with expires; the process keeps running. */
-function isLeaseStreamDrop(error: unknown): boolean {
-  return error instanceof TimeoutError && error.message.startsWith('[unavailable]');
-}
-
 /**
  * The process left the VM while no stream was attached, so envd can't say how
  * it ended. Carries an exit code so the handle reads as exited: it shows in
@@ -370,7 +365,7 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
       try {
         return await this.inner.wait();
       } catch (error) {
-        if (!isLeaseStreamDrop(error)) throw error;
+        if (!isStreamDrop(error)) throw error;
         const pid = this.inner.pid;
         const reattached = await this.manager
           .runCommands('connect', async commands => {
