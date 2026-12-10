@@ -2390,21 +2390,6 @@ export class Agent<
   }
 
   /**
-   * The workflow names this agent's agentic loop runs are stored under: the
-   * standard and durable loops, plus the namespaced loop a durable wrapper from
-   * another engine (e.g. Inngest) advertises on the runtime agent.
-   * @internal
-   */
-  __getAgenticLoopWorkflowNames(): Set<string> {
-    const runtimeLoopWorkflowName = (
-      this.#threadRuntimeAgent as Partial<Pick<DurableAgentLike, 'durableLoopWorkflowName'>> | undefined
-    )?.durableLoopWorkflowName;
-    const workflowNames = new Set<string>([AGENTIC_LOOP_WORKFLOW_ID, DurableStepIds.AGENTIC_LOOP]);
-    if (typeof runtimeLoopWorkflowName === 'string') workflowNames.add(runtimeLoopWorkflowName);
-    return workflowNames;
-  }
-
-  /**
    * Owner of a run this process tracks, or undefined. Native engine runs are tracked by
    * the run registry until auto-cleanup clears their replay history.
    * @internal
@@ -11356,7 +11341,13 @@ export class Agent<
     const matchedRuns: AgentRun[] = [];
     let total = 0;
 
-    for (const workflowName of this.__getAgenticLoopWorkflowNames()) {
+    const runtimeLoopWorkflowName = (
+      this.#threadRuntimeAgent as Partial<Pick<DurableAgentLike, 'durableLoopWorkflowName'>> | undefined
+    )?.durableLoopWorkflowName;
+    const workflowNames = new Set(['agentic-loop', DurableStepIds.AGENTIC_LOOP]);
+    if (typeof runtimeLoopWorkflowName === 'string') workflowNames.add(runtimeLoopWorkflowName);
+
+    for (const workflowName of workflowNames) {
       for (let storagePage = 0; ; storagePage++) {
         const { runs: workflowRuns } = await workflowsStore.listWorkflowRuns({
           workflowName,

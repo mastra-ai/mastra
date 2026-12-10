@@ -17,7 +17,6 @@ import { omEventFromChunk } from '../memory/om-events';
 import type { RequestContext } from '../request-context';
 import type { GoalEvaluationPayload, IsTaskCompletePayload } from '../stream/types';
 import { getTransformedToolPayload, hasTransformedToolPayload } from '../tools/payload-transform';
-import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import type { PendingSuspension, Session, SessionMachinery } from './session';
 import {
   ABORTED_BY_USER_REASON,
@@ -182,8 +181,6 @@ const ABORT_STREAM_GRACE_MS = 5_000;
 /** How long a failed approval resume retries reading whether its call still waits. */
 const CONFIRM_APPROVAL_WAIT_MS = 10_000;
 const CONFIRM_APPROVAL_POLL_MS = 100;
-/** How often a session offering another process's parked call checks whether it was answered there. */
-const ANSWERED_ELSEWHERE_POLL_MS = 1_000;
 
 /** `agent_end.abortReason` when an observational-memory failure stopped the run. */
 const MEMORY_FAILURE_ABORT_REASON = 'memory-failure';
@@ -263,8 +260,8 @@ type StreamState = {
 export class SessionRunEngine {
   readonly #session: Session;
   readonly #machinery: SessionMachinery;
-  /** Gates for runs held elsewhere that a watcher already follows, by thread, run and call. */
-  readonly #answeredElsewhereWatchers = new Set<string>();
+  /** Calls offered here from runs another process holds, by thread, run and call. */
+  readonly #offeredElsewhere = new Set<string>();
 
   constructor(session: Session, machinery: SessionMachinery) {
     this.#session = session;
@@ -632,6 +629,13 @@ export class SessionRunEngine {
     if ('runId' in chunk && chunk.runId) {
       this.#session.run.setRunId({ runId: chunk.runId });
       this.#session.__captureRunThreadOwnerId(chunk.runId, requestContext);
+      if (
+        this.#offeredElsewhere.size > 0 &&
+        (chunk.type === 'tool-call-resumed' || chunk.type === 'tool-result' || chunk.type === 'tool-error')
+      ) {
+        const answeredToolCallId = getString(getPayload(chunk).toolCallId);
+        if (answeredToolCallId) this.#releaseAnsweredElsewhere(state.threadId, chunk.runId, answeredToolCallId);
+      }
     }
 
     if (isSpanChunk(chunk)) {
@@ -1059,18 +1063,7 @@ export class SessionRunEngine {
           stillBound() &&
           !binding.abortSignal?.aborted &&
           this.#session.run.getAbortGeneration() === armedAbortGeneration;
-        const arm = (): ReturnType<typeof armApproval> => {
-          const approvalPromise = armApproval();
-          if (heldElsewhere) {
-            this.#releaseWhenAnsweredElsewhere(agent, binding, toolCallId, canOffer, () => {
-              // The answer elsewhere failed before its run started: offer the call
-              // again, off the consumer loop, which has moved on.
-              offer().catch(error => this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) }));
-            });
-          }
-          return approvalPromise;
-        };
-        const offer = (): Promise<void> => settle(arm());
+        const offer = (): Promise<void> => settle(armApproval());
 
         const settle = async (first: ReturnType<typeof armApproval>): Promise<void> => {
           let approvalPromise = first;
@@ -1137,7 +1130,7 @@ export class SessionRunEngine {
                 throw error;
               }
               this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) });
-              approvalPromise = arm();
+              approvalPromise = armApproval();
               continue;
             }
 
@@ -1154,6 +1147,18 @@ export class SessionRunEngine {
           }
         };
 
+        // A call from a run another process holds can be answered there instead, and
+        // the run's continuation then reaches this stream. Keep reading it so that
+        // continuation releases the gate here (see `#releaseAnsweredElsewhere`); an
+        // answer given here settles off the consumer loop.
+        if (heldElsewhere) {
+          const key = JSON.stringify([binding.threadId, binding.runId, toolCallId]);
+          this.#offeredElsewhere.add(key);
+          offer()
+            .catch(error => this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) }))
+            .finally(() => this.#offeredElsewhere.delete(key));
+          break;
+        }
         await offer();
         break;
       }
@@ -1680,92 +1685,27 @@ export class SessionRunEngine {
   }
 
   /**
-   * While a call from a run another process holds is offered here, watch
-   * storage for it to stop awaiting approval: it was answered on the holding
-   * process, or the run ended there. Release the local gate without a decision
-   * then, so it stops showing as waiting and the consumer loop goes on to read
-   * the run's continuation.
-   *
-   * The gate outlives a thread switch, and a replay of the call skips a gate
-   * that is still armed, so this watches for as long as the gate is armed,
-   * whatever the session is bound to. It ends once the gate is answered or
-   * released here. Each gate has at most one watcher: arming a gate that is
-   * already watched, as re-arming after a failed answer can, starts none.
-   *
-   * A resume claims the run (`pending`) before it prepares, and rolls the claim
-   * back to `suspended` if preparing fails, which lists the call as awaiting
-   * approval again. So after releasing, keep watching while the run is claimed
-   * and the call could still be offered here (`canOffer`), and call
-   * `onRestored` if it comes back parked on this call. Any other status means
-   * the answer took: the run started, ended, or moved on.
+   * Release the gates offered here for calls of `runId` that the run has moved
+   * past: it was answered on the process that holds it, and its continuation
+   * (the resumed call, its result, or the run's end) reached this stream. The
+   * gate is released without a decision, as the answer was given elsewhere. An
+   * answer elsewhere that fails before the run starts sends no continuation, so
+   * the call stays offered and can still be answered here.
    */
-  #releaseWhenAnsweredElsewhere(
-    agent: Agent,
-    binding: { threadId?: string; runId?: string; resourceId?: string },
-    toolCallId: string,
-    canOffer: () => boolean,
-    onRestored: () => void,
-  ): void {
-    const gate = { toolCallId, threadId: binding.threadId, runId: binding.runId };
-    const key = JSON.stringify([gate.threadId, gate.runId, toolCallId]);
-    if (this.#answeredElsewhereWatchers.has(key)) return;
-    this.#answeredElsewhereWatchers.add(key);
-    const runId = binding.runId;
-    const poll = () => new Promise(resolve => setTimeout(resolve, ANSWERED_ELSEWHERE_POLL_MS));
-    const watch = async (): Promise<boolean> => {
-      while (true) {
-        await poll();
-        if (!this.#session.approval.isArmed(gate)) return false;
-        // Only a read confirming the call no longer waits releases it.
-        if ((await this.#isAwaitingApproval(agent, binding, toolCallId)) !== false) continue;
-        if (!this.#session.approval.isArmed(gate)) return false;
-        const released = this.#session.approval.detach(gate);
-        // The pending card is keyed by call id alone: leave it while another
-        // thread or run still has a gate for the same id.
-        if (!this.#session.approval.isArmed({ toolCallId })) {
-          this.#session.displayState.clearPendingApprovals(released);
-        }
-        break;
+  #releaseAnsweredElsewhere(threadId: string | undefined, runId: string, toolCallId: string): void {
+    for (const key of [...this.#offeredElsewhere]) {
+      const [gateThreadId, gateRunId, gateToolCallId] = JSON.parse(key) as [string | undefined, string, string];
+      if (gateRunId !== runId || gateThreadId !== threadId) continue;
+      if (gateToolCallId !== toolCallId) continue;
+      this.#offeredElsewhere.delete(key);
+      const gate = { toolCallId: gateToolCallId, threadId: gateThreadId, runId: gateRunId };
+      if (!this.#session.approval.isArmed(gate)) continue;
+      const released = this.#session.approval.detach(gate);
+      // The pending card is keyed by call id alone: leave it while another
+      // thread or run still has a gate for the same id.
+      if (!this.#session.approval.isArmed({ toolCallId: gateToolCallId })) {
+        this.#session.displayState.clearPendingApprovals(released);
       }
-      if (!runId) return false;
-      while (canOffer()) {
-        await poll();
-        const status = await this.#readRunStatus(agent, runId);
-        // An unreadable status, or a claim still preparing, can still roll back.
-        if (status === undefined || status === 'pending') continue;
-        if (status !== 'suspended') return false;
-        const awaiting = await this.#isAwaitingApproval(agent, binding, toolCallId);
-        if (awaiting === undefined) continue;
-        return awaiting && !this.#session.approval.isArmed(gate) && canOffer();
-      }
-      return false;
-    };
-    void watch()
-      .catch(() => false)
-      .then(restored => {
-        // Offering the call again arms a new gate, which starts its own watcher.
-        this.#answeredElsewhereWatchers.delete(key);
-        if (restored) onRestored();
-      });
-  }
-
-  /**
-   * The stored status of a run's agentic loop: `null` when storage has no such
-   * run, `undefined` when it can't say.
-   */
-  async #readRunStatus(agent: Agent, runId: string): Promise<WorkflowRunStatus | null | undefined> {
-    try {
-      const store = await agent.getMastraInstance()?.getStorage()?.getStore('workflows');
-      if (!store) return undefined;
-      for (const workflowName of agent.__getAgenticLoopWorkflowNames()) {
-        const run = await store.getWorkflowRunById({ runId, workflowName });
-        if (!run) continue;
-        const snapshot: WorkflowRunState = typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot;
-        return snapshot.status;
-      }
-      return null;
-    } catch {
-      return undefined;
     }
   }
 

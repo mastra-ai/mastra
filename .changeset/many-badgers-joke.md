@@ -2,6 +2,6 @@
 '@mastra/core': patch
 ---
 
-Fixed a tool approval that stayed listed as waiting on another process after it was answered. When a session is reopened on a second process, such as during a deploy when old and new processes both serve requests, it offers the parked approval too. If the person then answered on the process that parked the call, the reopened session kept showing the approval as waiting. It now stops offering it once the call is answered.
+Fixed approving a tool call from a second process, such as during a deploy when old and new processes both serve requests. The approval was accepted, but the process holding the run lost the approver's identity when it rebuilt the run's tools, so a credential check failed and the tool never ran. The resumed step now uses the approver's identity even when it arrives only under the legacy `user` key.
 
-A failed attempt to resume an approved call also no longer drops the approval when the follow-up check of the run's state briefly fails: the check is retried, and the approval is offered again so it can be retried.
+Also fixed a tool approval that stayed listed as waiting on a reopened session after it was answered on the process that parked the call. The reopened session now stops offering it as soon as the run continues. A failed attempt to resume an approved call no longer drops the approval when the follow-up check of the run's state briefly fails: the check is retried, and the approval is offered again so it can be retried.

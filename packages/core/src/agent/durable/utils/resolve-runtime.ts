@@ -225,7 +225,7 @@ export function restoreCustomContext(
   if (!entries) return undefined;
   return Object.fromEntries([
     ...Object.entries(withoutLiveRequestKeys(entries)),
-    ...liveRequestEntries(runLevel).filter(([key]) => key !== MASTRA_AUTH_TOKEN_KEY),
+    ...liveRequestEntries(runLevel, entries).filter(([key]) => key !== MASTRA_AUTH_TOKEN_KEY),
   ]);
 }
 

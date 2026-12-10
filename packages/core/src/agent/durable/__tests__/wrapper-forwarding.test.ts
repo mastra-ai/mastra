@@ -11,7 +11,6 @@ const RUNS_ON_WRAPPER = new Set([
   '__abortRunAcknowledged',
   '__abortThreadStreamAcrossProcesses',
   '__closeParkedRunSignals',
-  '__getAgenticLoopWorkflowNames',
   '__getDrainPendingSignals',
   '__getEnqueuePendingSignal',
   '__getExecutionEnginePolicy',
