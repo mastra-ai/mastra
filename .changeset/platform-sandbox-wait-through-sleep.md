@@ -8,4 +8,4 @@ A command with a timeout now wakes the sandbox, reconnects to the same command, 
 
 When a process's timeout runs out, the process and its children are now stopped, and it's reported as exit code 124 with `timedOut: true`.
 
-A connection that drops and can't be restored throws `SandboxExecTransportError` instead of reporting a made-up exit code. That error's `wsEndpoint` is deprecated and always undefined.
+A connection that drops and can't be restored throws `SandboxExecTransportError` instead of reporting a made-up exit code. That error no longer has a `wsEndpoint` field, since a dropped process connection has no endpoint to report.
