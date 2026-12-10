@@ -586,6 +586,89 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('saves a later change on the next thread when an earlier save of the setting landed first', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: true });
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = memory.saveThread.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // An earlier write holds A's thread, so a direct save holding Auto-approve on builds its write
+      // only after A turns it off. That direct save lands; the save of A turning it off fails.
+      const slow = vi
+        .spyOn(memory, 'saveThread')
+        .mockImplementationOnce(async input => {
+          entered();
+          await released;
+          return write(input);
+        })
+        .mockImplementationOnce(write)
+        .mockRejectedValueOnce(new Error('storage down'));
+      try {
+        const earlier = onA.thread.saveSessionPreferences({ threadId });
+        await writing;
+        const direct = onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        const turnOff = onA.state.set({ yolo: false }).catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        release();
+        await Promise.all([earlier, direct, turnOff]);
+      } finally {
+        slow.mockRestore();
+      }
+      expect(onA.state.get().yolo).toBe(false);
+
+      // The off change is still unsaved, so the next thread saves it as newest.
+      const created = await onA.thread.create();
+      const yoloSavedAt = async (id: string) => {
+        const metadata = (await memory.getThreadById({ threadId: id }))?.metadata ?? {};
+        const key = Object.keys(metadata).find(name => name.startsWith('sessionPreferences_'))!;
+        return (metadata[key] as { savedAts: Record<string, number> }).savedAts.yolo!;
+      };
+      expect(await yoloSavedAt(created.id)).toBeGreaterThan(await yoloSavedAt(threadId));
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('adopts a later Auto-approve off from another host after its own on failed to save', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onA.state.set({ yolo: false });
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await onA.state.set({ yolo: true });
+      } finally {
+        write.mockRestore();
+      }
+      await new Promise(resolve => setTimeout(resolve, 10));
+      await onB.state.set({ yolo: true });
+      await onB.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+      // The failed on is no longer A's to save, so A's next save keeps Auto-approve off.
+      await onA.state.set({ smartEditing: false });
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('keeps Auto-approve off after a host with an older copy saves another preference', async () => {
     const env = setup(engine);
     try {

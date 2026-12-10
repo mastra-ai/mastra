@@ -206,8 +206,15 @@ type SessionPreferencesSnapshot = { sessionId: string; savedAt: number; savedAts
   unknown
 >;
 
-/** What a preference save carried: unsaved-change counts to clear and per-key times to learn. */
-type SavedPreferences = { unsaved: ReadonlyMap<string, number>; known: Record<string, number> };
+/**
+ * What a preference save carried: unsaved-change counts to clear, per-key times to learn, and the
+ * new time it gave changed keys.
+ */
+type SavedPreferences = {
+  unsaved: ReadonlyMap<string, number>;
+  known: Record<string, number>;
+  stamped: Record<string, number>;
+};
 
 function preferenceSavedAt(snapshot: SessionPreferencesSnapshot, key: string): number {
   const savedAt = snapshot.savedAts?.[key];
@@ -737,6 +744,12 @@ export class SessionThread {
    * every change, so a save only clears the changes it carried.
    */
   #unsavedPreferences = new Map<string, number>();
+  /**
+   * The time a failed save gave each unsaved change. A refresh keeps the unsaved value only against
+   * stored values saved at or before it, so a change another host saves later still wins. Cleared
+   * when the key changes again or a save of it succeeds.
+   */
+  #failedPreferenceAt = new Map<string, number>();
 
   constructor(getResourceId: () => string) {
     this.#getResourceId = getResourceId;
@@ -826,7 +839,17 @@ export class SessionThread {
 
   /** Record session preferences changed on this host that were not saved. */
   markPreferencesUnsaved(keys: readonly string[]): void {
-    for (const key of keys) this.#unsavedPreferences.set(key, (this.#unsavedPreferences.get(key) ?? 0) + 1);
+    for (const key of keys) {
+      this.#unsavedPreferences.set(key, (this.#unsavedPreferences.get(key) ?? 0) + 1);
+      this.#failedPreferenceAt.delete(key);
+    }
+  }
+
+  /** Record a failed save's times for the unsaved changes it carried, unless they changed since. */
+  #preferencesFailed({ unsaved, stamped }: SavedPreferences): void {
+    for (const [key, time] of Object.entries(stamped)) {
+      if (this.#unsavedPreferences.get(key) === unsaved.get(key)) this.#failedPreferenceAt.set(key, time);
+    }
   }
 
   /**
@@ -836,7 +859,9 @@ export class SessionThread {
    */
   #preferencesSaved({ unsaved, known }: SavedPreferences): void {
     for (const [key, count] of unsaved) {
-      if (this.#unsavedPreferences.get(key) === count) this.#unsavedPreferences.delete(key);
+      if (this.#unsavedPreferences.get(key) !== count) continue;
+      this.#unsavedPreferences.delete(key);
+      this.#failedPreferenceAt.delete(key);
     }
     for (const [key, time] of Object.entries(known)) {
       this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
@@ -855,10 +880,10 @@ export class SessionThread {
     carried: SessionPreferencesSnapshot | undefined,
     changedKeys: readonly string[],
     newestElsewhere: number,
+    unsaved: ReadonlyMap<string, number>,
   ): { settings: Record<string, unknown>; saved: SavedPreferences } {
     const sessionId = this.#owner.identity.getId();
     const keys = this.#sessionPreferenceKeys();
-    const unsaved = new Map(this.#unsavedPreferences);
     // Later than every stored snapshot too, so a host whose clock is behind still saves its change as newest.
     const storedAt = carried ? Math.max(carried.savedAt, ...Object.values(carried.savedAts ?? {})) : 0;
     this.#sessionPreferencesSavedAt = Math.max(
@@ -872,11 +897,13 @@ export class SessionThread {
     const savedAts: Record<string, number> = {};
     // Times this host saved itself; values carried from storage are left for the next refresh to adopt.
     const known: Record<string, number> = {};
+    const stamped: Record<string, number> = {};
     for (const key of SESSION_PERSISTED_STATE_KEYS) {
       const carriedAt = carried?.[key] !== undefined ? preferenceSavedAt(carried!, key) : undefined;
       if (key in values && (changedKeys.includes(key) || unsaved.has(key))) {
         snapshot[key] = values[key];
         savedAts[key] = savedAt;
+        stamped[key] = savedAt;
       } else if (carriedAt !== undefined && (!(key in values) || carriedAt > (this.#preferenceKnownAt[key] ?? 0))) {
         // Left as saved; a newer value saved elsewhere is adopted by the next refresh.
         snapshot[key] = carried![key];
@@ -892,7 +919,7 @@ export class SessionThread {
     }
     return {
       settings: { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId },
-      saved: { unsaved, known },
+      saved: { unsaved, known, stamped },
     };
   }
 
@@ -918,22 +945,30 @@ export class SessionThread {
     // thread queue in the order their values were captured and a later value always gets a later time.
     const values = this.#savableSessionPreferences();
     if (!values) return;
+    // Captured with the values, so this save only clears and stamps the changes it holds.
+    const unsaved = new Map(this.#unsavedPreferences);
     const sessionId = this.#owner.identity.getId();
     let saved: SavedPreferences | undefined;
     // If the write fails, the changed keys stay unsaved and the next save retries them.
-    await this.setSettingsOn({
-      threadId,
-      settings: metadata => {
-        const built = this.#sessionPreferencesMetadata(
-          values,
-          readSessionPreferences(metadata, this.#sessionPreferenceKeys().snapshot, sessionId),
-          changedKeys,
-          newestElsewhere,
-        );
-        saved = built.saved;
-        return built.settings;
-      },
-    });
+    try {
+      await this.setSettingsOn({
+        threadId,
+        settings: metadata => {
+          const built = this.#sessionPreferencesMetadata(
+            values,
+            readSessionPreferences(metadata, this.#sessionPreferenceKeys().snapshot, sessionId),
+            changedKeys,
+            newestElsewhere,
+            unsaved,
+          );
+          saved = built.saved;
+          return built.settings;
+        },
+      });
+    } catch (err) {
+      if (saved) this.#preferencesFailed(saved);
+      throw err;
+    }
     if (saved) this.#preferencesSaved(saved);
   }
 
@@ -986,13 +1021,17 @@ export class SessionThread {
     let row: { metadata: Record<string, unknown> | undefined; mark: number | undefined } | undefined;
     let adopted: string[] = [];
     // A preference is adopted only while it is newer than what this host knows and this host has no
-    // unsaved change of it (still writing, or its save failed). Checked again after the metadata read
-    // and through state application, because a direct save can start or land while this refresh waits.
-    const keep = (key: string) =>
-      this.#unsavedPreferences.has(key) ||
-      (result.found &&
-        key in result.keySavedAt &&
-        (result.keySavedAt[key] ?? 0) <= (this.#preferenceKnownAt[key] ?? 0));
+    // unsaved change of it: one still writing, or one whose failed save gave it a time at or after the
+    // stored one. Checked again after the metadata read and through state application, because a
+    // direct save can start or land while this refresh waits.
+    const keep = (key: string) => {
+      const storedAt = result.found && key in result.keySavedAt ? (result.keySavedAt[key] ?? 0) : undefined;
+      if (this.#unsavedPreferences.has(key)) {
+        const failedAt = this.#failedPreferenceAt.get(key);
+        return failedAt === undefined || storedAt === undefined || storedAt <= failedAt;
+      }
+      return storedAt !== undefined && storedAt <= (this.#preferenceKnownAt[key] ?? 0);
+    };
     // Compared when the update runs, after any local change queued ahead of it has been saved.
     const newer = async () => {
       const current = this.#owner.state.get() as Record<string, unknown>;
@@ -1035,6 +1074,11 @@ export class SessionThread {
         () => {
           if (!result.found) return;
           const current = this.#owner.state.get() as Record<string, unknown>;
+          // A failed change replaced by a later one saved elsewhere is no longer this host's to save.
+          for (const key of adopted) {
+            this.#unsavedPreferences.delete(key);
+            this.#failedPreferenceAt.delete(key);
+          }
           // Learn a stored time only once its value is live, so a skipped value can still be adopted later.
           for (const [key, time] of Object.entries(result.keySavedAt)) {
             if (!adopted.includes(key) && current[key] !== result.values[key]) continue;
@@ -1593,7 +1637,13 @@ export class SessionThread {
     const stampedPreferences = this.#savableSessionPreferences();
     // Preferences changed before this thread existed were not saved anywhere; they get a new time.
     const createdPreferences = stampedPreferences
-      ? this.#sessionPreferencesMetadata(stampedPreferences, undefined, [], newestElsewhere)
+      ? this.#sessionPreferencesMetadata(
+          stampedPreferences,
+          undefined,
+          [],
+          newestElsewhere,
+          new Map(this.#unsavedPreferences),
+        )
       : undefined;
     if (createdPreferences) Object.assign(metadata, createdPreferences.settings);
     if (modelId) {
@@ -1647,6 +1697,7 @@ export class SessionThread {
         });
         if (createdPreferences) this.#preferencesSaved(createdPreferences.saved);
       } catch (err) {
+        if (createdPreferences) this.#preferencesFailed(createdPreferences.saved);
         // saveThread failed after lock was swapped; restore previous lock state.
         try {
           await store.releaseLock(thread.id);
