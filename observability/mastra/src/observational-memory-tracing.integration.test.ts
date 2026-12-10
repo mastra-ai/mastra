@@ -7,7 +7,7 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
-import { SpanType } from '@mastra/core/observability';
+import { SpanType, createObservabilityContext } from '@mastra/core/observability';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { Memory } from '@mastra/memory';
@@ -310,5 +310,74 @@ describe.each(['default', 'evented'] as const)('observational memory spans (%s a
     const failed = recalls.find(recall => recall.errorInfo);
     expect(failed).toBeDefined();
     expect(Object.keys(failed.metadata.phasesMs)).toEqual(expect.arrayContaining(['turnStart', 'observe']));
+  });
+});
+
+// A save that is slow and then fails is the one someone needs to diagnose: its span keeps the time of
+// each part, the failing write included, and the store's own error is what the caller gets.
+describe('memory: save on a failing write (real exporter)', () => {
+  const WRITE_MS = 60;
+
+  it.each([
+    ['saveMessages', 'step save'],
+    ['persistMessages', 'buffer-seal save'],
+  ] as const)('%s (%s) records the failing write time', async method => {
+    const exporter = new TestExporter();
+    const storage = new InMemoryStore();
+    const memoryStore = (await storage.getStore('memory'))!;
+    const storeError = new Error('write timed out');
+    memoryStore.saveMessages = async () => {
+      await new Promise(resolve => setTimeout(resolve, WRITE_MS));
+      throw storeError;
+    };
+    const memory = new Memory({ storage });
+    const mastra = new Mastra({
+      storage,
+      logger: false,
+      observability: new Observability({
+        configs: { test: { serviceName: 'om-tracing-it', exporters: [exporter] } },
+      }),
+    });
+    const threadId = `failing-save-${crypto.randomUUID()}`;
+    await memory.saveThread({
+      thread: {
+        id: threadId,
+        resourceId: 'user-1',
+        title: 'Failing save',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+    const parent = mastra.observability.getDefaultInstance()!.startSpan({
+      type: SpanType.AGENT_RUN,
+      name: 'agent run',
+      attributes: {},
+    });
+    const observabilityContext = createObservabilityContext({ currentSpan: parent });
+    const message = {
+      id: `message-${crypto.randomUUID()}`,
+      role: 'user' as const,
+      type: 'text' as const,
+      threadId,
+      resourceId: 'user-1',
+      createdAt: new Date(),
+      content: { format: 2 as const, parts: [{ type: 'text' as const, text: 'Remember this.' }] },
+    };
+
+    const save =
+      method === 'saveMessages'
+        ? memory.saveMessages({ messages: [message], observabilityContext })
+        : memory.persistMessages([message], [], observabilityContext);
+    await expect(save).rejects.toBe(storeError);
+    parent.end();
+    await mastra.shutdown();
+
+    const [span] = (exporter.getSpansByType(SpanType.MEMORY_OPERATION) as any[]).filter(
+      operation => operation.name === 'memory: save',
+    );
+    expect(span.parentSpanId).toBe(parent.id);
+    expect(span.errorInfo?.message).toBe('write timed out');
+    expect(span.metadata.phasesMs.write).toBeGreaterThanOrEqual(WRITE_MS - 2);
+    expect(span.metadata.phasesMs.mutationChecks).toBeGreaterThanOrEqual(0);
   });
 });
