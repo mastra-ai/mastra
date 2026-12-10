@@ -10,13 +10,17 @@ import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provide
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { AgentChannels } from '../../../channels/agent-channels';
+import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../../../channels/output-processor';
 import type { ChatChannelRenderContext } from '../../../channels/output-processor';
 import { ChannelReplyModeProcessor } from '../../../channels/reply-mode';
 import { ChannelReplyStreamProcessor, REPLY_TOOL_NAME, createChannelReplyTool } from '../../../channels/reply-tool';
+import { markNewChannelThread } from '../../../channels/thread-link-processor';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { InputProcessor, OutputProcessor, Processor } from '../../../processors';
+import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
@@ -128,10 +132,24 @@ describe('evented run whose tool steps run on another process', () => {
   async function run(
     build: Build,
     toolName: string,
-    { handOff, answer, onChunk }: { handOff: boolean; answer?: string; onChunk?: (chunk: any) => void },
+    {
+      handOff,
+      answer,
+      onChunk,
+      llm: script = model,
+      requestContext,
+      storage = new InMemoryStore(),
+      pubsub = new EventEmitterPubSub(),
+    }: {
+      handOff: boolean;
+      answer?: string;
+      onChunk?: (chunk: any) => void;
+      llm?: typeof model;
+      requestContext?: RequestContext;
+      storage?: InMemoryStore;
+      pubsub?: EventEmitterPubSub;
+    },
   ) {
-    const storage = new InMemoryStore();
-    const pubsub = new EventEmitterPubSub();
     let release!: () => void;
     let entered!: () => void;
     const modelStarted = new Promise<void>(resolve => (entered = resolve));
@@ -139,7 +157,7 @@ describe('evented run whose tool steps run on another process', () => {
       entered,
       hold: handOff ? new Promise<void>(resolve => (release = resolve)) : undefined,
     };
-    const llm = model(toolName, gate, answer);
+    const llm = script(toolName, gate, answer);
     const instance = (host: string) => {
       const { tools, ...processors } = build(host);
       const agent = new Agent({
@@ -162,7 +180,7 @@ describe('evented run whose tool steps run on another process', () => {
 
     const output = await a
       .getAgent('split-agent')
-      .stream('Post the replies.', { memory: { thread: THREAD, resource: 'team' } });
+      .stream('Post the replies.', { memory: { thread: THREAD, resource: 'team' }, requestContext });
     const chunks: any[] = [];
     const read = (async () => {
       for await (const chunk of output.fullStream) {
@@ -284,6 +302,114 @@ describe('evented run whose tool steps run on another process', () => {
     await run(replyMode(slack, { postsUnsentAnswer: true }), REPLY_TOOL_NAME, { handOff: true, answer: 'All done.' });
 
     expect(slack.messages.filter(message => !message.deleted).map(message => message.text)).toEqual(['All done.']);
+  }, 30_000);
+
+  // The thread link processor must stay idle when reply text is hidden. A's request context holds the live
+  // render context, which says hidden; it does not serialize, so B's copy has none. B's model step writes
+  // text, then a tool call: without the adapter's display mode the processor posted a link nobody sees and
+  // set the tool call aside, which lost it from the saved message.
+  it('adds no thread link to hidden reply text on the process that did not start the run', async () => {
+    const storage = new InMemoryStore();
+    const pubsub = new EventEmitterPubSub();
+    const published: string[] = [];
+    const publish = pubsub.publish.bind(pubsub);
+    vi.spyOn(pubsub, 'publish').mockImplementation(async (topic, event) => {
+      published.push(JSON.stringify(event));
+      return publish(topic, event);
+    });
+    const channels = new AgentChannels({
+      adapters: {
+        slack: {
+          adapter: { name: 'slack' } as any,
+          replyMode: 'tool',
+          threadLink: ({ threadId }) => `https://app.test/threads/${threadId}`,
+        },
+      },
+      threadContext: { addSystemMessage: false },
+    });
+    const chatThread: Record<string, unknown> = { id: THREAD };
+    chatThread.adapter = { thread: chatThread };
+    const requestContext = new RequestContext();
+    requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, { platform: 'slack', textDisplay: 'hidden', chatThread });
+    requestContext.set('channel', { platform: 'slack', isDM: false });
+    markNewChannelThread(requestContext);
+    const toolCall = (id: string, text: string): LanguageModelV2StreamPart => ({
+      type: 'tool-call',
+      toolCallId: id,
+      toolName: 'note',
+      input: JSON.stringify({ text }),
+    });
+    let call = 0;
+    const llm: typeof model = (_toolName, gate) =>
+      new MockLanguageModelV2({
+        doStream: async () => {
+          call++;
+          if (call === 1) {
+            gate.entered();
+            await gate.hold;
+          }
+          const parts: LanguageModelV2StreamPart[] =
+            call === 1
+              ? [toolCall('call-a', 'first')]
+              : call === 2
+                ? [
+                    { type: 'text-start', id: 't2' },
+                    { type: 'text-delta', id: 't2', delta: 'Looking it up.' },
+                    { type: 'text-end', id: 't2' },
+                    toolCall('call-b', 'second'),
+                  ]
+                : [
+                    { type: 'text-start', id: 't3' },
+                    { type: 'text-delta', id: 't3', delta: 'Done.' },
+                    { type: 'text-end', id: 't3' },
+                  ];
+          return {
+            stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+              { type: 'stream-start', warnings: [] },
+              { type: 'response-metadata', id: `r-${call}`, modelId: 'mock', timestamp: new Date(0) },
+              ...parts,
+              {
+                type: 'finish',
+                finishReason: call < 3 ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              },
+            ]),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        },
+      }) as unknown as LanguageModelV2;
+    const ran: string[] = [];
+
+    await run(
+      host => ({
+        tools: {
+          note: createTool({
+            id: 'note',
+            description: 'Take a note',
+            inputSchema: z.object({ text: z.string() }),
+            execute: async ({ text }) => {
+              ran.push(`${host}:${text}`);
+              return { noted: text };
+            },
+          }),
+        },
+        inputProcessors: [],
+        outputProcessors: channels.getOutputProcessors().filter(p => p.id === 'channel-thread-link'),
+      }),
+      'note',
+      { handOff: true, llm, requestContext, storage, pubsub },
+    );
+
+    // A stopped taking steps during its first model step, so B ran everything after it.
+    expect(ran).toEqual(['B:first', 'B:second']);
+    expect(published.filter(event => event.includes('mastra-channel-thread-link'))).toEqual([]);
+    const { messages } = await (await storage.getStore('memory'))!.listMessages({ threadId: THREAD, perPage: false });
+    const calls = messages
+      .flatMap(message => (message.role === 'assistant' ? message.content.parts : []))
+      .flatMap(part => (part.type === 'tool-invocation' ? [part.toolInvocation] : []));
+    expect(calls).toContainEqual(
+      expect.objectContaining({ toolCallId: 'call-b', toolName: 'note', args: { text: 'second' } }),
+    );
   }, 30_000);
 
   // COR-1688: a tool an input processor added for the model step is missing on a process that didn't run that step.

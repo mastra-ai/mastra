@@ -1166,6 +1166,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     if (session.thread.getId() !== threadId) {
       baseState.permissionRules = (metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined) ??
         config?.initialState?.permissionRules ?? { categories: {}, tools: {} };
+      // Its "Always allow" grants too, which a rebuilt session has not loaded.
+      session.__restoreCategoryGrants(threadId, metadata);
     }
     let notificationState = baseState;
     const getNotificationState = () => ({ ...notificationState });
@@ -1487,6 +1489,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       thinkingState,
     });
   });
+  // One processor serves the main agent, its subagents and the goal judge; it keeps no state between requests.
+  const cacheProcessor = createAnthropicCacheProcessor();
   const baseCodeAgent: Agent = createCodingAgent({
     id: CODE_AGENT_ID,
     name: 'Code Agent',
@@ -1644,22 +1648,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // restoring the original MastraCode judge's verification ability. Resolved
       // per-request from the active workspace (mirrors `judge`).
       tools: getGoalJudgeTools,
+      ...(cacheProcessor && { inputProcessors: [cacheProcessor] }),
     },
     inputProcessors: async ({ requestContext }) => {
-      // The Mastra gateway's Chat Completions route keeps its own cache layout: with a project key the gateway owns
-      // the cache, and with an organization key the model's prompt-cache middleware marks it. A fallback hop can
-      // move a request between routes, so each model call is checked; a request-scoped router names its model
-      // `mastracode/<model id>`. A route that can't be read fails the model's own resolution too, so keep the marks.
-      const cacheProcessor = createAnthropicCacheProcessor(async ({ model }) => {
-        const id = model.id?.startsWith('mastracode/') ? model.id.slice('mastracode/'.length) : model.id;
-        if (!id) return false;
-        try {
-          await prepareProviderWebSearchRoute(id, { requestContext });
-          return resolveProviderWebSearchRoute(id, { requestContext }) === 'mastra-gateway';
-        } catch {
-          return false;
-        }
-      });
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
       // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
       // The lane also runs outside requests, where a throw drops every processor: without a workspace,
@@ -1900,6 +1891,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ...(definition.tools && {
       tools: Object.fromEntries(Object.entries(definition.tools).filter(([name]) => !disabledTools.has(name))),
     }),
+    // Last, so its cache marks see the prompt the subagent's own processors built.
+    ...(cacheProcessor && { inputProcessors: [...(definition.inputProcessors ?? []), cacheProcessor] }),
   }));
 
   // Build initial state with global preferences. OM knobs are skipped when the

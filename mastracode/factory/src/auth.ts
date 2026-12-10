@@ -373,15 +373,14 @@ async function accessRefusal(
 
 /**
  * Whether `user` administers the org they act in: `admin` access, or — for a
- * sign-in that reports no roles — the provider confirming an admin/owner role.
+ * person whose sign-in reports no roles — the provider confirming an admin/owner
+ * role. A key administers only through its `factory:manage` scope.
  */
 async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, user: FactoryAuthUser): Promise<boolean> {
   const subject = factoryAccessSubject(user);
   const access = factoryAccess(subject);
   if (access === 'admin') return true;
-  // A person whose sign-in reports roles has none higher; a writing key or a
-  // sign-in without roles is an admin only when the provider says its owner is.
-  if (access !== 'write' || (subject.rolesReported && !subject.apiKeyPermissions)) return false;
+  if (access !== 'write' || subject.rolesReported || subject.apiKeyPermissions) return false;
   const organizationId = user.organizationId;
   const userId = getFactoryAuthUserId(user);
   if (!organizationId || !userId || !provider || !isOrganizationsProvider(provider)) return false;
@@ -657,9 +656,9 @@ function providerLegacySessionClearCookies(provider: IMastraAuthProvider): strin
 /**
  * Fail-closed authorization for organization-level administrative mutations.
  * The caller must act in that organization with `admin` access: a Platform key
- * scoped to `factory:write`, or a person whose role there is `admin` or
+ * scoped to `factory:manage`, or a person whose role there is `admin` or
  * `owner`. A sign-in that reports no roles is an admin only when the provider
- * confirms it.
+ * confirms it; a key administers only through its `factory:manage` scope.
  */
 export async function isOrganizationAdmin(
   provider: IMastraAuthProvider | undefined,

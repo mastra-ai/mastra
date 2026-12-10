@@ -41,6 +41,7 @@ import type {
   StorageListMessagesOutput,
 } from '../storage/types';
 import { validateStorageMetadataFilter } from '../storage/utils';
+import type { RequireToolApproval } from '../tools/types';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
 import { boundedStringify } from '../utils/safe-stringify';
@@ -890,22 +891,33 @@ export class AgentController<TState = {}> {
       await this.#requireRecoverableThread(effectiveResourceId, tags, initialState, overrides.threadId);
     }
     const defaultMode = this.#defaultMode;
+    // A dynamic workspace can hold this context past session creation (e.g. a
+    // remote sandbox pins its root on the first file operation). Once the
+    // session exists, route state through it so late writes are not lost on
+    // this pre-session copy.
+    let liveSession: Session<TState> | undefined;
+    const readState = (): Readonly<TState> =>
+      liveSession ? liveSession.state.get() : (initialState as Readonly<TState>);
+    const writeState = async (updates: Partial<TState>): Promise<void> => {
+      if (liveSession) await liveSession.state.set(updates);
+      else initialState = { ...initialState, ...updates };
+    };
+    const updateState = async <TResult>(
+      updater: AgentControllerRequestStateUpdater<TState, TResult>,
+    ): Promise<TResult> => {
+      if (liveSession) return liveSession.state.update(updater);
+      const result = await updater(initialState as Readonly<TState>);
+      // The session may have been created while the updater ran.
+      if (result.updates) await writeState(result.updates);
+      return result.result;
+    };
     requestContext.set('controller', {
       controllerId: this.id,
       harnessId: this.id,
       state: initialState,
-      getState: () => initialState,
-      setState: (updates: Partial<TState>) => {
-        initialState = { ...initialState, ...updates };
-      },
-      updateState: (updater: AgentControllerRequestStateUpdater<TState, unknown>) => {
-        return Promise.resolve(updater(initialState as Readonly<TState>)).then(result => {
-          if (result.updates) {
-            initialState = { ...initialState, ...result.updates };
-          }
-          return result.result;
-        });
-      },
+      getState: readState,
+      setState: writeState,
+      updateState,
       threadId: null,
       resourceId: effectiveResourceId,
       sessionId: id,
@@ -915,21 +927,7 @@ export class AgentController<TState = {}> {
         resourceId: effectiveResourceId,
         modeId: defaultMode.id,
         modelId: defaultMode.defaultModelId ?? '',
-        state: {
-          get: () => initialState as Readonly<TState>,
-          set: (updates: Partial<TState>) => {
-            initialState = { ...initialState, ...updates };
-            return Promise.resolve();
-          },
-          update: <TResult>(updater: AgentControllerRequestStateUpdater<TState, TResult>) => {
-            return Promise.resolve(updater(initialState as Readonly<TState>)).then(result => {
-              if (result.updates) {
-                initialState = { ...initialState, ...result.updates };
-              }
-              return result.result;
-            });
-          },
-        },
+        state: { get: readState, set: writeState, update: updateState },
       },
       getSubagentModelId: (params?: { agentType?: string }) => {
         const sub = this.config.subagents?.find(s => s.id === params?.agentType);
@@ -967,6 +965,7 @@ export class AgentController<TState = {}> {
         browser: browserToConnect,
       }),
     );
+    liveSession = session;
 
     if (overrides?.threadId) {
       const existingThread = await session.thread.getById({ threadId: overrides.threadId });
@@ -1536,6 +1535,11 @@ export class AgentController<TState = {}> {
       setMetadata: ({ threadId, key, value }) => this.writeThreadMetadataValue({ threadId, key, value }),
       deleteMetadata: ({ threadId, key }) => this.removeThreadMetadataValue({ threadId, key }),
       setMetadataValues: ({ threadId, values }) => this.writeThreadMetadataValues(threadId, values),
+      getStorageMetadata: async ({ threadId }) => {
+        if (!this.#resolveStorage()) return undefined;
+        const thread = await (await this.getMemoryStorage()).getThreadById({ threadId });
+        return thread ? ((thread.metadata as Record<string, unknown> | undefined) ?? {}) : null;
+      },
       hasStorage: () => !!this.#resolveStorage(),
       saveThread: ({ thread }) => this.persistThreadRow(session, thread),
       deleteThread: ({ threadId, requestContext }) => this.deleteThreadRow({ session, threadId, requestContext }),
@@ -1882,6 +1886,7 @@ export class AgentController<TState = {}> {
         const thread = await memoryStorage.getThreadById({ threadId });
         if (!thread) throw new Error(`Thread ${threadId} not found`);
         const settings = typeof values === 'function' ? values(thread.metadata ?? {}) : values;
+        if (Object.keys(settings).length === 0) return;
         const metadata = { ...thread.metadata, ...settings };
         for (const key of Object.keys(settings)) {
           if (settings[key] === undefined) delete metadata[key];
@@ -2887,12 +2892,12 @@ export class AgentController<TState = {}> {
   }
 
   /**
-   * Options that every harness-driven agent run must carry — the initial stream
-   * AND every `resumeStream`. Centralized so the two paths can't drift: a
-   * missing `maxSteps` on resume silently caps the resumed run at the agent's
-   * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   * Whether a tool call waits for a person. Evaluated per call, so a tool the
+   * session already allows runs without pausing for an approval the session
+   * would answer itself. `deny` still reaches the approval gate, where the run
+   * engine declines it.
    */
-  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+  private buildApprovalPolicy(session: Session<TState>, requestContext?: RequestContext): RequireToolApproval {
     const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const isYolo = (session.state.get() as Record<string, unknown>).yolo === true;
     // Channel sessions on adapters that can't render approval buttons must
@@ -2901,16 +2906,22 @@ export class AgentController<TState = {}> {
     // session state so the controller's `stateSchema` never sees it.
     const channelAutoApprove =
       this.#channels?.__isAutoApproveResource(context?.resourceId ?? session.identity.getResourceId()) === true;
+    if (isYolo || channelAutoApprove) return false;
+    return ({ toolName }) => session.resolveToolApproval(toolName, requestContext) !== 'allow';
+  }
+
+  /**
+   * Options that every harness-driven agent run must carry — the initial stream
+   * AND every `resumeStream`. Centralized so the two paths can't drift: a
+   * missing `maxSteps` on resume silently caps the resumed run at the agent's
+   * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   */
+  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+    const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const shared: SharedRunOptions = {
       maxSteps: this.config.maxSteps ?? DEFAULT_CONTROLLER_MAX_STEPS,
       savePerStep: false,
-      // Evaluated per call, so a tool the session already allows runs without
-      // pausing for an approval the session would answer itself. `deny` still
-      // reaches the approval gate, where the run engine declines it.
-      requireToolApproval:
-        isYolo || channelAutoApprove
-          ? false
-          : ({ toolName }: { toolName: string }) => session.resolveToolApproval(toolName, requestContext) !== 'allow',
+      requireToolApproval: this.buildApprovalPolicy(session, requestContext),
       // Only the tools a step actually calls decide whether it runs sequentially,
       // so calls that need no approval and cannot suspend run in parallel.
       toolCallConcurrency: { strategy: 'called' },
@@ -3224,11 +3235,13 @@ export class AgentController<TState = {}> {
     // on every restore repeated a check that had passed. Deleting the session's current thread stops
     // the run with an abort, which does not depend on this read. A thread row removed without that
     // stop, for example by calling memory directly, no longer ends the run at its next step.
+    let threadMetadata: Record<string, unknown> | undefined;
     if (!reused) {
       const thread = await this.queryThreadById({ threadId });
       if (!thread || thread.resourceId !== resourceId) {
         throw new Error('Cannot restore controller context for this durable run');
       }
+      threadMetadata = thread.metadata as Record<string, unknown> | undefined;
     }
     const session = reused
       ? previous.session
@@ -3248,6 +3261,8 @@ export class AgentController<TState = {}> {
       // The session isn't bound to a thread here, so restore its saved Auto-approve and smart
       // editing directly; otherwise the view would report the defaults.
       await session.thread.restoreSessionPreferences();
+      // The thread's "Always allow" grants decide approval here as they do on the starting host.
+      session.__restoreCategoryGrants(threadId, threadMetadata, session.__grantReadMark());
       await this.#notifyWorkerRestore(session);
     }
     const restored = await this.buildRequestContext(session, requestContext, {
@@ -3268,6 +3283,13 @@ export class AgentController<TState = {}> {
     const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const execution = context && this.#executionViews.get(context);
     if (execution) return this.buildToolsets(execution.session, requestContext);
+  }
+
+  /** @internal Rebuild the approval policy for a worker step from the rebuilt session's saved settings. */
+  __restoreWorkerApprovalPolicy(requestContext: RequestContext): RequireToolApproval | undefined {
+    const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    const execution = context && this.#executionViews.get(context);
+    if (execution) return this.buildApprovalPolicy(execution.session, requestContext);
   }
 
   /**
@@ -3291,6 +3313,9 @@ export class AgentController<TState = {}> {
       fixRunModelOnRead?: () => boolean;
     },
   ): Promise<RequestContext> {
+    // A run starts or resumes with what was saved since this host last read it, such as Auto-approve
+    // or an "Always allow" changed on another host while this one kept the session loaded.
+    if (scope?.execution) await session.thread.refreshSessionPreferences({ threadId: scope.threadId });
     const inheritedControllerContext = requestContext?.get('controller') as
       | AgentControllerRequestContext<TState>
       | undefined;
@@ -3315,11 +3340,21 @@ export class AgentController<TState = {}> {
         throw new Error('Source thread is missing or belongs to another resource');
       return thread.metadata ?? {};
     };
-    const persistSetting = async ({ key, value }: { key: string; value: unknown }) => {
+    const persistSetting = async ({
+      key,
+      value,
+      changedKeys,
+    }: {
+      key: string;
+      value: unknown;
+      changedKeys?: readonly string[];
+    }) => {
       if (!threadId) return;
       await readMetadata();
       // Session-wide preferences are saved as this session's snapshot, never as bare keys.
-      if (isSessionPreferenceKey(key)) return session.thread.saveSessionPreferences({ threadId });
+      if (isSessionPreferenceKey(key)) {
+        return session.thread.saveSessionPreferences({ threadId, changedKeys: changedKeys ?? [key] });
+      }
       await this.writeThreadMetadataValues(threadId, { [key]: value });
     };
     let view = matches ? cached.view : undefined;

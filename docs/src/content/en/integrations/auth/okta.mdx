@@ -27,7 +27,7 @@ Ensure your environment variables are set.
 OKTA_DOMAIN=dev-123456.okta.com
 OKTA_CLIENT_ID=your-client-id
 OKTA_CLIENT_SECRET=your-client-secret
-OKTA_REDIRECT_URI=http://localhost:4111/api/auth/callback
+OKTA_REDIRECT_URI=http://localhost:4111/api/auth/sso/callback
 OKTA_COOKIE_PASSWORD=a-random-string-at-least-32-characters-long
 OKTA_API_TOKEN=your-api-token
 ```
@@ -247,6 +247,33 @@ Visit [Mastra Client SDK](/docs/server/mastra-client) for more configuration opt
     ```
   </TabItem>
 </Tabs>
+
+## Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Call a protected route without credentials:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   The response is `401 Unauthorized`.
+
+1. Repeat the request with an Okta access token for the configured audience (see [Bearer token](#bearer-token)):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   The response is `200 OK` with a JSON object of your agents.
+
+1. Open [Studio](http://localhost:4111) in a signed-out browser session, sign in with Okta, and confirm Studio loads after Okta redirects back.
 
 ## Troubleshooting
 

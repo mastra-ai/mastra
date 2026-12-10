@@ -14,7 +14,12 @@ import type {
   FactoryDispatchFailureCode,
 } from '@internal/factory-contract';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
-import type { AgentController, AgentControllerEventListener, Session } from '@mastra/core/agent-controller';
+import type {
+  AgentController,
+  AgentControllerEventListener,
+  AgentControllerRequestStateUpdater,
+  Session,
+} from '@mastra/core/agent-controller';
 import { classifyProviderError } from '@mastra/core/error';
 
 import { RequestContext } from '@mastra/core/request-context';
@@ -24,19 +29,21 @@ import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { cardRuleFacts } from '../boards/card-facts.js';
 import {
-  boardFlow,
   boardForWorkItem,
-  cardBoardFlow,
+  CHANGE_REQUEST_AUTHOR_METADATA_KEY,
+  changeRequestAuthorContext,
   FACTORY_AGENT_ID,
   hasPullRequest,
   isPullRequestCard,
   isTerminalWorkItem,
   isOpenPullRequestSource,
   pullRequestSources,
+  pullRequestReviewPhase,
   pullRequestTrustKey,
   resolvePhaseSemantics,
   REVIEW_CONTEXT,
-  reviewsPullRequest,
+  reviewedChangeRequest,
+  selfReviewPhase,
   trustedPullRequestSource,
   UNTRUSTED_PULL_REQUESTS_KEY,
   workItemPhaseSemantics,
@@ -53,9 +60,10 @@ import {
 } from '../boards/intake-routing.js';
 import type { IntakeRoutesReader, SkippedEventRoute } from '../boards/intake-routing.js';
 import { autoApprovedExitTool, startsInAutoPhase } from '../boards/phase-automation.js';
+import { changeRequestReview } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { BUILT_IN_PULL_REQUEST_ROUTES } from '../boards/work-routes.js';
+import { BUILT_IN_EVENT_ROUTES } from '../boards/work-routes.js';
 import {
   FACTORY_OPEN_RUN_STALE_MS,
   heartbeatSessionOpenRun,
@@ -567,6 +575,10 @@ function factoryRequestContext(input: {
   requestContext.set('controller', {
     state: session.state.get(),
     getState: () => session.state.get(),
+    // The workspace factory pins the session root through this context.
+    setState: (updates: Partial<MastraCodeState>) => session.state.set(updates),
+    updateState: <TResult>(updater: AgentControllerRequestStateUpdater<MastraCodeState, TResult>) =>
+      session.state.update(updater),
     sessionId: binding.sessionId,
     threadId: binding.threadId,
     resourceId: binding.resourceId,
@@ -802,27 +814,6 @@ function requestsConsent(
   return (resolvePhaseSemantics(boards, decision.board, decision.stage)?.kind ?? 'working') === 'working';
 }
 
-// The Factory reviewing code it wrote is part of the same work, not new work to
-// consent to: a push to a Factory-authored PR re-reviews without a person's click.
-function reviewsFactoryAuthoredCode(
-  boards: BoardRegistry,
-  item: Pick<Card, 'metadata' | 'externalSource' | 'workItem'>,
-  decision: FactoryCommitDecision,
-): boolean {
-  if (item.metadata?.factoryAuthored !== true) return false;
-  if (decision.type === 'transition') {
-    const flow = boardFlow(boards.get(decision.board));
-    return (
-      decision.stage === flow.pullRequestReview &&
-      reviewsPullRequest({
-        flow,
-        item: { source: workItemSource(item.externalSource), workItem: item.workItem },
-      })
-    );
-  }
-  return decision.type === 'invokeSkill' && decision.role === REVIEW_CONTEXT;
-}
-
 function leaseIdentity(
   record: Pick<FactoryDeferredDecisionRecord | FactoryPendingStartRecord, 'id' | 'orgId' | 'factoryProjectId'>,
   ownerId: string,
@@ -900,6 +891,21 @@ function linkFacts(card: Card, trusted: boolean, trustKey: string): LinkFacts {
         trustedPullRequestSource(card, source),
     ),
   };
+}
+
+/**
+ * Whether a working-phase run changed its card. A push records which session authors the card's
+ * change request; that write is bookkeeping, not the phase's work, so a run that only pushed and
+ * ended without an outcome is still run again.
+ */
+function didPhaseWork(before: Card, after: Card): boolean {
+  if (after.revision === before.revision) return false;
+  const comparable = (card: Card) => {
+    const { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: _author, ...metadata } = card.metadata ?? {};
+    const { revision: _revision, updatedAt: _updatedAt, changedAt: _changedAt, ...rest } = card;
+    return JSON.stringify({ ...rest, metadata });
+  };
+  return comparable(after) !== comparable(before);
 }
 
 export class FactoryDecisionDispatcher {
@@ -1688,7 +1694,7 @@ export class FactoryDecisionDispatcher {
     const item = record.workItemId ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId }) : null;
     if (!item) return true;
     const board = (await this.#boards.load(record)).get(boardForWorkItem(item));
-    const selfReview = boardFlow(board).selfReview;
+    const selfReview = selfReviewPhase(board);
     const phase = selfReview === undefined ? undefined : board?.phases[selfReview];
     return phase?.kind !== 'working' || phase.runner.skill !== run.skillName;
   }
@@ -1703,10 +1709,23 @@ export class FactoryDecisionDispatcher {
     if (!record.workItemId || (decision as { resume?: unknown }).resume !== true) return undefined;
     if (!(await this.#isReviewRun(record, decision))) return undefined;
     const item = await this.#storage.get({ orgId: record.orgId, id: record.workItemId });
-    const { pullRequestHeadSha: head, reviewedHeadSha: reviewed, reviewedAt } = item?.metadata ?? {};
-    if (typeof head !== 'string' || typeof reviewed !== 'string' || typeof reviewedAt !== 'string') return undefined;
-    if (head.toLowerCase() !== reviewed.toLowerCase()) return undefined;
-    const at = new Date(reviewedAt);
+    if (!item) return undefined;
+    // Only a pass of this decision's skill on the pull request it reviews covers it: a self-review
+    // of the same commit, or a review of another change request, never does.
+    const skill = reviewSeatSkill(decision)?.skillName;
+    const board = (await this.#boards.load(record)).get(boardForWorkItem(item));
+    const phases = Object.entries(board?.phases ?? {})
+      .filter(([, phase]) => phase.kind === 'working' && phase.runner.skill === skill)
+      .map(([key]) => key);
+    const head = item.metadata?.pullRequestHeadSha;
+    const review = changeRequestReview(
+      item.metadata,
+      reviewedChangeRequest({ ...item, source: workItemSource(item.externalSource) }),
+      phases,
+    );
+    if (typeof head !== 'string' || review?.headSha === undefined || review.at === undefined) return undefined;
+    if (head.toLowerCase() !== review.headSha.toLowerCase()) return undefined;
+    const at = new Date(review.at);
     return at.getTime() >= record.createdAt.getTime() ? at : undefined;
   }
 
@@ -1845,7 +1864,6 @@ export class FactoryDecisionDispatcher {
     if (!item) return true;
     // Once someone starts a card, the runs that carry it to review are that same request continuing.
     if (item.autonomyArmedAt != null) return false;
-    if (reviewsFactoryAuthoredCode(boards, item, decision)) return false;
     return !startsInAutoPhase(boards, item, decision);
   }
 
@@ -2216,7 +2234,7 @@ export class FactoryDecisionDispatcher {
                   if (await this.#boardEngine.runEnded(ended, this.#boardEngine)) return;
                   if (workingRevision === null) return;
                   const after = await this.#storage.get({ orgId: record.orgId, id: record.workItemId! });
-                  if (after?.revision === workingRevision && !(await kickoffStale())) {
+                  if (after && !didPhaseWork(runItem!, after) && !(await kickoffStale())) {
                     const linked = await this.#storage.listLinked({ item: after, limit: 100 });
                     const ownCardHandOff = linked.some(card => {
                       if (
@@ -2419,7 +2437,7 @@ export class FactoryDecisionDispatcher {
       const attachBoards = await this.#boards.load(record);
       if (
         await this.#attachLinkedItem(record, requested, requested.attachTo.workItemId, causalChain, card =>
-          cardBoardFlow(attachBoards, card).pullRequestReview !== undefined ? { phase: null } : undefined,
+          pullRequestReviewPhase(attachBoards.get(boardForWorkItem(card))) !== undefined ? { phase: null } : undefined,
         )
       ) {
         return;
@@ -2510,15 +2528,13 @@ export class FactoryDecisionDispatcher {
     // A pull request's own card already on another board that reviews pull requests (the retired
     // Review board, for a project still using it) stays there: filing its pull request again acts
     // on it where it sits, in that board's own review phase.
-    const itemFlow = itemBoard === decision.board ? undefined : boardFlow(boards.get(itemBoard));
-    const keptReview = isPullRequestCard({ source: workItemSource(result.item.externalSource) })
-      ? itemFlow?.pullRequestReview
-      : undefined;
+    const keptReview =
+      itemBoard !== decision.board && isPullRequestCard({ source: workItemSource(result.item.externalSource) })
+        ? pullRequestReviewPhase(boards.get(itemBoard))
+        : undefined;
     const board = keptReview === undefined ? decision.board : itemBoard;
     const placeStage =
-      keptReview !== undefined && decision.stage === boardFlow(definition).pullRequestReview
-        ? keptReview
-        : decision.stage;
+      keptReview !== undefined && decision.stage === pullRequestReviewPhase(definition) ? keptReview : decision.stage;
     if (!skipRules && itemBoard !== board) {
       throw new Error(`The work item belongs to board "${itemBoard}", not "${board}".`);
     }
@@ -3085,9 +3101,8 @@ export class FactoryDecisionDispatcher {
    * working or resting phase waits for the run in flight on the card to end, going back to the
    * queue without holding a dispatch slot until it has; a move into a
    * terminal phase does not, so terminal cleanup stops that run at once, as a close always has.
-   * A close moves only an unfinished card and a reopen only a finished one. When no route on the
-   * card's board handles the event at all, the rule's own move (a board's `sourceClosed` phase)
-   * applies instead; when one does but none matches, the card stays. A route's move is a system
+   * A close moves only an unfinished card and a reopen only a finished one. When no route takes
+   * the card, it stays. A route's move is a system
    * move by the route: recorded in the card's history and audit, keyed so a replayed delivery
    * moves nothing twice.
    */
@@ -3105,10 +3120,10 @@ export class FactoryDecisionDispatcher {
       const boards = await this.#boards.load(record);
       const board = boards.get(boardForWorkItem(item));
       if (!board) return undefined;
-      // Without stored routes, the Work board's default pull request moves still decide.
+      // Without stored routes, the Work board's default event moves still decide.
       const routes = this.#intakeRoutes
         ? await this.#intakeRoutes.listIntakeRoutes({ orgId: record.orgId, factoryProjectId: record.factoryProjectId })
-        : BUILT_IN_PULL_REQUEST_ROUTES;
+        : BUILT_IN_EVENT_ROUTES;
       const skipped: SkippedEventRoute[] = [];
       const plan = planEventMove({
         routes,
@@ -3263,11 +3278,13 @@ export class FactoryDecisionDispatcher {
     const active = bindings.filter(
       candidate => candidate.status === 'active' && (role === undefined || candidate.role === role),
     );
-    // Without a role, the builder's session answers for the card: it owns the work.
+    // Without a role, the session that authored the card's change request answers for the card: it owns the work.
     let builder: string | undefined;
     if (role === undefined && active.length > 1) {
       const item = await this.#storage.get({ orgId: record.orgId, id: record.workItemId });
-      builder = item ? cardBoardFlow(await this.#boards.load(record), item).buildRole : undefined;
+      builder = item
+        ? changeRequestAuthorContext((await this.#boards.load(record)).get(boardForWorkItem(item)), item)
+        : undefined;
     }
     return active.sort((left, right) => {
       if (builder !== undefined && left.role === builder && right.role !== builder) return -1;

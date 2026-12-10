@@ -1427,6 +1427,7 @@ describe('Memory Handlers', () => {
         metadata: {
           tag: 'x',
           permissionRules: { categories: { mcp: 'allow' }, tools: {} },
+          toolGrants: { categories: ['mcp'] },
           sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: true },
           sessionPreferencesOwner_abc: 's',
         },
@@ -3279,6 +3280,7 @@ describe('Memory Handlers', () => {
           sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: false },
           sessionPreferencesOwner_abc: 's',
           permissionRules: { categories: {}, tools: { transition: 'ask' } },
+          toolGrants: { categories: ['edit'] },
         };
         await mockMemory.createThread({
           threadId: 'support',
@@ -3308,6 +3310,7 @@ describe('Memory Handlers', () => {
             tag: 'x',
             sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: true },
             sessionPreferencesOwner_abc: 's',
+            toolGrants: { categories: ['execute'] },
           },
         });
 
@@ -3468,6 +3471,38 @@ describe('Memory Handlers', () => {
           sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: false },
           sessionPreferencesOwner_abc: 's',
         });
+      });
+
+      it('drops client "Always allow" grants on update and keeps the stored ones', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({
+          threadId: 'grant-thread',
+          resourceId: 'user-1',
+          metadata: { toolGrants: { categories: ['edit'] } },
+        });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'grant-thread',
+          metadata: { tag: 'x', toolGrants: { categories: ['edit', 'execute', 'mcp'] } },
+        });
+
+        expect(result.metadata).toEqual({ tag: 'x', toolGrants: { categories: ['edit'] } });
+      });
+
+      it('drops client "Always allow" grants when the thread has none stored', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({ threadId: 'grant-thread-2', resourceId: 'user-1' });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'grant-thread-2',
+          metadata: { toolGrants: { categories: ['execute'] } },
+        });
+
+        expect(result.metadata).toEqual({});
       });
 
       it('drops client permissionRules when the thread has none stored', async () => {

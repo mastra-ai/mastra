@@ -9,40 +9,121 @@ packages:
 
 The AzureVoice class in Mastra provides text-to-speech and speech-to-text capabilities using Microsoft Azure Cognitive Services.
 
-## Usage example
+## Installation
 
-This requires Azure Speech Services credentials that can be provided through environment variables or directly in the configuration:
+```bash npm2yarn
+npm install @mastra/voice-azure@latest
+```
 
-```typescript
+## Usage
+
+### Configure the API key
+
+Create an Azure Speech resource and copy its key and region. `AzureVoice` reads `AZURE_API_KEY` and `AZURE_REGION` when `speechModel` or `listeningModel` doesn't set `apiKey` and `region`.
+
+```bash title=".env"
+AZURE_API_KEY=your-azure-speech-key
+AZURE_REGION=eastus
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { AzureVoice } from '@mastra/voice-azure'
 
-// Initialize with configuration
-const voice = new AzureVoice({
-  speechModel: {
-    apiKey: 'your-azure-speech-api-key', // Or use AZURE_API_KEY env var
-    region: 'eastus', // Or use AZURE_REGION env var
-    voiceName: 'en-US-AriaNeural', // Optional: specific voice for TTS
-  },
-  listeningModel: {
-    apiKey: 'your-azure-speech-api-key', // Or use AZURE_API_KEY env var
-    region: 'eastus', // Or use AZURE_REGION env var
-    language: 'en-US', // Optional: recognition language for STT
-  },
-  speaker: 'en-US-JennyNeural', // Optional: default voice
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new AzureVoice({
+    speechModel: { voiceName: 'en-US-AriaNeural' },
+    listeningModel: { language: 'en-US' },
+  }),
 })
-
-// Convert text to speech
-const audioStream = await voice.speak('Hello, how can I help you?', {
-  speaker: 'en-US-GuyNeural', // Optional: override default voice
-})
-
-// Convert speech to text
-const text = await voice.listen(audioStream)
 ```
+
+Azure only sets up the features you configure: pass `speechModel` for text-to-speech and `listeningModel` for speech-to-text. Without `speechModel`, `speak()` throws.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. Azure returns WAV audio. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.wav'))
+```
+
+### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent: Azure only transcribes WAV audio.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.wav'))
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+## Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `AZURE_API_KEY` and `AZURE_REGION`.
 
 ## Configuration
 
-### Constructor options
+### Constructor parameters
 
 <PropertiesTable
   content={[

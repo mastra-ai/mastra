@@ -1,6 +1,8 @@
 ---
 title: 'Cloudflare | Deploy'
 description: 'Run a Mastra server on Cloudflare Workers with a hand-written @mastra/hono Worker entry, D1 storage, and the cf CLI for local development and deployment.'
+setup_prompt:
+  project: new
 ---
 
 import Steps from '@site/src/components/Steps';
@@ -63,6 +65,12 @@ export default defineConfig({
 ```
 
 Mastra needs `nodejs_compat` to run on Workers.
+
+Generate the binding types so the `Env` type includes `DB` and `OPENAI_API_KEY`. Run this again whenever you change the bindings in `cloudflare.config.ts`:
+
+```bash npm2yarn
+npx cf workers types
+```
 
 Then turn on minification in the `vite.config.ts` that `cf init` created. Neither `cf` nor Vite minifies the Worker by default, and an unminified Mastra Worker is about twice the size:
 
@@ -155,8 +163,6 @@ npx wrangler d1 execute <new-database> --remote --file=mastra.sql
 ```
 
 For file size limits and large databases, see Cloudflare's [import and export guide](https://developers.cloudflare.com/d1/best-practices/import-export-data/).
-
-The `Env` type comes from the binding types `cf` generates. Run `npx cf workers types` after changing `cloudflare.config.ts` to update them.
 
 D1 stores threads, messages, and workflow state, but it can't store traces. To keep traces, route observability data to a [provider that supports it](/docs/observability/integrations/exporters/mastra-storage#storage-provider-support) with [composite storage](/reference/storage/composite#specialized-storage-for-observability).
 
@@ -264,17 +270,23 @@ curl -X POST http://localhost:8787/api/agents/assistant/generate \
     npx cf deploy --secrets-file .env
     ```
 
-    `cf deploy` creates the D1 database if it doesn't exist yet. Only keys declared in `cloudflare.config.ts` are uploaded. To change a secret later, run `npx cf workers secrets update OPENAI_API_KEY`.
-  </StepItem>
-
-  <StepItem>
-    Open `https://mastra-worker.<your-subdomain>.workers.dev/api/agents`. The response is a JSON list of your agents.
-
-    :::note
-    Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
-    :::
+    `cf deploy` creates the D1 database if it doesn't exist yet. Only keys declared in `cloudflare.config.ts` are uploaded. If you use another model provider key, declare it under `env` with `bindings.secret()` first. To change a secret later, run `npx cf workers secrets update OPENAI_API_KEY`.
   </StepItem>
 </Steps>
+
+## Verify the deployment
+
+Call the agents endpoint of your deployed Worker:
+
+```bash
+curl https://mastra-worker.<your-subdomain>.workers.dev/api/agents
+```
+
+The response is a JSON object keyed by agent ID, with an `assistant` entry for the agent from [Create the Mastra instance](#create-the-mastra-instance). If you configured authentication, add your credentials to the request, for example an `Authorization: Bearer <token>` header.
+
+:::note
+Set up [authentication](/docs/auth/overview) before exposing your endpoints publicly.
+:::
 
 ## Reduce startup time
 

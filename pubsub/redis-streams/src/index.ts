@@ -7,8 +7,18 @@ import {
   createCluster,
   SocketClosedUnexpectedlyError,
   SocketTimeoutError,
+  TimeoutError,
 } from 'redis';
-import type { RedisClientOptions, RedisClientType, RedisClusterOptions, RedisClusterType } from 'redis';
+import type {
+  RedisClientOptions,
+  RedisClientType,
+  RedisClusterOptions,
+  RedisClusterType,
+  RedisFunctions,
+  RedisModules,
+  RedisScripts,
+  RespVersions,
+} from 'redis';
 
 /** Page size for the reclaim loop's XPENDING scan and the max entries claimed per tick. */
 const RECLAIM_PAGE_SIZE = 100;
@@ -40,12 +50,32 @@ function isTransientPublishError(error: unknown): boolean {
     error instanceof SocketClosedUnexpectedlyError ||
     error instanceof ClientOfflineError ||
     error instanceof ConnectionTimeoutError ||
-    error instanceof SocketTimeoutError
+    error instanceof SocketTimeoutError ||
+    // The command timed out while it was still queued (its command timeout,
+    // which node-redis 6 sets by default on an injected `client`, or a
+    // maintenance timeout), so it was never sent.
+    error instanceof TimeoutError
   ) {
     return true;
   }
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && TRANSIENT_SOCKET_CODES.has(code);
+}
+
+// The `redis` option types default to RESP3 only; these accept either protocol version.
+type ClientOptions = RedisClientOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
+type ClusterOptions = RedisClusterOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
+
+/**
+ * node-redis 6 rejects a command that is still queued after 5 seconds, for
+ * example while the client reconnects. A lease renewal that rejects that way
+ * twice makes a durable agent execution stop (`EXECUTION_UNVERIFIED`), and an
+ * ack that rejects is dropped. Clients this package creates therefore have no
+ * command timeout unless the caller sets one, so queued commands run once the
+ * connection is back, as on node-redis 5. An injected `client` keeps its own.
+ */
+function withoutCommandTimeout<T extends ClientOptions | ClusterOptions>(options: T): T {
+  return { ...options, commandOptions: { timeout: undefined, ...options.commandOptions } };
 }
 
 type XaddTrimOptions = { TRIM?: { strategy: 'MAXLEN'; strategyModifier: '~'; threshold: number } };
@@ -332,7 +362,7 @@ function evictingMaxmemoryPolicy(info: string): string | undefined {
 /**
  * Disconnect a client, standalone or cluster.
  *
- * node-redis 5 `quit()` never settles on a client that is open but waiting to
+ * node-redis `quit()` never settles on a client that is open but waiting to
  * reconnect: it marks the socket closed, which ends the reconnect loop before
  * QUIT is ever written. Such a client has nothing on the wire to drain, and its
  * offline-queued commands could not be sent after `quit()` either, so destroy
@@ -368,13 +398,22 @@ export interface RedisStreamsPubSubConfig {
   url?: string;
   keyPrefix?: string;
   blockMs?: number;
-  redisOptions?: RedisClientOptions;
+  /**
+   * Options for the `redis` client this pubsub creates. `commandOptions.timeout`
+   * is unset unless you set it here; every other option keeps its `redis`
+   * default.
+   */
+  redisOptions?: ClientOptions;
   /**
    * Connect to a Redis Cluster instead of a standalone server. Options are
-   * passed to `createCluster()` from `redis`. Mutually exclusive with
+   * passed to `createCluster()` from `redis`, with `commandOptions.timeout`
+   * unset unless you set it. Mutually exclusive with
    * `url`/`redisOptions`/`client`.
    */
-  cluster?: RedisClusterOptions;
+  cluster?: ClusterOptions;
+  // `client` is typed so that a client on either protocol version is accepted,
+  // whether it is built inline or passed from a variable. No narrower cluster
+  // type than `any` for the version does both.
   /**
    * A pre-configured, UNCONNECTED `redis` client (standalone or cluster) to
    * use as the shared writer. Each subscription's blocking reader is created
@@ -382,8 +421,13 @@ export interface RedisStreamsPubSubConfig {
    * every connection is distinct. The pubsub owns the client's lifecycle
    * (connects on first use, quits on `close()`), so do not share it with the
    * rest of your app. Mutually exclusive with `url`/`redisOptions`/`cluster`.
+   *
+   * Must be a node-redis 6 client, on RESP2 or RESP3. It keeps its own
+   * options, including node-redis 6's 5 second `commandOptions.timeout`;
+   * create it with `commandOptions: { timeout: undefined }` to match the
+   * clients this pubsub creates.
    */
-  client?: RedisClientType | RedisClusterType;
+  client?: RedisClientType<{}, {}, {}, RespVersions> | RedisClusterType<{}, {}, {}, any>;
   /**
    * Approximate maximum number of entries kept per stream. On every publish we
    * issue MAXLEN ~ N which lets Redis trim opportunistically. Defaults to
@@ -506,7 +550,7 @@ export interface RedisStreamsPubSubConfig {
 
 /**
  * Thrown when a publish could not reach Redis before the retry budget ran
- * out, including when an attempt never settled (node-redis parks commands in
+ * out, including when an attempt had not settled (node-redis parks commands in
  * its offline queue while disconnected).
  */
 export class PublishRetryBudgetExhaustedError extends Error {
@@ -656,10 +700,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       return options.client as RedisClientType;
     }
     if (options.cluster) {
-      return createCluster(options.cluster) as unknown as RedisClientType;
+      return createCluster(withoutCommandTimeout(options.cluster)) as unknown as RedisClientType;
     }
     const url = options.url ?? options.redisOptions?.url ?? 'redis://localhost:6379';
-    return createClient({ ...options.redisOptions, url }) as RedisClientType;
+    return createClient(withoutCommandTimeout({ ...options.redisOptions, url })) as RedisClientType;
   }
 
   /**
@@ -922,9 +966,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     for (;;) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw lastError ?? new PublishRetryBudgetExhaustedError(budgetMs);
-      // While disconnected, node-redis parks commands in its offline queue and
-      // their promises never settle, so each attempt is bounded by what is left
-      // of the budget. Running out is final: the caller nacks as before.
+      // While disconnected, node-redis parks commands in its offline queue
+      // until its command timeout runs out (never, unless the caller set
+      // one), so each attempt is also bounded by what is left of the budget.
+      // Running out is final: the caller nacks as before.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const budgetExhausted = new Promise<never>((_, reject) => {
         timer = setTimeout(
@@ -1082,7 +1127,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       if (anchor === '$') {
         // Skip everything already in the stream, even entries the shared
         // reader has not reached yet.
-        const [tail] = await this.#writeClient.xRevRange(sub.streamKey, '+', '-', { COUNT: 1 });
+        const [tail] = (await this.#writeClient.xRevRange(sub.streamKey, '+', '-', { COUNT: 1 })) ?? [];
         member.skipThrough = tail?.id;
       } else {
         // Entries up to the group's last-delivered id were read before this
@@ -1100,7 +1145,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           member.skipThrough = boundary;
           let start = '-';
           while (active()) {
-            const page = await this.#writeClient.xRange(sub.streamKey, start, boundary, { COUNT: TRIM_PAGE_SIZE });
+            const page =
+              (await this.#writeClient.xRange(sub.streamKey, start, boundary, { COUNT: TRIM_PAGE_SIZE })) ?? [];
             for (const entry of page) {
               if (!active()) break;
               this.#deliverDetached(sub, cb, entry.message);
@@ -1489,7 +1535,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const streamKey = this.#streamKey(topic);
       let start = '-';
       for (;;) {
-        const page = await this.#writeClient.xRange(streamKey, start, '+', { COUNT: TRIM_PAGE_SIZE });
+        const page = (await this.#writeClient.xRange(streamKey, start, '+', { COUNT: TRIM_PAGE_SIZE })) ?? [];
         const ids: string[] = [];
         for (const entry of page) {
           if (!entry) continue;
@@ -1929,14 +1975,19 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // push back the local inFlightTimeoutMs deadline.
     const extend = async () => {
       const entry = sub.inFlight.get(streamId);
-      if (!entry || entry.expire !== expire) return;
+      // Once this consumer starts settling, a renew can race its own ack and
+      // see the entry gone; that is not a loss to another consumer.
+      if (settled || !entry || entry.expire !== expire) return;
       entry.since = Date.now();
       if (sub.isGrouped) {
-        await this.#writeClient.eval(EXTEND_IF_OWNED_SCRIPT, {
+        // 0: a sibling reclaimed the entry, so this handler no longer owns it.
+        const owned = await this.#writeClient.eval(EXTEND_IF_OWNED_SCRIPT, {
           keys: [sub.streamKey],
           arguments: [sub.group, sub.consumer, streamId],
         });
+        return owned !== 0;
       }
+      return true;
     };
 
     // The entry is settled in Redis once, after every member it was handed to
@@ -1999,7 +2050,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     event: Event,
     ack: () => Promise<void>,
     nack: () => Promise<void>,
-    extend?: () => Promise<void>,
+    extend?: () => Promise<boolean | void>,
   ): void {
     try {
       const result: unknown = cb(event, ack, nack, extend);

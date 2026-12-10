@@ -1,5 +1,7 @@
 # workspace-compat-e2e-test
 
+## 0.0.101
+
 ## 0.0.100
 
 ## 0.0.99
