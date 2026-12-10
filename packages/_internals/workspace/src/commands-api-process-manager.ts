@@ -202,7 +202,18 @@ export class CommandsApiProcessHandle extends ProcessHandle {
         result?: { exitCode: number; error?: string; stdout: string; stderr: string };
       };
       const reportedExitCode = errorObj.result?.exitCode ?? errorObj.exitCode;
-      // Only an error carrying an exit code proves the process ended.
+      // Only an error carrying an exit code proves the process ended. Without one
+      // (the connection dropped, the sandbox can't be reached) the process may
+      // still be running, so the error is passed on rather than reported as an
+      // exit. A process this side stopped (its timeout, an abort) still reports.
+      if (
+        reportedExitCode === undefined &&
+        this.exitCode === undefined &&
+        this.timedOutAfter === undefined &&
+        !this.killedByAbort
+      ) {
+        throw error;
+      }
       if (reportedExitCode !== undefined) this.waitedExitCode = reportedExitCode;
       const exitCode = reportedExitCode ?? this.exitCode ?? 1;
 

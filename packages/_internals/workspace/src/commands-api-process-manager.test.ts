@@ -139,7 +139,20 @@ class HostCommands implements CommandsApi {
     });
   }
 
+  /** Fails every wait the way a dropped connection does: no exit code, the process keeps running. */
+  private dropWaits?: (error: Error) => void;
+  private dropped = this.nextDrop();
+  private nextDrop() {
+    return new Promise<never>((_, reject) => (this.dropWaits = reject));
+  }
+  dropConnection() {
+    this.dropped.catch(() => {});
+    this.dropWaits!(new Error('the connection to the sandbox ended before the stream completed'));
+    this.dropped = this.nextDrop();
+  }
+
   private handle(pid: number, done: Promise<number>, output: () => { stdout: string; stderr: string }) {
+    const dropped = this.dropped;
     let exitCode: number | undefined;
     void done.then(code => (exitCode = code));
     return {
@@ -148,7 +161,7 @@ class HostCommands implements CommandsApi {
         return exitCode;
       },
       async wait() {
-        const code = await done;
+        const code = await Promise.race([done, dropped]);
         if (code !== 0) throw new CommandExitError(code, output().stdout, output().stderr);
         return { exitCode: code };
       },
@@ -246,6 +259,35 @@ describe('CommandsApiProcessManager', () => {
     expect(result.stderr).toContain('err\n');
     expect(handle.exitCode).toBe(3);
     expect(await processes.spawn('true').then(h => h.wait())).toMatchObject({ success: true, exitCode: 0 });
+  });
+
+  it('passes a dropped connection on instead of reporting it as an exit, and still finishes after an attach', async () => {
+    const processes = setup();
+    const handle = await processes.spawn('echo before; sleep 0.3; echo after');
+    await until(() => handle.stdout === 'before\n');
+
+    commands.dropConnection();
+    await expect(handle.wait()).rejects.toThrow('connection to the sandbox ended');
+    expect(handle.exitCode).toBeUndefined();
+
+    // Another manager, as on another instance: this one already holds the handle.
+    const other = new HostProcessManager(commands);
+    new TestSandbox(other);
+    const attached = await other.get(handle.pid);
+    expect(await attached!.wait()).toMatchObject({ success: true, exitCode: 0, stdout: 'after\n' });
+  });
+
+  it('still reports a timeout when the connection drops as the process is stopped', async () => {
+    const processes = setup();
+    const handle = await processes.spawn('sleep 5', { timeout: 100 });
+    // The stream ends before the kill can report an exit.
+    const kill = commands.kill.bind(commands);
+    commands.kill = async pid => {
+      commands.dropConnection();
+      return kill(pid);
+    };
+
+    expect(await handle.wait()).toMatchObject({ success: false, exitCode: 124, timedOut: true });
   });
 
   it('kills a running process through runCommands, and not one that has exited', async () => {

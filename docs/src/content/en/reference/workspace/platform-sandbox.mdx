@@ -653,7 +653,7 @@ try {
 
 `code` and `proxyMessage` are `undefined` when the response body isn't JSON, for example an HTML 502 from a load balancer.
 
-`executeCommand` runs through a short-lived exec lease against the E2B sandbox and can also throw two typed sandbox errors on unrecoverable failure:
+`executeCommand` and background processes connect to the sandbox with a short-lived exec lease. If a command's connection drops while it runs, for example because the sandbox went to sleep, the sandbox reconnects to the running command with a fresh lease, which wakes the sandbox, and keeps waiting. It doesn't run the command again. Two typed errors report what it can't recover from:
 
 ```typescript
 import { SandboxDestroyedError, SandboxExecTransportError } from '@mastra/platform-workspace'
@@ -666,14 +666,14 @@ try {
     // The cached sandbox id and lease have already been cleared,
     // so reusing the instance will reprovision on the next call.
   } else if (err instanceof SandboxExecTransportError) {
-    // Both the initial attempt and the built-in retry ended
-    // without an exit code against a live sandbox.
-    console.error(err.closeReason, err.wsEndpoint)
+    // The connection dropped and the sandbox couldn't be reached again.
+    // The command may still be running, so this isn't an exit code.
+    console.error(err.closeReason, err.sandboxId)
   }
 }
 ```
 
-`SandboxExecTransportError` carries diagnostic fields (`closeReason`, `wsEndpoint`, `sandboxId`, `command`, and `attempts`) so operators can distinguish a broken exec transport from a failed command.
+`SandboxExecTransportError` carries diagnostic fields (`closeReason`, `sandboxId`, `command`, and `attempts`) so operators can distinguish a broken connection from a failed command.
 
 ## Related
 
