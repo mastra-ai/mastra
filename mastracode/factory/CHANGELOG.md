@@ -1,5 +1,15 @@
 # @mastra/factory
 
+## 0.35.0-alpha.1
+
+### Patch Changes
+
+- Factory agents can now move a card to another board. The move-card tool takes an optional `board` (id or displayed name), and the card moves there the same way dragging it across boards does, keeping its number and history. Before, agents could only re-file a copy on the other board and cancel the original. Only a person's turn can move a card across boards, and finished cards stay where they are. ([#33040](https://github.com/mastra-ai/mastra/pull/33040))
+
+- Updated dependencies [[`a50a56d`](https://github.com/mastra-ai/mastra/commit/a50a56d44e8fff48b2f7feb5b1867956f7aee56e), [`c300b24`](https://github.com/mastra-ai/mastra/commit/c300b249f71c169246f8aca4df09eb347df6a296), [`ba78ea8`](https://github.com/mastra-ai/mastra/commit/ba78ea82c16cd055c29e11098db9edef2d0fe43b)]:
+  - @mastra/core@1.90.0-alpha.1
+  - @mastra/code-sdk@1.23.2-alpha.1
+
 ## 0.35.0-alpha.0
 
 ### Minor Changes

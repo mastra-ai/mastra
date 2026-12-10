@@ -1,5 +1,17 @@
 # @mastra/core
 
+## 1.90.0-alpha.1
+
+### Patch Changes
+
+- Fixed the channel reply reminder firing once per server when a run's steps ran on several servers, and firing right after the agent had posted when observational memory is on. ([#32952](https://github.com/mastra-ai/mastra/pull/32952))
+
+  When the run has a memory thread, its servers now share one clock. With storage that updates thread metadata atomically (PostgreSQL and LibSQL do), a run gets one reminder after five minutes without a reply (the default), however many servers run its steps. With other storage, two servers that start a step at the same moment can still each send one. Without a memory thread, each server keeps its own clock, as before. The reminder is checked when a model step starts, so it is sent at the first step after the five minutes, not at an exact time.
+
+- Fixed a session preference change, such as turning Auto-approve off, being undone when another server with a clock running ahead had saved the session's preferences on a different thread. A changed preference is now saved as newer than the copies found on the session's other threads, so the next turn and a restart keep it. A preference changed on a server and not yet saved stays as set on that server while its save is writing. If the save fails, it stays until another server saves a later change, which then replaces it. If the other copies can't be read, or two servers save at the same moment, ordering falls back to the saving server's clock. ([#32938](https://github.com/mastra-ai/mastra/pull/32938))
+
+- Tools that return `{ isError: true }` (for example MCP tool errors) are now recorded as failed tool calls. The tool span ends with an `error` outcome, `success: false` and error info, so `mastra_tool_duration_ms` is labeled `status: error`, and `tool_end` / `subagent_tool_end` events report `isError: true`. The result is still returned to the model unchanged. ([#32946](https://github.com/mastra-ai/mastra/pull/32946))
+
 ## 1.90.0-alpha.0
 
 ### Minor Changes

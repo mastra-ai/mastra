@@ -1,5 +1,15 @@
 # @mastra/platform
 
+## 0.4.2-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`a50a56d`](https://github.com/mastra-ai/mastra/commit/a50a56d44e8fff48b2f7feb5b1867956f7aee56e), [`4316aa7`](https://github.com/mastra-ai/mastra/commit/4316aa751f1d87bf218f0c8dc7ed455218c72d7e), [`c300b24`](https://github.com/mastra-ai/mastra/commit/c300b249f71c169246f8aca4df09eb347df6a296), [`ba78ea8`](https://github.com/mastra-ai/mastra/commit/ba78ea82c16cd055c29e11098db9edef2d0fe43b)]:
+  - @mastra/core@1.90.0-alpha.1
+  - @mastra/pg@1.40.2-alpha.1
+  - @mastra/client-js@1.65.1-alpha.1
+  - @mastra/libsql@1.34.1-alpha.0
+
 ## 0.4.2-alpha.0
 
 ### Patch Changes
