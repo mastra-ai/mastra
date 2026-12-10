@@ -17,27 +17,37 @@ const VERIFY_HANDOFF =
 const CONNECT_BENEFITS =
   'the Mastra platform stores the credentials and refreshes OAuth tokens, so the app keeps no provider secrets and connections can change without code changes.'
 
-const CONNECT_STEPS =
-  "include the packages and environment variables from the guide's Connect section, and from the Connect setup page it links to, in steps 4 and 5. " +
-  'After step 5, ask me to run each `mastra connect add` command from that section myself, because it signs in to the Mastra platform and may open a browser or ask for the provider credentials, ' +
-  'and wait until I confirm before step 6.'
+interface ConnectStepNumbers {
+  install: number
+  env: number
+  register: number
+}
 
-const CONNECT_ADDITIVE =
-  `This guide also has a Mastra Connect section that adds to its main setup. Recommend it to me: ${CONNECT_BENEFITS} ` +
-  `Ask me whether I want it, and wait for my answer. If I do, ${CONNECT_STEPS}`
+function connectSteps({ install, env, register }: ConnectStepNumbers): string {
+  return (
+    `include the packages and environment variables from the guide's Connect section, and from the Connect setup page it links to, in steps ${install} and ${env}. ` +
+    `After step ${env}, ask me to run each \`mastra connect add\` command from that section myself, because it signs in to the Mastra platform and may open a browser or ask for the provider credentials, ` +
+    `and wait until I confirm before step ${register}.`
+  )
+}
 
-const CONNECT_ALTERNATIVE =
-  'This guide offers Mastra Connect and a self-managed setup. Tell me what each one covers, as the guide explains it, and recommend Connect: ' +
-  `${CONNECT_BENEFITS} Ask me which I want and wait for my answer. ` +
-  'In the steps below, follow only the guide sections that apply to my choice. ' +
-  `For Connect, ${CONNECT_STEPS}`
-
-const CONNECT_ONLY = `Set up Mastra Connect: ${CONNECT_STEPS}`
-
-const CONNECT_TEXT: Record<Exclude<ConnectMode, 'none'>, string> = {
-  additive: CONNECT_ADDITIVE,
-  alternative: CONNECT_ALTERNATIVE,
-  only: CONNECT_ONLY,
+function connectText(mode: Exclude<ConnectMode, 'none'>, numbers: ConnectStepNumbers): string {
+  switch (mode) {
+    case 'additive':
+      return (
+        `This guide also has a Mastra Connect section that adds to its main setup. Recommend it to me: ${CONNECT_BENEFITS} ` +
+        `Ask me whether I want it, and wait for my answer. If I do, ${connectSteps(numbers)}`
+      )
+    case 'alternative':
+      return (
+        'This guide offers Mastra Connect and a self-managed setup. Tell me what each one covers, as the guide explains it, and recommend Connect: ' +
+        `${CONNECT_BENEFITS} Ask me which I want and wait for my answer. ` +
+        'In the steps below, follow only the guide sections that apply to my choice. ' +
+        `For Connect, ${connectSteps(numbers)}`
+      )
+    case 'only':
+      return `Set up Mastra Connect: ${connectSteps(numbers)}`
+  }
 }
 
 function familyLines(family: Family, product: string): FamilyLines {
@@ -130,7 +140,7 @@ export function buildSetupPrompt(input: {
   const { product, mdUrl, family, connect, project = 'existing' } = input
   const lines = familyLines(family, product)
 
-  const steps = [
+  const projectStep =
     project === 'new'
       ? 'This guide creates the project it uses. If I already have a Mastra project, ask me whether to add ' +
         `${product} to it, adapting the guide's steps to the existing code, or to create the project the guide describes, and wait for my answer. ` +
@@ -146,20 +156,38 @@ export function buildSetupPrompt(input: {
           `Read it and the agents, and work out what to change to add ${product} to the existing code. ` +
           'Make the edits yourself instead of running scaffolding commands. ' +
           MERGE_EXISTING +
-          `If there's no Mastra project yet, stop and point me to the getting started guide at ${GETTING_STARTED_URL}.`,
-    ...(connect === 'none' ? [] : [CONNECT_TEXT[connect]]),
+          `If there's no Mastra project yet, stop and point me to the getting started guide at ${GETTING_STARTED_URL}.`
+  const planStep =
     'Before changing anything, tell me your plan in a few lines: the project you will change, the option you chose where the guide offers more than one, ' +
-      'the packages you will install, the environment variables needed, and the files you will edit. Wait for my OK.',
-    "Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
+    'the packages you will install, the environment variables needed, and the files you will edit. Wait for my OK.'
+  const installStep =
+    "Install the packages the guide lists with the project's package manager, skipping any that are already installed."
+  const envStep =
     "List the environment variables the guide needs that aren't set in .env yet, and ask me to add them to .env myself. " +
-      "Don't ask me to paste credentials into the chat, and never invent values. Wait until I confirm before continuing. " +
-      'Keep the models the project already uses, and ask me before changing one. ' +
-      'If the project has no model provider key yet, suggest Mastra Gateway: a single `MASTRA_GATEWAY_API_KEY` from the Mastra platform reaches OpenAI, Anthropic, Google, and other providers through `mastra/<provider>/<model>` model IDs. ' +
-      `Setup takes a few minutes: ${GATEWAY_URL}`,
-    lines.register,
+    "Don't ask me to paste credentials into the chat, and never invent values. Wait until I confirm before continuing. " +
+    'Keep the models the project already uses, and ask me before changing one. ' +
+    'If the project has no model provider key yet, suggest Mastra Gateway: a single `MASTRA_GATEWAY_API_KEY` from the Mastra platform reaches OpenAI, Anthropic, Google, and other providers through `mastra/<provider>/<model>` model IDs. ' +
+    `Setup takes a few minutes: ${GATEWAY_URL}`
+  const verifyStep =
     family === 'connect'
       ? `${lines.verify} ${VERIFY_HANDOFF}`
-      : `Verify the setup as the guide's verification section describes. ${lines.verify} ${VERIFY_HANDOFF}`,
+      : `Verify the setup as the guide's verification section describes. ${lines.verify} ${VERIFY_HANDOFF}`
+
+  const laterSteps = [planStep, installStep, envStep, lines.register, verifyStep]
+  // The Connect step is step 2, so later steps start at 3.
+  const numberOf = (step: string) => laterSteps.indexOf(step) + 3
+  const steps = [
+    projectStep,
+    ...(connect === 'none'
+      ? []
+      : [
+          connectText(connect, {
+            install: numberOf(installStep),
+            env: numberOf(envStep),
+            register: numberOf(lines.register),
+          }),
+        ]),
+    ...laterSteps,
   ]
 
   return [

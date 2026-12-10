@@ -34,6 +34,24 @@ describe('buildSetupPrompt', () => {
     },
   )
 
+  it.each<ConnectMode>(['additive', 'alternative', 'only'])(
+    'points the Connect step at the install, environment, and register steps (%s)',
+    mode => {
+      const family: Family = mode === 'only' ? 'connect' : 'deploy'
+      const paragraphs = build(family, mode)
+      const step = (n: string) => paragraphs.find(paragraph => paragraph.startsWith(`${n}. `)) ?? ''
+      const match = /in steps (\d+) and (\d+)\. After step (\d+),.*before step (\d+)\./.exec(step('2'))
+      expect(match).not.toBeNull()
+      const [, install, env, afterEnv, register] = match ?? []
+      expect(step(install)).toMatch(/\. Install the packages/)
+      expect(step(env)).toMatch(/\. List the environment variables/)
+      expect(afterEnv).toBe(env)
+      expect(Number(register)).toBe(stepNumbers(paragraphs).length - 1)
+      expect(stepNumbers(paragraphs).at(-1)).toBe(Number(register) + 1)
+      expect(step(String(Number(register) + 1))).toMatch(/\. (Verify the setup|Ask the agent)/)
+    },
+  )
+
   it('targets an existing project, keeps credentials out of the chat, and recommends Gateway and Connect', () => {
     const families: Family[] = [
       'framework',
