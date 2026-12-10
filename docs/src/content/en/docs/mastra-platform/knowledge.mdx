@@ -77,6 +77,18 @@ const knowledge = new PlatformKnowledge({
 
 A run that asks for a denied variable fails with a missing-credential error, and the app logs a warning with the variable's name.
 
+## Delete a page
+
+You can delete a page and all the pages under it from the Knowledge browser. Viewers can't delete pages, and you can't delete a scope from here.
+
+1. Open the page in the Knowledge browser.
+1. Select **Delete page**.
+1. Check the count in the dialog, then select **Delete page** again.
+
+Before you confirm, the dialog counts the page's child pages at every level and shows how many it deletes with the page. When you confirm, Knowledge deletes the page, its notes, and every child page, and then opens the parent page. Studio has no undo for this.
+
+The delete only goes ahead if nothing changed since the dialog counted. If someone edits the page, or adds or removes a child page, the dialog shows **This page changed. Reload and try again.** and deletes nothing. Knowledge also refuses to delete a page declared in config or a page with a scope under it, and the dialog shows the reason. Studio can't delete a tree of more than 10,000 pages.
+
 ## Connect an agent
 
 Install the package:
