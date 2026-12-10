@@ -193,6 +193,31 @@ describe('the phase tool guard', () => {
     await expect((refused[DEPLOY] as { execute: () => Promise<unknown> }).execute()).rejects.toThrow('Not here.');
   });
 
+  it('wraps a tool whose own execute field shadows an inherited getter-only execute', async () => {
+    class Base {
+      get execute(): () => Promise<unknown> {
+        return async () => ({ ok: 'base' });
+      }
+    }
+    class Field extends Base {
+      // Defined on the instance, so it shadows the base getter.
+      declare execute: () => Promise<unknown>;
+      constructor() {
+        super();
+        Object.defineProperty(this, 'execute', {
+          value: async () => ({ ok: DEPLOY }),
+          enumerable: true,
+          writable: true,
+        });
+      }
+    }
+    const tools = { [DEPLOY]: new Field() } as never;
+    const allowed = guardPhaseTools(tools, async () => undefined);
+    await expect((allowed[DEPLOY] as { execute: () => Promise<unknown> }).execute()).resolves.toEqual({ ok: DEPLOY });
+    const refused = guardPhaseTools(tools, async () => 'Not here.');
+    await expect((refused[DEPLOY] as { execute: () => Promise<unknown> }).execute()).rejects.toThrow('Not here.');
+  });
+
   it('keeps each tool what it was apart from the check', () => {
     const { tools } = sessionTools();
     const wrapped = guardPhaseTools(tools, async () => undefined);

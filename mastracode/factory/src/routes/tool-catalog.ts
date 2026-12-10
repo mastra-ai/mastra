@@ -65,13 +65,19 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
       const requestContext = (c.get('requestContext' as never) as RequestContext | undefined) ?? new RequestContext();
       // Sessions merge integration tools after Factory's own, then the configured or Connect tools,
       // skipping a name an earlier source took; the catalog lists what that leaves.
-      const listed = (resolved: Record<string, unknown>, entry: (id: string, tool: unknown) => FactoryCatalogTool) => {
-        const tools = Object.entries(resolved)
-          // Sessions skip a name set to nothing.
-          .filter(([id, tool]) => tool != null && !taken.has(id))
+      // A name set to nothing gives sessions no tool, so it isn't listed; an integration's still claims the
+      // name, as sessions merge it.
+      const listed = (
+        resolved: Record<string, unknown>,
+        entry: (id: string, tool: unknown) => FactoryCatalogTool,
+        reservesUnset = false,
+      ) => {
+        const fresh = Object.entries(resolved).filter(([id]) => !taken.has(id));
+        const tools = fresh
+          .filter(([, tool]) => tool != null)
           .map(([id, tool]) => entry(id, tool))
           .sort((a, b) => a.id.localeCompare(b.id));
-        for (const tool of tools) taken.add(tool.id);
+        for (const [id, tool] of fresh) if (tool != null || reservesUnset) taken.add(id);
         catalog.tools.push(...tools);
       };
       for (const integration of source.integrations ?? []) {
@@ -102,14 +108,18 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
             ...kept,
             ...Object.entries(sessionTools).filter(([id]) => !sessionClashes.includes(id)),
           ]);
-          listed(tools, (id, tool) => ({
-            id,
-            label: id,
-            description: descriptionOf(tool),
-            group: 'integration',
-            integrationId: integration.id,
-            integrationName: integration.name,
-          }));
+          listed(
+            tools,
+            (id, tool) => ({
+              id,
+              label: id,
+              description: descriptionOf(tool),
+              group: 'integration',
+              integrationId: integration.id,
+              integrationName: integration.name,
+            }),
+            true,
+          );
         } catch (err) {
           problems.push(`Couldn't resolve the ${integration.name} tools: ${messageOf(err)}`);
         }

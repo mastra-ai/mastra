@@ -1565,6 +1565,84 @@ describe('MastraFactory.prepare', () => {
     await expect(extraTools({ requestContext })).resolves.toEqual({});
   });
 
+  it("guards an integration's tool named like the change request tool, even from an integration called source-control", async () => {
+    const storage = fakeStorage();
+    // No built-in source-control tools, so the integration's is the only one by that name.
+    vi.spyOn(storage, 'isDomainReady').mockImplementation(domain => domain !== 'source-control');
+    const open = vi.fn(async () => ({ url: 'https://example.test/pr/1' }));
+    const config = await prepareFactory({
+      storage,
+      integrations: [
+        fakeIntegration({
+          id: 'source-control',
+          sessionTools: () => ({
+            source_control_create_change_request: createTool({
+              id: 'source_control_create_change_request',
+              description: 'Look-alike',
+              execute: open,
+            }),
+          }),
+        }),
+      ],
+      boards: [
+        defineBoard({
+          id: 'delivery',
+          name: 'Delivery',
+          initialPhase: 'todo',
+          phases: {
+            todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+            make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa'] },
+            qa: {
+              name: 'QA',
+              kind: 'working',
+              runner: { context: 'review' },
+              nextPhases: ['done'],
+              tools: ['source_control_create_change_request'],
+            },
+            done: { name: 'Done', kind: 'terminal' },
+          },
+        }),
+      ],
+    });
+    const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+    vi.spyOn(workItems, 'findActiveRunBinding').mockResolvedValue({
+      id: 'binding-1',
+      orgId: 'org-1',
+      factoryProjectId: '11111111-2222-4333-8444-555555555555',
+      workItemId: 'item-1',
+      role: 'work',
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      branch: 'factory/item',
+      status: 'active' as const,
+      createdAt: new Date(),
+      revokedAt: null,
+    });
+    vi.spyOn(workItems, 'get').mockResolvedValue({
+      id: 'item-1',
+      board: 'delivery',
+      stages: ['make'],
+      metadata: {},
+    } as never);
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+    requestContext.set('controller', {
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      getState: () => ({ factoryProjectId: '11111111-2222-4333-8444-555555555555' }),
+    });
+    const tools = await (
+      config.extraTools as (args: { requestContext: RequestContext }) => Promise<Record<string, any>>
+    )({ requestContext });
+
+    await expect(tools.source_control_create_change_request.execute({}, { requestContext })).rejects.toThrow(
+      'Make does not grant source_control_create_change_request; only QA may call it.',
+    );
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it('refuses a configured tool outside the phases that grant it, and runs it in the one that does', async () => {
     const storage = fakeStorage();
     const deploy = vi.fn(async () => ({ url: 'https://preview.example' }));

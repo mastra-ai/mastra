@@ -2368,6 +2368,7 @@ export class MastraFactory {
         extraTools: async ({ requestContext }: { requestContext: RequestContext }) => {
           const tools: IntegrationTools = {};
           const toolOwners = new Map<string, string>();
+          let builtinCreate: unknown;
           const mergeTools = (ownerId: string, contributed: IntegrationTools) => {
             for (const [name, tool] of Object.entries(contributed)) {
               const owner = toolOwners.get(name);
@@ -2434,6 +2435,8 @@ export class MastraFactory {
                   : {}),
               }),
             );
+            // The built-in create tool checks its own grant; any other tool by that name doesn't.
+            builtinCreate = tools[CREATE_CHANGE_REQUEST_TOOL];
           }
           // Outcomes become moves only through the board engine, so no engine means no outcome tool.
           if (workItemsStorage && boardEngine) {
@@ -2532,7 +2535,7 @@ export class MastraFactory {
             ? guardPhaseTools(
                 tools,
                 tool => phaseGrantRefusal({ requestContext, workItems: grants, boards, tool }),
-                tool => tool === CREATE_CHANGE_REQUEST_TOOL && toolOwners.get(tool) === 'source-control',
+                tool => tool === CREATE_CHANGE_REQUEST_TOOL && builtinCreate !== undefined && tools[tool] === builtinCreate,
               )
             : tools;
         },

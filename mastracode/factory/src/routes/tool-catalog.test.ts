@@ -167,6 +167,35 @@ describe('GET /web/factory/tools', () => {
     );
   });
 
+  it("keeps an integration's unset name claimed, so a later integration reusing it is reported", async () => {
+    const app = buildApp({
+      builtins: () => sourceControl,
+      integrations: [
+        { id: 'one', name: 'One', resolveTools: async () => ({ agentTools: { shared: undefined }, sessionTools: {} }) },
+        {
+          id: 'two',
+          name: 'Two',
+          resolveTools: async () => ({
+            agentTools: {
+              shared: { description: 'Taken.', execute: async () => ({}) },
+              two_deploy: { description: 'Never merged.', execute: async () => ({}) },
+            },
+            sessionTools: {},
+          }),
+        },
+      ],
+    });
+
+    const { tools, problem } = (await (await app.request('/web/factory/tools')).json()) as {
+      tools: FactoryCatalogTool[];
+      problem?: string;
+    };
+    expect(tools.slice(sourceControl.length)).toEqual([]);
+    expect(problem).toBe(
+      "Two provides `shared`, which another source already provides. Factory can't give sessions both; rename or remove one. Sessions get none of the Two tools after it.",
+    );
+  });
+
   it('lists the Connect tools sessions get as connect, resolved with the caller', async () => {
     const resolveTools = vi.fn(async () => ({
       linear_create_issue: { description: 'Create a Linear issue.', execute: async () => ({}) },
