@@ -571,6 +571,19 @@ describe('sandboxd over HTTP', () => {
     }
   });
 
+  const lanAddress = Object.values(os.networkInterfaces())
+    .flat()
+    .find(a => a && a.family === 'IPv4' && !a.internal)?.address;
+
+  it.skipIf(!lanAddress)('listens on loopback only when run on a host for tests', async () => {
+    for (const port of [d.api, d.hooks]) {
+      expect((await fetch(`http://127.0.0.1:${port}/v1/status`)).status).toBeGreaterThan(0);
+      await expect(
+        fetch(`http://${lanAddress}:${port}/v1/status`, { signal: AbortSignal.timeout(2_000) }),
+      ).rejects.toThrow();
+    }
+  });
+
   it('reports its protocol, wanting nothing but the request: the endpoint lets in only callers with a token', async () => {
     expect(await json('/v1/status')).toMatchObject({ ok: true, protocol: PROTOCOL });
     const run = await fetch(hookUrl(d.hooks, 'run'), { method: 'POST', body: JSON.stringify({ microvmId: 'mvm-1' }) });

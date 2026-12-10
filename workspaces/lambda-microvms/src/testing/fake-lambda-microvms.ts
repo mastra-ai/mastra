@@ -59,6 +59,8 @@ export async function launchSandboxd(
       ...env,
       SANDBOXD_API_PORT: String(api),
       SANDBOXD_HOOK_PORT: String(hooks),
+      // Only this host's tests reach it: its command API has no auth of its own (the endpoint's proxy does that).
+      SANDBOXD_HOST: '127.0.0.1',
       [TOKEN_VAR]: token,
     },
     stdio: ['ignore', logs, 'ignore'],

@@ -88,6 +88,8 @@ export const LIMITS = {
 export const PORTS = { api: 8080, hooks: 9000 };
 const API_PORT = Number(process.env.SANDBOXD_API_PORT ?? PORTS.api);
 const HOOK_PORT = Number(process.env.SANDBOXD_HOOK_PORT ?? PORTS.hooks);
+// Tests on a host bind to loopback; in a MicroVM, unset, both listen on every interface as the endpoint needs.
+const HOST = process.env.SANDBOXD_HOST || undefined;
 /**
  * What every command needs in the image: the shell commands run in. The validate hook checks it, so an image without it
  * fails its build instead of failing its first command. SANDBOXD_SHELL is for tests.
@@ -1273,8 +1275,8 @@ export function main() {
     s.headersTimeout = 60_000;
     s.keepAliveTimeout = 65_000;
   }
-  hooks.listen(HOOK_PORT, () => log('hooks_listening', { port: HOOK_PORT }));
-  api.listen(API_PORT, () => log('api_listening', { port: API_PORT }));
+  hooks.listen(HOOK_PORT, HOST, () => log('hooks_listening', { port: HOOK_PORT }));
+  api.listen(API_PORT, HOST, () => log('api_listening', { port: API_PORT }));
 }
 
 if (!isMainThread && workerData?.grep) {
