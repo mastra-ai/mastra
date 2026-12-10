@@ -189,12 +189,15 @@ describe.each([false, true])(
     const restoreSpans = () =>
       (testExporter.getSpansByType(SpanType.GENERIC) as any[]).filter(span => span.name === 'agent:restore-runtime');
 
-    /** The tool call ids whose results the thread holds. */
-    async function savedToolResults(storage: InMemoryStore): Promise<string[]> {
+    /** The result of each tool call the thread holds in the `result` state, by tool call id. */
+    async function savedToolResults(storage: InMemoryStore): Promise<Map<string, unknown>> {
       const memoryStore = await storage.getStore('memory');
       const { messages } = await memoryStore!.listMessages({ threadId: THREAD_ID, perPage: false });
-      const ids = JSON.stringify(messages).match(/"toolCallId":"call-\d+"/g) ?? [];
-      return [...new Set(ids.map(id => id.slice('"toolCallId":"'.length, -1)))];
+      const invocations = messages
+        .flatMap(message => message.content.parts ?? [])
+        .flatMap(part => (part.type === 'tool-invocation' ? [part.toolInvocation] : []))
+        .filter(invocation => invocation.state === 'result');
+      return new Map(invocations.map(invocation => [invocation.toolCallId, invocation.result]));
     }
 
     /** The result the model saw for each tool call, from its prompt. */
@@ -247,7 +250,9 @@ describe.each([false, true])(
         for (let n = 1; n <= PARALLEL_CALLS; n++) expect(seen.get(`call-${n}`)).toContain(`City ${n}`);
         // The thread holds every result. The model step after the calls saved them, through the save
         // queue it kept from the shared build; the tool steps' own save queue is not used on this path.
-        expect((await savedToolResults(storage)).sort()).toEqual(calls.map(n => `call-${n}`).sort());
+        const saved = await savedToolResults(storage);
+        expect([...saved.keys()].sort()).toEqual(calls.map(n => `call-${n}`).sort());
+        for (const n of calls) expect(saved.get(`call-${n}`)).toEqual({ city: `City ${n}`, tempC: 21 });
         // Every model call, including the two on w2 after the cold tool steps, had its input processor.
         expect(prompts).toHaveLength(3);
         for (const prompt of prompts) expect(prompt).toContain(SYSTEM_NOTE);
