@@ -11,6 +11,7 @@ import type { GatewayCredits } from './gateway-credits-context';
 import { Button, buttonVariants } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
+import { cn } from '@/utils/cn';
 
 /**
  * Hands the gateway's credits to the chat below, whose run errors offer to add credits. Hosts that can't read them
@@ -77,7 +78,11 @@ export function AddGatewayCreditsLink({ credits }: { credits: GatewayCredits }) 
     );
   }
   return (
-    <button type="button" onClick={credits.onAddCredits} className={buttonVariants({ variant: 'link', size: 'sm' })}>
+    <button
+      type="button"
+      onClick={credits.onAddCredits}
+      className={cn(buttonVariants({ variant: 'link', size: 'sm' }), 'text-caption')}
+    >
       Add credits
     </button>
   );
