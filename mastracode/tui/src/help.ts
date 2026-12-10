@@ -22,7 +22,7 @@ Usage:
 Commands:
   login [--provider <id>]            Sign in to a model provider or save an API key
   update                             Install the latest version (alias: upgrade)
-  prune [--vacuum] [--keep-memory]   Prune old data from the local database
+  prune [--vacuum] [--keep-memory]   Prune old data from storage
   plugin scaffold <dir>              Create a plugin in <dir>
 
 Interactive TUI options:
