@@ -251,6 +251,59 @@ test('appends race without losing one, and an append whose answer was lost is no
   assert.equal((await readFile(join(root, 'log.txt'), 'utf8')).length, 4);
 });
 
+test('appends of the same bytes that race are each made, to a file that was not there', async () => {
+  const { sandbox, root } = await started();
+  const files = sandbox.filesystem;
+
+  await Promise.all([files.appendFile('/new/log.txt', 'x'), files.appendFile('/new/log.txt', 'x')]);
+  await Promise.all([files.appendFile('/new/log.txt', 'x'), files.appendFile('/new/log.txt', 'x')]);
+
+  assert.equal(await readFile(join(root, 'new/log.txt'), 'utf8'), 'xxxx');
+});
+
+test('copies and moves that may not overwrite leave the target and the source as they were', async () => {
+  const { sandbox, root } = await started();
+  const files = sandbox.filesystem;
+  await files.writeFile('/n/src.txt', 'source');
+  await files.writeFile('/n/dest.txt', 'kept');
+  await files.mkdir('/n/dir');
+
+  await assert.rejects(files.copyFile('/n/src.txt', '/n/dest.txt', { overwrite: false }), FileExistsError);
+  await assert.rejects(files.copyFile('/n/src.txt', '/n/dir', { overwrite: false }), FileExistsError);
+  await assert.rejects(files.moveFile('/n/src.txt', '/n/dest.txt', { overwrite: false }), FileExistsError);
+  await assert.rejects(files.moveFile('/n/dir', '/n/dest.txt', { overwrite: false }), FileExistsError);
+  assert.equal(await readFile(join(root, 'n/dest.txt'), 'utf8'), 'kept');
+  assert.equal(await readFile(join(root, 'n/src.txt'), 'utf8'), 'source');
+  assert.ok((await stat(join(root, 'n/dir'))).isDirectory());
+
+  await files.copyFile('/n/src.txt', '/n/copy.txt', { overwrite: false });
+  await files.moveFile('/n/src.txt', '/n/moved.txt', { overwrite: false });
+  assert.equal(await readFile(join(root, 'n/copy.txt'), 'utf8'), 'source');
+  assert.equal(await readFile(join(root, 'n/moved.txt'), 'utf8'), 'source');
+  assert.equal(await files.exists('/n/src.txt'), false);
+});
+
+test('a write with expectedMtime is refused when the file changes between the check and the write', async () => {
+  const { fake, sandbox, root } = await started();
+  const files = sandbox.filesystem;
+  await files.writeFile('/race.txt', 'first');
+  const seen = (await files.stat('/race.txt')).modifiedAt;
+
+  // Another write lands just before this one reaches the guest.
+  const write = fake.writeFile.bind(fake);
+  let raced = false;
+  fake.writeFile = async (id, path, bytes, options) => {
+    if (!raced && options?.replaces !== undefined) {
+      raced = true;
+      await writeFile(join(root, 'race.txt'), 'other');
+    }
+    return write(id, path, bytes, options);
+  };
+
+  await assert.rejects(files.writeFile('/race.txt', 'second', { expectedMtime: seen }), StaleFileError);
+  assert.equal(await readFile(join(root, 'race.txt'), 'utf8'), 'other');
+});
+
 test('writeFiles() makes the parents and writes each file whole, with its mode', async () => {
   const { sandbox, root } = await started({ workingDirectory: '/work' });
 

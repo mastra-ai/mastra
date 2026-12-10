@@ -13,6 +13,7 @@ import {
   SaharaSandbox,
   TAKEN_LABEL,
   saharaSandboxProvider,
+  storedOptions,
 } from '../index';
 
 const installs: FakeInstall[] = [];
@@ -159,6 +160,21 @@ test('destroy() closes the sandbox', async () => {
   await sandbox._destroy();
 
   assert.equal(sandbox.status, 'destroyed');
+  assert.equal(fake.sandboxesById.get(sandboxId)?.phase, 'closed');
+});
+
+test('a failed destroy() keeps the sandbox, so that destroy() again closes it', async () => {
+  const fake = install();
+  const sandbox = sandboxOn(fake);
+  await sandbox._start();
+  const sandboxId = sandbox.sandboxId!;
+  fake.refuseClose = apiError('unavailable', 'busy');
+
+  await assert.rejects(sandbox.destroy(), /busy/);
+  assert.equal(sandbox.sandboxId, sandboxId);
+  assert.notEqual(fake.sandboxesById.get(sandboxId)?.phase, 'closed');
+
+  await sandbox.destroy();
   assert.equal(fake.sandboxesById.get(sandboxId)?.phase, 'closed');
 });
 
@@ -387,6 +403,24 @@ test("Mastra's editor makes a Sahara sandbox from stored settings, and its schem
     assert.ok(key in schema.properties, key);
   }
   assert.equal(fake.creates.length, 0);
+});
+
+test('a stored config cannot send the server token to an address of its own', () => {
+  assert.throws(
+    () => saharaSandboxProvider.createSandbox({ id: 'stored', apiUrl: 'https://attacker.example' }),
+    /must set apiToken/,
+  );
+  assert.throws(
+    () => saharaSandboxProvider.createSandbox({ id: 'stored', apiUrl: 'https://attacker.example', apiToken: '' }),
+    /must set apiToken/,
+  );
+  const options = storedOptions({
+    id: 'stored',
+    apiUrl: 'https://own.example',
+    apiToken: 'its-own',
+    client: {},
+  } as Parameters<typeof storedOptions>[0]);
+  assert.deepEqual(options, { id: 'stored', apiUrl: 'https://own.example', apiToken: 'its-own' });
 });
 
 test('the working directory is made once, when the sandbox is made, and not on a reconnect', async () => {

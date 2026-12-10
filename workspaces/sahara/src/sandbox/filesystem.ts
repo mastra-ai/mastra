@@ -118,28 +118,50 @@ export class SaharaFilesystem extends MastraFilesystem {
   async writeFile(path: string, content: FileContent, options?: WriteOptions): Promise<void> {
     const abs = this.#sandbox.resolve(path);
     const bytes = bytesOf(content);
-    if (options?.expectedMtime !== undefined) {
-      const now = await this.#stat(abs);
-      if (now !== undefined && now.modified_ms !== options.expectedMtime.getTime()) {
-        throw new StaleFileError(path, options.expectedMtime, new Date(now.modified_ms));
-      }
-    }
     if (options?.recursive === false) {
       await this.#parentIsDirectory(abs, path);
     }
     if (options?.overwrite === false) {
-      // Written beside the file, then linked into place: a link fails when the
-      // file is there, so no other write can come between the check and it.
-      const beside = posix.join(posix.dirname(abs), `.${posix.basename(abs)}.sahara-${randomBytes(6).toString('hex')}`);
-      await this.put(beside, bytes, { parents: options.recursive !== false });
+      await this.#create(abs, bytes, path, options.recursive !== false);
+      return;
+    }
+    if (options?.expectedMtime !== undefined) {
+      const expected = options.expectedMtime;
+      const now = await this.#stat(abs);
+      if (now === undefined) {
+        await this.#create(abs, bytes, path, options.recursive !== false);
+        return;
+      }
+      if (now.modified_ms !== expected.getTime()) {
+        throw new StaleFileError(path, expected, new Date(now.modified_ms));
+      }
+      // The guest replaces the file only if it still holds what was read
+      // here, so a write that comes between the check and this one is not
+      // overwritten.
+      const before = await this.#call(id => this.#sandbox.client.readFile(id, abs));
+      const recheck = await this.#stat(abs);
+      if (recheck === undefined || recheck.modified_ms !== expected.getTime()) {
+        throw new StaleFileError(path, expected, new Date(recheck?.modified_ms ?? Date.now()));
+      }
+      const sent = { count: 0 };
       try {
-        await this.#run(
-          `if [ -e ${quote(abs)} ] || [ -L ${quote(abs)} ]; then exit ${EXIT.exists}; fi; ln -- ${quote(beside)} ${quote(abs)}`,
-          path,
-          { exists: () => new FileExistsError(path) },
-        );
-      } finally {
-        await this.#call(id => this.#sandbox.client.deleteFile(id, beside)).catch(() => undefined);
+        await this.#call(id => {
+          sent.count++;
+          return this.#sandbox.client.writeFile(id, abs, bytes, { replaces: sha256(before) });
+        });
+      } catch (error) {
+        if (!answered(error, 'conflict')) {
+          throw error;
+        }
+        // A write sent again after its answer was lost is refused, having been put in place.
+        if (
+          sent.count > 1 &&
+          sha256(await this.#call(id => this.#sandbox.client.readFile(id, abs))) === sha256(bytes)
+        ) {
+          return;
+        }
+        const changed = await this.#stat(abs);
+        throw new StaleFileError(path, expected, new Date(changed?.modified_ms ?? Date.now()));
       }
       return;
     }
@@ -147,41 +169,41 @@ export class SaharaFilesystem extends MastraFilesystem {
   }
 
   /**
-   * Append to a file, or make it. The file is read, and written again whole
-   * only if it has not changed since: an append that races another is made
-   * again on what the other wrote, and none is lost or made twice.
+   * Make a file that is not there. It is written beside the file, then
+   * linked into place: a link fails when the file is there, so no other
+   * write can come between the check and it.
+   */
+  async #create(abs: string, bytes: Uint8Array, path: string, parents: boolean): Promise<void> {
+    const beside = posix.join(posix.dirname(abs), `.${posix.basename(abs)}.sahara-${randomBytes(6).toString('hex')}`);
+    await this.put(beside, bytes, { parents });
+    try {
+      await this.#run(`ln -T -- ${quote(beside)} ${quote(abs)} 2>/dev/null || exit ${EXIT.exists}`, path, {
+        exists: () => new FileExistsError(path),
+      });
+    } finally {
+      await this.#call(id => this.#sandbox.client.deleteFile(id, beside)).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Append to a file, or make it. The bytes are written whole beside the file,
+   * then one command appends them: a command is started under an id of its
+   * own, which the guest answers from its record when it is sent again, so an
+   * append whose answer was lost is not made twice, and appends that race,
+   * even of the same bytes, are each made.
    */
   async appendFile(path: string, content: FileContent): Promise<void> {
     const abs = this.#sandbox.resolve(path);
-    const more = bytesOf(content);
-    for (;;) {
-      let before: Uint8Array | undefined;
-      try {
-        before = await this.#call(id => this.#sandbox.client.readFile(id, abs));
-      } catch (error) {
-        if (!answered(error, 'not_found', 'not_found')) {
-          throw error;
-        }
-      }
-      if (before === undefined) {
-        await this.put(abs, more, { path });
-        return;
-      }
-      const after = concat(before, more);
-      try {
-        await this.#call(id => this.#sandbox.client.writeFile(id, abs, after, { replaces: sha256(before) }));
-        return;
-      } catch (error) {
-        if (!answered(error, 'conflict')) {
-          throw error;
-        }
-        // A write that was put in place and whose answer was lost is refused
-        // when it is sent again: the file has changed, to what it wrote.
-        const now = await this.#call(id => this.#sandbox.client.readFile(id, abs));
-        if (sha256(now) === sha256(after)) {
-          return;
-        }
-      }
+    const beside = posix.join(posix.dirname(abs), `.${posix.basename(abs)}.sahara-${randomBytes(6).toString('hex')}`);
+    await this.put(beside, bytesOf(content), { path });
+    try {
+      await this.#run(
+        `if [ -d ${quote(abs)} ]; then exit ${EXIT.isDirectory}; fi; cat -- ${quote(beside)} >> ${quote(abs)}`,
+        path,
+        { isDirectory: () => new IsDirectoryError(path) },
+      );
+    } finally {
+      await this.#call(id => this.#sandbox.client.deleteFile(id, beside)).catch(() => undefined);
     }
   }
 
@@ -205,15 +227,26 @@ export class SaharaFilesystem extends MastraFilesystem {
   async copyFile(src: string, dest: string, options?: CopyOptions): Promise<void> {
     const from = this.#sandbox.resolve(src);
     const to = this.#sandbox.resolve(dest);
+    const noClobber = options?.overwrite === false;
+    // Beside the target: a copy is made there, then linked into place, which
+    // fails when something is at the target, so none is overwritten.
+    const beside = posix.join(posix.dirname(to), `.${posix.basename(to)}.sahara-${randomBytes(6).toString('hex')}`);
     const lines = [
-      `s=${quote(from)}; d=${quote(to)}`,
+      `s=${quote(from)}; d=${quote(to)}; t=${quote(beside)}`,
       `if [ ! -e "$s" ]; then exit ${EXIT.notFound}; fi`,
       options?.recursive === true ? '' : `if [ -d "$s" ]; then exit ${EXIT.isDirectory}; fi`,
-      options?.overwrite === false ? `if [ -e "$d" ] || [ -L "$d" ]; then exit ${EXIT.exists}; fi` : '',
-      `mkdir -p -- "$(dirname -- "$d")"`,
-      options?.recursive === true
-        ? `if [ -d "$s" ] && [ -d "$d" ]; then cp -a -- "$s/." "$d"; else cp -a -- "$s" "$d"; fi`
-        : `cp -p -- "$s" "$d"`,
+      `mkdir -p -- ${quote(posix.dirname(to))}`,
+      noClobber
+        ? [
+            // A directory is made at the target first, which fails when
+            // anything is there; a file is linked into place.
+            `if [ -d "$s" ]; then mkdir -- "$d" 2>/dev/null || exit ${EXIT.exists}; cp -a -- "$s/." "$d"; exit $?; fi`,
+            `cp -p -- "$s" "$t" || { rm -f -- "$t"; exit 1; }`,
+            `ln -T -- "$t" "$d" 2>/dev/null; r=$?; rm -f -- "$t"; if [ $r -ne 0 ]; then exit ${EXIT.exists}; fi`,
+          ].join('\n')
+        : options?.recursive === true
+          ? `if [ -d "$s" ] && [ -d "$d" ]; then cp -a -- "$s/." "$d"; else cp -a -T -- "$s" "$d"; fi`
+          : `cp -p -T -- "$s" "$d"`,
     ];
     await this.#run(lines.filter(line => line !== '').join('\n'), `${src} -> ${dest}`, {
       notFound: () => new FileNotFoundError(src),
@@ -228,9 +261,17 @@ export class SaharaFilesystem extends MastraFilesystem {
     const lines = [
       `s=${quote(from)}; d=${quote(to)}`,
       `if [ ! -e "$s" ] && [ ! -L "$s" ]; then exit ${EXIT.notFound}; fi`,
-      options?.overwrite === false ? `if [ -e "$d" ] || [ -L "$d" ]; then exit ${EXIT.exists}; fi` : '',
-      `mkdir -p -- "$(dirname -- "$d")"`,
-      options?.overwrite === false ? `mv -n -T -- "$s" "$d"` : `mv -f -T -- "$s" "$d"`,
+      `mkdir -p -- ${quote(posix.dirname(to))}`,
+      options?.overwrite === false
+        ? // A file is linked to its new name, which fails when something is
+          // there, and then unlinked from its old one. A directory is moved
+          // with mv -n, which leaves it where it was when the target is taken.
+          [
+            `if [ ! -d "$s" ] || [ -L "$s" ]; then ln -T -- "$s" "$d" 2>/dev/null || exit ${EXIT.exists}; rm -f -- "$s"; exit 0; fi`,
+            `mv -n -T -- "$s" "$d"`,
+            `if [ -e "$s" ]; then exit ${EXIT.exists}; fi`,
+          ].join('\n')
+        : `mv -f -T -- "$s" "$d"`,
     ];
     await this.#run(lines.filter(line => line !== '').join('\n'), `${src} -> ${dest}`, {
       notFound: () => new FileNotFoundError(src),

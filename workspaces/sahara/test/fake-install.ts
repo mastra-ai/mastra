@@ -324,8 +324,16 @@ export class FakeInstall implements SaharaClient {
     return { position: 1, changed: true, sandbox: structuredClone(sandbox) };
   }
 
+  /** An error the next close() throws, once. */
+  refuseClose: ApiError | undefined;
+
   async close(id: string): Promise<unknown> {
     this.calls.push(`close ${id}`);
+    if (this.refuseClose !== undefined) {
+      const error = this.refuseClose;
+      this.refuseClose = undefined;
+      throw error;
+    }
     const sandbox = this.sandboxesById.get(id);
     if (sandbox === undefined) {
       throw apiError('not_found', 'unknown_sandbox');

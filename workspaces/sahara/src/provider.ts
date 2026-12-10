@@ -35,9 +35,9 @@ const STRINGS = { type: 'object', additionalProperties: { type: 'string' } } as 
  *
  * @example
  * ```typescript
- * import { saharaSandboxProvider } from "@usedetail/sahara-mastra";
+ * import { saharaSandboxProvider } from "@mastra/sahara";
  *
- * const editor = new MastraEditor({ sandboxes: [saharaSandboxProvider] });
+ * const editor = new MastraEditor({ sandboxes: { sahara: saharaSandboxProvider } });
  * ```
  */
 export const saharaSandboxProvider: SandboxProvider<SaharaProviderConfig> = {
@@ -101,8 +101,49 @@ export const saharaSandboxProvider: SandboxProvider<SaharaProviderConfig> = {
       instructions: { type: 'string', description: 'Instructions for the agent, in place of the default' },
     },
   },
-  createSandbox: config => asWorkspaceSandbox(new SaharaSandbox(config)),
+  createSandbox: config => asWorkspaceSandbox(new SaharaSandbox(storedOptions(config))),
 };
+
+const STORED_KEYS = [
+  'id',
+  'apiUrl',
+  'apiToken',
+  'sandboxId',
+  'image',
+  'labels',
+  'env',
+  'workingDirectory',
+  'ttlMs',
+  'pauseAfterMs',
+  'readyTimeoutMs',
+  'commandTimeoutMs',
+  'portsFrom',
+  'checkpointName',
+  'seedCheckpointName',
+  'reattach',
+  'instructions',
+] as const satisfies readonly (keyof SaharaProviderConfig)[];
+
+/**
+ * The sandbox options a stored config may set: only the fields of the schema.
+ * A stored `apiUrl` is taken only with a stored `apiToken`: the server's own
+ * `SAHARA_API_TOKEN` goes only to the server's own `SAHARA_API`, never to an
+ * address someone wrote into a stored workspace.
+ */
+export function storedOptions(config: SaharaProviderConfig): SaharaProviderConfig {
+  const options: Record<string, unknown> = {};
+  for (const key of STORED_KEYS) {
+    if (config[key] !== undefined) {
+      options[key] = config[key];
+    }
+  }
+  if (options.apiUrl !== undefined && (typeof config.apiToken !== 'string' || config.apiToken === '')) {
+    throw new Error(
+      'A stored Sahara sandbox config that sets apiUrl must set apiToken too: the server token is only sent to SAHARA_API',
+    );
+  }
+  return options as SaharaProviderConfig;
+}
 
 /**
  * A SaharaSandbox as the WorkspaceSandbox it is. Mastra's types are written

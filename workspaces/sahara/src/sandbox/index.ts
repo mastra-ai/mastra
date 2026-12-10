@@ -502,18 +502,20 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
     this.processes.pause();
     // One that this instance never started is found first, as stop() does.
     const sandboxId = this.#sandboxId ?? (await this.#findLeft())?.id;
-    this.#sandboxId = undefined;
-    this.#wanted = undefined;
     if (sandboxId !== undefined) {
       try {
         await this.client.close(sandboxId);
         this.logger.debug(`${LOG_PREFIX} Closed ${sandboxId}`);
       } catch (error) {
         if (!answered(error, 'not_found')) {
+          // Kept, so that destroy() can be called again to close it.
+          this.#sandboxId = sandboxId;
           throw error;
         }
       }
     }
+    this.#sandboxId = undefined;
+    this.#wanted = undefined;
     this.processes.abandon('the sandbox was closed');
   }
 
@@ -574,12 +576,18 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
         `${LOG_PREFIX} snapshot ${snapshot.id} of ${this.id} ${snapshot.state}: ${snapshot.reason ?? 'no reason given'}`,
       );
     }
-    for await (const older of client.snapshots({ labels: { [CHECKPOINT_LABEL]: key } })) {
-      if (older.id !== snapshot.id && takenAt(older) < taken) {
-        await client.deleteSnapshot(older.id).catch((error: unknown) => {
-          this.logger.debug(`${LOG_PREFIX} could not delete ${older.id}`, { error });
-        });
+    // Best effort: the snapshot is stored, and a failure to tidy the older
+    // ones does not undo that.
+    try {
+      for await (const older of client.snapshots({ labels: { [CHECKPOINT_LABEL]: key } })) {
+        if (older.id !== snapshot.id && newer(snapshot, older)) {
+          await client.deleteSnapshot(older.id).catch((error: unknown) => {
+            this.logger.debug(`${LOG_PREFIX} could not delete ${older.id}`, { error });
+          });
+        }
       }
+    } catch (error) {
+      this.logger.debug(`${LOG_PREFIX} could not list the older snapshots of ${this.#checkpointName}`, { error });
     }
     return snapshot;
   }
@@ -755,7 +763,10 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
           throw error;
         }
         if (sandbox.phase === 'ready') {
-          if (!onceMore) {
+          // A call with no answer is sent once more to a ready sandbox; one the
+          // install asked to be sent again later is sent again, whatever the
+          // sandbox's phase.
+          if (!onceMore && !(error instanceof ApiError)) {
             throw error;
           }
           onceMore = false;
@@ -783,12 +794,17 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
     try {
       return await fn();
     } catch (error) {
+      const failed = this.#sandboxId;
       if (
         this.#retrying ||
         !(error instanceof ApiError || error instanceof TransportError) ||
-        !(await this.#isGone())
+        !(await this.#isGone(failed))
       ) {
         throw error;
+      }
+      // Another call may have replaced the sandbox meanwhile: that one is not gone.
+      if (this.#sandboxId !== failed) {
+        return fn();
       }
       this.logger.debug(`${LOG_PREFIX} ${this.#sandboxId} is gone; starting another`);
       this.#stopHeartbeat();
@@ -858,7 +874,7 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
       for await (const snapshot of this.client.snapshots({
         labels: { [CHECKPOINT_LABEL]: keyOf('checkpoint', name) },
       })) {
-        if (snapshot.state === 'ready' && (newest === undefined || takenAt(snapshot) > takenAt(newest))) {
+        if (snapshot.state === 'ready' && (newest === undefined || newer(snapshot, newest))) {
           newest = snapshot;
         }
       }
@@ -897,12 +913,12 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
     }
   }
 
-  async #isGone(): Promise<boolean> {
-    if (this.#sandboxId === undefined) {
+  async #isGone(sandboxId: string | undefined = this.#sandboxId): Promise<boolean> {
+    if (sandboxId === undefined) {
       return true;
     }
     try {
-      const sandbox = await this.#read(this.#sandboxId);
+      const sandbox = await this.#read(sandboxId);
       return sandbox === undefined || GONE.has(sandbox.phase);
     } catch {
       return false;
@@ -944,6 +960,16 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
 function takenAt(snapshot: Snapshot): number {
   const taken = Number(snapshot.labels?.[TAKEN_LABEL]);
   return Number.isSafeInteger(taken) ? taken : 0;
+}
+
+/**
+ * Whether `a` was taken after `b`: by the time it was taken, and for two
+ * taken in the same millisecond by id, so that every place that orders a
+ * checkpoint's snapshots orders them the same way.
+ */
+function newer(a: Snapshot, b: Snapshot): boolean {
+  const order = takenAt(a) - takenAt(b);
+  return order !== 0 ? order > 0 : a.id > b.id;
 }
 
 /** One step of a wait that ends at `deadline`, or of one with no end. */
