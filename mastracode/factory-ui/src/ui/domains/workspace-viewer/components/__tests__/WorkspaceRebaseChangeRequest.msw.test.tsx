@@ -166,12 +166,14 @@ describe('Rebasing a merge request from the workspace panel', () => {
           error: 'The session checkout has uncommitted changes.',
         }),
     });
-    renderPanel();
+    const { client } = renderPanel();
 
     await confirmRebase();
 
     await screen.findByText(
       "Rebased the merge request, but the session's checkout could not follow: The session checkout has uncommitted changes.",
     );
+    // The toast shows before the refetches the rebase set off have finished.
+    await waitForMutationsIdle(client);
   });
 });
