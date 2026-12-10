@@ -720,7 +720,9 @@ export function createToolCallStep<Tools extends ToolSet = ToolSet, OUTPUT = und
             });
             const { usage: suspendedStepUsage, providerMetadata: suspendedStepProviderMetadata } = takeSuspendedStep();
             // What the tool passed along with its approval request, as a suspension carries its payload.
-            const approvalPayload = await approvalSuspendPayload(suspendPayload);
+            // Not for a delegated pause: there the payload is the wrapper's copy of the sub-agent's
+            // approval, whose args would be stored without their transcript transform.
+            const approvalPayload = fromDelegate ? {} : await approvalSuspendPayload(suspendPayload);
             const approvalChunk = await transformChunk({
               type: 'tool-call-approval',
               runId,
