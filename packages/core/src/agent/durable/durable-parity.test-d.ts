@@ -138,8 +138,8 @@ type PhantomSerializedKeys = Exclude<
   // These are durable-internal representations that don't map 1:1 to a
   // base option key but are derived from one:
   | 'hasErrorProcessors' // derived from configured errorProcessors.length (no framework defaults)
-  | 'emptyErrorProcessorOverride' // derived from a call-time errorProcessors: [] (replaces the defaults)
-  | 'callOutputProcessors' // derived from call-time outputProcessors (replace the agent's own)
+  | 'optionSources' // where each unserializable run option came from (defaultOptions or the call)
+  | 'callOutputProcessors' // derived from the call's own outputProcessors (replace the agent's own)
   | 'streamThreadTitle' // derived from the merged memory generateTitle.emitEvent config of a stream() run
   | 'skipBgTaskWait' // derived from _skipBgTaskWait
   | 'agentMaxRetries' // derived from the agent's maxRetries config

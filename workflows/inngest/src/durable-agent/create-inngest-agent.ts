@@ -259,10 +259,13 @@ function assertToolCallResumeNotInFlight(agentName: string, runId: string, toolC
 async function withDefaultOptions<T extends { requestContext?: AgentExecutionOptions<any>['requestContext'] }>(
   agent: Agent<any, any, any>,
   options: T | undefined,
-): Promise<T & Pick<AgentExecutionOptions, 'modelSettings'>> {
-  const defaults = await agent.getDefaultOptions({ requestContext: options?.requestContext });
-  return deepMerge((defaults ?? {}) as Record<string, unknown>, (options ?? {}) as Record<string, unknown>) as T &
-    Pick<AgentExecutionOptions, 'modelSettings'>;
+): Promise<{ options: T & Pick<AgentExecutionOptions, 'modelSettings'>; defaults: AgentExecutionOptions<any> }> {
+  const defaults = (await agent.getDefaultOptions({ requestContext: options?.requestContext })) ?? {};
+  return {
+    options: deepMerge(defaults as Record<string, unknown>, (options ?? {}) as Record<string, unknown>) as T &
+      Pick<AgentExecutionOptions, 'modelSettings'>,
+    defaults: defaults as AgentExecutionOptions<any>,
+  };
 }
 
 // =============================================================================
@@ -1615,7 +1618,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
 
       // Resolve defaults once so callbacks and execution options come from the
       // same `getDefaultOptions` result, even when defaults are dynamic.
-      const callbackOptions = await withDefaultOptions(agent, streamOptions);
+      const { options: callbackOptions, defaults } = await withDefaultOptions(agent, streamOptions);
 
       // 1. Prepare for durable execution
       const preparation = await prepareForDurableExecution<TOutput>({
@@ -1623,6 +1626,8 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         messages,
         options: callbackOptions as AgentExecutionOptions<TOutput>,
         optionsAreResolved: true,
+        // The run tells which options came from these defaults, so workers that did not prepare it resolve them again.
+        resolvedDefaultOptions: defaults as AgentExecutionOptions<TOutput>,
         // `callbackOptions` include the Agent's defaults; only the call's own scopes are caller input.
         // `scopes` is not part of the typed stream options, but callers can still pass it through.
         callScopes: (streamOptions as { scopes?: string[] } | undefined)?.scopes,
@@ -2005,13 +2010,15 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
             : (await resumableSnapshot.catch(() => undefined))?.snapshot?.requestContext,
         ),
       );
-      const callbackOptions = await withDefaultOptions(agent, {
-        ...resumeOptions,
-        requestContext: new RequestContext([
-          ...savedRequestContext,
-          ...(resumeOptions?.requestContext?.entries() ?? []),
-        ]),
-      });
+      const callbackOptions = (
+        await withDefaultOptions(agent, {
+          ...resumeOptions,
+          requestContext: new RequestContext([
+            ...savedRequestContext,
+            ...(resumeOptions?.requestContext?.entries() ?? []),
+          ]),
+        })
+      ).options;
       validateModelTimeoutSettings(callbackOptions.modelSettings?.timeout);
       const {
         hasStore,
