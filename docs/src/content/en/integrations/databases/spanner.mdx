@@ -17,20 +17,70 @@ npm install @mastra/spanner@latest
 
 ## Usage
 
-```typescript
+Add the project, instance, and database IDs to `.env`:
+
+```bash title=".env"
+SPANNER_PROJECT_ID=my-gcp-project
+SPANNER_INSTANCE_ID=my-instance
+SPANNER_DATABASE_ID=mastra
+```
+
+The `@google-cloud/spanner` client authenticates with [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials), for example `gcloud auth application-default login` locally or a service account in production. To pass credentials explicitly, use `spannerOptions`.
+
+`SpannerStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { SpannerStore } from '@mastra/spanner'
 
-const storage = new SpannerStore({
-  id: 'spanner-storage',
-  projectId: process.env.SPANNER_PROJECT_ID!,
-  instanceId: process.env.SPANNER_INSTANCE_ID!,
-  databaseId: process.env.SPANNER_DATABASE_ID!,
+export const mastra = new Mastra({
+  storage: new SpannerStore({
+    id: 'spanner-storage',
+    projectId: process.env.SPANNER_PROJECT_ID!,
+    instanceId: process.env.SPANNER_INSTANCE_ID!,
+    databaseId: process.env.SPANNER_DATABASE_ID!,
+  }),
 })
 ```
 
 The instance and database must already exist. The adapter creates the required tables on first use, which means the credentials provided to the Spanner client need permission to run schema changes (or run `storage.init()` once during a deploy step with elevated credentials).
 
-## Parameters
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check the three `SPANNER_*` IDs, that the instance and database exist, and that your credentials can run schema changes.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[

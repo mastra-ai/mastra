@@ -360,6 +360,7 @@ Use this tool when:
           tools: mergedTools,
           workspace,
           mastra,
+          ...(definition.inputProcessors ? { inputProcessors: definition.inputProcessors } : {}),
         });
 
         // Only resolve workspace tool names when an allowlist is configured,

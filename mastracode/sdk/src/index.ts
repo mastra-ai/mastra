@@ -15,6 +15,7 @@ import type {
   AgentControllerSubagent,
   AgentControllerRequestContext,
   BuiltinToolId,
+  ControllerRunBinding,
   Session,
 } from '@mastra/core/agent-controller';
 import { createCodingAgent } from '@mastra/core/coding-agent';
@@ -1227,6 +1228,24 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     // turn (`buildAgentMessageStreamOptions` in core). Any difference rewrites
     // the cached prompt prefix for the wake and again for the next turn.
     const toolsets = await session.machinery.buildToolsets(requestContext);
+    // `ask_user` and `submit_plan` reach the run as call-time toolsets, which the
+    // run input records only by name. A step on another process rebuilds them
+    // from this binding, as it does for a normal turn; without it the step fails.
+    // `runId` is claimed when the run starts.
+    const binding: ControllerRunBinding = {
+      controllerId: controller.id,
+      agentId: codeAgent.id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId,
+      modeId,
+      ...(modelId && { modelId }),
+      pins: {},
+    };
+    // Core's `CONTROLLER_RUN_BINDING_KEY` value. Every core in the peer range
+    // reads this key, but only newer ones export the constant.
+    requestContext.setRaw('mastra__controllerRunBinding', binding);
     const activeTools = session.machinery.resolveModeActiveTools(modeId, requestContext);
     const modeInstructions = modes.find(mode => mode.id === modeId)?.instructions;
     let instructions: string | undefined;
@@ -1489,6 +1508,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       thinkingState,
     });
   });
+  // One processor serves the main agent, its subagents and the goal judge; it keeps no state between requests.
+  const cacheProcessor = createAnthropicCacheProcessor();
   const baseCodeAgent: Agent = createCodingAgent({
     id: CODE_AGENT_ID,
     name: 'Code Agent',
@@ -1646,22 +1667,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // restoring the original MastraCode judge's verification ability. Resolved
       // per-request from the active workspace (mirrors `judge`).
       tools: getGoalJudgeTools,
+      ...(cacheProcessor && { inputProcessors: [cacheProcessor] }),
     },
     inputProcessors: async ({ requestContext }) => {
-      // The Mastra gateway's Chat Completions route keeps its own cache layout: with a project key the gateway owns
-      // the cache, and with an organization key the model's prompt-cache middleware marks it. A fallback hop can
-      // move a request between routes, so each model call is checked; a request-scoped router names its model
-      // `mastracode/<model id>`. A route that can't be read fails the model's own resolution too, so keep the marks.
-      const cacheProcessor = createAnthropicCacheProcessor(async ({ model }) => {
-        const id = model.id?.startsWith('mastracode/') ? model.id.slice('mastracode/'.length) : model.id;
-        if (!id) return false;
-        try {
-          await prepareProviderWebSearchRoute(id, { requestContext });
-          return resolveProviderWebSearchRoute(id, { requestContext }) === 'mastra-gateway';
-        } catch {
-          return false;
-        }
-      });
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
       // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
       // The lane also runs outside requests, where a throw drops every processor: without a workspace,
@@ -1902,6 +1910,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     ...(definition.tools && {
       tools: Object.fromEntries(Object.entries(definition.tools).filter(([name]) => !disabledTools.has(name))),
     }),
+    // Last, so its cache marks see the prompt the subagent's own processors built.
+    ...(cacheProcessor && { inputProcessors: [...(definition.inputProcessors ?? []), cacheProcessor] }),
   }));
 
   // Build initial state with global preferences. OM knobs are skipped when the

@@ -21,7 +21,7 @@ Set your E2B API key with the `E2B_API_KEY` environment variable or the `apiKey`
 
 Add an `E2BDesktopSandbox` to a workspace and assign it to an agent. Because the sandbox supports the [computer capability](/docs/sandbox/computer), the workspace registers the `mastra_workspace_computer_*` tools alongside the shell and process tools:
 
-```typescript
+```typescript title="src/mastra/agents/desktop-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { E2BDesktopSandbox } from '@mastra/e2b-desktop'
@@ -32,15 +32,30 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const desktopAgent = new Agent({
   id: 'desktop-agent',
   name: 'Desktop Agent',
   instructions: 'You can control a Linux desktop and run shell commands.',
   model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
+```
 
-const response = await agent.generate(
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { desktopAgent } from './agents/desktop-agent'
+
+export const mastra = new Mastra({
+  agents: { desktopAgent },
+})
+```
+
+Call the agent:
+
+```typescript
+const response = await desktopAgent.generate(
   'Take a screenshot, then create /tmp/hello.txt with the text "hello" and cat it.',
 )
 ```
@@ -80,6 +95,43 @@ Desktop-only APIs such as `launch`, `open`, window helpers, and custom stream co
 await sandbox.desktop.launch('xfce4-terminal')
 await sandbox.desktop.open('https://mastra.ai')
 ```
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Add the credentials to `.env`:
+
+```bash title=".env"
+E2B_API_KEY=your-api-key
+```
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('desktopAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Constructor parameters
 

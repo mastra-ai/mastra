@@ -372,6 +372,40 @@ session.respondToToolApproval({ decision: 'decline', toolCallId: event.toolCallI
 session.respondToToolApproval({ decision: 'always_allow_category', toolCallId: event.toolCallId })
 ```
 
+The approval gate lives in memory. To decide an approval that has no gate in this process, such as one raised before a restart or on another server instance, use [`respondToPersistedToolApproval()`](#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-).
+
+#### `hasPersistedToolApproval(toolCallId)`
+
+Return whether a suspended run on the session's current thread is waiting on an approval for `toolCallId`. Use it to reject an outdated decision before you resume the run.
+
+```typescript
+const pending = await session.hasPersistedToolApproval(toolCallId)
+```
+
+Returns: `Promise<boolean>`
+
+#### `respondToPersistedToolApproval({ toolCallId, approved, alwaysAllowCategory?, requestContext? })`
+
+Decide a tool approval that's stored with a suspended run but has no gate parked on this session. This happens after a process restart, or when another server instance raised the approval. The method finds the suspended run on the session's current thread that waits on `toolCallId` and resumes it with the run's mode, model, tools, and step budget. It throws when no suspended run on the current thread waits on that tool call.
+
+Open the session on the thread that raised the approval. The lookup uses the session's current thread and resource, and only sees runs of the current mode's agent. When your modes use different agents, switch to the mode that raised the approval with [`session.mode.switch()`](#sessionmodeswitch-modeid-) first. Modes that share one agent need no switch:
+
+```typescript
+const session = await controller.createSession({ id: sessionId, resourceId, threadId })
+
+if (session.approval.isArmed({ toolCallId })) {
+  session.respondToToolApproval({ toolCallId, decision: 'approve' })
+} else if (await session.hasPersistedToolApproval(toolCallId)) {
+  await session.respondToPersistedToolApproval({ toolCallId, approved: true })
+}
+```
+
+Pass `approved: false` to decline the call. Pass `alwaysAllowCategory: true` with an approval to also grant the tool's category to the thread, like the `always_allow_category` decision.
+
+When several callers decide the same approval at once, the agent claims the run in storage before it resumes. The tool runs once, and the other callers reject. Depending on timing, a losing caller gets an `AGENT_RESUME_ALREADY_CLAIMED` error or the `No suspended run is waiting on tool call` error, which is also what a decision that arrives after the run has resumed gets. `hasPersistedToolApproval()` only checks for the approval and doesn't reserve it, so handle both errors. Claims work across processes only when the storage's workflow store supports concurrent updates, as the in-memory and PostgreSQL stores do. Other stores only reject duplicates within one process.
+
+Decide through the session, not by calling the agent's `approveToolCall()` directly. The session restores the run's controller request context, the mode's tool set, and the shared run options that a direct agent call skips.
+
 #### `respondToToolSuspension({ resumeData, address?, toolCallId?, requestContext? })`
 
 Resume a suspended tool with application-provided data. Supply `toolCallId` for a prompt on the active thread. To resume after switching threads, retain the full `address` returned by `session.claimToolSuspension(toolCallId, runId)` and pass it instead of `toolCallId`.
@@ -1093,7 +1127,7 @@ const added = await session.state.update(current => ({
 
 A `Session` is a live runtime object. Its event bus, arbitrary custom state, grants added by your code, follow-ups, and active stream don't automatically survive controller or process recreation. Permission rules and "Always allow" grants are saved on the thread and restored when a session loads it. The host must restore the host-owned state it needs.
 
-Configured storage persists threads and messages along with token usage, while thread settings restore mode, model, and supported preferences. Restored settings can include thinking level, observational memory, and subagent model selections with per-agent-type overrides. Persisted suspended runs can be recovered using their full suspension address and originating agent, but arbitrary custom state still requires host-managed persistence.
+Configured storage persists threads and messages along with token usage, while thread settings restore mode, model, and supported preferences. Restored settings can include thinking level, observational memory, and subagent model selections with per-agent-type overrides. Persisted suspended runs can be recovered using their full suspension address and originating agent, and stored tool approvals can be decided with [`respondToPersistedToolApproval()`](#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-). Arbitrary custom state still requires host-managed persistence.
 
 While a run retains a source-thread view, successful in-memory preference writes remain available when returning to that thread even if best-effort metadata persistence fails. A cold restart can recover only persisted settings and controller defaults.
 
