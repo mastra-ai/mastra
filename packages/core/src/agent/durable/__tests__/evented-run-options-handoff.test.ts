@@ -99,6 +99,7 @@ describe('evented run whose later steps run on a process that did not start it',
     text,
     agentConfig,
     streamOptions,
+    policy,
   }: {
     handOff: boolean;
     failAfterFirst: boolean;
@@ -115,6 +116,7 @@ describe('evented run whose later steps run on a process that did not start it',
       defaultOptions?: AgentConfig['defaultOptions'];
     };
     streamOptions: Record<string, unknown>;
+    policy?: 'off';
   }) {
     const storage = new InMemoryStore();
     const pubsub = new EventEmitterPubSub();
@@ -146,7 +148,7 @@ describe('evented run whose later steps run on a process that did not start it',
         inputProcessors,
         outputProcessors,
         defaultOptions,
-        durable: { executionEngine: 'evented' },
+        durable: { executionEngine: 'evented', callScopedOptions: policy },
       });
       const mastra = new Mastra({ agents: { 'call-options-agent': agent }, storage, pubsub, cache, logger: false });
       cleanup.push(() => mastra.shutdown());
@@ -177,10 +179,11 @@ describe('evented run whose later steps run on a process that did not start it',
   }
 
   describe('options passed to the call', () => {
-    const errorRun = async (handOff: boolean) => {
+    const errorRun = async (handOff: boolean, policy?: 'off') => {
       const ran: string[] = [];
       const result = await run({
         handOff,
+        policy,
         failAfterFirst: true,
         agentConfig: host => ({ errorProcessors: [recorder('agent-errors', ran, host)] }),
         streamOptions: { onFinish: vi.fn(), errorProcessors: [recorder('call-errors', ran, 'A')] },
@@ -210,6 +213,13 @@ describe('evented run whose later steps run on a process that did not start it',
           /^\[DurableAgent:call-options-agent\] Run \S+ continues in a process that did not start it\. .*: onFinish, errorProcessors\.$/,
         ),
       ]);
+    });
+
+    it("says nothing on the other process when callScopedOptions is 'off'", async () => {
+      const { ran, handOffWarnings } = await errorRun(true, 'off');
+
+      expect(ran).toEqual([]);
+      expect(handOffWarnings).toEqual([]);
     });
 
     const inputRun = async (handOff: boolean) => {

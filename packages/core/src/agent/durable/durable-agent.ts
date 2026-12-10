@@ -199,6 +199,9 @@ export class DurableAgent<
   /** Maximum steps for the agentic loop */
   readonly #maxSteps?: number;
 
+  /** The wrapper's own `callScopedOptions`, kept for forks. */
+  readonly #callScopedOptions?: AgentStreamsConfig['callScopedOptions'];
+
   /** Mastra instance (set via __setMastra when registered) */
   #mastra: Mastra | undefined;
 
@@ -258,6 +261,7 @@ export class DurableAgent<
     });
 
     this.#maxSteps = maxSteps;
+    this.#callScopedOptions = callScopedOptions;
     this.#streamConfig = { pubsub, cache, cleanupTimeoutMs, shouldCache };
     this.userShouldPersistSnapshot = shouldPersistSnapshot;
     this.#storageVersion = storageVersion ?? 1;
@@ -743,6 +747,7 @@ export class DurableAgent<
       maxSteps: this.#maxSteps,
       shouldPersistSnapshot: this.userShouldPersistSnapshot,
       storageVersion: this.#storageVersion,
+      callScopedOptions: this.#callScopedOptions,
     });
 
     // A transient version fork must not take over the singleton's channel ingress.

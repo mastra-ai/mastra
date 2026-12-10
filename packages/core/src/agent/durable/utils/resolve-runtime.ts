@@ -628,7 +628,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       toolsSegment = options.stepSegment;
       // Rebuilt once per process: the write-back below lets later steps here skip this branch.
       const callOnly = input.options?.callOnlyOptions;
-      if (callOnly?.length) {
+      if (callOnly?.length && agent.__getCallScopedOptionsPolicy() !== 'off') {
         logger?.warn?.(
           `[DurableAgent:${agentId}] Run ${runId} continues in a process that did not start it. These options ` +
             `passed to the call that started it exist only in that process and do not apply here: ` +

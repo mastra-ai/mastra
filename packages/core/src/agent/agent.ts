@@ -16695,15 +16695,26 @@ export class Agent<
     )) as DurableAgentResumeOptions<TOutput>;
     validateModelTimeoutSettings(resolvedOptions.modelSettings?.timeout);
     // A resume that reuses this process's registry entry skips preparation, which checks the rest.
-    checkCallScopedOptions({
-      agent: this,
-      agentId: this.id,
-      options: resolvedOptions as Record<string, unknown>,
-      defaults: (resolvedOptions as { [RESOLVED_DEFAULT_OPTIONS]?: Record<string, unknown> })[RESOLVED_DEFAULT_OPTIONS],
-      policy: this.__getCallScopedOptionsPolicy(),
-      method: 'resume',
-      logger: this.logger,
-    });
+    try {
+      checkCallScopedOptions({
+        agent: this,
+        agentId: this.id,
+        options: resolvedOptions as Record<string, unknown>,
+        defaults: (resolvedOptions as { [RESOLVED_DEFAULT_OPTIONS]?: Record<string, unknown> })[
+          RESOLVED_DEFAULT_OPTIONS
+        ],
+        policy: this.__getCallScopedOptionsPolicy(),
+        method: 'resume',
+        logger: this.logger,
+      });
+    } catch (error) {
+      // The entry a cold resume just prepared holds the rejected call's processors; a retry must not reuse it.
+      if (coldSnapshot) {
+        this.executionRunRegistry.cleanup(runId);
+        deleteRunRegistryEntry(runId, this.#mastra);
+      }
+      throw error;
+    }
     // The first call's trace settings hold unless this resume call sets its own. The agent's
     // defaults are already part of them, so they must not win here.
     const { hideInput, hideOutput, requestContextKeys } = options?.tracingOptions ?? {};

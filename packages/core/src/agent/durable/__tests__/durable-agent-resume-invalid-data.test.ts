@@ -23,7 +23,9 @@ import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
 
 type Engine = 'durable' | 'evented';
-type AgentOverrides = Pick<AgentConfig, 'tools' | 'inputProcessors'>;
+type AgentOverrides = Pick<AgentConfig, 'tools' | 'inputProcessors'> & {
+  callScopedOptions?: 'warn' | 'throw' | 'off';
+};
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const pubsubs: EventEmitterPubSub[] = [];
@@ -78,17 +80,21 @@ function startProcess(
       };
     },
   });
+  const { callScopedOptions, ...agentOverrides } = overrides ?? {};
   const agent = new Agent({
     id: 'confirmer',
     name: 'confirmer',
     instructions: 'Confirm.',
     model,
     tools: { confirm: confirmTool(seen) },
-    ...overrides,
+    ...agentOverrides,
   });
   const pubsub = new EventEmitterPubSub();
   pubsubs.push(pubsub);
-  const durable = engine === 'durable' ? createDurableAgent({ agent, pubsub }) : createEventedAgent({ agent, pubsub });
+  const durable =
+    engine === 'durable'
+      ? createDurableAgent({ agent, pubsub, callScopedOptions })
+      : createEventedAgent({ agent, pubsub, callScopedOptions });
   new Mastra({ agents: { confirmer: durable }, storage, logger: false, server: withFga ? { fga } : undefined });
   return durable;
 }
@@ -188,6 +194,26 @@ describe.each(['durable', 'evented'] as const)(
       await expect(
         run.agent.resumeStream({ confirmed: 'yes' }, { runId: run.runId, requestContext: tenant('other', 'denied') }),
       ).rejects.toThrow(FGADeniedError);
+    });
+
+    it("cold: a resume that callScopedOptions 'throw' rejects leaves none of its processors for a retry", async () => {
+      const run = await suspend(engine);
+      globalRunRegistry.clear();
+      const agent = startProcess(engine, run.storage, run.seen, { callScopedOptions: 'throw' });
+      const ran: string[] = [];
+
+      await expect(
+        agent.resume(
+          run.runId,
+          { confirmed: true },
+          { inputProcessors: [{ id: 'rejected', processInputStep: async () => void ran.push('rejected') }] },
+        ),
+      ).rejects.toMatchObject({ id: 'AGENT_CALL_SCOPED_OPTIONS', details: { options: 'inputProcessors' } });
+      expect(globalRunRegistry.get(run.runId)).toBeUndefined();
+
+      expect(await drain(await agent.resumeStream({ confirmed: true }, { runId: run.runId }))).toBe('done');
+      expect(ran).toEqual([]);
+      expect(run.seen).toEqual([{ confirmed: true, tenant: 'original' }]);
     });
 
     it('cold untilIdle: leaves a resume whose re-entry rebuilds the tool to the tool-call step', async () => {
