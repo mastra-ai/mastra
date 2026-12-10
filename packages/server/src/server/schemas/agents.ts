@@ -283,6 +283,10 @@ export const serializedAgentSchema = z.object({
   modelId: z.string().optional(),
   modelVersion: z.string().optional(),
   supportsMemory: z.boolean().optional(),
+  promptSuggestions: z
+    .boolean()
+    .optional()
+    .describe("True when the agent can suggest the user's next prompt after each reply"),
   modelList: z.array(modelConfigSchema).optional(),
   modelListEditable: z
     .boolean()
@@ -843,6 +847,15 @@ export const agentObjectiveRecordSchema = z.object({
 export const agentObjectiveResponseSchema = z.object({ goal: agentObjectiveRecordSchema.optional() });
 
 export const agentThreadPathParams = agentIdPathParams.extend({ threadId: z.string().min(1) });
+
+export const agentPromptSuggestionResponseSchema = z.object({
+  suggestion: z
+    .object({
+      text: z.string().describe('The message the user is likely to send next'),
+      afterMessageId: z.string().describe('ID of the agent reply the suggestion follows'),
+    })
+    .nullable(),
+});
 
 export const agentThreadQuerySchema = z.object({ resourceId: z.string().optional() });
 

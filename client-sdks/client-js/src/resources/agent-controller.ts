@@ -23,6 +23,7 @@ import type {
   AgentControllerActiveRun,
   AgentControllerAvailableModel,
   AgentControllerGoalRecord,
+  AgentPromptSuggestion,
   AgentControllerModeInfo,
   AgentControllerSessionState,
   AgentControllerThreadInfo,
@@ -1013,6 +1014,21 @@ export class AgentControllerSession extends BaseResource {
   /** Clear the current goal. */
   async clearGoal(): Promise<void> {
     await this.request(`${this.base()}/goal`, { method: 'DELETE' });
+  }
+
+  /**
+   * Predict the message the user is likely to send next on this session's thread, from the agent's
+   * latest reply. Resolves to null when the agent has prompt suggestions turned off, the thread isn't
+   * waiting on the user, or no message is clearly likely.
+   */
+  async suggestNextPrompt(options?: { abortSignal?: AbortSignal }): Promise<AgentPromptSuggestion | null> {
+    const body = await this.request<
+      RouteResponse<'POST /agent-controller/:controllerId/sessions/:sessionId/prompt-suggestion'>
+    >(`${this.base()}/prompt-suggestion`, {
+      method: 'POST',
+      ...(options?.abortSignal ? { signal: options.abortSignal } : {}),
+    });
+    return body.suggestion;
   }
 
   // ---------------------------------------------------------------------------

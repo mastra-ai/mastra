@@ -244,12 +244,12 @@ type InputShared_Auxiliary_820 = {
   children?: InputShared_Auxiliary_820[] | undefined;
 };
 
-type Shared_Auxiliary_880 = {
+type Shared_Auxiliary_882 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_880[] | undefined;
+  children?: Shared_Auxiliary_882[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -2413,6 +2413,8 @@ type Shared_Type_7 = {
   modelId?: string | undefined;
   modelVersion?: string | undefined;
   supportsMemory?: boolean | undefined;
+  /** True when the agent can suggest the user's next prompt after each reply */
+  promptSuggestions?: boolean | undefined;
   modelList?: Shared_Type_2[] | undefined;
   /** False when the model list comes from a function and cannot be reordered or edited */
   modelListEditable?: boolean | undefined;
@@ -4580,7 +4582,7 @@ type Shared_Type_97 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_880[] | undefined;
+  files?: Shared_Auxiliary_882[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {
@@ -6015,6 +6017,45 @@ export interface DeleteAgentsAgentIdThreadsThreadIdObjective_RouteContract {
   body: never;
   request: DeleteAgentsAgentIdThreadsThreadIdObjective_Request;
   response: DeleteAgentsAgentIdThreadsThreadIdObjective_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
+// Route: POST /agents/:agentId/threads/:threadId/prompt-suggestion
+// ============================================================================
+export type PostAgentsAgentIdThreadsThreadIdPromptSuggestion_PathParams =
+  GetAgentsAgentIdThreadsThreadIdObjective_PathParams;
+
+export type PostAgentsAgentIdThreadsThreadIdPromptSuggestion_QueryParams =
+  GetAgentsAgentIdThreadsThreadIdObjective_QueryParams;
+
+export type PostAgentsAgentIdThreadsThreadIdPromptSuggestion_Response = {
+  suggestion: {
+    /** The message the user is likely to send next */
+    text: string;
+    /** ID of the agent reply the suggestion follows */
+    afterMessageId: string;
+  } | null;
+};
+
+export type PostAgentsAgentIdThreadsThreadIdPromptSuggestion_Request = Simplify<
+  (PostAgentsAgentIdThreadsThreadIdPromptSuggestion_PathParams extends never
+    ? {}
+    : { params: PostAgentsAgentIdThreadsThreadIdPromptSuggestion_PathParams }) &
+    (PostAgentsAgentIdThreadsThreadIdPromptSuggestion_QueryParams extends never
+      ? {}
+      : {} extends PostAgentsAgentIdThreadsThreadIdPromptSuggestion_QueryParams
+        ? { query?: PostAgentsAgentIdThreadsThreadIdPromptSuggestion_QueryParams }
+        : { query: PostAgentsAgentIdThreadsThreadIdPromptSuggestion_QueryParams }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface PostAgentsAgentIdThreadsThreadIdPromptSuggestion_RouteContract {
+  pathParams: PostAgentsAgentIdThreadsThreadIdPromptSuggestion_PathParams;
+  queryParams: PostAgentsAgentIdThreadsThreadIdPromptSuggestion_QueryParams;
+  body: never;
+  request: PostAgentsAgentIdThreadsThreadIdPromptSuggestion_Request;
+  response: PostAgentsAgentIdThreadsThreadIdPromptSuggestion_Response;
   responseType: 'json';
 }
 
@@ -25759,6 +25800,39 @@ export interface DeleteAgentControllerControllerIdSessionsSessionIdGoal_RouteCon
 }
 
 // ============================================================================
+// Route: POST /agent-controller/:controllerId/sessions/:sessionId/prompt-suggestion
+// ============================================================================
+export type PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_PathParams =
+  GetAgentControllerControllerIdSessionsSessionId_PathParams;
+
+export type PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_QueryParams =
+  PostAgentControllerControllerIdSessions_QueryParams;
+
+export type PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_Response =
+  PostAgentsAgentIdThreadsThreadIdPromptSuggestion_Response;
+
+export type PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_Request = Simplify<
+  (PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_PathParams extends never
+    ? {}
+    : { params: PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_PathParams }) &
+    (PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_QueryParams extends never
+      ? {}
+      : {} extends PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_QueryParams
+        ? { query?: PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_QueryParams }
+        : { query: PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_QueryParams }) &
+    (never extends never ? {} : {} extends never ? { body?: never } : { body: never })
+>;
+
+export interface PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_RouteContract {
+  pathParams: PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_PathParams;
+  queryParams: PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_QueryParams;
+  body: never;
+  request: PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_Request;
+  response: PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_Response;
+  responseType: 'json';
+}
+
+// ============================================================================
 // Route: GET /agent-controller/:controllerId/sessions/:sessionId/permissions
 // ============================================================================
 export type GetAgentControllerControllerIdSessionsSessionIdPermissions_PathParams =
@@ -26001,6 +26075,7 @@ export interface RouteTypes {
   'PUT /agents/:agentId/threads/:threadId/objective': PutAgentsAgentIdThreadsThreadIdObjective_RouteContract;
   'PATCH /agents/:agentId/threads/:threadId/objective': PatchAgentsAgentIdThreadsThreadIdObjective_RouteContract;
   'DELETE /agents/:agentId/threads/:threadId/objective': DeleteAgentsAgentIdThreadsThreadIdObjective_RouteContract;
+  'POST /agents/:agentId/threads/:threadId/prompt-suggestion': PostAgentsAgentIdThreadsThreadIdPromptSuggestion_RouteContract;
   'POST /agents/:agentId/threads/signals/cancel': PostAgentsAgentIdThreadsSignalsCancel_RouteContract;
   'POST /agents/:agentId/threads/subscribe': PostAgentsAgentIdThreadsSubscribe_RouteContract;
   'POST /agents/:agentId/tools/:toolId/execute': PostAgentsAgentIdToolsToolIdExecute_RouteContract;
@@ -26435,6 +26510,7 @@ export interface RouteTypes {
   'POST /agent-controller/:controllerId/sessions/:sessionId/goal': PostAgentControllerControllerIdSessionsSessionIdGoal_RouteContract;
   'PUT /agent-controller/:controllerId/sessions/:sessionId/goal': PutAgentControllerControllerIdSessionsSessionIdGoal_RouteContract;
   'DELETE /agent-controller/:controllerId/sessions/:sessionId/goal': DeleteAgentControllerControllerIdSessionsSessionIdGoal_RouteContract;
+  'POST /agent-controller/:controllerId/sessions/:sessionId/prompt-suggestion': PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_RouteContract;
   'GET /agent-controller/:controllerId/sessions/:sessionId/permissions': GetAgentControllerControllerIdSessionsSessionIdPermissions_RouteContract;
   'PUT /agent-controller/:controllerId/sessions/:sessionId/permissions/category': PutAgentControllerControllerIdSessionsSessionIdPermissionsCategory_RouteContract;
   'PUT /agent-controller/:controllerId/sessions/:sessionId/permissions/tool': PutAgentControllerControllerIdSessionsSessionIdPermissionsTool_RouteContract;
@@ -26564,6 +26640,9 @@ export interface Client {
   };
   '/agent-controller/:controllerId/sessions/:sessionId/permissions/tool': {
     PUT: PutAgentControllerControllerIdSessionsSessionIdPermissionsTool_RouteContract;
+  };
+  '/agent-controller/:controllerId/sessions/:sessionId/prompt-suggestion': {
+    POST: PostAgentControllerControllerIdSessionsSessionIdPromptSuggestion_RouteContract;
   };
   '/agent-controller/:controllerId/sessions/:sessionId/resource': {
     POST: PostAgentControllerControllerIdSessionsSessionIdResource_RouteContract;
@@ -26737,6 +26816,9 @@ export interface Client {
     GET: GetAgentsAgentIdThreadsThreadIdObjective_RouteContract;
     PATCH: PatchAgentsAgentIdThreadsThreadIdObjective_RouteContract;
     PUT: PutAgentsAgentIdThreadsThreadIdObjective_RouteContract;
+  };
+  '/agents/:agentId/threads/:threadId/prompt-suggestion': {
+    POST: PostAgentsAgentIdThreadsThreadIdPromptSuggestion_RouteContract;
   };
   '/agents/:agentId/threads/abort': {
     POST: PostAgentsAgentIdThreadsAbort_RouteContract;
