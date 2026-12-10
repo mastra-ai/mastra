@@ -6,10 +6,14 @@ import { getRunRegistryEntry } from '../run-registry';
 import type { RunRegistryEntry, SerializableDurableOptions } from '../types';
 import { resolveRunAgent } from './resolve-runtime';
 
+/** The callbacks that report on a run. The process running a step fires those the run took from `defaultOptions`. */
+export const REPORT_CALLBACKS = ['onStepFinish', 'onFinish', 'onError', 'onAbort'] as const;
+
+export type ReportCallback = (typeof REPORT_CALLBACKS)[number];
+
 /**
- * Run options that change how a run executes but can't be serialized. A run takes each either from the
- * Agent's `defaultOptions`, which any process can resolve again, or from the call, whose value only the
- * process that started the run has.
+ * Run options that can't be serialized. A run takes each either from the Agent's `defaultOptions`, which
+ * any process can resolve again, or from the call, whose value only the process that started the run has.
  */
 export const RUN_DEFAULT_OPTIONS = [
   'stopWhen',
@@ -22,6 +26,7 @@ export const RUN_DEFAULT_OPTIONS = [
   'transform',
   'mcp',
   'onTitleGenerated',
+  ...REPORT_CALLBACKS,
 ] as const;
 
 export type RunDefaultOption = (typeof RUN_DEFAULT_OPTIONS)[number];
@@ -76,8 +81,40 @@ export function runSources(options: RunOptions | undefined): RunOptionSources | 
   return { errorProcessors: 'call' };
 }
 
+/**
+ * The report callbacks of `options` that the caller's stream fires. Those the run took from the Agent's
+ * `defaultOptions` are fired by the process running the step instead.
+ * @param sources Where the run's options came from
+ * @param callSources Where this call's options came from, when it is not the call that started the run
+ *   (a resume). A callback this call passed fires here, even when the run fires the defaults' one.
+ */
+export function callerReportCallbacks<T extends object>(
+  options: T | undefined,
+  sources: RunOptionSources | undefined,
+  callSources: RunOptionSources | undefined = sources,
+): Pick<T, Extract<ReportCallback, keyof T>> {
+  const callbacks: Record<string, unknown> = {};
+  for (const name of REPORT_CALLBACKS) {
+    const firedByRun = sources?.[name] === 'defaults' && callSources?.[name] === 'defaults';
+    if (!firedByRun) callbacks[name] = (options as Record<string, unknown> | undefined)?.[name];
+  }
+  return callbacks as Pick<T, Extract<ReportCallback, keyof T>>;
+}
+
+/** The registry slots holding the report callbacks the run took from the Agent's `defaultOptions`. */
+export function defaultReportCallbacks(
+  options: Partial<Record<ReportCallback, unknown>> | undefined,
+  sources: RunOptionSources | undefined,
+): Pick<RunRegistryEntry, (typeof RUN_DEFAULT_SLOTS)[ReportCallback]> {
+  const slots: Record<string, unknown> = {};
+  for (const name of REPORT_CALLBACKS) {
+    if (sources?.[name] === 'defaults') slots[RUN_DEFAULT_SLOTS[name]] = options?.[name];
+  }
+  return slots;
+}
+
 /** The registry slot holding each option `restoreRunDefaults` restores. */
-const SLOTS = {
+export const RUN_DEFAULT_SLOTS = {
   stopWhen: 'stopWhen',
   prepareStep: 'prepareStep',
   requireToolApproval: 'requireToolApproval',
@@ -85,23 +122,27 @@ const SLOTS = {
   transform: 'toolPayloadTransform',
   mcp: 'mcp',
   onTitleGenerated: 'onTitleGenerated',
+  onStepFinish: 'defaultOnStepFinish',
+  onFinish: 'defaultOnFinish',
+  onError: 'defaultOnError',
+  onAbort: 'defaultOnAbort',
 } as const satisfies Partial<Record<RunDefaultOption, keyof RunRegistryEntry>>;
 
-type RestoredOption = keyof typeof SLOTS;
+type RestoredOption = keyof typeof RUN_DEFAULT_SLOTS;
 
-export type RunDefaults = Partial<Pick<RunRegistryEntry, (typeof SLOTS)[RestoredOption]>>;
+export type RunDefaults = Partial<Pick<RunRegistryEntry, (typeof RUN_DEFAULT_SLOTS)[RestoredOption]>>;
 
 function held(entry: RunRegistryEntry | undefined): RunDefaults {
   const values: Record<string, unknown> = {};
-  for (const slot of Object.values(SLOTS)) values[slot] = entry?.[slot];
+  for (const slot of Object.values(RUN_DEFAULT_SLOTS)) values[slot] = entry?.[slot];
   return values as RunDefaults;
 }
 
 /**
- * The run's decision callbacks, tool payload transform, MCP context and title callback in this process.
- * Those the run took from the Agent's `defaultOptions` are resolved again when this process did not
- * prepare the run, and kept on its registry entry so later steps here reuse them. One the call passed
- * stays unset: no other process has it.
+ * The run's decision callbacks, tool payload transform, MCP context, title callback and the defaults'
+ * report callbacks in this process. Those the run took from the Agent's `defaultOptions` are resolved
+ * again when this process did not prepare the run, and kept on its registry entry so later steps here
+ * reuse them. One the call passed stays unset: no other process has it.
  */
 export async function restoreRunDefaults({
   mastra,
@@ -116,7 +157,7 @@ export async function restoreRunDefaults({
   runId: string;
   agentId: string;
   agentVersionId?: string;
-  /** The run's serialized options. */
+  /** The run's serialized options. Without their sources nothing is restored. */
   options: RunOptions | undefined;
   /** The run's request context, built only when the defaults need resolving. */
   requestContext: () => RequestContext;
@@ -124,8 +165,8 @@ export async function restoreRunDefaults({
 }): Promise<RunDefaults> {
   const entry = getRunRegistryEntry(runId, mastra);
   const sources = runSources(options);
-  const missing = (Object.keys(SLOTS) as RestoredOption[]).filter(
-    name => sources?.[name] === 'defaults' && entry?.[SLOTS[name]] === undefined,
+  const missing = (Object.keys(RUN_DEFAULT_SLOTS) as RestoredOption[]).filter(
+    name => sources?.[name] === 'defaults' && entry?.[RUN_DEFAULT_SLOTS[name]] === undefined,
   );
   if (!mastra || missing.length === 0) return held(entry);
 
@@ -146,13 +187,13 @@ export async function restoreRunDefaults({
   for (const name of missing) {
     const value = optionValue(defaults, name);
     if (value === undefined) lost.push(name);
-    else if (name !== 'transform') restored[SLOTS[name]] = value;
+    else if (name !== 'transform') restored[RUN_DEFAULT_SLOTS[name]] = value;
     else {
       const policy = normalizeToolPayloadTransformPolicy(
         value as Parameters<typeof normalizeToolPayloadTransformPolicy>[0],
       );
       // The run's targets, which the call may have set in place of the defaults' own.
-      restored[SLOTS[name]] = policy && { ...policy, targets: options?.transform?.targets ?? policy.targets };
+      restored[RUN_DEFAULT_SLOTS[name]] = policy && { ...policy, targets: options?.transform?.targets ?? policy.targets };
     }
   }
   if (lost.length) {

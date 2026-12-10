@@ -460,6 +460,7 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
           resourceId: claim.resourceId ?? input?.state?.resourceId,
           requestContext: () => context,
           logger: mastra.getLogger?.(),
+          options: input?.options,
         },
         error,
       );

@@ -204,14 +204,16 @@ export type PrepareStepFunction = (
 
 export type LoopConfig<OUTPUT = undefined> = {
   onChunk?: (chunk: ChunkType<OUTPUT>) => Promise<void> | void;
-  onError?: ({ error }: { error: Error | string }) => Promise<void> | void;
+  /** `eventId` is set when the process running a durable step reports the failure (see `RunHookEvent.eventId`). */
+  onError?: ({ error }: { error: Error | string; eventId?: string }) => Promise<void> | void;
   onFinish?: MastraOnFinishCallback<OUTPUT>;
   onStepFinish?: MastraOnStepFinishCallback<OUTPUT>;
   /**
    * Called when the run is cancelled mid-stream. `steps` holds the steps that completed before the
-   * abort; `text` holds the assistant text streamed so far for the step that was in flight.
+   * abort; `text` holds the assistant text streamed so far for the step that was in flight. `eventId` is
+   * set when the process running a durable step reports the abort (see `RunHookEvent.eventId`).
    */
-  onAbort?: (event: { steps: any[]; text?: string }) => Promise<void> | void;
+  onAbort?: (event: { steps: any[]; text?: string; eventId?: string }) => Promise<void> | void;
   abortSignal?: AbortSignal;
   /**
    * @internal The object this run's steps report themselves as running under: the signal the thread runtime prepared

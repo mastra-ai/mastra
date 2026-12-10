@@ -21,6 +21,7 @@ import { ChunkFrom } from '../../stream/types';
 import type {
   ChunkType,
   MastraOnFinishCallback,
+  MastraOnFinishCallbackArgs,
   MastraOnStepFinishCallback,
   MastraStreamTransformOptions,
   LanguageModelUsage,
@@ -300,6 +301,150 @@ function normalizeUsage(raw?: Record<string, unknown>): LanguageModelUsage {
     cacheCreationInputTokens: raw?.cacheCreationInputTokens as number | undefined,
     cacheCreationInputTokens5m: raw?.cacheCreationInputTokens5m as number | undefined,
     cacheCreationInputTokens1h: raw?.cacheCreationInputTokens1h as number | undefined,
+  };
+}
+
+/** The model a durable run's report callbacks name, as the caller's stream names it. */
+export function durableReportModel(modelConfig: { modelId?: string; provider?: string } | undefined) {
+  return { modelId: modelConfig?.modelId, provider: modelConfig?.provider, version: 'v3' as const };
+}
+
+const NO_BUFFERED_STEPS = { steps: Promise.resolve<unknown[]>([]) };
+
+/**
+ * The run's stored steps as report callbacks receive them, built where no stream buffered them. With
+ * `runId`, tool calls and results are chunks, as `onFinish` and `onStepFinish` report them.
+ */
+export async function durableReportSteps(runSteps: unknown[] | undefined, runId?: string) {
+  return (await withBufferedStepResponses(runSteps, NO_BUFFERED_STEPS, runId ? { runId } : undefined)) as Record<
+    string,
+    any
+  >[];
+}
+
+/**
+ * The `onStepFinish` event for the last of `runSteps`, built by the process that ran the step from the
+ * stored step, the step-finish chunk and the run's message list. Reasoning chunks, sources and files
+ * only exist as stream chunks, so they are empty.
+ */
+export async function durableStepFinishEvent({
+  runId,
+  runSteps,
+  chunk,
+  messageList,
+  model,
+}: {
+  runId: string;
+  runSteps: unknown[];
+  chunk: { payload?: Record<string, any> };
+  messageList: MessageList | undefined;
+  model: ReturnType<typeof durableReportModel>;
+}): Promise<Parameters<MastraOnStepFinishCallback<any>>[0]> {
+  const step = (await durableReportSteps(runSteps, runId)).at(-1) ?? {};
+  const payload = chunk.payload ?? {};
+  const { providerMetadata, request, ...metadata } = (payload.metadata ?? {}) as Record<string, any>;
+  const finishReason = payload.stepResult?.reason ?? step.finishReason;
+  const rejected = !!step.tripwire || finishReason === 'retry';
+  const toolCalls = (step.toolCalls ?? []) as ToolCallChunk[];
+  const toolResults = (step.toolResults ?? []) as ToolResultChunk[];
+  const content = finishReason === 'retry' ? [] : (payload._durableStepContent ?? step.content ?? []);
+  const reasoningText = (content as { type?: string; text?: string }[])
+    .filter(part => part?.type === 'reasoning')
+    .map(part => part.text ?? '')
+    .join('');
+  return {
+    ...(model.modelId && model.provider ? { model } : {}),
+    runId,
+    stepType: runSteps.length > 1 ? 'tool-result' : 'initial',
+    sources: [],
+    files: [],
+    toolCalls,
+    toolResults,
+    staticToolCalls: toolCalls.filter(part => part.payload?.dynamic === false),
+    dynamicToolCalls: toolCalls.filter(part => part.payload?.dynamic === true),
+    staticToolResults: toolResults.filter(part => part.payload?.dynamic === false),
+    dynamicToolResults: toolResults.filter(part => part.payload?.dynamic === true),
+    content,
+    text: rejected ? '' : (step.text ?? ''),
+    tripwire: step.tripwire,
+    reasoningText,
+    reasoning: [],
+    finishReason,
+    usage: normalizeUsage(payload.output?.usage ?? step.usage),
+    warnings: payload.stepResult?.warnings ?? [],
+    request: request || {},
+    response: {
+      id: payload.id || '',
+      timestamp: metadata.timestamp || new Date(),
+      ...metadata,
+      modelId: metadata.modelId || metadata.model || '',
+      messages: messageList?.get.response.aiV5.model() ?? [],
+      dbMessages: messageList?.get.response.db() ?? [],
+      uiMessages: (messageList?.get.response.aiV5.ui() ?? []) as any,
+    },
+    providerMetadata: providerMetadata ?? payload.providerMetadata,
+  };
+}
+
+/** The finish reasons after which `onFinish` reports the model request that ended the run. */
+export const TERMINAL_REQUEST_REASONS = ['stop', 'length', 'tool-calls', 'content-filter', 'other', 'unknown', 'error'];
+
+/**
+ * The `onFinish` event of a run that ended. The caller's stream builds it from the steps it buffered,
+ * the process running the run's last step from the run's stored steps.
+ */
+export function durableFinishEvent<OUTPUT>({
+  runId,
+  model,
+  data,
+  steps,
+  messages,
+  object,
+  usedFallbackValue,
+  error,
+  request,
+  response,
+}: {
+  runId: string;
+  model: { modelId?: string; provider?: string; version?: string };
+  data: AgentFinishEventData;
+  steps: any[];
+  messages: unknown[];
+  object: OUTPUT | undefined;
+  usedFallbackValue: boolean | undefined;
+  error: MastraOnFinishCallbackArgs<OUTPUT>['error'];
+  request: { body?: unknown } | undefined;
+  response?: MastraOnFinishCallbackArgs<OUTPUT>['response'];
+}): MastraOnFinishCallbackArgs<OUTPUT> {
+  return {
+    runId,
+    ...(model.modelId && model.provider && model.version ? { model } : {}),
+    messages: messages as MastraOnFinishCallbackArgs<OUTPUT>['messages'],
+    object,
+    usedFallbackValue,
+    error,
+    // Aggregate accepted step text, excluding rejected attempts, like the main loop.
+    text: steps.length > 0 ? steps.map((s: any) => s?.text ?? '').join('') : (data.output?.text ?? ''),
+    steps,
+    toolResults: steps.flatMap((s: any) => s?.toolResults ?? []),
+    toolCalls: steps.flatMap((s: any) => s?.toolCalls ?? []),
+    dynamicToolCalls: [],
+    dynamicToolResults: [],
+    staticToolCalls: [],
+    staticToolResults: [],
+    files: [],
+    sources: [],
+    reasoning: [],
+    content: [],
+    finishReason: data.stepResult?.reason ?? 'stop',
+    usage: normalizeUsage(data.output?.usage),
+    totalUsage: normalizeUsage(data.output?.usage),
+    warnings: data.stepResult?.warnings ?? [],
+    request: request ?? { body: undefined },
+    // The process running the run keeps no per-step response, so it passes the run's last response.
+    response: steps.at(-1)?.response ?? response ?? {},
+    reasoningText: undefined,
+    providerMetadata: undefined,
   };
 }
 
@@ -930,9 +1075,7 @@ export function createDurableAgentStream<OUTPUT = undefined>(
           if (!controller || terminated) return;
           const data = streamEvent.data as AgentFinishEventData;
           const finishReason = data.stepResult?.reason;
-          if (
-            ['stop', 'length', 'tool-calls', 'content-filter', 'other', 'unknown', 'error'].includes(finishReason ?? '')
-          ) {
+          if (TERMINAL_REQUEST_REASONS.includes(finishReason ?? '')) {
             terminalRequest = readLocalRequest?.();
           }
           readLocalRequest = undefined;
@@ -983,42 +1126,24 @@ export function createDurableAgentStream<OUTPUT = undefined>(
                 initialToolCalls,
                 offset,
               })) as any[];
-              const allToolResults = steps.flatMap((s: any) => s?.toolResults ?? []);
-              const allToolCalls = steps.flatMap((s: any) => s?.toolCalls ?? []);
               // The structured object is parsed while the output drains the (now closed) chunk
               // stream; awaiting it starts that drain when nobody is consuming the stream.
               const object = structuredOutput?.schema
                 ? await output.object.catch(() => output._getImmediateObject())
                 : output._getImmediateObject();
-              await onFinish({
-                runId,
-                ...(model.modelId && model.provider && model.version ? { model } : {}),
-                messages: messageList.get.response.aiV5.model(),
-                object,
-                usedFallbackValue: output.usedFallbackValue,
-                error: output.error,
-                // Aggregate accepted step text, excluding rejected attempts, like the main loop.
-                text: steps.length > 0 ? steps.map((s: any) => s?.text ?? '').join('') : (data.output?.text ?? ''),
-                steps,
-                toolResults: allToolResults,
-                toolCalls: allToolCalls,
-                dynamicToolCalls: [],
-                dynamicToolResults: [],
-                staticToolCalls: [],
-                staticToolResults: [],
-                files: [],
-                sources: [],
-                reasoning: [],
-                content: [],
-                finishReason: finishReason ?? 'stop',
-                usage: normalizeUsage(data.output?.usage),
-                totalUsage: normalizeUsage(data.output?.usage),
-                warnings: data.stepResult?.warnings ?? [],
-                request: terminalRequest ?? { body: undefined },
-                response: steps.at(-1)?.response ?? {},
-                reasoningText: undefined,
-                providerMetadata: undefined,
-              });
+              await onFinish(
+                durableFinishEvent<OUTPUT>({
+                  runId,
+                  model,
+                  data,
+                  steps,
+                  messages: messageList.get.response.aiV5.model(),
+                  object: object as OUTPUT | undefined,
+                  usedFallbackValue: output.usedFallbackValue,
+                  error: output.error,
+                  request: terminalRequest,
+                }),
+              );
             } catch (callbackError) {
               logError(`[DurableAgentStream] onFinish callback error:`, callbackError);
             }

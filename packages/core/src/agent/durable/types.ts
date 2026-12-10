@@ -15,7 +15,7 @@ import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import type { ScoringFilter } from '../../evals/predicate';
 import type { MastraLanguageModel, MastraModelConfig, SharedProviderOptions } from '../../llm/model/shared.types';
 import type { ToolResultCommitOutcome } from '../../loop/shared/steps/tool-result-commit-core';
-import type { ToolCallConcurrency } from '../../loop/types';
+import type { LoopConfig, ToolCallConcurrency } from '../../loop/types';
 import type { Mastra } from '../../mastra';
 import type { RunScope } from '../../mastra/run-scope';
 import type { MastraMemory } from '../../memory/memory';
@@ -1128,6 +1128,17 @@ export interface RunRegistryEntry {
   streamThreadTitle?: boolean;
   /** `memory.onTitleGenerated` from the call options. Non-serializable, like generateThreadTitle. */
   onTitleGenerated?: (title: string) => void | Promise<void>;
+  /** The run's `options.optionSources`, for the steps here that report without the workflow input. */
+  optionSources?: RunOptionSources;
+  /**
+   * The report callbacks the run took from the Agent's `defaultOptions`. The process running a step
+   * fires them, as it fires run hooks. A callback the call passed is never held here: the caller's
+   * stream fires it.
+   */
+  defaultOnStepFinish?: LoopConfig<any>['onStepFinish'];
+  defaultOnFinish?: LoopConfig<any>['onFinish'];
+  defaultOnError?: LoopConfig<any>['onError'];
+  defaultOnAbort?: LoopConfig<any>['onAbort'];
   /**
    * Signal messages already present in the `messageList` at run start (from
    * persisted history). These are echoed as `data-signal` stream data parts

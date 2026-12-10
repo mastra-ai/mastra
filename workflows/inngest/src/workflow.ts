@@ -762,6 +762,7 @@ export class InngestWorkflow<
                       durableAgentInput.state?.scopeGrant,
                     ),
                   logger: this.logger,
+                  options: durableAgentInput.options,
                 },
                 error,
               );

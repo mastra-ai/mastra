@@ -1271,7 +1271,15 @@ export type partialModel = {
 };
 
 export type MastraOnStepFinishCallback<OUTPUT = undefined> = (
-  event: LLMStepResult<OUTPUT> & { model?: partialModel; runId?: string },
+  event: LLMStepResult<OUTPUT> & {
+    model?: partialModel;
+    runId?: string;
+    /**
+     * Set when the process running a step of a durable run reports it. The engine sends the same id
+     * each time it runs the step again, so the callback can skip a step it already handled.
+     */
+    eventId?: string;
+  },
 ) => Promise<void> | void;
 
 export type MastraOnFinishCallbackArgs<OUTPUT = undefined> = LLMStepResult<OUTPUT> & {
@@ -1291,6 +1299,11 @@ export type MastraOnFinishCallbackArgs<OUTPUT = undefined> = LLMStepResult<OUTPU
   totalUsage: LanguageModelUsage;
   model?: partialModel;
   runId?: string;
+  /**
+   * Set when the process running a durable run reports its end. The engine sends the same id each
+   * time it runs that step again, so the callback can skip a finish it already handled.
+   */
+  eventId?: string;
   /** Model messages the run added to the conversation (the response messages). */
   messages?: ModelMessage[];
   /**
