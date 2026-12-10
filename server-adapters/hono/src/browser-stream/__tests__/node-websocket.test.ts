@@ -1,4 +1,5 @@
 import type { Server } from 'node:http';
+import { connect } from 'node:net';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -100,5 +101,30 @@ describe('createNodeWebSocket', () => {
       socket.terminate();
       expect(result).toBe(status);
     }
+  });
+
+  it('answers malformed upgrades with 400 and keeps serving', async () => {
+    const started = await startServer();
+    server = started.server;
+
+    // An unparseable request target, then a handshake `ws` refuses (no Sec-WebSocket-Key).
+    for (const target of ['//[', '/ws']) {
+      const response = await new Promise<string>((resolve, reject) => {
+        const raw = connect(started.port, 'localhost', () => {
+          raw.write(
+            `GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+          );
+        });
+        let data = '';
+        raw.on('data', chunk => (data += chunk.toString()));
+        raw.on('close', () => resolve(data));
+        raw.on('error', reject);
+      });
+      expect(response, target).toMatch(/^HTTP\/1\.1 400 /);
+    }
+
+    const socket = new WebSocket(`ws://localhost:${started.port}/ws?name=after`);
+    expect(await nextMessage(socket)).toBe('hello after');
+    socket.close();
   });
 });

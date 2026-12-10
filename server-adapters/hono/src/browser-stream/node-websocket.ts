@@ -68,17 +68,19 @@ export function createNodeWebSocket(app: RequestableApp, WebSocketServerCtor: ty
   const wss = new WebSocketServerCtor({ noServer: true });
   const waiters = new Map<IncomingMessage, Waiter>();
 
-  wss.on('connection', (ws, request) => {
-    const waiter = waiters.get(request);
-    if (waiter) {
-      waiters.delete(request);
-      waiter.resolve(ws);
-    }
-  });
+  const reject = (socket: Duplex, status: number) => {
+    socket.end(`HTTP/1.1 ${status} \r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  };
 
   const injectWebSocket = (server: UpgradableServer) => {
     server.on('upgrade', async (request, socket, head) => {
-      const url = new URL(request.url ?? '/', 'http://localhost');
+      let url: URL;
+      try {
+        url = new URL(request.url ?? '/', 'http://localhost');
+      } catch {
+        reject(socket, 400);
+        return;
+      }
       const headers = new Headers();
       for (const [key, value] of Object.entries(request.headers)) {
         if (!value) continue;
@@ -93,16 +95,16 @@ export function createNodeWebSocket(app: RequestableApp, WebSocketServerCtor: ty
         // Fall through and reject the handshake below.
       }
 
+      // Take the waiter out before the handshake: `ws` aborts a bad handshake
+      // without calling back, which would otherwise leave it in the map.
       const waiter = waiters.get(request);
+      waiters.delete(request);
       if (!waiter || waiter.connectionSymbol !== env[CONNECTION_SYMBOL_KEY]) {
-        waiters.delete(request);
-        socket.end(`HTTP/1.1 ${status} \r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+        reject(socket, status);
         return;
       }
 
-      wss.handleUpgrade(request, socket, head, ws => {
-        wss.emit('connection', ws, request);
-      });
+      wss.handleUpgrade(request, socket, head, ws => waiter.resolve(ws));
     });
   };
 
