@@ -559,32 +559,33 @@ describe('factory_transition_work_item', () => {
     expect(await workItems.listWorkItemSubscribers({ orgId: 'org-1', workItemId: item.id })).toEqual([]);
   });
 
-  it("moves the card to another board by that board's displayed name, as the person", async () => {
+  it('moves the card into the same-named stage of another board by its displayed name, as the person', async () => {
     const renamed = (key: string, name: string) =>
       compileStoredBoard({ ...workSeedWithTriage(), key, name }, workBoard);
     const { run, fileItem, transitionService } = await setup({
       boards: boardRegistryOf([renamed('work', 'Platform'), renamed('open-source', 'Open source')]),
     });
     const { item } = await fileItem('project-1', 'Wrong board');
+    expect(item.stages).toEqual(['intake']);
 
     const result = await run('factory_transition_work_item', {
       workItem: item.id,
       board: 'Open source',
-      stage: 'triage',
+      stage: 'intake',
     });
 
     expect(result).toEqual({
       workItemId: item.id,
       url: null,
       board: 'open-source',
-      stage: 'triage',
+      stage: 'intake',
       revision: item.revision + 1,
     });
     expect(transitionService.transition).toHaveBeenCalledWith(
       expect.objectContaining({
         workItemId: item.id,
         board: 'open-source',
-        stage: 'triage',
+        stage: 'intake',
         actor: { type: 'human', id: 'user-1' },
       }),
     );
