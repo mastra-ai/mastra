@@ -64,8 +64,12 @@ import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from '.
 import type { KnowledgeRunContext } from './run';
 import { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeResolvedItemSchema } from './schema-runtime';
+import { deleteKnowledgeScope } from './scope-delete';
+import type { KnowledgeDeleteScopeInput } from './scope-delete';
 import { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeAccessExplanation } from './scope-runtime';
+
+export type { KnowledgeDeleteScopeInput } from './scope-delete';
 
 function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget {
   if (!pins) return false;
@@ -347,6 +351,19 @@ export class Knowledge extends MastraBase {
    */
   upsertPage(input: KnowledgeUpsertPageInput): Promise<KnowledgeUpsertPageResult> {
     return upsertKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Host-only: soft-delete a count-confirmed scope, retaining nested scopes and their ancestors.
+   * Returns `status: 'refused'` before writes when the scope is missing, its identity changed, or
+   * the page count changed; `status: 'completed'` includes deletion and retention counts.
+   * Batch failures throw and may follow committed batches; confirm a new count before retrying.
+   * Vector cleanup is best effort. Failed cleanup or an in-flight embedding that finishes after
+   * deletion can leave orphan vectors; search re-reads stored content and omits deleted content.
+   * @experimental
+   */
+  deleteScope(input: KnowledgeDeleteScopeInput) {
+    return deleteKnowledgeScope(this.#hostWriter(), input);
   }
 
   /**
