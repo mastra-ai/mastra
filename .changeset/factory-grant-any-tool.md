@@ -1,0 +1,22 @@
+---
+'@mastra/factory': minor
+---
+
+A board phase can now grant any session tool, not just `source_control_create_change_request`. This covers Factory's source control and Factory tools, the custom tools you pass in the `tools` option, and Mastra Connect tools. Once a phase of a board grants a tool, sessions can call it only for cards in a phase that grants it, and Factory refuses the call elsewhere, naming the phases that do. A tool no phase grants stays open to every phase.
+
+```ts
+defineBoard({
+  phases: {
+    qa: {
+      kind: 'working',
+      // Before: only 'source_control_create_change_request' was accepted.
+      tools: ['source_control_review_change_request', 'deploy_preview'],
+      // ...
+    },
+  },
+});
+```
+
+`GET /web/factory/tools` lists every tool Factory's sessions get, grouped as `source_control`, `factory`, `custom` or `connect`, so the phase editor and **Settings → Tools** can offer them.
+
+**Breaking:** `FACTORY_PHASE_TOOLS` and the `FactoryPhaseTool` type are removed. A phase's `tools` is now a list of tool ids. A board that lists the same id twice no longer loads. Granting a tool to one phase takes it from every other phase of that board, so grant a tool only where you mean to restrict it.
