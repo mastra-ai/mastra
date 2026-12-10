@@ -314,6 +314,11 @@ export function useSessionWorkItemsQuery(factoryProjectId: string | undefined, s
   return useQuery(sessionWorkItemsQueryOptions(useFactory(factoryProjectId), sessionId));
 }
 
+/** The card `workItemId` in a read that asked for it; null once the card was deleted. */
+export function workItemInSnapshot(board: BoardSnapshot, workItemId: string | undefined): WorkItem | null {
+  return board.workItems.find(card => card.id === workItemId) ?? null;
+}
+
 /** One card by id, for a page that shows it off the board. */
 export function workItemQueryOptions(
   factory: Factory | undefined,
@@ -329,7 +334,7 @@ export function workItemQueryOptions(
     staleTime: FEED_STALE_TIME,
     // Refreshed with the board, by the feed provider and on return to a hidden tab.
     refetchOnWindowFocus: true,
-    select: (board: BoardSnapshot) => board.workItems.find(card => card.id === workItemId) ?? null,
+    select: (board: BoardSnapshot) => workItemInSnapshot(board, workItemId),
   });
 }
 
