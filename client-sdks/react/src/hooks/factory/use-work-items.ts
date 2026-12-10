@@ -502,7 +502,7 @@ export function useUpdateWorkItemMutation(factoryProjectId: string | undefined) 
     onError: (_err, _vars, context) => {
       for (const [key, snapshot] of context?.previous ?? []) queryClient.setQueryData(key, snapshot);
     },
-    onSuccess: item => {
+    onSuccess: (item, { patch }) => {
       patchCards(queryClient, listKey, cards => cards.map(i => (i.id === item.id ? item : i)));
       // An edit can change whether the card matches a search or filter; only the server knows.
       void queryClient.invalidateQueries({
@@ -510,6 +510,11 @@ export function useUpdateWorkItemMutation(factoryProjectId: string | undefined) 
         predicate: query => !isUnnarrowedBoardView(query.queryKey),
       });
       void queryClient.invalidateQueries({ queryKey: factoryKeys.sessionRowsRoot(factoryProjectId) });
+      // A session the card was just bound to does not list it yet, and its list also holds cards related to it,
+      // which this card alone cannot supply; read the list again so the session's page shows its card.
+      for (const { sessionId } of Object.values(patch.sessions ?? {})) {
+        void queryClient.invalidateQueries({ queryKey: factoryKeys.sessionWorkItems(factoryProjectId, sessionId) });
+      }
     },
   });
 }

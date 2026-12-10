@@ -12,7 +12,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-deepseek-v4.1-flash-fast": [
+    "oathbreaker-kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -30,7 +30,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-kimi-k3.1-pro": [
+    "oathbreaker-deepseek-v4.1-flash-fast": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

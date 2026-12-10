@@ -5,7 +5,7 @@ import type {
   SessionModelCatalog,
 } from '@mastra/client-js';
 import type { UseQueryResult } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 
 import { useAvailableModelsQuery, useSessionModelCatalogQuery } from './use-factory-web';
 import type { AvailableModelsTarget, SessionModelCatalogTarget } from './use-factory-web';
@@ -28,7 +28,10 @@ export interface ChatModelCatalog {
 export interface ChatModelCatalogChat {
   factoryId: string | undefined;
   kind: 'factory' | 'user';
-  /** Set while the chat is an unstarted draft, which has no session to read a catalog for. */
+  /**
+   * Set while the chat is an unstarted draft, which has no session to read a catalog for. A session that takes
+   * this id once the draft starts keeps the draft's catalog until its own arrives.
+   */
   draftSessionId?: string;
   sessionId: string;
   resourceId: string;
@@ -75,21 +78,28 @@ export function useChatModelCatalogRead(
   project: ChatModelProjectSettings = NO_PROJECT_SETTINGS,
 ): ChatModelCatalogRead {
   const { factoryId, kind, draftSessionId, sessionId, resourceId, threadId, resourceReady, readViewerModels } = chat;
+  // The draft this chat showed last. Only the session that takes the draft's id is the draft started.
+  const [shownDraftId, setShownDraftId] = useState(draftSessionId);
+  if (draftSessionId && draftSessionId !== shownDraftId) setShownDraftId(draftSessionId);
   const sessionTarget: SessionModelCatalogTarget | undefined = draftSessionId
     ? undefined
     : { factoryProjectId: factoryId, sessionId, resourceId, threadId, enabled: resourceReady };
   const sessionModelsQuery = useSessionModelCatalogQuery(sessionTarget);
   const storedScope = project.data?.modelScope;
   const draftScope = storedScope === 'hybrid' ? kind : storedScope;
+  const draftScopeLoading = Boolean(factoryId && !project.isSuccess);
+  const catalogTarget: AvailableModelsTarget = sessionTarget
+    ? { ...sessionTarget, startedFromDraft: sessionId === shownDraftId }
+    : { ...newChatCatalogTarget(draftScope, factoryId), enabled: !draftScopeLoading };
+  const modelsQuery = useAvailableModelsQuery(catalogTarget);
+  const { data: models, error: modelsError } = modelsQuery;
+  // While a session's own catalog loads, the chat goes on with the catalog it showed before, scope included.
+  const keepsShownCatalog = modelsQuery.isPlaceholderData;
   const modelScope = sessionTarget
-    ? (sessionModelsQuery.data?.modelScope ?? (sessionModelsQuery.isSuccess ? draftScope : undefined))
+    ? (sessionModelsQuery.data?.modelScope ??
+      (sessionModelsQuery.isSuccess || keepsShownCatalog ? draftScope : undefined))
     : draftScope;
-  const scopeLoading = sessionTarget ? sessionModelsQuery.isPending : Boolean(factoryId && !project.isSuccess);
-  const catalogTarget: AvailableModelsTarget = sessionTarget ?? {
-    ...newChatCatalogTarget(draftScope, factoryId),
-    enabled: !scopeLoading,
-  };
-  const { data: models, error: modelsError } = useAvailableModelsQuery(catalogTarget);
+  const scopeLoading = sessionTarget ? sessionModelsQuery.isPending && !keepsShownCatalog : draftScopeLoading;
   const { data: viewerModels } = useAvailableModelsQuery({
     scope: 'user',
     enabled: Boolean(readViewerModels) && modelScope === 'user',

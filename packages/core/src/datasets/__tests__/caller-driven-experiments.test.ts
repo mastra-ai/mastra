@@ -86,7 +86,7 @@ async function setup(
       if (!opts?.agent) throw new Error('Agent not found');
       return opts.agent;
     }),
-    getScorerById: vi.fn().mockImplementation((id: string) => opts?.scorers?.find(s => s.id === id) ?? null),
+    listScorers: vi.fn().mockReturnValue({ ...opts?.scorers }),
     getWorkflowById: vi.fn(),
     getWorkflow: vi.fn(),
   } as unknown as Mastra;
