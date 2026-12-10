@@ -32,13 +32,14 @@ import type { FakeLambdaMicrovms, FakeLambdaMicrovmsOptions } from '../testing/f
 import { Endpoint } from './endpoint';
 import { GREP_TEXT_EXTENSIONS, LambdaMicrovmFilesystem } from './filesystem';
 import type { LambdaMicrovmProcessHandle } from './process-manager';
-import { DEFAULT_COMMAND_TIMEOUT_MS, LambdaMicrovmProcessManager } from './process-manager';
+import { DEFAULT_COMMAND_TIMEOUT_MS, LambdaMicrovmProcessManager, lookupTiming } from './process-manager';
 import {
   compareVersions,
   InMemoryMicrovmRegistry,
   LambdaMicrovmSandbox,
   MICROVM_STATE_TYPE,
   StorageMicrovmRegistry,
+  stopTiming,
 } from './index';
 import type { LambdaMicrovmSandboxOptions, MicrovmRegistry } from './index';
 
@@ -77,6 +78,54 @@ const s3Fs = () =>
     status: 'ready',
     getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
   }) as never;
+/** A process run to its end, its exit recorded. */
+const finished = async (sandbox: LambdaMicrovmSandbox, command: string) => {
+  const h = (await sandbox.processes.spawn(command)) as LambdaMicrovmProcessHandle;
+  await h.wait();
+  await until(() => h.exitCode !== undefined);
+  return h;
+};
+/** sandboxd's process list as if the OS had given record `ref` the pid `pid` too. */
+const givePid = (ref: string, pid: string) => {
+  aws.rewriteAnswer = (p, body) =>
+    p === '/v1/processes' ? (body as { id: string; pid: string }[]).map(r => (r.id === ref ? { ...r, pid } : r)) : body;
+};
+/**
+ * SuspendMicrovm fails, and so do the first `failedReads` GetMicrovm calls after it. `afterRead` runs once, when a later
+ * read has its answer and before the sandbox gets it.
+ */
+const failSuspend = ({ failedReads = 0, onSuspend, afterRead }: FailSuspend = {}) => {
+  const send = aws.client.send.bind(aws.client);
+  let failed = false;
+  let reads = 0;
+  vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
+    const name = cmd.constructor.name;
+    if (name === 'SuspendMicrovmCommand') {
+      failed = true;
+      onSuspend?.();
+      throw awsError('ServiceException');
+    }
+    if (name !== 'GetMicrovmCommand' || !failed) return send(cmd as never);
+    if (reads++ < failedReads) throw awsError('ServiceException');
+    const r = await send(cmd as never);
+    const after = afterRead;
+    afterRead = undefined;
+    await after?.();
+    return r;
+  }) as never);
+};
+type FailSuspend = { failedReads?: number; onSuspend?: () => void; afterRead?: () => Promise<void> };
+/** What `p` settles with, or 'stuck' after `ms`. */
+const orStuck = <T>(p: Promise<T>, ms = 5_000) =>
+  Promise.race([p, new Promise<'stuck'>(resolve => setTimeout(resolve, ms, 'stuck'))]);
+/** The VM stops answering while AWS reports it running: `requests` unanswered requests, 10 ms apart. */
+const goSilent = async (sandbox: LambdaMicrovmSandbox, requests = 1) => {
+  aws.vm(sandbox.microvmId!).unreachable = true;
+  for (let i = 0; i < requests; i++) {
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    await new Promise(r => setTimeout(r, 10));
+  }
+};
 const count = (name: string, from = 0) => aws.calls.slice(from).filter(c => c === name).length;
 const until = async (ok: () => boolean, ms = 5_000) => {
   for (const end = Date.now() + ms; !ok();) {
@@ -84,6 +133,10 @@ const until = async (ok: () => boolean, ms = 5_000) => {
     await new Promise(r => setTimeout(r, 20));
   }
 };
+
+// The pauses after a failed suspend, shortened: the tests wait on them.
+stopTiming.retryMs = 20;
+stopTiming.recheckMs = [200, 400, 800];
 
 beforeEach(() => {
   setup();
@@ -169,32 +222,17 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     await expect(sandbox.processes.spawn('true', { timeout: -1 })).rejects.toThrow(RangeError);
   });
 
-  it('leaves an exited process out of list() once get() has read it, as core dismisses it then', async () => {
+  it('leaves a read process out of list(), and finds a later process the OS gave its pid', async () => {
     const sandbox = make();
-    const h = await sandbox.processes.spawn('echo done');
-    await h.wait();
-    await until(() => h.exitCode !== undefined);
-    expect((await sandbox.processes.list()).map(p => p.pid)).toContain(h.pid);
-    expect(await sandbox.processes.get(h.pid)).toBeDefined();
-    expect((await sandbox.processes.list()).map(p => p.pid)).not.toContain(h.pid);
-  });
-
-  it('leaves out only the dismissed record when a later process has its pid, and finds the later one by pid', async () => {
-    const sandbox = make();
-    const first = (await sandbox.processes.spawn('echo first')) as LambdaMicrovmProcessHandle;
-    await first.wait();
-    await until(() => first.exitCode !== undefined);
-    expect(await sandbox.processes.get(first.pid)).toBeDefined(); // read once: core dismisses its pid
-    const second = (await sandbox.processes.spawn('echo second')) as LambdaMicrovmProcessHandle;
-    await second.wait();
-    await until(() => second.exitCode !== undefined);
-    // As when the OS gives the second process the first one's pid.
-    aws.rewriteAnswer = (p, body) =>
-      p === '/v1/processes'
-        ? (body as { id: string; pid: string }[]).map(r => (r.id === second.ref ? { ...r, pid: first.pid } : r))
-        : body;
-    const listed = (await sandbox.processes.list()).filter(p => p.pid === first.pid);
-    expect(listed.map(p => p.command)).toEqual(['echo second']);
+    const first = await finished(sandbox, 'echo first');
+    expect((await sandbox.processes.list()).map(p => p.pid)).toContain(first.pid);
+    expect(await sandbox.processes.get(first.pid)).toBeDefined(); // read: core dismisses it
+    expect((await sandbox.processes.list()).map(p => p.pid)).not.toContain(first.pid);
+    const second = await finished(sandbox, 'echo second');
+    givePid(second.ref, first.pid);
+    expect((await sandbox.processes.list()).filter(p => p.pid === first.pid).map(p => p.command)).toEqual([
+      'echo second',
+    ]);
     expect((await sandbox.processes.get(first.pid))?.command).toBe('echo second');
   });
 
@@ -211,19 +249,7 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     await found!.kill();
   });
 
-  it('reads a finished process found from a new manager before returning it, so that read dismisses it', async () => {
-    const sandbox = make();
-    const h = await sandbox.processes.spawn('echo out');
-    await h.wait();
-    const again = make();
-    await again.start();
-    const found = await again.processes.get(h.pid);
-    expect(found?.exitCode).toBe(0);
-    expect(found?.stdout).toBe('out\n');
-    expect((await again.processes.list()).find(p => p.pid === h.pid)).toBeUndefined();
-  });
-
-  it('gives two lookups at once of a finished process its output and exit code, from a new manager', async () => {
+  it('reads a finished process from a new manager before returning it, the same handle to two lookups at once', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('echo out');
     await h.wait();
@@ -243,9 +269,12 @@ describe('LambdaMicrovmSandbox commands and files', () => {
       expect(a.exitCode).toBe(0);
       expect(b.exitCode).toBe(0);
       expect(b.found).toBe(a.found);
+      expect(a.found?.stdout).toBe('out\n');
     } finally {
       vi.restoreAllMocks();
     }
+    // That read dismissed it, as from the manager that spawned it.
+    expect((await again.processes.list()).find(p => p.pid === h.pid)).toBeUndefined();
   });
 
   it('dismisses a finished process whose output a new manager could not read in time, once it reads it', async () => {
@@ -260,20 +289,23 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     vi.spyOn(Endpoint.prototype, 'json').mockImplementation(async function (this: Endpoint, p: string, o?: never) {
       if (!slowed && p.endsWith('/output')) {
         slowed = true;
-        await new Promise(r => setTimeout(r, 5_500));
+        await new Promise(r => setTimeout(r, 300));
       }
       return json.call(this, p, o);
     } as never);
+    const settleMs = lookupTiming.settleMs;
+    lookupTiming.settleMs = 50;
     try {
       const found = await again.processes.get(h.pid);
       expect(found?.exitCode).toBeUndefined();
       await until(() => found?.exitCode !== undefined);
     } finally {
+      lookupTiming.settleMs = settleMs;
       vi.restoreAllMocks();
     }
     expect((await again.processes.list()).find(p => p.pid === h.pid)).toBeUndefined();
     expect(await again.processes.get(h.pid)).toBeUndefined();
-  }, 15_000);
+  });
 
   it('gives two lookups of one pid at once the same handle, so stopping the sandbox pauses its only reader', async () => {
     const sandbox = make();
@@ -283,7 +315,7 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     const [a, b] = await Promise.all([again.processes.get(h.pid), again.processes.get(h.pid)]);
     expect(a).toBeDefined();
     expect(b).toBe(a);
-    expect(again.processes['_tracked'].get(h.pid)).toBe(a);
+    expect(await again.processes.get(h.pid)).toBe(a);
     await h.kill();
   });
 
@@ -319,18 +351,10 @@ describe('LambdaMicrovmSandbox commands and files', () => {
 
   it('never finds a dismissed record by pid when an older record has the same pid', async () => {
     const sandbox = make();
-    const older = (await sandbox.processes.spawn('echo older')) as LambdaMicrovmProcessHandle;
-    await older.wait();
-    await until(() => older.exitCode !== undefined);
-    const newer = (await sandbox.processes.spawn('echo newer')) as LambdaMicrovmProcessHandle;
-    await newer.wait();
-    await until(() => newer.exitCode !== undefined);
-    expect(await sandbox.processes.get(newer.pid)).toBeDefined(); // the newer one is read, so dismissed
-    // As when the OS gave the older process that pid too.
-    aws.rewriteAnswer = (p, body) =>
-      p === '/v1/processes'
-        ? (body as { id: string; pid: string }[]).map(r => (r.id === older.ref ? { ...r, pid: newer.pid } : r))
-        : body;
+    const older = await finished(sandbox, 'echo older');
+    const newer = await finished(sandbox, 'echo newer');
+    expect(await sandbox.processes.get(newer.pid)).toBeDefined(); // read: dismissed
+    givePid(older.ref, newer.pid);
     expect((await sandbox.processes.list()).filter(p => p.pid === newer.pid).map(p => p.command)).toEqual([
       'echo older',
     ]);
@@ -955,13 +979,7 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
   it('refuses a mount path that is not canonical, before mounting anything', async () => {
     const sandbox = make();
     await sandbox.start();
-    const s3 = {
-      id: 'fs-1',
-      name: 'TestFS',
-      provider: 's3',
-      status: 'ready',
-      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
-    } as never;
+    const s3 = s3Fs();
     for (const [given, canonical] of [
       ['/data/', '/data'],
       ['/data/.', '/data'],
@@ -1070,9 +1088,7 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     await sandbox.filesystem.writeFile(f, 'one\n');
     // The VM stops answering (the silence starts), then a connection is cut mid-append and AWS says the VM ended:
     // sandboxd may have written the bytes before it did.
-    aws.vm('mvm-1').unreachable = true;
-    await expect(sandbox.processes.list()).rejects.toThrow();
-    await new Promise(r => setTimeout(r, 10));
+    await goSilent(sandbox);
     aws.failNext('GetMicrovm', awsError('ResourceNotFoundException'));
     await expect(sandbox.filesystem.appendFile(f, 'two\n')).rejects.toMatchObject({
       name: 'MicrovmGoneError',
@@ -1138,11 +1154,7 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     const sandbox = make({ unresponsiveTimeoutMs: 1 });
     await sandbox.start();
     // Silent long enough, while AWS reports it running, that the next unanswered request would end it.
-    aws.vm('mvm-1').unreachable = true;
-    await expect(sandbox.processes.list()).rejects.toThrow();
-    await new Promise(r => setTimeout(r, 10));
-    await expect(sandbox.processes.list()).rejects.toThrow();
-    await new Promise(r => setTimeout(r, 10));
+    await goSilent(sandbox, 2);
     // The VM answers again, with an error sandboxd gives no code (a working directory that doesn't exist).
     aws.vm('mvm-1').unreachable = false;
     await expect(sandbox.processes.spawn('true', { cwd: path.join(tmp, 'missing') })).rejects.toThrow();
@@ -1158,11 +1170,7 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     const f = path.join(tmp, 'log.txt');
     await sandbox.filesystem.writeFile(f, 'one\n');
     // The VM has been silent while AWS reports it running, so the next unanswered request ends it.
-    aws.vm('mvm-1').unreachable = true;
-    await expect(sandbox.processes.list()).rejects.toThrow();
-    await new Promise(r => setTimeout(r, 10));
-    await expect(sandbox.processes.list()).rejects.toThrow();
-    await new Promise(r => setTimeout(r, 10));
+    await goSilent(sandbox, 2);
     aws.vm('mvm-1').unreachable = false;
     // As seen on AWS: sandboxd takes the append, then the endpoint answers 502 while the VM still runs.
     aws.vm('mvm-1').badGatewayAfterDelivery = (method, p) => method === 'PUT' && p === '/v1/fs/file';
@@ -1203,9 +1211,7 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     const f = path.join(tmp, 'guarded.txt');
     await sandbox.filesystem.writeFile(f, 'mine');
     const { modifiedAt } = await sandbox.filesystem.stat(f);
-    aws.vm('mvm-1').unreachable = true;
-    await expect(sandbox.processes.list()).rejects.toThrow();
-    await new Promise(r => setTimeout(r, 10));
+    await goSilent(sandbox);
     vi.spyOn(sandbox.filesystem, 'stat').mockResolvedValueOnce({ modifiedAt } as never);
     aws.failNext('GetMicrovm', awsError('ResourceNotFoundException'));
     await expect(sandbox.filesystem.writeFile(f, 'later', { expectedMtime: modifiedAt })).rejects.toMatchObject({
@@ -1329,26 +1335,25 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(await registry.get('sandbox-1')).toBeUndefined();
   });
 
+  it('carries on with a VM whose suspend failed, its handles still reading, though the first state check fails', async () => {
+    for (const failedReads of [0, 1]) {
+      const sandbox = make();
+      const h = await sandbox.processes.spawn('sleep 0.3; echo done');
+      failSuspend({ failedReads });
+      await expect(sandbox.stop()).rejects.toThrow('ServiceException');
+      expect(sandbox.microvmId).toBe('mvm-1');
+      expect(await orStuck(h.wait())).toMatchObject({ exitCode: 0, stdout: 'done\n' });
+      vi.restoreAllMocks();
+    }
+  });
+
   it('reads the VM again later when every state check after a failed suspend fails, and reads on', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 0.3; echo done');
-    // SuspendMicrovm fails, then the three GetMicrovm calls right after it; a later one works.
-    const send = aws.client.send.bind(aws.client);
-    let suspendFailed = false;
-    let reads = 0;
-    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
-      const name = cmd.constructor.name;
-      if (name === 'SuspendMicrovmCommand') {
-        suspendFailed = true;
-        throw awsError('ServiceException');
-      }
-      if (name === 'GetMicrovmCommand' && suspendFailed && reads++ < 3) throw awsError('ServiceException');
-      return send(cmd as never);
-    }) as never);
+    failSuspend({ failedReads: 3 });
     await expect(sandbox.stop()).rejects.toThrow('ServiceException');
-    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 8_000, 'stuck'))]);
-    expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
-  }, 15_000);
+    expect(await orStuck(h.wait())).toMatchObject({ exitCode: 0, stdout: 'done\n' });
+  });
 
   it('still reads the VM again later after a failed suspend when a start fails before it reaches the readers', async () => {
     let registryDown = false;
@@ -1362,115 +1367,38 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     };
     const sandbox = make({ registry: flaky });
     const h = await sandbox.processes.spawn('sleep 0.3; echo done');
-    // SuspendMicrovm fails, then the three GetMicrovm calls right after it; a later one works.
-    const send = aws.client.send.bind(aws.client);
-    let suspendFailed = false;
-    let reads = 0;
-    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
-      const name = cmd.constructor.name;
-      if (name === 'SuspendMicrovmCommand') {
-        suspendFailed = true;
-        throw awsError('ServiceException');
-      }
-      if (name === 'GetMicrovmCommand' && suspendFailed && reads++ < 3) throw awsError('ServiceException');
-      return send(cmd as never);
-    }) as never);
+    failSuspend({ failedReads: 3 });
     await expect(sandbox._stop()).rejects.toThrow('ServiceException');
-    // A start fails at the registry, before it takes over the readers.
     registryDown = true;
     await expect(sandbox._start()).rejects.toThrow('database unavailable');
     registryDown = false;
-    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 8_000, 'stuck'))]);
-    expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
-  }, 15_000);
+    expect(await orStuck(h.wait())).toMatchObject({ exitCode: 0, stdout: 'done\n' });
+  });
 
-  it('ends the handles when stop() finds the VM already ended, rather than leave them paused', async () => {
-    const sandbox = make();
-    const h = await sandbox.processes.spawn('sleep 30');
+  it('ends the handles when the VM had ended by the stop, or turns out to have ended after a failed suspend', async () => {
     // AWS ends the VM just as the sandbox stops: stop() pauses the readers before any of them sees the end.
+    const stopped = make();
+    const cut = await stopped.processes.spawn('sleep 30');
     aws.endOnItsOwn('mvm-1');
-    await sandbox.stop();
-    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 5_000, 'stuck'))]);
-    expect(r).toMatchObject({ exitCode: 137 });
+    await stopped.stop();
+    expect(await orStuck(cut.wait())).toMatchObject({ exitCode: 137 });
     expect(await registry.get('sandbox-1')).toBeUndefined();
-  }, 10_000);
-
-  it('ends the handles when the VM turns out to have ended after a failed suspend', async () => {
-    const sandbox = make();
-    const h = await sandbox.processes.spawn('sleep 30');
-    const send = aws.client.send.bind(aws.client);
-    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
-      if (cmd.constructor.name === 'SuspendMicrovmCommand') {
-        aws.endOnItsOwn('mvm-1');
-        throw awsError('ServiceException');
-      }
-      return send(cmd as never);
-    }) as never);
-    await expect(sandbox.stop()).rejects.toThrow('ServiceException');
-    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 5_000, 'stuck'))]);
-    expect(r).toMatchObject({ exitCode: 137 });
-  }, 10_000);
-
-  it('carries on with a VM whose suspend failed when the first state check after it fails too', async () => {
-    const sandbox = make();
-    const h = await sandbox.processes.spawn('sleep 0.3; echo done');
-    // SuspendMicrovm fails, then so does the first GetMicrovm after it (the one before it, in suspend(), works).
-    const send = aws.client.send.bind(aws.client);
-    let suspendFailed = false;
-    let readFailed = false;
-    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
-      const name = cmd.constructor.name;
-      if (name === 'SuspendMicrovmCommand') {
-        suspendFailed = true;
-        throw awsError('ServiceException');
-      }
-      if (name === 'GetMicrovmCommand' && suspendFailed && !readFailed) {
-        readFailed = true;
-        throw awsError('ServiceException');
-      }
-      return send(cmd as never);
-    }) as never);
-    await expect(sandbox.stop()).rejects.toThrow('ServiceException');
-    expect(readFailed).toBe(true);
-    expect(sandbox.microvmId).toBe('mvm-1');
-    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 5_000, 'stuck'))]);
-    expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
-  }, 10_000);
+    // The suspend fails because the VM is ending.
+    const failed = make();
+    const h = await failed.processes.spawn('sleep 30');
+    const vm = failed.microvmId!;
+    failSuspend({ onSuspend: () => aws.endOnItsOwn(vm) });
+    await expect(failed.stop()).rejects.toThrow('ServiceException');
+    expect(await orStuck(h.wait())).toMatchObject({ exitCode: 137 });
+  });
 
   it("doesn't put back a VM that a destroy ended while a failed suspend's state check was on its way", async () => {
     const sandbox = make();
     await sandbox.start();
-    // The state check after the failed suspend reads RUNNING; its answer arrives only after a destroy ended the VM.
-    const send = aws.client.send.bind(aws.client);
-    let suspendFailed = false;
-    let held = false;
-    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
-      const name = cmd.constructor.name;
-      if (name === 'SuspendMicrovmCommand') {
-        suspendFailed = true;
-        throw awsError('ServiceException');
-      }
-      const r = await send(cmd as never);
-      if (name === 'GetMicrovmCommand' && suspendFailed && !held) {
-        held = true;
-        await sandbox.destroy();
-      }
-      return r;
-    }) as never);
+    failSuspend({ afterRead: () => sandbox.destroy() });
     await expect(sandbox.stop()).rejects.toThrow('ServiceException');
     expect(aws.vm('mvm-1').state).toBe('TERMINATED');
     expect(sandbox.microvmId).toBeUndefined();
-  });
-
-  it('carries on with a VM whose suspend failed, its handles still reading', async () => {
-    const sandbox = make();
-    const h = await sandbox.processes.spawn('sleep 0.3; echo done');
-    aws.failNext('SuspendMicrovm', awsError('ServiceException'));
-    await expect(sandbox.stop()).rejects.toThrow('ServiceException');
-    expect(sandbox.microvmId).toBe('mvm-1');
-    const r = await h.wait();
-    expect(r).toMatchObject({ exitCode: 0 });
-    expect(r.stdout).toBe('done\n');
   });
 
   it('runs commands in / without a workingDirectory, where the filesystem resolves relative paths', async () => {
@@ -1491,147 +1419,39 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
 });
 
 describe('LambdaMicrovmSandbox configuration', () => {
-  it('refuses a workspace mount overlapping a volume that a volumes function gives, before the first start', async () => {
-    const sandbox = make({ volumes: async () => [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/workspace' }] });
-    const s3 = {
-      id: 'fs-1',
-      name: 'TestFS',
-      provider: 's3',
-      status: 'ready',
-      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
-    } as never;
-    await expect(sandbox.mount(s3, '/mnt/workspace/data')).rejects.toThrow('overlaps the volume at /mnt/workspace');
-  });
-
-  it('tracks a matching mount that a direct mount() finds in place, so a resume checks it', async () => {
-    const sandbox = make();
-    await sandbox.start();
-    const s3 = {
-      id: 'fs-1',
-      name: 'TestFS',
-      provider: 's3',
-      status: 'ready',
-      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
-    } as never;
-    // Another instance mounted it already, with the same config.
-    vi.spyOn(sandbox as never as { checkExistingMount: () => Promise<string> }, 'checkExistingMount').mockResolvedValue(
-      'matching',
-    );
-    expect(await sandbox.mount(s3, '/data')).toEqual({ success: true, mountPath: '/data' });
-    expect(sandbox.mounts.get('/data')).toMatchObject({ state: 'mounted' });
-  });
-
-  it('refuses to unmount a volume through the workspace unmount', async () => {
-    const sandbox = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/data' }] });
-    await expect(sandbox.unmount('/mnt/data')).rejects.toThrow('overlaps the volume at /mnt/data');
-    await expect(sandbox.unmount('/mnt')).rejects.toThrow('overlaps the volume at /mnt/data');
+  it('refuses a workspace mount path that shares, sits inside or holds a volume path, listed or from a function', async () => {
+    const listed = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/workspace' }] });
+    for (const at of ['/mnt/workspace', '/mnt/workspace/data', '/mnt']) {
+      await expect(listed.mount(s3Fs(), at)).rejects.toThrow(`${at} overlaps the volume at /mnt/workspace`);
+    }
+    // A volumes function is asked before the first start.
+    const fromFunction = make({ volumes: async () => [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/workspace' }] });
+    await expect(fromFunction.mount(s3Fs(), '/mnt/workspace/data')).rejects.toThrow('overlaps the volume');
     expect(aws.calls).toEqual([]);
   });
 
-  it('still unmounts a workspace mount after the volume list adds an overlapping path', async () => {
-    let list: { fileSystemId: string; mountPath: string }[] = [];
-    const sandbox = make({ volumes: async () => list });
-    sandbox.mounts.add({
-      '/data': {
-        id: 'fs-1',
-        name: 'TestFS',
-        provider: 's3',
-        status: 'ready',
-        getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
-      } as never,
-    });
-    await sandbox._start();
-    expect(sandbox.mounts.entries.has('/data')).toBe(true);
-    // The list now names /data, which the workspace mount there keeps from being applied: the mount can still go.
-    list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
-    await sandbox.unmount('/data');
-    expect(sandbox.mounts.entries.has('/data')).toBe(false);
-    await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
-  });
+  it('never unmounts a volume through unmount(), and still gives up a workspace mount a listed volume overlaps', async () => {
+    const fixed = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/data' }] });
+    for (const at of ['/mnt/data', '/mnt']) {
+      await expect(fixed.unmount(at)).rejects.toThrow('overlaps the volume at /mnt/data');
+    }
+    expect(aws.calls).toEqual([]);
 
-  it('gives up a workspace mount after a volume check refused the list for overlapping it', async () => {
     let list: { fileSystemId: string; mountPath: string }[] = [];
     const sandbox = make({ volumes: async () => list });
     sandbox.mounts.add({ '/data': s3Fs() });
     await sandbox._start();
+    // The list now names the workspace mount's path: the check refuses it, and the mount can still be given up.
     list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
     await expect(sandbox.refreshVolumes()).rejects.toThrow('overlaps the workspace mount at /data');
     await sandbox.unmount('/data');
     expect(sandbox.mounts.entries.has('/data')).toBe(false);
-  });
-
-  it('refuses to unmount an applied volume, even where a workspace mount entry was added at its path', async () => {
-    let list: { fileSystemId: string; mountPath: string }[] = [];
-    const sandbox = make({ volumes: async () => list });
-    await sandbox._start();
-    list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
-    // The apply checks the list and records its paths, whatever the mount commands then do on this host.
+    await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
+    // Applied (the apply records its paths, whatever its mount commands do on this host): refused even with a workspace
+    // mount entry added at its path.
     await sandbox.refreshVolumes().catch(() => {});
     sandbox.mounts.add({ '/data': s3Fs() });
     await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
-  });
-
-  it('fails a start with auto-resume and workspace mounts, rather than start without the mounts', async () => {
-    const sandbox = make({ idlePolicy: { autoResumeEnabled: true } });
-    sandbox.mounts.add({
-      '/data': {
-        id: 'fs-1',
-        name: 'TestFS',
-        provider: 's3',
-        status: 'ready',
-        getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
-      } as never,
-    });
-    await expect(sandbox.start()).rejects.toThrow(/can't be used with workspace mounts/);
-    expect(count('RunMicrovm')).toBe(0);
-  });
-
-  it('refuses a workspace mount on an adopted VM that another process launched with auto-resume', async () => {
-    await make({ idlePolicy: { autoResumeEnabled: true } }).start();
-    const later = make();
-    expect(await later.start()).toEqual({ outcome: 'connected' });
-    const s3 = {
-      id: 'fs-1',
-      name: 'TestFS',
-      provider: 's3',
-      status: 'ready',
-      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
-    } as never;
-    await expect(later.mount(s3, '/data')).rejects.toThrow(/MicroVM mvm-1 has autoResumeEnabled on/);
-  });
-
-  it('refuses an auto-resume VM before applying volumes to it, with replaceVmOnVolumeRemoval', async () => {
-    await make({ idlePolicy: { autoResumeEnabled: true } }).start();
-    let listed = 0;
-    const withVolumes = make({
-      replaceVmOnVolumeRemoval: true,
-      volumes: async () => (listed++, [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }]),
-    });
-    // Refused before the apply runs: the error names auto-resume, and the volumes were never even listed.
-    await expect(withVolumes.start()).rejects.toThrow(/MicroVM mvm-1 has autoResumeEnabled on/);
-    expect(listed).toBe(0);
-  });
-
-  it('refuses to use a VM another process launched with auto-resume when this one has volumes', async () => {
-    // Launched elsewhere for the same id, with auto-resume and no volumes.
-    await make({ idlePolicy: { autoResumeEnabled: true } }).start();
-    const withVolumes = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }] });
-    await expect(withVolumes.start()).rejects.toThrow(/MicroVM mvm-1 has autoResumeEnabled on/);
-    expect(aws.vm('mvm-1').state).toBe('RUNNING');
-  });
-
-  it('refuses a workspace mount path that shares, sits inside or holds a volume path', async () => {
-    const sandbox = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/workspace' }] });
-    const s3 = {
-      id: 'fs-1',
-      name: 'TestFS',
-      provider: 's3',
-      status: 'ready',
-      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
-    } as never;
-    for (const at of ['/mnt/workspace', '/mnt/workspace/data', '/mnt']) {
-      await expect(sandbox.mount(s3, at)).rejects.toThrow(`${at} overlaps the volume at /mnt/workspace`);
-    }
   });
 
   it('refuses auto-resume with volumes or workspace mounts, whose checks after a resume AWS would skip', async () => {
@@ -1639,18 +1459,33 @@ describe('LambdaMicrovmSandbox configuration', () => {
     expect(() => make({ idlePolicy, volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }] })).toThrow(
       /can't be used with volumes/,
     );
+    const withMounts = make({ idlePolicy });
+    withMounts.mounts.add({ '/data': s3Fs() });
+    await expect(withMounts.start()).rejects.toThrow(/can't be used with workspace mounts/);
+    expect(count('RunMicrovm')).toBe(0);
+    // Without either, auto-resume is sent as given, and a later mount() is refused.
     const sandbox = make({ idlePolicy });
     await sandbox.start();
-    const s3 = {
-      id: 'fs-1',
-      name: 'TestFS',
-      provider: 's3',
-      status: 'ready',
-      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
-    } as never;
-    await expect(sandbox.mount(s3, '/data')).rejects.toThrow(/can't be used with workspace mounts/);
-    // Without either, auto-resume is sent as given.
     expect(aws.runInputs[0]?.idlePolicy?.autoResumeEnabled).toBe(true);
+    await expect(sandbox.mount(s3Fs(), '/data')).rejects.toThrow(/can't be used with workspace mounts/);
+  });
+
+  it('refuses a VM another process launched with auto-resume, for a workspace mount and before any volume', async () => {
+    await make({ idlePolicy: { autoResumeEnabled: true } }).start();
+    const later = make();
+    expect(await later.start()).toEqual({ outcome: 'connected' });
+    await expect(later.mount(s3Fs(), '/data')).rejects.toThrow(/MicroVM mvm-1 has autoResumeEnabled on/);
+    for (const replaceVmOnVolumeRemoval of [false, true]) {
+      let listed = 0;
+      const withVolumes = make({
+        replaceVmOnVolumeRemoval,
+        volumes: async () => (listed++, [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }]),
+      });
+      await expect(withVolumes.start()).rejects.toThrow(/MicroVM mvm-1 has autoResumeEnabled on/);
+      // Refused before the apply: the volumes were never listed, and the other process's VM is left alone.
+      expect(listed).toBe(0);
+      expect(aws.vm('mvm-1').state).toBe('RUNNING');
+    }
   });
 
   it('gives the VM the 8-hour lifetime by default and refuses one outside 1 to 28,800 seconds', async () => {

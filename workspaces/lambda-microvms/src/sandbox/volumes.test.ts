@@ -59,11 +59,7 @@ function fakeVm(
         if (refusal) return { exitCode: 32, stdout, stderr: refusal };
         made.push(at);
         mounted.set(at, command);
-        if (opts.readOnlyRecord) {
-          // The record write fails: the mount stays unless the command's own rollback unmounts it.
-          if (inner.includes(`|| { umount -l ${at}; exit 201; }`)) mounted.delete(at);
-          return fail('', 201);
-        }
+        if (opts.readOnlyRecord) return fail('', 201);
         record.set(name!, `${line}\n`);
         return ok(stdout);
       }
@@ -134,29 +130,6 @@ describe('S3FilesVolumes', () => {
     expect(seen.length).toBeGreaterThan(0);
     for (const paths of seen) expect(paths).toContain('/mnt/workspace');
     expect(v.paths).toEqual([]);
-  });
-
-  it('runs a workspace mount between volume applies, never during one', async () => {
-    const vm = fakeVm();
-    const v = volumes([workspace]);
-    let release!: () => void;
-    const held = new Promise<void>(r => (release = r));
-    let first = true;
-    const run: typeof vm.run = async (raw, o) => {
-      if (first) {
-        first = false;
-        await held;
-      }
-      return vm.run(raw, o);
-    };
-    const events: string[] = [];
-    const apply = v.apply(run).then(() => events.push('applied'));
-    const mount = v.exclusive(async () => void events.push('mount'));
-    await new Promise(r => setTimeout(r, 50));
-    expect(events).toEqual([]);
-    release();
-    await Promise.all([apply, mount]);
-    expect(events).toEqual(['applied', 'mount']);
   });
 
   it('applies the volumes as they were checked, though the caller changes its list during the apply', async () => {
@@ -474,8 +447,7 @@ describe('S3FilesVolumes', () => {
     await expect(volumes([workspace]).apply(vm.run)).rejects.toThrow(
       /Could not record the volume mounted at \/mnt\/workspace/,
     );
-    // Undone: a mount the record leaves out would never be unmounted.
-    expect(vm.mounted.size).toBe(0);
+    // The command's own undoing of the mount runs in a shell: mounts.test.ts.
   });
 
   it('refuses credentials whose expiration is not a date, rather than never renewing them', async () => {

@@ -401,35 +401,18 @@ describe('sandboxd over HTTP', () => {
     expect(fs.existsSync(link)).toBe(false);
   });
 
-  it('refuses to read a named pipe, rather than wait for a writer', async () => {
-    const fifo = path.join(tmp, 'pipe-to-read');
-    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
-    const r = await api(`/v1/fs/file?path=${encodeURIComponent(fifo)}`, { signal: AbortSignal.timeout(5_000) });
-    expect(r.status).toBe(400);
-    expect(await r.json()).toMatchObject({ code: 'EINVAL' });
-  });
-
-  it('refuses to append to a named pipe, rather than wait for a reader', async () => {
-    const fifo = path.join(tmp, 'pipe-to-append');
-    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
-    const r = await api(`/v1/fs/file?path=${encodeURIComponent(fifo)}&mode=append`, {
-      method: 'PUT',
-      body: 'x',
-      signal: AbortSignal.timeout(5_000),
-    });
-    expect(r.status).toBe(400);
-    expect(await r.json()).toMatchObject({ code: 'EINVAL' });
-  });
-
-  it('refuses to copy or move a named pipe without overwriting, rather than wait for a writer', async () => {
+  it('refuses to read, append to, copy or move a named pipe, rather than wait for the other end', async () => {
     const fifo = path.join(tmp, 'pipe');
     expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
-    for (const op of ['copy', 'move']) {
-      const r = await api('/v1/fs/op', {
-        method: 'POST',
-        body: JSON.stringify({ op, src: fifo, dest: path.join(tmp, `${op}-of-pipe`) }),
-        signal: AbortSignal.timeout(5_000),
-      });
+    const at = encodeURIComponent(fifo);
+    const op = (o: string) => ({ method: 'POST', body: JSON.stringify({ op: o, src: fifo, dest: path.join(tmp, o) }) });
+    for (const [url, init] of [
+      [`/v1/fs/file?path=${at}`, {}],
+      [`/v1/fs/file?path=${at}&mode=append`, { method: 'PUT', body: 'x' }],
+      ['/v1/fs/op', op('copy')],
+      ['/v1/fs/op', op('move')],
+    ] as const) {
+      const r = await api(url, { ...init, signal: AbortSignal.timeout(5_000) });
       expect(r.status).toBe(400);
       expect(await r.json()).toMatchObject({ code: 'EINVAL' });
     }

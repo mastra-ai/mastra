@@ -19,8 +19,11 @@ import type { LambdaMicrovmSandbox } from './index';
 
 /** How long one output poll is held in sandboxd (it caps this at its own LIMITS.maxWaitMs, 25 s). */
 const POLL_WAIT_MS = 20_000;
-/** How long a lookup waits to read a finished process's output and exit before it returns the handle anyway. */
-const SETTLE_MS = 5_000;
+/**
+ * @internal How long a lookup waits (ms) to read a finished process's output and exit before it returns the handle
+ * anyway. Tests shorten it.
+ */
+export const lookupTiming = { settleMs: 5_000 };
 /** A failed poll is retried after this pause, doubled on each failure in a row up to the cap. */
 const POLL_RETRY_MS = 1_000;
 const POLL_RETRY_MAX_MS = 30_000;
@@ -380,7 +383,8 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     const handle = await this.#find(pid);
     // One sandboxd reported done comes back with its output and exit code read, as from the manager that spawned it, so
     // the get() that reads it dismisses it.
-    if (handle instanceof LambdaMicrovmProcessHandle && this.#closed.has(handle)) await handle.settled(SETTLE_MS);
+    if (handle instanceof LambdaMicrovmProcessHandle && this.#closed.has(handle))
+      await handle.settled(lookupTiming.settleMs);
     return handle;
   }
 

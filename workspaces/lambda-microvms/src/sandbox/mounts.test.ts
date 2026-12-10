@@ -46,7 +46,10 @@ bucket="\${1%%:*}"; mkdir -p "${remote}/$bucket" && exec mount --bind "${remote}
     `if [ "$1" = -t ] && [ "$2" = s3files ]; then
   if [ -f "${tmp}/fail-mounts" ]; then n=$(cat "${tmp}/fail-mounts"); [ "$n" -le 1 ] && rm -f "${tmp}/fail-mounts" || echo $((n-1)) > "${tmp}/fail-mounts"; echo "mount.s3files: access denied" >&2; exit 32; fi
   echo "mount $*" >> ${log}
-  fs="\${5%%:*}"; mkdir -p "${remote}/$fs" && exec /bin/mount --bind "${remote}/$fs" "$6"
+  fs="\${5%%:*}"; mkdir -p "${remote}/$fs" && /bin/mount --bind "${remote}/$fs" "$6" || exit $?
+  # The record can't be written after this mount (its directory is a file now): the apply must undo the mount itself.
+  if [ -f "${tmp}/break-record" ]; then rm -rf /tmp/.mastra-volumes; : > /tmp/.mastra-volumes; fi
+  exit 0
 fi
 exec /bin/mount "$@"`,
   );
@@ -214,6 +217,21 @@ describe('portable mounts (FUSE)', () => {
     await owner.start();
     expect(logLines('s3fs')).toHaveLength(1);
     expect(owner.mounts.get(at)?.state).toBe('mounted');
+  });
+
+  it.skipIf(!root)('tracks a matching mount that a direct mount() finds in place, so a resume checks it', async () => {
+    installTools();
+    const at = path.join(tmp, 'data');
+    const config = { type: 's3', bucket: 'b-1', region: 'eu-west-1' };
+    const owner = make();
+    owner.mounts.add({ [at]: fakeFs(config) });
+    await owner.start();
+    // Another instance for the same id mounts the same thing directly: it finds the mount in place and keeps it.
+    const later = make();
+    await later.start();
+    expect(await later.mount(fakeFs(config), at)).toEqual({ success: true, mountPath: at });
+    expect(logLines('s3fs')).toHaveLength(1);
+    expect(later.mounts.get(at)?.state).toBe('mounted');
   });
 
   it.skipIf(!root)('refuses to hide files under a non-empty directory', async () => {
@@ -441,6 +459,15 @@ describe('S3 Files volumes', () => {
       expect(sandbox.microvmId).not.toBe(old);
     },
   );
+
+  it.skipIf(!root)('undoes a volume mount whose record cannot be written, so none is left unrecorded', async () => {
+    installTools();
+    const at = path.join(tmp, 'w');
+    fs.writeFileSync(path.join(tmp, 'break-record'), '');
+    const sandbox = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: at }] });
+    await expect(sandbox.start()).rejects.toThrow(/Could not record the volume mounted at/);
+    expect(fs.readFileSync('/proc/self/mountinfo', 'utf8')).not.toContain(` ${at} `);
+  });
 
   it.skipIf(!root)('tries a volume that failed to mount again at the next call', async () => {
     installTools();

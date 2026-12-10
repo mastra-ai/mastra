@@ -234,6 +234,12 @@ export const MIN_IDLE_SECONDS = 60;
 /** The sandboxd API protocol this package speaks (server/sandboxd.mjs `PROTOCOL`). */
 export const SANDBOXD_PROTOCOL = 4;
 
+/**
+ * @internal After a failed suspend: the pause (ms) between the state reads right after it, times the attempt, and the
+ * delays before each later read when those all fail. Tests shorten them.
+ */
+export const stopTiming = { retryMs: 500, recheckMs: [2_000, 10_000, 30_000, 60_000] };
+
 function seconds(name: string, value: number | undefined, fallback: number, min = 1): number {
   if (value === undefined) return fallback;
   if (!Number.isInteger(value) || value < min || value > MAX_LIFETIME_SECONDS) {
@@ -1130,7 +1136,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       // tried a few times (it never resumes the VM), so one failed read doesn't leave the handles paused.
       let state: string | undefined;
       for (let attempt = 0; attempt < 3 && state === undefined; attempt++) {
-        if (attempt) await sleep(500 * attempt);
+        if (attempt) await sleep(stopTiming.retryMs * attempt);
         state = await this.describe(record.microvmId).then(
           d => d.state,
           () => undefined,
@@ -1159,7 +1165,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /** The state could not be read after a failed suspend: read it again later (never resuming the VM) and settle then. */
   async #settleAfterFailedStop(vm: string, endpoint: Endpoint | undefined, generation: number): Promise<void> {
-    for (const ms of [2_000, 10_000, 30_000, 60_000]) {
+    for (const ms of stopTiming.recheckMs) {
       // Unref'd: these checks never keep the host process alive.
       await new Promise<void>(resolve => setTimeout(resolve, ms).unref?.());
       if (generation !== this.#lifecycle) return; // started, stopped or destroyed again meanwhile
