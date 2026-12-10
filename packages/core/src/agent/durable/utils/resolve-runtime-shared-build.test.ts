@@ -763,6 +763,38 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
       expect(webSearchIdOf(runtime.tools)).toBe('anthropic.web_search_20250305');
     });
 
+    // Same provider and id, once through the Mastra gateway and once direct: the gateway runs its own web
+    // search, so the tool step's search tool is the gateway's and would not suit the direct model.
+    it('rebuilds the tools in full when the model step resolves the same model outside the gateway', async () => {
+      const sameModel = { provider: 'openrouter', modelId: 'openai/gpt-4o' };
+      const throughGateway = () =>
+        Object.assign(new MockLanguageModelV2(sameModel), { gatewayId: 'mastra' }) as LanguageModelV2;
+      const direct = () => new MockLanguageModelV2(sameModel) as LanguageModelV2;
+      const run = await prepareRun({
+        modelFor: call => (call === 1 ? throughGateway() : direct()),
+        tools: { search: webSearchTool },
+      });
+      const rebuilt = await toolStepRebuild(run);
+      expect(webSearchIdOf(rebuilt!.tools)).toBe('openrouter.web_search');
+
+      // The direct model has no web search of its own, so the full rebuild then fails as it did before
+      // completion existed; what matters is that it ran.
+      const { trace, ended } = recordingTrace();
+      await modelStep(run, 'segment-1', trace).catch(() => undefined);
+
+      expect(ended[0]!.metadata).toMatchObject({ toolsBuiltForAnotherModel: true });
+      expect(run.worker.calls.tools).toBe(2);
+      // Only what the tool sources read is kept, not the model instance.
+      expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild?.model).toEqual({
+        provider: 'openrouter',
+        modelId: 'openai/gpt-4o',
+        id: undefined,
+        gatewayId: 'mastra',
+        mastraGateway: false,
+        supportsStructuredOutputs: false,
+      });
+    });
+
     // A function that returns a new instance of the same model on each call.
     it('completes the build when the model step resolves the same model', async () => {
       const run = await prepareRun({ modelFor: openai, tools: { search: webSearchTool } });

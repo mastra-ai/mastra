@@ -825,6 +825,16 @@ export interface RegistryModelListEntry {
   headers?: Record<string, string>;
 }
 
+/** The fields of a model that tool sources read while they build tools. See `toolsModelFields`. */
+export interface ToolsModelFields {
+  provider: unknown;
+  modelId: unknown;
+  id: unknown;
+  gatewayId: unknown;
+  mastraGateway: boolean;
+  supportsStructuredOutputs: unknown;
+}
+
 /**
  * Registry entry for a single run's non-serializable state
  */
@@ -897,10 +907,11 @@ export interface RunRegistryEntry {
     segment?: string;
     scopes: string[];
     /**
-     * The model the build's tool sources were given, when one asked for it: some tools are built for their
-     * model's provider (the built-in web search). Absent when no source asked, so the tools fit any model.
+     * What the build's tool sources read from the model they were given, when one asked for it: some tools
+     * are built for their model (the built-in web search, schema rewriting). Only these fields, not the
+     * model itself. Absent when no source asked, so the tools fit any model.
      */
-    model?: { provider?: unknown; modelId?: unknown };
+    model?: ToolsModelFields;
   };
   /**
    * The method that started the run (`stream` or `generate`). A warm resume

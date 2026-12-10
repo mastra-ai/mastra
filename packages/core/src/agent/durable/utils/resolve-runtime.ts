@@ -2,6 +2,7 @@ import type { ToolSet } from '@internal/ai-sdk-v5';
 import type { AgentControllerRequestContext } from '../../../agent-controller/types';
 import { isRestoredWorkerControllerContext } from '../../../agent-controller/worker-run-binding';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
+import { isMastraGatewayChatModel } from '../../../llm/model/mastra-gateway-provider-tools';
 import { resolveModelConfig } from '../../../llm/model/resolve-model';
 import type { MastraLanguageModel } from '../../../llm/model/shared.types';
 import type { StreamInternal } from '../../../loop/types';
@@ -48,6 +49,7 @@ import type {
   SerializableToolMetadata,
   DurableAgenticWorkflowInput,
   RegistryModelListEntry,
+  ToolsModelFields,
 } from '../types';
 import { leavesOutputProcessorsToCaller } from './call-output-processors';
 import { createRunMessageList } from './run-message-list';
@@ -683,27 +685,49 @@ function toolsBuildKey(options: RebuildRunToolsOptions): string {
  */
 function recordedToolsBuild(
   options: RebuildRunToolsOptions,
-  toolsModel: ToolsModel | undefined,
+  toolsModel: ToolsModelFields | undefined,
 ): RunRegistryEntry['toolsBuild'] {
   if (options.requestContextEntries === undefined) return undefined;
   return { ...toolsBuildOf(options), ...(toolsModel ? { model: toolsModel } : {}) };
 }
 
-type ToolsModel = NonNullable<NonNullable<RunRegistryEntry['toolsBuild']>['model']>;
+/**
+ * The fields of `model` that tool sources read while they build tools. These must cover every such read,
+ * or two models that get different tools would compare equal:
+ * - the built-in web search picks its provider tool from `provider`, `modelId` or `id`, `gatewayId` and the
+ *   Mastra gateway mark (`tools/builtin/web-search.ts`);
+ * - the tool builder's schema layers read `provider`, `modelId` and `supportsStructuredOutputs`
+ *   (`tools/tool-builder/builder.ts`, `build`).
+ * Other reads of the model (`specificationVersion`) only label logs. Only these values are kept, not the
+ * model, which may carry a tenant's credentials.
+ */
+function toolsModelFields(model: object): ToolsModelFields {
+  const read = model as Record<string, unknown>;
+  return {
+    provider: read.provider,
+    modelId: read.modelId,
+    id: read.id,
+    gatewayId: read.gatewayId,
+    mastraGateway: isMastraGatewayChatModel(model),
+    supportsStructuredOutputs: 'supportsStructuredOutputs' in read ? (read.supportsStructuredOutputs ?? false) : false,
+  };
+}
 
 /**
  * Whether tools a tool step built fit the model this model step resolved. Tool sources build some tools for
  * the model they are given (the built-in web search becomes its provider's tool), and before completion
  * existed the model step rebuilt them with its own model. Tools whose build asked for no model fit any.
- * The same instance fits. So does an instance of the same provider and model id: a dynamic `model`
- * function can return a new instance of one model on each call, and a tool source reads only which
- * model it is. Anything else, including a model that does not say its provider and id, does not fit.
+ * Otherwise every field the sources read must be equal: a dynamic `model` function can return a new
+ * instance of one model on each call, which gets the same tools. A model that does not say its provider
+ * and id never fits.
  */
-function toolsFitModel(toolsModel: ToolsModel | undefined, model: ToolsModel): boolean {
-  if (!toolsModel || toolsModel === model) return true;
-  const { provider, modelId } = toolsModel;
-  if (typeof provider !== 'string' || typeof modelId !== 'string') return false;
-  return provider === model.provider && modelId === model.modelId;
+function toolsFitModel(toolsModel: ToolsModelFields | undefined, model: object): boolean {
+  if (!toolsModel) return true;
+  if (typeof toolsModel.provider !== 'string' || typeof toolsModel.modelId !== 'string') return false;
+  const current = toolsModelFields(model);
+  return (Object.keys(toolsModel) as Array<keyof ToolsModelFields>).every(
+    field => toolsModel[field] === current[field],
+  );
 }
 
 /** Whether the entry's tools were built by a tool step for the caller and scopes this model step restores. */
@@ -1301,7 +1325,7 @@ async function buildRunTools(
       restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
     );
     // Recorded with the tools, so a model step reuses them only with a model they fit.
-    let toolsModel: ToolsModel | undefined;
+    let toolsModel: ToolsModelFields | undefined;
     const tools = await restore.phase('tools', () =>
       agent.getToolsForExecution({
         runId,
@@ -1317,7 +1341,7 @@ async function buildRunTools(
         resolvedRuntime: { memory, workspace },
         prepareSpanParent: restore.span,
         onModelResolved: model => {
-          toolsModel = model;
+          toolsModel = toolsModelFields(model);
         },
       }),
     );
