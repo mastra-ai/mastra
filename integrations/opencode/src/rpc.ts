@@ -6,9 +6,30 @@ import { z } from 'zod';
 // types in src/server/contracts.ts are derived from these schemas, so they cannot drift apart.
 
 const sessionInput = z.strictObject({ sessionID: z.string().min(1) });
-const tokens = z.number().int().min(1_000).max(1_000_000);
 
-/** Memory state of one session, as the footer and the `/memory` dialog show it. */
+/**
+ * Lowest observation threshold the plugin accepts. The engine refuses a `messageTokens` at or
+ * below the preset's absolute `observation.bufferActivation` of 2,000, so the floor keeps a margin
+ * above it. The context-window guard clamps to this value too.
+ */
+export const MIN_MESSAGE_TOKENS = 5_000;
+/** Lowest reflection threshold the plugin accepts. */
+export const MIN_OBSERVATION_TOKENS = 1_000;
+/** Highest value of either threshold. */
+export const MAX_TOKENS = 1_000_000;
+
+/** An observation threshold, shared by the plugin options and the `/memory` settings. */
+export const messageTokensSchema = z.number().int().min(MIN_MESSAGE_TOKENS).max(MAX_TOKENS);
+/** A reflection threshold, shared by the plugin options and the `/memory` settings. */
+export const observationTokensSchema = z.number().int().min(MIN_OBSERVATION_TOKENS).max(MAX_TOKENS);
+
+/**
+ * Memory state of one session, as the footer and the `/memory` dialog show it.
+ *
+ * When the options are invalid, the inert `status.get` answers with `managed: false`, `reason:
+ * 'invalid-options'` (or the reason the inert path was given) and the human-readable validation
+ * message in `lastError.message`. The TUI reads the message from there.
+ */
 export const statusSchema = z.strictObject({
   sessionID: z.string(),
   managed: z.boolean(),
@@ -57,8 +78,8 @@ export const observationsSchema = z.strictObject({
 
 /** Threshold overrides from the `/memory` dialog, layered over the plugin options. */
 export const settingsSchema = z.strictObject({
-  messageTokens: tokens,
-  observationTokens: tokens,
+  messageTokens: messageTokensSchema,
+  observationTokens: observationTokensSchema,
 });
 
 /** The effective settings and the option values the dialog resets to. */

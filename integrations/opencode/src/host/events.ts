@@ -11,6 +11,17 @@ export type EventType = Exclude<OpenCodeEvent['type'], 'server.connected' | `exp
 export type EventOf<Type extends EventType> = Extract<OpenCodeEvent, { type: Type }>;
 
 /**
+ * Every event type the plugin reacts to, subscribed from the start so no handler registered
+ * later misses events while a stream reopens. A deleted session is cleared, an interrupted
+ * execution aborts a blocking Observer call, and a committed revert drops reverted units. Event
+ * shapes: packages/schema/src/session-event.ts.
+ */
+export const SUBSCRIBED_TYPES = ['session.deleted', 'session.execution.interrupted', 'session.revert.committed'] as const;
+
+/** An event type a server module can handle through `runtime.events.on`. */
+export type SubscribedType = (typeof SUBSCRIBED_TYPES)[number];
+
+/**
  * The part of a location's plugin context the process-wide subscriber needs.
  *
  * `ctx.event.subscribe` is not scoped to its location: every location's subscription receives
