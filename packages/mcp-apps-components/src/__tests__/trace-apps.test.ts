@@ -31,8 +31,10 @@ describe.each([
     expect(html).toMatch(/<style[^>]*>\S/);
     expect(html).not.toMatch(/<script[^>]*\ssrc=/);
     expect(html).not.toMatch(/<link[^>]*rel="stylesheet"/);
-    // Studio's chat and prettier are swapped for light stand-ins in apps (see scripts/build-apps.ts).
-    expect(html.length).toBeLessThan(4_500_000);
+    // Apps draw span messages with the chat's `MessageRowView` and their own tool cards, so the page grows with the
+    // shared chat code; prettier is still swapped for a light stand-in (see scripts/build-apps.ts). The explorer was
+    // 4.52 MB in December 2026; the budget leaves room for ordinary growth and still catches a bundling regression.
+    expect(html.length).toBeLessThan(4_600_000);
   });
 });
 
