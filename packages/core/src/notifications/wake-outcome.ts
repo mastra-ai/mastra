@@ -6,10 +6,14 @@ import type { NotificationRecord } from './types';
 
 /**
  * A notification is marked `delivered` as soon as the run it woke is accepted,
- * which is before the model has read it. If that run fails or is aborted
- * before any model step finishes, the model never saw the notification and
- * nothing would start another run for it. Watch the woken run and, in that
- * case, put the notification back in the dispatch queue as a failed attempt.
+ * which is before the model has read it. If that run fails before any model
+ * step finishes, the model never saw the notification and nothing would start
+ * another run for it. Watch the woken run and, in that case, put the
+ * notification back in the dispatch queue as a failed attempt.
+ *
+ * A canceled run is left delivered. A user Stop can't be told apart from other
+ * aborts (shutdown, lease loss), and a Stop must not start a new run. The
+ * saved signal stays in the thread for the next turn.
  * The retry reuses the original signal ID (kept in `deliveredSignalId`), so the
  * thread still holds a single copy of the signal.
  *
@@ -34,7 +38,7 @@ export function requeueNotificationIfWakeFails({
 
   void (async () => {
     await output._waitUntilFinished();
-    if (output.status !== 'failed' && output.status !== 'canceled') return;
+    if (output.status !== 'failed') return;
     // A finished model step may already have acted on the notification;
     // delivering it again could repeat those actions.
     const readByModel = output
@@ -55,11 +59,7 @@ export function requeueNotificationIfWakeFails({
       deliverAt: now,
       ...resolveDeliveryFailureUpdate(current),
       lastDeliveryAttemptAt: now,
-      lastDeliveryError:
-        output.error?.message ??
-        (output.status === 'canceled'
-          ? 'Woken run was aborted before the model read the notification'
-          : 'Woken run failed before the model read the notification'),
+      lastDeliveryError: output.error?.message ?? 'Woken run failed before the model read the notification',
     });
     await mastra?.__ensureNotificationDispatchReady();
   })().catch(error => {
