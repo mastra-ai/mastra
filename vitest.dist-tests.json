@@ -27,6 +27,7 @@
   "packages/deployer/src/build/analyze.user-externals.test.ts": "bundles against @mastra/core's dist",
   "packages/deployer/src/validator/validate.test.ts": "runs the built validator loader",
   "packages/editor/src/providers/composio-output-validation.test.ts": "a third-party dependency imports @mastra/core's dist",
+  "packages/evals/src/vitest/reporter-entry.test.ts": "requires the built CJS reporter entry",
   "packages/mcp-apps-components/src/__tests__/greeting-app.test.ts": "imports the app HTML that the build generates from built @mastra/playground-ui",
   "packages/mcp-apps-components/src/__tests__/observability-widget-app.test.ts": "imports the app HTML that the build generates from built @mastra/playground-ui",
   "packages/mcp-apps-components/src/__tests__/trace-apps.test.ts": "imports the app HTML that the build generates from built @mastra/playground-ui",

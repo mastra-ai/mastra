@@ -22,6 +22,8 @@ export interface ItemMetricScore {
   /** The score's own id: tells apart the scores one scorer gave the same item. */
   id?: string;
   scorerId: string;
+  /** Shown instead of the id when known. */
+  scorerName?: string;
   value: number | null;
   /** Difference against the baseline. Omitted outside of a comparison. */
   delta?: number | null;
@@ -123,11 +125,11 @@ export function itemMetrics({
     ...scores.map(score => ({
       id: score.id ? `score:${score.id}` : `scorer:${score.scorerId}`,
       icon: <ScorersIcon />,
-      label: score.label ?? <ScorerLabel scorerId={score.scorerId} />,
+      label: score.label ?? <ScorerLabel scorerId={score.scorerId} scorerName={score.scorerName} />,
       value: score.reason?.trim() ? (
         <span className="flex items-center gap-1.5">
           {formatScore(score.value)}
-          <ScoreReasonHoverCard scorerId={score.scorerId} reason={score.reason} />
+          <ScoreReasonHoverCard scorerId={score.scorerId} scorerName={score.scorerName} reason={score.reason} />
         </span>
       ) : (
         formatScore(score.value)

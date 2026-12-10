@@ -8,7 +8,7 @@ packages:
 
 # MongoDB vector store
 
-The `MongoDBVector` class provides vector search using [MongoDB Vector Search](https://www.mongodb.com/docs/atlas/atlas-vector-search/). It enables efficient similarity search and metadata filtering within your MongoDB collections.
+`MongoDBVector` stores embeddings in MongoDB collections and searches them with [MongoDB Vector Search](https://www.mongodb.com/docs/atlas/atlas-vector-search/). Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/mongodb` package and supports metadata filtering.
 
 ## Installation
 
@@ -16,17 +16,68 @@ The `MongoDBVector` class provides vector search using [MongoDB Vector Search](h
 npm install @mastra/mongodb@latest
 ```
 
-## Usage example
+## Usage
 
-```typescript
+### Configure the connection
+
+You need a MongoDB deployment with Vector Search: a MongoDB Atlas cluster, or a [local Atlas deployment](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-local/) created with the Atlas CLI. Copy its connection string and choose a database name. `MongoDBVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+MONGODB_URI=mongodb+srv://user:password@your-cluster.mongodb.net
+MONGODB_DB_NAME=mastra
+```
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { MongoDBVector } from '@mastra/mongodb'
 
-const store = new MongoDBVector({
-  id: 'mongodb-vector',
-  uri: process.env.MONGODB_URI,
-  dbName: process.env.MONGODB_DB_NAME,
+export const mastra = new Mastra({
+  vectors: {
+    mongodbVector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+  },
 })
 ```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('mongodbVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('mongodbVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+`createIndex()` creates the collection and an Atlas Vector Search index on it. Atlas builds the search index in the background, so it can take a short time before queries return results.
 
 ### Custom embedding field path
 
@@ -43,7 +94,380 @@ const store = new MongoDBVector({
 })
 ```
 
-## Constructor options
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. For complete agents that use MongoDB for both storage and vectors, see [Vector embeddings with MongoDB](#vector-embeddings-with-mongodb) and [Vector embeddings with VoyageAI](#vector-embeddings-with-voyageai).
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/mongodb-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { MongoDBVector } from '@mastra/mongodb'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+### Vector embeddings with `MongoDB`
+
+Embeddings are numeric vectors used by memory's `semanticRecall` to retrieve related messages by meaning (not keywords).
+
+:::note
+
+MongoDB Vector Search is recommended for production use. For self-hosted deployments, Vector Search is available with [local Atlas deployments via the Atlas CLI](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-local/).
+
+:::
+
+This setup uses FastEmbed, a local embedding model, to generate vector embeddings.
+To use this, install `@mastra/fastembed`:
+
+```bash npm2yarn
+npm install @mastra/fastembed@latest
+```
+
+Add the following to your agent:
+
+```typescript title="src/mastra/agents/example-mongodb-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { MongoDBStore, MongoDBVector } from '@mastra/mongodb'
+import { fastembed } from '@mastra/fastembed'
+
+export const mongodbAgent = new Agent({
+  id: 'mongodb-agent',
+  name: 'mongodb-agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new MongoDBStore({
+      id: 'mongodb-storage',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    vector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    embedder: fastembed,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+      semanticRecall: {
+        topK: 3,
+        messageRange: 2,
+      },
+      generateTitle: true, // generates descriptive thread titles automatically
+    },
+  }),
+})
+```
+
+### Vector embeddings with VoyageAI
+
+VoyageAI provides specialized embedding models optimized for retrieval tasks. VoyageAI is also integrated with MongoDB Atlas for multimodal embeddings.
+
+```bash npm2yarn
+npm install @mastra/voyageai@latest
+```
+
+Basic usage example:
+
+```typescript title="src/mastra/agents/example-mongodb-voyageai-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { MongoDBStore, MongoDBVector } from '@mastra/mongodb'
+import { voyage } from '@mastra/voyageai'
+
+export const mongodbVoyageAgent = new Agent({
+  id: 'mongodb-voyage-agent',
+  name: 'MongoDB VoyageAI Agent',
+  instructions: 'You are an AI agent with semantic recall powered by VoyageAI and MongoDB.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new MongoDBStore({
+      id: 'mongodb-storage',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    vector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    embedder: voyage, // VoyageAI's default model (voyage-3.5, 1024 dimensions)
+    options: {
+      messageHistory: { maxTokens: 8000 },
+      semanticRecall: {
+        topK: 5,
+        messageRange: 2,
+      },
+    },
+  }),
+})
+```
+
+For detailed VoyageAI embedding examples including specialized models, multimodal embeddings, and retrieval optimization, see the [VoyageAI embeddings documentation](/models/embeddings#voyageai).
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('mongodbVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  // Atlas builds search indexes in the background; wait up to 60 seconds for it to be queryable
+  await store.waitForIndexReady({ indexName })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // New vectors become searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  let lastError: unknown
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    try {
+      results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (results.length === 0 && lastError) throw lastError
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `MONGODB_URI` and `MONGODB_DB_NAME`, and that the cluster supports Vector Search.
+
+## Automated embedding
+
+MongoDB can generate the embeddings for you. Create the index with `autoEmbed` and a Voyage AI model, write plain text through `documents`, and search with `queryText`. No embedding provider runs in your application, and no vectors travel through it.
+
+```typescript
+import { MongoDBVector } from '@mastra/mongodb'
+
+const store = new MongoDBVector({
+  id: 'mongodb-vector',
+  uri: process.env.MONGODB_URI,
+  dbName: process.env.MONGODB_DB_NAME,
+})
+
+// No `dimension`: the embedding model determines it.
+await store.createIndex({
+  indexName: 'movies',
+  autoEmbed: { model: 'voyage-4' },
+  filterFields: ['year'],
+})
+
+// Automated Embedding indexes build slower than client-embedded ones.
+await store.waitForIndexReady({ indexName: 'movies', timeoutMs: 300000 })
+
+// No `vectors`: MongoDB embeds the text as documents are written.
+await store.upsert({
+  indexName: 'movies',
+  documents: [
+    'A lonely astronaut adrift near a strange ocean planet.',
+    'A heist crew robs a bank vault in Paris.',
+  ],
+  metadata: [{ year: 1972 }, { year: 2001 }],
+})
+
+// No `queryVector`: MongoDB embeds the query string with the same model.
+const results = await store.query({
+  indexName: 'movies',
+  queryText: 'space opera about isolation',
+  topK: 5,
+  filter: { year: { $gt: 1970 } },
+})
+```
+
+### `autoEmbed` options
+
+<PropertiesTable
+  content={[
+  {
+    name: 'model',
+    type: 'string',
+    description:
+      'Voyage AI model to embed with, for example `voyage-4`. MongoDB rejects a name it does not support and lists the ones it does.',
+  },
+  {
+    name: 'path',
+    type: 'string',
+    isOptional: true,
+    defaultValue: 'document',
+    description:
+      'Text field to embed. Defaults to the managed `document` field that `upsert({ documents })` writes. Point it at a field of your own to index an existing collection in place.',
+  },
+  {
+    name: 'similarity',
+    type: "'cosine' | 'dotProduct' | 'euclidean'",
+    isOptional: true,
+    description: "Vector similarity function. Defaults to MongoDB's own default when omitted.",
+  },
+  {
+    name: 'numDimensions',
+    type: 'number',
+    isOptional: true,
+    defaultValue: '1024',
+    description: 'Length of the generated embeddings. Common values are 256, 512, 1024, and 2048.',
+  },
+  {
+    name: 'quantization',
+    type: "'float' | 'scalar' | 'binary' | 'binaryNoRescore'",
+    isOptional: true,
+    defaultValue: 'scalar',
+    description: 'Storage format for the generated vectors.',
+  },
+  {
+    name: 'indexingMethod',
+    type: "'hnsw' | 'flat'",
+    isOptional: true,
+    defaultValue: 'hnsw',
+    description: 'Index structure for the vector field.',
+  },
+  {
+    name: 'hnswOptions',
+    type: '{ maxEdges?: number; numEdgeCandidates?: number }',
+    isOptional: true,
+    description: "Tuning for the HNSW graph. MongoDB's defaults suit most workloads.",
+  },
+]}
+/>
+
+Any other field the `autoEmbed` index definition accepts is forwarded to MongoDB as given, so options added after this release work without a package update. Anything omitted keeps MongoDB's default.
+
+**Important notes:**
+
+- On MongoDB Atlas, Automated Embedding isn't a Preview feature, and the cluster needs storage auto-scaling enabled. On self-managed deployments it's a Preview feature that needs `mongot` configured with a Voyage AI API key. For local development, use the `mongodb/mongodb-atlas-local:preview` image.
+- The Voyage AI API key must be provisioned through the Atlas UI. A key issued directly by Voyage AI is rejected by the default embedding endpoint.
+- **MongoDB stores the generated vectors outside your collection**, so documents carry text only. `includeVector: true` isn't supported on an `autoEmbed` index and throws.
+- Embeddings are generated asynchronously. A query can legitimately return no results for a short time after a write, even once the index reports ready.
+- An index declares either a vector field or an `autoEmbed` field, never both. Omit `autoEmbed` to keep supplying your own vectors. The client-side path is unchanged.
+- Passing `vectors` to an `autoEmbed` index is an error, since they would be written to a field no index reads.
+- When `document` is the embedded field it's no longer a declared filter field, so `documentFilter` uses the `$match` pre-filter automatically. Metadata filters declared through `filterFields` still push into `$vectorSearch`.
+- `updateVector()` rejects a vector update on an `autoEmbed` index. Upsert the document with new text instead, and MongoDB re-embeds it.
+- `queryVector` still works against an `autoEmbed` index, but the vector must come from a compatible model and match the index `quantization`. MongoDB rejects a mismatch.
+- Embedding generation is billed per token, for both documents and queries.
+
+## Indexing an existing collection
+
+You can create a vector index on an existing operational collection instead of using a managed collection. This is useful when you want to add vector search capabilities to documents that already exist in your MongoDB database.
+
+```typescript
+import { MongoDBVector } from '@mastra/mongodb'
+
+const store = new MongoDBVector({
+  id: 'mongodb-vector',
+  uri: process.env.MONGODB_URI,
+  dbName: process.env.MONGODB_DB_NAME,
+})
+
+// Create a vector index on an existing 'transactions' collection
+await store.createIndex({
+  indexName: 'precedents',
+  dimension: 1024,
+  collectionName: 'transactions', // Use existing collection
+  searchIndexName: 'txn_vec_idx', // Custom search index name
+})
+
+// Wait for the index to be ready
+await store.waitForIndexReady({ indexName: 'precedents' })
+
+// Query using document mode to get full source documents
+const hits = await store.query({
+  indexName: 'precedents',
+  queryVector: embeddings,
+  topK: 5,
+  metadataMode: 'document', // Returns full document as metadata
+})
+
+// hits[0].metadata now contains all fields from the source document
+console.log(hits[0].metadata.amount, hits[0].metadata.customField)
+
+// Full-text / hybrid search on a BYO collection is opt-in: provision the text index first.
+await store.createSearchIndex({ indexName: 'precedents', fields: ['note'] })
+```
+
+The diagram shows what `MongoDBVector` reads, writes, and drops in a bring-your-own setup.
+
+![MongoDBVector records each index in the mastra_vector_indexes registry, queries your collection's documents, creates and drops only the search indexes it created, and reuses search indexes that already existed without changing them. With Automated Embedding, document text is sent to Voyage AI.](/img/integrations/mongodb/byoc-architecture.png)
+
+<details>
+  <summary>Text version of the diagram</summary>
+
+  ```mermaid
+  flowchart LR
+    accTitle: Bring-your-own collection with MongoDBVector
+    accDescr: MongoDBVector records each index in a registry, queries your documents, creates and drops only the search indexes it created, and reuses search indexes that already existed. Document text can go to Voyage AI.
+    app(["mastra app<br/>agents, rag, memory"]) --> store(["MongoDBVector<br/>@mastra/mongodb"])
+    store -- createIndex --> registry@{ shape: cyl, label: "__mastra_vector<br/>_indexes__" }
+    store -- query --> docs@{ shape: cyl, label: "operational<br/>documents" }
+    store -- createSearchIndex --> owned(["search indexes<br/>mastra created"])
+    store -. reuses .-> existing(["search indexes<br/>that existed"])
+    owned -- deleteIndex --> gone(("dropped"))
+    docs -. autoEmbed .-> voyage(["voyage ai"])
+  ```
+</details>
+
+**Important notes:**
+
+- The collection must already exist and contain documents with an `embedding` field (or the custom `embeddingFieldPath` you configured)
+- The collection is never created or dropped when using `collectionName`
+- **A BYO index is read-only.** `upsert()`, `updateVector()`, `deleteVector()`, and `deleteVectors()` throw a clear error rather than mutating caller-owned operational documents. Write embeddings into the same documents from your application, or use `autoEmbed` and let MongoDB generate them. The deprecated `allowWrites: true` option still lets the store write. Entries written by older versions without the flag are treated as read-only (fail closed).
+- Use `metadataMode: 'document'` when querying to retrieve the full source document as `metadata`
+- In `'document'` mode the embedding is omitted from `metadata` by default; pass `includeVector: true` to retain it (and also expose it as a top-level `vector`)
+- **Filtering in `'document'` mode operates on root document fields**, not a nested `metadata.` subdocument. `filter: { lane: 'fraud' }` matches the top-level `lane` field of your operational documents (in the default `'field'` mode, bare fields are rewritten to `metadata.<field>` for managed collections). Both the pushdown and `$match` fallback paths honor this.
+- **Native `ObjectId` `_id`s are supported.** Operational collections commonly key on `ObjectId`; query results coerce `_id` to a string (the `QueryResult.id` contract), and `deleteVector()`/`updateVector()`/`deleteVectors()` accept that string and match the underlying `ObjectId` document. Managed collections (string `_id`s) are unaffected.
+- Full-text and hybrid search on a BYO collection are **opt-in**: no full-text index is auto-created, so call `createSearchIndex()` before `textQuery()`/`hybridQuery()`. The full-text index builds asynchronously. Call `waitForSearchIndexReady()` (or pass `waitUntilReady: true`) before an immediate text/hybrid query.
+- `deleteIndex()` on a BYO index drops the vector and text indexes Mastra created but **preserves** the collection, its documents, and any search index that existed before
+- To filter in `'document'` mode without loading candidate `_id`s, declare the root fields you filter on: `createIndex({ ..., filterFields: ['lane'] })`
+
+:::warning
+
+`allowWrites` is deprecated and will be removed in the next major version. With `allowWrites: true`, `deleteVector()` and `deleteVectors()` delete your original documents, not only their embeddings, and `upsert()` replaces each document's `metadata` field. The setting is stored with the index, so it applies to every process that uses that index name.
+
+`allowWrites` is a guard in Mastra, not database access control. It doesn't limit the MongoDB user, and it doesn't stop `createIndex()`, `createSearchIndex()`, or `deleteIndex()` from managing search indexes and the `__mastra_vector_indexes__` registry. To enforce read-only access, connect with a MongoDB role that can only read the collection, and use a separate user to create indexes.
+
+:::
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1050,307 +1474,12 @@ try {
 }
 ```
 
-## Automated embedding
-
-MongoDB can generate the embeddings for you. Create the index with `autoEmbed` and a Voyage AI model, write plain text through `documents`, and search with `queryText`. No embedding provider runs in your application, and no vectors travel through it.
-
-```typescript
-import { MongoDBVector } from '@mastra/mongodb'
-
-const store = new MongoDBVector({
-  id: 'mongodb-vector',
-  uri: process.env.MONGODB_URI,
-  dbName: process.env.MONGODB_DB_NAME,
-})
-
-// No `dimension`: the embedding model determines it.
-await store.createIndex({
-  indexName: 'movies',
-  autoEmbed: { model: 'voyage-4' },
-  filterFields: ['year'],
-})
-
-// Automated Embedding indexes build slower than client-embedded ones.
-await store.waitForIndexReady({ indexName: 'movies', timeoutMs: 300000 })
-
-// No `vectors`: MongoDB embeds the text as documents are written.
-await store.upsert({
-  indexName: 'movies',
-  documents: [
-    'A lonely astronaut adrift near a strange ocean planet.',
-    'A heist crew robs a bank vault in Paris.',
-  ],
-  metadata: [{ year: 1972 }, { year: 2001 }],
-})
-
-// No `queryVector`: MongoDB embeds the query string with the same model.
-const results = await store.query({
-  indexName: 'movies',
-  queryText: 'space opera about isolation',
-  topK: 5,
-  filter: { year: { $gt: 1970 } },
-})
-```
-
-### `autoEmbed` options
-
-<PropertiesTable
-  content={[
-  {
-    name: 'model',
-    type: 'string',
-    description:
-      'Voyage AI model to embed with, for example `voyage-4`. MongoDB rejects a name it does not support and lists the ones it does.',
-  },
-  {
-    name: 'path',
-    type: 'string',
-    isOptional: true,
-    defaultValue: 'document',
-    description:
-      'Text field to embed. Defaults to the managed `document` field that `upsert({ documents })` writes. Point it at a field of your own to index an existing collection in place.',
-  },
-  {
-    name: 'similarity',
-    type: "'cosine' | 'dotProduct' | 'euclidean'",
-    isOptional: true,
-    description: "Vector similarity function. Defaults to MongoDB's own default when omitted.",
-  },
-  {
-    name: 'numDimensions',
-    type: 'number',
-    isOptional: true,
-    defaultValue: '1024',
-    description: 'Length of the generated embeddings. Common values are 256, 512, 1024, and 2048.',
-  },
-  {
-    name: 'quantization',
-    type: "'float' | 'scalar' | 'binary' | 'binaryNoRescore'",
-    isOptional: true,
-    defaultValue: 'scalar',
-    description: 'Storage format for the generated vectors.',
-  },
-  {
-    name: 'indexingMethod',
-    type: "'hnsw' | 'flat'",
-    isOptional: true,
-    defaultValue: 'hnsw',
-    description: 'Index structure for the vector field.',
-  },
-  {
-    name: 'hnswOptions',
-    type: '{ maxEdges?: number; numEdgeCandidates?: number }',
-    isOptional: true,
-    description: "Tuning for the HNSW graph. MongoDB's defaults suit most workloads.",
-  },
-]}
-/>
-
-Any other field the `autoEmbed` index definition accepts is forwarded to MongoDB as given, so options added after this release work without a package update. Anything omitted keeps MongoDB's default.
-
-**Important notes:**
-
-- On MongoDB Atlas, Automated Embedding isn't a Preview feature, and the cluster needs storage auto-scaling enabled. On self-managed deployments it's a Preview feature that needs `mongot` configured with a Voyage AI API key. For local development, use the `mongodb/mongodb-atlas-local:preview` image.
-- The Voyage AI API key must be provisioned through the Atlas UI. A key issued directly by Voyage AI is rejected by the default embedding endpoint.
-- **MongoDB stores the generated vectors outside your collection**, so documents carry text only. `includeVector: true` isn't supported on an `autoEmbed` index and throws.
-- Embeddings are generated asynchronously. A query can legitimately return no results for a short time after a write, even once the index reports ready.
-- An index declares either a vector field or an `autoEmbed` field, never both. Omit `autoEmbed` to keep supplying your own vectors. The client-side path is unchanged.
-- Passing `vectors` to an `autoEmbed` index is an error, since they would be written to a field no index reads.
-- When `document` is the embedded field it's no longer a declared filter field, so `documentFilter` uses the `$match` pre-filter automatically. Metadata filters declared through `filterFields` still push into `$vectorSearch`.
-- `updateVector()` rejects a vector update on an `autoEmbed` index. Upsert the document with new text instead, and MongoDB re-embeds it.
-- `queryVector` still works against an `autoEmbed` index, but the vector must come from a compatible model and match the index `quantization`. MongoDB rejects a mismatch.
-- Embedding generation is billed per token, for both documents and queries.
-
-## Indexing an existing collection
-
-You can create a vector index on an existing operational collection instead of using a managed collection. This is useful when you want to add vector search capabilities to documents that already exist in your MongoDB database.
-
-```typescript
-import { MongoDBVector } from '@mastra/mongodb'
-
-const store = new MongoDBVector({
-  id: 'mongodb-vector',
-  uri: process.env.MONGODB_URI,
-  dbName: process.env.MONGODB_DB_NAME,
-})
-
-// Create a vector index on an existing 'transactions' collection
-await store.createIndex({
-  indexName: 'precedents',
-  dimension: 1024,
-  collectionName: 'transactions', // Use existing collection
-  searchIndexName: 'txn_vec_idx', // Custom search index name
-})
-
-// Wait for the index to be ready
-await store.waitForIndexReady({ indexName: 'precedents' })
-
-// Query using document mode to get full source documents
-const hits = await store.query({
-  indexName: 'precedents',
-  queryVector: embeddings,
-  topK: 5,
-  metadataMode: 'document', // Returns full document as metadata
-})
-
-// hits[0].metadata now contains all fields from the source document
-console.log(hits[0].metadata.amount, hits[0].metadata.customField)
-
-// Full-text / hybrid search on a BYO collection is opt-in: provision the text index first.
-await store.createSearchIndex({ indexName: 'precedents', fields: ['note'] })
-```
-
-The diagram shows what `MongoDBVector` reads, writes, and drops in a bring-your-own setup.
-
-![MongoDBVector records each index in the mastra_vector_indexes registry, queries your collection's documents, creates and drops only the search indexes it created, and reuses search indexes that already existed without changing them. With Automated Embedding, document text is sent to Voyage AI.](/img/integrations/mongodb/byoc-architecture.png)
-
-<details>
-  <summary>Text version of the diagram</summary>
-
-  ```mermaid
-  flowchart LR
-    accTitle: Bring-your-own collection with MongoDBVector
-    accDescr: MongoDBVector records each index in a registry, queries your documents, creates and drops only the search indexes it created, and reuses search indexes that already existed. Document text can go to Voyage AI.
-    app(["mastra app<br/>agents, rag, memory"]) --> store(["MongoDBVector<br/>@mastra/mongodb"])
-    store -- createIndex --> registry@{ shape: cyl, label: "__mastra_vector<br/>_indexes__" }
-    store -- query --> docs@{ shape: cyl, label: "operational<br/>documents" }
-    store -- createSearchIndex --> owned(["search indexes<br/>mastra created"])
-    store -. reuses .-> existing(["search indexes<br/>that existed"])
-    owned -- deleteIndex --> gone(("dropped"))
-    docs -. autoEmbed .-> voyage(["voyage ai"])
-  ```
-</details>
-
-**Important notes:**
-
-- The collection must already exist and contain documents with an `embedding` field (or the custom `embeddingFieldPath` you configured)
-- The collection is never created or dropped when using `collectionName`
-- **A BYO index is read-only.** `upsert()`, `updateVector()`, `deleteVector()`, and `deleteVectors()` throw a clear error rather than mutating caller-owned operational documents. Write embeddings into the same documents from your application, or use `autoEmbed` and let MongoDB generate them. The deprecated `allowWrites: true` option still lets the store write. Entries written by older versions without the flag are treated as read-only (fail closed).
-- Use `metadataMode: 'document'` when querying to retrieve the full source document as `metadata`
-- In `'document'` mode the embedding is omitted from `metadata` by default; pass `includeVector: true` to retain it (and also expose it as a top-level `vector`)
-- **Filtering in `'document'` mode operates on root document fields**, not a nested `metadata.` subdocument. `filter: { lane: 'fraud' }` matches the top-level `lane` field of your operational documents (in the default `'field'` mode, bare fields are rewritten to `metadata.<field>` for managed collections). Both the pushdown and `$match` fallback paths honor this.
-- **Native `ObjectId` `_id`s are supported.** Operational collections commonly key on `ObjectId`; query results coerce `_id` to a string (the `QueryResult.id` contract), and `deleteVector()`/`updateVector()`/`deleteVectors()` accept that string and match the underlying `ObjectId` document. Managed collections (string `_id`s) are unaffected.
-- Full-text and hybrid search on a BYO collection are **opt-in**: no full-text index is auto-created, so call `createSearchIndex()` before `textQuery()`/`hybridQuery()`. The full-text index builds asynchronously. Call `waitForSearchIndexReady()` (or pass `waitUntilReady: true`) before an immediate text/hybrid query.
-- `deleteIndex()` on a BYO index drops the vector and text indexes Mastra created but **preserves** the collection, its documents, and any search index that existed before
-- To filter in `'document'` mode without loading candidate `_id`s, declare the root fields you filter on: `createIndex({ ..., filterFields: ['lane'] })`
-
-:::warning
-
-`allowWrites` is deprecated and will be removed in the next major version. With `allowWrites: true`, `deleteVector()` and `deleteVectors()` delete your original documents, not only their embeddings, and `upsert()` replaces each document's `metadata` field. The setting is stored with the index, so it applies to every process that uses that index name.
-
-`allowWrites` is a guard in Mastra, not database access control. It doesn't limit the MongoDB user, and it doesn't stop `createIndex()`, `createSearchIndex()`, or `deleteIndex()` from managing search indexes and the `__mastra_vector_indexes__` registry. To enforce read-only access, connect with a MongoDB role that can only read the collection, and use a separate user to create indexes.
-
-:::
-
 ## Best practices
 
 - Index metadata fields used in filters for optimal query performance.
 - Use consistent field naming in metadata to avoid unexpected query results.
 - Monitor index and collection statistics to ensure efficient search.
 - When indexing existing collections, ensure all documents have the required `embedding` field.
-
-## Usage example
-
-### Vector embeddings with `MongoDB`
-
-Embeddings are numeric vectors used by memory's `semanticRecall` to retrieve related messages by meaning (not keywords).
-
-:::note
-
-MongoDB Vector Search is recommended for production use. For self-hosted deployments, Vector Search is available with [local Atlas deployments via the Atlas CLI](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-local/).
-
-:::
-
-This setup uses FastEmbed, a local embedding model, to generate vector embeddings.
-To use this, install `@mastra/fastembed`:
-
-```bash npm2yarn
-npm install @mastra/fastembed@latest
-```
-
-Add the following to your agent:
-
-```typescript title="src/mastra/agents/example-mongodb-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { MongoDBStore, MongoDBVector } from '@mastra/mongodb'
-import { fastembed } from '@mastra/fastembed'
-
-export const mongodbAgent = new Agent({
-  id: 'mongodb-agent',
-  name: 'mongodb-agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new MongoDBStore({
-      id: 'mongodb-storage',
-      uri: process.env.MONGODB_URI!,
-      dbName: process.env.MONGODB_DB_NAME!,
-    }),
-    vector: new MongoDBVector({
-      id: 'mongodb-vector',
-      uri: process.env.MONGODB_URI!,
-      dbName: process.env.MONGODB_DB_NAME!,
-    }),
-    embedder: fastembed,
-    options: {
-      lastMessages: 10,
-      semanticRecall: {
-        topK: 3,
-        messageRange: 2,
-      },
-      generateTitle: true, // generates descriptive thread titles automatically
-    },
-  }),
-})
-```
-
-### Vector embeddings with VoyageAI
-
-VoyageAI provides specialized embedding models optimized for retrieval tasks. VoyageAI is also integrated with MongoDB Atlas for multimodal embeddings.
-
-```bash npm2yarn
-npm install @mastra/voyageai@latest
-```
-
-Basic usage example:
-
-```typescript title="src/mastra/agents/example-mongodb-voyageai-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { MongoDBStore, MongoDBVector } from '@mastra/mongodb'
-import { voyage } from '@mastra/voyageai'
-
-export const mongodbVoyageAgent = new Agent({
-  id: 'mongodb-voyage-agent',
-  name: 'MongoDB VoyageAI Agent',
-  instructions: 'You are an AI agent with semantic recall powered by VoyageAI and MongoDB.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new MongoDBStore({
-      id: 'mongodb-storage',
-      uri: process.env.MONGODB_URI!,
-      dbName: process.env.MONGODB_DB_NAME!,
-    }),
-    vector: new MongoDBVector({
-      id: 'mongodb-vector',
-      uri: process.env.MONGODB_URI!,
-      dbName: process.env.MONGODB_DB_NAME!,
-    }),
-    embedder: voyage, // VoyageAI's default model (voyage-3.5, 1024 dimensions)
-    options: {
-      lastMessages: 10,
-      semanticRecall: {
-        topK: 5,
-        messageRange: 2,
-      },
-    },
-  }),
-})
-```
-
-For detailed VoyageAI embedding examples including specialized models, multimodal embeddings, and retrieval optimization, see the [VoyageAI embeddings documentation](/models/embeddings#voyageai).
 
 ## Related
 
