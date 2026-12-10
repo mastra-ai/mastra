@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import type { Mastra } from '@mastra/core/mastra';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import { createTool } from '@mastra/core/tools';
@@ -9,6 +10,8 @@ import { toFetchResponse, toReqRes } from 'fetch-to-node';
 import type { Context } from 'hono';
 import { z } from 'zod';
 
+import type { FactoryAccess } from '../access.js';
+import type { FactoryAuthUser } from '../auth.js';
 import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
 import { ensureFactorySourceSession, FactorySourceSessionResolutionError } from '../session/factory-session.js';
 import { auditActorProfile } from '../storage/domains/audit/base.js';
@@ -19,6 +22,8 @@ import { createFactoryTools } from '../tools/index.js';
 import type { FactoryToolDependencies, FactoryToolScope } from '../tools/index.js';
 import { cardFacts } from '../work-items/card-facts.js';
 import { matchesSearch, searchTerms } from '../work-items/search-terms.js';
+import { createFactoryContractTools } from './contract-tools.js';
+import type { FactoryContractToolsOptions, FactoryDispatch } from './contract-tools.js';
 import { propagateClientDisconnect } from './disconnect.js';
 import { factoryActivityEvent } from './events.js';
 import type { McpCaller, McpTokenVerifier } from './token.js';
@@ -204,7 +209,11 @@ function createSearchFetchTools(
 export function createFactoryMcpTools(
   scope: FactoryToolScope,
   deps: FactoryMcpRoutesDeps,
-  options: { persistedSession?: boolean; readOnly?: boolean } = {},
+  options: {
+    persistedSession?: boolean;
+    readOnly?: boolean;
+    api?: Omit<FactoryContractToolsOptions, 'factoryProjectId'>;
+  } = {},
 ): Record<string, Tool<any, any, any, any>> {
   const factoryTools = createFactoryTools({ scope, deps: deps.tools }) as Record<string, Tool<any, any, any, any>>;
   const tools: Record<string, Tool<any, any, any, any>> = {};
@@ -223,6 +232,11 @@ export function createFactoryMcpTools(
       continue;
     }
     if (annotations) tool.mcp = { ...tool.mcp, annotations };
+  }
+  if (options.api) {
+    const apiTools = createFactoryContractTools({ ...options.api, factoryProjectId: scope.factoryProjectId });
+    // A hand-written tool keeps its name.
+    for (const [name, tool] of Object.entries(apiTools)) tools[name] ??= tool;
   }
   return tools;
 }
@@ -257,6 +271,27 @@ function unauthorized(deps: FactoryMcpRoutesDeps, invalidToken: boolean): Respon
       'WWW-Authenticate': invalidToken ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`,
     },
   });
+}
+
+/** The role that gives a person `access` in the UI, so the API routes give the caller the same. */
+const ROLE_FOR_ACCESS: Record<FactoryAccess, string> = { read: 'viewer', write: 'member', admin: 'admin' };
+
+/** How the API tools reach the Factory's routes: as `caller`, through `app`. */
+function apiToolsFor(
+  caller: McpCaller,
+  orgId: string,
+  app: { fetch: FactoryDispatch },
+  origin: string,
+): Omit<FactoryContractToolsOptions, 'factoryProjectId'> {
+  const access = caller.access ?? 'write';
+  const user: FactoryAuthUser = {
+    id: caller.userId,
+    ...caller.profile,
+    organizationId: orgId,
+    organizationMembershipIds: [orgId],
+    organizationRoles: { [orgId]: [ROLE_FOR_ACCESS[access]] },
+  };
+  return { access, user, origin, dispatch: request => Promise.resolve(app.fetch(request)) };
 }
 
 async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Response> {
@@ -303,6 +338,8 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     interactive: true,
     ...(actorProfile ? { actorProfile } : {}),
   };
+  // The Factory's own server, to run its API routes as this caller.
+  const app = (c.get('mastra') as Mastra | undefined)?.getServerApp<{ fetch: FactoryDispatch }>();
 
   const server = new MCPServer({
     id: `factory-${factoryProjectId}`,
@@ -312,7 +349,11 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     instructions: FACTORY_MCP_INSTRUCTIONS,
     // VS Code and Cursor still open with 2025-era `initialize`; serve them statelessly.
     legacy: 'stateless',
-    tools: createFactoryMcpTools(scope, deps, { persistedSession: persisted, readOnly: tenant.access === 'read' }),
+    tools: createFactoryMcpTools(scope, deps, {
+      persistedSession: persisted,
+      readOnly: tenant.access === 'read',
+      ...(app ? { api: apiToolsFor(tenant, tenant.orgId, app, new URL(c.req.url).origin) } : {}),
+    }),
     events: {
       'factory.activity': factoryActivityEvent({
         orgId: tenant.orgId,

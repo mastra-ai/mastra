@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import { MastraAuthStudio } from '@mastra/auth-studio';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import type { MessageAuthor } from '@mastra/core/agent-controller';
@@ -511,6 +513,29 @@ async function withPersonalOrgsOwned(provider: MastraAuthWorkos, user: FactoryAu
   user.organizationRoles = Object.fromEntries(entries);
 }
 
+/** Callers of requests the Factory is making on their behalf, by the one-time key the request carries. */
+const callersOnBehalf = new Map<string, FactoryAuthUser>();
+const ON_BEHALF_HEADER = 'x-mastra-factory-on-behalf-of';
+
+/**
+ * Make a request into the Factory's own server as `user`, a caller it already
+ * authenticated: `send` gets headers naming them by a random key that lives
+ * only until it settles, so nothing from outside can claim it. The gate still
+ * applies its access checks, so `user` gets exactly what they would in the UI.
+ */
+export async function requestOnBehalfOf<T>(
+  user: FactoryAuthUser,
+  send: (headers: Record<string, string>) => Promise<T>,
+): Promise<T> {
+  const key = randomBytes(32).toString('base64url');
+  callersOnBehalf.set(key, user);
+  try {
+    return await send({ [ON_BEHALF_HEADER]: key });
+  } finally {
+    callersOnBehalf.delete(key);
+  }
+}
+
 /**
  * Resolve the authenticated user for a request via the provider. Never throws:
  * ordinary invalid/expired sessions, MCP access tokens and tokens for other
@@ -522,6 +547,12 @@ async function authenticateRequest(
   raw: Request,
   options: FactoryAuthOptions,
 ): Promise<FactoryAuthUser | null> {
+  const onBehalfKey = raw.headers.get(ON_BEHALF_HEADER);
+  if (onBehalfKey !== null) {
+    const user = callersOnBehalf.get(onBehalfKey);
+    // A copy: the gate settles the org on the user it gets.
+    return user ? structuredClone(user) : null;
+  }
   const aud = bearerAudience(token);
   const { mcpResources, refuseAudienceBoundTokens } = options;
   if (mcpResources?.some(resource => aud === resource || (Array.isArray(aud) && aud.includes(resource)))) {

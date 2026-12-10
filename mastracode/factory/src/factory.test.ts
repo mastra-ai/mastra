@@ -3245,6 +3245,103 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
+  it("offers MCP callers the Factory's API as tools, run as them with the access they have in the UI", async () => {
+    const users: Record<string, object> = {
+      admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+    };
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({ authenticateToken: vi.fn(async (token: string) => users[token] ?? null) }),
+      publicUrl: 'https://factory.example.com',
+      mcp: { authorizationServers: ['https://auth.example.com'] },
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const created = await app.request('http://localhost/web/factory/projects', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Acme' }),
+    });
+    expect(created.status).toBe(201);
+
+    const rpc = async (token: string, method: string, params: { name?: string; arguments?: object } = {}) => {
+      const response = await app.request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Mcp-Protocol-Version': '2026-07-28',
+          'Mcp-Method': method,
+          ...('name' in params ? { 'Mcp-Name': String(params.name) } : {}),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method,
+          params: {
+            ...params,
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1.0.0' },
+              'io.modelcontextprotocol/clientCapabilities': {},
+            },
+          },
+        }),
+      });
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      const json = text.startsWith('{')
+        ? text
+        : text
+            .split('\n')
+            .find(line => line.startsWith('data:'))!
+            .slice(5);
+      return JSON.parse(json).result;
+    };
+    const toolNames = async (token: string) =>
+      ((await rpc(token, 'tools/list')).tools as Array<{ name: string }>).map(tool => tool.name);
+    const callTool = async (token: string, name: string, args: object = {}) => {
+      const result = await rpc(token, 'tools/call', { name, arguments: args });
+      return { isError: result.isError === true, text: result.content?.[0]?.text as string };
+    };
+
+    // Each caller is offered what the routes would let them do.
+    const viewerTools = await toolNames('viewer');
+    expect(viewerTools).toEqual(expect.arrayContaining(['factory_board_catalog', 'factory_intake_route_list']));
+    expect(viewerTools).not.toContain('factory_board_create');
+    const memberTools = await toolNames('member');
+    expect(memberTools).toEqual(expect.arrayContaining(['factory_board_create', 'factory_decision_approve']));
+    expect(memberTools).not.toContain('factory_project_update');
+    expect(await toolNames('admin')).toContain('factory_project_update');
+
+    // A lookup answers what the route does, for the project the endpoint serves.
+    const catalog = await callTool('viewer', 'factory_board_catalog');
+    expect(catalog.isError).toBe(false);
+    expect(JSON.parse(catalog.text).boards).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'work' })]));
+
+    // The route's own checks still hold: changing a board is for admins.
+    const refused = await callTool('member', 'factory_board_reset', {
+      boardKey: 'work',
+      body: { expectedRevision: 1 },
+    });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('403');
+
+    // Nothing from outside can claim to be a caller the MCP endpoint let in.
+    expect((await app.request('http://localhost/web/factory/projects')).status).toBe(401);
+    const forged = await app.request('http://localhost/web/factory/projects', {
+      headers: { Authorization: 'Bearer admin', 'X-Mastra-Factory-On-Behalf-Of': 'guess' },
+    });
+    expect(forged.status).toBe(401);
+  });
+
   it('holds read-only callers to their access on routes the gate never sees', async () => {
     const users: Record<string, object> = {
       viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
