@@ -11,9 +11,10 @@
     "z-ai-glm-5-3-flash"
   ],
   "reasoning": {
-    "qwen3-235b:web": [
+    "z-ai-glm-5-3-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4-flash:web": [
@@ -31,10 +32,9 @@
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "z-ai-glm-5-3-flash": [
+    "qwen3-235b:web": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       }
     ]
   }
