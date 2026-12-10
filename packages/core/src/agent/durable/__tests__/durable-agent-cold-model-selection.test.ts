@@ -20,6 +20,7 @@ import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
+import type { Processor } from '../../../processors';
 import { InMemoryStore } from '../../../storage/mock';
 import { createTool, webSearchTool } from '../../../tools';
 import { LocalFilesystem, Workspace } from '../../../workspace';
@@ -46,12 +47,23 @@ function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 
 
 type Gate = { at: 'model' | 'tool' | 'none'; entered: () => void; released: Promise<void> };
 
-/** The first call of the run asks for the tool; every later call answers. Each call records `label`. */
-function scriptedModel(calls: string[], label: string, gate: Gate, host: string, provider?: string) {
+/**
+ * The first call of the run asks for the tool; every later call answers. Each call records `label`, and
+ * its prompt in `prompts` when given.
+ */
+function scriptedModel(
+  calls: string[],
+  label: string,
+  gate: Gate,
+  host: string,
+  provider?: string,
+  prompts?: string[],
+) {
   return new MockLanguageModelV2({
     ...(provider ? { provider } : {}),
-    doStream: async () => {
+    doStream: async ({ prompt }) => {
       calls.push(label);
+      prompts?.push(JSON.stringify(prompt));
       if (calls.length === 1) {
         if (gate.at === 'model' && host === 'A') {
           gate.entered();
@@ -81,12 +93,21 @@ afterEach(async () => {
  * @param modelList - The model function returns a one-entry list with a fixed id instead of a model
  * @param webSearch - The tools include the web search tool, which tool assembly builds for the
  * model's provider: OpenAI's for the primary model, Anthropic's for the routed one
+ * @param routedInstruction - The agent's input processors add an instruction to every prompt only when
+ * the request context holds the route the tools function writes
+ * @param callOutputProcessors - The call replaces the output processors, so cold tool steps rebuild no
+ * processors and a model step after them resolves the input processors when it completes their build
  * @returns The model calls (`host:model`), the memory and workspace each tool call received
  * (`host:memory`, `host:workspace`), the route each workspace resolution saw (`host:route`), the
- * web search tool each tool assembly built (`host:tool id`), and the hosts of the `tools` function's calls
+ * web search tool each tool assembly built (`host:tool id`), the hosts of the `tools` function's calls,
+ * and each model call's prompt
  */
-async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = false } = {}) {
+async function routedRun(
+  gateAt: Gate['at'],
+  { modelList = false, webSearch = false, routedInstruction = false, callOutputProcessors = false } = {},
+) {
   const calls: string[] = [];
+  const prompts: string[] = [];
   const webSearchBuilt: string[] = [];
   const toolsCalls: string[] = [];
   const toolMemory: string[] = [];
@@ -105,8 +126,8 @@ async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = fa
 
   const instance = (host: string) => {
     const models = {
-      primary: scriptedModel(calls, `${host}:primary`, gate, host, webSearch ? 'openai' : undefined),
-      routed: scriptedModel(calls, `${host}:routed`, gate, host, webSearch ? 'anthropic' : undefined),
+      primary: scriptedModel(calls, `${host}:primary`, gate, host, webSearch ? 'openai' : undefined, prompts),
+      routed: scriptedModel(calls, `${host}:routed`, gate, host, webSearch ? 'anthropic' : undefined, prompts),
     };
     const memories = { primary: new MockMemory({ storage }), routed: new MockMemory({ storage }) };
     const workspaces = {
@@ -120,10 +141,19 @@ async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = fa
       }),
     };
     const routed = (requestContext: { get: (key: string) => unknown }) => requestContext.get('route') === 'from-tools';
+    const instruction: Processor = {
+      id: 'routed-instruction',
+      processInputStep: async ({ systemMessages }) => ({
+        systemMessages: [...systemMessages, { role: 'system', content: ROUTED_INSTRUCTION }],
+      }),
+    };
     const agent = new Agent({
       id: 'cold-route-agent',
       name: 'Cold Route Agent',
       instructions: 'Answer.',
+      ...(routedInstruction
+        ? { inputProcessors: ({ requestContext }) => (routed(requestContext) ? [instruction] : []) }
+        : {}),
       model: ({ requestContext }) => {
         const model = routed(requestContext) ? models.routed : models.primary;
         return modelList ? [{ id: 'main', model }] : model;
@@ -179,6 +209,9 @@ async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = fa
     runId,
     maxSteps: 3,
     memory: { thread: 'thread-1', resource: 'user-1' },
+    ...(callOutputProcessors
+      ? { outputProcessors: [{ id: 'pass-through', processOutputResult: ({ messages }) => messages }] }
+      : {}),
   });
   const read = output.getFullOutput();
   if (gateAt !== 'none') {
@@ -191,8 +224,10 @@ async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = fa
   }
   const full = await read;
   expect(full.text).toBe('It is Paris.');
-  return { calls, toolMemory, toolWorkspace, workspaceResolutions, webSearchBuilt, toolsCalls };
+  return { calls, toolMemory, toolWorkspace, workspaceResolutions, webSearchBuilt, toolsCalls, prompts };
 }
+
+const ROUTED_INSTRUCTION = 'Answer in the routed mode.';
 
 describe('a cold rebuild of an agent whose tools function writes the model, memory and workspace route', () => {
   // The reference: one instance runs every step. The model, memory and workspace are resolved before
@@ -246,6 +281,26 @@ describe('a cold rebuild of an agent whose tools function writes the model, memo
       // Preparation on A, then B's tool step; B's model step assembles nothing.
       expect(webSearchBuilt).toEqual(['A:openai.web_search', 'B:openai.web_search']);
       expect(toolsCalls).toEqual(['A', 'B']);
+    },
+    30_000,
+  );
+
+  // Preparation resolves the input processors before the tools function writes the route, so the run
+  // starts without the instruction. With the call's own output processors a cold tool step rebuilds no
+  // processors, and B's model step resolves the input processors when it completes that build. It must
+  // resolve them on the run's saved context, as preparation did, not on the context the tools function
+  // wrote to: the run keeps the input processors it started with.
+  it.each([
+    { where: 'on one instance', gateAt: 'none' as const },
+    { where: 'when a model step completes a cold tool step’s build', gateAt: 'model' as const },
+  ])(
+    'resolves the input processors on the run’s saved context, not the one the tools function wrote ($where)',
+    async ({ gateAt }) => {
+      const { prompts, toolsCalls } = await routedRun(gateAt, { routedInstruction: true, callOutputProcessors: true });
+      expect(prompts).toHaveLength(2);
+      for (const prompt of prompts) expect(prompt).not.toContain(ROUTED_INSTRUCTION);
+      // Completion, not a full rebuild: B ran the tools function once, for its tool step.
+      expect(toolsCalls).toEqual(gateAt === 'model' ? ['A', 'B'] : ['A']);
     },
     30_000,
   );
