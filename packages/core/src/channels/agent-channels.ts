@@ -1381,6 +1381,7 @@ export class AgentChannels {
         new ChannelReplyModeProcessor({
           resolveRender: (requestContext, state) => this.resolveRunRender(requestContext, state),
           adapter: platform => this.adapterConfigs[platform],
+          memoryStore: async () => this.getMastra()?.getStorage()?.getStore('memory'),
         }),
       );
     }

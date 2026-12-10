@@ -316,7 +316,10 @@ describe('reply_in_thread run again for the same call', () => {
     const tool = await replyTool(requestContext);
 
     await expect(tool.execute({ text: 'On it.' }, call('call-1'))).rejects.toThrow('rate_limited');
-    expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({ mastra__channelReplies: [] });
+    expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
+      mastra__channelReplies: [],
+      mastra__channelReplyClock: expect.any(Object),
+    });
     await tool.execute({ text: 'On it.' }, call('call-1'));
 
     expect(post).toHaveBeenCalledTimes(2);
@@ -399,7 +402,31 @@ describe('reply_in_thread run again for the same call', () => {
     expect(post).toHaveBeenCalledTimes(3);
     expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
       mastra__channelReplies: ['run-1:call-1', 'run-1:call-2', 'run-2:call-1'],
+      mastra__channelReplyClock: expect.any(Object),
     });
+  });
+
+  // COR-1739: the reply reminder reads this clock on every worker of the run.
+  it('restarts the reply reminder clock for a new reply, and not for a retry of one that posted', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+      const { call, memory } = await sharedThread();
+      const { requestContext } = channelRun({ streaming: false });
+      const tool = await replyTool(requestContext);
+      const clock = async () =>
+        (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplyClock;
+
+      await tool.execute({ text: 'On it.' }, call('call-1'));
+      const posted = Date.now();
+      expect(await clock()).toEqual({ runId: 'run-1', quietSince: posted });
+
+      vi.setSystemTime(posted + 60_000);
+      await tool.execute({ text: 'On it.' }, call('call-1'));
+      expect(await clock()).toEqual({ runId: 'run-1', quietSince: posted });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('deletes the streamed preview of a call an earlier attempt already posted', async () => {
@@ -524,7 +551,7 @@ describe('reply_in_thread run again for the same call', () => {
       await finishRun(processor, first.requestContext, [
         [called('call-1', REPLY_TOOL_NAME, { text: 'On it.' }), returned('call-1', REPLY_TOOL_NAME, { posted: true })],
       ]);
-      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
+      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toMatchObject({
         mastra__channelReplies: [],
         mastra__channelThreadLinked: 'run-1:call-1',
       });

@@ -138,6 +138,9 @@ const REPLIES_KEY = 'mastra__channelReplies';
  * thread's life, as a thread is new once; outside `REPLIES_KEY`, which drops old calls.
  */
 const LINK_KEY = 'mastra__channelThreadLinked';
+/** Thread metadata: when the current run's silence started (run start, last reply, or last reminder). */
+export const REPLY_CLOCK_KEY = 'mastra__channelReplyClock';
+export type ReplyClock = { runId: string; quietSince: number };
 const KEPT_REPLIES = 100;
 const RELEASE_ATTEMPTS = 3;
 
@@ -205,7 +208,12 @@ async function claimReply(
         taken = keys.includes(key);
         linked = !taken && !!url && !latest.metadata?.[LINK_KEY];
         if (taken) return undefined;
-        return { [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES), ...(linked ? { [LINK_KEY]: key } : {}) };
+        return {
+          [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES),
+          ...(linked ? { [LINK_KEY]: key } : {}),
+          // Restarts the reply reminder on every process of the run.
+          ...(runId ? { [REPLY_CLOCK_KEY]: { runId, quietSince: Date.now() } satisfies ReplyClock } : {}),
+        };
       },
     });
     if (!thread) return undefined;
