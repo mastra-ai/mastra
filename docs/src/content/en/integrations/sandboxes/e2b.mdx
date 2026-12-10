@@ -52,7 +52,8 @@ const agent = new Agent({
   {
     name: 'timeout',
     type: 'number',
-    description: "How long E2B keeps the sandbox's VM alive, in milliseconds. It doesn't limit commands: pass `timeout` per command for that.",
+    description:
+      "How long E2B keeps the sandbox's VM alive, in milliseconds. It doesn't limit commands: pass `timeout` per command for that.",
     isOptional: true,
     defaultValue: '300000 (5 minutes)',
   },
