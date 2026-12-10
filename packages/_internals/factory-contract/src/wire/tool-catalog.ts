@@ -29,8 +29,9 @@ const sourceControl = (id: string, label: string, description: string) =>
 const factory = (id: string, label: string, description: string) => tool('factory', id, label, description);
 
 /**
- * Factory's own session tools a phase can grant. The tools that end a phase (`factory_report_outcome`,
- * `factory_self_review`) aren't here: a phase's exit tool decides those, not its grants.
+ * Factory's own session tools a phase can grant. The tools that move a card or end a phase
+ * (`factory_transition_work_item`, `factory_report_outcome`, `factory_self_review`) aren't here: every phase
+ * keeps them, and a phase's exit tool decides the ones that end it.
  */
 export const FACTORY_SESSION_TOOLS: readonly FactoryCatalogTool[] = [
   sourceControl('source_control_push_branch', 'Pushes branches', "Push the session's branch."),
@@ -100,7 +101,6 @@ export const FACTORY_SESSION_TOOLS: readonly FactoryCatalogTool[] = [
   factory('factory_list_attention', 'Lists what needs attention', 'List the cards and runs that need a person.'),
   factory('factory_create_work_item', 'Creates cards', 'Create a card.'),
   factory('factory_update_work_item', 'Edits cards', "Edit a card's title, description, repository or parent."),
-  factory('factory_transition_work_item', 'Moves cards', 'Move a card to another phase.'),
   factory('factory_subscribe_work_item', 'Follows cards', 'Follow a card from this session.'),
   factory('factory_unsubscribe_work_item', 'Unfollows cards', 'Stop following a card.'),
   factory('factory_retry_decision', 'Retries runs', 'Retry a Factory run that failed.'),

@@ -66,6 +66,8 @@ describe('phase tools on a board definition', () => {
 
   it.each([
     ['a tool phases never grant', { tools: ['factory_record_review_verdict'] }, 'is not a tool a phase grants'],
+    ['the tool that moves cards', { tools: ['factory_transition_work_item'] }, 'moves cards, so every phase keeps it'],
+    ['an exit tool', { tools: ['factory_self_review'] }, 'moves cards, so every phase keeps it'],
     [
       'an approved outcome the phase does not report',
       { exitTool: { id: OPEN, approved: 'approve' } },

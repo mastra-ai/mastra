@@ -19,4 +19,4 @@ defineBoard({
 
 `GET /web/factory/tools` lists every tool Factory's sessions get, grouped as `source_control`, `factory`, `custom` or `connect`, so the phase editor and **Settings → Tools** can offer them.
 
-**Breaking:** `FACTORY_PHASE_TOOLS` and the `FactoryPhaseTool` type are removed. A phase's `tools` is now a list of tool ids. A board that lists the same id twice no longer loads. Granting a tool to one phase takes it from every other phase of that board, so grant a tool only where you mean to restrict it.
+**Breaking:** `FACTORY_PHASE_TOOLS` and the `FactoryPhaseTool` type are removed. A phase's `tools` is now a list of tool ids. A board that lists the same id twice, or grants `factory_transition_work_item`, `factory_report_outcome` or `factory_self_review`, no longer loads. Granting a tool to one phase takes it from every other phase of that board, so grant a tool only where you mean to restrict it.

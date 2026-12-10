@@ -347,11 +347,19 @@ export const RETIRED_PHASE_TOOLS: ReadonlySet<string> = new Set([
   'factory_review_source',
 ]);
 
+/** Tools that move a card or end its phase: granting one would leave every other phase unable to move cards. */
+const UNGRANTABLE_TOOLS: ReadonlySet<string> = new Set([...MOVE_TOOLS, 'factory_self_review']);
+
 function resolvePhaseTools(label: string, value: unknown): readonly string[] | undefined {
   if (value === undefined) return undefined;
   const retired = Array.isArray(value) ? value.find(tool => RETIRED_PHASE_TOOLS.has(tool)) : undefined;
   if (retired)
     throw new BoardDefinitionError(`${label} tools: ${retired} is not a tool a phase grants; it was retired.`);
+  const moving = Array.isArray(value) ? value.find(tool => UNGRANTABLE_TOOLS.has(tool)) : undefined;
+  if (moving)
+    throw new BoardDefinitionError(
+      `${label} tools: ${moving} moves cards, so every phase keeps it; set it as the phase's exitTool to end the phase with it.`,
+    );
   const parsed = phaseToolsSchema.safeParse(value);
   if (!parsed.success) {
     throw new BoardDefinitionError(

@@ -17,11 +17,11 @@ const scope: FactoryToolScope = {
 };
 
 describe('the built-in tool catalog', () => {
-  it('lists every Factory tool a person’s session gets, and no other', () => {
+  it('lists every Factory tool a person’s session gets except the one that moves cards, and no other', () => {
     const built = Object.keys({
       ...createFactoryTools({ scope, deps: {} as never }),
       ...createFactorySandboxTools(scope, {} as never),
-    });
+    }).filter(id => id !== 'factory_transition_work_item');
     const listed = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'factory').map(tool => tool.id);
     expect(built.sort()).toEqual([...listed].sort());
   });
