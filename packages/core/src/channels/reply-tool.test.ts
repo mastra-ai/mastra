@@ -1023,6 +1023,25 @@ describe('streaming reply_in_thread into the thread', () => {
       expect(thread.post).toHaveBeenCalledTimes(1);
     });
 
+    it('stops waiting to delete a preview Slack holds open when the run is cancelled, and deletes it once Slack answers', async () => {
+      const thread = streamingThread();
+      const remove = vi.fn(async () => {});
+      let answer!: () => void;
+      const step = await modelStep({ thread });
+      await step.toolStep('c1', { text: 'On it.' });
+      thread.post.mockImplementationOnce(() => new Promise(resolve => (answer = () => resolve({ delete: remove }))));
+
+      // The model step runs again and writes the call an earlier attempt already posted.
+      const called = step.write('c1', { text: 'On it.' });
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      step.abort();
+      await called;
+      expect(remove).not.toHaveBeenCalled();
+      answer();
+
+      await vi.waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+    });
+
     it('ends only the first reply of a new thread with the session link', async () => {
       const buildLink = vi.fn(() => SESSION_URL);
       const step = await modelStep({ newThread: true, replyLink: { label: 'Open session ↗', link: buildLink } });

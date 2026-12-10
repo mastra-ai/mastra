@@ -688,10 +688,15 @@ async function finishReply(
   abortSignal: AbortSignal | undefined,
 ): Promise<void> {
   let claim: ReplyClaim;
+  // Deleting waits for Slack to settle the post. A cancelled run stops waiting; the post is
+  // still deleted once it settles.
+  const discard = async (): Promise<void> => {
+    await untilAborted(reply.stream.discard(), abortSignal);
+  };
   try {
     // The tool's own validation, so both sides agree on what it repairs (such as `"final": null`).
     const input = validateToolInput(toStandardSchema(replyInput), args, REPLY_TOOL_NAME);
-    if (input.error) return await reply.stream.discard();
+    if (input.error) return await discard();
     // The ids the call is recorded under: a durable model step may have them only from its message list.
     const url = sessionLink(requestContext, reply.link, { threadId: reply.threadId, resourceId: reply.resourceId });
     claim = await recordReply(
@@ -701,7 +706,7 @@ async function finishReply(
       url,
     );
     // Finishing a post the tool can't find recorded would have it post the reply again.
-    if (!claim || claim === 'taken') return await reply.stream.discard();
+    if (!claim || claim === 'taken') return await discard();
     const suffix = claim.linked ? `\n\n[${reply.link?.label ?? DEFAULT_LINK_LABEL}](${url})` : '';
     // A cancelled run keeps the claim: the post may still land, and the call won't run.
     const finished = await untilAborted(reply.stream.finish(input.data.text, suffix), abortSignal);
@@ -711,7 +716,7 @@ async function finishReply(
     else if (finished && claim.linked) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
   } catch (error) {
     if (claim && claim !== 'taken') await claim.release();
-    await reply.stream.discard();
+    await discard();
     // A fenced-out worker no longer owns the run; another one does and will post.
     if (error instanceof RunFenceConflictError) throw error;
     // A throw here would fail the whole model step.
