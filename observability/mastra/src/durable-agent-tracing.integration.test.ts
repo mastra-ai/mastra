@@ -29,6 +29,7 @@ import { createTool } from '@mastra/core/tools';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod';
 import { Observability } from './default';
+import { waitForEndedSpans } from './ended-spans.test-utils';
 import { TestExporter } from './exporters';
 
 function textModel(text: string) {
@@ -1211,6 +1212,30 @@ describe.each([false, true])(
 
     const restoreSpans = () =>
       testExporter.getSpansByType(SpanType.GENERIC).filter(span => span.name === 'agent:restore-runtime') as any[];
+    /**
+     * Whether a workspace resolver call is the rebuild's own direct lookup, not one made during tool
+     * assembly or by a processor. The rebuild calls `getWorkspace` itself, and the resolver runs in the
+     * same synchronous call, so the frame right after `Agent.getWorkspace` is in `resolve-runtime`.
+     * Looking for `convertTools` anywhere in the stack missed lookups that tool assembly makes after an
+     * await, whose stack no longer shows it.
+     */
+    const isRebuildWorkspaceLookup = () => {
+      const frames = new Error().stack?.split('\n') ?? [];
+      const getter = frames.findIndex(frame => frame.includes('Agent.getWorkspace'));
+      return getter >= 0 && /resolve-runtime\.ts/.test(frames[getter + 1] ?? '');
+    };
+    /**
+     * Waits until `rebuilds` restore spans and `agentRuns` agent spans have their end events, and no span
+     * the exporter has seen start is still without one. Failure metadata and phases arrive only with the
+     * end event, and each Mastra instance exports through its own observability instance, so a worker's
+     * rebuild span can arrive after the agent span the API instance ends.
+     */
+    const waitForRunEnded = (rebuilds: number, agentRuns = 1) =>
+      waitForEndedSpans(
+        testExporter,
+        () => restoreSpans().length >= rebuilds && testExporter.getSpansByType(SpanType.AGENT_RUN).length >= agentRuns,
+        `${rebuilds} ended restore span(s) and ${agentRuns} ended agent span(s)`,
+      );
 
     it('evented agent: each cold step records its rebuild under the agent span, a warm step none', async () => {
       const model = toolThenTextModel('get_weather', { city: 'Paris' }, 'Sunny.', 2);
@@ -1256,7 +1281,8 @@ describe.each([false, true])(
 
       const output = await api.getAgent('weather').stream('weather?', { maxSteps: 5 });
       expect(await output.text).toBe('Sunny.');
-      await settle(testExporter);
+      // Each rebuild's tool assembly is counted as it runs, before its span ends.
+      await waitForRunEnded(rebuildsOn.length);
 
       const [agentRun] = testExporter.getSpansByType(SpanType.AGENT_RUN) as any[];
       const restores = restoreSpans();
@@ -1369,7 +1395,7 @@ describe.each([false, true])(
           model: [{ id: 'primary', model: textModel('Hello.') as any }],
           workspace: () => {
             // The tool build's own lookup succeeds, so the failure lands on the rebuild's `workspace` phase.
-            if (host !== 'api' && !new Error().stack?.includes('convertTools')) {
+            if (host !== 'api' && isRebuildWorkspaceLookup()) {
               failedLookups++;
               throw new Error('workspace unreachable');
             }
@@ -1382,7 +1408,8 @@ describe.each([false, true])(
 
         const output = await api.getAgent('weather').stream('hi', { maxSteps: 1 });
         const text = await output.text.catch(() => undefined);
-        await settle(testExporter);
+        // The model step's rebuild, and after a recovered failure the finish step's.
+        await waitForRunEnded(swallowed ? 2 : 1);
 
         // The model step rebuilds; after a recovered failure the finish step rebuilds again for what it lacks.
         const callers = restoreSpans().map(span => span.attributes?.caller);
@@ -1433,7 +1460,7 @@ describe.each([false, true])(
                 model: textModel('Hello.') as any,
                 tools: { get_weather: weatherTool },
                 workspace: () => {
-                  if (!new Error().stack?.includes('convertTools')) {
+                  if (isRebuildWorkspaceLookup()) {
                     failedLookups++;
                     throw new Error('workspace unreachable');
                   }
@@ -1468,7 +1495,7 @@ describe.each([false, true])(
       if (swallowed) await expect(rebuild).resolves.toBeUndefined();
       else await expect(rebuild).rejects.toThrow('Failed to rebuild processor pipeline');
       agentRun.end();
-      await settle(testExporter);
+      await waitForRunEnded(1);
 
       const [restore] = restoreSpans();
       expect(restoreSpans()).toHaveLength(1);
@@ -1527,7 +1554,13 @@ describe.each([false, true])(
       });
       await (rebuilt!.tools.get_weather as any).execute({ city: 'Paris' }, { toolCallId: 'call-1', messages: [] });
       agentRun.end();
-      await settle(testExporter);
+      await waitForEndedSpans(
+        testExporter,
+        () =>
+          testExporter.getSpansByType(SpanType.AGENT_RUN).length === 1 &&
+          testExporter.getSpansByType(SpanType.TOOL_CALL).length === 1,
+        'the ended agent span and tool call',
+      );
 
       const [restore] = restoreSpans();
       const [toolCall] = testExporter.getSpansByType(SpanType.TOOL_CALL) as any[];
@@ -1586,7 +1619,15 @@ describe.each([false, true])(
       }
       const resumed = await agent.approveToolCall({ runId: first.runId });
       expect(await resumed.text).toBe('Sunny.');
-      await settle(testExporter);
+      // The worker exports through its own observability instance, so its spans can arrive after the
+      // agent spans: wait for the segment rebuild itself and both agent spans.
+      await waitForEndedSpans(
+        testExporter,
+        () =>
+          restoreSpans().some(span => span.attributes?.reason === 'segment-changed') &&
+          testExporter.getSpansByType(SpanType.AGENT_RUN).length >= 2,
+        'an ended segment rebuild span and both ended agent spans',
+      );
 
       const segment = restoreSpans().filter(span => span.attributes?.reason === 'segment-changed');
       expect(segment.length).toBeGreaterThan(0);

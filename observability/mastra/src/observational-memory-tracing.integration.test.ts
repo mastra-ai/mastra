@@ -14,6 +14,7 @@ import { Memory } from '@mastra/memory';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Observability } from './default';
+import { waitForEndedSpans } from './ended-spans.test-utils';
 import { TestExporter } from './exporters';
 
 /** Each record read takes this long, so repeated record refreshes in one step are measurable. */
@@ -81,6 +82,17 @@ function observerModel() {
   });
 }
 
+/**
+ * Waits until the `om` agent's run span has ended and every span started so far has its end event. Each
+ * step's recall and saves end before the run does, and their phases arrive only with their end events.
+ */
+const waitForAgentRunEnded = (exporter: TestExporter) =>
+  waitForEndedSpans(
+    exporter,
+    () => exporter.getSpansByType(SpanType.AGENT_RUN).some(span => span.name === "agent run: 'om'"),
+    "the ended run of agent 'om' and the end of every memory span",
+  );
+
 const idOf = (span: any) => span.id ?? span.spanId;
 const byStart = (spans: any[]) => [...spans].sort((a, b) => +new Date(a.startTime) - +new Date(b.startTime));
 
@@ -142,7 +154,7 @@ describe.each(['default', 'evented'] as const)('observational memory spans (%s a
       maxSteps: 3,
     });
     expect(await output.text).toBe('Done.');
-    await new Promise(resolve => setTimeout(resolve, 200));
+    await waitForAgentRunEnded(exporter);
 
     const operations = exporter.getSpansByType(SpanType.MEMORY_OPERATION) as any[];
     const recalls = byStart(operations.filter(span => span.name === 'memory: recall'));
@@ -238,7 +250,7 @@ describe.each(['default', 'evented'] as const)('observational memory spans (%s a
       maxSteps: (options.toolCalls ?? 1) + 2,
     });
     const text = await output.text.catch(() => undefined);
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await waitForAgentRunEnded(exporter);
     const operations = exporter.getSpansByType(SpanType.MEMORY_OPERATION) as any[];
     return {
       text,
@@ -370,6 +382,11 @@ describe('memory: save on a failing write (real exporter)', () => {
         : memory.persistMessages([message], [], observabilityContext);
     await expect(save).rejects.toBe(storeError);
     parent.end();
+    await waitForEndedSpans(
+      exporter,
+      () => exporter.getSpansByType(SpanType.MEMORY_OPERATION).some(operation => operation.name === 'memory: save'),
+      'the ended `memory: save` span',
+    );
     await mastra.shutdown();
 
     const [span] = (exporter.getSpansByType(SpanType.MEMORY_OPERATION) as any[]).filter(
