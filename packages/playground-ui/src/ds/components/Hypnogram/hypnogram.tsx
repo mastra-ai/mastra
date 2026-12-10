@@ -113,23 +113,82 @@ export type HypnogramPlotProps = Omit<
   /**
    * What to show in a tooltip that follows the pointer, given where it is across the plot
    * (0 to 1, the scale segments use) and the segment under it, e.g. the exact time there.
+   * While the plot has keyboard focus it sits beside the active segment instead, at its start.
    */
   tooltip?: (at: number, segment: HypnogramSegment | undefined) => ReactNode;
 };
 
+/** Whether focus came from the keyboard, so a click doesn't leave a tooltip behind once the pointer goes. */
+function focusVisible(element: Element) {
+  try {
+    return element.matches(':focus-visible');
+  } catch {
+    return false;
+  }
+}
+
+type TooltipAnchor = { x: number; y: number; at: number; segment: HypnogramSegment | undefined };
+
+/**
+ * Where the tooltip sits: at the pointer while there is one, else, while keys step through the
+ * plot, beside the active segment, reading its start.
+ */
+function tooltipAnchor(
+  geometry: HypnogramGeometry,
+  width: number,
+  pointer: { x: number; y: number } | undefined,
+  keyed: string | undefined,
+): TooltipAnchor | undefined {
+  if (pointer) {
+    const segment = hypnogramSegmentAt(geometry.boxes, pointer.x);
+    return { ...pointer, at: hypnogramFraction(pointer.x, width), segment };
+  }
+  const box = keyed === undefined ? undefined : geometry.boxes.find(({ segment }) => segment.id === keyed);
+  if (!box) return undefined;
+  return { x: box.block.x + box.block.width / 2, y: box.cy, at: box.segment.start, segment: box.segment };
+}
+
 /** The lanes and segments. Other props land on the element around the SVG, e.g. a `role="slider"` with its keys. */
-export function HypnogramPlot({ onScrub, tooltip, className, ...props }: HypnogramPlotProps) {
+export function HypnogramPlot({
+  onScrub,
+  tooltip,
+  className,
+  onFocus,
+  onBlur,
+  onKeyDown,
+  onPointerDown,
+  ...props
+}: HypnogramPlotProps) {
   const { lanes, segments, active } = useHypnogram();
   const { ref, width } = usePlotWidth();
   const [pointer, setPointer] = useState<number>();
   const [pointerY, setPointerY] = useState(0);
+  const [keyboard, setKeyboard] = useState(false);
   const geometry = width > 0 ? hypnogramGeometry(lanes, segments, width) : undefined;
+  const hovered = pointer === undefined ? undefined : { x: pointer, y: pointerY };
+  const anchor = geometry && tooltipAnchor(geometry, width, hovered, keyboard ? active : undefined);
   return (
     <div
       ref={ref}
       {...props}
       className={cn('relative col-start-2 row-start-1 rounded-sm', className)}
       style={{ height: lanes.length * HYPNOGRAM_LANE_HEIGHT }}
+      onFocus={event => {
+        setKeyboard(focusVisible(event.currentTarget));
+        onFocus?.(event);
+      }}
+      onBlur={event => {
+        setKeyboard(false);
+        onBlur?.(event);
+      }}
+      onKeyDown={event => {
+        setKeyboard(true);
+        onKeyDown?.(event);
+      }}
+      onPointerDown={event => {
+        setKeyboard(false);
+        onPointerDown?.(event);
+      }}
       onPointerMove={event => {
         if (!geometry) return;
         const bounds = event.currentTarget.getBoundingClientRect();
@@ -144,17 +203,17 @@ export function HypnogramPlot({ onScrub, tooltip, className, ...props }: Hypnogr
       }}
     >
       {geometry ? <HypnogramSvg geometry={geometry} width={width} active={active} pointer={pointer} /> : null}
-      {geometry && pointer !== undefined && tooltip ? (
+      {anchor && tooltip ? (
         <ChartTooltip
           aria-hidden
           className={cn(
             // Beside the cursor line, on whichever side has room, so it never covers what the line points at.
             'pointer-events-none absolute z-10 -translate-y-1/2 whitespace-nowrap',
-            pointer > width / 2 ? '-translate-x-[calc(100%+0.5rem)]' : 'translate-x-2',
+            anchor.x > width / 2 ? '-translate-x-[calc(100%+0.5rem)]' : 'translate-x-2',
           )}
-          style={{ left: pointer, top: pointerY }}
+          style={{ left: anchor.x, top: anchor.y }}
         >
-          {tooltip(hypnogramFraction(pointer, width), hypnogramSegmentAt(geometry.boxes, pointer))}
+          {tooltip(anchor.at, anchor.segment)}
         </ChartTooltip>
       ) : null}
     </div>

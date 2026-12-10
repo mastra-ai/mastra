@@ -1,0 +1,55 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { MovesGraph } from './moves-graph';
+import type { MovesGraphEntry, MovesGraphPhase } from './moves-graph-model';
+import { useFixedChartSize } from '@/test/chart-size';
+
+const MINUTE = 60_000;
+const now = Date.parse('2026-12-04T14:00:00Z');
+const at = (minutesAgo: number) => new Date(now - minutesAgo * MINUTE).toISOString();
+
+const phases: MovesGraphPhase[] = [
+  { id: 'intake', name: 'Intake' },
+  { id: 'planning', name: 'Planning', working: true },
+];
+// Half an hour parked in Intake, then half an hour (and counting) with an agent in Planning.
+const history: MovesGraphEntry[] = [
+  { stage: 'intake', enteredAt: at(60), exitedAt: at(30) },
+  { stage: 'planning', enteredAt: at(30), exitedAt: null },
+];
+
+describe('MovesGraph', () => {
+  useFixedChartSize(400, 56);
+  afterEach(() => cleanup());
+
+  it('shows the chart alone, with no heading, readout or key around it', () => {
+    render(<MovesGraph history={history} phases={phases} now={now} />);
+
+    expect(screen.getByRole('slider', { name: 'Moves' })).toBeTruthy();
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(screen.queryByText(/^Since /)).toBeNull();
+    expect(screen.queryByText('Agent working')).toBeNull();
+    expect(screen.queryByText('Parked, no agent')).toBeNull();
+  });
+
+  it('names the hovered stay, how long it lasted and whether an agent worked it', () => {
+    render(<MovesGraph history={history} phases={phases} now={now} />);
+    const plot = screen.getByRole('slider', { name: 'Moves' });
+
+    fireEvent.pointerMove(plot, { clientX: 60, clientY: 14 });
+    const parked = screen.getByText('Parked, no agent').closest('[data-slot="chart-tooltip"]')?.textContent;
+    expect(parked).toContain('Intake');
+    expect(parked).toContain('30m');
+
+    fireEvent.pointerMove(plot, { clientX: 340, clientY: 42 });
+    const working = screen.getByText('Agent working').closest('[data-slot="chart-tooltip"]')?.textContent;
+    expect(working).toContain('Planning');
+    expect(working).toContain('30m so far');
+    expect(screen.queryByText('Parked, no agent')).toBeNull();
+
+    fireEvent.pointerLeave(plot);
+    expect(screen.queryByText('Agent working')).toBeNull();
+  });
+});
