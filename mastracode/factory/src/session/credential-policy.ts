@@ -31,8 +31,8 @@ export async function resolveFactoryCredentialTenant(
 /**
  * The request context values {@link resolveFactoryModelPolicy} decides from, declared so the SDK may
  * reuse a policy while they are unchanged. Keep in step with what it reads. Its other inputs are
- * rows (the session, its run binding, the project) that no context value reflects: a change to them
- * reaches a reused context after at most the SDK's 15 s reuse window.
+ * rows (the session, its run binding, the project) that no context value reflects: a change to them is
+ * seen by the next preparation of a context that starts 15 s or more after its last lookup.
  */
 export function factoryModelPolicyInputs(requestContext: RequestContext): readonly unknown[] {
   const principal = resolveAuthenticatedCredentialTenant(requestContext);

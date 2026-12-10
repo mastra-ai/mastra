@@ -2,7 +2,7 @@
 '@mastra/code-sdk': minor
 ---
 
-A host can now let the SDK reuse the tenant its credential resolver returned. Pass the new `policyInputs` option to `setCredentialStoreProvider`: a function that returns every request context value your resolver decides from. Preparing credentials again on the same request context within 15 seconds then reuses the resolved policy while those values, the signed-in user and organization, and the session, resource and thread are unchanged. Values your resolver reads from outside the request context, such as a database row, are not checked, so a change to them takes effect within 15 seconds. Each model call still checks the policy on its own copy of the context. When a policy is reused, the credential store's `reload()` is called so it can refresh stale cached credentials.
+A host can now let the SDK reuse the tenant its credential resolver returned. Pass the new `policyInputs` option to `setCredentialStoreProvider`: a function that returns every request context value your resolver decides from. Preparing credentials again on the same request context within 15 seconds then reuses the resolved policy while those values, the signed-in user and organization, and the session, resource and thread are unchanged. Values your resolver reads from outside the request context, such as a database row, are not checked, so a change to them is seen by the next preparation of that context that starts 15 seconds or more after its last lookup. Each model call still checks the policy on its own copy of the context. When a policy is reused, the credential store's `reload()` is called so it can refresh stale cached credentials.
 
 ```ts
 setCredentialStoreProvider(provider, resolveTenant, {
