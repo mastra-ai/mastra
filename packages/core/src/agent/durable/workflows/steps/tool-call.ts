@@ -2054,7 +2054,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             payload: { toolCallId, toolName, args, suspendPayload },
             metadata: undefined as Record<string, any> | undefined,
           },
-          { policy: toolPayloadTransform, tools: toolsForTransform, logger: logger as any },
+          {
+            policy: toolPayloadTransform,
+            // A recovered call can run a tool found in the Mastra-wide registry, which `toolsForTransform` lacks.
+            toolTransform: (tool as { transform?: any })?.transform,
+            tools: toolsForTransform,
+            logger: logger as any,
+          },
         );
         const display = getTransformedToolPayload(metadata, 'display', 'suspend');
         const transcript = getTransformedToolPayload(metadata, 'transcript', 'suspend');

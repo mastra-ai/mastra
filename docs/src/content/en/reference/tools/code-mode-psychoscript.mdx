@@ -370,7 +370,7 @@ interface CodeModeSuspendPayload {
 - `resumeSchema` is the JSON Schema of the resume data the nested tool expects. Absent for tools without a resume schema.
 - `toolCalls` are the nested calls so far, in the same shape as the result's `toolCalls`. The payload can reach the model, so the output of a tool with `toModelOutput` is what that function returns.
 
-Before `execute` pauses, the program's other running calls get up to 30 seconds to finish, and their results are saved in the checkpoint. Calls still running after that are stopped and run again on resume.
+Before `execute` pauses, the program's other running calls get up to 30 seconds to finish, and their results are saved in the checkpoint. Calls still running after that are sent an abort signal and run again on resume.
 
 Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `execute` call's `toolCallId`.
 

@@ -51,7 +51,12 @@ async function watchMainThread<T>(work: () => Promise<T>) {
  * process itself runs with `--max-old-space-size`, as CI does through `NODE_OPTIONS`, and a worker
  * can't be given its own value for that flag. The program then runs until its time limit stops it.
  */
-const stoppedByHeapLimit = expect.stringMatching(/^(MemoryLimitExceeded|TimeoutExceeded)$/);
+const heapLimitIgnored = /--max[-_]old[-_]space[-_]size/.test(
+  [process.env.NODE_OPTIONS ?? '', ...process.execArgv].join(' '),
+);
+const stoppedByHeapLimit = heapLimitIgnored
+  ? expect.stringMatching(/^(MemoryLimitExceeded|TimeoutExceeded)$/)
+  : 'MemoryLimitExceeded';
 
 describe('a program in a worker thread', () => {
   it('calls tools on the main thread and returns their results', async () => {
