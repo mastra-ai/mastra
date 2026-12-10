@@ -459,11 +459,16 @@ export class ChannelReplyStreamProcessor implements Processor {
       const render = await this.#resolveRender(requestContext);
       // A static adapter (`streaming: false`) posts each reply whole, so the tool does too.
       if (render?.textDisplay !== 'hidden' || !render.streaming?.enabled) return part;
+      // With tool authorization (FGA) the tool step checks `tools:execute` before it posts, so the
+      // reply's text must not show in the thread before then: the tool posts it whole. A run whose
+      // Mastra can't be reached may have it too, so it gets no preview either.
+      const mastra = agent?.getMastraInstance();
+      if (!mastra || mastra.getServer()?.fga) return part;
       args[part.payload.toolCallId] = '';
       const stream = openReplyStream(render);
       let recorded: Omit<FinishingReply, 'stream'> | undefined;
       try {
-        recorded = await this.#recordedHere(part.runId, requestContext, messageList, render, agent);
+        recorded = await this.#recordedHere(part.runId, requestContext, messageList, render);
       } catch (error) {
         // A throw here would fail the whole model step; the tool can still finish this post.
         render.logger?.warn('[channels] could not decide where to record a streamed reply; leaving it to the tool', {
@@ -533,14 +538,8 @@ export class ChannelReplyStreamProcessor implements Processor {
     requestContext: RequestContext,
     messageList: MessageList | undefined,
     render: ChatChannelRenderContext,
-    agent: ProcessOutputStreamArgs['agent'],
   ): Promise<Omit<FinishingReply, 'stream'> | undefined> {
     if (requestContext.get(AGENT_REPLY_TOOL_KEY) !== true || !runId) return undefined;
-    // With tool authorization (FGA) the tool step checks `tools:execute` before it posts, and a reply
-    // finished here could not be taken back on a denial. A run whose Mastra can't be reached may
-    // have it too, so the tool posts then as well.
-    const mastra = agent?.getMastraInstance();
-    if (!mastra || mastra.getServer()?.fga) return undefined;
     const memoryStore = await this.#memoryStore().catch(() => undefined);
     if (!memoryStore) return undefined;
     const memory = parseMemoryRequestContext(requestContext);

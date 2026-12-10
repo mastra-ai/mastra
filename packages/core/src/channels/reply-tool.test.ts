@@ -66,6 +66,15 @@ function channelRun({
   return { requestContext, post };
 }
 
+/** The agent a run belongs to, registered on a Mastra, as every engine hands it to output processors. */
+function runAgent(fga?: IFGAProvider) {
+  const agent = new Agent({ id: 'agent', name: 'Agent', instructions: 'Reply.', model: 'openai/gpt-4o-mini' });
+  new Mastra({ agents: { agent }, logger: false, ...(fga ? { server: { fga } } : {}) });
+  return agent;
+}
+
+const channelAgent = runAgent();
+
 async function replyTool(requestContext: RequestContext): Promise<ReplyTool> {
   const tool = createChannelReplyTool(requestContext, { link, resolveRender: stashed })[REPLY_TOOL_NAME];
   expect(tool).toBeDefined();
@@ -437,6 +446,7 @@ describe('reply_in_thread run again for the same call', () => {
         streamParts: [],
         state,
         requestContext: retry.requestContext,
+        agent: channelAgent,
         abort: (() => {
           throw new Error('abort');
         }) as never,
@@ -648,7 +658,8 @@ describe('streaming reply_in_thread into the thread', () => {
   ) {
     const processor = new ChannelReplyStreamProcessor(options.resolveRender ?? stashed);
     const state: Record<string, unknown> = {};
-    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+    const run = (part: unknown) =>
+      processor.processOutputStream({ part, state, requestContext, agent: channelAgent } as any);
     await run(chunk('tool-call-input-streaming-start', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME }));
     for (const delta of argsDeltas) {
       await run(chunk('tool-call-delta', { toolCallId: 'call-1', argsTextDelta: delta }));
@@ -743,7 +754,8 @@ describe('streaming reply_in_thread into the thread', () => {
     const { requestContext } = channelRun({ post: thread.post });
     const processor = new ChannelReplyStreamProcessor(stashed, () => true);
     const state: Record<string, unknown> = {};
-    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+    const run = (part: unknown) =>
+      processor.processOutputStream({ part, state, requestContext, agent: channelAgent } as any);
 
     await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
     await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"Partial' }));
@@ -765,7 +777,8 @@ describe('streaming reply_in_thread into the thread', () => {
     const { requestContext } = channelRun({ post: thread.post });
     const processor = new ChannelReplyStreamProcessor(stashed, () => true);
     const state: Record<string, unknown> = {};
-    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+    const run = (part: unknown) =>
+      processor.processOutputStream({ part, state, requestContext, agent: channelAgent } as any);
 
     await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
     await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
@@ -783,7 +796,8 @@ describe('streaming reply_in_thread into the thread', () => {
     const { requestContext } = channelRun({ post: thread.post });
     const processor = new ChannelReplyStreamProcessor(stashed, () => true);
     const state: Record<string, unknown> = {};
-    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+    const run = (part: unknown) =>
+      processor.processOutputStream({ part, state, requestContext, agent: channelAgent } as any);
 
     await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
     await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
@@ -802,7 +816,8 @@ describe('streaming reply_in_thread into the thread', () => {
     // A request context rebuilt from its JSON snapshot turns the stream Map into a plain object.
     requestContext.set('mastra__channelReplyStreams', {});
     const processor = new ChannelReplyStreamProcessor(stashed, () => true);
-    const run = (part: unknown) => processor.processOutputStream({ part, state: {}, requestContext } as any);
+    const run = (part: unknown) =>
+      processor.processOutputStream({ part, state: {}, requestContext, agent: channelAgent } as any);
     const tool = await replyTool(requestContext);
 
     await tool.execute({ text: 'Hello' }, { agent: { toolCallId: 'c1' } });
@@ -818,7 +833,8 @@ describe('streaming reply_in_thread into the thread', () => {
     const { requestContext } = channelRun({ post: thread.post });
     const processor = new ChannelReplyStreamProcessor(stashed, () => true);
     const state: Record<string, unknown> = {};
-    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+    const run = (part: unknown) =>
+      processor.processOutputStream({ part, state, requestContext, agent: channelAgent } as any);
 
     await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
     await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
@@ -836,7 +852,8 @@ describe('streaming reply_in_thread into the thread', () => {
       const { requestContext } = channelRun({ post: thread.post });
       const processor = new ChannelReplyStreamProcessor(stashed, () => true);
       const state: Record<string, unknown> = {};
-      const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+      const run = (part: unknown) =>
+        processor.processOutputStream({ part, state, requestContext, agent: channelAgent } as any);
 
       await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
       await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"Ran' }));
@@ -857,7 +874,8 @@ describe('streaming reply_in_thread into the thread', () => {
     const { requestContext } = channelRun({ post: thread.post });
     const processor = new ChannelReplyStreamProcessor(stashed, () => true);
     const state: Record<string, unknown> = {};
-    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+    const run = (part: unknown) =>
+      processor.processOutputStream({ part, state, requestContext, agent: channelAgent } as any);
 
     await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
     await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"   "}' }));
@@ -905,9 +923,7 @@ describe('streaming reply_in_thread into the thread', () => {
       fga?: IFGAProvider;
     } = {}) {
       const storage = new InMemoryStore();
-      // The agent whose run this is, as every engine hands it to output processors.
-      const agent = new Agent({ id: 'agent', name: 'Agent', instructions: 'Reply.', model: 'openai/gpt-4o-mini' });
-      new Mastra({ agents: { agent }, logger: false, ...(fga ? { server: { fga } } : {}) });
+      const agent = runAgent(fga);
       const memory = (await storage.getStore('memory'))!;
       await memory.saveThread({
         thread: { id: 'thread-1', resourceId: 'resource-1', title: 't', createdAt: new Date(), updatedAt: new Date() },
@@ -1165,16 +1181,31 @@ describe('streaming reply_in_thread into the thread', () => {
 
     // The tool step authorizes the call (tools:execute) before it posts, and a reply finished here could
     // not be taken back when that check denies it.
-    it('leaves the post to the tool when tool authorization (FGA) is configured', async () => {
+    it('shows nothing until the tool posts the reply whole when tool authorization (FGA) is configured', async () => {
       const step = await modelStep({ fga: { require: async () => {} } as unknown as IFGAProvider });
 
       await step.write('c1', { text: 'On it.' });
+      expect(step.thread.post).not.toHaveBeenCalled();
       expect(await step.claims()).toBeUndefined();
       await (await replyTool(step.requestContext)).execute({ text: 'On it.' }, { agent: { toolCallId: 'c1' } });
 
-      expect(step.thread.post).toHaveBeenCalledTimes(1);
-      expect(step.thread.streamed.join('')).toBe('On it.');
-      expect(step.thread.deleted).toEqual([]);
+      expect(step.thread.whole).toEqual([{ markdown: 'On it.' }]);
+      expect(step.thread.streamed).toEqual([]);
+    });
+
+    // Without the run's Mastra there is no telling whether the tool step authorizes the call first.
+    it('shows nothing until the tool posts the reply whole when the run has no Mastra to ask', async () => {
+      const thread = streamingThread();
+      const { requestContext } = channelRun({ post: thread.post });
+      const processor = new ChannelReplyStreamProcessor(stashed);
+      const run = (part: unknown) => processor.processOutputStream({ part, state: {}, requestContext } as any);
+
+      await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
+      await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it."}' }));
+      await (await replyTool(requestContext)).execute({ text: 'On it.' }, { agent: { toolCallId: 'c1' } });
+
+      expect(thread.whole).toEqual([{ markdown: 'On it.' }]);
+      expect(thread.streamed).toEqual([]);
     });
 
     // Only the reply tool from createChannelReplyTool skips approval, so only it is finished before the

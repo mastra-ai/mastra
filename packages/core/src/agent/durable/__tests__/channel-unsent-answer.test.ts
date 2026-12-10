@@ -595,41 +595,63 @@ describe('a channel run that answers in plain text', () => {
     },
   );
 
-  // The tool step checks tool authorization (FGA) before it posts. A reply the model step had
-  // already finished could not be taken back when that check denies the call.
-  async function deniedReply(engine: Engine, workers: readonly string[], reads: boolean) {
-    const thread: ThreadMessage[] = [];
-    const report: RunReport = { replies: [], errors: [] };
-    const fga = {
+  // The tool step checks tool authorization (FGA) before it posts. Nothing of a reply may reach the
+  // thread before then: a preview of a denied call can't be taken back on every engine.
+  const authorization = (allowsReplies: boolean) =>
+    ({
       require: async (user: unknown, { resource, permission }: { resource: { type: string; id: string } }) => {
-        if (resource.id.endsWith(REPLY_TOOL_NAME)) throw new FGADeniedError(user, resource, permission);
+        if (!allowsReplies && resource.id.endsWith(REPLY_TOOL_NAME)) {
+          throw new FGADeniedError(user, resource, permission);
+        }
       },
-    } as unknown as IFGAProvider;
+    }) as unknown as IFGAProvider;
 
-    await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], { streamsInto: thread, report, fga });
+  it.each(topologies)(
+    'shows nothing in the thread when tool authorization denies the reply, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], errors: [] };
 
-    // A denied tool fails the run on every engine.
-    expect(report.errors).toEqual([
-      expect.stringContaining('cannot tools:execute on tool:answer-agent:reply_in_thread'),
-    ]);
-    expect(thread.filter(message => !message.deleted)).toEqual([]);
-  }
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        report,
+        fga: authorization(false),
+      });
 
-  const deletesDeniedPreview = (engine: Engine, workers: readonly string[]) =>
-    engine !== 'plain' && workers.length === 0;
-
-  it.each(topologies.filter(([, engine, workers]) => deletesDeniedPreview(engine, workers)))(
-    'leaves nothing in the thread when tool authorization denies the reply, on %s',
-    async (_name, engine, workers, reads) => deniedReply(engine, workers, reads),
+      // A denied tool fails the run on every engine.
+      expect(report.errors).toEqual([
+        expect.stringContaining('cannot tools:execute on tool:answer-agent:reply_in_thread'),
+      ]);
+      expect(thread).toEqual([]);
+    },
   );
 
-  // Not fixed here, and the same before this change, as the tool posts these replies then. On the
-  // plain agent the run's error never reaches the output processors, so the preview is not deleted.
-  // With workers the cause is not yet investigated: the error reaches an output processor, but the
-  // preview stays.
-  it.fails.each(topologies.filter(([, engine, workers]) => !deletesDeniedPreview(engine, workers)))(
-    'leaves nothing in the thread when tool authorization denies the reply, on %s',
-    async (_name, engine, workers, reads) => deniedReply(engine, workers, reads),
+  const allowedReply = async (engine: Engine, workers: readonly string[], reads: boolean) => {
+    const thread: ThreadMessage[] = [];
+    const report: RunReport = { replies: [], errors: [] };
+
+    await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+      streamsInto: thread,
+      report,
+      fga: authorization(true),
+    });
+
+    expect(report.replies).toEqual([{ posted: true }]);
+    expect(thread).toEqual([{ text: NOTE, streamed: false, deleted: false }]);
+  };
+
+  it.each(topologies.filter(([, , workers]) => workers.length === 0))(
+    'posts the reply once, whole, when tool authorization allows it, on %s',
+    async (_name, engine, workers, reads) => allowedReply(engine, workers, reads),
+  );
+
+  // A separate bug, the same before this change: a tool step on a worker rebuilds the reply tool
+  // from a request context without the run's memory thread, so the tool set up as the docs show
+  // can't find its chat thread and fails with "This session is no longer linked to a chat thread."
+  // Without tool authorization the model step posts the reply and never needs that lookup.
+  it.fails.each(topologies.filter(([, , workers]) => workers.length > 0))(
+    'posts the reply once, whole, when tool authorization allows it, on %s',
+    async (_name, engine, workers, reads) => allowedReply(engine, workers, reads),
   );
 
   // The model step waits on Slack to finish a streamed reply. Every engine must hand the run's
