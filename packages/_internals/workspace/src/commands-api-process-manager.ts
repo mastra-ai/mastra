@@ -65,7 +65,7 @@ export const ATTACH_TIMEOUT_MS = 0;
  * manager stops it first and reports the timeout; this is the backstop for
  * when the manager is gone, e.g. the host restarted.
  */
-export const SANDBOX_TIMEOUT_SLACK_MS = 5_000;
+export const SANDBOX_TIMEOUT_GRACE_MS = 5_000;
 
 /**
  * Output callbacks for `run`/`connect` that hold output until the handle
@@ -353,7 +353,7 @@ export abstract class CommandsApiProcessManager<
         // on its next write. So without a timeout the stream stays open. With
         // one, the manager stops the process (below) and the stream deadline
         // comes a little later, as a backstop if the manager is gone.
-        timeoutMs: timeout ? timeout + SANDBOX_TIMEOUT_SLACK_MS : 0,
+        timeoutMs: timeout ? timeout + SANDBOX_TIMEOUT_GRACE_MS : 0,
         // Left off entirely when unset, so the provider keeps its own default user.
         ...(this.defaultUser !== undefined && { user: this.defaultUser }),
         onStdout: output.onStdout,

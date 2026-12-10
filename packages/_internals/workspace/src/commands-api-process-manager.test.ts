@@ -5,7 +5,7 @@ import { MastraSandbox } from '@mastra/core/workspace';
 import type { ProviderStatus } from '@mastra/core/workspace';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { CommandsApiProcessManager, SANDBOX_TIMEOUT_SLACK_MS } from './commands-api-process-manager';
+import { CommandsApiProcessManager, SANDBOX_TIMEOUT_GRACE_MS } from './commands-api-process-manager';
 import type { CommandsApi, CommandsApiHandle, CommandsApiOperation } from './commands-api-process-manager';
 
 /** Shaped like the E2B SDK's CommandExitError. */
@@ -333,7 +333,7 @@ describe('CommandsApiProcessManager', () => {
     await (await processes.spawn('true', { timeout: 500 })).wait();
 
     // The first falls back to this manager's 5s default.
-    expect(commands.runTimeouts).toEqual([5_000 + SANDBOX_TIMEOUT_SLACK_MS, 500 + SANDBOX_TIMEOUT_SLACK_MS]);
+    expect(commands.runTimeouts).toEqual([5_000 + SANDBOX_TIMEOUT_GRACE_MS, 500 + SANDBOX_TIMEOUT_GRACE_MS]);
   });
 
   it('leaves a process alone once it exits before its timeout', async () => {
