@@ -5,7 +5,9 @@ const HOLD_ID = 'factory-checkout-hold';
 
 // Sessions whose checkout a server-side operation is rewriting right now, by
 // controller session id, each with the promise that settles when it is done.
-// In-process, like the session's sandbox and its live run.
+// In-process, like the session's sandbox and its live run: a run of the same
+// session on another Factory process is not held (see "Rebasing a merge request
+// from its session" in the README).
 const holds = new Map<string, Promise<void>>();
 
 /**
