@@ -469,6 +469,46 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('adopts its own Auto-approve off once a refresh during the save took another value', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onB.state.set({ yolo: true });
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = memory.saveThread.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      // A's catch-up save of Auto-approve off is in flight while a turn-start refresh adopts B's on.
+      const slow = vi.spyOn(memory, 'saveThread').mockImplementationOnce(async input => {
+        entered();
+        await released;
+        return write(input);
+      });
+      try {
+        const catchUp = onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] });
+        await writing;
+        await onA.thread.refreshSessionPreferences();
+        expect(onA.state.get().yolo).toBe(true);
+        release();
+        await catchUp;
+      } finally {
+        slow.mockRestore();
+      }
+
+      // A's save landed after B's, so it is the newest and the next turn takes it.
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('saves the later Auto-approve change when a direct save overlaps it', async () => {
     const env = setup(engine);
     try {

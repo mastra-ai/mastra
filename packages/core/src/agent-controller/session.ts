@@ -206,8 +206,15 @@ type SessionPreferencesSnapshot = { sessionId: string; savedAt: number; savedAts
   unknown
 >;
 
-/** What a preference save carried: unsaved-change counts to clear and per-key times to learn. */
-type SavedPreferences = { unsaved: ReadonlyMap<string, number>; known: Record<string, number> };
+/**
+ * What a preference save carried: unsaved-change counts to clear, and the per-key times to learn
+ * with the values saved at those times.
+ */
+type SavedPreferences = {
+  unsaved: ReadonlyMap<string, number>;
+  known: Record<string, number>;
+  values: Record<string, unknown>;
+};
 
 function preferenceSavedAt(snapshot: SessionPreferencesSnapshot, key: string): number {
   const savedAt = snapshot.savedAts?.[key];
@@ -830,13 +837,17 @@ export class SessionThread {
   /**
    * Record a successful save: clear the unsaved changes it carried, keeping any made after it
    * captured them, and learn the times it saved. Times are learned only once the write lands, so a
-   * failed save never makes a newer value saved elsewhere look older than this host's.
+   * failed save never makes a newer value saved elsewhere look older than this host's. A key whose
+   * live value changed while the write was in flight (a refresh adopted another value) is not
+   * learned, so the saved value can still be adopted as the newest.
    */
-  #preferencesSaved({ unsaved, known }: SavedPreferences): void {
+  #preferencesSaved({ unsaved, known, values }: SavedPreferences): void {
     for (const [key, count] of unsaved) {
       if (this.#unsavedPreferences.get(key) === count) this.#unsavedPreferences.delete(key);
     }
+    const live = this.#owner.state.get() as Record<string, unknown>;
     for (const [key, time] of Object.entries(known)) {
+      if (live[key] !== values[key]) continue;
       this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
     }
   }
@@ -890,7 +901,7 @@ export class SessionThread {
     }
     return {
       settings: { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId },
-      saved: { unsaved, known },
+      saved: { unsaved, known, values: snapshot },
     };
   }
 
