@@ -246,7 +246,7 @@ To migrate, replace `createUIMessage()` calls with `createTestMessage()` and upd
 
 ```diff
 - import { createUIMessage } from '@mastra/evals';
-+ import { createTestMessage } from '@mastra/evals';
++ import { createTestMessage } from '@mastra/evals/scorers/utils';
 
   // Creating test messages
 - const message = createUIMessage({
