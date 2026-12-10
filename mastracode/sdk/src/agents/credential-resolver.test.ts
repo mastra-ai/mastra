@@ -265,6 +265,40 @@ describe('credential store provider registry', () => {
       expect(resolver).toHaveBeenCalledTimes(2);
     });
 
+    // The declared inputs are read from the context the resolver gets: for a derived context, its parent.
+    it("looks a derived context's policy up again after a declared input changed on its parent", async () => {
+      const { resolver, ctx: parent } = preparedSession();
+      await prepareCredentialTenant(parent);
+      const child = new RequestContext(parent.entries());
+      child.set('controller', { resourceId: '', threadId: null });
+      await prepareCredentialTenant(child);
+      await prepareCredentialTenant(child);
+      expect(resolver).toHaveBeenCalledTimes(2);
+
+      parent.set('plan', 'enterprise');
+      await prepareCredentialTenant(child);
+
+      expect(resolver).toHaveBeenCalledTimes(3);
+      expect(resolver).toHaveBeenLastCalledWith(parent);
+    });
+
+    // A list that grows is a change even while its first values still match.
+    it('looks the policy up again when the declared inputs gain a value', async () => {
+      const { resolver, ctx } = preparedSession();
+      setCredentialStoreProvider(() => fakeStore({}), resolver, {
+        policyInputs: context =>
+          context.get('region') === undefined ? [context.get('plan')] : [context.get('plan'), context.get('region')],
+      });
+      await prepareCredentialTenant(ctx);
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(1);
+
+      ctx.set('region', 'eu');
+      await prepareCredentialTenant(ctx);
+
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
     // A host's declaration that throws cannot be compared, so it is treated as no declaration.
     it('looks the policy up again when the declared inputs cannot be read', async () => {
       const { resolver, ctx } = preparedSession();

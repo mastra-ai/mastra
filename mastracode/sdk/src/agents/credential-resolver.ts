@@ -42,12 +42,18 @@ export interface CredentialTenantResolverOptions {
   /**
    * Lets a later preparation of the same request context object reuse the tenant the resolver
    * returned, for up to 15 seconds, instead of calling the resolver again. Return every value the
-   * resolver's decision depends on, read from the context it receives. The values are compared by
-   * identity (`Object.is`), so return the values themselves, not a new object built from them. Any
-   * difference, or a change of the authenticated user or the `controller` session, resource or
-   * thread, calls the resolver again. Inputs outside the context (a database row) are not seen, so
-   * a change to them takes effect after at most 15 seconds. Without this option the resolver is
-   * called on every preparation.
+   * resolver's decision depends on, read from the context it receives (for a derived context, the
+   * parent it resolves against). Any difference in the list, including its length, or a change of
+   * the authenticated user or the `controller` session, resource or thread, calls the resolver again.
+   * An empty list declares nothing beyond those, so reuse then depends on them alone.
+   *
+   * Each value is compared with `Object.is`: return the values themselves. An object or array built
+   * fresh on each call never matches, so the policy is silently never reused. The function must be
+   * synchronous (a returned Promise counts as no declaration, and a rejected one is not caught) and
+   * must not write the request context. If it throws, the resolver is called.
+   *
+   * Inputs outside the context (a database row) are not seen, so a change to them takes effect after
+   * at most 15 seconds. Without this option the resolver is called on every preparation.
    */
   policyInputs?: (requestContext: RequestContext) => readonly unknown[];
 }
