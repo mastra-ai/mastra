@@ -42,10 +42,13 @@ function reporting({
         threadId: target.threadId,
         resourceId: target.sessionId,
       });
+      // As a real send leaves it: a delivered report no longer takes a later write with its dedupe key.
+      await notifications.updateNotification({ id: record.id, threadId: target.threadId, status: 'delivered' });
       return { notificationId: record.id, delivered: 'woken' as const };
     }),
-    // A process that loses a claim asks once more; sends are awaited, so assertions follow that ask.
-    ...(leases ? { claim: createReportClaim(leases, { retryAfterMs: 20 }) } : {}),
+    // A process that loses a claim asks once more, after the in-flight window; sends are awaited, so
+    // assertions follow that ask.
+    ...(leases ? { claim: createReportClaim(leases, { inFlightMs: 100, retryAfterMs: 150 }) } : {}),
   };
   const agentReport = (status: 'done' | 'failed' | 'blocked' | 'progress', sender = SENDER, to = PARENT) =>
     notifications.createNotification({
@@ -461,6 +464,7 @@ describe('sendRunEndReport from two processes holding the same session', () => {
     const { first, second, notifications } = twoProcesses();
     const blocked = { status: 'blocked', toolName: 'ask_user', toolCallId: 'call-1' } as const;
     await sendRunEndReport(first.reporting, runEnd(blocked));
+    // The second asks again only after the first's in-flight window, so it stays quiet because the first kept the claim.
     await sendRunEndReport(second.reporting, runEnd(blocked));
     expect(await backstops(notifications)).toHaveLength(1);
   });
@@ -519,7 +523,8 @@ describe('sendRunEndReport from two processes holding the same session', () => {
     onTestFinished(() => warn.mockRestore());
     const env = reporting({ leases: { ...NoopLeaseProvider, acquireLease: () => new Promise(() => {}) } });
     const sent = sendRunEndReport(env.reporting, runEnd({ status: 'done' }));
-    await vi.advanceTimersByTimeAsync(5_000);
+    // The claim times out, then so does keeping it after the send.
+    await vi.advanceTimersByTimeAsync(10_000);
     await sent;
     expect(await backstops(env.notifications)).toHaveLength(1);
   });
@@ -535,6 +540,37 @@ describe('sendRunEndReport from two processes holding the same session', () => {
     expect(claimer.status).toBe('rejected');
     expect(other.status).toBe('fulfilled');
     expect(await backstops(notifications)).toHaveLength(1);
+  });
+
+  it('still tells a follower when the process that claimed the report exits before sending it', async () => {
+    const { first, second, notifications } = twoProcesses();
+    const neverSends = vi.fn(() => new Promise<never>(() => {}));
+    void sendRunEndReport({ ...first.reporting, deliver: neverSends }, runEnd({ status: 'done' }));
+    await vi.waitFor(() => expect(neverSends).toHaveBeenCalled());
+    await sendRunEndReport(second.reporting, runEnd({ status: 'done' }));
+    expect(await backstops(notifications)).toHaveLength(1);
+  });
+
+  it('leaves a follower one report when the claimer stored it and then failed to deliver it', async () => {
+    const { first, second, notifications } = twoProcesses();
+    const storedThenFailed = vi.fn<FactoryReporting['deliver']>(async (target, notification) => {
+      await notifications.createNotification({
+        ...notification,
+        source: 'factory-session',
+        threadId: target.threadId,
+        resourceId: target.sessionId,
+      });
+      throw new Error('signal not sent');
+    });
+    // A stage's end: a plain `done` would already be skipped on the stored row.
+    const stageEnd = runEnd({ status: 'done', boardStarted: true });
+    await expect(sendRunEndReport({ ...first.reporting, deliver: storedThenFailed }, stageEnd)).rejects.toThrow(
+      'signal not sent',
+    );
+    const { deliveries } = await sendRunEndReport(second.reporting, stageEnd);
+    const records = await backstops(notifications);
+    expect(records).toHaveLength(1);
+    expect(deliveries?.map(delivery => delivery.notificationId)).toEqual([records[0]!.id]);
   });
 });
 

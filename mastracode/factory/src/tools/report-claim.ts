@@ -6,10 +6,10 @@ import type { FactoryReporting } from './reports.js';
 
 /** Outlasts a replay of an old run end to a session loaded later. The key only matches an identical report. */
 const REPORT_CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
+/** Long enough for a normal send, short enough that a claimant that died or hangs frees the report. */
+const REPORT_CLAIM_IN_FLIGHT_MS = 30_000;
 /** Redis queues commands while it reconnects, so an unbounded wait could hold a report back indefinitely. */
 const REPORT_CLAIM_TIMEOUT_MS = 5_000;
-/** Longer than a normal send, so a holder whose send failed has given the lease back by the second ask. */
-const REPORT_CLAIM_RETRY_MS = 15_000;
 
 function withinTimeout<T>(work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -27,12 +27,18 @@ function withinTimeout<T>(work: Promise<T>): Promise<T> {
 
 /**
  * Claims a report through the pubsub's leases, so one process sends it however many hold the
- * session. When the backend can't say another process has it, the report is claimed: a possible
- * duplicate is better than a lost report.
+ * session. A process that loses the claim asks once more after the in-flight window: a holder that
+ * sent kept the claim for 24 hours, so it stays quiet; a holder whose send failed, or that died or
+ * hangs, has let go, so it sends. A send slower than that window can go out twice, which beats a
+ * lost report.
  */
 export function createReportClaim(
   leases: LeaseProvider,
-  { retryAfterMs = REPORT_CLAIM_RETRY_MS }: { retryAfterMs?: number } = {},
+  {
+    inFlightMs = REPORT_CLAIM_IN_FLIGHT_MS,
+    // After the in-flight window, so a claimant that died has let go by then.
+    retryAfterMs = inFlightMs + REPORT_CLAIM_TIMEOUT_MS,
+  }: { inFlightMs?: number; retryAfterMs?: number } = {},
 ): NonNullable<FactoryReporting['claim']> {
   return async key => {
     // Fresh per claim: the same owner may acquire its own lease again, which would let a replay through.
@@ -44,9 +50,17 @@ export function createReportClaim(
         // The lease expires by itself.
       }
     };
+    // The same owner acquiring again refreshes its lease, or re-takes it if it lapsed.
+    const keep = async () => {
+      try {
+        await withinTimeout(leases.acquireLease(key, owner, REPORT_CLAIM_TTL_MS));
+      } catch {
+        // At worst a later replay of this run end is sent again.
+      }
+    };
     const acquire = async () => {
       try {
-        const lease = await withinTimeout(leases.acquireLease(key, owner, REPORT_CLAIM_TTL_MS));
+        const lease = await withinTimeout(leases.acquireLease(key, owner, inFlightMs));
         // No owner: the holder is unknown (a closed Redis pubsub answers this way), so nobody is known to send it.
         return lease.acquired || !lease.owner;
       } catch (error) {
@@ -54,9 +68,8 @@ export function createReportClaim(
         return true;
       }
     };
-    if (await acquire()) return { claimed: true, release };
-    // Another process holds it. Asked once more: a holder whose send failed has given it back.
+    if (await acquire()) return { claimed: true, release, keep };
     await new Promise<void>(resolve => setTimeout(resolve, retryAfterMs).unref?.());
-    return { claimed: await acquire(), release };
+    return { claimed: await acquire(), release, keep };
   };
 }

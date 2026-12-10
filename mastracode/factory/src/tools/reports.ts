@@ -52,8 +52,11 @@ export type FactoryReportDeliver = (
 export interface FactoryReporting {
   deliver: FactoryReportDeliver;
   notifications: Pick<NotificationsStorage, 'listNotifications'>;
-  /** Takes the one right to send the report named by `key`. `release` gives it back after a failed send. */
-  claim?: (key: string) => Promise<{ claimed: boolean; release(): Promise<void> }>;
+  /**
+   * Takes the one right to send the report named by `key`. `release` gives it back after a failed
+   * send; `keep` holds it after a sent one, so a replay of the same run end stays quiet.
+   */
+  claim?: (key: string) => Promise<{ claimed: boolean; release(): Promise<void>; keep(): Promise<void> }>;
 }
 
 /**
@@ -350,25 +353,28 @@ export async function sendRunEndReport(
     ) {
       continue;
     }
-    const claim =
-      runId && reporting.claim
-        ? await reporting.claim(runEndReportKey(sender.sessionId, runId, recipient.threadId, notification))
-        : undefined;
+    const key = runId ? runEndReportKey(sender.sessionId, runId, recipient.threadId, notification) : undefined;
+    const claim = key && reporting.claim ? await reporting.claim(key) : undefined;
     if (claim && !claim.claimed) continue;
+    let delivery: FactoryDeliveryResult;
     try {
       // A skipped delivery keeps the claim: it skips for reasons in shared storage, so another process would too.
-      deliveries.push(await reporting.deliver(recipient, notification));
+      delivery = await reporting.deliver(recipient, key ? { ...notification, dedupeKey: key } : notification);
     } catch (error) {
       await claim?.release();
       throw error;
     }
+    deliveries.push(delivery);
+    await claim?.keep();
   }
   return { waiting, deliveries };
 }
 
 /**
  * Names one report of a run's end to one follower. The text and the paused call are hashed in,
- * so only an identical report is suppressed: a run can pause twice on the same tool.
+ * so only an identical report is suppressed: a run can pause twice on the same tool. It is both
+ * the claim's lease name and the notification's dedupe key, so a retry after a failed send reuses
+ * the report already stored instead of writing a second one.
  */
 function runEndReportKey(
   senderSessionId: string,

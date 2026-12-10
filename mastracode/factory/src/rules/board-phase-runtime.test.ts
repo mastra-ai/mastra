@@ -741,9 +741,11 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
         // Room for a second report of that run end to land: unclaimed, it came within 150ms of the first.
         await new Promise(resolve => setTimeout(resolve, 1_000));
         expect(holder.processHandle.exitCode).toBeNull();
-        expect((await fallbackReports()).map(record => record.summary)).toEqual([
-          expect.stringMatching(/ finished\.$/),
-        ]);
+        const reports = await fallbackReports();
+        expect(reports.map(record => record.summary)).toEqual([expect.stringMatching(/ finished\.$/)]);
+        // Written once: a second write of the same report merges into this record, and core then
+        // delivers the record again, so the follower would still hear it twice.
+        expect(reports[0]!.coalescedCount ?? 1).toBe(1);
       } finally {
         await holder.stop();
         await closeRuntime?.();
