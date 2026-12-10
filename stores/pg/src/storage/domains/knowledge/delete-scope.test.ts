@@ -34,6 +34,35 @@ async function setup(id: string) {
 }
 
 describe('host-only Knowledge scope deletion on PostgreSQL', () => {
+  it('keeps a child created after confirmation and its ancestors', async () => {
+    const { knowledge, store, scope, page } = await setup('late_child');
+    const sibling = await knowledge.upsertPage({ scope: 'docs:acme', path: 'disposable', name: 'Disposable' });
+    const transaction = store.transaction.bind(store);
+    let childId = '';
+    const gate = vi.spyOn(store, 'transaction').mockImplementationOnce(async callback => {
+      const child = await store.createPage({
+        parentId: page.id,
+        name: 'Arrived after confirmation',
+        provenance: { author: 'host:writer' },
+      });
+      childId = child.id;
+      return transaction(callback);
+    });
+    try {
+      await expect(
+        knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 4, deletedBy: 'host:test' }),
+      ).resolves.toMatchObject({ deleted: 1, kept: 4 });
+      for (const id of [scope.id, page.parentId!, page.id, childId]) {
+        const kept = await store.getPage({ id, read: 'all' });
+        expect(kept).not.toBeNull();
+        expect(kept?.deletedAt).toBeFalsy();
+      }
+      expect((await store.getPage({ id: sibling.page.id, read: 'all' }))?.deletedAt).toBeTruthy();
+    } finally {
+      gate.mockRestore();
+    }
+  });
+
   it('waits at the structural fence before deleting a scope with an uncommitted move', async () => {
     const { knowledge, store, scope, page, schemaName } = await setup('forced_move');
     const moved = Promise.withResolvers<void>();

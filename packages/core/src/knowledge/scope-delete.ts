@@ -48,8 +48,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
   }
   let deleted = 0;
   while (remaining.length) {
-    const chunk = remaining.slice(0, 500);
-    const noteIds = await storage.transaction(async tx => {
+    const { chunk, vectorIds } = await storage.transaction(async tx => {
       await tx.lockScopeDeletion({ address: input.scope, scopeId: scope.id });
       await tx.lockPages(remaining.map(page => page.id));
       const current = new Map(
@@ -67,6 +66,30 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
           throw new KnowledgeConflictError(page.id);
         }
       }
+      // Writers can add children after confirmation. Keep those children and their original
+      // ancestors instead of aborting the whole delete or orphaning the new content.
+      const live = [...remaining];
+      for (let index = 0; index < live.length; index++) {
+        for (const list of ['listChildPages', 'listChildScopes'] as const) {
+          let cursor: string | undefined;
+          do {
+            const result = await tx[list]({ parentId: live[index]!.id, read: 'all', cursor, limit: 500 });
+            for (const child of result.pages) {
+              if (byId.has(child.id)) continue;
+              byId.set(child.id, child);
+              if (byId.size > MAX_KNOWLEDGE_DELETE_PAGES) throw new Error('Scope exceeds the deletion page limit');
+              live.push(child);
+              let ancestor: KnowledgePage | undefined = child;
+              while (ancestor && !kept.has(ancestor.id)) {
+                kept.add(ancestor.id);
+                ancestor = ancestor.parentId ? byId.get(ancestor.parentId) : undefined;
+              }
+            }
+            cursor = result.nextCursor;
+          } while (cursor);
+        }
+      }
+      const chunk = remaining.filter(page => !kept.has(page.id)).slice(0, 500);
       const notes: string[] = [];
       const items: string[] = [];
       for (const page of chunk) {
@@ -96,14 +119,19 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
         if (page.isScope) await tx.retireScope(target);
         else await tx.deletePage(target);
       }
-      return [...notes.map(id => `note:${id}`), ...items];
+      return { chunk, vectorIds: [...notes.map(id => `note:${id}`), ...items] };
     });
     deleted += chunk.length;
-    remaining.splice(0, chunk.length);
+    const processed = new Set(chunk.map(page => page.id));
+    for (let index = remaining.length - 1; index >= 0; index--) {
+      if (processed.has(remaining[index]!.id) || kept.has(remaining[index]!.id)) remaining.splice(index, 1);
+    }
+    // In-flight embeddings can finish after cleanup and leave orphan vectors. Search re-reads
+    // stored content, so these vectors cost storage but cannot restore deleted content.
     if (host.semantic) {
       try {
         for (const page of chunk) await host.semantic.removePage(page.id);
-        await host.semantic.remove(noteIds);
+        await host.semantic.remove(vectorIds);
       } catch (error) {
         host.warn?.(`Scope vector cleanup failed; deleted content stays hidden: ${String(error)}`);
       }

@@ -14,11 +14,11 @@ import { LibSQLStore } from '../../index';
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-delete-scope-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-async function setup(id: string, vector?: MemoryVector) {
+async function setup(id: string, vector?: MemoryVector, embedder = conceptEmbedder({ fail: false, calls: 0 })) {
   const storage = new LibSQLStore({ id, url: `file:${join(dir, `${id}.db`)}` });
   const knowledge = new Knowledge({
     storage,
-    ...(vector ? { vector, embedder: conceptEmbedder({ fail: false, calls: 0 }) } : {}),
+    ...(vector ? { vector, embedder } : {}),
     tools: true,
     scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
   });
@@ -63,6 +63,37 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
     if (failDeletes) expect(vector.ids().length).toBeGreaterThan(0);
     else expect(vector.ids()).toEqual([]);
     expect(await search()).toMatchObject({ results: [] });
+  });
+
+  it('omits deleted content when an in-flight embedding finishes after cleanup', async () => {
+    const vector = new MemoryVector();
+    const embedder = conceptEmbedder({ fail: false, calls: 0 });
+    if (embedder.specificationVersion !== 'v2') throw new Error('Expected the v2 test embedder');
+    const { knowledge, page } = await setup('late-embedding', vector, embedder);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const doEmbed = embedder.doEmbed.bind(embedder);
+    const pendingEmbed = vi.spyOn(embedder, 'doEmbed').mockImplementationOnce(async input => {
+      entered.resolve();
+      await release.promise;
+      return doEmbed(input);
+    });
+    const write = knowledge.upsertPage({
+      scope: 'docs:acme', path: 'guide/install', name: 'Refund', body: 'Reimbursement guide',
+    });
+    try {
+      await entered.promise;
+      await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:test' });
+      expect(vector.ids()).toEqual([]);
+    } finally {
+      release.resolve();
+      await write;
+      pendingEmbed.mockRestore();
+    }
+    expect(vector.ids()).toContain(`page:${page.id}`);
+    const tools = knowledge.createTools({ principals: ['docs:acme'] });
+    expect(await tools.knowledge_search!.execute!({ query: 'refund' } as never, {} as never))
+      .toMatchObject({ results: [] });
   });
 
   it('keeps scope deletion out of agent tools even for an owner', async () => {

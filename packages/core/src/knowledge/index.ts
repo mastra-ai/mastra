@@ -354,6 +354,15 @@ export class Knowledge extends MastraBase {
   }
 
   /**
+   * Host-only: soft-delete a count-confirmed scope, retaining nested scopes and their ancestors.
+   * Vector cleanup is best effort. Failed cleanup or an in-flight embedding that finishes after
+   * deletion can leave orphan vectors; search re-reads stored content and omits deleted content.
+   */
+  deleteScope(input: KnowledgeDeleteScopeInput) {
+    return deleteKnowledgeScope(this.#hostWriter(), input);
+  }
+
+  /**
    * Deletes the page at `scope#path`, or with this `id`; `null` when there is no page at the path.
    * Refuses a page declared in config, and a page with child pages unless `withChildren` and
    * `expectedPages` (the subtree's page count, at most 10,000) are given; then the whole subtree goes,
@@ -367,11 +376,6 @@ export class Knowledge extends MastraBase {
    *
    * @experimental
    */
-  /** Host-only: soft-delete a count-confirmed scope, retaining nested scopes and their ancestors. */
-  deleteScope(input: KnowledgeDeleteScopeInput) {
-    return deleteKnowledgeScope(this.#hostWriter(), input);
-  }
-
   removePage(input: KnowledgeRemovePageInput): Promise<KnowledgePage | null> {
     return removeKnowledgePage(this.#hostWriter(), input);
   }
