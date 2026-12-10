@@ -3,8 +3,9 @@ import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-
 import type { CommandsApi, CommandsApiHandle } from '@internal/workspace';
+
+import { SandboxError } from '@mastra/core/workspace';
 import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -170,6 +171,12 @@ describe('PlatformSandbox.processes', () => {
     vi.unstubAllEnvs();
   });
 
+  /** What the proxy says about the VM; undefined is an older proxy that doesn't say. */
+  let vmState: 'running' | 'paused' | undefined;
+  beforeEach(() => {
+    vmState = undefined;
+  });
+
   function makeSandbox(
     fetchMock: ReturnType<typeof vi.fn>,
     commandsFor: (jwt: string) => CommandsApi = jwt => vm.commandsFor(jwt),
@@ -181,7 +188,13 @@ describe('PlatformSandbox.processes', () => {
       projectId: 'proj_123',
       environmentId: 'env_123',
       ...options,
-      fetch: fetchMock as unknown as typeof fetch,
+      // Asking whether the sandbox is asleep doesn't take a response from the queue.
+      fetch: (async (input: unknown, init?: RequestInit) => {
+        if (String(input).endsWith('/sandbox/sbx_1') && (init?.method ?? 'GET') === 'GET') {
+          return json({ id: 'sbx_1', status: 'ready', ...(vmState && { state: vmState }) });
+        }
+        return fetchMock(input, init);
+      }) as typeof fetch,
       e2bCommandsFactory: lease => {
         leases.push(lease.jwt);
         return commandsFor(lease.jwt);
@@ -383,6 +396,7 @@ describe('PlatformSandbox.processes', () => {
       );
       const sleep = (jwt: string) => {
         slept.add(jwt);
+        vmState = 'paused';
         vm.expire(jwt);
       };
       return { sandbox, leases, sleep };
@@ -390,7 +404,7 @@ describe('PlatformSandbox.processes', () => {
 
     const started = () => until(() => [...vm.children.values()].some(c => c.cmd.includes('echo before')));
 
-    it('waits for the command on a fresh lease, which wakes the sandbox, instead of running it again', async () => {
+    it('with a timeout, waits for the command on a fresh lease, which wakes the sandbox, instead of running it again', async () => {
       const fetchMock = vi
         .fn()
         .mockResolvedValueOnce(created())
@@ -398,7 +412,7 @@ describe('PlatformSandbox.processes', () => {
         .mockResolvedValueOnce(e2bLease('second'));
       const { sandbox, sleep } = sleepingSandbox(fetchMock);
 
-      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after');
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after', undefined, { timeout: 60_000 });
       await started();
       await new Promise(resolve => setTimeout(resolve, 100));
       sleep('first');
@@ -419,7 +433,7 @@ describe('PlatformSandbox.processes', () => {
           .mockResolvedValueOnce(e2bLease('third'));
         const { sandbox, sleep } = sleepingSandbox(fetchMock);
 
-        const result = sandbox.executeCommand!('echo before; sleep 0.6; echo after');
+        const result = sandbox.executeCommand!('echo before; sleep 0.6; echo after', undefined, { timeout: 60_000 });
         await started();
         await new Promise(resolve => setTimeout(resolve, 100));
         sleep('first');
@@ -445,7 +459,7 @@ describe('PlatformSandbox.processes', () => {
       const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
       const { sandbox } = makeSandbox(fetchMock);
 
-      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after');
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after', undefined, { timeout: 60_000 });
       await started();
       vm.expire('first', error());
 
@@ -490,11 +504,91 @@ describe('PlatformSandbox.processes', () => {
         .mockResolvedValueOnce(json({ error: { message: 'Gone', type: 'gone' } }, { status: 410 }));
       const { sandbox, sleep } = sleepingSandbox(fetchMock);
 
-      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after');
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after', undefined, { timeout: 60_000 });
       await started();
       sleep('first');
 
       await expect(result).rejects.toBeInstanceOf(SandboxDestroyedError);
+    });
+  });
+
+  describe('a process with no timeout lets the sandbox sleep', () => {
+    function sleepingSandbox(fetchMock: ReturnType<typeof vi.fn>) {
+      const slept = new Set<string>();
+      const made = makeSandbox(fetchMock, jwt =>
+        vm.commandsFor(jwt, {
+          list: () => (slept.has(jwt) ? new TimeoutError('[unavailable] The sandbox was not found') : undefined),
+        }),
+      );
+      const sleep = (jwt: string) => {
+        slept.add(jwt);
+        vmState = 'paused';
+        vm.expire(jwt);
+      };
+      return { ...made, sleep };
+    }
+
+    it('fails the wait as asleep instead of waking the sandbox, and the process keeps running', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease('first'));
+      const { sandbox, leases, sleep } = sleepingSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 5; echo after');
+      await until(() => [...vm.children.values()].some(c => c.cmd.includes('echo before')));
+      sleep('first');
+
+      const error = await result.catch(e => e);
+      expect(error).toBeInstanceOf(SandboxError);
+      expect(error).toMatchObject({ code: 'SANDBOX_ASLEEP' });
+      expect(error.message).toContain("It's paused, not ended");
+      expect(leases).toEqual(['first']);
+      expect(vm.calls).not.toContain('first connect');
+      expect([...vm.children.values()].some(c => c.cmd.includes('echo before'))).toBe(true);
+    });
+
+    it('takes E2B saying the sandbox is not running as asleep, without asking the proxy', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease('first'));
+      const { sandbox, leases } = makeSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 5; echo after');
+      await until(() => [...vm.children.values()].some(c => c.cmd.includes('echo before')));
+      vm.expire('first', new SandboxNotRunningError('The sandbox was not found'));
+
+      await expect(result).rejects.toMatchObject({ code: 'SANDBOX_ASLEEP' });
+      expect(leases).toEqual(['first']);
+    });
+
+    it('wakes the sandbox for the next wait someone asks for, and finishes the process', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(e2bLease('second'));
+      const { sandbox, leases, sleep } = sleepingSandbox(fetchMock);
+
+      const handle = await sandbox.processes!.spawn('echo before; read _; echo after');
+      const first = handle.wait();
+      await until(() => handle.stdout === 'before\n');
+      sleep('first');
+      await expect(first).rejects.toMatchObject({ code: 'SANDBOX_ASLEEP' });
+      expect(handle.exitCode).toBeUndefined();
+
+      const second = handle.wait();
+      await until(() => vm.calls.includes('second connect'));
+      await handle.sendStdin('go\n');
+      expect(await second).toMatchObject({ success: true, stdout: 'before\nafter\n' });
+      expect(leases).toEqual(['first', 'second']);
+    });
+
+    it('reattaches without waking when the proxy says the sandbox is still running', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
+      const { sandbox } = makeSandbox(fetchMock);
+      vmState = 'running';
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after');
+      await until(() => [...vm.children.values()].some(c => c.cmd.includes('echo before')));
+      vm.expire('first');
+
+      expect(await result).toMatchObject({ success: true, stdout: 'before\nafter\n' });
     });
   });
 

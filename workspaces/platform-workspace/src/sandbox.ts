@@ -105,6 +105,8 @@ interface CachedExecLease extends ExecLease {
 const LEASE_REFRESH_MARGIN_MS = 60_000;
 
 interface CreateSandboxResponse {
+  /** Whether the VM is running or asleep, from proxies that report it. */
+  state?: 'running' | 'paused';
   id: string;
   providerResourceId?: string | null;
   status?: string;
@@ -291,6 +293,7 @@ export function commandInCwd(command: string, cwd: string | undefined, workingDi
 
 /** Reaches the sandbox's commands handle without making it part of the class's public API. */
 const withCommands = Symbol('withCommands');
+const isAsleep = Symbol('isAsleep');
 
 /**
  * Background processes on an E2B-backed sandbox through envd's commands API,
@@ -357,6 +360,16 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
     return (this.exited ??= this.waitAcrossLeases());
   }
 
+  /** Set when the process has a timeout: until then the sandbox is kept awake for it. */
+  private timeLimited = false;
+  /** A wait ended because the sandbox slept. The next one was asked for, so it wakes it. */
+  private slept = false;
+
+  killAfterTimeout(ms: number): void {
+    this.timeLimited = true;
+    super.killAfterTimeout(ms);
+  }
+
   private async waitAcrossLeases(): Promise<{ exitCode: number }> {
     // A long command can outlast several sleeps, so reattaching goes on as long as each
     // stream ran a while before dropping. Drops that come right back mean the sandbox
@@ -368,6 +381,18 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         return await this.inner.wait();
       } catch (error) {
         if (!isLeaseStreamDrop(error)) throw error;
+        // A process with no timeout doesn't keep the sandbox awake: reattaching
+        // would wake it, so say it's asleep and leave waking it to the caller.
+        if (!this.timeLimited && !this.slept && (await this.manager.sandbox[isAsleep](error))) {
+          this.exited = undefined;
+          this.slept = true;
+          throw new SandboxError(
+            `The sandbox went to sleep while process ${this.pid} was running. It's paused, not ended: ` +
+              `read its output with get_process_output to wake the sandbox and keep waiting.`,
+            'SANDBOX_ASLEEP',
+            { pid: this.pid },
+          );
+        }
         quickDrops = Date.now() - attachedAt < QUICK_REATTACH_DROP_MS ? quickDrops + 1 : 0;
         // A sleeping sandbox refuses the lease it slept under, and that refusal drops it,
         // so the second try mints a fresh lease, which wakes the sandbox.
@@ -389,6 +414,7 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
           );
         }
         this.inner = reattached;
+        this.slept = false;
       }
     }
   }
@@ -1186,6 +1212,21 @@ export class PlatformSandbox extends MastraSandbox {
         );
       }
       throw error;
+    }
+  }
+
+  /**
+   * Whether a dropped stream means the sandbox went to sleep. Asks the proxy,
+   * which doesn't wake it; an older proxy that can't say counts as awake.
+   */
+  async [isAsleep](error: unknown): Promise<boolean> {
+    if (error instanceof SandboxNotRunningError) return true;
+    if (!this._sandboxId) return false;
+    try {
+      const response = await this._request(`/sandbox/${encodeURIComponent(this._sandboxId)}`);
+      return ((await response.json()) as CreateSandboxResponse).state === 'paused';
+    } catch {
+      return false;
     }
   }
 
