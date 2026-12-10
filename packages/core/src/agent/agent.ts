@@ -8285,9 +8285,9 @@ export class Agent<
     // getter's own promise. Whichever it settles on is then shared by every later source of this
     // assembly, even if the context changes after that first use. The entries are copied here, not
     // when the caller resolved each value, so a write between those lookups and this call is not
-    // seen. Callers therefore resolve after everything that runs first at run start (controller
-    // toolsets, default options, which they pass as `resolvedDefaultOptions`); what remains between
-    // is the resolvers' own writes, which must not count as a change.
+    // seen. The cold rebuilds restore the controller toolsets and evaluate the default options before
+    // their lookups, as run start does, and pass the defaults in as `resolvedDefaultOptions`, so what
+    // remains between is the resolvers' own writes, which must not count as a change.
     const entriesAtStart = resolvedRuntime && contextEntriesOf(requestContext);
     const handedDown = <T>(value: T | undefined): Promise<T | undefined> | undefined => {
       const now = entriesAtStart && contextEntriesOf(requestContext);
@@ -13752,12 +13752,14 @@ export class Agent<
 
     const wrapped = this.agentForExecution;
     // Evaluated before anything resolves, as at run start, so what a `defaultOptions` function writes to
-    // the context reaches the lookups below. A failure is left to tool assembly, which evaluates them
-    // again and fails as it did before.
+    // the run's context reaches the lookups below; on a fresh context when the run's call passed none,
+    // as run start did. A failure is left to tool assembly, which evaluates them again and fails as it
+    // did before.
     let resolvedDefaultOptions: AgentExecutionOptionsBase<any> | undefined;
     try {
-      resolvedDefaultOptions = ((await wrapped.getDefaultOptions({ requestContext })) ??
-        {}) as AgentExecutionOptionsBase<any>;
+      resolvedDefaultOptions = ((await wrapped.getDefaultOptions({
+        requestContext: workflowInput.state?.defaultOptionsOwnContext ? new RequestContext() : requestContext,
+      })) ?? {}) as AgentExecutionOptionsBase<any>;
     } catch {
       resolvedDefaultOptions = undefined;
     }
@@ -15584,6 +15586,8 @@ export class Agent<
         requestContext,
         optionsAreResolved: true,
         resolvedDefaultOptions: (options as any)?.[RESOLVED_DEFAULT_OPTIONS],
+        // Resolved without the call's context, so on one of their own.
+        defaultOptionsOwnContext: !options?.requestContext,
         scopesResolved: true,
         onRequestContextEntryOmitted: this.#executionEnginePolicy.inherited
           ? () =>

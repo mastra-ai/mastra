@@ -87,6 +87,8 @@ afterEach(async () => {
  * web search tool each tool assembly built (`host:tool id`)
  * @param routeIn - Who sets the route: the agent's `tools` function, or its `defaultOptions` function,
  * which runs before anything resolves and sets it to a function the run's saved context cannot carry
+ * @param callContext - With the defaults routing, whether the call passes its own request context;
+ * without one, run start evaluates the defaults on a context of their own
  */
 async function routedRun(
   gateAt: Gate['at'],
@@ -94,8 +96,10 @@ async function routedRun(
     modelList = false,
     webSearch = false,
     routeIn = 'tools',
-  }: { modelList?: boolean; webSearch?: boolean; routeIn?: 'tools' | 'defaults' } = {},
+    callContext = true,
+  }: { modelList?: boolean; webSearch?: boolean; routeIn?: 'tools' | 'defaults'; callContext?: boolean } = {},
 ) {
+  const defaultsEvaluated: string[] = [];
   const ROUTE = () => 'routed';
   const calls: string[] = [];
   const webSearchBuilt: string[] = [];
@@ -152,6 +156,7 @@ async function routedRun(
             }: {
               requestContext: { set: (key: string, value: unknown) => void };
             }) => {
+              defaultsEvaluated.push(host);
               requestContext.set('route', ROUTE);
               return {};
             },
@@ -202,7 +207,7 @@ async function routedRun(
     maxSteps: 3,
     memory: { thread: 'thread-1', resource: 'user-1' },
     // The call's own context: without one, the call evaluates the defaults on a context of their own.
-    ...(routeIn === 'defaults' ? { requestContext: new RequestContext() } : {}),
+    ...(routeIn === 'defaults' && callContext ? { requestContext: new RequestContext() } : {}),
   });
   const read = output.getFullOutput();
   if (gateAt !== 'none') {
@@ -215,7 +220,7 @@ async function routedRun(
   }
   const full = await read;
   expect(full.text).toBe('It is Paris.');
-  return { calls, toolMemory, toolWorkspace, workspaceResolutions, webSearchBuilt };
+  return { calls, toolMemory, toolWorkspace, workspaceResolutions, webSearchBuilt, defaultsEvaluated };
 }
 
 describe('a cold rebuild of an agent whose tools function writes the model, memory and workspace route', () => {
@@ -269,11 +274,38 @@ describe('a cold rebuild of an agent whose tools function writes the model, memo
   it.each(['tool', 'model'] as const)(
     'gives a worker new to the run what a defaultOptions function routes to (gate in the %s call)',
     async gateAt => {
-      const { calls, toolMemory, toolWorkspace } = await routedRun(gateAt, { routeIn: 'defaults' });
+      const { calls, toolMemory, toolWorkspace, defaultsEvaluated } = await routedRun(gateAt, {
+        routeIn: 'defaults',
+      });
       expect(calls).toEqual(['A:routed', 'B:routed']);
       const host = gateAt === 'tool' ? 'A' : 'B';
       expect(toolMemory).toEqual([`${host}:routed`]);
       expect(toolWorkspace).toEqual([`${host}:routed`]);
+      // Once per cold rebuild on B: the answer step's, and with the gate in the model call the tool
+      // step's too. Tool assembly takes them from the rebuild instead of evaluating them again.
+      expect(defaultsEvaluated.filter(evaluated => evaluated === 'B')).toHaveLength(gateAt === 'tool' ? 1 : 2);
+    },
+    30_000,
+  );
+
+  // Without a context of its own, the call evaluates the defaults on a fresh one, so their route never
+  // reaches the run. A worker new to the run evaluates them the same way.
+  it.each(['none', 'tool', 'model'] as const)(
+    'runs on the unrouted model, memory and workspace when the call passed no context (gate: %s)',
+    async gateAt => {
+      const { calls, toolMemory, toolWorkspace, defaultsEvaluated } = await routedRun(gateAt, {
+        routeIn: 'defaults',
+        callContext: false,
+      });
+      const second = gateAt === 'none' ? 'A' : 'B';
+      expect(calls).toEqual(['A:primary', `${second}:primary`]);
+      const host = gateAt === 'model' ? 'B' : 'A';
+      expect(toolMemory).toEqual([`${host}:primary`]);
+      expect(toolWorkspace).toEqual([`${host}:primary`]);
+      // Once per cold rebuild on B: tool assembly takes them from the rebuild. Evaluated again there,
+      // on the run's context, they would run twice and route the tools.
+      const rebuilds = { none: 0, tool: 1, model: 2 }[gateAt];
+      expect(defaultsEvaluated.filter(evaluated => evaluated === 'B')).toHaveLength(rebuilds);
     },
     30_000,
   );

@@ -1329,6 +1329,7 @@ describe.each([false, true])(
         expect.arrayContaining([
           'agent',
           'toolsets',
+          'defaultOptions',
           'tools',
           'model',
           'modelList',
@@ -1352,6 +1353,7 @@ describe.each([false, true])(
         [
           'agent',
           'toolsets',
+          'defaultOptions',
           'model',
           'tools',
           'memory',
