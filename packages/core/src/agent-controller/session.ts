@@ -853,9 +853,12 @@ export class SessionThread {
 
   /** Record session preferences changed on this host that were not saved. */
   markPreferencesUnsaved(keys: readonly string[]): void {
+    const state = this.#owner.state.get() as Record<string, unknown>;
     for (const key of keys) {
-      this.#unsavedPreferences.set(key, ++this.#preferenceGeneration);
       this.#failedPreferenceAt.delete(key);
+      // A snapshot can't hold an unset value, so there is nothing to save or protect.
+      if (state[key] === undefined) this.#unsavedPreferences.delete(key);
+      else this.#unsavedPreferences.set(key, ++this.#preferenceGeneration);
     }
   }
 
@@ -878,7 +881,9 @@ export class SessionThread {
   /** Record a failed save's times for the unsaved changes it carried, unless they changed since. */
   #preferencesFailed({ unsaved, stamped }: SavedPreferences): void {
     for (const [key, time] of Object.entries(stamped)) {
-      if (this.#unsavedPreferences.get(key) === unsaved.get(key)) this.#failedPreferenceAt.set(key, time);
+      if (this.#unsavedPreferences.get(key) !== unsaved.get(key)) continue;
+      // Retries can fail out of order; the latest attempt's time protects against more.
+      this.#failedPreferenceAt.set(key, Math.max(this.#failedPreferenceAt.get(key) ?? 0, time));
     }
   }
 
@@ -1069,11 +1074,12 @@ export class SessionThread {
     const keep = (key: string) => {
       const storedAt = result.found && key in result.keySavedAt ? (result.keySavedAt[key] ?? 0) : undefined;
       if (this.#writingPreferences.has(key)) return true;
+      if (storedAt !== undefined && storedAt <= (this.#preferenceKnownAt[key] ?? 0)) return true;
       if (this.#unsavedPreferences.has(key)) {
         const failedAt = this.#failedPreferenceAt.get(key);
         return failedAt === undefined || storedAt === undefined || storedAt <= failedAt;
       }
-      return storedAt !== undefined && storedAt <= (this.#preferenceKnownAt[key] ?? 0);
+      return false;
     };
     // Compared when the update runs, after any local change queued ahead of it has been saved.
     const newer = async () => {
@@ -1666,6 +1672,10 @@ export class SessionThread {
       updatedAt: now,
     };
 
+    // Read before capturing values, so the values and the times they get come from one synchronous step,
+    // and before the startup settings below, so a change made during the lookup reaches the new thread.
+    // Only unsaved changes get a new time here, so skip the lookup (and its await) when there are none.
+    const newestElsewhere = this.#unsavedPreferences.size > 0 ? await this.#newestPreferenceTime([]) : 0;
     const preserveStartupSelection = !this.#hasBoundThread;
     const modeId = preserveStartupSelection ? session.mode.get() : session.mode.getDefault();
     const mode = session.mode.resolveId(modeId);
@@ -1679,9 +1689,6 @@ export class SessionThread {
         if (state[key] !== undefined) metadata[key] = state[key];
       }
     }
-    // Read before capturing values, so the values and the times they get come from one synchronous step.
-    // Only unsaved changes get a new time here, so skip the lookup (and its await) when there are none.
-    const newestElsewhere = this.#unsavedPreferences.size > 0 ? await this.#newestPreferenceTime([]) : 0;
     const stampedPreferences = this.#savableSessionPreferences();
     // Preferences changed before this thread existed were not saved anywhere; they get a new time.
     const createdPreferences = stampedPreferences
@@ -1772,8 +1779,9 @@ export class SessionThread {
     this.cleanupSubscription();
     this.#set({ threadId: thread.id, preserveStartupSelection });
 
-    // A preference changed while this create waited on storage was saved to the previous thread;
-    // bring the new thread's snapshot up to date.
+    // A preference changed while this create waited on storage was saved to the previous thread or
+    // adopted by a refresh; bring the new thread's snapshot up to date. Values keep the times they were
+    // saved with, so an adopted value can't be stamped over a later save; unsaved edits still get a new time.
     const livePreferences = this.#savableSessionPreferences();
     if (
       store?.hasStorage() &&
@@ -1781,10 +1789,7 @@ export class SessionThread {
       SESSION_PERSISTED_STATE_KEYS.some(key => livePreferences[key] !== stampedPreferences?.[key])
     ) {
       try {
-        await this.saveSessionPreferences({
-          threadId: thread.id,
-          changedKeys: SESSION_PERSISTED_STATE_KEYS.filter(key => livePreferences[key] !== stampedPreferences?.[key]),
-        });
+        await this.saveSessionPreferences({ threadId: thread.id });
       } catch {
         // The live value still applies; the next change saves it again.
       }
