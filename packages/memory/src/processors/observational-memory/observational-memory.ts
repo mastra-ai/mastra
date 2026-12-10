@@ -805,6 +805,7 @@ export class ObservationalMemory {
       ),
       previousObserverTokens: config.observation?.previousObserverTokens ?? false,
       instruction: config.observation?.instruction,
+      inputProcessors: config.observation?.inputProcessors,
       threadTitle: config.observation?.threadTitle ?? false,
       observeAttachments: config.observation?.observeAttachments ?? [
         ...OBSERVATIONAL_MEMORY_DEFAULTS.observation.observeAttachments,
@@ -846,6 +847,7 @@ export class ObservationalMemory {
             config.reflection?.observationTokens ?? OBSERVATIONAL_MEMORY_DEFAULTS.reflection.observationTokens,
           ),
       instruction: config.reflection?.instruction,
+      inputProcessors: config.reflection?.inputProcessors,
       extractors: composeReflectionExtractors({
         extract: config.reflection?.extract,
         continuationHints: config.reflection?.continuationHints,
@@ -1572,13 +1574,18 @@ export class ObservationalMemory {
       // Capture the timezone used for Observer date formatting
       const observedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+      // Processors are runtime objects: keep them out of the stored snapshot so
+      // records stay cloneable (copyThread/cloneThread use structuredClone).
+      const { inputProcessors: _observationProcessors, ...observation } = this.observationConfig;
+      const { inputProcessors: _reflectionProcessors, ...reflection } = this.reflectionConfig;
+
       return this.storage.initializeObservationalMemory({
         threadId: ids.threadId,
         resourceId: ids.resourceId,
         scope: this.scope,
         config: {
-          observation: this.observationConfig,
-          reflection: this.reflectionConfig,
+          observation,
+          reflection,
           scope: this.scope,
         },
         observedTimezone,

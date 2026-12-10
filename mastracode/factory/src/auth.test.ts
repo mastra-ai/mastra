@@ -718,19 +718,21 @@ describe('mountFactoryAuth gate: read-only callers', () => {
     }
   });
 
-  it('refuses a key not scoped to the Factory, and lets a member change things', async () => {
+  it('lets an unscoped key work in the Factory like a member, but never change its settings', async () => {
     const { app } = buildApp();
+    // The Platform reports every unscoped org key as a member; its role here can't lift it to admin.
     mockAuthenticate.mockResolvedValue({
       id: 'api_key_1',
       organizationId: 'org_1',
       role: 'owner',
       apiKey: { id: 'api_key_1', scope: null },
     });
-    expect((await app.request('/web/factory/projects/p1/work-items', { headers: json })).status).toBe(403);
-    mockAuthenticate.mockResolvedValue({ id: 'user_m', organizationId: 'org_1', role: 'member' });
     expect((await app.request('/web/factory/projects/p1/work-items', { method: 'POST', headers: json })).status).toBe(
       200,
     );
+    const settings = await app.request('/web/factory/projects/p1', { method: 'PATCH', headers: json });
+    expect(settings.status).toBe(403);
+    expect(await settings.json()).toMatchObject({ error: 'organization_admin_required' });
   });
 
   it('tells the SPA a viewer is read-only', async () => {
@@ -828,6 +830,51 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
     expect((await member.request('POST')).status).toBe(200);
     const viewer = pinnedFactory(() => Response.json({ organizations: [{ id: 'org_pinned', role: 'viewer' }] }));
     expect((await viewer.request('POST')).status).toBe(403);
+  });
+
+  it("gives a Platform key what its scope grants, though Platform's verify calls every key a member", async () => {
+    const keyFactory = (permissions: string[]) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: string | URL | Request) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (!url.endsWith('/auth/verify')) return new Response(null, { status: 404 });
+          return Response.json({
+            user: { id: 'key_1', email: null, firstName: 'CI', lastName: null },
+            organizationId: 'org_1',
+            authType: 'api-key',
+            role: 'member',
+            permissions,
+            permissionsScoped: true,
+            memberOrgIds: ['org_1'],
+            apiKey: { id: 'key_1', scope: { projects: '*', permissions } },
+          });
+        }),
+      );
+      const app = new Hono();
+      // Pinned, so a `.mastra-project.json` in the working directory can't pick another org.
+      mountFactoryAuth(app, {
+        provider: new MastraAuthStudio({ sharedApiUrl: 'http://localhost:3010/v1', organizationId: 'org_1' }),
+      });
+      app.patch('/web/factory/projects/p1', c => c.json({ ok: true }));
+      app.post('/web/factory/projects/p1/work-items', c => c.json({ ok: true }));
+      return (method: string, path: string) =>
+        app.request(path, { method, headers: { Accept: 'application/json', Authorization: 'Bearer sk_factory' } });
+    };
+
+    const adminKey = keyFactory(['factory:read', 'factory:write', 'factory:manage']);
+    expect((await adminKey('PATCH', '/web/factory/projects/p1')).status).toBe(200);
+
+    const writeKey = keyFactory(['factory:read', 'factory:write']);
+    const refused = await writeKey('PATCH', '/web/factory/projects/p1');
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ error: 'organization_admin_required' });
+    expect((await writeKey('POST', '/web/factory/projects/p1/work-items')).status).toBe(200);
+
+    const readKey = keyFactory(['factory:read']);
+    expect(await (await readKey('POST', '/web/factory/projects/p1/work-items')).json()).toMatchObject({
+      error: 'read_only',
+    });
   });
 });
 

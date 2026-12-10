@@ -7660,6 +7660,116 @@ Ask about favorite Italian dishes
     expect(systemMessage).toBeDefined();
     expect(systemMessage.content).toContain(customInstruction);
   });
+
+  const markSystemPrompt = (calls: string[], name: string) => ({
+    id: `mark-${name}`,
+    processLLMRequest: ({ prompt }: { prompt: any[] }) => {
+      calls.push(name);
+      return {
+        prompt: prompt.map(message =>
+          message.role === 'system' ? { ...message, providerOptions: { test: { marked: name } } } : message,
+        ),
+      };
+    },
+  });
+
+  const observerOutput = `<observations>
+- User likes pizza
+</observations>
+<current-task>
+- Primary: Discussing food preferences
+</current-task>`;
+
+  const textResult = (text: string) => ({
+    rawCall: { rawPrompt: null, rawSettings: {} },
+    finishReason: 'stop' as const,
+    usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    content: [{ type: 'text' as const, text }],
+    warnings: [],
+  });
+
+  it("runs the observation config's input processors on the observer's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult(observerOutput);
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'observer')],
+      },
+      reflection: { observationTokens: 10000 },
+      scope: 'thread',
+    });
+    await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['observer']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'observer' } });
+  });
+
+  it("runs the reflection config's input processors on the reflector's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({ doGenerate: async () => textResult(observerOutput) }) as any,
+      },
+      reflection: {
+        observationTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult('<observations>\n- User likes pizza\n</observations>');
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'reflector')],
+      },
+      scope: 'thread',
+    });
+    const record = await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+    await storage.updateActiveObservations({
+      id: record.id,
+      observations: '- Existing observation 1\n- Existing observation 2',
+      tokenCount: 50000,
+      lastObservedAt: new Date(Date.now() - 60_000),
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['reflector']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'reflector' } });
+  });
 });
 
 describe('Scenario: Cross-session memory (resource scope)', () => {

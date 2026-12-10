@@ -19,10 +19,10 @@
     "Qwen3.8-27B"
   ],
   "reasoning": {
-    "DeepSeek-V4-Flash": [
+    "Qwen3.8-27B": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
     "DeepSeek-V4.1-Flash": [
@@ -31,10 +31,10 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "Qwen3.8-27B": [
+    "DeepSeek-V4-Flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

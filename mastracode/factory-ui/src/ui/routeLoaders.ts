@@ -10,18 +10,15 @@ import { availableModelsQueryOptions } from '../hooks/useAvailableModels';
 import { factoriesQueryOptions } from '../hooks/useFactories';
 import {
   boardCatalogQueryOptions,
-  boardDecisionsQueryOptions,
   factoryDecisionHistoryQueryOptions,
   intakeRoutesQueryOptions,
   prefetchBoardContent,
   prefetchBoardRouting,
   prefetchBoardSettings,
+  prefetchCardSessionPanel,
   prefetchProviderSettings,
-  runQueueQueryOptions,
   sessionActivityQueryOptions,
-  sessionWorkItemsQueryOptions,
   workItemActivityQueryOptions,
-  workItemQueryOptions,
   workItemSessionRepositoryQueryOptions,
   workItemStartersQueryOptions,
   pullRequestSubscriptionsQueryOptions,
@@ -245,15 +242,9 @@ export const prefetchCardDraft: Prefetch = (services, args) => {
   if (!factoryId || !workItemId) return;
   const { queryClient, api } = services;
   const factory = api.mastra.getFactory(factoryId);
-  void queryClient
-    .query(workItemQueryOptions(factory, workItemId))
+  void prefetchCardSessionPanel(queryClient, factory, { workItemId })
     .then(item => (item ? queryClient.query(workItemSessionRepositoryQueryOptions(factory, item)) : undefined))
     .catch(noop);
-  void queryClient.query(boardCatalogQueryOptions(factory)).catch(noop);
-  void queryClient.query(boardDecisionsQueryOptions(factory)).catch(noop);
-  // The draft's stage bar and actions (`useCardControls`): who holds the card, and where its run waits.
-  void queryClient.query(sessionActivityQueryOptions(factory)).catch(noop);
-  void queryClient.query(runQueueQueryOptions(factory)).catch(noop);
 };
 
 // The loader fills in what is missing; the page's own queries refresh what is cached.
@@ -303,27 +294,15 @@ export const prefetchSessionFrame: Prefetch = (services, { params, request }) =>
   void queryClient
     .query({ ...voiceSettingsQueryOptions(api.mastra.getFactoryWeb(), factoryId), ...CACHED_UNLESS_INVALIDATED })
     .catch(noop);
-  const cardReads = params.sessionId
-    ? [
-        queryClient
-          .query({
-            ...sessionWorkItemsQueryOptions(api.mastra.getFactory(factoryId), params.sessionId),
-            ...CACHED_UNLESS_INVALIDATED,
-          })
-          .catch(noop),
-        queryClient
-          .query({ ...boardCatalogQueryOptions(api.mastra.getFactory(factoryId)), ...CACHED_UNLESS_INVALIDATED })
-          .catch(noop),
-      ]
-    : [];
-  if (params.sessionId) {
-    // The card's stage bar (`useCardControls`): its decisions, and who holds the session's cards.
-    const factory = api.mastra.getFactory(factoryId);
-    void queryClient.query({ ...boardDecisionsQueryOptions(factory), ...CACHED_UNLESS_INVALIDATED }).catch(noop);
-    void queryClient.query({ ...sessionActivityQueryOptions(factory), ...CACHED_UNLESS_INVALIDATED }).catch(noop);
-  }
   return Promise.all([
-    ...cardReads,
+    params.sessionId
+      ? prefetchCardSessionPanel(
+          queryClient,
+          api.mastra.getFactory(factoryId),
+          { sessionId: params.sessionId },
+          CACHED_UNLESS_INVALIDATED,
+        )
+      : undefined,
     prefetchSessionSubscriptions(services, factoryId, sessionId, threadId).catch(noop),
   ]);
 };

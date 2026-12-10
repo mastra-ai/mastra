@@ -37,46 +37,10 @@
     "zai-org/glm-5.3-flash"
   ],
   "reasoning": {
-    "amazon-fmr/ergo": [
+    "google/gemma-4-31b-it": [
       {
         "type": "effort",
-        "values": ["max"]
-      }
-    ],
-    "moonshotai/kimi-k3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "moonshotai/kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "zai-org/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "meta/muse-spark-open": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh"]
+        "values": ["none", "high"]
       }
     ],
     "deepseek-ai/deepseek-v4-pro-0813": [
@@ -91,10 +55,40 @@
         "values": ["none", "low", "high", "xhigh", "max"]
       }
     ],
-    "motif-technologies/motif-3": [
+    "zai-org/glm-5.3": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "amazon-fmr/ergo": [
+      {
+        "type": "effort",
+        "values": ["max"]
+      }
+    ],
+    "meta/muse-spark-open": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh"]
       }
     ],
     "qwen/qwen3.8-27b": [
@@ -103,7 +97,13 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "google/gemma-4-31b-it": [
+    "openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "motif-technologies/motif-3": [
       {
         "type": "effort",
         "values": ["none", "high"]

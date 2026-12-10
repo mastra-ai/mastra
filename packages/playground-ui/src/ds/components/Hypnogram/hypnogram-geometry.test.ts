@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { HYPNOGRAM_LANE_HEIGHT, hypnogramFraction, hypnogramGeometry, hypnogramSegmentAt } from './hypnogram-geometry';
+import {
+  HYPNOGRAM_LANE_HEIGHT,
+  hypnogramFraction,
+  hypnogramGeometry,
+  hypnogramScale,
+  hypnogramSegmentAt,
+  hypnogramX,
+} from './hypnogram-geometry';
 import type { HypnogramSegment } from './hypnogram-types';
 
 const lanes = [{ id: 'awake' }, { id: 'light' }, { id: 'deep' }];
@@ -31,6 +38,82 @@ describe('hypnogramGeometry', () => {
     const { boxes } = hypnogramGeometry(lanes, [segment('a', 'awake', 0.5, 0.5001)], 200);
 
     expect(boxes[0].x1 - boxes[0].x0).toBe(4);
+  });
+
+  it('starts the next segment where a very short one ends, so two are never drawn at once', () => {
+    const { boxes, joins } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'awake', 0, 0.001), segment('b', 'deep', 0.001, 1)],
+      204,
+    );
+
+    expect(boxes.map(({ segment: { id }, x0, x1 }) => [id, x0, x1])).toEqual([
+      ['a', 2, 6],
+      ['b', 6, 202],
+    ]);
+    // The band sits where one hands over to the next, not under the short one.
+    expect(joins.map(({ x }) => x)).toEqual([6]);
+  });
+
+  it('ends the segment before a just-started one where the new bar begins, at the right edge', () => {
+    const { boxes, joins } = hypnogramGeometry(
+      lanes,
+      [segment('a', 'awake', 0, 0.999), segment('b', 'deep', 0.999, 1)],
+      204,
+    );
+
+    expect(boxes.map(({ segment: { id }, x0, x1 }) => [id, x0, x1])).toEqual([
+      ['a', 2, 198],
+      ['b', 198, 202],
+    ]);
+    expect(joins.map(({ x }) => x)).toEqual([198]);
+  });
+
+  it('lays a run of very short segments end to end, each still visible', () => {
+    const quick = Array.from({ length: 6 }, (_, index) =>
+      segment(String(index), index % 2 ? 'deep' : 'awake', index * 0.001, (index + 1) * 0.001),
+    );
+    const { boxes } = hypnogramGeometry(lanes, [...quick, segment('rest', 'light', 0.006, 1)], 204);
+
+    expect(boxes.map(({ x0, x1 }) => [x0, x1])).toEqual([
+      [2, 6],
+      [6, 10],
+      [10, 14],
+      [14, 18],
+      [18, 22],
+      [22, 26],
+      [26, 202],
+    ]);
+  });
+
+  it('fits a run too crowded for the minimum width inside the plot, each stay still sized by its time', () => {
+    const crowded = Array.from({ length: 80 }, (_, index) =>
+      segment(String(index), index % 2 ? 'deep' : 'awake', index / 80, (index + 1) / 80),
+    );
+    const { boxes } = hypnogramGeometry(lanes, crowded, 204);
+
+    expect(boxes.map(({ x0, x1 }) => [x0, x1])).toEqual(
+      Array.from({ length: 80 }, (_, index) => [2 + index * 2.5, 4.5 + index * 2.5]),
+    );
+  });
+
+  it('keeps a long stay among a crowd of short ones on the time scale, with at least half its share', () => {
+    // 140 s awake, 160 one-second stays, then 100 s deep: 400 s in a plot 300 px across.
+    const quick = Array.from({ length: 160 }, (_, index) =>
+      segment(`q${index}`, index % 2 ? 'light' : 'deep', (140 + index) / 400, (141 + index) / 400),
+    );
+    const stays = [segment('long', 'awake', 0, 140 / 400), ...quick, segment('last', 'deep', 300 / 400, 1)];
+    const { boxes, scale } = hypnogramGeometry(lanes, stays, 304);
+    const long = boxes[0];
+    const last = boxes.at(-1);
+
+    expect(long?.x0).toBe(2);
+    expect((long?.x1 ?? 0) - (long?.x0 ?? 0)).toBeGreaterThanOrEqual((140 / 400) * 300 * 0.5);
+    expect(last?.x1).toBe(302);
+    // The pointer 142.1 s in reads back 142.1 s, over the stay that holds it.
+    const x = hypnogramX(scale, 142.1 / 400);
+    expect(hypnogramFraction(scale, x) * 400).toBeCloseTo(142.1, 6);
+    expect(hypnogramSegmentAt(boxes, x)?.id).toBe('q2');
   });
 
   it('shares one container between segments that follow each other in a lane', () => {
@@ -213,10 +296,53 @@ describe('every band', () => {
 });
 
 describe('hypnogramFraction', () => {
-  it('maps a pointer back onto the scale segments use', () => {
-    expect(hypnogramFraction(2, 204)).toBe(0);
-    expect(hypnogramFraction(102, 204)).toBe(0.5);
-    expect(hypnogramFraction(500, 204)).toBe(1);
+  it('maps a pointer back onto the scale segments use, and hypnogramX maps it out again', () => {
+    const { scale } = hypnogramGeometry(lanes, [segment('a', 'awake', 0, 1)], 204);
+
+    expect(hypnogramFraction(scale, 2)).toBe(0);
+    expect(hypnogramFraction(scale, 102)).toBe(0.5);
+    expect(hypnogramFraction(scale, 500)).toBe(1);
+    expect(hypnogramX(scale, 0.5)).toBe(102);
+    expect(hypnogramScale(lanes, [segment('a', 'awake', 0, 1)], 204)).toEqual(scale);
+  });
+
+  it('reads the time under the pointer inside the stay under it, and the axis lines up, for any crowded history at any width', () => {
+    let seed = 11;
+    const random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+    for (let night = 0; night < 30; night++) {
+      // Mostly one-second stays, with a few long ones between them.
+      const lengths = Array.from({ length: 20 + Math.floor(random() * 180) }, () =>
+        random() < 0.85 ? 1 : 30 + Math.floor(random() * 150),
+      );
+      const total = lengths.reduce((sum, length) => sum + length, 0);
+      let start = 0;
+      const stays = lengths.map((length, index) => {
+        const made = segment(
+          String(index),
+          ['awake', 'light', 'deep'][index % 3] ?? 'awake',
+          start / total,
+          (start + length) / total,
+        );
+        start += length;
+        return made;
+      });
+      for (const width of [120, 204, 333, 480]) {
+        const { boxes, scale } = hypnogramGeometry(lanes, stays, width);
+        const where = `night ${night}, width ${width}`;
+        boxes.forEach((b, index) => {
+          expect(b.x0, where).toBeGreaterThanOrEqual(boxes[index - 1]?.x1 ?? 2);
+          expect(b.x1, where).toBeLessThanOrEqual(width - 2);
+          expect(hypnogramX(scale, b.segment.start), where).toBeCloseTo(b.x0, 6);
+          for (const share of [0.1, 0.5, 0.9]) {
+            const x = b.x0 + (b.x1 - b.x0) * share;
+            const at = hypnogramFraction(scale, x);
+            expect(hypnogramSegmentAt(boxes, x)?.id, where).toBe(b.segment.id);
+            expect(at, `${where}, stay ${b.segment.id}`).toBeGreaterThanOrEqual(b.segment.start - 1e-9);
+            expect(at, `${where}, stay ${b.segment.id}`).toBeLessThanOrEqual(b.segment.end + 1e-9);
+          }
+        });
+      }
+    }
   });
 });
 

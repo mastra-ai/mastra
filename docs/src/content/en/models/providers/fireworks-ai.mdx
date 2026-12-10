@@ -7,7 +7,7 @@ description: "Browse Fireworks AI model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/fireworks-ai.svg" alt="Fireworks AI logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Fireworks AI
 
-Access 45 Fireworks AI models through Mastra's model router. Authentication is handled automatically using the `FIREWORKS_API_KEY` environment variable.
+Access 62 Fireworks AI models through Mastra's model router. Authentication is handled automatically using the `FIREWORKS_API_KEY` environment variable.
 
 Learn more in the [Fireworks AI documentation](https://fireworks.ai/docs/).
 
@@ -274,6 +274,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.6
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.075,
+    "outputCost": 0.3
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot",
     "imageInput": true,
     "audioInput": false,
@@ -282,8 +294,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1000000,
     "maxOutput": 384000,
-    "inputCost": 0.075,
-    "outputCost": 0.3
+    "inputCost": 0.15,
+    "outputCost": 0.6
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast",
@@ -310,6 +322,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.8
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-1017-us-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.225,
+    "outputCost": 0.9
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-spot",
     "imageInput": true,
     "audioInput": false,
@@ -332,6 +356,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 384000,
     "inputCost": 0.45,
     "outputCost": 1.8
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/deepseek-v4p1-flash-us-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 384000,
+    "inputCost": 0.225,
+    "outputCost": 0.9
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/ember-1-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-fast",
@@ -358,6 +406,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.25
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-flex-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048573,
+    "maxOutput": 131072,
+    "inputCost": 0.0375,
+    "outputCost": 0.125
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048573,
+    "maxOutput": 131072,
+    "inputCost": 0.075,
+    "outputCost": 0.25
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-us",
     "imageInput": true,
     "audioInput": false,
@@ -368,6 +440,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.225,
     "outputCost": 0.75
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flash-us-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048573,
+    "maxOutput": 131072,
+    "inputCost": 0.1125,
+    "outputCost": 0.375
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-flex",
@@ -402,8 +486,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048573,
     "maxOutput": 262144,
-    "inputCost": 0.35,
-    "outputCost": 1.1
+    "inputCost": 0.7,
+    "outputCost": 2.2
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-us",
@@ -416,6 +500,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 2.1,
     "outputCost": 6.6
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/glm-5p3-us-spot",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048573,
+    "maxOutput": 262144,
+    "inputCost": 1.05,
+    "outputCost": 3.3
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/glm-fast-latest",
@@ -454,6 +550,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4.4
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/routers/hy4-flash-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 524288,
+    "maxOutput": 65536,
+    "inputCost": 0.035,
+    "outputCost": 0.1405
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/inkling-2-mini-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.075,
+    "outputCost": 0.25
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/routers/kimi-fast-latest",
     "imageInput": true,
     "audioInput": false,
@@ -486,8 +606,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 1048576,
-    "inputCost": 2.1,
-    "outputCost": 10.5
+    "inputCost": 1.5,
+    "outputCost": 7.5
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/kimi-k3-us",
@@ -500,6 +620,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 4.5,
     "outputCost": 22.5
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/kimi-k3-us-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2.25,
+    "outputCost": 11.25
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/kimi-k3p1-pro-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 1,
+    "outputCost": 5
   },
   {
     "model": "fireworks-ai/accounts/fireworks/routers/kimi-k3p1-pro-ultrafast",
@@ -526,6 +670,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 12.5
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/routers/kimi-k3p1-pro-us-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 1.25,
+    "outputCost": 6.25
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/routers/kimi-latest",
     "imageInput": true,
     "audioInput": false,
@@ -550,6 +706,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.2
   },
   {
+    "model": "fireworks-ai/accounts/fireworks/routers/muse-spark-open-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.625,
+    "outputCost": 2.125
+  },
+  {
     "model": "fireworks-ai/accounts/fireworks/routers/qwen-max-latest",
     "imageInput": true,
     "audioInput": false,
@@ -560,6 +728,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 2,
     "outputCost": 6
+  },
+  {
+    "model": "fireworks-ai/accounts/fireworks/routers/qwen4-max-spot",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.75,
+    "outputCost": 2.25
   }
 ]}
 />
@@ -600,7 +780,7 @@ const agent = new Agent({
   model: ({ requestContext }) => {
     const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "fireworks-ai/accounts/fireworks/routers/qwen-max-latest"
+      ? "fireworks-ai/accounts/fireworks/routers/qwen4-max-spot"
       : "fireworks-ai/accounts/fireworks/models/deepseek-v4p1-flash";
   }
 });

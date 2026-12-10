@@ -1,10 +1,12 @@
 'use client';
 
+import { scorerNameOf } from '../../utils/scorer-names';
+import type { ScorerOfScore } from '../../utils/scorer-names';
 import { itemMetrics } from '../comparison/item-metrics';
 import { MetricRow } from '../comparison/metric-row';
 import { ExperimentResultPanelScoreButton } from './experiment-result-panel-score-button';
 
-export type ExperimentResultPanelScore = { id: string; scorerId: string; score: number; reason?: string | null };
+export type ExperimentResultPanelScore = ScorerOfScore & { id: string; score: number; reason?: string | null };
 
 export interface ExperimentResultPanelScoresProps {
   scores: ExperimentResultPanelScore[];
@@ -26,11 +28,12 @@ export function ExperimentResultPanelScores({
     scores: scores.map(score => ({
       id: score.id,
       scorerId: score.scorerId,
+      scorerName: scorerNameOf(score),
       value: score.score,
       reason: score.reason,
       label: onScoreClick ? (
         <ExperimentResultPanelScoreButton
-          scorerId={score.scorerId}
+          scorerName={scorerNameOf(score)}
           featured={featuredScoreId === score.id}
           onClick={() => onScoreClick(score.id)}
         />

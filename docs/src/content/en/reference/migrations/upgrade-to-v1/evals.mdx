@@ -176,7 +176,7 @@ Tool invocations and text content are now accessed through a nested `content` ob
 To migrate, access tool invocations via `message.content.toolInvocations` and text via `message.content.content` or use the `getTextContentFromMastraDBMessage()` helper.
 
 ```diff
-+ import { getTextContentFromMastraDBMessage } from '@mastra/evals';
++ import { getTextContentFromMastraDBMessage } from '@mastra/evals/scorers/utils';
 +
   const run = await scorer.run(testRun);
 
@@ -246,7 +246,7 @@ To migrate, replace `createUIMessage()` calls with `createTestMessage()` and upd
 
 ```diff
 - import { createUIMessage } from '@mastra/evals';
-+ import { createTestMessage } from '@mastra/evals';
++ import { createTestMessage } from '@mastra/evals/scorers/utils';
 
   // Creating test messages
 - const message = createUIMessage({

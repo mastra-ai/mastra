@@ -371,7 +371,7 @@ When `MASTRA_PLATFORM_ACCESS_TOKEN` or `MASTRA_PLATFORM_SECRET_KEY` is present, 
 
 ## Board definitions
 
-Boards live in each Factory project's storage, so the UI is the usual place to manage them. Write them from code with [`upsertBoard()`](#upsertboard) when every project needs the same boards. The `defineBoard()` helper and the constructor's `boards` array are deprecated: they seed a project that stores no boards yet. See [Boards and rules](/configure/boards-and-rules) for a walkthrough.
+Boards live in each Factory project's storage, so the UI is the usual place to manage them. Write them from code with [`upsertBoard()`](#upsertboard) when every project needs the same boards. The `defineBoard()` helper and the constructor's `boards` array are deprecated: they seed a project that stores no boards yet. `defineBoard()` throws when `initialPhase` doesn't name a `resting` phase. See [Boards and rules](/configure/boards-and-rules) for a walkthrough.
 
 | Field | Required | Description |
 | - | - | - |
@@ -477,7 +477,7 @@ The built-in Work board handles approved `submit_plan` results from a planning a
 
 - `undefined`: Apply Factory's remaining checks without an additional policy decision.
 - `{ type: 'allow' }`: Allow the move subject to remaining checks. Factory ignores the deprecated `triageType` and `accept` fields on an allow result.
-- `{ type: 'reject', code, reason }`: Reject the move with an explanation.
+- `{ type: 'reject', code, reason }`: Reject the move with an explanation. `code` must be one of Factory's rejection codes: `forbidden`, `invalid_transition`, `missing_binding`, `stale`, `timeout`, `rule_error`, `causal_depth_exceeded`, `repeated_transition`, or `approval_required`. Other strings fail type checking, except `card_busy`: the type accepts it, but Factory rejects it at runtime and the move fails with `rule_error` instead.
 
 The immutable context includes `fromStage`, `toStage`, `isHumanTransition`, `initialEntry`, `reenter`, and the work item. Policies can't authorize undeclared moves or bypass Factory's other checks.
 
