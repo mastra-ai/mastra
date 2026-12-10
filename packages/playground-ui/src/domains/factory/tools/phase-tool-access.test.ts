@@ -83,6 +83,19 @@ describe('phase tool access', () => {
     expect(lockedTools(board, 'pr-review', CATALOG, ['slack_post', 'jira_comment'])).toEqual(['slack_post']);
   });
 
+  it("keeps this phase's exit tool locked on when the catalog couldn't check it, even while another phase grants it", () => {
+    const board = work({
+      planning: ['jira_comment'],
+      execute: ['deploy_preview'],
+      review: ['deploy_preview', 'jira_comment'],
+    }).map(phase => (phase.key === 'pr-review' ? { ...phase, exitTool: { id: 'deploy_preview' } } : phase));
+    const unchecked = ['deploy_preview', 'jira_comment'];
+    expect(lockedTools(board, 'pr-review', CATALOG, unchecked)).toEqual(['deploy_preview']);
+    expect(lockedReason(board, 'pr-review', 'deploy_preview', unchecked)).toBe(
+      "This phase's exit tool, so it can always call it.",
+    );
+  });
+
   it("leaves the order of a phase's grants alone when its access doesn't change", () => {
     const ordered = work({ execute: [MERGE, CREATE], review: [REVIEW, MERGE] });
     const changes = withToolAccess(ordered, 'execute', [MERGE, CREATE, REVIEW], CATALOG);

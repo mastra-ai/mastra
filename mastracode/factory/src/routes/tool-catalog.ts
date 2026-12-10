@@ -21,9 +21,12 @@ export interface ToolCatalogSource {
   integrations?: readonly {
     id: string;
     name: string;
-    resolveTools(args: {
-      requestContext: RequestContext;
-    }): Promise<{ tools: Record<string, unknown>; problem?: string }>;
+    resolveTools(args: { requestContext: RequestContext }): Promise<{
+      /** Merged first; a session stops taking them at the first name another source took. */
+      agentTools: Record<string, unknown>;
+      sessionTools: Record<string, unknown>;
+      problem?: string;
+    }>;
   }[];
   extra?: {
     group: 'custom' | 'connect';
@@ -72,14 +75,27 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
       };
       for (const integration of source.integrations ?? []) {
         try {
-          const { tools, problem } = await integration.resolveTools({ requestContext });
+          const { agentTools, sessionTools, problem } = await integration.resolveTools({ requestContext });
           if (problem) problems.push(`Couldn't resolve some ${integration.name} tools: ${problem}`);
-          // Sessions can't get both tools when an integration reuses a name, so say so rather than hide it.
-          const clashes = Object.keys(tools).filter(id => taken.has(id));
+          // A session merges agent tools in order and drops the rest at the first name already taken; it keeps
+          // the session tools apart from a reused name. Either way it can't get both, so say so.
+          const agent = Object.entries(agentTools);
+          const stop = agent.findIndex(([id]) => taken.has(id));
+          const tools = Object.fromEntries([
+            ...(stop === -1 ? agent : agent.slice(0, stop)),
+            ...Object.entries(sessionTools),
+          ]);
+          const clashes = [
+            ...(stop === -1 ? [] : [agent[stop]![0]]),
+            ...Object.keys(sessionTools).filter(id => taken.has(id)),
+          ];
           if (clashes.length > 0) {
             problems.push(
               `${integration.name} provides ${clashes.map(id => `\`${id}\``).join(', ')}, which another source already provides. Factory can't give sessions both; rename or remove one.`,
             );
+          }
+          if (stop !== -1 && stop < agent.length - 1) {
+            problems.push(`Sessions get none of the ${integration.name} tools after \`${agent[stop]![0]}\`.`);
           }
           listed(tools, (id, tool) => ({
             id,

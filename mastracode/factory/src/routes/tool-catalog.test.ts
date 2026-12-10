@@ -65,11 +65,13 @@ describe('GET /web/factory/tools', () => {
           id: 'linear',
           name: 'Linear',
           resolveTools: async () => ({
-            tools: {
+            agentTools: {
               linear_update_issue: { description: 'Update a Linear issue.', execute: async () => ({}) },
-              // Factory's own tool keeps the name, and sessions can't get both, so the catalog says so.
+              // Factory's own tool keeps the name; sessions take none of Linear's agent tools from here on.
               source_control_push_branch: { description: 'Shadowed.', execute: async () => ({}) },
+              linear_close_issue: { description: 'Never merged.', execute: async () => ({}) },
             },
+            sessionTools: {},
           }),
         },
         {
@@ -77,7 +79,10 @@ describe('GET /web/factory/tools', () => {
           name: 'GitHub',
           // Its agent tools failed, but sessions still get its session tools.
           resolveTools: async () => ({
-            tools: { github_subscribe: { description: 'Subscribe to a pull request.', execute: async () => ({}) } },
+            agentTools: {},
+            sessionTools: {
+              github_subscribe: { description: 'Subscribe to a pull request.', execute: async () => ({}) },
+            },
             problem: 'GitHub is slow',
           }),
         },
@@ -124,6 +129,7 @@ describe('GET /web/factory/tools', () => {
     ]);
     expect(problem).toBe(
       "Linear provides `source_control_push_branch`, which another source already provides. Factory can't give sessions both; rename or remove one. " +
+        'Sessions get none of the Linear tools after `source_control_push_branch`. ' +
         "Couldn't resolve some GitHub tools: GitHub is slow Couldn't resolve the Jira tools: Jira is down",
     );
   });

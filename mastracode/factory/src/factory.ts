@@ -2844,11 +2844,8 @@ export class MastraFactory {
                     problem = err instanceof Error ? err.message : String(err);
                   }
                 }
-                const tools = {
-                  ...agentTools,
-                  ...(integration.sessionTools ? integration.sessionTools({ requestContext }) : {}),
-                };
-                return problem === undefined ? { tools } : { tools, problem };
+                const sessionTools = integration.sessionTools ? integration.sessionTools({ requestContext }) : {};
+                return { agentTools, sessionTools, ...(problem === undefined ? {} : { problem }) };
               },
             })),
             // Resolved as sessions resolve them, but a Platform failure or a resolver that never settles

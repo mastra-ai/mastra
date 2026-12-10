@@ -64,7 +64,7 @@ export function lockedTools(
     return access.size === 1 && access.has(phaseKey);
   });
   // A tool the catalog couldn't check may still reach sessions; taking back its only grant would open it to every phase.
-  return [...listed, ...unchecked.filter(id => soleGranter(phases, phaseKey, id))];
+  return [...listed, ...unchecked.filter(id => exitsWith(phases, phaseKey, id) || soleGranter(phases, phaseKey, id))];
 }
 
 /**
