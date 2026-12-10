@@ -309,6 +309,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   #applyFailed = false;
   /** The volumes check under way and the VM it is for, shared by every call to that VM waiting on it. */
   #checking?: { endpoint: Endpoint; done: Promise<string[]> };
+  /** Counts starts, stops and destroys: a failed stop's late state read settles only while no newer one has run. */
+  #lifecycle = 0;
   /**
    * Set while a start or a volume operation runs: a resume that its own commands cause is counted, and left to it (or
    * the next call) to check, rather than waited on, since the check would queue behind the operation itself.
@@ -467,6 +469,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * race to another process ends its own VM and connects to the winner's: that start is `'connected'`, not `'created'`.
    */
   override async start(options?: SandboxStartOptions): Promise<SandboxStartResult> {
+    this.#lifecycle++;
     // A resume while starting (the VM suspended between lookup and the status check) leaves the volumes to this start.
     return this.#volumeOp.run(true, () => this.#start(options));
   }
@@ -1104,6 +1107,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * `suspendedDurationSeconds` and the VM's lifetime allow. Process handles stop polling until then.
    */
   override async stop(): Promise<void> {
+    const generation = ++this.#lifecycle;
     const endpoint = this._endpoint;
     const record = endpoint?.target ?? (await this.registry.get(this.id));
     this._endpoint = undefined;
@@ -1127,18 +1131,19 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
           () => undefined,
         );
       }
-      if (state === undefined) void this.#settleAfterFailedStop(record.microvmId, endpoint);
-      else this.#settleStopped(record.microvmId, state, endpoint);
+      if (state === undefined) void this.#settleAfterFailedStop(record.microvmId, endpoint, generation);
+      else this.#settleStopped(record.microvmId, state, endpoint, generation);
       throw e;
     }
   }
 
   /**
    * After a failed suspend, what AWS says the VM is: RUNNING, the sandbox carries on with it and its handles read on;
-   * ended, its handles end (137). Suspended, they stay paused until the next start. A start meanwhile decides instead.
+   * ended, its handles end (137). Suspended, they stay paused until the next start. A start, stop or destroy meanwhile
+   * decides instead.
    */
-  #settleStopped(vm: string, state: string, endpoint: Endpoint | undefined): void {
-    if (this._endpoint && this._endpoint !== endpoint) return;
+  #settleStopped(vm: string, state: string, endpoint: Endpoint | undefined, generation: number): void {
+    if (generation !== this.#lifecycle) return;
     if (state === 'RUNNING') {
       this._endpoint ??= endpoint;
       this.processes.resumeReaders();
@@ -1148,21 +1153,22 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   }
 
   /** The state could not be read after a failed suspend: read it again later (never resuming the VM) and settle then. */
-  async #settleAfterFailedStop(vm: string, endpoint: Endpoint | undefined): Promise<void> {
+  async #settleAfterFailedStop(vm: string, endpoint: Endpoint | undefined, generation: number): Promise<void> {
     for (const ms of [2_000, 10_000, 30_000, 60_000]) {
       // Unref'd: these checks never keep the host process alive.
       await new Promise<void>(resolve => setTimeout(resolve, ms).unref?.());
-      if (this._endpoint) return; // started again meanwhile
+      if (generation !== this.#lifecycle) return; // started, stopped or destroyed again meanwhile
       const state = await this.describe(vm).then(
         d => d.state,
         () => undefined,
       );
-      if (state !== undefined) return this.#settleStopped(vm, state, endpoint);
+      if (state !== undefined) return this.#settleStopped(vm, state, endpoint, generation);
     }
   }
 
   /** End the VM and forget it. Process handles on it end (137). */
   override async destroy(): Promise<void> {
+    this.#lifecycle++;
     await this.#endUnrecorded();
     const record = this._endpoint?.target ?? (await this.registry.get(this.id));
     this._endpoint = undefined;

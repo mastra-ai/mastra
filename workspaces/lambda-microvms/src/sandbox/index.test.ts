@@ -1328,6 +1328,31 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
   }, 10_000);
 
+  it("doesn't put back a VM that a destroy ended while a failed suspend's state check was on its way", async () => {
+    const sandbox = make();
+    await sandbox.start();
+    // The state check after the failed suspend reads RUNNING; its answer arrives only after a destroy ended the VM.
+    const send = aws.client.send.bind(aws.client);
+    let suspendFailed = false;
+    let held = false;
+    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
+      const name = cmd.constructor.name;
+      if (name === 'SuspendMicrovmCommand') {
+        suspendFailed = true;
+        throw awsError('ServiceException');
+      }
+      const r = await send(cmd as never);
+      if (name === 'GetMicrovmCommand' && suspendFailed && !held) {
+        held = true;
+        await sandbox.destroy();
+      }
+      return r;
+    }) as never);
+    await expect(sandbox.stop()).rejects.toThrow('ServiceException');
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(sandbox.microvmId).toBeUndefined();
+  });
+
   it('carries on with a VM whose suspend failed, its handles still reading', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 0.3; echo done');
