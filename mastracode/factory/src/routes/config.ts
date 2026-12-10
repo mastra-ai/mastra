@@ -59,6 +59,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
+import { factoryMcpToolCatalog } from '../mcp/catalog.js';
 import { resolveFactoryModelPolicy, routedPersonalDefaults } from '../session/credential-policy.js';
 import { DEFAULT_OBSERVATION_THRESHOLD, DEFAULT_REFLECTION_THRESHOLD } from '../session/memory-settings-hydration.js';
 import type {
@@ -1080,8 +1081,11 @@ export type SessionModelContextResolver = (
 /** Dependencies injected into {@link ConfigRoutes}. */
 export interface ConfigRoutesDeps extends RouteDependencies {
   controller: ModelCatalog;
-  /** `mcp`: the Factory MCP endpoint is mounted (auth plus an MCP authorization server). */
-  features?: { knowledge: boolean; mcp?: boolean };
+  /**
+   * `mcp`: the Factory MCP endpoint is mounted (auth plus an MCP authorization server).
+   * `mcpUrl`: its public URL, which `GET /web/config/mcp` shows signed-in users.
+   */
+  features?: { knowledge: boolean; mcp?: boolean; mcpUrl?: string };
   /** Reads the Mastra packages this server runs; defaults to the build manifest. */
   readPackages?: () => Promise<RunningPackage[]>;
   authStorage?: AuthStorage;
@@ -1600,6 +1604,19 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
         requiresAuth: false,
         handler: async c =>
           c.json({ knowledge: options.features?.knowledge ?? false, mcp: options.features?.mcp ?? false }),
+      }),
+
+      // What the web UI's MCP setup page shows: the endpoint URL and the tools it offers.
+      registerApiRoute('/web/config/mcp', {
+        method: 'GET',
+        requiresAuth: false,
+        handler: async c => {
+          await auth.ensureUser(loose(c));
+          if (!auth.tenant(loose(c)) && auth.enabled()) return c.json({ error: 'unauthorized' }, 401);
+          const url = options.features?.mcp ? options.features.mcpUrl : undefined;
+          if (!url) return c.json({ error: 'not_found' }, 404);
+          return c.json({ url, tools: factoryMcpToolCatalog() });
+        },
       }),
 
       registerApiRoute('/web/config/versions', {

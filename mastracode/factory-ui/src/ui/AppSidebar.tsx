@@ -2,6 +2,7 @@ import { Sidebar, useSidebar } from '@mastra/playground-ui/components/Sidebar';
 
 import { SidebarSettingsLink } from './domains/auth/components/SidebarSettingsLink';
 import { FactorySection } from './domains/factory/components/FactorySection';
+import { SidebarMcpLink } from './domains/mcp/components/SidebarMcpLink';
 import { SidebarGlobalSearchButton } from './domains/search/components/SidebarGlobalSearchButton';
 import { SettingsNavigation } from './domains/settings/components/SettingsNavigation';
 import { useSettingsOpen } from './domains/settings/hooks/useSettingsOpen';
@@ -37,6 +38,7 @@ export function AppSidebar() {
       </Sidebar.Nav>
       <Sidebar.Footer aria-label="Account and settings">
         <Sidebar.NavList>
+          <SidebarMcpLink />
           <SidebarSettingsLink />
         </Sidebar.NavList>
       </Sidebar.Footer>

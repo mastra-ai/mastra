@@ -19,6 +19,7 @@ import { createFactoryTools } from '../tools/index.js';
 import type { FactoryToolDependencies, FactoryToolScope } from '../tools/index.js';
 import { cardFacts } from '../work-items/card-facts.js';
 import { matchesSearch, searchTerms } from '../work-items/search-terms.js';
+import { EXCLUDED_MCP_TOOLS } from './catalog.js';
 import { propagateClientDisconnect } from './disconnect.js';
 import { factoryActivityEvent } from './events.js';
 import type { McpCaller, McpTokenVerifier } from './token.js';
@@ -27,12 +28,6 @@ export const FACTORY_MCP_PATH = '/api/mcp';
 /** Where the endpoint was served before `/api/mcp`. It redirects there, so connected clients keep working. */
 export const LEGACY_FACTORY_MCP_PATH = '/mcp';
 const PROTECTED_RESOURCE_PREFIX = '/.well-known/oauth-protected-resource';
-
-/**
- * Tools an MCP client never gets. `factory_message_origin` answers the session
- * that started this one; a connector session is started by a person, not a session.
- */
-const EXCLUDED_TOOLS = new Set(['factory_message_origin']);
 
 export interface FactoryMcpConfig {
   /** Serve the MCP endpoint. Default `true`; it is never served without an auth provider. */
@@ -209,7 +204,7 @@ export function createFactoryMcpTools(
   const factoryTools = createFactoryTools({ scope, deps: deps.tools }) as Record<string, Tool<any, any, any, any>>;
   const tools: Record<string, Tool<any, any, any, any>> = {};
   for (const [name, tool] of Object.entries(factoryTools)) {
-    if (EXCLUDED_TOOLS.has(name)) continue;
+    if (EXCLUDED_MCP_TOOLS.has(name)) continue;
     // Starting a sub-session needs a real parent session row to file it under.
     if (name === 'factory_start_session' && options.persistedSession === false) continue;
     tools[name] = tool;

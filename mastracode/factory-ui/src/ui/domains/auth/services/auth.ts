@@ -21,7 +21,15 @@ export interface FactoryAuthState {
   authenticated: boolean;
   /** Explicit server capability; absent on older servers. */
   telemetryEnabled?: boolean;
-  user?: { userId?: string; email?: string; name?: string; avatarUrl?: string; organizationId?: string };
+  user?: {
+    userId?: string;
+    email?: string;
+    name?: string;
+    avatarUrl?: string;
+    organizationId?: string;
+    /** What the caller may do in this Factory; absent on older servers. */
+    access?: 'read' | 'write' | 'admin';
+  };
   /** Active identity provider: 'workos' | 'better-auth' | custom adapter kind. */
   provider?: string;
   /** True when the provider hosts credential forms and sign-up is disabled. */

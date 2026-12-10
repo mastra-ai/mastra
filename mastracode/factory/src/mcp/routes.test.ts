@@ -20,6 +20,7 @@ import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryToolDependencies } from '../tools/index.js';
 import { createWorkosMcpCallerResolver } from './caller.js';
 import type { McpCallerResolver } from './caller.js';
+import { factoryMcpToolCatalog } from './catalog.js';
 import { ACTIVITY_SETTLE_MS } from './events.js';
 import {
   buildFactoryMcpRoutes,
@@ -556,7 +557,13 @@ describe('Factory MCP server', () => {
     const list = await claudeRequest(url, 'tools/list', {}, 'sk_reader');
     expect(list.status).toBe(200);
     expect(names(list.body)).toEqual(
-      expect.arrayContaining(['factory_list_work_items', 'factory_inspect_work_item', 'search', 'fetch']),
+      expect.arrayContaining([
+        'factory_list_work_items',
+        'factory_inspect_work_item',
+        'factory_list_side_sessions',
+        'search',
+        'fetch',
+      ]),
     );
     expect(names(list.body)).not.toContain('factory_update_work_item');
     expect(names(list.body)).not.toContain('factory_start_session');
@@ -578,7 +585,14 @@ describe('Factory MCP server', () => {
     const viewer = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'viewer' });
     expect(names((await claudeRequest(url, 'tools/list', {}, viewer)).body)).not.toContain('factory_update_work_item');
     const member = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'member' });
-    expect(names((await claudeRequest(url, 'tools/list', {}, member)).body)).toContain('factory_update_work_item');
+    const memberTools = names((await claudeRequest(url, 'tools/list', {}, member)).body);
+    expect(memberTools).toContain('factory_update_work_item');
+    // The setup page lists exactly the tools a writer gets.
+    expect(
+      factoryMcpToolCatalog()
+        .map(tool => tool.name)
+        .sort(),
+    ).toEqual([...memberTools].sort());
     expect(await github.sessions.getBySessionId(connector)).not.toBeNull();
   });
 

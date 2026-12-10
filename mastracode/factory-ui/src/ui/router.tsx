@@ -88,6 +88,7 @@ const KnowledgePage = lazyPage(
   () => import('./pages/KnowledgePage').then(module => module.KnowledgePage),
   <AppPageLoader />,
 );
+const McpPage = lazyPage(() => import('./pages/McpPage').then(module => module.McpPage), <AppPageLoader />);
 const SettingsPage = lazyPage(
   () => import('./pages/SettingsPage').then(module => module.SettingsPage),
   <AppPageLoader />,
@@ -252,6 +253,17 @@ function KnowledgeRoute() {
   return <KnowledgePage />;
 }
 
+function McpRoute() {
+  const { factoryId } = useParams<{ factoryId: string }>();
+  const features = useServerFeatures();
+
+  if (!factoryId) return null;
+  if (features.isPending) return <AppPageLoader />;
+  // A failed lookup is not a disabled endpoint: keep the shared link, and the page offers a retry.
+  if (!features.isError && !features.data?.mcp) return <Navigate to={`/factories/${factoryId}`} replace />;
+  return <McpPage />;
+}
+
 /** A card's link names no draft, so each visit starts its own. */
 function CardDraftRedirect() {
   const { factoryId, workItemId } = useParams<{ factoryId: string; workItemId: string }>();
@@ -355,6 +367,8 @@ export function createAppRoutes(services?: RouteLoaderServices, holdsNavigation?
                         { path: 'rules', ...lazyRoute(RulesPage, prefetchRuleDecisions) },
                         // No preload: the page redirects away unless the server enables Knowledge.
                         { path: 'knowledge', element: <KnowledgeRoute /> },
+                        // No preload: the page redirects away unless the server serves its MCP endpoint.
+                        { path: 'mcp', element: <McpRoute /> },
                         {
                           path: 'settings',
                           children: [
