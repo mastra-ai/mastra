@@ -1,0 +1,33 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "endpoint": "chat",
+        "systemMessage": "You predict the next message a user will send"
+      },
+      "response": {
+        "content": "yes, add the tests too"
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Add a retry to the upload client."
+      },
+      "response": {
+        "content": "Added a retry with backoff to the upload client. Want me to add tests for it too?"
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "yes, add the tests too please"
+      },
+      "response": {
+        "content": "Tests added for the upload retry."
+      }
+    }
+  ]
+}

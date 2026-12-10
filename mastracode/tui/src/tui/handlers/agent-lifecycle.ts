@@ -10,6 +10,7 @@ import { insertChatComponentWithBoundarySpacing } from '../chat-boundary-reconci
 import { JudgeDisplayComponent } from '../components/judge-display.js';
 import { GradientAnimator } from '../components/obi-loader.js';
 import { renderStatusAnimationFrame } from '../footer-animation-renderer.js';
+import { requestPromptSuggestion } from '../prompt-suggestion.js';
 import { pruneChatContainer } from '../prune-chat.js';
 import { clearPendingUserMessages, removePendingUserMessage } from '../render-messages.js';
 import { flushRender } from '../render-scheduler.js';
@@ -71,7 +72,13 @@ export function handleAgentEnd(ctx: EventHandlerContext): void {
   ctx.updateStatusLine();
   flushRender(state);
 
+  // With nothing queued the thread now waits on the person, so offer a next message.
+  const waitingOnPerson =
+    state.session.displayState.get().queuedFollowUps === 0 &&
+    state.pendingQueueSubmissions === 0 &&
+    state.pendingSlashCommands.length === 0;
   drainQueuedAction(ctx);
+  if (waitingOnPerson) requestPromptSuggestion(state);
 }
 
 function drainQueuedAction(ctx: EventHandlerContext): void {

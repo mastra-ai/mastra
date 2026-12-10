@@ -405,6 +405,10 @@ export interface TUIState {
   goalSkillCommands: SkillMetadata[];
   /** Pending images from clipboard paste */
   pendingImages: Array<{ data: string; mimeType: string }>;
+  /** Whether a predicted next message is offered in the empty input after each reply (`/settings`). */
+  promptSuggestionsEnabled: boolean;
+  /** Cancels the suggestion request still waiting, if any. */
+  promptSuggestionAbort?: AbortController;
 
   // ── Abort tracking ────────────────────────────────────────────────────
   lastCtrlCTime: number;
@@ -467,7 +471,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
   editor.requestRender = () => ui.requestRender();
   const promptSlot = new PromptSlot(ui, editorContainer, editor);
   ui.promptSlot = promptSlot;
-  const { mouseDialogs, mouseInput } = loadSettings().preferences;
+  const { mouseDialogs, mouseInput, promptSuggestions } = loadSettings().preferences;
   const mouseController = new MouseController(ui, editor, {
     dialogMouseEnabled: mouseDialogs,
     inputMouseModeEnabled: mouseInput,
@@ -561,6 +565,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     skillCommands: [],
     goalSkillCommands: [],
     pendingImages: [],
+    promptSuggestionsEnabled: promptSuggestions,
 
     // Abort tracking
     lastCtrlCTime: 0,

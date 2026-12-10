@@ -75,7 +75,12 @@ function getAppDataDirForHome(homeDir: string): string {
   return join(homeDir, '.local', 'share', 'mastracode');
 }
 
-function seedSettings(homeDir: string, useOpenAIModel: boolean, openAiApiKey = 'mc-e2e-openai-key'): void {
+function seedSettings(
+  homeDir: string,
+  useOpenAIModel: boolean,
+  openAiApiKey = 'mc-e2e-openai-key',
+  promptSuggestions = false,
+): void {
   const appDataDir = getAppDataDirForHome(homeDir);
   mkdirSync(appDataDir, { recursive: true });
   if (useOpenAIModel) {
@@ -98,6 +103,8 @@ function seedSettings(homeDir: string, useOpenAIModel: boolean, openAiApiKey = '
           skippedAt: '2026-01-01T00:00:00.000Z',
           version: 1,
         },
+        // Each finished turn would otherwise ask the model for a next-prompt suggestion.
+        preferences: { promptSuggestions },
         ...(useOpenAIModel
           ? {
               models: {
@@ -217,7 +224,7 @@ async function prepareTerminalRun(
   const aimockBaseUrl = aimock ? `${aimock.url.replace(/\/+$/, '')}/v1` : null;
   const openAiApiKey = 'mc-e2e-openai-key';
 
-  seedSettings(isolatedHome, scenario.useOpenAIModel === true, openAiApiKey);
+  seedSettings(isolatedHome, scenario.useOpenAIModel === true, openAiApiKey, scenario.enablePromptSuggestions === true);
   await initializeStorage(dbPath);
   if (scenario.projectFixture === 'long-branch') createLongBranchProject(projectDir);
   else if (scenario.projectFixture !== 'manual') createBasicProject(projectDir);

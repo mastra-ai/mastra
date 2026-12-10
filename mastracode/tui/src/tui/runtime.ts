@@ -26,6 +26,7 @@ export type TuiSession = Pick<
   | 'getCurrentRunId'
   | 'getGrants'
   | 'revokeCategoryGrant'
+  | 'suggestNextPrompt'
 > & {
   readonly identity: Pick<LocalSession['identity'], 'getResourceId' | 'getDefaultResourceId' | 'getId' | 'getOwnerId'>;
   readonly thread: Pick<
