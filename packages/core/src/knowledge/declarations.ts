@@ -561,8 +561,11 @@ function checkKeepApart(
     const declaration = match.compiled;
     const denials = [...(declaration.key === address ? [] : declaration.denials), ...entry.denials];
     for (const rule of declaration.key === address ? [] : entry.rules) {
-      const denial = denials.find(candidate => candidate.principal.key === rule.principal?.key);
-      if (denial) throw dead(address, rule, denial);
+      const binds = grantBinds(rule, declaration);
+      for (const denial of denials) {
+        if (denial.principal.key === rule.principal?.key) throw dead(address, rule, denial);
+        if (!denialBinds(denial).every(param => binds.includes(param))) throw partial(address, denial, rule);
+      }
     }
     if (!entry.denials.length || declaration.key === address) continue;
     // A concrete `none` hides one address: every grant that can reach it must reach exactly one address.

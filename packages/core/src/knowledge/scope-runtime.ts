@@ -516,7 +516,7 @@ export class KnowledgeScopeRuntime {
   /**
    * Whether a write run leaves this held scope, if absent, for its first write instead of creating it
    * at start. It waits only when its declaration and any concrete-address declaration set nothing
-   * besides `access`, `belongsTo` and `pinnedContextPriority` (fields whose effect doesn't need the
+   * besides `access`, `belongsTo`, `exclusive` and `pinnedContextPriority` (fields whose effect doesn't need the
    * scope's row), and `access` grants `self` the `owner` role (so no parent grant could add a role);
    * otherwise it is created at start. Reads never create scopes either way.
    */

@@ -75,6 +75,18 @@ describe('keep-apart startup checks: none rules', () => {
     ).toThrow(KnowledgeDeclarationError);
   });
 
+  it('refuses a concrete grant that cannot bind an inherited parent denial', () => {
+    expect(
+      compile({
+        'project:$projectId': {
+          belongsTo: 'org:$orgId',
+          access: [{ principal: 'audience:$orgId:public', role: 'none' }],
+        },
+        'project:p1': { access: [{ principal: 'self', role: 'owner' }] },
+      }),
+    ).toThrow(/would hide only part/);
+  });
+
   it('refuses a grant and a none rule for the same principal', () => {
     expect(
       compile({
