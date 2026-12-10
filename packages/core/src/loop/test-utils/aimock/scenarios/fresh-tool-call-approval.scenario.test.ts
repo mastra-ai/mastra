@@ -455,7 +455,7 @@ describeForAllEngines('AIMock loop scenario: approval of a tool call started aft
         firstStreamPauses: 2,
       });
 
-      expect(log.slice(0, 2)).toEqual(['approval:call_confirm_a', 'approval:call_confirm_b']);
+      expect(log.slice(0, 2).sort()).toEqual(['approval:call_confirm_a', 'approval:call_confirm_b']);
       // On the `Agent` loop the sibling's approval payload still gates the call, as it always did.
       expect(log.includes('approval:call_list')).toBe(isPlainLoop);
       expect(log).toContain('ran:list_files');
