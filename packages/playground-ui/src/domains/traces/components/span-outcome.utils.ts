@@ -176,8 +176,9 @@ export function getSystemMessagesBefore(span: SpanRecord): unknown[] | undefined
  */
 export function getSystemPromptChanges(span: SpanRecord): SystemPromptChanges {
   const after = isRecord(span.output) ? span.output.systemMessages : undefined;
-  if (!Array.isArray(after)) return { added: [], removed: [] };
-  const before = getSystemMessagesBefore(span) ?? [];
+  const before = getSystemMessagesBefore(span);
+  // Without the list the span received there is nothing to diff: a returned prompt is not an edit by itself.
+  if (!Array.isArray(after) || !before) return { added: [], removed: [] };
   return { added: unmatched(after, before), removed: unmatched(before, after) };
 }
 

@@ -1705,7 +1705,8 @@ export class ProcessorRunner {
 
       const currentSystemMessages = messageList.getSystemMessages();
       const inputMessagesBefore = processableMessages;
-      const inputSystemMessagesBefore = currentSystemMessages;
+      // getSystemMessages() returns the live list; snapshot it so a hook that appends to it still reads as a change.
+      const inputSystemMessagesBefore = [...currentSystemMessages];
       const currentSpan = observabilityContext?.tracingContext?.currentSpan;
       const parentSpan = currentSpan?.findParent(SpanType.AGENT_RUN) || currentSpan?.parent || currentSpan;
       const processorSpan = parentSpan?.createChildSpan({
@@ -2033,6 +2034,8 @@ export class ProcessorRunner {
       // Pass only the untagged system messages — tagged buckets belong to
       // their owning processors and are merged back in at final model assembly.
       const currentSystemMessages = messageList.getSystemMessages();
+      // A snapshot: the list above is live, so a hook that appends to it would leave nothing to compare against.
+      const systemMessagesBeforeHook = [...currentSystemMessages];
 
       const inputData = {
         messages: processableMessages,
@@ -2220,7 +2223,7 @@ export class ProcessorRunner {
             beforeStepInput,
             afterStepInput: stepInput,
             beforeMessages: inputData.messages,
-            beforeSystemMessages: inputData.systemMessages,
+            beforeSystemMessages: systemMessagesBeforeHook,
             messages: messageList.get.all.db(),
             systemMessages: messageList.getSystemMessages(),
           }),
@@ -2648,6 +2651,7 @@ export class ProcessorRunner {
       };
 
       const currentSystemMessages = messageList.getSystemMessages();
+      const systemMessagesBeforeHook = [...currentSystemMessages];
       const defaultUsage: LanguageModelUsage = {
         inputTokens: undefined,
         outputTokens: undefined,
@@ -2746,8 +2750,8 @@ export class ProcessorRunner {
             ...(!areProcessorMessageArraysEqual(processableMessages, messageList.get.all.db())
               ? { messages: messageList.get.all.db() }
               : {}),
-            ...(!areProcessorMessageArraysEqual(currentSystemMessages, messageList.getSystemMessages())
-              ? { systemMessages: messageList.getSystemMessages(), previousSystemMessages: currentSystemMessages }
+            ...(!areProcessorMessageArraysEqual(systemMessagesBeforeHook, messageList.getSystemMessages())
+              ? { systemMessages: messageList.getSystemMessages(), previousSystemMessages: systemMessagesBeforeHook }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,

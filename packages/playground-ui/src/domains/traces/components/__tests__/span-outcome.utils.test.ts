@@ -202,6 +202,20 @@ describe('getSpanOutcome', () => {
       expect(getPromptChanges(span)).toEqual([{ type: 'addSystem', message: added }]);
     });
 
+    it('does not read a returned system prompt as an edit when the span recorded none it received', () => {
+      const span = makeSpan({
+        spanType: SpanType.PROCESSOR_RUN,
+        entityName: 'noop-out',
+        attributes: { processorPhase: 'outputResult', processorExecutor: 'workflow' },
+        input: { messageSummary: { count: 2, roles: ['user', 'assistant'], latest: 'Sunny.' } },
+        output: { systemMessages: conversation.systemMessages },
+      });
+
+      expect(getSystemPromptChanges(span)).toEqual({ added: [], removed: [] });
+      expect(getPromptChanges(span)).toEqual([]);
+      expect(getSpanOutcome(span)?.headline).not.toContain('added');
+    });
+
     it('names both sides when a processor replaced a system message', () => {
       const span = makeSpan({
         spanType: SpanType.PROCESSOR_RUN,

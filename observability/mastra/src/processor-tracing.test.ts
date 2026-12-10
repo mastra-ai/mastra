@@ -3290,5 +3290,60 @@ describe('Processor Tracing Tests', () => {
       expect(output?.previousSystemMessages).not.toContainEqual(added);
       expect(output?.systemMessages).toHaveLength((output?.previousSystemMessages?.length ?? 0) + 1);
     });
+
+    it('records a system message an input processor appended in place as a change', async () => {
+      const appender: Processor = {
+        id: 'appender',
+        processInput: async ({ messageList }) => messageList.addSystem('Appended in place.'),
+      };
+      const agent = new Agent({
+        id: 'test-agent',
+        name: 'Test Agent',
+        instructions: 'Original instructions',
+        model: createMockModel(),
+        inputProcessors: [appender],
+      });
+
+      const mastra = new Mastra({ ...getBaseMastraConfig(testExporter), agents: { agent } });
+      await mastra.getAgent('agent').generate('hello');
+
+      const span = testExporter.getAllSpans().find(s => s.entityId === 'appender');
+      const output = span?.output as Record<string, unknown[]> | undefined;
+      expect(output?.systemMessages).toContainEqual(expect.objectContaining({ content: 'Appended in place.' }));
+      expect(output?.previousSystemMessages).not.toContainEqual(
+        expect.objectContaining({ content: 'Appended in place.' }),
+      );
+    });
+
+    it('records no prior system prompt for a workflow output processor that left it untouched', async () => {
+      const noopOut: Processor = {
+        id: 'noop-out',
+        processOutputResult: async ({ messageList }) => messageList!,
+      };
+      const agent = new Agent({
+        id: 'test-agent',
+        name: 'Test Agent',
+        instructions: 'Original instructions',
+        model: createMockModel(),
+        outputProcessors: [
+          createWorkflow({
+            id: 'noop-out-workflow',
+            inputSchema: ProcessorStepSchema,
+            outputSchema: ProcessorStepSchema,
+          })
+            .then(createStep(noopOut))
+            .commit(),
+        ],
+      });
+
+      const mastra = new Mastra({ ...getBaseMastraConfig(testExporter), agents: { agent } });
+      await mastra.getAgent('agent').generate('hello');
+
+      const span = testExporter
+        .getAllSpans()
+        .find(s => s.entityId === 'noop-out' && (s.attributes as any)?.processorPhase === 'outputResult');
+      expect(span).toBeDefined();
+      expect((span?.output as Record<string, unknown> | undefined)?.previousSystemMessages).toBeUndefined();
+    });
   });
 });

@@ -16,5 +16,5 @@ Fixed traces growing to tens of megabytes per run because every processor span r
 
 - `input.messages` and `input.systemMessages` are now `input.messageSummary` (`count`, `roles`, `latest`, `systemCount`, `latestSystem`).
 - On LLM request processor spans, `input.prompt` is now `input.promptSummary`, which has the same shape.
-- To get the full conversation, read the input of the processor span's parent model step span (`MODEL_STEP`) or agent run span (`AGENT_RUN`).
+- To get the full conversation a processor saw, read the input of the model step span (`MODEL_STEP`) it ran in. The agent run span (`AGENT_RUN`) records only the caller's input, not the remembered history.
 - To diff a processor's changes to the system prompt, compare `output.systemMessages` with `output.previousSystemMessages`.

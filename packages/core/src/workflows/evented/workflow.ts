@@ -948,6 +948,9 @@ function createStepFromProcessor<TProcessorId extends string>(
         }
       };
 
+      // The system messages may be the message list's live array, which a hook can append to in place;
+      // snapshot them before the hook runs so the span output still compares against what it received.
+      const systemMessagesBefore = Array.isArray(systemMessages) ? [...(systemMessages as unknown[])] : undefined;
       const buildProcessorSpanOutput = (result: unknown) => {
         if (result === null || typeof result !== 'object' || Array.isArray(result)) {
           return result;
@@ -962,8 +965,12 @@ function createStepFromProcessor<TProcessorId extends string>(
                 ? { messages: payload.messages }
                 : {}),
               ...(Array.isArray(payload.systemMessages) &&
-              !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
-                ? { systemMessages: payload.systemMessages, previousSystemMessages: systemMessages ?? [] }
+              !areProcessorMessageArraysEqual(systemMessagesBefore, payload.systemMessages)
+                ? {
+                    systemMessages: payload.systemMessages,
+                    // Only a list the step received can be diffed against; the runner sends none to output processors.
+                    ...(systemMessagesBefore ? { previousSystemMessages: systemMessagesBefore } : {}),
+                  }
                 : {}),
             };
           case 'inputStep': {
@@ -978,10 +985,10 @@ function createStepFromProcessor<TProcessorId extends string>(
 
             if (
               Array.isArray(payload.systemMessages) &&
-              !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
+              !areProcessorMessageArraysEqual(systemMessagesBefore, payload.systemMessages)
             ) {
               output.systemMessages = payload.systemMessages;
-              output.previousSystemMessages = systemMessages ?? [];
+              if (systemMessagesBefore) output.previousSystemMessages = systemMessagesBefore;
             }
 
             if (payload.messageId !== undefined && payload.messageId !== initialMessageId) {
@@ -1031,8 +1038,12 @@ function createStepFromProcessor<TProcessorId extends string>(
                 ? { messages: payload.messages }
                 : {}),
               ...(Array.isArray(payload.systemMessages) &&
-              !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
-                ? { systemMessages: payload.systemMessages, previousSystemMessages: systemMessages ?? [] }
+              !areProcessorMessageArraysEqual(systemMessagesBefore, payload.systemMessages)
+                ? {
+                    systemMessages: payload.systemMessages,
+                    // Only a list the step received can be diffed against; the runner sends none to output processors.
+                    ...(systemMessagesBefore ? { previousSystemMessages: systemMessagesBefore } : {}),
+                  }
                 : {}),
             };
           default:
@@ -1391,7 +1402,8 @@ function createStepFromProcessor<TProcessorId extends string>(
                 (streamParts ?? []).length,
               );
               let processorSpan = mutableState[spanKey] as
-                ReturnType<NonNullable<typeof parentSpan>['createChildSpan']> | undefined;
+                | ReturnType<NonNullable<typeof parentSpan>['createChildSpan']>
+                | undefined;
 
               if (!processorSpan && parentSpan) {
                 // First chunk - create span for this processor

@@ -653,7 +653,14 @@ export interface SkillActionAttributes extends AIBaseAttributes, ProcessorPipeli
  * cannot import from `processors`.
  */
 export type ProcessorSpanPhase =
-  'input' | 'inputStep' | 'llmRequest' | 'llmResponse' | 'output' | 'outputStep' | 'toolResult' | 'requestError';
+  | 'input'
+  | 'inputStep'
+  | 'llmRequest'
+  | 'llmResponse'
+  | 'output'
+  | 'outputStep'
+  | 'toolResult'
+  | 'requestError';
 
 /**
  * Phase recorded on a processor span, and the discriminant its payloads narrow
