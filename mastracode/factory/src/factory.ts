@@ -207,6 +207,7 @@ import { peekSessionSandbox } from './sandbox/session-sandbox.js';
 import { createPlaintextFactorySecretEncryption } from './secret-encryption.js';
 import type { FactorySecretEncryption } from './secret-encryption.js';
 import { handleServerError } from './server-error.js';
+import { FactoryCheckoutHoldProcessor } from './session/checkout-hold.js';
 import { resolveFactoryCredentialTenant, resolveFactoryModelPolicy } from './session/credential-policy.js';
 import { environmentSlugs, resolveSessionRepositories } from './session/environment-repositories.js';
 import { FactoryEnvironmentStateProcessor } from './session/environment-state-processor.js';
@@ -2308,6 +2309,8 @@ export class MastraFactory {
         // sandbox holds and where; the phase and work-item signals, when work
         // items are on, come after it.
         inputProcessors: async ({ requestContext }: { requestContext: RequestContext }) => {
+          // Ahead of Factory's other processors, so none prepares a step while the session's checkout is being rewritten.
+          const checkoutHoldProcessor = new FactoryCheckoutHoldProcessor();
           const environmentProcessor = new FactoryEnvironmentStateProcessor();
           const sessionsProcessor =
             workItemsStorage && storage.isDomainReady('source-control')
@@ -2335,6 +2338,7 @@ export class MastraFactory {
             await factoryProcessor.prepareMemorySettings(requestContext);
             return [
               ...integrationInputProcessors,
+              checkoutHoldProcessor,
               environmentProcessor,
               ...sessionsProcessor,
               factoryProcessor,
@@ -2347,7 +2351,7 @@ export class MastraFactory {
           } catch (error) {
             reportMemorySettingsUnavailable(requestContext, error instanceof Error ? error.message : String(error));
           }
-          return [...integrationInputProcessors, environmentProcessor, ...sessionsProcessor];
+          return [...integrationInputProcessors, checkoutHoldProcessor, environmentProcessor, ...sessionsProcessor];
         },
         outputProcessors: [
           ...integrations.flatMap(integration => integration.processors?.output ?? []),
