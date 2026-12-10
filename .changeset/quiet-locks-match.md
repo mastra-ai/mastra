@@ -1,0 +1,8 @@
+---
+'@mastra/core': patch
+'@mastra/pg': patch
+'@mastra/libsql': patch
+'@mastra/mongodb': patch
+---
+
+Added conditional notification updates. `updateNotification` accepts `ifMatch: { status, deliveredSignalId? }` and only writes when the stored record still has those values, checked as part of the write; otherwise it returns the current record unchanged. Storages that honor it set `supportsConditionalUpdate` to `true` (in-memory, PostgreSQL, LibSQL, and MongoDB). When a notification's woken run fails before the agent reads it, the retry bookkeeping now uses this, so a notification read through the inbox at the same moment is never overwritten. With an older storage adapter, the previous behavior is kept.
