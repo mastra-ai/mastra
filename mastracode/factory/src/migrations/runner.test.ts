@@ -476,6 +476,25 @@ describe('migration runner', () => {
     expect(await copiedCards(storage)).toEqual(expectedCards(seed));
   });
 
+  it('accepts a used table whose declared index name is longer than Postgres keeps', async () => {
+    const storage = await store();
+    const seed = await seedTestStore(storage);
+    const longName = `migration_test_cards_${'status_'.repeat(8)}idx`;
+    expect(longName.length).toBeGreaterThan(63);
+    const widened = { ...TEST_CARDS_SCHEMA, indexes: [{ name: longName, columns: ['status'] }] };
+    await storage.ensureCollections([widened]);
+    const migrations = testMigrations().map(migration =>
+      migration.id === '0002_test_backfill' && migration.kind === 'data'
+        ? { ...migration, uses: migration.uses.map(used => (used.name === widened.name ? widened : used)) }
+        : migration,
+    );
+
+    const report = await runMigrations({ storage, migrations, mode: 'apply', owner: 'runner-a' });
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    expect(await copiedCards(storage)).toEqual(expectedCards(seed));
+  });
+
   it('blocks a migration whose declared index exists under its name with a different shape', async () => {
     const storage = await store();
     await seedTestStore(storage);

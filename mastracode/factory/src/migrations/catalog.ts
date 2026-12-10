@@ -120,7 +120,11 @@ async function readLibSQLShape(client: LibSQLExecutable, table: string): Promise
 }
 
 /** What registering `schema` over this live table would change, split into additions and everything else. */
-function driftOf(schema: CollectionSchema, live: LiveShape): { additions: string[]; problems: string[] } {
+function driftOf(
+  schema: CollectionSchema,
+  live: LiveShape,
+  storedName: (name: string) => string = name => name,
+): { additions: string[]; problems: string[] } {
   const additions: string[] = [];
   const problems: string[] = [];
   const byName = new Map(live.columns.map(column => [column.name, column]));
@@ -147,7 +151,7 @@ function driftOf(schema: CollectionSchema, live: LiveShape): { additions: string
     ...(schema.indexes ?? []).map(index => ({ ...index, unique: false, partial: false })),
   ];
   for (const index of declared) {
-    const existing = live.indexes.get(index.name);
+    const existing = live.indexes.get(storedName(index.name));
     if (!existing) {
       additions.push(`index ${index.name} is missing`);
       continue;
@@ -161,6 +165,16 @@ function driftOf(schema: CollectionSchema, live: LiveShape): { additions: string
     }
   }
   return { additions, problems };
+}
+
+/** Postgres keeps the first 63 bytes of an identifier (NAMEDATALEN - 1), so look indexes up by that. */
+function postgresIdentifier(name: string): string {
+  const bytes = Buffer.from(name, 'utf8');
+  if (bytes.length <= 63) return name;
+  let end = 63;
+  // Don't cut a multi-byte character in half; Postgres backs off to a character boundary too.
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString('utf8');
 }
 
 /** Reads a collection's live shape and says whether registering it would change the store. */
@@ -181,7 +195,11 @@ export async function checkCollection(storage: FactoryStorage, schema: Collectio
   } else {
     return { state: 'unverifiable', reason: 'this storage backend cannot list the columns of a table' };
   }
-  const { additions, problems } = driftOf(schema, live);
+  const { additions, problems } = driftOf(
+    schema,
+    live,
+    database.dialect === 'postgres' ? postgresIdentifier : undefined,
+  );
   if (problems.length > 0) return { state: 'drift', problems: [...problems, ...additions] };
   return additions.length === 0 ? { state: 'ready' } : { state: 'additive', additions };
 }
