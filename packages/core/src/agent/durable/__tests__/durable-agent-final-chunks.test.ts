@@ -261,21 +261,14 @@ const toolResultOf = (chunks: ChunkType<any>[]) =>
 
 describe('a worker that cannot rebuild what the run needs', () => {
   // Review Q1, path 2: B's rebuild failed after the agent resolved, the error was swallowed, and with a
-  // model list B ran the answer step on a real model with no output processors, unprocessed. The rebuild
-  // now resolves the workspace before the tools and sets the model list only after them, so a failed
-  // lookup leaves B no rebuilt model list whether or not the agent has output processors. Without
-  // them, B falls back to the run's saved model config: a model such as 'openai/gpt-4o' would answer
-  // without the agent's tools; this mock provider cannot be rebuilt, so the step fails.
+  // model list B ran the answer step on a real model with no output processors, unprocessed.
   it.each([
     { hasProcessor: true, label: 'fails the run instead of publishing unprocessed output' },
-    {
-      hasProcessor: false,
-      label:
-        'fails the step before the model runs when the agent has no output processors and no model config to rebuild',
-    },
+    { hasProcessor: false, label: 'runs the step as before when the agent has no output processors' },
   ])(
     '$label',
     async ({ hasProcessor }) => {
+      let failedLookups = 0;
       const modelCalls: string[] = [];
       const seen: Array<{ host: string; type: string }> = [];
       // A runs the first model step and the tool step; B runs the answer step cold.
@@ -285,13 +278,24 @@ describe('a worker that cannot rebuild what the run needs', () => {
           { id: 'primary', model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.' }) },
         ],
         tools: { lookup: gatedLookup(gate) },
-        // B's workspace lookup fails.
-        workspace: () => {
-          if (host === 'B') throw new Error('workspace store unreachable');
+        // B's workspace store fails every lookup but those the tool build makes. The rebuild looks the
+        // workspace up again after it resolved the agent's models, so it fails at that point, where the
+        // step would otherwise go on with a live model and no processors. The check keys on Agent's
+        // private convertTools: if it is renamed, the tool build fails first, before the model list
+        // resolves, and the case without processors fails with "Could not find config for provider".
+        // Each lookup also records itself in the request context, so the rebuild's memo never reuses
+        // the tool build's successful lookup and the rebuild's own lookup is made.
+        workspace: ({ requestContext }) => {
+          requestContext.set('workspace-lookups', ((requestContext.get('workspace-lookups') as number) ?? 0) + 1);
+          if (host === 'B' && !new Error().stack?.includes('convertTools')) {
+            failedLookups++;
+            throw new Error('workspace store unreachable');
+          }
           return undefined;
         },
         ...(hasProcessor ? { outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)] } : {}),
       }));
+      expect(failedLookups).toBeGreaterThan(0);
 
       if (hasProcessor) {
         // The caller's stream ends with the failure.
@@ -304,28 +308,26 @@ describe('a worker that cannot rebuild what the run needs', () => {
         expect(tail.filter(event => event.data?.type === 'text-delta')).toEqual([]);
         expect(textOf(chunks)).toBe('');
       } else {
-        // The rebuild's cause is only logged; the step fails rebuilding the model from the run's saved
-        // config.
-        expect(String((full as { error?: unknown })?.error)).toContain('Could not find config for provider');
-        expect(modelCalls).toEqual(['A']);
-        expect(textOf(chunks)).toBe('');
+        expect(full?.error).toBeUndefined();
+        expect(modelCalls).toEqual(['A', 'B']);
+        expect(textOf(chunks)).toBe('It is Paris.');
       }
     },
     30_000,
   );
 
-  // The model step's output-processor check is skipped when B's tool step already filled the run's
-  // entry with the processors and their states. B's model step rebuild then fails in its processor
-  // list lookup, inside the tool build, so the step falls back to the run's saved model config, which
-  // this mock provider cannot be rebuilt from, and fails on it, not with a processor rebuild error.
-  it('skips the output-processor check when an earlier step on the worker installed the processors', async () => {
+  // The model step's failure check fired too when B's tool step had already filled the run's entry
+  // with the processors and their states, which the model step goes on to use, so nothing was lost.
+  it('runs the next step when an earlier step there already installed the processors', async () => {
+    let failedLookups = 0;
     const modelCalls: string[] = [];
     const seen: Array<{ host: string; type: string }> = [];
     // A runs the first model step; B runs the tool step, whose rebuild installs the processors, then
-    // the answer step, whose rebuild fails.
+    // the answer step, whose own rebuild fails on the workspace lookup.
     const { chunks, full } = await runOnWorker((host, gate) => {
-      // B's tool step lists the processors before it runs the tool, and must succeed so it installs
-      // them; B's model step rebuild lists them after, and fails.
+      // Only the model step's rebuild fails on B, after it resolved the models; the tool step's rebuild
+      // looks the workspace up too, and must succeed so it installs the processors. B's tool step runs
+      // the tool before the model step rebuilds, so lookups outside tool assembly after that fail.
       let toolRan = false;
       return {
         model: [
@@ -345,21 +347,26 @@ describe('a worker that cannot rebuild what the run needs', () => {
             },
           }),
         },
-        inputProcessors: () => {
-          if (host === 'B' && toolRan) throw new Error('processor store unreachable');
-          return [];
+        // Each lookup records itself in the request context, so the rebuild's memo never reuses the
+        // tool build's successful lookup and the model step's own lookup is made.
+        workspace: ({ requestContext }) => {
+          requestContext.set('workspace-lookups', ((requestContext.get('workspace-lookups') as number) ?? 0) + 1);
+          if (host === 'B' && toolRan && !new Error().stack?.includes('convertTools')) {
+            failedLookups++;
+            throw new Error('workspace store unreachable');
+          }
+          return undefined;
         },
         outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
       };
     });
 
-    const error = String((full as { error?: unknown })?.error);
-    expect(error).toContain('Could not find config for provider');
-    expect(error).not.toContain('Failed to rebuild processor pipeline');
-    expect(modelCalls).toEqual(['A']);
-    // B's tool step ran with the processors it installed.
-    expect(toolResultOf(chunks)).toEqual({ city: '[city]' });
-    expect(textOf(chunks)).toBe('');
+    expect(failedLookups).toBeGreaterThan(0);
+    expect(full?.error).toBeUndefined();
+    expect(modelCalls).toEqual(['A', 'B']);
+    expect(textOf(chunks)).toBe('It is [city].');
+    const textSeen = seen.filter(entry => entry.type === 'text-delta');
+    expect(textSeen).toEqual([{ host: 'B', type: 'text-delta' }]);
   }, 30_000);
 });
 

@@ -176,11 +176,9 @@ export function serializeDurableState(params: {
   savePerStep?: boolean;
   observationalMemory?: boolean;
   fixedMemory?: boolean;
-  defaultOptionsOwnContext?: true;
   scopeGrant?: SerializableDurableState['scopeGrant'];
 }): SerializableDurableState {
   return {
-    ...(params.defaultOptionsOwnContext ? { defaultOptionsOwnContext: true as const } : {}),
     scopeGrant: params.scopeGrant,
     memoryConfig: params.memoryConfig,
     threadId: params.threadId,

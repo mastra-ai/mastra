@@ -8156,12 +8156,6 @@ export class Agent<
     runMessages?: MastraDBMessage[];
     /** @internal Defaults already evaluated for this invocation. */
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
-    /**
-     * @internal Memory and workspace the caller resolved for `requestContext` with nothing run
-     * since (cold rebuilds, recovery). Tool assembly uses them instead of resolving them again, unless
-     * a source wrote to the context before their first use; then it resolves its own.
-     */
-    resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
     /** Parent of the `agent:prepare-tools` span. Without it, tool assembly is not traced. */
     tracingContext?: TracingContext;
     /**
@@ -8209,7 +8203,6 @@ export class Agent<
       backgroundTaskPolicy: mergedOptions.backgroundTaskPolicy,
       model: options.model,
       runMessages: options.runMessages,
-      resolvedRuntime: options.resolvedRuntime,
       tracingContext: options.tracingContext,
       prepareSpanParent: options.prepareSpanParent,
     });
@@ -8237,7 +8230,6 @@ export class Agent<
     hooks,
     model,
     runMessages,
-    resolvedRuntime,
     prepareSpanParent,
     ...rest
   }: {
@@ -8261,7 +8253,6 @@ export class Agent<
     hooks?: ToolHooks;
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     runMessages?: MastraDBMessage[];
-    resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
     prepareSpanParent?: AnySpan;
   } & Partial<ObservabilityContext>): Promise<Record<string, CoreTool>> {
     const observabilityContext = resolveObservabilityContext(rest);
@@ -8278,27 +8269,13 @@ export class Agent<
     // override (e.g. generate({ model })) wins over the configured model for all sources.
     let modelSnapshot: Promise<MastraLanguageModel | MastraLegacyLanguageModel> | undefined;
     const getResolvedModel = () => (modelSnapshot ??= Promise.resolve(model ?? this.getModel({ requestContext })));
-    // Workspace and memory are each settled once, at first use, where the sources resolved them
-    // before. That first use takes the instance the caller handed down only if the context still
-    // holds the entries it had when this assembly started; otherwise (a `tools` callback set a route)
-    // it resolves its own, as it would with nothing handed down, and the first call returns the
-    // getter's own promise. Whichever it settles on is then shared by every later source of this
-    // assembly, even if the context changes after that first use. The entries are copied here, not
-    // when the caller resolved each value, so a write between those lookups and this call is not
-    // seen. The cold rebuilds restore the controller toolsets and evaluate the default options before
-    // their lookups, as run start does, and pass the defaults in as `resolvedDefaultOptions`, so what
-    // remains between is the resolvers' own writes, which must not count as a change.
-    const entriesAtStart = resolvedRuntime && contextEntriesOf(requestContext);
-    const handedDown = <T>(value: T | undefined): Promise<T | undefined> | undefined => {
-      const now = entriesAtStart && contextEntriesOf(requestContext);
-      return now && sameContextEntries(entriesAtStart, now) ? Promise.resolve(value) : undefined;
-    };
+    // Workspace and memory follow the same rule: resolved at first use, where the sources resolved
+    // them before, and shared by every later source of this assembly even if the request context
+    // changes in between. The first call returns the getter's own promise.
     let workspaceSnapshot: Promise<AnyWorkspace | undefined> | undefined;
-    const getAssemblyWorkspace = () =>
-      (workspaceSnapshot ??= handedDown(resolvedRuntime?.workspace) ?? this.getWorkspace({ requestContext }));
+    const getAssemblyWorkspace = () => (workspaceSnapshot ??= this.getWorkspace({ requestContext }));
     let memorySnapshot: Promise<MastraMemory | undefined> | undefined;
-    const getAssemblyMemory = () =>
-      (memorySnapshot ??= handedDown(resolvedRuntime?.memory) ?? this.getMemory({ requestContext }));
+    const getAssemblyMemory = () => (memorySnapshot ??= this.getMemory({ requestContext }));
 
     // Tool sources resolve before the first model call; name the slow ones so a trace shows what held the run up.
     // Tracing must not fail or change tool assembly, which a durable cold rebuild depends on, so every call
@@ -13751,18 +13728,6 @@ export class Agent<
     }
 
     const wrapped = this.agentForExecution;
-    // Evaluated before anything resolves, as at run start, so what a `defaultOptions` function writes to
-    // the run's context reaches the lookups below; on a fresh context when the run's call passed none,
-    // as run start did. A failure is left to tool assembly, which evaluates them again and fails as it
-    // did before.
-    let resolvedDefaultOptions: AgentExecutionOptionsBase<any> | undefined;
-    try {
-      resolvedDefaultOptions = ((await wrapped.getDefaultOptions({
-        requestContext: workflowInput.state?.defaultOptionsOwnContext ? new RequestContext() : requestContext,
-      })) ?? {}) as AgentExecutionOptionsBase<any>;
-    } catch {
-      resolvedDefaultOptions = undefined;
-    }
     let model;
     try {
       model = await wrapped.getModel({ requestContext });
@@ -13831,17 +13796,11 @@ export class Agent<
     let tools: Record<string, CoreTool> = {};
     let workspace;
     try {
-      // Nothing runs between these resolutions and tool assembly, so the tools close over the
-      // same instances the registry entry below holds, unless the `tools` function writes the context.
-      workspace = await wrapped.getWorkspace({ requestContext });
       tools = await wrapped.getToolsForExecution({
         runId,
         threadId,
         resourceId,
         requestContext,
-        ...(resolvedDefaultOptions ? { resolvedDefaultOptions } : {}),
-        ...(model ? { model } : {}),
-        resolvedRuntime: { memory, workspace },
         memoryConfig: workflowInput.state?.memoryConfig,
         autoResumeSuspendedTools: workflowInput.options?.autoResumeSuspendedTools,
         clientTools: workflowInput.options?.clientTools as ToolsInput | undefined,
@@ -13852,6 +13811,7 @@ export class Agent<
               .get.all.db()
           : undefined,
       });
+      workspace = await wrapped.getWorkspace({ requestContext });
     } catch (error) {
       this.#mastra?.getLogger?.()?.warn?.(`[DurableAgent] recover(${runId}) tool resolution failed: ${error}`);
     }
@@ -15586,8 +15546,6 @@ export class Agent<
         requestContext,
         optionsAreResolved: true,
         resolvedDefaultOptions: (options as any)?.[RESOLVED_DEFAULT_OPTIONS],
-        // Resolved without the call's context, so on one of their own.
-        defaultOptionsOwnContext: !options?.requestContext,
         scopesResolved: true,
         onRequestContextEntryOmitted: this.#executionEnginePolicy.inherited
           ? () =>

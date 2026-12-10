@@ -204,8 +204,6 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * must compare against this resolution rather than a fresh one.
    */
   resolvedDefaultOptions?: AgentExecutionOptions<OUTPUT>;
-  /** `resolvedDefaultOptions` were evaluated on a context of their own, not `requestContext`. */
-  defaultOptionsOwnContext?: boolean;
   /**
    * Whether agent scopes were already applied to `options` (DurableAgent does this itself).
    * When false, preparation resolves scopes so wrappers that call it directly honor them.
@@ -307,7 +305,6 @@ async function prepareInScope<OUTPUT>(
     options: rawExecOptions,
     optionsAreResolved = false,
     resolvedDefaultOptions,
-    defaultOptionsOwnContext = false,
     scopesResolved = false,
     resumedSpanData,
     runId: providedRunId,
@@ -1047,7 +1044,6 @@ async function prepareInScope<OUTPUT>(
       savePerStep,
       observationalMemory,
       fixedMemory: typedAgent.__hasFixedMemory(),
-      ...(resolvedDefaultOptions && defaultOptionsOwnContext ? { defaultOptionsOwnContext: true as const } : {}),
       scopeGrant: { version: 1, scopes: verifiedScopes },
     },
     messageId,
