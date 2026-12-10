@@ -31,23 +31,26 @@ export function McpServerEventsList({ server }: { server: McpServerInfo }) {
             <DataList.TopCell>Delivery</DataList.TopCell>
           </DataList.Top>
 
-          {isLoading && <DataList.LoadingRows label="Loading events" rows={3} />}
           {data && events.length === 0 && <DataList.NoMatch message="This server declares no events" />}
 
-          {events.map((event, index) => (
-            <DataList.RowLink
-              key={event.name}
-              to={`/mcps/${server.id}${eventSearch(event.name)}`}
-              LinkComponent={Link}
-              {...getRowProps(index)}
-            >
-              <DataList.NameCell>{event.name}</DataList.NameCell>
-              <DataList.DescriptionCell>{event.description}</DataList.DescriptionCell>
-              <DataList.TextCell>
-                <McpEventDeliveryBadges delivery={event.delivery} />
-              </DataList.TextCell>
-            </DataList.RowLink>
-          ))}
+          {isLoading ? (
+            <DataList.LoadingRows label="Loading events" rows={3} />
+          ) : (
+            events.map((event, index) => (
+              <DataList.RowLink
+                key={event.name}
+                to={`/mcps/${server.id}${eventSearch(event.name)}`}
+                LinkComponent={Link}
+                {...getRowProps(index)}
+              >
+                <DataList.NameCell>{event.name}</DataList.NameCell>
+                <DataList.DescriptionCell>{event.description}</DataList.DescriptionCell>
+                <DataList.TextCell>
+                  <McpEventDeliveryBadges delivery={event.delivery} />
+                </DataList.TextCell>
+              </DataList.RowLink>
+            ))
+          )}
         </DataList>
       )}
     </section>

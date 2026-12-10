@@ -118,35 +118,37 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
         )}
       </DataList.Top>
 
-      {isLoading ? <DataList.LoadingRows label="Loading processors" columns={LOADING_COLUMNS} /> : null}
-
       {!isLoading && filteredData.length === 0 && search ? (
         <DataList.NoMatch message="No Processors match your search" />
       ) : null}
 
-      {filteredData.map((processor, index) => {
-        const name = truncateString(processor.name || processor.id, 50);
-        const description = truncateString(processor.description ?? '', 200);
-        const agentsCount = processor.agentIds?.length ?? 0;
-        const phaseSet = new Set(processor.phases || []);
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading processors" columns={LOADING_COLUMNS} />
+      ) : (
+        filteredData.map((processor, index) => {
+          const name = truncateString(processor.name || processor.id, 50);
+          const description = truncateString(processor.description ?? '', 200);
+          const agentsCount = processor.agentIds?.length ?? 0;
+          const phaseSet = new Set(processor.phases || []);
 
-        const linkTo = processor.isWorkflow
-          ? paths.workflowLink(processor.id) + '/graph'
-          : paths.processorLink(processor.id);
+          const linkTo = processor.isWorkflow
+            ? paths.workflowLink(processor.id) + '/graph'
+            : paths.processorLink(processor.id);
 
-        return (
-          <DataList.RowLink key={processor.id} to={linkTo} LinkComponent={Link} {...getRowProps(index)}>
-            <DataList.NameCell>{name}</DataList.NameCell>
-            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            {phaseKeys.map(key => (
-              <DataList.TextCell key={key} align="center">
-                {phaseSet.has(key) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
-              </DataList.TextCell>
-            ))}
-            <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
-          </DataList.RowLink>
-        );
-      })}
+          return (
+            <DataList.RowLink key={processor.id} to={linkTo} LinkComponent={Link} {...getRowProps(index)}>
+              <DataList.NameCell>{name}</DataList.NameCell>
+              <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
+              {phaseKeys.map(key => (
+                <DataList.TextCell key={key} align="center">
+                  {phaseSet.has(key) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
+                </DataList.TextCell>
+              ))}
+              <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
+            </DataList.RowLink>
+          );
+        })
+      )}
     </DataList>
   );
 }

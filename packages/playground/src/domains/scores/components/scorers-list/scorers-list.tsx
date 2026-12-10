@@ -129,62 +129,64 @@ export function ScorersList({
         )}
       </DataList.Top>
 
-      {isLoading ? <DataList.LoadingRows label="Loading scorers" columns={LOADING_COLUMNS} /> : null}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading scorers" columns={LOADING_COLUMNS} />
+      ) : (
+        filteredData.map((scorer, index) => {
+          const name = scorer.scorer.config?.name || scorer.id;
+          const description = scorer.scorer.config?.description || '';
+          const agentCount = scorer.agentIds?.length ?? 0;
+          const workflowCount = scorer.workflowIds?.length ?? 0;
+          const isTrajectory = scorer.scorer.config?.type === 'trajectory';
 
-      {filteredData.map((scorer, index) => {
-        const name = scorer.scorer.config?.name || scorer.id;
-        const description = scorer.scorer.config?.description || '';
-        const agentCount = scorer.agentIds?.length ?? 0;
-        const workflowCount = scorer.workflowIds?.length ?? 0;
-        const isTrajectory = scorer.scorer.config?.type === 'trajectory';
+          const cells = (
+            <>
+              <DataList.NameCell>
+                <span className="flex max-w-full min-w-0 items-center gap-1.5">
+                  <span className="min-w-0 truncate">{name}</span>
+                  {isTrajectory && (
+                    <Badge size="xs" variant="purple" className="shrink-0">
+                      trajectory
+                    </Badge>
+                  )}
+                </span>
+              </DataList.NameCell>
+              <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
+              <DataList.Cell>
+                <Badge size="xs" variant={scorer.source === 'code' ? 'blue' : 'neutral'}>
+                  {scorer.source}
+                </Badge>
+              </DataList.Cell>
+              <DataList.TextCell align="center">{agentCount || ''}</DataList.TextCell>
+              <DataList.TextCell align="center">{workflowCount || ''}</DataList.TextCell>
+            </>
+          );
 
-        const cells = (
-          <>
-            <DataList.NameCell>
-              <span className="flex max-w-full min-w-0 items-center gap-1.5">
-                <span className="min-w-0 truncate">{name}</span>
-                {isTrajectory && (
-                  <Badge size="xs" variant="purple" className="shrink-0">
-                    trajectory
-                  </Badge>
-                )}
-              </span>
-            </DataList.NameCell>
-            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            <DataList.Cell>
-              <Badge size="xs" variant={scorer.source === 'code' ? 'blue' : 'neutral'}>
-                {scorer.source}
-              </Badge>
-            </DataList.Cell>
-            <DataList.TextCell align="center">{agentCount || ''}</DataList.TextCell>
-            <DataList.TextCell align="center">{workflowCount || ''}</DataList.TextCell>
-          </>
-        );
+          if (onSelectScorer) {
+            return (
+              <DataList.RowButton
+                key={scorer.id}
+                featured={selectedScorerId === scorer.id}
+                onClick={() => onSelectScorer(scorer)}
+                {...getRowProps(index)}
+              >
+                {cells}
+              </DataList.RowButton>
+            );
+          }
 
-        if (onSelectScorer) {
           return (
-            <DataList.RowButton
+            <DataList.RowLink
               key={scorer.id}
-              featured={selectedScorerId === scorer.id}
-              onClick={() => onSelectScorer(scorer)}
+              to={paths.scorerLink(scorer.id)}
+              LinkComponent={Link}
               {...getRowProps(index)}
             >
               {cells}
-            </DataList.RowButton>
+            </DataList.RowLink>
           );
-        }
-
-        return (
-          <DataList.RowLink
-            key={scorer.id}
-            to={paths.scorerLink(scorer.id)}
-            LinkComponent={Link}
-            {...getRowProps(index)}
-          >
-            {cells}
-          </DataList.RowLink>
-        );
-      })}
+        })
+      )}
     </DataList>
   );
 }

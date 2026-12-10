@@ -59,100 +59,102 @@ export function ScheduleTriggersList({
         <DataList.TopCell> </DataList.TopCell>
       </DataList.Top>
 
-      {isLoading ? <DataList.LoadingRows label="Loading trigger history" /> : null}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading trigger history" />
+      ) : (
+        triggers.map(t => {
+          const driftMs = t.actualFireAt - t.scheduledFireAt;
+          const driftValue = formatDuration(driftMs, { signed: true });
+          const isPublishFailure = t.outcome === 'failed';
+          const errorMessage = isPublishFailure ? t.error : t.run?.error;
+          const absDrift = Math.abs(driftMs);
+          const showDriftWarning = !isPublishFailure && absDrift > DRIFT_WARN_MIN_MS && absDrift <= DRIFT_WARN_MAX_MS;
 
-      {triggers.map(t => {
-        const driftMs = t.actualFireAt - t.scheduledFireAt;
-        const driftValue = formatDuration(driftMs, { signed: true });
-        const isPublishFailure = t.outcome === 'failed';
-        const errorMessage = isPublishFailure ? t.error : t.run?.error;
-        const absDrift = Math.abs(driftMs);
-        const showDriftWarning = !isPublishFailure && absDrift > DRIFT_WARN_MIN_MS && absDrift <= DRIFT_WARN_MAX_MS;
+          const rowKey = `${t.scheduleId}-${t.runId}-${t.actualFireAt}`;
+          const isLinked = isTriggerLinked(t);
+          if (isLinked) interactiveIndex += 1;
+          const runIdLabel = (
+            <Txt as="span" variant="caption" font="mono" tone={isLinked ? 'ink' : 'muted'} wrap="nowrap">
+              {t.runId}
+            </Txt>
+          );
 
-        const rowKey = `${t.scheduleId}-${t.runId}-${t.actualFireAt}`;
-        const isLinked = isTriggerLinked(t);
-        if (isLinked) interactiveIndex += 1;
-        const runIdLabel = (
-          <Txt as="span" variant="caption" font="mono" tone={isLinked ? 'ink' : 'muted'} wrap="nowrap">
-            {t.runId}
-          </Txt>
-        );
+          const cells = (
+            <>
+              <DataList.Cell>{runIdLabel}</DataList.Cell>
 
-        const cells = (
-          <>
-            <DataList.Cell>{runIdLabel}</DataList.Cell>
-
-            <DataList.Cell>
-              <span className="inline-flex items-center gap-2">
-                {isPublishFailure ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    <IconExclamationTriangle tone="destructive" className="size-icon-sm" />
-                    <Txt as="span" variant="caption" tone="destructive" wrap="nowrap">
-                      publish failed
+              <DataList.Cell>
+                <span className="inline-flex items-center gap-2">
+                  {isPublishFailure ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <IconExclamationTriangle tone="destructive" className="size-icon-sm" />
+                      <Txt as="span" variant="caption" tone="destructive" wrap="nowrap">
+                        publish failed
+                      </Txt>
+                    </span>
+                  ) : t.run ? (
+                    <WorkflowRunStatusInline status={t.run.status} />
+                  ) : (
+                    <Txt as="span" variant="caption" tone="muted" wrap="nowrap">
+                      pending
                     </Txt>
-                  </span>
-                ) : t.run ? (
-                  <WorkflowRunStatusInline status={t.run.status} />
-                ) : (
-                  <Txt as="span" variant="caption" tone="muted" wrap="nowrap">
-                    pending
+                  )}
+                  {errorMessage ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex text-destructive-foreground">
+                          <IconExclamationTriangle className="size-icon-sm" />
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>{errorMessage}</TooltipContent>
+                    </Tooltip>
+                  ) : null}
+                </span>
+              </DataList.Cell>
+
+              <DataList.Cell>
+                <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                  {t.actualFireAt ? <RelativeTimestamp value={t.actualFireAt} /> : '—'}
+                  {showDriftWarning ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex text-info-indicator">
+                          <IconExclamationTriangle className="size-icon-sm" />
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>Published {driftValue} after the scheduled fire time</TooltipContent>
+                    </Tooltip>
+                  ) : null}
+                </span>
+              </DataList.Cell>
+
+              <DataList.Cell>
+                {t.run ? (
+                  <Txt as="span" variant="body-sm" font="mono">
+                    {formatDuration(t.run.durationMs) || '—'}
                   </Txt>
+                ) : (
+                  <span className="text-muted-foreground">—</span>
                 )}
-                {errorMessage ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span className="inline-flex text-destructive-foreground">
-                        <IconExclamationTriangle className="size-icon-sm" />
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>{errorMessage}</TooltipContent>
-                  </Tooltip>
-                ) : null}
-              </span>
-            </DataList.Cell>
+              </DataList.Cell>
+              <DataList.Cell> </DataList.Cell>
+            </>
+          );
 
-            <DataList.Cell>
-              <span className="inline-flex items-center gap-2 whitespace-nowrap">
-                {t.actualFireAt ? <RelativeTimestamp value={t.actualFireAt} /> : '—'}
-                {showDriftWarning ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span className="inline-flex text-info-indicator">
-                        <IconExclamationTriangle className="size-icon-sm" />
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>Published {driftValue} after the scheduled fire time</TooltipContent>
-                  </Tooltip>
-                ) : null}
-              </span>
-            </DataList.Cell>
-
-            <DataList.Cell>
-              {t.run ? (
-                <Txt as="span" variant="body-sm" font="mono">
-                  {formatDuration(t.run.durationMs) || '—'}
-                </Txt>
-              ) : (
-                <span className="text-muted-foreground">—</span>
-              )}
-            </DataList.Cell>
-            <DataList.Cell> </DataList.Cell>
-          </>
-        );
-
-        return isLinked ? (
-          <DataList.RowLink
-            key={rowKey}
-            to={paths.workflowRunLink(workflowId!, t.runId!)}
-            LinkComponent={Link}
-            {...getRowProps(interactiveIndex)}
-          >
-            {cells}
-          </DataList.RowLink>
-        ) : (
-          <DataList.RowStatic key={rowKey}>{cells}</DataList.RowStatic>
-        );
-      })}
+          return isLinked ? (
+            <DataList.RowLink
+              key={rowKey}
+              to={paths.workflowRunLink(workflowId!, t.runId!)}
+              LinkComponent={Link}
+              {...getRowProps(interactiveIndex)}
+            >
+              {cells}
+            </DataList.RowLink>
+          ) : (
+            <DataList.RowStatic key={rowKey}>{cells}</DataList.RowStatic>
+          );
+        })
+      )}
       <DataList.NextPageLoading
         isLoading={isFetchingNextPage}
         hasMore={hasNextPage}

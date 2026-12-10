@@ -75,20 +75,20 @@ export function AgentsList({
         ) : null}
       </DataList.Top>
 
+      {!isLoading && agents.length === 0 && hasSearch ? (
+        <DataList.NoMatch message="No Agents match your search" />
+      ) : null}
+
       {isLoading ? (
         <DataList.LoadingRows
           label="Loading agents"
           columns={[{}, {}, CENTERED, ...capabilities.map(() => CENTERED)]}
         />
-      ) : null}
-
-      {!isLoading && agents.length === 0 && hasSearch ? (
-        <DataList.NoMatch message="No Agents match your search" />
-      ) : null}
-
-      {agents.map((agent, index) => (
-        <AgentRow key={agent.id} agent={agent} rowProps={getRowProps(index)} capabilities={capabilities} />
-      ))}
+      ) : (
+        agents.map((agent, index) => (
+          <AgentRow key={agent.id} agent={agent} rowProps={getRowProps(index)} capabilities={capabilities} />
+        ))
+      )}
     </DataList>
   );
 }

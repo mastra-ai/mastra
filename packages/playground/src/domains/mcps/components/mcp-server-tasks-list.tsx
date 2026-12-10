@@ -166,20 +166,23 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
             <DataList.TopCell>Client</DataList.TopCell>
           </DataList.Top>
 
-          {isLoading && <DataList.LoadingRows label="Loading tasks" />}
           {data && tasks.length === 0 && (
             <DataList.NoMatch message={filtered ? 'No tasks match these filters' : 'No tasks yet'} />
           )}
 
-          {tasks.map((task, index) => (
-            <McpTaskRow
-              key={task.taskKey}
-              serverId={server.id}
-              task={task}
-              rowProps={getRowProps(index)}
-              onFilterClient={() => setFilters({ ...filters, client: task.principalKey })}
-            />
-          ))}
+          {isLoading ? (
+            <DataList.LoadingRows label="Loading tasks" />
+          ) : (
+            tasks.map((task, index) => (
+              <McpTaskRow
+                key={task.taskKey}
+                serverId={server.id}
+                task={task}
+                rowProps={getRowProps(index)}
+                onFilterClient={() => setFilters({ ...filters, client: task.principalKey })}
+              />
+            ))
+          )}
         </DataList>
       )}
 

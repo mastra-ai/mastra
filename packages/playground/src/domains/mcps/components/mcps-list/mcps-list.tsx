@@ -93,15 +93,17 @@ export function McpServersList({ mcpServers, isLoading, search = '', sort, onSor
         <DataList.TopCellSmart long="Workflows" short={<WorkflowIcon />} tooltip="Workflow tools" align="center" />
       </DataList.Top>
 
-      {isLoading ? <DataList.LoadingRows label="Loading MCP servers" columns={LOADING_COLUMNS} /> : null}
-
       {!isLoading && filteredData.length === 0 && search ? (
         <DataList.NoMatch message="No MCP Servers match your search" />
       ) : null}
 
-      {filteredData.map((server, index) => (
-        <McpServerRow key={server.id} server={server} rowProps={getRowProps(index)} />
-      ))}
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading MCP servers" columns={LOADING_COLUMNS} />
+      ) : (
+        filteredData.map((server, index) => (
+          <McpServerRow key={server.id} server={server} rowProps={getRowProps(index)} />
+        ))
+      )}
     </DataList>
   );
 }

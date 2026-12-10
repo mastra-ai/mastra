@@ -32,47 +32,50 @@ export function EntityIndexList({
           <DataList.TopCell>Status</DataList.TopCell>
           <DataList.TopCell>Updated</DataList.TopCell>
         </DataList.Top>
-        {isLoading ? <DataList.LoadingRows label="Loading Trace Intelligence agents" /> : null}
         {!isLoading && entities.length === 0 && hasSearch ? (
           <DataList.NoMatch message="No agents match your search" />
         ) : null}
-        {entities.map(entity => {
-          const metadata = entityIndexMetadata(entity);
-          const key = `${entity.entityType}:${entity.entityId}`;
-          const isAnalyzing = entity.status === 'collecting';
-          const cells = (
-            <>
-              <DataList.Cell>
-                {isAnalyzing ? null : <span className="sr-only">Open agent {entity.entityId}</span>}
-                <span
-                  aria-hidden={isAnalyzing ? undefined : true}
-                  className="block overflow-clip text-ellipsis whitespace-nowrap"
-                >
-                  {entity.entityId}
-                </span>
-              </DataList.Cell>
-              <DataList.NumberCell>{metadata.traceCount}</DataList.NumberCell>
-              <DataList.Cell>{metadata.signalsSet}</DataList.Cell>
-              <DataList.Cell interactive>
-                <EntityIndexStatus entity={entity} />
-              </DataList.Cell>
-              <DataList.Cell title={entity.updatedAt}>{metadata.updatedAt}</DataList.Cell>
-            </>
-          );
-          // No signals yet means the detail page has nothing to show, so the row stays static.
-          if (isAnalyzing) {
-            return (
-              <DataList.RowStatic key={key} className="min-w-0">
-                {cells}
-              </DataList.RowStatic>
+        {isLoading ? (
+          <DataList.LoadingRows label="Loading Trace Intelligence agents" />
+        ) : (
+          entities.map(entity => {
+            const metadata = entityIndexMetadata(entity);
+            const key = `${entity.entityType}:${entity.entityId}`;
+            const isAnalyzing = entity.status === 'collecting';
+            const cells = (
+              <>
+                <DataList.Cell>
+                  {isAnalyzing ? null : <span className="sr-only">Open agent {entity.entityId}</span>}
+                  <span
+                    aria-hidden={isAnalyzing ? undefined : true}
+                    className="block overflow-clip text-ellipsis whitespace-nowrap"
+                  >
+                    {entity.entityId}
+                  </span>
+                </DataList.Cell>
+                <DataList.NumberCell>{metadata.traceCount}</DataList.NumberCell>
+                <DataList.Cell>{metadata.signalsSet}</DataList.Cell>
+                <DataList.Cell interactive>
+                  <EntityIndexStatus entity={entity} />
+                </DataList.Cell>
+                <DataList.Cell title={entity.updatedAt}>{metadata.updatedAt}</DataList.Cell>
+              </>
             );
-          }
-          return (
-            <DataList.RowLink key={key} to={getEntityHref(entity)} LinkComponent={LinkComponent} className="min-w-0">
-              {cells}
-            </DataList.RowLink>
-          );
-        })}
+            // No signals yet means the detail page has nothing to show, so the row stays static.
+            if (isAnalyzing) {
+              return (
+                <DataList.RowStatic key={key} className="min-w-0">
+                  {cells}
+                </DataList.RowStatic>
+              );
+            }
+            return (
+              <DataList.RowLink key={key} to={getEntityHref(entity)} LinkComponent={LinkComponent} className="min-w-0">
+                {cells}
+              </DataList.RowLink>
+            );
+          })
+        )}
       </DataList>
     </section>
   );

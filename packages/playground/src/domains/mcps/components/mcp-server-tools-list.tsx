@@ -126,41 +126,41 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
           {showTasks && <DataList.TopCell>Task</DataList.TopCell>}
         </DataList.Top>
 
+        {!isLoading && filteredTools.length === 0 && search ? (
+          <DataList.NoMatch message="No tools match your search" />
+        ) : null}
+
         {isLoading ? (
           <DataList.LoadingRows
             label="Loading tools"
             columns={[{}, {}, { align: 'center' }, ...(showTasks ? [{}] : [])]}
           />
-        ) : null}
-
-        {!isLoading && filteredTools.length === 0 && search ? (
-          <DataList.NoMatch message="No tools match your search" />
-        ) : null}
-
-        {filteredTools.map((tool, index) => (
-          <DataList.RowLink
-            key={tool.name}
-            to={paths.mcpServerToolLink(server.id, tool.name)}
-            LinkComponent={Link}
-            {...getRowProps(index)}
-          >
-            <DataList.NameCell>
-              <span className="flex items-center gap-2">
-                {tool.name}
-                {hasAppUi(tool._meta) && <Badge size="xs">App</Badge>}
-              </span>
-            </DataList.NameCell>
-            <DataList.DescriptionCell>{tool.description}</DataList.DescriptionCell>
-            <DataList.TextCell align="center">
-              <ToolTypeIcon type={tool.toolType ?? 'tool'} />
-            </DataList.TextCell>
-            {showTasks && (
-              <DataList.Cell>
-                <TaskModeBadge surface={surfaces.get(tool.name)} />
-              </DataList.Cell>
-            )}
-          </DataList.RowLink>
-        ))}
+        ) : (
+          filteredTools.map((tool, index) => (
+            <DataList.RowLink
+              key={tool.name}
+              to={paths.mcpServerToolLink(server.id, tool.name)}
+              LinkComponent={Link}
+              {...getRowProps(index)}
+            >
+              <DataList.NameCell>
+                <span className="flex items-center gap-2">
+                  {tool.name}
+                  {hasAppUi(tool._meta) && <Badge size="xs">App</Badge>}
+                </span>
+              </DataList.NameCell>
+              <DataList.DescriptionCell>{tool.description}</DataList.DescriptionCell>
+              <DataList.TextCell align="center">
+                <ToolTypeIcon type={tool.toolType ?? 'tool'} />
+              </DataList.TextCell>
+              {showTasks && (
+                <DataList.Cell>
+                  <TaskModeBadge surface={surfaces.get(tool.name)} />
+                </DataList.Cell>
+              )}
+            </DataList.RowLink>
+          ))
+        )}
       </DataList>
     </section>
   );

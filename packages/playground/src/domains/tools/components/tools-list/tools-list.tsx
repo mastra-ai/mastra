@@ -83,31 +83,33 @@ export function ToolsList({
         )}
       </DataList.Top>
 
-      {isLoading ? <DataList.LoadingRows label="Loading tools" columns={LOADING_COLUMNS} /> : null}
-
       {!isLoading && filteredData.length === 0 && search ? (
         <DataList.NoMatch message="No Tools match your search" />
       ) : null}
 
-      {filteredData.map((tool, index) => {
-        const name = truncateString(tool.id, 50);
-        const description = truncateString(tool.description ?? '', 200);
-        const agentsCount = tool.agents.length;
+      {isLoading ? (
+        <DataList.LoadingRows label="Loading tools" columns={LOADING_COLUMNS} />
+      ) : (
+        filteredData.map((tool, index) => {
+          const name = truncateString(tool.id, 50);
+          const description = truncateString(tool.description ?? '', 200);
+          const agentsCount = tool.agents.length;
 
-        return (
-          <DataList.RowLink
-            key={tool.id}
-            to={paths.toolLink(tool.id)}
-            LinkComponent={Link}
-            featured={tool.id === selectedToolId}
-            {...getRowProps(index)}
-          >
-            <DataList.NameCell>{name}</DataList.NameCell>
-            <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
-          </DataList.RowLink>
-        );
-      })}
+          return (
+            <DataList.RowLink
+              key={tool.id}
+              to={paths.toolLink(tool.id)}
+              LinkComponent={Link}
+              featured={tool.id === selectedToolId}
+              {...getRowProps(index)}
+            >
+              <DataList.NameCell>{name}</DataList.NameCell>
+              <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
+              <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
+            </DataList.RowLink>
+          );
+        })
+      )}
     </DataList>
   );
 }
