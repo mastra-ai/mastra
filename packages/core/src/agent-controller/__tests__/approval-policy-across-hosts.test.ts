@@ -380,6 +380,39 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('adopts a later Auto-approve off from another host after switching onto its thread with an unsaved on', async () => {
+    const env = setup(engine);
+    try {
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onB.thread.requireId();
+      // A changes Auto-approve before it has a thread, so the change has never been saved.
+      const onA = await (
+        await env.host()
+      ).createSession({
+        id: 's',
+        ownerId: 'o',
+        resourceId: 'r',
+        resumeLatestThread: false,
+        createInitialThread: false,
+      });
+      await onA.state.set({ yolo: false });
+      await onA.state.set({ yolo: true });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onA.thread.switch({ threadId });
+
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onB.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+      // A's next save doesn't bring back its older on as newest.
+      await onA.state.set({ smartEditing: false });
+      const restarted = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(restarted.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('saves preferences on a branch thread', async () => {
     const env = setup(engine);
     try {

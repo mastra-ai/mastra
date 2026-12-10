@@ -2104,6 +2104,17 @@ export class SessionThread {
     await this.loadMetadata({ preserveTokenUsageOnFailure: false });
     if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
 
+    // A preference changed before this session had a thread was never saved; save it here, as
+    // creating a thread does, so it gets a time and a later change elsewhere can supersede it.
+    if (store?.hasStorage() && this.#unsavedPreferences.size > 0) {
+      try {
+        await this.saveSessionPreferences({ threadId });
+      } catch {
+        // The live value still applies; the next change saves it again.
+      }
+      if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
+    }
+
     if (emitEvent) {
       session.emit({ type: 'thread_changed', threadId, previousThreadId });
     }
