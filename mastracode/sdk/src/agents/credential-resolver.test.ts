@@ -265,6 +265,24 @@ describe('credential store provider registry', () => {
       expect(resolver).toHaveBeenCalledTimes(2);
     });
 
+    // The resolver may have read the input before or after the write, so its tenant is tied to neither
+    // value: putting the first value back must not bring that tenant back with it.
+    it('looks the policy up again when a declared input changed while the lookup ran, even once it is back', async () => {
+      const { resolver, ctx } = preparedSession();
+      const lookup = deferred<typeof tenant>();
+      resolver.mockReturnValueOnce(lookup.promise);
+      const first = prepareCredentialTenant(ctx);
+      ctx.set('plan', 'enterprise');
+      lookup.resolve(tenant);
+      await first;
+
+      ctx.set('plan', 'team');
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+      await prepareCredentialTenant(ctx);
+      expect(resolver).toHaveBeenCalledTimes(2);
+    });
+
     // The declared inputs are read from the context the resolver gets: for a derived context, its parent.
     it("looks a derived context's policy up again after a declared input changed on its parent", async () => {
       const { resolver, ctx: parent } = preparedSession();
