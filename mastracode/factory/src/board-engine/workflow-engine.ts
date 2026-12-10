@@ -4,7 +4,7 @@ import type { FactoryTransitionResult } from '@internal/factory-contract';
 import { isRunFenceConflictError, runOutsideRunFenceScope } from '@mastra/core/storage';
 import { boardForWorkItem } from '../boards/index.js';
 import { startsInAutoPhase } from '../boards/phase-automation.js';
-import { pendingPhaseOutcome } from '../boards/phase-outcomes.js';
+import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
@@ -573,7 +573,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     // recognised as applied, and a run end or failure told twice is still counted once.
     const { runKey: _replaced, ...heard } = carried(previous);
     if (kind !== 'working') return { ...heard, state: kind, phase, board, probes: 0 };
-    const role = definition.roleForPhase(phase);
+    const role = definition.contextForPhase(phase);
     const spec = definition.phases[phase];
     const skill = spec?.kind === 'working' ? spec.runner.skill : undefined;
     const run = role ? await this.#adoptedRun(card, role, skill) : { state: 'awaiting_start' as const };
@@ -681,11 +681,19 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
           : {}),
     };
     const outcome = pendingPhaseOutcome(board, item);
-    if (outcome) return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    if (outcome && !outcomeStays(board, item, outcome))
+      return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    // An outcome the phase's exit tool reported that keeps the card here ended the phase all the
+    // same: the card waits for what moves it on (a rule on the change request the tool opened,
+    // say), not another run.
+    if (outcome?.exitTool !== undefined) {
+      return { state: 'awaiting_start', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    }
+    // Any other outcome that keeps the card in place ends the run like no outcome at all.
     // An end already counted, even on the phase the card has since left, and an end of a session
     // that doesn't work this phase, say nothing about how the phase is going.
     if (binding.runEnd !== undefined && heard.includes(binding.runEnd)) return undefined;
-    if (board.roleForPhase(phase) !== binding.role) return undefined;
+    if (board.contextForPhase(phase) !== binding.role) return undefined;
     const kept = previous.lastOutcome ? { lastOutcome: previous.lastOutcome } : {};
     // Nobody runs a phase again that doesn't name how it ends (a goal or an exit tool): its run
     // just ended, nothing is probed, and its next run waits for a person.
@@ -693,6 +701,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (definition?.kind !== 'working' || !(definition.runner.goal || definition.exitTool)) {
       return { state: 'awaiting_start', ...at, probes, ...kept, ...counted };
     }
+    const exitTool = definition.exitTool;
     // Only a teller that decides whether the phase is run again says how it is going; an end
     // nobody follows up (a person's chat turn with the session, or an end the dispatcher lets
     // stand) stays uncounted, so the teller that does follow up is still heard.
@@ -706,7 +715,16 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...counted,
       ...(probed
         ? { state: 'probing' as const }
-        : { state: 'needs_attention' as const, reason: probes === 0 ? NOT_RUN_AGAIN_REASON : NO_OUTCOME_REASON }),
+        : {
+            state: 'needs_attention' as const,
+            reason: exitTool
+              ? probes === 0
+                ? `The agent's run ended before ${exitTool.id} ended the phase, and it will not be run again.`
+                : `The agent's run ended twice before ${exitTool.id} ended the phase.`
+              : probes === 0
+                ? NOT_RUN_AGAIN_REASON
+                : NO_OUTCOME_REASON,
+          }),
     };
   }
 
@@ -723,7 +741,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase || phase !== pausedIn.phase || boardForWorkItem(item) !== pausedIn.board) return undefined;
     const board = (await toBoardSource(this.#context.boards).load(binding)).get(boardForWorkItem(item));
-    if (!board || board.phaseKind(phase) !== 'working' || board.roleForPhase(phase) !== binding.role) return undefined;
+    if (!board || board.phaseKind(phase) !== 'working' || board.contextForPhase(phase) !== binding.role)
+      return undefined;
     return {
       state: 'awaiting_approval',
       phase,
@@ -747,7 +766,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase) return undefined;
     const board = (await toBoardSource(this.#context.boards).load(card)).get(boardForWorkItem(item));
-    if (!board || board.phaseKind(phase) !== 'working' || board.roleForPhase(phase) !== card.role) return undefined;
+    if (!board || board.phaseKind(phase) !== 'working' || board.contextForPhase(phase) !== card.role) return undefined;
     // Told late, a failure of a run before the card's current one (an earlier phase's, or the one
     // before a restart) is not this run's.
     if (previous.runKey !== undefined && failure.runKey !== previous.runKey) return undefined;
@@ -791,7 +810,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const phase = item?.stages.length === 1 ? item.stages[0] : undefined;
     if (!item || !phase || !RUN_STATES.has(previous.state)) return undefined;
     const board = (await toBoardSource(this.#context.boards).load(seat)).get(boardForWorkItem(item));
-    if (!board || !sameVisit(previous, board.id, phase) || board.roleForPhase(phase) !== seat.role) return undefined;
+    if (!board || !sameVisit(previous, board.id, phase) || board.contextForPhase(phase) !== seat.role) return undefined;
     return {
       state: 'needs_attention',
       phase,
@@ -985,7 +1004,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const later = { ...previous, deadlineAt: Date.now() + this.#deadlines.probing };
     if (!previous.phase || !previous.board) return later;
     const board = (await toBoardSource(this.#context.boards).load(card)).get(previous.board);
-    const role = board?.roleForPhase(previous.phase);
+    const role = board?.contextForPhase(previous.phase);
     const binding = pending.bindings.find(seat => seat.role === role);
     if (!binding) return later;
     // A card placed elsewhere since its record was written is no longer where its run worked.

@@ -21,14 +21,10 @@
     "xiaomi/mimo-v2.6-pro"
   ],
   "reasoning": {
-    "xiaomi/mimo-v2.6-pro": [
+    "minimax/minimax-m3.1-flash": [
       {
-        "type": "toggle"
-      }
-    ],
-    "xiaomi/mimo-v2.6-flash": [
-      {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "tencent/hy4-preview": [
@@ -49,10 +45,14 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "minimax/minimax-m3.1-flash": [
+    "xiaomi/mimo-v2.6-pro": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
+        "type": "toggle"
+      }
+    ],
+    "xiaomi/mimo-v2.6-flash": [
+      {
+        "type": "toggle"
       }
     ]
   }

@@ -1441,11 +1441,14 @@ export class AgentChannels {
         new ChannelThreadLinkProcessor(requestContext => {
           // `channel` survives the request-context snapshot a replica restores; the
           // render context does not, so read the platform from the entry that does
-          // and a restored run still links the thread it answers in (#31310).
+          // and a restored run still links the thread it answers in (#31310). For
+          // the same reason the text display comes from the adapter config: hidden
+          // text never reaches the thread, so there is nothing to link.
           const platform =
             (requestContext.get('channel') as ChannelContext | undefined)?.platform ??
             (requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined)?.platform;
-          return platform ? threadLinkOptions(this.adapterConfigs[platform]?.threadLink) : undefined;
+          const cfg = platform ? this.adapterConfigs[platform] : undefined;
+          return cfg && cfg.textDisplay !== 'hidden' ? threadLinkOptions(cfg.threadLink) : undefined;
         }),
       );
     }

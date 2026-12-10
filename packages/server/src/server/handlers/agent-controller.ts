@@ -79,6 +79,7 @@ const RESERVED_THREAD_METADATA_KEYS = {
   tokenUsage: true,
   ownerId: true,
   createdBy: true,
+  toolGrants: true,
   thinkingLevel: true,
   notifications: true,
   permissionRules: true,
@@ -725,7 +726,18 @@ const toolCategoryEnum = z.enum(['read', 'edit', 'execute', 'mcp', 'other']);
 const permissionRulesResponseSchema = z.object({
   categories: z.record(z.string(), permissionPolicyEnum).optional(),
   tools: z.record(z.string(), permissionPolicyEnum).optional(),
+  grants: z
+    .object({
+      categories: z.array(toolCategoryEnum),
+      tools: z.array(z.string()),
+    })
+    .optional()
+    .describe(
+      'Categories the user chose "Always allow" for on the current thread, and tools the host allows for the whole session.',
+    ),
 });
+const categoryGrantPathParams = sessionPathParams.extend({ category: toolCategoryEnum });
+const revokeCategoryGrantResponseSchema = z.object({ ok: z.literal(true), revoked: z.boolean() });
 const setCategoryPermissionBodySchema = z.object({
   category: toolCategoryEnum,
   policy: permissionPolicyEnum,
@@ -2397,7 +2409,8 @@ export const GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE = createRoute({
   pathParamSchema: sessionPathParams,
   responseSchema: permissionRulesResponseSchema,
   summary: 'Get permission rules',
-  description: 'Returns the current permission rules (per-category and per-tool policies) for the session.',
+  description:
+    'Returns the current permission rules (per-category and per-tool policies) for the session, plus the "Always allow" grants that apply to its current thread.',
   tags: ['AgentController', 'Permissions'],
   requiresAuth: true,
   requiresPermission: 'agent-controller:read',
@@ -2416,6 +2429,7 @@ export const GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE = createRoute({
       return {
         categories: rules.categories as Record<string, 'allow' | 'ask' | 'deny'> | undefined,
         tools: rules.tools as Record<string, 'allow' | 'ask' | 'deny'> | undefined,
+        grants: session.getGrants(),
       };
     } catch (error) {
       return handleError(error, 'error getting controller permissions');
@@ -2472,6 +2486,32 @@ export const SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE = createRoute({
       return { ok: true };
     } catch (error) {
       return handleError(error, 'error setting controller tool permission');
+    }
+  },
+});
+
+export const REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE = createRoute({
+  method: 'DELETE',
+  path: '/agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category',
+  queryParamSchema: sessionQuerySchema,
+  responseType: 'json' as const,
+  pathParamSchema: categoryGrantPathParams,
+  responseSchema: revokeCategoryGrantResponseSchema,
+  summary: 'Revoke an "Always allow" category grant',
+  description:
+    'Removes an "Always allow" grant for a tool category from the session\'s current thread, so tools in that category follow their permission rule again. `revoked` is false when the thread had no such grant.',
+  tags: ['AgentController', 'Permissions'],
+  requiresAuth: true,
+  requiresPermission: 'agent-controller:execute',
+  handler: async ({ mastra, controllerId, sessionId, category, requestContext }) => {
+    try {
+      const controller = getAgentControllerOrThrow(mastra, controllerId);
+      const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
+      const revoked = await session.revokeCategoryGrant(category);
+      return { ok: true as const, revoked };
+    } catch (error) {
+      return handleError(error, 'error revoking controller category grant');
     }
   },
 });

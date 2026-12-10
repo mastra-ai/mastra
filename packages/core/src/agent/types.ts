@@ -613,6 +613,11 @@ export interface GoalConfig {
    */
   maxSteps?: number;
   /**
+   * Input processors for the default goal judge's Agent, for example a cache
+   * processor. None by default. Ignored when a custom `scorer` is supplied.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
+  /**
    * Custom goal scorer (a {@link MastraScorer} or a registered scorer id). When
    * omitted, a default rubric scorer judges the objective with the judge model.
    */
