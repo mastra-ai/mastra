@@ -35,8 +35,8 @@ describe('rebuildRunToolsFromMastra request context', () => {
       const agent = {
         ...makeAgent(),
         getToolsForExecution: vi.fn().mockResolvedValue({ rebuilt: {} }),
-        listOutputProcessors: vi.fn().mockImplementation(async (requestContext: RequestContext) => {
-          const index = agent.listOutputProcessors.mock.calls.length - 1;
+        __listOutputProcessors: vi.fn().mockImplementation(async (requestContext: RequestContext) => {
+          const index = agent.__listOutputProcessors.mock.calls.length - 1;
           contexts[index] = requestContext;
           requestContext.set('hydration', index);
           if (index === 1) bothStarted.resolve();
@@ -129,7 +129,7 @@ describe('rebuildRunToolsFromMastra request context', () => {
     const agent = {
       ...makeAgent(),
       getMemory: vi.fn().mockResolvedValue(memory),
-      listOutputProcessors,
+      __listOutputProcessors: listOutputProcessors,
     };
 
     try {

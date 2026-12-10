@@ -69,6 +69,7 @@ import type { TripwireData } from '../trip-wire';
 import type { AgentMethodType, GoalConfig, StructuredOutputOptions, ToolsInput } from '../types';
 import type { ExecutionFence } from './execution-fence';
 import type { CarriedProcessorState } from './utils/carried-processor-state';
+import type { RunOptionSources } from './utils/run-defaults';
 import type { ResponseRecord } from './workflows/shared/schemas';
 
 /**
@@ -294,15 +295,15 @@ export interface SerializableDurableOptions {
   /** Whether error processors are configured (flag only, instances are non-serializable) */
   hasErrorProcessors?: boolean;
   /**
-   * The call passed `errorProcessors: []`, replacing the agent's resolved list (defaults included)
-   * with none. Processor instances aren't serializable, so this marker is what lets a worker that
-   * rebuilds the pipeline honor that override.
+   * Where each run option that can't be serialized came from: the Agent's `defaultOptions`, which a
+   * worker that did not prepare the run resolves again, or the call, whose value no other process has.
    */
-  emptyErrorProcessorOverride?: boolean;
+  optionSources?: RunOptionSources;
   /**
    * The call passed `outputProcessors`, replacing the agent's own. Those instances are not
    * serializable, so a worker that did not prepare the run cannot run them; this marker tells it
    * that the text it publishes is not final (see `RunRegistryEntry.holdsCallOutputProcessors`).
+   * Output processors taken from `defaultOptions` don't set it: every worker runs those.
    */
   callOutputProcessors?: boolean;
   /**
@@ -895,6 +896,11 @@ export interface RunRegistryEntry {
    * adopts the segment it runs in.
    */
   toolsSegment?: string;
+  /**
+   * The run segment whose caller the options restored from the Agent's `defaultOptions` were resolved
+   * for. A step of another segment resolves them again for its own caller.
+   */
+  defaultsSegment?: string;
   /**
    * The request context a segment's tools were rebuilt with. Their closures write to it, for
    * example the delegation bail flag, so later steps in the segment read it from here.

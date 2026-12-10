@@ -75,6 +75,7 @@ import {
   recordCompletedStepsUsage,
 } from '../utils/fire-run-hooks';
 import type { CapturedSuspendHooks } from '../utils/fire-run-hooks';
+import { restoreRunDefaults } from '../utils/run-defaults';
 import { createRunMessageList } from '../utils/run-message-list';
 import { runDurableFinishSideEffects } from './finalize-run';
 import {
@@ -838,6 +839,24 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
       const steps = await loadAccumulatedSteps(params, state);
       const initData = params.getInitData() as DurableAgenticWorkflowInput;
       const rt = this.resolveRuntime(params);
+      const runDefaults = await restoreRunDefaults({
+        mastra: rt.mastra,
+        runId: rt.runId,
+        agentId: rt.agentId,
+        agentVersionId: state.agentVersionId ?? initData.agentVersionId,
+        sources: state.options?.optionSources ?? initData.options?.optionSources,
+        requestContext: () =>
+          restoreRequestContext(
+            state.requestContextEntries ?? initData.requestContextEntries,
+            params.requestContext,
+            undefined,
+            state.state?.scopeGrant,
+          ),
+        stepContext: params.requestContext,
+        logger: rt.logger,
+      });
+      rt.stopWhen = runDefaults.stopWhen;
+      rt.onIterationComplete = runDefaults.onIterationComplete;
 
       // Opened once per step; the abort exits below emit before it is opened.
       let transcript: Awaited<ReturnType<typeof openMessageListState>> | undefined;
