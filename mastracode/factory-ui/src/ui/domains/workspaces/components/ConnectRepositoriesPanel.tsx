@@ -69,7 +69,9 @@ export function ConnectRepositoriesPanel({ factory }: { factory: FactoryProject 
                 aria-hidden
                 media={
                   <>
-                    <span className="size-control-sm shrink-0" />
+                    <span className="size-control-sm flex shrink-0 items-center justify-center">
+                      <Skeleton className="h-3 w-2 rounded-sm motion-reduce:before:animate-none" />
+                    </span>
                     <Skeleton className="size-avatar-md shrink-0 rounded-lg motion-reduce:before:animate-none" />
                   </>
                 }
