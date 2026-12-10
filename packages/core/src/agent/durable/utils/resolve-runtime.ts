@@ -1247,8 +1247,8 @@ export async function rebuildRunToolsFromMastra(options: {
   try {
     if (!failure) return result;
     span?.fail(failure.error);
-    const thrown = failureToThrow(failure, options);
-    if (thrown !== undefined) throw thrown;
+    const decision = decideOnToolsBuildFailure(failure, options);
+    if (decision.action === 'throw') throw decision.error;
     logger?.debug?.(`[DurableAgent:${agentId}] Failed to rebuild tools from Mastra for run ${runId}: ${failure.error}`);
     span?.swallow();
     return undefined;
@@ -1267,21 +1267,26 @@ interface RunToolsBuild {
 }
 
 /**
- * What a tool step does with a failed rebuild: the error it throws, or `undefined` to go on without the
- * rebuilt tools (and fall back to the Mastra-wide tools or `ToolNotFoundError`).
+ * What a tool step does with a failed rebuild: throw `error`, or recover by going on without the rebuilt
+ * tools (and fall back to the Mastra-wide tools or `ToolNotFoundError`). Tagged, because a build can
+ * reject with `undefined` and must still be thrown.
  */
-function failureToThrow(
+type ToolsBuildFailureDecision = { action: 'throw'; error: unknown } | { action: 'recover' };
+
+function decideOnToolsBuildFailure(
   { error, agentResolved }: NonNullable<RunToolsBuild['failure']>,
   options: RebuildRunToolsOptions,
-): unknown {
-  if (error instanceof DurableProcessorRebuildError) return error;
+): ToolsBuildFailureDecision {
+  if (error instanceof DurableProcessorRebuildError) return { action: 'throw', error };
   const entry = getRunRegistryEntry(options.runId, options.mastra);
   // Falling back would silently drop call-time toolsets, so surface the failure.
-  if ((options.options?.toolsetToolNames?.length ?? 0) > 0 && !isHydratedRegistryEntry(entry)) return error;
-  if (agentResolved && options.rehydrateProcessors && (!entry?.outputProcessors || !entry.processorStates)) {
-    return new DurableProcessorRebuildError(options.agentId, error);
+  if ((options.options?.toolsetToolNames?.length ?? 0) > 0 && !isHydratedRegistryEntry(entry)) {
+    return { action: 'throw', error };
   }
-  return undefined;
+  if (agentResolved && options.rehydrateProcessors && (!entry?.outputProcessors || !entry.processorStates)) {
+    return { action: 'throw', error: new DurableProcessorRebuildError(options.agentId, error) };
+  }
+  return { action: 'recover' };
 }
 
 function joinedStepsOf(shared: { joiners: () => number }): { joinedSteps?: number } {
@@ -1312,7 +1317,7 @@ function endAbandonedBuildSpan(
 ): void {
   if (failure) {
     restore.fail(failure.error);
-    if (failureToThrow(failure, options) === undefined) restore.swallow();
+    if (decideOnToolsBuildFailure(failure, options).action === 'recover') restore.swallow();
   }
   // Joined steps may still have been waiting when it finished, and then it installed its tools.
   const installed = installedNothing ? { installed: false } : {};

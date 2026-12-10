@@ -55,6 +55,7 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
   let held: Promise<void> = Promise.resolve();
   let buildEntered: () => void = () => {};
   let failNextBuild = false;
+  let nextBuildFailure: unknown;
   let modelFailuresLeft = 0;
   const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
   const model = new MockLanguageModelV2();
@@ -85,7 +86,7 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
       await held;
       if (failNextBuild) {
         failNextBuild = false;
-        throw new Error('tool store unreachable');
+        throw nextBuildFailure;
       }
       if (config.tools) return config.tools;
       return {
@@ -123,8 +124,10 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
       const entered = new Promise<void>(resolve => (buildEntered = resolve));
       return { release, entered };
     },
-    failNextBuild() {
+    /** The next `tools` call rejects, with `reason` when given. */
+    failNextBuild(...reason: [unknown?]) {
       failNextBuild = true;
+      nextBuildFailure = reason.length > 0 ? reason[0] : new Error('tool store unreachable');
     },
     failNextModel() {
       modelFailuresLeft = 1;
@@ -398,6 +401,24 @@ describe('tool steps that reach a process new to the run together', () => {
       expect(retry?.tools.lookup).toBeDefined();
     },
   );
+
+  // A run with call-time toolset tools must not fall back to the Mastra-wide tools when its build fails,
+  // even when the build rejects with no reason at all.
+  it('throws a failed build of a run with call-time toolsets, even one that rejects with undefined', async () => {
+    const run = await prepareRun();
+    const withToolsets = {
+      ...run,
+      workflowInput: { ...run.workflowInput, options: { ...run.workflowInput.options, toolsetToolNames: ['search'] } },
+    };
+    run.worker.failNextBuild(undefined);
+
+    const outcome = await toolStepRebuild(withToolsets, { rehydrateProcessors: false }).then(
+      value => ({ status: 'fulfilled' as const, value }),
+      reason => ({ status: 'rejected' as const, reason }),
+    );
+
+    expect(outcome).toEqual({ status: 'rejected', reason: undefined });
+  });
 
   // A build can hang (a resolver with no timeout). A waiting step whose run stops or whose claim is lost
   // must not hang with it, and must not take the build away from the steps still waiting.
