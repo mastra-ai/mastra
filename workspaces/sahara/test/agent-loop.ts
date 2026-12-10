@@ -176,31 +176,46 @@ export function agentLoop(sandbox: SaharaSandbox, model: ConstructorParameters<t
 }
 
 /**
- * Fetch `url` until it serves: a new web address answers once the install's
- * gateway routes it. The caller's own deadline bounds the wait.
+ * Fetch `url` until it serves, for at most `withinMs`: a new web address
+ * answers once the install's gateway routes it.
  */
-async function fetchServed(url: string): Promise<{ status: number; body: string }> {
+async function fetchServed(url: string, withinMs = 120_000): Promise<{ status: number; body: string }> {
+  const deadline = Date.now() + withinMs;
+  let last: unknown;
   for (;;) {
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      throw new Error(
+        `${url} did not serve within ${withinMs} ms: ${last instanceof Error ? last.message : String(last)}`,
+      );
+    }
     try {
-      const answer = await fetch(url);
+      // The request and its body share the time that is left.
+      const answer = await fetch(url, { signal: AbortSignal.timeout(left) });
       const body = await answer.text();
       if (answer.ok) {
         return { status: answer.status, body };
       }
-    } catch {
+      last = `${answer.status}: ${body.slice(0, 200)}`;
+    } catch (error) {
       // Not served yet: asked again below.
+      last = error;
     }
     // Placeholder, paces: how often the address is tried.
     await new Promise(resolve => setTimeout(resolve, 1_000));
   }
 }
 
-/** Read the sandbox's phase until it is paused, and say so. The caller's own deadline bounds the wait. */
-async function untilPaused(sandbox: SaharaSandbox, sandboxId: string): Promise<string> {
+/** Read the sandbox's phase until it is paused (or closed), for at most `withinMs`, and say which. */
+async function untilPaused(sandbox: SaharaSandbox, sandboxId: string, withinMs = 120_000): Promise<string> {
+  const deadline = Date.now() + withinMs;
   for (;;) {
     const now = await sandbox.client.sandbox(sandboxId);
     if (now.phase === 'paused' || now.phase === 'closed') {
       return now.phase;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`${sandboxId} did not pause within ${withinMs} ms: it is ${now.phase}`);
     }
     // Placeholder, paces: how often the phase is read.
     await new Promise(resolve => setTimeout(resolve, 500));
@@ -221,7 +236,8 @@ export function pidOf(answer: string): string {
 
 /** A whole session as tool calls. `forkId` is the logical id of the fork it makes. */
 export function agentLoopScript(forkId: string): Step[] {
-  const curl = `until curl -fsS http://127.0.0.1:${PORT}/; do sleep 0.2; done`;
+  // At most 60 s of tries, 2 s each; a server that never binds fails the line.
+  const curl = `ok=; for i in $(seq 1 300); do curl -fsS -m 2 http://127.0.0.1:${PORT}/ && ok=1 && break; sleep 0.2; done; test -n "$ok"`;
   return [
     {
       name: 'first',
@@ -264,7 +280,7 @@ export function agentLoopScript(forkId: string): Step[] {
     {
       name: 'fork',
       tool: TOOLS.fork,
-      input: () => ({ id: forkId, command: `${curl}; echo; test -f /root/app/server.py && echo files-kept` }),
+      input: () => ({ id: forkId, command: `${curl} && echo && test -f /root/app/server.py && echo files-kept` }),
     },
     { name: 'sourceAfterFork', tool: SANDBOX.EXECUTE_COMMAND, input: () => ({ command: curl }) },
     { name: 'kill', tool: SANDBOX.KILL_PROCESS, input: answers => ({ pid: pidOf(textOf(answers.get('serve'))) }) },

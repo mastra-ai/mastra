@@ -169,7 +169,8 @@ export const shellish: Script = command => {
  */
 export const realShell: Script = (command, install) => {
   const root = install.rootOf(command.sandbox);
-  const line = (command.run.shell ?? '').replaceAll("'/", `'${root}/`);
+  // The root goes inside a single-quoted argument: its own quotes are escaped.
+  const line = (command.run.shell ?? '').replaceAll("'/", `'${root.replaceAll("'", `'\\''`)}/`);
   const child = spawn('sh', ['-c', line], { stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', (data: Buffer) => command.write('stdout', new Uint8Array(data)));
   child.stderr.on('data', (data: Buffer) => command.write('stderr', new Uint8Array(data)));
@@ -204,11 +205,16 @@ export class FakeInstall implements SaharaClient {
   resumeMs = 0;
   /** Cut the first read of each stream after this many chunks. */
   cutReadsAfter: number | undefined;
-  readonly #cutting = new Changes();
+  readonly #cutters = new Set<() => void>();
+  readonly #timers = new Set<ReturnType<typeof setTimeout>>();
 
   /** Cut every read that is open now, as a gateway that is leaving does; reads opened again go on. */
   cutOpenReads(): void {
-    this.#cutting.changed();
+    const cutters = [...this.#cutters];
+    this.#cutters.clear();
+    for (const cut of cutters) {
+      cut();
+    }
   }
   /** Whether a fork of a snapshot that holds memory fails to start. */
   forksFail = false;
@@ -228,6 +234,10 @@ export class FakeInstall implements SaharaClient {
 
   /** Remove what the install wrote. */
   dispose(): void {
+    for (const timer of this.#timers) {
+      clearTimeout(timer);
+    }
+    this.#timers.clear();
     rmSync(this.#dir, { recursive: true, force: true });
   }
 
@@ -420,21 +430,23 @@ export class FakeInstall implements SaharaClient {
     const reads = this.#reads;
     reads.set(sandbox, (reads.get(sandbox) ?? 0) + 1);
     let open = true;
+    let isCut = false;
+    const cancelled = new Changes();
+    const onCut = (): void => {
+      isCut = true;
+      cancelled.changed();
+    };
+    this.#cutters.add(onCut);
     const close = (): void => {
       if (open) {
         open = false;
         reads.set(sandbox, (reads.get(sandbox) ?? 1) - 1);
+        this.#cutters.delete(onCut);
       }
     };
     let at = options.offset ?? 0;
     let given = 0;
-    const cancelled = new Changes();
     let isCancelled = false;
-    let isCut = false;
-    void this.#cutting.next().then(() => {
-      isCut = true;
-      cancelled.changed();
-    });
     const read: SaharaOutputRead = {
       at,
       ended: undefined,
@@ -719,18 +731,25 @@ export class FakeInstall implements SaharaClient {
     if (sandbox.phase === 'paused') {
       this.calls.push(`resume ${id}`);
       sandbox.phase = 'pending';
-      setTimeout(() => {
+      const timer = setTimeout(() => {
+        this.#timers.delete(timer);
         if (sandbox.phase === 'pending') {
           sandbox.phase = 'ready';
         }
       }, this.resumeMs);
+      this.#timers.add(timer);
     }
-    const until = Date.now() + this.patienceMs;
+    // Patience 0 is no bound, as the client's contract says.
+    const until = this.patienceMs > 0 ? Date.now() + this.patienceMs : Infinity;
     while (sandbox.phase === 'pending' || sandbox.phase === 'starting') {
       if (Date.now() >= until) {
         throw new TransportError(`the install did not answer within ${this.patienceMs} ms`);
       }
       await sleep(2);
+    }
+    // Closed while it was resuming: the call is refused, as one to a closed sandbox is.
+    if (sandbox.phase === 'closed' || sandbox.phase === 'closing') {
+      throw apiError('rejected');
     }
     return sandbox;
   }

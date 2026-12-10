@@ -76,33 +76,47 @@ export async function sweep(): Promise<{ sandboxes: number; snapshots: number }>
   const labels = { [RUN_LABEL]: run };
   let sandboxes = 0;
   let snapshots = 0;
+  // Each resource is tried whatever happened to the others; the failures are
+  // reported together at the end. One that is gone already is not a failure.
+  const failures: unknown[] = [];
+  const attempt = async (what: () => Promise<unknown>): Promise<boolean> => {
+    try {
+      await what();
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.kind === 'not_found') {
+        return true;
+      }
+      failures.push(error);
+      return false;
+    }
+  };
   for await (const found of install.sandboxes({ labels })) {
-    if (found.phase !== 'closed' && found.phase !== 'closing') {
-      await install.close(found.id).catch((error: unknown) => {
-        if (!(error instanceof ApiError && error.kind === 'not_found')) {
-          throw error;
-        }
-      });
+    if (found.phase !== 'closed' && found.phase !== 'closing' && (await attempt(() => install.close(found.id)))) {
       sandboxes += 1;
     }
   }
   for await (const found of install.snapshots({ labels })) {
-    await install.deleteSnapshot(found.id).catch((error: unknown) => {
-      if (!(error instanceof ApiError && error.kind === 'not_found')) {
-        throw error;
-      }
-    });
-    snapshots += 1;
+    if (await attempt(() => install.deleteSnapshot(found.id))) {
+      snapshots += 1;
+    }
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(failures, `the sweep of run ${run} left ${failures.length} resources behind`);
   }
   return { sandboxes, snapshots };
 }
 
-/** Read the sandbox's phase until it is `phase`. The test's own timeout bounds it. */
-export async function untilPhase(sandboxId: string, phase: string): Promise<void> {
+/** Read the sandbox's phase until it is `phase`, for at most `withinMs`. */
+export async function untilPhase(sandboxId: string, phase: string, withinMs = 120_000): Promise<void> {
+  const deadline = Date.now() + withinMs;
   for (;;) {
     const found = await client().sandbox(sandboxId);
     if (found.phase === phase) {
       return;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`${sandboxId} was not ${phase} within ${withinMs} ms: it is ${found.phase}`);
     }
     if (found.phase === 'closed') {
       throw new Error(`${sandboxId} closed while it was awaited ${phase}: ${found.diagnosis?.summary ?? 'no summary'}`);

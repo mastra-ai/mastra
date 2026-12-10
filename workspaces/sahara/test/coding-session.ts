@@ -57,6 +57,7 @@ export async function codingSession(session: CodingSession): Promise<CodingSessi
     model: session.model,
     workspace,
   });
+  let result: CodingSessionResult;
   try {
     // Design, ends: enough steps for a task of a few files and a server.
     const answer = await agent.generate(session.task, { maxSteps: 30 });
@@ -65,11 +66,19 @@ export async function codingSession(session: CodingSession): Promise<CodingSessi
       .map(process => ({ pid: process.pid, command: process.command }));
     // What the session left, processes and all, for a project that is closed later or forked.
     await sandbox.snapshot();
-    return { text: answer.text, running, sandboxId: sandbox.sandboxId };
-  } finally {
-    // Pauses the sandbox: the processes are kept and go on at the next session.
-    // Mastra's callers use the `_`-prefixed lifecycle calls, which keep the
-    // sandbox's status.
-    await sandbox._stop();
+    result = { text: answer.text, running, sandboxId: sandbox.sandboxId };
+  } catch (error) {
+    // Both failures are kept: the session's, and the pause's if it fails too.
+    try {
+      await sandbox._stop();
+    } catch (stopError) {
+      throw new AggregateError([error, stopError], 'the session failed, and so did its pause');
+    }
+    throw error;
   }
+  // Pauses the sandbox: the processes are kept and go on at the next session.
+  // Mastra's callers use the `_`-prefixed lifecycle calls, which keep the
+  // sandbox's status.
+  await sandbox._stop();
+  return result;
 }
