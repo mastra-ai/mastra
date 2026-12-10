@@ -1,9 +1,9 @@
 'use client';
 
+import { scorerNameOf } from '../../utils/scorer-names';
+import type { ScorerOfScore } from '../../utils/scorer-names';
 import { itemMetrics } from '../comparison/item-metrics';
 import { MetricRow } from '../comparison/metric-row';
-import { scorerNameOf } from '../scorer-names';
-import type { ScorerOfScore } from '../scorer-names';
 import { ExperimentResultPanelScoreButton } from './experiment-result-panel-score-button';
 
 export type ExperimentResultPanelScore = ScorerOfScore & { id: string; score: number; reason?: string | null };

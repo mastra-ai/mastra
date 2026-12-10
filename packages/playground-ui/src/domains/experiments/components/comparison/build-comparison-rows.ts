@@ -1,7 +1,7 @@
 import type { ClientScoreRowData, CompareExperimentsResponse, DatasetExperimentResult } from '@mastra/client-js';
 import type { ExperimentItemUsage, ExperimentUsage } from '@mastra/react/hooks/experiments';
-import { scorerNamesById } from '../scorer-names';
-import type { ScorerOfScore } from '../scorer-names';
+import { scorerNamesById } from '../../utils/scorer-names';
+import type { ScorerOfScore } from '../../utils/scorer-names';
 import { totalTokens } from '@/domains/experiments/components/comparison/comparison-metric-format';
 
 export interface ComparisonScore {

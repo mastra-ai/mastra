@@ -1,7 +1,7 @@
 'use client';
 
 import type { ClientScoreRowData } from '@mastra/client-js';
-import { scorerNameOf } from './scorer-names';
+import { scorerNameOf } from '../utils/scorer-names';
 import { Button } from '@/ds/components/Button';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
