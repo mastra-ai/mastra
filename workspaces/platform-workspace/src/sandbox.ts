@@ -158,6 +158,8 @@ export class SandboxExecTransportError extends Error {
   readonly command: string;
   readonly attempts: number;
   readonly closeReason: string | undefined;
+  /** @deprecated Always undefined: commands reattach through the process manager, which has no endpoint to report. */
+  readonly wsEndpoint?: string;
 
   constructor(
     message: string,
@@ -166,6 +168,8 @@ export class SandboxExecTransportError extends Error {
       command: string;
       attempts: number;
       closeReason?: string;
+      /** @deprecated Ignored. */
+      wsEndpoint?: string;
     },
   ) {
     super(message);
