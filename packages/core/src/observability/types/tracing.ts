@@ -1285,12 +1285,12 @@ export interface ProcessorMessageSummary {
  * Present only on spans stored by older versions; readers keep them so those
  * traces still render.
  */
-interface ProcessorLegacyMessages {
+type ProcessorLegacyMessages = {
   /** @deprecated Recorded before processor spans summarized the conversation; present only on older stored spans. Read `messageSummary`. */
   messages?: unknown[];
   /** @deprecated Recorded before processor spans summarized the conversation; present only on older stored spans. Read `messageSummary`. */
   systemMessages?: unknown[];
-}
+};
 
 /** The model-call configuration an `inputStep` processor saw. */
 interface ProcessorStepConfig {
