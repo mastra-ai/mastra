@@ -164,6 +164,30 @@ describe('itemTypeAccess: access to sequence items by type', () => {
     ).toThrow(/can't use role "none"/);
   });
 
+  it('keeps item grants whose prefix does not bind an unrelated scope denial', async () => {
+    const log = await incidentLog();
+    const scoped = build(
+      declarations({
+        'audience:$orgId:public': {},
+        'staff:$staffId': {},
+        'org:$orgId': {
+          access: [
+            { principal: 'self', role: 'owner' },
+            { principal: 'audience:$orgId:public', role: 'none' },
+          ],
+          itemTypeAccess: {
+            salary: { inheritAccess: false, access: [{ principal: 'staff:reader', role: 'viewer' }] },
+          },
+        },
+      }),
+    );
+    const allowed = as('staff', ['org:acme', 'staff:reader', 'audience:other:public'], scoped);
+    const read = await allowed('knowledge_read', { page: log.ref });
+    expect(bodies(read)).toContain('checkout raise for pat');
+    const denied = as('staff', ['org:acme', 'staff:reader', 'audience:acme:public'], scoped);
+    await expect(denied('knowledge_read', { page: log.ref })).rejects.toThrow(/not found|No Knowledge page/i);
+  });
+
   it('replaces the scope rule only for the principal a type rule names', async () => {
     const log = await incidentLog();
     const org = as('org', ORG);

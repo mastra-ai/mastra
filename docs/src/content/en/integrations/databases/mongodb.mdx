@@ -42,6 +42,10 @@ export const mastra = new Mastra({
 })
 ```
 
+### Knowledge scope placement
+
+Knowledge scopes with parent-bound `none` access rules require transactions for placement. Run MongoDB as a replica set or another transaction-capable deployment. Without transactions, these placements throw `KnowledgeUnsupportedCapabilityError` before writing. Other scope placements keep their existing deployment requirements. See [scope declarations](/reference/knowledge/scope-declarations#deny-a-principal-with-none).
+
 ### Adding memory to an agent
 
 To add MongoDB memory to an agent use the `Memory` class and create a new `storage` key using `MongoDBStore`. The configuration supports both local and remote MongoDB instances.

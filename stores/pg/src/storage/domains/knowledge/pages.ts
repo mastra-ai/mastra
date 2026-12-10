@@ -856,6 +856,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
         parentConflict = { existingParentId: scope.parentId, requestedParentId: input.parentId ?? null };
       }
 
+      if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+        return {
+          scope,
+          created,
+          parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+        };
+      }
       for (const child of input.children ?? []) {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           `mastra-knowledge-scope:${this.#schemaName ?? ''}:${child.address}`,

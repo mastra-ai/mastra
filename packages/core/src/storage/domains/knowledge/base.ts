@@ -149,8 +149,8 @@ export class KnowledgeSchemaResetRequiredError extends Error {
 }
 
 export class KnowledgeUnsupportedCapabilityError extends Error {
-  constructor(capability: string) {
-    super(`This Knowledge storage adapter does not expose ${capability}.`);
+  constructor(capability: string, message?: string) {
+    super(message ?? `This Knowledge storage adapter does not expose ${capability}.`);
     this.name = 'KnowledgeUnsupportedCapabilityError';
   }
 }

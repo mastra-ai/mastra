@@ -542,7 +542,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       ) => {
         await assertKnowledgePageDescriptionWithinBound(spec.description);
         const existing = (
-          await this.#query(tx, `SELECT * FROM ${T.pages} WHERE isScope = 1 AND address = ?`, [spec.address])
+          await this.#query(tx, `SELECT * FROM ${T.pages} WHERE isScope = 1 AND address = ? FOR UPDATE`, [spec.address])
         )[0];
         if (existing) return { row: existing, created: false };
         if (parentId !== null) await this.#livePage(tx, parentId);
@@ -600,6 +600,13 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
       let parentConflict: MaterializeKnowledgeScopeResult['parentConflict'];
       if (!created && input.parentId !== undefined && (str(row.parentId) ?? null) !== input.parentId) {
         parentConflict = { existingParentId: str(row.parentId) ?? null, requestedParentId: input.parentId };
+      }
+      if (input.expectedParentId !== undefined && input.expectedParentId !== (str(row.parentId) ?? null)) {
+        return {
+          scope: toPage(row),
+          created,
+          parentConflict: { existingParentId: str(row.parentId) ?? null, requestedParentId: input.expectedParentId },
+        };
       }
       for (const child of input.children ?? []) await ensureScope(child, scopeId);
       const ensureTemplates = async (

@@ -760,6 +760,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (!created && input.parentId !== undefined && (str(row.parentId) ?? null) !== input.parentId) {
         parentConflict = { existingParentId: str(row.parentId) ?? null, requestedParentId: input.parentId };
       }
+      if (input.expectedParentId !== undefined && input.expectedParentId !== (str(row.parentId) ?? null)) {
+        return {
+          scope: toPage(row),
+          created,
+          parentConflict: { existingParentId: str(row.parentId) ?? null, requestedParentId: input.expectedParentId },
+        };
+      }
       for (const child of input.children ?? []) await ensureScope(child, scopeId);
       const ensureTemplates = async (
         templates: NonNullable<MaterializeKnowledgeScopeInput['pages']>,

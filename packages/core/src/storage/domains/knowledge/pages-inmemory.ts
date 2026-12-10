@@ -415,6 +415,13 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       });
       this.#log('scope-created', scope, input.provenance);
     }
+    if (input.expectedParentId !== undefined && input.expectedParentId !== scope.parentId) {
+      return {
+        scope: clone(scope),
+        created,
+        parentConflict: { existingParentId: scope.parentId, requestedParentId: input.expectedParentId },
+      };
+    }
     for (const child of input.children ?? []) {
       if (this.#scopeByAddress(child.address)) continue;
       const page = this.#newPage({

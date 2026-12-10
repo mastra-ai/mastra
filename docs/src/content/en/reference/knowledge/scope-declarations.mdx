@@ -210,6 +210,10 @@ A rule with `role: 'none'` hides the scope from every run that holds its princip
 - A `none` principal whose params aren't bound by the target matches every value. Scopes declared with `children` keep their parent's `none` rules. Grants aren't inherited.
 - Item type rules in `itemTypeAccess` can't use `none`. Put it on the scope's `access`, which hides the scope's items too.
 
+A parent-bound denial must use params that every grant binds. A `self` grant or exact-address grant binds only the target scope's params, not its parent's params. Declarations that combine these grants with a parent-only denial fail at startup.
+
+On MongoDB, placing a scope with a parent-bound `none` rule requires transactions. Use a replica set or another transaction-capable deployment. Other scope placements keep their existing deployment requirements.
+
 These fail at startup:
 
 ```text

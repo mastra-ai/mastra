@@ -149,6 +149,37 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect((await store.getScopesByAddress(['resource:u1']))[0]!.parentId).toBe(acme.id);
       });
 
+      it.each(['different', 'unlinked'] as const)(
+        'does not expand templates when the expected parent is %s',
+        async expected => {
+          const parent = await scope('org:acme', ORG);
+          const other = await scope('org:globex', ORG);
+          const account = await scope('account:acme:1', ACCOUNT, parent.id);
+          const expectedParentId = expected === 'unlinked' ? null : other.id;
+          const result = await store.materializeScope({
+            address: 'account:acme:1',
+            declaration: ACCOUNT,
+            name: 'Account 1',
+            expectedParentId,
+            children: [{ address: 'account:acme:1/internal', declaration: ACCOUNT_INTERNAL, name: 'internal' }],
+            pages: [{ key: 'overview', name: 'Overview' }],
+            provenance: host,
+          });
+          expect(result.parentConflict).toEqual({ existingParentId: parent.id, requestedParentId: expectedParentId });
+          expect(await store.getScopesByAddress(['account:acme:1/internal'])).toEqual([]);
+          expect(await store.getPageByPath({ scopeId: account.id, path: ['overview'], read: 'all' })).toBeNull();
+          await store.materializeScope({
+            address: 'account:acme:1',
+            declaration: ACCOUNT,
+            name: 'Account 1',
+            expectedParentId: parent.id,
+            pages: [{ key: 'overview', name: 'Overview' }],
+            provenance: host,
+          });
+          expect(await store.getPageByPath({ scopeId: account.id, path: ['overview'], read: 'all' })).not.toBeNull();
+        },
+      );
+
       it('adds template children and keyed pages declared after the scope was created', async () => {
         const account = await scope('account:acme:1', ACCOUNT);
         await store.materializeScope({

@@ -59,7 +59,7 @@ function denialsFor(
   denials: readonly CompiledKnowledgeDenial[],
   principals: readonly string[],
   params: Record<string, string>,
-  parentParams: Record<string, string> | null,
+  parentParams: Record<string, string> | null | undefined,
 ): KnowledgeAccessDenial[] {
   const found: KnowledgeAccessDenial[] = [];
   for (const denial of denials) {
@@ -68,7 +68,7 @@ function denialsFor(
       if (!bound) continue;
       const fits =
         denial.bound.every(param => params[param] === undefined || params[param] === bound[param]) &&
-        denial.parentBound.every(param => !parentParams || parentParams[param] === bound[param]);
+        denial.parentBound.every(param => parentParams === undefined || parentParams?.[param] === bound[param]);
       if (fits) found.push({ principal, rule: denial.principal.key, declaredOn: denial.declaredOn });
     }
   }
@@ -79,7 +79,9 @@ function denialsFor(
 function addressDenied(compiled: CompiledKnowledgeScopes, principals: readonly string[], address: string): boolean {
   const match = compiled.match(address);
   if (!match) return false;
-  return denialsFor([...match.compiled.denials, ...match.concreteDenials], principals, match.params, null).length > 0;
+  return (
+    denialsFor([...match.compiled.denials, ...match.concreteDenials], principals, match.params, undefined).length > 0
+  );
 }
 
 /** Looks up materialized scope pages by address, e.g. `storage.getScopesByAddress`. */
@@ -115,12 +117,14 @@ function heldReach(
   principals: readonly string[],
   sources: Iterable<KnowledgeRuleSource> = ruleSources(compiled),
   minRole: KnowledgeRole = 'viewer',
+  applyScopeDenials = true,
 ): KnowledgeReach {
   const held = [...new Set(principals)];
   const sourceList = [...sources];
   const reach: KnowledgeReach = { addresses: new Set(), prefixes: new Map(), parents: new Map() };
   const addAddress = (address: string | null) => {
-    if (address !== null && !addressDenied(compiled, held, address)) reach.addresses.add(address);
+    if (address !== null && (!applyScopeDenials || !addressDenied(compiled, held, address)))
+      reach.addresses.add(address);
   };
   for (const principal of held) {
     const heldMatch = compiled.match(principal);
@@ -143,13 +147,13 @@ function heldReach(
         } else if (rule.reach.kind === 'prefix') {
           // Startup checks keep concrete `none` rules off declarations with prefix grants, and make every
           // `none` rule bind only params this grant binds, so the declaration's denials decide the whole prefix.
-          if (denialsFor(declaration.denials, held, params, null).length) continue;
+          if (applyScopeDenials && denialsFor(declaration.denials, held, params, undefined).length) continue;
           const prefix = knowledgePatternPrefix(declaration.pattern, params);
           if (prefix !== null) {
             reach.prefixes.set(`${declaration.key}\n${prefix}`, { declaration: declaration.key, prefix, params });
           }
         } else {
-          if (denialsFor(declaration.denials, held, {}, params).length) continue;
+          if (applyScopeDenials && denialsFor(declaration.denials, held, {}, params).length) continue;
           const parent = bindKnowledgePattern(declaration.belongsTo!, params);
           if (parent === null) continue;
           if (!reach.parents.has(parent)) reach.parents.set(parent, new Set());
@@ -228,12 +232,13 @@ export async function knowledgeReach(
   sources: KnowledgeRuleSource[],
   lookupScopes: KnowledgeScopeLookup,
   minRole: KnowledgeRole = 'viewer',
+  applyScopeDenials = true,
 ): Promise<Exclude<KnowledgeReadScope, 'all'>> {
   const addresses = new Set<string>();
   const prefixes = new Map<string, { declaration: string; prefix: string }>();
   const parents = new Map<string, Set<string>>();
 
-  const reach = heldReach(compiled, principals, sources, minRole);
+  const reach = heldReach(compiled, principals, sources, minRole, applyScopeDenials);
   for (const address of reach.addresses) addresses.add(address);
   for (const [key, prefix] of reach.prefixes)
     prefixes.set(key, { declaration: prefix.declaration, prefix: prefix.prefix });
@@ -331,9 +336,11 @@ export function knowledgeAccessDenials(
   const match = compiled.match(scope.address);
   if (!match) return [];
   const parentParams =
-    match.compiled.belongsTo && scope.parentAddress
-      ? matchKnowledgePattern(match.compiled.belongsTo, scope.parentAddress)
-      : null;
+    scope.parentAddress === null
+      ? null
+      : match.compiled.belongsTo && scope.parentAddress
+        ? (matchKnowledgePattern(match.compiled.belongsTo, scope.parentAddress) ?? undefined)
+        : undefined;
   return denialsFor([...match.compiled.denials, ...match.concreteDenials], principals, match.params, parentParams);
 }
 

@@ -495,7 +495,7 @@ export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
         ? await run.roleOn(found)
         : knowledgeRoleOn(run.runtime.compiled, run.principals, {
             address,
-            parentAddress: run.runtime.firstWriteParentAddress(address, run.principals),
+            parentAddress: await run.runtime.firstWriteParentAddress(address, run.principals),
           });
       const can: HeldScopeAccess = !role ? 'none' : knowledgeRoleAtLeast(role, 'contributor') ? 'write' : 'read';
       return { address, ...(page ? { page } : {}), role, can };
