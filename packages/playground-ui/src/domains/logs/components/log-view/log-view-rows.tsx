@@ -82,14 +82,19 @@ export function LogViewRows<T extends LogViewLine>({
   }));
 
   const [awayFromBottom, setAwayFromBottom] = useState(false);
-  // Rechecked when lines arrive, since they can push the bottom away without a scroll event.
+  // Rechecked when lines arrive or the list resizes, since both can move the bottom without a scroll event.
   useEffect(() => {
     const element = scrollRef.current;
     if (!scrollToBottom || !element) return;
     const update = () => setAwayFromBottom(!isAtBottom(element));
     update();
     element.addEventListener('scroll', update, { passive: true });
-    return () => element.removeEventListener('scroll', update);
+    const resized = new ResizeObserver(update);
+    resized.observe(element);
+    return () => {
+      element.removeEventListener('scroll', update);
+      resized.disconnect();
+    };
   }, [scrollToBottom, logs.length]);
 
   const [isFetchingNextPage, setFetchingNextPage] = useState(false);

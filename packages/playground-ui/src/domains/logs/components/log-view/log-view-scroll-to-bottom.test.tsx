@@ -6,15 +6,24 @@ import type { LogRecord } from '../../types';
 import { LogView } from './index';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
+/** Callbacks of the ResizeObservers watching each element, so a test can report a resize. */
+const resizeCallbacks = new Map<Element, ResizeObserverCallback[]>();
+
 beforeAll(() => {
-  window.ResizeObserver ??= class {
-    observe() {}
+  window.ResizeObserver = class {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(element: Element) {
+      resizeCallbacks.set(element, [...(resizeCallbacks.get(element) ?? []), this.callback]);
+    }
     unobserve() {}
     disconnect() {}
   };
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resizeCallbacks.clear();
+});
 
 const logs: LogRecord[] = Array.from({ length: 200 }, (_, index) => ({
   timestamp: new Date(Date.UTC(2026, 11, 9, 9, 0, index)).toISOString(),
@@ -63,6 +72,18 @@ describe('LogView scroll to bottom', () => {
 
     scrollTo(viewport, 200 * 24 - 240);
     expect(button()).toBeNull();
+  });
+
+  it('shows the button when the list shrinks so the last line falls out of view', () => {
+    const viewport = renderList(true);
+    scrollTo(viewport, 200 * 24 - 240);
+    expect(button()).toBeNull();
+
+    act(() => {
+      Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 120 });
+      for (const callback of resizeCallbacks.get(viewport) ?? []) callback([], {} as ResizeObserver);
+    });
+    expect(button()).not.toBeNull();
   });
 
   it('jumps to the last line when clicked', () => {
