@@ -1637,6 +1637,34 @@ describe('MastraFactory.prepare', () => {
     });
   });
 
+  it('lists the tools its sessions get in one catalog, with the configured tools as custom', async () => {
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: null,
+      tools: {
+        deploy_preview: createTool({
+          id: 'deploy_preview',
+          description: 'Deploy a preview',
+          execute: async () => ({}),
+        }),
+      },
+    });
+    const routes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = new Hono();
+    mountApiRoutes(app as never, routes);
+
+    const response = await app.request('/web/factory/tools');
+    expect(response.status).toBe(200);
+    const { tools } = (await response.json()) as { tools: { id: string; group: string }[] };
+    // Without a source-control provider, sessions get no source-control or Factory tools to list.
+    expect(tools).toEqual([
+      { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview', group: 'custom' },
+    ]);
+  });
+
   describe('configured tools', () => {
     type ExtraTools = (args: { requestContext: RequestContext }) => Promise<Record<string, any>>;
 

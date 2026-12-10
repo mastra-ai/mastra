@@ -1,0 +1,112 @@
+import { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
+import type { FactoryCatalogTool } from '@internal/factory-contract';
+import { createTool } from '@mastra/core/tools';
+import { Hono } from 'hono';
+import { describe, expect, it, vi } from 'vitest';
+
+import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
+import type { TestAuthUser } from './test-utils.js';
+import { buildToolCatalogRoute } from './tool-catalog.js';
+import type { ToolCatalogSource } from './tool-catalog.js';
+
+function buildApp(
+  source: ToolCatalogSource,
+  user: TestAuthUser | null = { workosId: 'user-1', organizationId: 'org-1' },
+) {
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    if (user) c.set('factoryAuthUser' as never, user as never);
+    await next();
+  });
+  mountApiRoutes(app, [buildToolCatalogRoute(fakeRouteAuth({ enabled: true }), source)]);
+  return app;
+}
+
+const sourceControl = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'source_control');
+
+describe('GET /web/factory/tools', () => {
+  it("lists Factory's tools first, then the configured tools as custom, with their descriptions", async () => {
+    const app = buildApp({
+      builtins: () => FACTORY_SESSION_TOOLS,
+      extra: {
+        group: 'custom',
+        resolveTools: () => ({
+          deploy_preview: createTool({
+            id: 'deploy_preview',
+            description: 'Deploy a preview.',
+            execute: async () => ({}),
+          }),
+          audit_log: { description: '  ', execute: async () => ({}) },
+          // Sessions never get a configured tool whose name Factory uses.
+          source_control_push_branch: { description: 'Shadowed.', execute: async () => ({}) },
+        }),
+      },
+    });
+
+    const response = await app.request('/web/factory/tools');
+    expect(response.status).toBe(200);
+    const { tools } = (await response.json()) as { tools: FactoryCatalogTool[] };
+    expect(new Set(tools.map(tool => tool.group))).toEqual(new Set(['source_control', 'factory', 'custom']));
+    expect(tools.slice(0, FACTORY_SESSION_TOOLS.length)).toEqual(FACTORY_SESSION_TOOLS);
+    expect(tools.slice(FACTORY_SESSION_TOOLS.length)).toEqual([
+      { id: 'audit_log', label: 'audit_log', description: null, group: 'custom' },
+      { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview.', group: 'custom' },
+    ]);
+    expect(tools.filter(tool => tool.id === 'source_control_push_branch')).toEqual([
+      expect.objectContaining({ group: 'source_control', label: 'Pushes branches' }),
+    ]);
+  });
+
+  it('lists the Connect tools sessions get as connect, resolved with the caller', async () => {
+    const resolveTools = vi.fn(async () => ({
+      linear_create_issue: { description: 'Create a Linear issue.', execute: async () => ({}) },
+    }));
+    const response = await buildApp({ builtins: () => [], extra: { group: 'connect', resolveTools } }).request(
+      '/web/factory/tools',
+    );
+    await expect(response.json()).resolves.toEqual({
+      tools: [
+        {
+          id: 'linear_create_issue',
+          label: 'linear_create_issue',
+          description: 'Create a Linear issue.',
+          group: 'connect',
+        },
+      ],
+    });
+    expect(resolveTools).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Factory's tools listed and says why when the other tools can't be resolved", async () => {
+    const response = await buildApp({
+      builtins: () => sourceControl,
+      extra: {
+        group: 'connect',
+        resolveTools: async () => {
+          throw new Error('Platform timed out');
+        },
+      },
+    }).request('/web/factory/tools');
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      tools: sourceControl,
+      problem: "Couldn't resolve the Mastra Connect tools: Platform timed out",
+    });
+  });
+
+  it('lists only the built-ins the deployment offers', async () => {
+    const response = await buildApp({ builtins: () => [] }).request('/web/factory/tools');
+    await expect(response.json()).resolves.toEqual({ tools: [] });
+  });
+
+  it('refuses signed-out callers without resolving any tools', async () => {
+    const builtins = vi.fn(() => sourceControl);
+    const resolveTools = vi.fn(async () => ({}));
+    const response = await buildApp({ builtins, extra: { group: 'custom', resolveTools } }, null).request(
+      '/web/factory/tools',
+    );
+    expect(response.status).toBe(401);
+    expect(builtins).not.toHaveBeenCalled();
+    expect(resolveTools).not.toHaveBeenCalled();
+  });
+});

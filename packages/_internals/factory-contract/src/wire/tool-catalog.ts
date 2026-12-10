@@ -16,13 +16,16 @@ export interface FactoryCatalogTool {
 /** The catalog Factory serves: every tool its sessions get that a phase can grant. */
 export interface FactoryToolCatalog {
   tools: FactoryCatalogTool[];
+  /** Why the configured or Connect tools are missing from `tools`, when they couldn't be resolved. */
+  problem?: string;
 }
 
 function tool(group: 'source_control' | 'factory', id: string, label: string, description: string): FactoryCatalogTool {
   return { id, label, description, group };
 }
 
-const sourceControl = (id: string, label: string, description: string) => tool('source_control', id, label, description);
+const sourceControl = (id: string, label: string, description: string) =>
+  tool('source_control', id, label, description);
 const factory = (id: string, label: string, description: string) => tool('factory', id, label, description);
 
 /**
@@ -37,7 +40,11 @@ export const FACTORY_SESSION_TOOLS: readonly FactoryCatalogTool[] = [
     "Bring the session's checkout of a change request up to date.",
   ),
   sourceControl('source_control_create_change_request', 'Opens change requests', 'Open a pull or merge request.'),
-  sourceControl('source_control_update_change_request', 'Edits change requests', "Edit a change request's title or body."),
+  sourceControl(
+    'source_control_update_change_request',
+    'Edits change requests',
+    "Edit a change request's title or body.",
+  ),
   sourceControl('source_control_get_change_request', 'Reads change requests', 'Read a pull or merge request.'),
   sourceControl(
     'source_control_list_change_request_reviews',
@@ -75,7 +82,11 @@ export const FACTORY_SESSION_TOOLS: readonly FactoryCatalogTool[] = [
     'Deletes comments',
     'Delete a top-level comment on a change request.',
   ),
-  sourceControl('source_control_list_diff_comments', 'Reads diff comments', 'List the line comments on a change request.'),
+  sourceControl(
+    'source_control_list_diff_comments',
+    'Reads diff comments',
+    'List the line comments on a change request.',
+  ),
   sourceControl(
     'source_control_create_diff_comment',
     'Comments on diffs',

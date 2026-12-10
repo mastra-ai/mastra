@@ -20,6 +20,7 @@ import { existsSync } from 'node:fs';
  * and the storage domains those capabilities require.
  */
 
+import { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 import { MastraAuthStudio } from '@mastra/auth-studio';
 
 import { MastraAuthWorkos } from '@mastra/auth-workos';
@@ -174,6 +175,7 @@ import {
   primeTenantCredentials,
   registerTenantCredentialResolver,
 } from './routes/tenant-credentials.js';
+import { buildToolCatalogRoute } from './routes/tool-catalog.js';
 import {
   findSessionRunBinding,
   readFactorySessionScope,
@@ -607,6 +609,8 @@ const ADOPTION_INTERVAL_MS = 5 * 60_000;
  * against the real provider.
  */
 const SELF_RECREATE_SANDBOX_PROVIDERS: ReadonlySet<string> = new Set(['platform']);
+/** The Factory tools only sandboxes a session can recreate offer. */
+const SANDBOX_TOOLS: ReadonlySet<string> = new Set(['factory_recreate_sandbox', 'factory_sandbox_port_url']);
 
 /** Why a wake couldn't be run as its Factory session's owner. */
 const WAKE_OWNER_UNRESOLVED = {
@@ -2800,6 +2804,34 @@ export class MastraFactory {
             : []),
           buildConnectToolsRoute(routeAuth, connectToolsList),
           buildConnectToolListRoute(routeAuth, connectToolsList),
+          buildToolCatalogRoute(routeAuth, {
+            // The built-ins extraTools offers a person's session on this deployment.
+            builtins: () => {
+              const sourceControl = storage.isDomainReady('source-control') && sourceControlToolProviders.length > 0;
+              const factoryTools = sourceControl && workItemsStorage !== undefined && boardEngine !== undefined;
+              const sandboxTools =
+                factoryTools &&
+                sessionRetirement !== undefined &&
+                sandboxConfig !== undefined &&
+                SELF_RECREATE_SANDBOX_PROVIDERS.has(sandboxConfig.provider);
+              return FACTORY_SESSION_TOOLS.filter(tool =>
+                tool.group === 'source_control'
+                  ? sourceControl
+                  : SANDBOX_TOOLS.has(tool.id)
+                    ? sandboxTools
+                    : factoryTools,
+              );
+            },
+            ...(sessionTools
+              ? {
+                  extra: {
+                    group: configuredTools === undefined ? ('connect' as const) : ('custom' as const),
+                    resolveTools: ({ requestContext }: { requestContext: RequestContext }) =>
+                      typeof sessionTools === 'function' ? sessionTools({ requestContext }) : sessionTools,
+                  },
+                }
+              : {}),
+          }),
         ],
         buildServerConfig: () => {
           // MCP 2026-07-28 clients send `Mcp-*` headers on every request and
