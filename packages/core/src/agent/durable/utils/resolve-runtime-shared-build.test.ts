@@ -54,7 +54,7 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
   let held: Promise<void> = Promise.resolve();
   let buildEntered: () => void = () => {};
   let failNextBuild = false;
-  let failNextModel = false;
+  let modelFailuresLeft = 0;
   const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
   const model = new MockLanguageModelV2();
   const agent = new Agent({
@@ -63,8 +63,8 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
     instructions: 'You are a helpful assistant.',
     model: () => {
       calls.model++;
-      if (failNextModel) {
-        failNextModel = false;
+      if (modelFailuresLeft > 0) {
+        modelFailuresLeft--;
         throw new Error('model store unreachable');
       }
       return config.modelFor?.(calls.model) ?? (model as LanguageModelV2);
@@ -126,7 +126,10 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
       failNextBuild = true;
     },
     failNextModel() {
-      failNextModel = true;
+      modelFailuresLeft = 1;
+    },
+    failModel(times: number) {
+      modelFailuresLeft = times;
     },
   };
 }
@@ -860,13 +863,48 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
   ])('rebuilds in full when the tools were built for $builtFor', async ({ toolStep }) => {
     const run = await prepareRun();
     await toolStepRebuild(run, toolStep);
-    // A build on the step's own context records nothing to complete from.
+    // A build on the step's own context records that it is one, so no model step completes from it.
     if ('restoresSnapshot' in toolStep) {
-      expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild).toBeUndefined();
+      expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild?.restoredSnapshot).toBe(false);
     }
 
     await modelStep(run);
 
     expect(run.worker.calls.tools).toBe(2);
+  });
+
+  // Refused tools were built for another caller (user, token, `controller` entry), another grant or without
+  // the run's request context. When the full rebuild that replaces them fails and the step recovers, it goes
+  // on without tools, never with them.
+  it.each([
+    { builtFor: 'another segment', toolStep: { segment: 'segment-0' } },
+    { builtFor: 'a wider scope grant', toolStep: { scopes: ['billing:read'] } },
+    { builtFor: 'a step that restored no snapshot', toolStep: { restoresSnapshot: false } },
+  ])(
+    'starts from no tools when its full rebuild fails after refusing tools built for $builtFor',
+    async ({ toolStep }) => {
+      const run = await prepareRun();
+      const rebuilt = await toolStepRebuild(run, toolStep);
+      expect(rebuilt!.tools.lookup).toBeDefined();
+      run.worker.failNextBuild();
+
+      const runtime = await modelStep(run);
+
+      expect(run.worker.calls.tools).toBe(2);
+      expect(runtime.tools).toEqual({});
+    },
+  );
+
+  // Not a refusal: the tools are for this step, and only resolving the model failed, twice. The step goes
+  // on with them, as it does with any entry it starts from.
+  it('keeps the tools of the tool step when completing failed and its full rebuild failed too', async () => {
+    const run = await prepareRun();
+    const rebuilt = await toolStepRebuild(run);
+    run.worker.failModel(2);
+
+    const runtime = await modelStep(run);
+
+    expect(run.worker.calls.tools).toBe(1);
+    expect(runtime.tools.lookup).toBe(rebuilt!.tools.lookup);
   });
 });
