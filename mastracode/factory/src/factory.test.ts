@@ -18,7 +18,7 @@ import { Knowledge } from '@mastra/core/knowledge';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, AuthInitContext, IMastraAuthProvider, ServerConfig } from '@mastra/core/server';
-import { CompositeAuth } from '@mastra/core/server';
+import { CompositeAuth, registerApiRoute } from '@mastra/core/server';
 import { createSkill } from '@mastra/core/skills';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
@@ -48,6 +48,7 @@ import type { FactoryIntegration, IntegrationContext } from './integrations/base
 import type * as platformGithubModule from './integrations/platform/github/integration.js';
 import { invalidateCustomProvidersSnapshots } from './routes/custom-provider-source.js';
 import type * as projectRoutesModule from './routes/projects.js';
+import { loose } from './routes/route.js';
 import type * as surfaceModule from './routes/surface.js';
 import type * as tenantCredentialsModule from './routes/tenant-credentials.js';
 import { mountApiRoutes } from './routes/test-utils.js';
@@ -97,6 +98,7 @@ const controllerMock = {
   getSession: vi.fn(),
   createSession: vi.fn(),
   getChannels: vi.fn(() => null),
+  getMastra: vi.fn(() => undefined),
 };
 
 // Run-end reports the factory's session reporter is asked to send.
@@ -1117,6 +1119,7 @@ describe('MastraFactory.prepare', () => {
       'skill-overrides',
       'voice-settings',
       'open-runs',
+      'user-profiles',
     ]);
     expect(storage.domainNames().every(name => storage.isDomainReady(name))).toBe(true);
   });
@@ -1970,7 +1973,7 @@ describe('MastraFactory.prepare', () => {
       'factory_list_side_sessions',
       'factory_subscribe_session',
       'factory_unsubscribe_session',
-      'factory_recreate_sandbox',
+      'restart_sandbox',
       'factory_sandbox_port_url',
     ];
 
@@ -1997,7 +2000,7 @@ describe('MastraFactory.prepare', () => {
       for (const name of [...READ_TOOLS, ...MANAGEMENT_TOOLS]) expect(none).not.toHaveProperty(name);
     });
 
-    it('offers a session its own sandbox recreate only on Platform sandboxes', async () => {
+    it('offers a session its own sandbox restart only on Platform sandboxes', async () => {
       class Sandbox extends FactorySandbox {
         constructor(readonly provider: string) {
           super();
@@ -2018,11 +2021,11 @@ describe('MastraFactory.prepare', () => {
         return extraTools({ requestContext: sessionContext(false) });
       };
 
-      expect(await toolsWith('platform')).toHaveProperty('factory_recreate_sandbox');
+      expect(await toolsWith('platform')).toHaveProperty('restart_sandbox');
       expect(await toolsWith('platform')).toHaveProperty('factory_sandbox_port_url');
-      expect(await toolsWith('e2b')).not.toHaveProperty('factory_recreate_sandbox');
-      expect(await toolsWith('local')).not.toHaveProperty('factory_recreate_sandbox');
-      expect(await toolsWith(undefined)).not.toHaveProperty('factory_recreate_sandbox');
+      expect(await toolsWith('e2b')).not.toHaveProperty('restart_sandbox');
+      expect(await toolsWith('local')).not.toHaveProperty('restart_sandbox');
+      expect(await toolsWith(undefined)).not.toHaveProperty('restart_sandbox');
     });
 
     async function reviewFactory(
@@ -2819,11 +2822,11 @@ describe('MastraFactory.prepare', () => {
     expect(json).toHaveBeenCalledWith({ authEnabled: false, authenticated: false }, 404);
   });
 
-  it('installs the auth gate, session access guard and tenant credential primer when auth is configured', async () => {
+  it('installs the auth gate, profile recorder, session access guard and tenant credential primer when auth is configured', async () => {
     // Both modes mount the custom-providers primer and the SPA static
     // middleware is environment-dependent (present when ui/dist exists), so
-    // assert the delta: the gate, the session access guard and the credential
-    // primer replace the open mode's interactive marker (the gate marks
+    // assert the delta: the gate, the profile recorder, the session access guard
+    // and the credential primer replace the open mode's interactive marker (the gate marks
     // signed-in requests itself).
     const openConfig = await prepareFactory({ storage: fakeStorage(), auth: null });
     const openMiddleware = (openConfig.buildServerConfig as () => { middleware?: unknown[] })().middleware ?? [];
@@ -2832,7 +2835,7 @@ describe('MastraFactory.prepare', () => {
 
     const gatedConfig = await prepareFactory({ storage: fakeStorage(), auth: fakeProvider() });
     const gatedMiddleware = (gatedConfig.buildServerConfig as () => { middleware?: unknown[] })().middleware ?? [];
-    expect(gatedMiddleware).toHaveLength(openMiddleware.length + 2);
+    expect(gatedMiddleware).toHaveLength(openMiddleware.length + 3);
   });
 
   it('passes the resolved auth provider to both server.auth and studio.auth', async () => {
@@ -2942,6 +2945,41 @@ describe('MastraFactory.prepare', () => {
     expect(legacy.headers.get('Location')).toBe('/api/mcp');
   });
 
+  it.each(['without auth', 'with auth'] as const)(
+    'refuses factory-session notifications posted to a session through the real server stack, %s',
+    async mode => {
+      // Only the messaging tools may write these: the rate check trusts their sender and slot.
+      const provider = fakeProvider({
+        authenticateToken: vi.fn(async (token: string) =>
+          token === 'sk_live' ? { id: 'user_1', email: 'a@b.com', organizationId: 'org_1' } : null,
+        ),
+      });
+      const config = await prepareFactory({ storage: fakeStorage(), auth: mode === 'with auth' ? provider : null });
+      const server = (config.buildServerConfig as () => ServerConfig)();
+      const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+        controller: sessionNotifierStub,
+        authStorage: {},
+      });
+      const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+      const notify = (source: string) =>
+        app.request('http://localhost/api/agent-controller/code/sessions/session-1/notifications', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer sk_live', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source, kind: 'message', summary: 'hi', attributes: { 'from-session': 'victim' } }),
+        });
+
+      const reserved = await notify('factory-session');
+      expect(reserved.status).toBe(403);
+      expect(await reserved.json()).toEqual({
+        error: "Only Factory's messaging tools can send factory-session notifications",
+      });
+      // Any other source reaches the route, which parsed the body before looking up the controller.
+      const other = await notify('github');
+      expect(other.status).toBe(404);
+      expect(await other.json()).toMatchObject({ error: 'agent controller "code" not found' });
+    },
+  );
+
   it('lets an MCP client set up with an API key header in through the real server stack', async () => {
     const provider = fakeProvider({
       authenticateToken: vi.fn(async (token: string, request: Request) =>
@@ -2995,6 +3033,192 @@ describe('MastraFactory.prepare', () => {
       const refused = await call(forMcp(aud));
       expect(refused.status, aud).toBe(401);
       expect(refused.headers.get('WWW-Authenticate'), aud).toContain('error="invalid_token"');
+    }
+  });
+
+  it('holds read-only callers to their access on routes the gate never sees', async () => {
+    const users: Record<string, object> = {
+      viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      reader: {
+        id: 'key_r',
+        organizationId: 'org_1',
+        role: 'admin',
+        apiKey: { scope: { permissions: ['factory:read'] } },
+      },
+      stranger: {
+        id: 'key_s',
+        organizationId: 'org_1',
+        role: 'admin',
+        apiKey: { scope: { permissions: ['agents:read'] } },
+      },
+      // A Platform user's role comes for the org they signed in on only.
+      roaming: { id: 'user_x', organizationId: 'org_1', memberOrgIds: ['org_1', 'org_2'], role: 'member' },
+    };
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({ authenticateToken: vi.fn(async (token: string) => users[token] ?? null) }),
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const call = (token: string, method = 'POST', headers: Record<string, string> = {}) =>
+      app.request('http://localhost/web/factory/projects/p1/work-items', {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers },
+        body: method === 'GET' ? undefined : JSON.stringify({ title: 'x' }),
+      });
+
+    for (const token of ['viewer', 'reader']) {
+      const refused = await call(token);
+      expect(refused.status, token).toBe(403);
+      expect(await refused.json(), token).toEqual({
+        error: 'read_only',
+        message: 'Your access to this Factory is read-only.',
+      });
+    }
+    expect((await call('viewer', 'GET')).status).not.toBe(403);
+    expect((await call('member')).status).not.toBe(403);
+
+    const stranger = await call('stranger', 'GET');
+    expect(stranger.status).toBe(403);
+    expect(await stranger.json()).toEqual({ error: 'forbidden' });
+
+    expect((await call('roaming')).status).not.toBe(403);
+    // Their role elsewhere isn't known, so they get nothing there rather than a guess.
+    const elsewhere = await call('roaming', 'GET', { 'X-Mastra-Organization-Id': 'org_2' });
+    expect(elsewhere.status).toBe(403);
+    expect(await elsewhere.json()).toEqual({ error: 'forbidden' });
+  });
+
+  it("keeps the Factory's settings to admins and factory:manage keys, and its work to everyone who writes", async () => {
+    const users: Record<string, object> = {
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
+      owner: { id: 'user_o', organizationId: 'org_1', role: 'owner' },
+      // A key gets what its scope grants, whatever role it reports.
+      adminKey: {
+        id: 'key_a',
+        organizationId: 'org_1',
+        role: 'member',
+        apiKey: { scope: { permissions: ['factory:manage'] } },
+      },
+      writeKey: {
+        id: 'key_w',
+        organizationId: 'org_1',
+        role: 'admin',
+        apiKey: { scope: { permissions: ['factory:write'] } },
+      },
+    };
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({ authenticateToken: vi.fn(async (token: string) => users[token] ?? null) }),
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const call = (token: string, method: string, path: string, body: object = {}) =>
+      app.request(`http://localhost${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const settings: Array<[string, string, object?]> = [
+      ['PATCH', '/web/factory/projects/p1', { name: 'Renamed' }],
+      ['PUT', '/web/factory/projects/p1/sandbox-envs/API_KEY', { value: 'x' }],
+      ['PATCH', '/web/factory/projects/p1/environment', {}],
+      ['POST', '/web/factory/projects/p1/source-control-connections', {}],
+    ];
+
+    for (const [method, path, body] of settings) {
+      for (const token of ['member', 'writeKey']) {
+        const refused = await call(token, method, path, body);
+        expect(refused.status, `${token} ${method} ${path}`).toBe(403);
+        expect(await refused.json()).toEqual({
+          error: 'organization_admin_required',
+          message: "Only an organization admin can change this Factory's settings.",
+        });
+      }
+      for (const token of ['admin', 'owner', 'adminKey']) {
+        expect((await call(token, method, path, body)).status, `${token} ${method} ${path}`).not.toBe(403);
+      }
+    }
+    // Working in the Factory needs no admin.
+    for (const token of ['member', 'writeKey']) {
+      expect((await call(token, 'POST', '/web/factory/projects/p1/work-items', { title: 'x' })).status).not.toBe(403);
+    }
+  });
+
+  it("keeps read-only callers off the built-in MCP server, integration connects, and the Factory's config", async () => {
+    const users: Record<string, object> = {
+      viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      stranger: {
+        id: 'key_s',
+        organizationId: 'org_1',
+        role: 'admin',
+        apiKey: { scope: { permissions: ['agents:read'] } },
+      },
+    };
+    // Stands in for the Linear integration's OAuth start, which saves the org's connection on callback.
+    const connect = fakeIntegration({
+      id: 'linear-probe',
+      routes: (ctx: IntegrationContext) => [
+        registerApiRoute('/auth/linear/connect', {
+          method: 'GET',
+          requiresAuth: false,
+          handler: async c => {
+            await ctx.auth.ensureUser(loose(c));
+            return c.json({ ok: true });
+          },
+        }),
+      ],
+    });
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({ authenticateToken: vi.fn(async (token: string) => users[token] ?? null) }),
+      // Mastra's built-in MCP server answers `/api/mcp` instead of the Factory's.
+      mcp: false,
+      integrations: [connect],
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const request = (token: string, path: string, init: RequestInit = {}) =>
+      app.request(`http://localhost${path}`, {
+        ...init,
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...init.headers },
+      });
+    const listTools = (token: string) =>
+      request(token, '/api/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+
+    const mcp = await listTools('viewer');
+    expect(mcp.status).toBe(403);
+    expect(await mcp.json()).toMatchObject({ error: 'read_only' });
+    expect((await listTools('member')).status).not.toBe(403);
+
+    const linear = await request('viewer', '/auth/linear/connect');
+    expect(linear.status).toBe(403);
+    expect(await linear.json()).toMatchObject({ error: 'read_only' });
+    expect((await request('member', '/auth/linear/connect')).status).toBe(200);
+
+    for (const path of ['/web/config/providers', '/web/config/models']) {
+      const refused = await request('stranger', path);
+      expect(refused.status, path).toBe(403);
+      expect(await refused.json(), path).toEqual({ error: 'forbidden' });
     }
   });
 
@@ -3066,6 +3290,21 @@ describe('MastraFactory.prepare', () => {
     vi.spyOn(provider.getWorkOS().userManagement, 'getJwksUrl').mockReturnValue(
       `http://127.0.0.1:${(jwksServer.address() as AddressInfo).port}/jwks`,
     );
+    // Built without `fetchMemberships`, so the Factory looks the caller's role up itself.
+    const memberships = vi.spyOn(provider.getWorkOS().userManagement, 'listOrganizationMemberships');
+    memberships.mockResolvedValue({
+      autoPagination: async () => [{ organizationId: 'org_1', role: { slug: 'member' } }],
+    } as never);
+    // `org_mine` is the personal org WorkOS made for user_1; `org_theirs` someone else's.
+    const personalOrgs: Record<string, { externalId: string; metadata: Record<string, string> }> = {
+      org_mine: { externalId: 'user_1', metadata: { mastraPersonalOrg: 'true' } },
+      org_fresh: { externalId: 'user_1', metadata: { mastraPersonalOrg: 'true' } },
+      org_theirs: { externalId: 'user_2', metadata: { mastraPersonalOrg: 'true' } },
+      org_tagged: { externalId: 'user_1', metadata: {} },
+    };
+    const getOrganization = vi
+      .spyOn(provider.getWorkOS().organizations, 'getOrganization')
+      .mockImplementation(async id => ({ id, externalId: null, metadata: {}, ...personalOrgs[id] }) as never);
     const config = await prepareFactory({
       storage: fakeStorage(),
       auth: wrap(provider),
@@ -3078,8 +3317,8 @@ describe('MastraFactory.prepare', () => {
       authStorage: {},
     });
     const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
-    const sign = (audience?: string) => {
-      const jwt = new SignJWT({ sub: 'user_1', org_id: 'org_1' })
+    const sign = (audience?: string, claims: Record<string, string> = { org_id: 'org_1' }) => {
+      const jwt = new SignJWT({ sub: 'user_1', ...claims })
         .setProtectedHeader({ alg: 'RS256', kid: 'key-1' })
         .setIssuer('https://api.workos.com')
         .setExpirationTime('5m');
@@ -3092,6 +3331,105 @@ describe('MastraFactory.prepare', () => {
     expect(await status(await sign('https://factory.example.com/mcp'))).toBe(401);
     expect(await status(await sign('https://other.factory.mastra.cloud/mcp'))).toBe(401);
     expect(await status(await sign('https://platform.mastra.ai/v1/mcp'))).toBe(401);
+
+    // WorkOS makes a personal org's creator a plain member, but it's theirs to
+    // administer. Someone else's personal org, an org merely tagged with the
+    // caller's id, or one they only view, isn't.
+    const changeSettings = async (orgId: string) => {
+      const res = await app.request('http://localhost/web/factory/projects/p1', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${await sign(undefined, { org_id: orgId })}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Renamed' }),
+      });
+      return res.status === 403 ? ((await res.json()) as { error: string }).error : res.status;
+    };
+    memberships.mockResolvedValue({
+      autoPagination: async () =>
+        ['org_mine', 'org_theirs', 'org_tagged', 'org_viewed'].map(organizationId => ({
+          organizationId,
+          role: { slug: organizationId === 'org_viewed' ? 'viewer' : 'member' },
+        })),
+    } as never);
+    personalOrgs.org_viewed = { externalId: 'user_1', metadata: { mastraPersonalOrg: 'true' } };
+    // Past every access check, the Factory just has no project p1.
+    expect(await changeSettings('org_mine')).toBe(404);
+    expect(await changeSettings('org_theirs')).toBe('organization_admin_required');
+    expect(await changeSettings('org_tagged')).toBe('organization_admin_required');
+    expect(await changeSettings('org_viewed')).toBe('read_only');
+    // Not knowing whose org it is administers nothing.
+    getOrganization.mockRejectedValueOnce(new Error('WorkOS is down'));
+    memberships.mockResolvedValueOnce({
+      autoPagination: async () => [{ organizationId: 'org_unread', role: { slug: 'member' } }],
+    } as never);
+    expect(await changeSettings('org_unread')).toBe('organization_admin_required');
+    memberships.mockResolvedValue({
+      autoPagination: async () => [{ organizationId: 'org_1', role: { slug: 'member' } }],
+    } as never);
+
+    // Without the role, the caller gets nothing rather than a guess.
+    memberships.mockRejectedValue(new Error('WorkOS is down'));
+    expect(await status(await sign())).toBe(403);
+
+    // A caller naming no org whose memberships couldn't be listed isn't taken
+    // for the owner of having none.
+    expect(await status(await sign(undefined, {}))).toBe(403);
+
+    // Nor of the org WorkOS then gives them, whether their memberships failed
+    // to list or listed none (stale) before it: their role there decides.
+    if (wrap(provider) !== provider) return;
+    const write = async (token: string) => {
+      const res = await app.request('http://localhost/web/factory/projects/p1/work-items', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    const viewerOfOrg2 = { autoPagination: async () => [{ organizationId: 'org_2', role: { slug: 'viewer' } }] };
+    // Built per lookup, so no rejection exists before a mock hands it out.
+    const firstListings = [
+      () => Promise.resolve({ autoPagination: async () => [] }),
+      () => Promise.reject(new Error('WorkOS is down')),
+    ];
+    for (const firstListing of firstListings) {
+      memberships
+        .mockReset()
+        .mockImplementationOnce(firstListing as never)
+        .mockResolvedValue(viewerOfOrg2 as never);
+      expect(await status(await sign(undefined, {}))).toBe(200);
+      memberships
+        .mockReset()
+        .mockImplementationOnce(firstListing as never)
+        .mockResolvedValue(viewerOfOrg2 as never);
+      expect(await write(await sign(undefined, {}))).toEqual({
+        status: 403,
+        body: { error: 'read_only', message: 'Your access to this Factory is read-only.' },
+      });
+    }
+
+    // Someone with no org gets a personal one on first sign-in, and administers it from that request on.
+    const userManagement = provider.getWorkOS().userManagement;
+    vi.spyOn(userManagement, 'getUser').mockResolvedValue({ id: 'user_1', email: 'one@example.com' } as never);
+    vi.spyOn(provider.getWorkOS().organizations, 'createOrganization').mockResolvedValue({ id: 'org_fresh' } as never);
+    vi.spyOn(userManagement, 'createOrganizationMembership').mockResolvedValue({} as never);
+    memberships.mockReset().mockImplementation(
+      async options =>
+        ({
+          autoPagination: async () =>
+            (options as { organizationId?: string }).organizationId === 'org_fresh'
+              ? [{ organizationId: 'org_fresh', role: { slug: 'member' } }]
+              : [],
+        }) as never,
+    );
+    const res = await app.request('http://localhost/web/factory/projects/p1', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${await sign(undefined, {})}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Renamed' }),
+    });
+    expect(res.status).toBe(404);
   });
 
   it('registers the per-tenant credential resolver when auth is configured', async () => {

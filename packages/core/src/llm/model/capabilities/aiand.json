@@ -49,6 +49,18 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "zai-org/glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "zai-org/glm-5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "deepseek-ai/deepseek-v4.1-flash-1017": [
       {
         "type": "effort",
@@ -61,13 +73,7 @@
         "values": ["none", "high", "max"]
       }
     ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "motif-technologies/motif-3": [
+    "google/gemma-4-31b-it": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -79,34 +85,28 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "amazon-fmr/ergo": [
-      {
-        "type": "effort",
-        "values": ["none", "max"]
-      }
-    ],
-    "google/gemma-4-31b-it": [
+    "motif-technologies/motif-3": [
       {
         "type": "effort",
         "values": ["none", "high"]
+      }
+    ],
+    "openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "amazon-fmr/ergo": [
+      {
+        "type": "effort",
+        "values": ["max"]
       }
     ],
     "meta/muse-spark-open": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh"]
-      }
-    ],
-    "zai-org/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zai-org/glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }

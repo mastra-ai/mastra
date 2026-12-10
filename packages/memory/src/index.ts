@@ -898,6 +898,7 @@ export class Memory extends MastraMemory {
       hideSignals,
       filter,
       includeTotal,
+      include: callerInclude,
     } = args;
     const config = this.getMergedThreadConfig(threadConfig || {});
     const semanticRecallEnabled = Boolean(config.semanticRecall);
@@ -1184,6 +1185,12 @@ export class Memory extends MastraMemory {
         );
       }
 
+      if (callerInclude?.length) {
+        const known = new Set(rawMessages.map(message => message.id));
+        const included = await this.readCallerIncludedMessages(memoryStore, threadId, resourceId, callerInclude);
+        rawMessages = [...rawMessages, ...included.filter(message => !known.has(message.id))];
+      }
+
       const list = new MessageList({ threadId, resourceId }).add(rawMessages, 'memory');
 
       // Always return mastra-db format (V2)
@@ -1392,6 +1399,7 @@ export class Memory extends MastraMemory {
       const generatedIds = new Set(generatedMessageIds);
       const mixedTrustedBatch = generatedIds.size > 0 && generatedIds.size < messages.length;
       const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
+      const latestGeneratedTupleByThread = new Map<string, { createdAt: Date; id: string }>();
       const generatedLowerBoundByThread = new Map<string, number>();
       const validatedMessages: MastraDBMessage[] = [];
 
@@ -1454,17 +1462,27 @@ export class Memory extends MastraMemory {
           }
         }
 
+        // An earlier mixed save may have moved a stored row; a later copy of it can still carry its
+        // old timestamp. Keep the stored one, since some adapters overwrite it and others ignore it.
+        if (existing && mixedTrustedBatch && !generatedIds.has(message.id)) {
+          message = { ...message, createdAt: existing.createdAt };
+        }
+
         const previousAccepted = latestTupleByThread.get(message.threadId!);
+        const previousGenerated = latestGeneratedTupleByThread.get(message.threadId!);
         // A row re-saved at its stored timestamp keeps its stored place, which generated-message
         // normalization may already have put before a generated row from an earlier save.
         const unchangedStoredRow =
           existing && new Date(existing.createdAt).getTime() === new Date(message.createdAt).getTime();
+        // Only a generated row's place depends on the rows before it, so a row the caller lists after a
+        // generated row must sort after it. Other rows may be out of order with each other, as they may
+        // in a batch without generated rows: a signal anchored before another input row is one.
         if (
-          !existingGenerated &&
+          !generatedIds.has(message.id) &&
           !unchangedStoredRow &&
           mixedTrustedBatch &&
-          previousAccepted &&
-          compareMessageTuples(message, previousAccepted) <= 0
+          previousGenerated &&
+          compareMessageTuples(message, previousGenerated) <= 0
         ) {
           throw createThreadBranchError(
             'BRANCH_MUTATION_CONFLICT',
@@ -1478,6 +1496,15 @@ export class Memory extends MastraMemory {
         ) {
           const watermark = existingGenerated ? existing! : message;
           latestTupleByThread.set(message.threadId!, { createdAt: new Date(watermark.createdAt), id: watermark.id });
+        }
+        if (generatedIds.has(message.id)) {
+          const generatedTuple = existingGenerated ? existing! : message;
+          if (!previousGenerated || compareMessageTuples(generatedTuple, previousGenerated) > 0) {
+            latestGeneratedTupleByThread.set(message.threadId!, {
+              createdAt: new Date(generatedTuple.createdAt),
+              id: generatedTuple.id,
+            });
+          }
         }
 
         if (ownerBranch) {
@@ -3581,6 +3608,7 @@ ${workingMemory}`;
             blockAfter: omConfig.observation.blockAfter,
             previousObserverTokens: omConfig.observation.previousObserverTokens,
             instruction: omConfig.observation.instruction,
+            inputProcessors: omConfig.observation.inputProcessors,
             threadTitle: omConfig.observation.threadTitle,
             observeAttachments: omConfig.observation.observeAttachments,
             observeReasoning: omConfig.observation.observeReasoning,
@@ -3601,6 +3629,7 @@ ${workingMemory}`;
             bufferActivation: omConfig.reflection.bufferActivation,
             blockAfter: omConfig.reflection.blockAfter,
             instruction: omConfig.reflection.instruction,
+            inputProcessors: omConfig.reflection.inputProcessors,
             continuationHints: omConfig.reflection.continuationHints,
             extract: omConfig.reflection.extract,
           }
@@ -5393,6 +5422,31 @@ Notes:
 
   protected override getMessageHistoryReader() {
     return async (input: StorageListMessagesInput) => queryThreadMessages(await this.getMemoryStore(), input);
+  }
+
+  /**
+   * Reads the messages a `recall` caller asked for by id, with the context around them.
+   *
+   * Storage resolves an include by message id, so it can name a message on any thread of the
+   * resource. The caller is authorized for the recalled thread only, so whatever the semantic
+   * recall scope, only messages on that thread or on its branch path are kept.
+   */
+  private async readCallerIncludedMessages(
+    memoryStore: MemoryStorage,
+    threadId: string,
+    resourceId: string | undefined,
+    include: NonNullable<StorageListMessagesInput['include']>,
+  ): Promise<MastraDBMessage[]> {
+    const { messages } = await queryThreadMessages(memoryStore, {
+      threadId,
+      resourceId,
+      perPage: 0,
+      include,
+      includeTotal: false,
+    });
+    const segments = await this.resolveSemanticBranchSegments(memoryStore, threadId, undefined);
+    const readable = new Set([threadId, ...(segments ?? []).map(segment => segment.thread.id)]);
+    return messages.filter(message => !!message.threadId && readable.has(message.threadId));
   }
 
   /**

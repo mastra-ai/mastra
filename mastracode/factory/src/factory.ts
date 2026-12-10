@@ -48,6 +48,7 @@ import type { MastraWorker } from '@mastra/core/worker';
 import type { AnyWorkflow } from '@mastra/core/workflows';
 import { describeFactorySandbox, isFactorySandbox } from '@mastra/core/workspace';
 import type { FactorySandbox, FactorySandboxDescription, WorkspaceSandbox } from '@mastra/core/workspace';
+import { factoryAccess } from './access.js';
 import {
   buildAuthDisabledRoutes,
   buildAuthRoutes,
@@ -59,6 +60,7 @@ import {
   getFactoryAuthUserFromContext,
   getFactoryAuthUserId,
   authenticateFactoryBearer,
+  factoryAccessSubject,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
@@ -133,7 +135,7 @@ import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
-import { createWorkosMcpCallerResolver } from './mcp/caller.js';
+import { createPlatformMcpCallerResolver, createWorkosMcpCallerResolver } from './mcp/caller.js';
 import { buildFactoryMcpRoutes, factoryMcpResources, resolveMcpAuthorizationServers } from './mcp/routes.js';
 import type { FactoryMcpConfig } from './mcp/routes.js';
 import { createMcpTokenVerifier } from './mcp/token.js';
@@ -159,7 +161,11 @@ import { ProjectRoutes } from './routes/projects.js';
 import { tenantOrgId } from './routes/provider-credentials.js';
 import { createRunStopMarker } from './routes/run-stop-marker.js';
 import { SandboxEnvRoutes } from './routes/sandbox-envs.js';
-import { canViewSourceControlSession, createSessionAccessGuard } from './routes/session-access.js';
+import {
+  canViewSourceControlSession,
+  createReservedNotificationSourceGuard,
+  createSessionAccessGuard,
+} from './routes/session-access.js';
 import { assembleFactoryApiRoutes, buildIntegrationContext } from './routes/surface.js';
 import type { FactoryApiRoutesDeps } from './routes/surface.js';
 import { TelemetryRoutes } from './routes/telemetry.js';
@@ -174,13 +180,14 @@ import {
   resolveFactorySessionAddress,
   restorePromptCheckoutTrust,
 } from './rules/binding-context.js';
+import { resolveSessionUiOrigin } from './rules/change-request-facts.js';
 import { FactoryDecisionDispatcher } from './rules/dispatcher.js';
 import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
 import { FactoryPhaseStateProcessor, reportMemorySettingsUnavailable } from './rules/processor.js';
-import { createReviewSourceTool, resolveReviewSourceUiOrigin } from './rules/review-source-tool.js';
+import { openChangeRequestWith } from './rules/self-review-tool.js';
 import { createTerminalStageCleanup } from './rules/terminal-cleanup.js';
 import { createFactoryOutcomeTools } from './rules/tools.js';
 import { FactoryTransitionService } from './rules/transition-service.js';
@@ -213,7 +220,7 @@ import { FactoryReplyCredentialProcessor } from './session/reply-credential-proc
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
-import { recordRunRepositoryChoice, selfReviewApprovedHead } from './session/self-review-gate.js';
+import { phaseToolRefusal, recordChangeRequestAuthor, recordRunRepositoryChoice } from './session/self-review-gate.js';
 import { registerSessionHydration } from './session/session-hydration.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
 import { createSessionActivityMiddleware, SessionUnloader } from './session/session-unloader.js';
@@ -246,6 +253,7 @@ import { QueueHealthStorage } from './storage/domains/queue-health/base.js';
 import { SandboxEnvsStorage } from './storage/domains/sandbox-envs/base.js';
 import { SkillOverridesStorage } from './storage/domains/skill-overrides/base.js';
 import { SourceControlStorage } from './storage/domains/source-control/base.js';
+import { UserProfilesStorage } from './storage/domains/user-profiles/base.js';
 import { VoiceSettingsStorage } from './storage/domains/voice-settings/base.js';
 import { WorkItemSplitModeError, WorkItemsStorage } from './storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, Card } from './storage/domains/work-items/base.js';
@@ -271,6 +279,7 @@ import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
+import { createUserDirectory, createUserProfileRecorder } from './user-profiles.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
 import {
   createWorkspaceFactory,
@@ -1000,6 +1009,12 @@ export class MastraFactory {
     }
     const secretEncryption = this.#config.secretEncryption ?? createPlaintextFactorySecretEncryption();
     const deploymentModelProviders = resolveDeploymentModelProviders(this.#config.deploymentModelProviders);
+    const mcpConfig = this.#config.mcp;
+    const mcpAuthorizationServers =
+      mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
+    // The MCP endpoint authenticates callers itself, so it needs an auth
+    // provider and somewhere for clients to get tokens.
+    const mcpEnabled = Boolean(auth) && mcpAuthorizationServers.length > 0;
     // One RouteAuth seam per boot, closed over the resolved provider. Every
     // factory route module receives this handle — no service locator.
     // Tokens issued for the MCP endpoint are refused on every other route, and
@@ -1008,20 +1023,19 @@ export class MastraFactory {
       mcpResources: factoryMcpResources(publicOrigin),
       refuseAudienceBoundTokens: (provider: IMastraAuthProvider) =>
         provider instanceof MastraAuthWorkos || provider instanceof MastraAuthStudio,
+      factoryMcp: mcpEnabled,
     };
     // Inside a `CompositeAuth` too: the MCP endpoint resolves WorkOS callers
     // through WorkOS, and honors Platform auth's pinned organization.
     const workosAuth = authProviders(auth).find((p): p is MastraAuthWorkos => p instanceof MastraAuthWorkos);
-    const pinnedOrganizationId = authProviders(auth).find(
-      (p): p is MastraAuthStudio => p instanceof MastraAuthStudio,
-    )?.pinnedOrganizationId;
+    const studioAuth = authProviders(auth).find((p): p is MastraAuthStudio => p instanceof MastraAuthStudio);
+    const pinnedOrganizationId = studioAuth?.pinnedOrganizationId;
+    if (mcpEnabled && !workosAuth && pinnedOrganizationId && !studioAuth?.canListMembers) {
+      console.warn(
+        '[factory] MCP sign-ins get no access: looking up their role needs MASTRA_PLATFORM_ACCESS_TOKEN or MASTRA_PLATFORM_SECRET_KEY.',
+      );
+    }
     const routeAuth = createFactoryRouteAuth(auth, authOptions);
-    const mcpConfig = this.#config.mcp;
-    const mcpAuthorizationServers =
-      mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
-    // The MCP endpoint authenticates callers itself, so it needs an auth
-    // provider and somewhere for clients to get tokens.
-    const mcpEnabled = Boolean(auth) && mcpAuthorizationServers.length > 0;
 
     // Explicit integrations win. Platform credentials fill only missing
     // provider slots so callers can override each integration independently.
@@ -1176,6 +1190,10 @@ export class MastraFactory {
     const skillOverridesStorage = storage.registerDomain(new SkillOverridesStorage());
     const voiceSettingsStorage = storage.registerDomain(new VoiceSettingsStorage());
     const openRunsStorage = storage.registerDomain(new OpenRunsStorage());
+    // Who signed in, so the people behind sessions and events have names even where
+    // the auth provider can't look them up.
+    const userProfilesStorage = storage.registerDomain(new UserProfilesStorage());
+    const userDirectory = createUserDirectory(userProfilesStorage, auth && isUserProvider(auth) ? auth : undefined);
     // Every app-table domain handle the route builders and integrations need,
     // threaded explicitly (no service locator).
     const domains = {
@@ -1196,11 +1214,20 @@ export class MastraFactory {
       auth: routeAuth,
       audit: auditStorage,
       projects: factoryProjectsStorage,
-      users: auth && isUserProvider(auth) ? auth : undefined,
+      users: userDirectory,
       sinks: integrations,
       agentTenant: requestContext => {
         const user = getFactoryAuthUserFromContext(requestContext);
         return { orgId: getFactoryAuthOrgId(user), userId: getFactoryAuthUserId(user) };
+      },
+      // Resolved at call time: the lookup is built further down, once the
+      // source-control integrations are registered, and agents emit only after
+      // prepare() finishes. A source-control domain that failed to start has no
+      // rows to read, so events keep the project from session state, as they
+      // did before the row was consulted, and are not dropped.
+      sessions: {
+        getBySessionId: async sessionId =>
+          storage.isDomainReady('source-control') ? sourceControlSessions.getBySessionId(sessionId) : null,
       },
     });
     const sandboxOption = this.#config.sandbox;
@@ -1559,9 +1586,9 @@ export class MastraFactory {
       : undefined;
     // Factory messaging needs the controller and its notifications store, which exist once the mount is up.
     const factoryMessaging = async () => {
-      const controller = this.#prepared?.base.controller;
-      const notifications = await controller?.getMastra()?.getStorage()?.getStore('notifications');
-      return controller && notifications ? { controller, notifications } : null;
+      const base = this.#prepared?.base;
+      const notifications = await base?.controller.getMastra()?.getStorage()?.getStore('notifications');
+      return base && notifications ? { controller: base.controller, notifications, agent: base.codeAgent } : null;
     };
     const factoryReporting = async (): Promise<FactoryReporting | null> => {
       const messaging = await factoryMessaging();
@@ -1997,6 +2024,12 @@ export class MastraFactory {
           configVersion,
           storage: workItemsStorage,
           boards: boards,
+          // The phase signal links the session so a published review can be traced back to the
+          // run that produced it. A person opens that link from a GitHub/GitLab comment, so it needs
+          // the UI host (as Slack's session deep-links do): in a separate-SPA deployment the public
+          // origin is the API host. Unset or blank (`.env.schema` ships `MASTRACODE_PUBLIC_URL=`)
+          // leaves the link out rather than publish an API or localhost origin.
+          uiOrigin: resolveSessionUiOrigin(process.env.MASTRACODE_PUBLIC_URL),
           loadMemorySettings,
           defaultThinkingLevel: async requestContext => (await resolveRoutedDefaults(requestContext)).thinkingLevel,
           onBoundThreadRun: () => this.#dispatcher?.noteBoundThreadRun(),
@@ -2348,8 +2381,8 @@ export class MastraFactory {
                 ...(workItemsStorage
                   ? {
                       workItem: {
-                        selfReviewApprovedHead: target =>
-                          selfReviewApprovedHead({ requestContext, workItems: workItemsStorage, boards, target }),
+                        phaseToolRefusal: (tool, target) =>
+                          phaseToolRefusal({ requestContext, workItems: workItemsStorage, boards, tool, target }),
                         recordRepository: (sourceControl, target) =>
                           recordRunRepositoryChoice({
                             requestContext,
@@ -2358,6 +2391,8 @@ export class MastraFactory {
                             sourceControl,
                             target,
                           }),
+                        recordChangeRequestAuthor: target =>
+                          recordChangeRequestAuthor({ requestContext, workItems: workItemsStorage, target }),
                         // Only GitHub separates the reviewer's identity from the
                         // App's. A review session signs its verdict with the
                         // configured reviewer PAT (a plain token, never a
@@ -2403,36 +2438,10 @@ export class MastraFactory {
                 // throwing lookup would abort recovery's catch block and also
                 // skip the metadata baseRef fallback.
                 ...(storage.isDomainReady('source-control') ? { sessions: sourceControlSessions } : {}),
-              }),
-            );
-            // Review-role sessions get `factory_review_source` so the
-            // published review can carry the session URL that produced it
-            // — the affordance that lets a suspicious review (e.g. one
-            // that lands on the wrong PR) be traced back to its run.
-            //
-            // The session URL is browser-facing (a human opens it from a
-            // GitHub/GitLab review comment), so it needs the UI host —
-            // the same origin Slack session deep-links resolve against
-            // (`integrations/slack/slack.ts:168-171`, `:809-812`). In a
-            // separate-SPA deployment `publicUrl` (i.e. `publicOrigin`)
-            // is the API host, so we read `MASTRACODE_PUBLIC_URL` and
-            // mirror Slack's behavior: when it is unset, pass `null` so
-            // the tool is omitted from the toolset rather than fall back
-            // to the API/localhost origin and publish that URL into a
-            // public review body. The skill's tool-not-available branch
-            // handles the absence as stop-don't-publish. Blank counts as
-            // unset: `.env.schema` ships `MASTRACODE_PUBLIC_URL=`, so an
-            // empty/whitespace value must not register the tool with a
-            // hostless `sessionUrl`.
-            const reviewSourceUiOrigin = resolveReviewSourceUiOrigin(process.env.MASTRACODE_PUBLIC_URL);
-            mergeTools(
-              'factory-review-source',
-              await createReviewSourceTool({
-                requestContext,
-                storage: workItemsStorage,
-                uiOrigin: reviewSourceUiOrigin,
-                boards,
-                ...(storage.isDomainReady('source-control') ? { sessions: sourceControlSessions } : {}),
+                // factory_self_review opens the change request it approves the way the session's own tool does.
+                ...(tools.source_control_create_change_request
+                  ? { openChangeRequest: openChangeRequestWith(tools.source_control_create_change_request) }
+                  : {}),
               }),
             );
             if (storage.isDomainReady('source-control')) {
@@ -2456,6 +2465,7 @@ export class MastraFactory {
                     'factory-sandbox-tools',
                     createFactorySandboxTools(scope, {
                       sessions: sourceControlSessions,
+                      restartSandbox: input => sessionRetirement.restartSessionSandbox(input),
                       resetSandbox: input => sessionRetirement.resetSessionSandbox(input),
                       findSandbox: async ({ sourceControl, orgId, sessionId }) => {
                         const session = await sourceControl.sessions.getBySessionId(sessionId);
@@ -2551,7 +2561,9 @@ export class MastraFactory {
                   resources: authOptions.mcpResources,
                   ...(workosAuth
                     ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
-                    : {}),
+                    : studioAuth?.pinnedOrganizationId
+                      ? { resolveCaller: createPlatformMcpCallerResolver(studioAuth) }
+                      : {}),
                 }),
                 ...(auth
                   ? {
@@ -2561,7 +2573,8 @@ export class MastraFactory {
                         if (!user || !userId) return null;
                         const orgId = getFactoryAuthOrgId(user);
                         const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
-                        return { userId, ...(orgId ? { orgId } : {}), profile };
+                        const access = factoryAccess(factoryAccessSubject(user));
+                        return { userId, ...(orgId ? { orgId } : {}), profile, access };
                       },
                     }
                   : {}),
@@ -2581,7 +2594,7 @@ export class MastraFactory {
             liveSessions: (liveSessions = liveSessionsTouchingTheFeed(controller, eventBus, sourceControlSessions)),
             announceMove: (scope, move) => announceMove(eventBus, scope, move),
             auth: routeAuth,
-            ...(auth && isUserProvider(auth) ? { users: auth } : {}),
+            users: userDirectory,
             authStorage,
             audit: auditDomain,
             publicOrigin,
@@ -2822,6 +2835,7 @@ export class MastraFactory {
             return {
               middleware: [
                 ...timing,
+                createReservedNotificationSourceGuard(),
                 boardRunGuard,
                 sessionActivity,
                 runStopMarker,
@@ -2839,6 +2853,7 @@ export class MastraFactory {
           // middleware sets `c.set('mastra', mastra)` and BEFORE routes, so:
           //   1. gate   — validates the auth session, stashes the user, and 401s /
           //               redirects unauthenticated requests. Skips public `/auth/*`.
+          //      (then the reserved notification source guard, as without auth)
           //   2. access — 404s requests addressing another user's private session.
           //   3. primers — hydrate the caller's model-credential and custom
           //               provider snapshots so the request's first model call
@@ -2852,6 +2867,8 @@ export class MastraFactory {
             middleware: [
               ...timing,
               createFactoryAuthGate(auth, authOptions),
+              createUserProfileRecorder(userProfilesStorage),
+              createReservedNotificationSourceGuard(),
               boardRunGuard,
               createSessionAccessGuard({
                 auth: routeAuth,
@@ -3113,6 +3130,7 @@ export class MastraFactory {
     }
     await timedPhase('finalize.controller', () => this.#prepared!.finalize());
     await this.#environmentBuilds?.probeSchedules();
+    await this.#warnIfDeferredNotificationsCannotDispatch();
     // Results written while no process was watching are caught up by the
     // dispatcher's first tick, in the background. Awaiting that walk here held
     // boot for one sequential pass over every active binding.
@@ -3137,6 +3155,27 @@ export class MastraFactory {
     if (bootDiagnosticsEnabled && this.#prepareStartedAt !== undefined)
       logTiming(`boot ${Math.round(performance.now() - this.#prepareStartedAt)}ms`);
     if (process.env.MASTRA_FACTORY_DEV === 'true') void logIntegrationSummary(this.#integrations);
+  }
+
+  /**
+   * Session messages past the rate cap wait as deferred notifications, which
+   * the core notification dispatch schedule delivers; it needs the storage's
+   * schedules domain. Without a pubsub this process also delivers them itself,
+   * but only for sessions loaded here: bringing an unloaded session back is
+   * the schedule's job. Every shipped storage has the domain. A host with no
+   * storage yet has nothing to check.
+   */
+  async #warnIfDeferredNotificationsCannotDispatch(): Promise<void> {
+    const storage = this.#prepared?.base.controller.getMastra()?.getStorage();
+    if (!storage || (await storage.getStore('schedules'))) return;
+    console.warn(
+      this.#config.pubsub
+        ? '[factory] the storage has no schedules domain, so deferred notifications are never delivered. ' +
+            'Session messages held back by the rate cap stay pending. Use a storage adapter that implements schedules.'
+        : '[factory] the storage has no schedules domain, so deferred notifications only reach sessions loaded ' +
+            'in this process. Session messages held back by the rate cap for any other session stay pending. ' +
+            'Use a storage adapter that implements schedules.',
+    );
   }
 
   /** Once a minute, an engine that keeps deadlines looks at the cards past theirs. */

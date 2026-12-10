@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { LocalFilesystem } from '@mastra/core/workspace';
+import { PlatformFactorySandbox } from '@mastra/platform-workspace';
+import type { PlatformFactorySandboxOptions } from '@mastra/platform-workspace';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -326,7 +328,7 @@ function makeSessionFs({
         tenant: () => ({ orgId: session.orgId, userId: session.userId }),
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => session) },
+      sessions: { getBySessionId: vi.fn(async () => session), getSourceControlBySessionId: vi.fn(async () => null) },
       controller: {
         queryThreadById: vi.fn(async () =>
           ownThreadResourceId ? ({ id: session.sessionId, resourceId: ownThreadResourceId } as never) : null,
@@ -336,7 +338,14 @@ function makeSessionFs({
   };
 }
 
-async function requestSessionRoute(path: string, sessionFs: ReturnType<typeof makeSessionFs>['deps']) {
+/** Session fs deps on a provider that provisions on start, so a session this process never opened stays unreadable. */
+function unattachableSessionFs() {
+  const create = vi.fn();
+  const deps: SessionFsDeps = { ...makeSessionFs().deps, sandbox: { provider: 'docker', create } as never };
+  return { create, deps };
+}
+
+async function requestSessionRoute(path: string, sessionFs: SessionFsDeps) {
   const route = buildFsRoutes({ sessionFs }).find(candidate => candidate.path === path);
   if (!route || !('handler' in route)) throw new Error(`Missing route: ${path}`);
 
@@ -375,7 +384,7 @@ describe('local filesystem routes auth', () => {
         tenant: () => undefined,
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     for (const path of localRoutes) {
@@ -397,7 +406,7 @@ describe('local filesystem routes auth', () => {
         isOrganizationAdmin: async () => false,
       },
       // An unresolved session must not fall through to the host workspace.
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     const request = async (path: string, query: string) => {
@@ -427,7 +436,7 @@ describe('local filesystem routes auth', () => {
         tenant: () => undefined,
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     const response = await requestLocalRoute({ path: '/web/fs/list', root, sessionFs });
@@ -942,21 +951,45 @@ describe('live session file tree', () => {
     await expect(listSessionWorkspaceFiles(makeSession())).rejects.toThrow('Unable to list files');
   });
 
-  it('indexes nothing for a session with no sandbox in this process', async () => {
-    await expect(listSessionWorkspaceFiles(makeSession())).resolves.toEqual({
+  it('indexes nothing for a session with no sandbox in this process on a provider it cannot attach to', async () => {
+    const { create, deps } = unattachableSessionFs();
+    await expect(listSessionWorkspaceFiles(makeSession(), deps)).resolves.toEqual({
       workspacePath: makeSession().sessionId,
       available: false,
+      reason: 'unsupported',
       paths: [],
       truncated: false,
     });
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('reports a session with no sandbox in this process as unavailable without starting one', async () => {
-    await expect(listSessionWorkspaceTree(makeSession(), 'src')).resolves.toEqual({
+    const { create, deps } = unattachableSessionFs();
+    await expect(listSessionWorkspaceTree(makeSession(), 'src', deps)).resolves.toEqual({
       workspacePath: makeSession().sessionId,
       path: 'src',
       available: false,
+      reason: 'unsupported',
       entries: [],
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('gives no reason for changes of a path that names no Factory session, so nothing offers to wake it', async () => {
+    const { deps } = makeSessionFs();
+    deps.sessions.getBySessionId = vi.fn(async () => null);
+
+    const changes = await (await requestSessionRoute('/web/workspace/changes', deps))('?workspacePath=deleted');
+    const patches = await (await requestSessionRoute('/web/workspace/changes/patches', deps))('?workspacePath=deleted');
+
+    expect(await changes.json()).toEqual({ workspacePath: 'deleted', available: false, changes: [] });
+    expect(await patches.json()).toEqual({
+      workspacePath: 'deleted',
+      available: false,
+      changes: [],
+      scope: 'branch',
+      patches: {},
+      omittedPatches: {},
     });
   });
 
@@ -1084,12 +1117,13 @@ describe('listSessionRenderedPath', () => {
     expect(executeCommand.mock.calls[1]?.[2]?.maxRetainedBytes).toBe(Infinity);
   });
 
-  it('returns an empty listing when this process holds no sandbox for the session', async () => {
-    // Never seeded: the passive read path resolves through the memo only —
-    // it must not construct or provision anything.
-    const listing = await listSessionRenderedPath(makeSession(), '.artifacts');
+  it('returns an empty listing when this process holds no sandbox for the session and cannot attach', async () => {
+    // Never seeded, and the provider would provision on start: nothing may be constructed.
+    const { create, deps } = unattachableSessionFs();
+    const listing = await listSessionRenderedPath(makeSession(), '.artifacts', deps);
 
     expect(listing.entries).toEqual([]);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('returns an empty listing when the rendered root does not exist', async () => {
@@ -1221,11 +1255,13 @@ describe('readSessionWorkspaceFile', () => {
     });
   });
 
-  it('errors without provisioning when this process holds no sandbox for the session', async () => {
+  it('errors without provisioning when this process holds no sandbox for the session and cannot attach', async () => {
     // Never seeded: reads must fail cleanly rather than construct a sandbox.
-    await expect(readSessionWorkspaceFile(makeSession(), '.artifacts/a.md')).rejects.toThrow(
+    const { create, deps } = unattachableSessionFs();
+    await expect(readSessionWorkspaceFile(makeSession(), '.artifacts/a.md', deps)).rejects.toThrow(
       'Session workspace is not available',
     );
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
@@ -1300,6 +1336,18 @@ describe('workspace changes', () => {
     }
   });
 
+  it('says git could not read the checkout, so the UI does not blame the sandbox', async () => {
+    seedSessionSandbox(() => ({ exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' }));
+
+    const session = makeSession();
+    await expect(listSessionWorkspaceChanges(session)).resolves.toEqual({
+      workspacePath: session.sessionId,
+      available: false,
+      reason: 'unreadable',
+      changes: [],
+    });
+  });
+
   it('keeps committed session-branch changes visible after the worktree is clean', async () => {
     const { executeCommand } = seedSessionSandbox(
       (_script, command) =>
@@ -1317,6 +1365,7 @@ describe('workspace changes', () => {
     });
     expect(executeCommand).toHaveBeenCalledWith('git', ['-C', WORKDIR, 'merge-base', 'HEAD', 'origin/main'], {
       timeout: 30_000,
+      env: { GIT_OPTIONAL_LOCKS: '0' },
     });
   });
 
@@ -1658,6 +1707,7 @@ describe('workspace changes across environment repositories', () => {
     // The boot has not recorded `acme/site` yet: it compares against its own HEAD.
     expect(executeCommand).toHaveBeenCalledWith('git', ['-C', DIRS['acme/site'], 'merge-base', 'HEAD', 'origin/HEAD'], {
       timeout: 30_000,
+      env: { GIT_OPTIONAL_LOCKS: '0' },
     });
   });
 
@@ -1669,6 +1719,7 @@ describe('workspace changes across environment repositories', () => {
     await expect(listSessionWorkspaceChanges(session)).resolves.toEqual({
       workspacePath: session.sessionId,
       available: false,
+      reason: 'unreadable',
       changes: [],
       repositories: [
         { slug: 'acme/repo', prefix: 'repo/', available: false, changes: [] },
@@ -1707,5 +1758,176 @@ describe('workspace changes across environment repositories', () => {
       path: 'docs/guide.md',
       content: '# Guide',
     });
+  });
+});
+
+describe('session reads from a process that never opened the workspace', () => {
+  const PROXY = 'https://proxy.test/v1/e2b/projects/proj_1/sandbox';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  /**
+   * Session fs deps over a real Platform provider and a scripted proxy. The
+   * VM's home is /home/user and its checkout has one edited file. With
+   * `dieAfterProbe`, the proxy reports the VM destroyed (410) once the attach
+   * has probed its home, as when the VM goes away while being read.
+   */
+  function platformSessionFs({
+    dieAfterProbe = false,
+    dieWhen,
+  }: { dieAfterProbe?: boolean; dieWhen?: (command: string) => boolean } = {}) {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const requests: string[] = [];
+    let gone = false;
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      requests.push(`${init?.method ?? 'GET'} ${url.slice(PROXY.length) || '/'}`);
+      if (gone && url.startsWith(`${PROXY}/sbx-1`)) {
+        return json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, 410);
+      }
+      if (url === `${PROXY}/sbx-1`)
+        return json({ id: 'sbx-1', createdAt: '2026-12-01T00:00:00.000Z', destroyedAt: null });
+      if (url === `${PROXY}/sbx-1/exec-lease`) {
+        return json({
+          provider: 'e2b',
+          sandboxId: 'sbx-1',
+          providerResourceId: 'e2b_sbx_1',
+          jwt: 'jwt',
+          wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
+          subprotocol: 'e2b-access-token',
+          // No expiry, so every command mints a lease and sees a VM that went away.
+          expiresAt: null,
+        });
+      }
+      return new Response('{}', { status: 500 });
+    });
+    // What reached the VM: each command line with the environment it ran under.
+    const commands: Array<{ command: string; env?: Record<string, string> }> = [];
+    const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, { command, env }) => {
+      commands.push({ command, ...(env ? { env } : {}) });
+      if ((command === 'pwd' && dieAfterProbe) || dieWhen?.(command)) gone = true;
+      const stdout =
+        command === 'pwd'
+          ? '/home/user\n'
+          : command.includes('merge-base')
+            ? `${BASE_SHA}\n`
+            : command.includes('--porcelain=v1')
+              ? ' M src/edited.ts\0'
+              : command.includes('mastracode-numstat')
+                ? '3\t1\tsrc/edited.ts\0'
+                : // The file route's symlink check, then `SandboxFilesystem`'s before a native call.
+                  command.includes('readlink -f --')
+                  ? '/home/user/repo\0/home/user/repo/README.md\0'
+                  : command.includes('realpath "$p"')
+                    ? '/home/user/repo\n/home/user/repo'
+                    : '';
+      const exitCode = command.includes('--name-status') || command.includes('check-ignore') ? 1 : 0;
+      return { exitCode, stdout, stderr: '', truncated: false, timedOut: false };
+    };
+    const session = makeSession();
+    const deps: SessionFsDeps = {
+      ...makeSessionFs({ session }).deps,
+      sessions: {
+        getBySessionId: async () => session,
+        getSourceControlBySessionId: async () =>
+          ({
+            projectRepositories: { get: async () => ({ id: 'pr-1', repositoryId: 'repo-1' }) },
+            repositories: { get: async () => ({ id: 'repo-1', slug: 'acme/repo' }) },
+          }) as never,
+      },
+      sandbox: new PlatformFactorySandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_1',
+        environmentId: 'env_1',
+        fetch: fetch as never,
+        e2bExecRunner,
+      }),
+    };
+    return { deps, session, requests, commands };
+  }
+
+  // A restarted server, another replica or an idle unload holds no instance
+  // for the session; the Changes tab used to say the sandbox was not running.
+  it('lists the changes of a running VM by attaching to it, and never provisions', async () => {
+    const { deps, session, requests, commands } = platformSessionFs();
+
+    const changes = await requestSessionRoute('/web/workspace/changes', deps);
+    const response = await changes(`?workspacePath=${session.sessionId}`);
+
+    // The reader runs beside the session's agent, so its git status and diff
+    // must not take the checkout's optional index lock.
+    const git = commands.filter(({ command }) => /--porcelain=v1|--name-status|mastracode-numstat/.test(command));
+    expect(git).toHaveLength(3);
+    for (const { command, env } of git) expect(env, command).toMatchObject({ GIT_OPTIONAL_LOCKS: '0' });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      workspacePath: session.sessionId,
+      available: true,
+      additions: 3,
+      deletions: 1,
+      changes: [{ path: 'src/edited.ts', status: 'modified', additions: 3, deletions: 1 }],
+    });
+    expect(requests).toContain('GET /sbx-1');
+    expect(requests.every(request => request.includes('/sbx-1'))).toBe(true);
+  });
+
+  it('reads a VM that goes away mid-read as gone, without its id or the provider message', async () => {
+    const { deps, session, requests } = platformSessionFs({ dieAfterProbe: true });
+
+    const changes = await (
+      await requestSessionRoute('/web/workspace/changes', deps)
+    )(`?workspacePath=${session.sessionId}`);
+    expect(changes.status).toBe(200);
+    expect(await changes.json()).toEqual({
+      workspacePath: session.sessionId,
+      available: false,
+      reason: 'gone',
+      changes: [],
+    });
+
+    // A single file read that hits the same failure answers a fixed message.
+    const reread = platformSessionFs({ dieAfterProbe: true });
+    const file = await (
+      await requestSessionRoute('/web/workspace/file', reread.deps)
+    )(`?workspacePath=${session.sessionId}&path=README.md`);
+    expect(file.status).toBe(403);
+    expect(await file.json()).toEqual({ error: 'Session workspace is not available: its sandbox no longer exists' });
+
+    for (const sent of [requests, reread.requests]) {
+      expect(sent.some(request => request.startsWith('POST /') && !request.includes('/sbx-1/'))).toBe(false);
+    }
+  });
+
+  // The tree and file routes read through the provider's native files API
+  // after a symlink check that runs as a command; the VM can go in between.
+  it('reads a VM that goes away before a native file call as gone, without its id or the provider message', async () => {
+    const beforeNativeCall = (command: string) => command.includes('realpath "$p"');
+
+    const listing = platformSessionFs({ dieWhen: beforeNativeCall });
+    const tree = await (
+      await requestSessionRoute('/web/workspace/tree', listing.deps)
+    )(`?workspacePath=${listing.session.sessionId}`);
+    expect(tree.status).toBe(200);
+    expect(await tree.json()).toEqual({
+      workspacePath: listing.session.sessionId,
+      path: '',
+      available: false,
+      reason: 'gone',
+      entries: [],
+    });
+
+    const reading = platformSessionFs({ dieWhen: beforeNativeCall });
+    const file = await (
+      await requestSessionRoute('/web/workspace/file', reading.deps)
+    )(`?workspacePath=${reading.session.sessionId}&path=README.md`);
+    expect(file.status).toBe(403);
+    expect(await file.json()).toEqual({ error: 'Session workspace is not available: its sandbox no longer exists' });
+    // The native call was reached: the lease it asked for is what found the VM gone.
+    expect(reading.requests.filter(request => request === 'POST /sbx-1/exec-lease').length).toBeGreaterThan(0);
   });
 });

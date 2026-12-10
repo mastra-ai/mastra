@@ -5,8 +5,14 @@ import { INTAKE_ROUTE_RULE_FIELDS, ROUTE_EVENTS } from '../boards/board-events.j
 import { MODEL_THINKING_LEVELS } from '../model-packs.js';
 import { cardRuleGroupSchema, ruleGroupSchema } from '../rules/rule-group.js';
 
-/** Factory tools a working phase grants the session that works the card there. */
-export const FACTORY_PHASE_TOOLS = ['factory_record_review_verdict', 'factory_review_source'] as const;
+/**
+ * Tools a board can restrict to some phases: once a phase grants one in its `tools`, a session may
+ * call it only from a card in a phase that grants it. A board that grants it in no phase leaves it
+ * to every phase, as every other tool is.
+ */
+export const FACTORY_PHASE_TOOLS = ['source_control_create_change_request'] as const;
+/** The tool that opens a pull or merge request. */
+export const CREATE_CHANGE_REQUEST_TOOL = 'source_control_create_change_request' satisfies FactoryPhaseTool;
 export type FactoryPhaseTool = (typeof FACTORY_PHASE_TOOLS)[number];
 
 const thinkingLevelSchema = z.enum(MODEL_THINKING_LEVELS);
@@ -35,6 +41,13 @@ const storedExitToolSchema = z
     id: z.string(),
     autoApprove: z.boolean().optional(),
     autoApproveWhen: cardRuleGroupSchema.optional(),
+    /** The outcome the phase reports when the tool's call is approved: it ran and did not refuse. */
+    approved: z.string().optional(),
+    /**
+     * The outcome the phase reports when the tool's call is refused, by the person or rule answering
+     * it or by the tool itself. Absent: a refusal keeps the card in the phase and the agent goes on.
+     */
+    refused: z.string().optional(),
   })
   .strict();
 
@@ -101,20 +114,6 @@ export const boardCatalogResponseSchema = z.object({
       /** Problems with the board, such as a runner skill that does not exist. */
       problems: z.array(z.string()).optional(),
       initialPhase: z.string(),
-      /**
-       * Which phase plays each part of the pull request loop, read from what the phases declare.
-       * A part the board has no phase for is absent. Absent from servers older than the loop.
-       */
-      flow: z
-        .object({
-          triage: z.string().optional(),
-          build: z.string().optional(),
-          selfReview: z.string().optional(),
-          pullRequestReview: z.string().optional(),
-          completed: z.string().optional(),
-          canceled: z.string().optional(),
-        })
-        .optional(),
       phases: z.array(
         z.object({
           id: z.string(),
@@ -145,9 +144,13 @@ export const boardCatalogResponseSchema = z.object({
               autoApprove: z.boolean(),
               /** Cards the exit tool is approved for; absent means every card. */
               autoApproveWhen: cardRuleGroupSchema.optional(),
+              /** The outcome an approved call reports. */
+              approved: z.string().optional(),
+              /** The outcome a refused call reports; absent keeps the card in the phase. */
+              refused: z.string().optional(),
             })
             .optional(),
-          /** Factory tools the phase grants the session working the card there. */
+          /** The restricted tools (`FACTORY_PHASE_TOOLS`) the phase grants the session working the card there. */
           tools: z.array(z.string()).optional(),
           /** The outcomes the phase's session may report; one per next phase when the board lists none. */
           outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() })).optional(),

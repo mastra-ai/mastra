@@ -12,7 +12,7 @@ Knowledge gives agents eight tools. Which ones an agent gets depends on the Know
 | Group | Tools | Enabled by |
 | - | - | - |
 | Read | `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity` | `tools: true` or `tools: { read: true }` |
-| Write | `knowledge_page`, `knowledge_note`, `knowledge_sequence` | `tools: true` or `tools: { write: true }` |
+| Write | `knowledge_page`, `knowledge_note`, `knowledge_sequence` | `tools: true`, `tools: { write: true }` or `tools: { write: { allowBulkEdits: true } }` |
 | Pins | `knowledge_pin` | `pinnedContext` |
 
 Every tool acts with the run's scopes and the roles Knowledge declarations give them. A run that holds no scopes fails with:
@@ -375,6 +375,20 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     isOptional: true,
   },
   {
+    name: 'withChildren',
+    type: 'boolean',
+    description:
+      'Delete: also delete every page under `page`. Needs `expectedPages`. Refused when any of those pages is declared in config. Only offered with `tools: { write: { allowBulkEdits: true } }`.',
+    isOptional: true,
+  },
+  {
+    name: 'expectedPages',
+    type: 'number',
+    description:
+      'Delete with `withChildren`: how many pages you expect to delete, the page itself included, at most 10,000. A different count deletes nothing. Only offered with `tools: { write: { allowBulkEdits: true } }`.',
+    isOptional: true,
+  },
+  {
     name: 'sequence',
     type: "{ orderBy: 'timeline' | 'position'; itemSchema?: string }",
     description:
@@ -409,6 +423,8 @@ A scope page's name and description come from config, so `write` on a scope page
 
 `delete` removes a page from reads, search and pins. It's refused while the page has child pages, for a scope page and for a template page.
 
+With `tools: { write: { allowBulkEdits: true } }`, a delete with `withChildren: true` and `expectedPages` removes the page and every page under it, up to 10,000 pages, and returns the removed pages in `deleted`. Without `withChildren`, the refusal for a page with child pages gives the count to pass. A count that no longer matches, a template page or a scope under one of the pages refuses the whole delete. Without `allowBulkEdits`, passing `withChildren` or `expectedPages` is refused.
+
 Errors:
 
 ```text
@@ -436,7 +452,7 @@ Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
 
 ## `knowledge_sequence`
 
-Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove another writer's ordinary item. Items that stand for child pages are changed through the page operations of `knowledge_page`, not removed here. Items an importer wrote can't be edited by agents.
+Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove another writer's ordinary item. Items that stand for child pages are changed through the page operations of `knowledge_page`, not removed here. Items an importer wrote can't be edited by agents. For a guide to sequences, see [Sequences](/docs/knowledge/sequences).
 
 The run must have an agent ID: it names the item's writer (`agent:<agentId>`) and is part of the item's `externalId`, which Knowledge makes itself. Ownership is per agent ID, not per resource or thread. Runs with the same agent ID can edit and remove that agent's items across resource and thread contexts when those runs have the required scope access. The tool takes no `externalId`, `writtenBy` or author, and refuses a call that passes one.
 

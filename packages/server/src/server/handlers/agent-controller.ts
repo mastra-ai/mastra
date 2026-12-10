@@ -79,6 +79,7 @@ const RESERVED_THREAD_METADATA_KEYS = {
   tokenUsage: true,
   ownerId: true,
   createdBy: true,
+  toolGrants: true,
   thinkingLevel: true,
   notifications: true,
   permissionRules: true,
@@ -88,7 +89,8 @@ function isReservedThreadMetadataKey(key: string): boolean {
   return (
     key === '__mastra_thread_branch' ||
     Object.hasOwn(RESERVED_THREAD_METADATA_KEYS, key) ||
-    key.startsWith('modeModelId_')
+    key.startsWith('modeModelId_') ||
+    key.startsWith('sessionPreferences')
   );
 }
 
@@ -724,7 +726,18 @@ const toolCategoryEnum = z.enum(['read', 'edit', 'execute', 'mcp', 'other']);
 const permissionRulesResponseSchema = z.object({
   categories: z.record(z.string(), permissionPolicyEnum).optional(),
   tools: z.record(z.string(), permissionPolicyEnum).optional(),
+  grants: z
+    .object({
+      categories: z.array(toolCategoryEnum),
+      tools: z.array(z.string()),
+    })
+    .optional()
+    .describe(
+      'Categories the user chose "Always allow" for on the current thread, and tools the host allows for the whole session.',
+    ),
 });
+const categoryGrantPathParams = sessionPathParams.extend({ category: toolCategoryEnum });
+const revokeCategoryGrantResponseSchema = z.object({ ok: z.literal(true), revoked: z.boolean() });
 const setCategoryPermissionBodySchema = z.object({
   category: toolCategoryEnum,
   policy: permissionPolicyEnum,
@@ -1928,6 +1941,36 @@ export const CLONE_AGENT_CONTROLLER_THREAD_ROUTE = createRoute({
   },
 });
 
+/** Page size the direct store read falls back to when the caller sends no `perPage`. */
+const DEFAULT_THREAD_MESSAGES_PER_PAGE = 40;
+
+/**
+ * Reads a page of thread messages through memory, so a branch thread includes the
+ * history it inherits, and returns it as the direct store read does.
+ *
+ * `recall` sorts its result oldest-first whatever `orderBy` asked for, replaces a missing
+ * `perPage` with the memory's history window, and hides system-reminder signals after the
+ * store has paginated. That would make `total` and `hasMore` disagree with the page, and
+ * clients that treat a short page as the start of history would stop loading.
+ */
+async function recallThreadMessagesPage(memory: MastraMemory, query: Parameters<MastraMemory['recall']>[0]) {
+  const orderBy = query.orderBy ?? { field: 'createdAt' as const, direction: 'DESC' as const };
+  const result = await memory.recall({
+    ...query,
+    perPage: query.perPage ?? DEFAULT_THREAD_MESSAGES_PER_PAGE,
+    orderBy,
+    hideSignals: false,
+  });
+  if (orderBy.direction !== 'DESC') return result;
+  // `recall`'s ascending sort is stable and keeps messages that share a `createdAt` in the
+  // order the store returned them. A stable descending sort keeps that order too, where a
+  // reverse would flip each tie group against the store's own tie-break.
+  const messages = [...result.messages].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+  return { ...result, messages };
+}
+
 export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
   method: 'GET',
   path: '/agent-controller/:controllerId/sessions/:sessionId/threads/:threadId/messages',
@@ -1991,7 +2034,9 @@ export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
               ...(include !== undefined ? { include } : {}),
               ...(filter !== undefined ? { filter } : {}),
             };
-      const result = memory ? await memory.recall(query) : await controller.queryThreadMessages(query);
+      const result = memory
+        ? await recallThreadMessagesPage(memory, query)
+        : await controller.queryThreadMessages(query);
       const messages = isLegacyLimitQuery ? result.messages.reverse() : result.messages;
 
       return {
@@ -2364,7 +2409,8 @@ export const GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE = createRoute({
   pathParamSchema: sessionPathParams,
   responseSchema: permissionRulesResponseSchema,
   summary: 'Get permission rules',
-  description: 'Returns the current permission rules (per-category and per-tool policies) for the session.',
+  description:
+    'Returns the current permission rules (per-category and per-tool policies) for the session, plus the "Always allow" grants that apply to its current thread.',
   tags: ['AgentController', 'Permissions'],
   requiresAuth: true,
   requiresPermission: 'agent-controller:read',
@@ -2383,6 +2429,7 @@ export const GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE = createRoute({
       return {
         categories: rules.categories as Record<string, 'allow' | 'ask' | 'deny'> | undefined,
         tools: rules.tools as Record<string, 'allow' | 'ask' | 'deny'> | undefined,
+        grants: session.getGrants(),
       };
     } catch (error) {
       return handleError(error, 'error getting controller permissions');
@@ -2439,6 +2486,32 @@ export const SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE = createRoute({
       return { ok: true };
     } catch (error) {
       return handleError(error, 'error setting controller tool permission');
+    }
+  },
+});
+
+export const REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE = createRoute({
+  method: 'DELETE',
+  path: '/agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category',
+  queryParamSchema: sessionQuerySchema,
+  responseType: 'json' as const,
+  pathParamSchema: categoryGrantPathParams,
+  responseSchema: revokeCategoryGrantResponseSchema,
+  summary: 'Revoke an "Always allow" category grant',
+  description:
+    'Removes an "Always allow" grant for a tool category from the session\'s current thread, so tools in that category follow their permission rule again. `revoked` is false when the thread had no such grant.',
+  tags: ['AgentController', 'Permissions'],
+  requiresAuth: true,
+  requiresPermission: 'agent-controller:execute',
+  handler: async ({ mastra, controllerId, sessionId, category, requestContext }) => {
+    try {
+      const controller = getAgentControllerOrThrow(mastra, controllerId);
+      const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
+      const revoked = await session.revokeCategoryGrant(category);
+      return { ok: true as const, revoked };
+    } catch (error) {
+      return handleError(error, 'error revoking controller category grant');
     }
   },
 });

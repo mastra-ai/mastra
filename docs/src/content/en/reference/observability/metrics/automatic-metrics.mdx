@@ -69,6 +69,8 @@ The detailed breakdown metrics (everything except `total_input` and `total_outpu
 
 ## Cost-related context
 
+To price token usage in your own code with the same prices and rules, use [`estimateModelCost()`](/reference/observability/metrics/estimate-model-cost).
+
 ### When cost context is attached
 
 Cost context is attached to token metrics when the provider reports a valid cost for every completed model step or when the pricing registry has a matching entry for the provider and model. Mastra sums the per-step provider costs into one query total. If any completed step lacks a valid reported cost, Mastra uses the pricing registry instead of reporting a partial total. If neither source is available, token metrics are still emitted without cost fields.
@@ -78,6 +80,8 @@ A caller-supplied `costContext` takes precedence over provider-reported costs an
 ### Where prices come from
 
 The pricing registry uses model prices from [models.dev](https://models.dev). `@mastra/observability` includes a snapshot of these prices, and each new release of the package includes recent prices. Stored cost estimates aren't recalculated when prices change. A [custom gateway](/models/gateways/custom-gateways#model-pricing) can return its own `pricing` for models that models.dev doesn't list. These prices only fill in models that models.dev doesn't price.
+
+Some service tiers have a different price than the standard tier, such as Anthropic fast mode (`speed: "fast"`) and the OpenAI `flex` and `fast` tiers. OpenAI renamed its `priority` tier to `fast`, and Mastra prices both names as `fast`. When every model call in a generation ran in the same tier, Mastra uses the model's price for that tier from models.dev and adds the tier to `costMetadata`, for example `serviceTier: 'flex'`. For OpenAI, Mastra uses the tier that the response reports, not the tier that the request asked for. When the model has no price for the tier, or the calls ran in different tiers, Mastra uses the standard price.
 
 When you run `mastra dev`, Mastra also refreshes prices from models.dev in the background once a day, and when a model has no price. Cost estimates don't wait for a refresh, so the first call to a newly released model can still have no cost. In other environments, such as production, you can turn on the refresh with `MASTRA_AUTO_REFRESH_PRICING=true`.
 

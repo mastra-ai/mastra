@@ -121,7 +121,17 @@ describe('publicFailureReason', () => {
 
   it('names every Factory error class or excludes it on purpose', () => {
     // Wrappers that carry a failure code shown by other means, so naming them would hide the cause below.
-    const notNamed = new Set(['FactoryDispatchError', 'FactoryRuleRejectedError', 'RunEndedInError']);
+    // `SandboxCommandTimeoutError` replaced a plain `Error` from the sandbox hang guard, which a
+    // public reason never named; clone, fetch and checkout timeouts keep showing only the label.
+    // `SessionSandboxGoneError` comes only from a read-only attach that the file read routes use,
+    // which answer it with `reason: 'gone'`; no run or automation ever holds that sandbox.
+    const notNamed = new Set([
+      'FactoryDispatchError',
+      'FactoryRuleRejectedError',
+      'RunEndedInError',
+      'SandboxCommandTimeoutError',
+      'SessionSandboxGoneError',
+    ]);
     const src = fileURLToPath(new URL('..', import.meta.url));
     const declared = new Set<string>();
     for (const file of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
