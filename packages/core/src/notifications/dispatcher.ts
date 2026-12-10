@@ -182,6 +182,25 @@ async function recordDeliveryFailure({
   });
 }
 
+/**
+ * A `blocked` signal was not taken: another run holds the thread. That is not a
+ * failed attempt, so the record keeps its schedule and attempt count and the
+ * next dispatch pass tries it again.
+ */
+async function deferBlockedDelivery({
+  storage,
+  records,
+  now,
+}: {
+  storage: NotificationsStorage;
+  records: NotificationRecord[];
+  now: Date;
+}) {
+  for (const record of records) {
+    await storage.updateNotification({ id: record.id, threadId: record.threadId, lastDeliveryAttemptAt: now });
+  }
+}
+
 async function sendNotificationRecord({
   mastra,
   storage,
@@ -234,7 +253,11 @@ async function sendNotificationRecord({
   // `accepted` rejects when the signal could not be routed/started (e.g. a
   // misconfigured agent). Let that propagate so the caller records the
   // notification as a failed delivery.
-  await result.accepted;
+  const accepted = await result.accepted;
+  if (accepted.action === 'blocked') {
+    await deferBlockedDelivery({ storage, records: [current], now });
+    return null;
+  }
   await result.persisted;
   const updated = await storage.updateNotification({
     id: current.id,
@@ -305,7 +328,11 @@ async function sendNotificationSummary({
   const result = await sendNotificationSignalToAgent(agent, signal, target);
   // `accepted` rejects when the signal could not be routed/started; let it
   // propagate so the caller records the notifications as failed deliveries.
-  await result.accepted;
+  const accepted = await result.accepted;
+  if (accepted.action === 'blocked') {
+    await deferBlockedDelivery({ storage, records, now });
+    return null;
+  }
   await result.persisted;
 
   const updatedRecords: NotificationRecord[] = [];
