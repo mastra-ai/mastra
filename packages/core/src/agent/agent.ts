@@ -8437,9 +8437,10 @@ export class Agent<
     // Workspace and memory follow the same rule: resolved at first use, where the sources
     // resolved them before, and shared by every later source of this assembly even if the
     // request context changes in between. The first call returns the getter's own promise.
-    // Instances the caller resolved on the context as it is now are used only while it still holds the
-    // same entries: a source that wrote to it first (a `tools` callback setting a route) gets a fresh
-    // lookup, as it would without them.
+    // Instances the caller resolved are used only while the context still holds the entries it had when
+    // this assembly started: a source that wrote to it first (a `tools` callback setting a route) gets a
+    // fresh lookup, as it would without them. The copy is taken here, not when the caller resolved each
+    // value, so writes between those lookups and this call (a resolver's own) are not seen.
     const entriesAtStart = resolvedRuntime && contextEntriesOf(requestContext);
     const handedDown = <T>(value: T | undefined): Promise<T | undefined> | undefined => {
       const now = entriesAtStart && contextEntriesOf(requestContext);

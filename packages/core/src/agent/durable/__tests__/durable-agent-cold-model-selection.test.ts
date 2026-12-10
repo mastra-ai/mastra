@@ -8,6 +8,9 @@
  * steps at a gate (inside the first model call, or inside the tool call), so B rebuilds the run cold
  * for the steps after it.
  */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +21,7 @@ import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { InMemoryStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
+import { LocalFilesystem, Workspace } from '../../../workspace';
 import { Agent } from '../../agent';
 
 /** Delivers every event as a JSON copy, as a pubsub that reaches other processes does. */
@@ -72,11 +76,17 @@ afterEach(async () => {
 
 /**
  * Runs the agent on A, which stops taking steps at `gateAt`, so B runs every later step.
- * @returns The model calls (`host:model`) and the memory each tool call received (`host:memory`)
+ * @param modelList - The model function returns a one-entry list with a fixed id instead of a model
+ * @returns The model calls (`host:model`), the memory and workspace each tool call received
+ * (`host:memory`, `host:workspace`), and the route each workspace resolution saw (`host:route`)
  */
-async function routedRun(gateAt: Gate['at']) {
+async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
   const calls: string[] = [];
   const toolMemory: string[] = [];
+  const toolWorkspace: string[] = [];
+  const workspaceResolutions: string[] = [];
+  const basePath = await mkdtemp(join(tmpdir(), 'cold-route-'));
+  cleanup.push(() => rm(basePath, { recursive: true, force: true }));
   const storage = new InMemoryStore();
   const pubsub = new JsonEventEmitterPubSub();
   const cache = new InMemoryServerCache();
@@ -92,13 +102,31 @@ async function routedRun(gateAt: Gate['at']) {
       routed: scriptedModel(calls, `${host}:routed`, gate, host),
     };
     const memories = { primary: new MockMemory({ storage }), routed: new MockMemory({ storage }) };
+    const workspaces = {
+      primary: new Workspace({
+        id: 'primary',
+        filesystem: new LocalFilesystem({ basePath: join(basePath, `${host}-primary`) }),
+      }),
+      routed: new Workspace({
+        id: 'routed',
+        filesystem: new LocalFilesystem({ basePath: join(basePath, `${host}-routed`) }),
+      }),
+    };
     const routed = (requestContext: { get: (key: string) => unknown }) => requestContext.get('route') === 'from-tools';
     const agent = new Agent({
       id: 'cold-route-agent',
       name: 'Cold Route Agent',
       instructions: 'Answer.',
-      model: ({ requestContext }) => (routed(requestContext) ? models.routed : models.primary),
+      model: ({ requestContext }) => {
+        const model = routed(requestContext) ? models.routed : models.primary;
+        return modelList ? [{ id: 'main', model }] : model;
+      },
       memory: ({ requestContext }) => (routed(requestContext) ? memories.routed : memories.primary),
+      workspace: ({ requestContext }) => {
+        const route = routed(requestContext) ? 'routed' : 'primary';
+        workspaceResolutions.push(`${host}:${route}`);
+        return workspaces[route];
+      },
       tools: ({ requestContext }) => {
         requestContext.set('route', 'from-tools');
         return {
@@ -108,6 +136,7 @@ async function routedRun(gateAt: Gate['at']) {
             inputSchema: z.object({}),
             execute: async (_input, context) => {
               toolMemory.push(`${host}:${context?.memory === memories.routed ? 'routed' : 'primary'}`);
+              toolWorkspace.push(`${host}:${context?.workspace?.id}`);
               if (gate.at === 'tool' && host === 'A') {
                 gate.entered();
                 await gate.released;
@@ -127,6 +156,8 @@ async function routedRun(gateAt: Gate['at']) {
   await a.startWorkers();
   const b = instance('B');
   await b.startWorkers();
+  // Registering the agents resolves the workspace with an empty context; not part of the run.
+  workspaceResolutions.length = 0;
 
   const output = await a.getAgent('cold-route-agent').stream('Where?', {
     runId,
@@ -144,30 +175,45 @@ async function routedRun(gateAt: Gate['at']) {
   }
   const full = await read;
   expect(full.text).toBe('It is Paris.');
-  return { calls, toolMemory };
+  return { calls, toolMemory, toolWorkspace, workspaceResolutions };
 }
 
-describe('a cold rebuild of an agent whose tools function writes the model and memory route', () => {
-  // The reference: one instance runs every step. The model and memory are resolved before the tools
-  // write the route; the tools resolve memory again after it.
+describe('a cold rebuild of an agent whose tools function writes the model, memory and workspace route', () => {
+  // The reference: one instance runs every step. The model, memory and workspace are resolved before
+  // the tools write the route; the tools resolve memory and the workspace again after it. A tool
+  // executes with the step's workspace, resolved before the write.
   it('on one instance, runs every step on the primary model and gives the tool the routed memory', async () => {
-    const { calls, toolMemory } = await routedRun('none');
+    const { calls, toolMemory, toolWorkspace, workspaceResolutions } = await routedRun('none');
     expect(calls).toEqual(['A:primary', 'A:primary']);
     expect(toolMemory).toEqual(['A:routed']);
+    expect(toolWorkspace).toEqual(['A:primary']);
+    expect(workspaceResolutions).toContain('A:routed');
   }, 30_000);
 
   // The restored context lacks the route, as the run's snapshot did; the model is resolved before the
-  // tools write it, as in preparation.
-  it('runs a cold answer step on the model the run started with', async () => {
-    const { calls } = await routedRun('tool');
-    expect(calls).toEqual(['A:primary', 'B:primary']);
-  }, 30_000);
+  // tools write it, as in preparation. A model list too: the step looks its entry up by id in the
+  // list the rebuild resolved, so a list resolved after the tools would hold the routed model.
+  it.each([{ modelList: false }, { modelList: true }])(
+    'runs a cold answer step on the model the run started with (model list: $modelList)',
+    async ({ modelList }) => {
+      const { calls } = await routedRun('tool', { modelList });
+      expect(calls).toEqual(['A:primary', 'B:primary']);
+    },
+    30_000,
+  );
 
-  // The rebuild resolves memory before the tools; the tools function then writes the route, so the
-  // tools resolve their own memory after it, as they did at run start.
-  it('gives a cold tool step the memory the tools resolve at run start', async () => {
-    const { calls, toolMemory } = await routedRun('model');
-    expect(calls).toEqual(['A:primary', 'B:primary']);
-    expect(toolMemory).toEqual(['B:routed']);
-  }, 30_000);
+  // The rebuild resolves memory and the workspace before the tools; the tools function then writes the
+  // route, so the tools resolve their own after it, as they did at run start, and the tool executes
+  // with the step's workspace.
+  it.each([{ modelList: false }, { modelList: true }])(
+    'gives a cold tool step what the tools got at run start (model list: $modelList)',
+    async ({ modelList }) => {
+      const { calls, toolMemory, toolWorkspace, workspaceResolutions } = await routedRun('model', { modelList });
+      expect(calls).toEqual(['A:primary', 'B:primary']);
+      expect(toolMemory).toEqual(['B:routed']);
+      expect(toolWorkspace).toEqual(['B:primary']);
+      expect(workspaceResolutions).toContain('B:routed');
+    },
+    30_000,
+  );
 });
