@@ -7,7 +7,7 @@ description: Apply, inspect, and dry-run Factory's storage migrations from a hos
 
 Factory upgrades the data in its database through numbered storage migrations. You run them from a script in your Factory Server project, separately from starting the server, so a deploy can apply them once instead of on every server start.
 
-The current Factory release includes no storage migrations. Running the command creates the migration journal and reports the store as up to date. Add the script now so your deploy process already runs it when a Factory release includes a migration.
+The first run creates the migration journal, then applies the board migrations listed in [Migrations in this release](#migrations-in-this-release) to every project.
 
 ## How migrations run
 
@@ -24,6 +24,27 @@ A migration is marked `done` only after Factory checks that no rows still need i
 Before a migration changes rows, Factory adds any columns or indexes the migration's tables are missing. It never relaxes or rebuilds an existing table. If a table differs in another way, for example a column Factory doesn't know is `NOT NULL`, the migration is `blocked` and the table is left as it is.
 
 The lease covers migration runs only. A running Factory Server keeps serving requests while a migration runs.
+
+## Migrations in this release
+
+This release includes five migrations. Each one runs once for each project and updates the boards stored in it:
+
+| ID | What it changes |
+| --- | --- |
+| `0001_work_phase_runners` | Gives Work's phases the runner skills, exit tool, tools and automatic start of the current Work board, keeping fields a person changed. |
+| `0002_self_review_switch` | Where the project had self-review turned off, removes the self-review phase, and every move into it, from each board. |
+| `0003_auto_run_switch` | Where the project had auto-run turned on, makes every working phase of each board start on its own for every card. |
+| `0004_work_phase_outcomes` | Adds the current Work board's outcomes to Work's Planning and Building phases where their moves still fit them. |
+| `0005_review_outcomes` | Ends review phases on each board with outcomes instead of the retired review tools. |
+
+A project's boards also receive these changes the first time a Factory Server loads the project, as in earlier releases. Both paths record each migration on the project's boards, so whichever runs first makes the change and the other leaves the boards as they are. Running the migrate command updates projects no server has loaded yet, and a later edit to a board is never overwritten.
+
+Factory leaves two cases unchanged, as a server loading the project would:
+
+- **A Work board your app wrote first:** Where Factory never stored its own Work board in the project, migrations `0001` and `0004` are recorded without changing it. Migrations that carry a project setting into the boards still run.
+- **A project with no boards:** The migrations are recorded as `done`, and the project's first load stores the current boards.
+
+Migration `0002` keeps a self-review phase that still holds cards, or that the board's code declares. It reports the kept phase in the journal's error column while the migration is still `done`. If cards copied before the work-item split haven't reached the new card tables yet, `0002` fails for that project with `the project's cards can't be read yet`. Run the command again after the copy finishes.
 
 ## Add a migrate script
 
@@ -119,10 +140,10 @@ Rerunning the command is safe. Finished migrations are skipped, and unfinished o
 During `prepare()`, Factory reads the journal and logs one line when a migration isn't finished:
 
 ```text
-[factory] storage migrations not finished: 0002_backfill_card_setting (pending). Run factory.migrate() to apply them.
+[factory] storage migrations not finished: 0004_work_phase_outcomes (pending), 0005_review_outcomes (pending). Run factory.migrate() to apply them.
 ```
 
-Startup never applies migrations and doesn't wait for them. If Factory can't read the migration state, it logs `[factory] storage migrations could not be checked` and continues starting. When the release includes no migrations, startup logs nothing and doesn't create the journal.
+Startup never applies migrations and doesn't wait for them. If Factory can't read the migration state, it logs `[factory] storage migrations could not be checked` and continues starting. Startup doesn't create the journal, so a database that has never run the migrate command lists every migration as `pending`.
 
 ## Related
 

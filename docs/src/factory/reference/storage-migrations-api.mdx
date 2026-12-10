@@ -33,9 +33,11 @@ const report = await factory.migrate({ mode: 'status' })
 
 Takes the options of [`migrateFactoryStorage()`](#migratefactorystorage) without `storage`. Returns `Promise<MigrationRunReport>`.
 
+The board migrations compare stored boards with the boards configured on this factory, so prefer `factory.migrate()` over `migrateFactoryStorage()` when your app passes `boards`.
+
 ## `migrateFactoryStorage()`
 
-Run or report on Factory's storage migrations against a `FactoryStorage` instance.
+Run or report on Factory's storage migrations against a `FactoryStorage` instance. Board migrations see only Factory's built-in boards.
 
 ```typescript
 import { migrateFactoryStorage } from '@mastra/factory'
