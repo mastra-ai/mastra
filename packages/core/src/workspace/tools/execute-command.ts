@@ -9,12 +9,13 @@ import {
   RetainedOutputBuffer,
 } from '../sandbox/process-manager/process-handle';
 import type { ProcessHandle } from '../sandbox/process-manager/process-handle';
-import type { CommandResult } from '../sandbox/types';
 import type { WorkspaceSandbox } from '../sandbox/sandbox';
+import type { CommandResult } from '../sandbox/types';
 import type { Workspace } from '../workspace';
 import { coerceNumericString, emitWorkspaceMetadata, requireSandbox } from './helpers';
 import { DEFAULT_TAIL_LINES, noteDroppedOutput, truncateOutput, sandboxToModelOutput } from './output-helpers';
 import { startWorkspaceSpan } from './tracing';
+import type { ExecuteCommandToolConfig } from './types';
 
 /**
  * Base input schema for execute_command (no background param).
@@ -39,13 +40,16 @@ export const executeCommandInputSchema = z.object({
 
 /** Schema with background param included. */
 export const executeCommandWithBackgroundSchema = executeCommandInputSchema.extend({
-  background: z
-    .boolean()
-    .optional()
-    .describe(
-      'Run the command in the background. Returns a PID immediately instead of waiting for completion. You are notified when it exits; use get_process_output to check on it before then.',
-    ),
+  background: z.boolean().optional().describe(backgroundArgDescription(false)),
 });
+
+function backgroundArgDescription(notifyOnExit: boolean) {
+  return `Run the command in the background. Returns a PID immediately instead of waiting for completion. ${
+    notifyOnExit
+      ? 'You are notified when it exits; use get_process_output to check on it before then.'
+      : 'Use get_process_output to check on it later.'
+  }`;
+}
 
 // Listed first so models write the summary before the command itself.
 const descriptionShape = {
@@ -326,6 +330,26 @@ export function formatWait(ms: number) {
 /** Processes whose exit will be reported to the agent that started them. */
 const exitNotified = new WeakSet<ProcessHandle>();
 
+/** Processes whose exit get_process_output already handed to the agent. */
+const exitSeen = new WeakSet<ProcessHandle>();
+/** How many get_process_output reads are waiting on each process's exit. */
+const exitWatchers = new WeakMap<ProcessHandle, number>();
+
+/** get_process_output returned this process's exit, so the exit notification would tell the agent nothing new. */
+export function markExitSeen(handle: ProcessHandle): void {
+  exitSeen.add(handle);
+}
+
+/** A get_process_output read starts (`1`) or stops (`-1`) waiting on this process's exit. */
+export function watchExit(handle: ProcessHandle, delta: 1 | -1): void {
+  exitWatchers.set(handle, (exitWatchers.get(handle) ?? 0) + delta);
+}
+
+/** Whether the agent saw, or is about to see, the exit through get_process_output. */
+function exitReachesAgent(handle: ProcessHandle): boolean {
+  return exitSeen.has(handle) || (exitWatchers.get(handle) ?? 0) > 0;
+}
+
 /** Whether the agent that started this process will be notified when it exits. */
 export function willNotifyOnExit(handle: ProcessHandle): boolean {
   return exitNotified.has(handle);
@@ -397,6 +421,7 @@ function observeExit(
       // A killed process was stopped by the agent (kill_process) or by a cancelled run:
       // nothing new to tell it.
       if (!target || (result.killed && !result.timedOut)) return;
+      if (exitReachesAgent(handle)) return;
       try {
         await notifyAgentOfExit(target, handle.pid, command, result);
       } catch (notifyError) {
@@ -821,11 +846,41 @@ export const executeCommandTool = createTool({
   toModelOutput: sandboxToModelOutput,
 });
 
-const backgroundDescription = `${baseDescription}
+/** The background tool's description, promising only what the workspace's config turns on. */
+function describeBackground(config?: ExecuteCommandToolConfig) {
+  const notify = config?.backgroundProcesses?.notifyOnExit === true;
+  const detachMs = config?.foregroundDetachMs || undefined;
+  const parts = [
+    baseDescription,
+    `Set background: true to run long-running commands (dev servers, watchers) without blocking. You'll get a PID to track the process${notify ? ", and a notification with its exit code and last output when it exits, so there's no need to poll it" : ''}. On a background command, timeout stops the process after that many seconds: leave it out for dev servers and anything else that should keep running.`,
+  ];
+  if (detachMs) {
+    parts.push(
+      `A foreground command still running after ${formatWait(detachMs)} moves to the background: you get its output so far and its PID${notify ? ', and a notification when it exits' : ''}.`,
+    );
+  }
+  return parts.join('\n\n');
+}
 
-Set background: true to run long-running commands (dev servers, watchers) without blocking. You'll get a PID to track the process, and a notification with its exit code and last output when it exits, so there's no need to poll it. On a background command, timeout stops the process after that many seconds: leave it out for dev servers and anything else that should keep running.
+const backgroundDescription = describeBackground();
 
-A foreground command still running after 30 seconds moves to the background: you get its output so far and its PID, and a notification when it exits.`;
+/** A background-capable execute_command tool whose description matches the workspace's config. */
+export function configureBackgroundTool<
+  T extends typeof executeCommandWithBackgroundTool | typeof executeCommandWithDescriptionAndBackgroundTool,
+>(tool: T, config?: ExecuteCommandToolConfig): T {
+  if (!config?.backgroundProcesses?.notifyOnExit && !config?.foregroundDetachMs) return tool;
+  const schema = tool.inputSchema as typeof executeCommandWithBackgroundSchema;
+  return {
+    ...tool,
+    description: describeBackground(config),
+    inputSchema: schema.extend({
+      background: z
+        .boolean()
+        .optional()
+        .describe(backgroundArgDescription(config.backgroundProcesses?.notifyOnExit === true)),
+    }),
+  };
+}
 
 /** Tool with background param in schema (used when sandbox.processes exists). */
 export const executeCommandWithBackgroundTool = createTool({

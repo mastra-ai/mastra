@@ -863,6 +863,22 @@ describe('background processes killed by an aborted run', () => {
     }
   });
 
+  it('explains the exit when the run waiting on the process was aborted', async () => {
+    const { start, read, cleanup } = await setup();
+    try {
+      const { pid, handle } = await start('echo started; sleep 30');
+      await vi.waitFor(() => expect(handle.stdout).toContain('started'));
+
+      const controller = new AbortController();
+      const reading = read(pid, { waitSeconds: 30, abortSignal: controller.signal });
+      controller.abort();
+
+      expect(await reading).toBe(`started\n\n\n${abortNote}\nExit code: ${handle.exitCode}`);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it('returns the output so far and says it is still running when the wait runs out', async () => {
     const { start, read, cleanup } = await setup();
     try {

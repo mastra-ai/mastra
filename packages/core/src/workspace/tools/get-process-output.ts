@@ -3,10 +3,10 @@ import { createTool } from '../../tools';
 import { WORKSPACE_TOOLS } from '../constants';
 import { SandboxFeatureNotSupportedError } from '../errors';
 import type { ProcessHandle } from '../sandbox/process-manager/process-handle';
+import { markExitSeen, watchExit, willNotifyOnExit } from './execute-command';
 import { coerceNumericString, emitWorkspaceMetadata, getDynamicSandboxCacheKeyHint, requireSandbox } from './helpers';
 import { DEFAULT_TAIL_LINES, noteDroppedOutput, truncateOutput, sandboxToModelOutput } from './output-helpers';
 import { startWorkspaceSpan } from './tracing';
-import { willNotifyOnExit } from './execute-command';
 
 const MAX_WAIT_SECONDS = 300;
 
@@ -98,6 +98,7 @@ Use this after starting a background command with execute_command (background: t
       // still holds its output; the handle then reports no exit code yet.
       const exitCode = handle.exitCode ?? result?.exitCode;
       const running = exitCode === undefined;
+      if (!running) markExitSeen(handle);
 
       const tokenLimit = workspace.getToolsConfig()?.[WORKSPACE_TOOLS.SANDBOX.GET_PROCESS_OUTPUT]?.maxOutputTokens;
       const stdout = noteDroppedOutput(
@@ -224,7 +225,9 @@ function waitForExit(
     // Forward the run's abort only while this read is waiting, so an abort after the wait ran
     // out leaves the process alone.
     const onAbort = () => abort.abort(abortSignal?.reason);
+    watchExit(handle, 1);
     const leave = () => {
+      watchExit(handle, -1);
       clearTimeout(timer);
       readers.delete(reader);
       abortSignal?.removeEventListener('abort', onAbort);
@@ -232,6 +235,7 @@ function waitForExit(
     const reader: Reader = {
       onOutput,
       resolve: result => {
+        markExitSeen(handle);
         leave();
         resolve(result);
       },

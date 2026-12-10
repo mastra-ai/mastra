@@ -20,6 +20,7 @@ import { LocalSandbox } from '../../sandbox/local-sandbox';
 import { Workspace } from '../../workspace';
 import { executeCommandWithBackgroundTool } from '../execute-command';
 import { getProcessOutputTool } from '../get-process-output';
+import { createWorkspaceTools } from '../tools';
 import type { ExecuteCommandToolConfig } from '../types';
 
 const thread = { resourceId: 'user-1', threadId: 'thread-1' };
@@ -191,5 +192,48 @@ describe('execute_command: telling the agent when a process it stopped waiting o
     const signal = await nextWake(runs);
     expect(signal.contents).toContain('exited with code 0');
     expect(signal.contents).toContain('all done');
+  });
+
+  it("doesn't notify about an exit get_process_output already returned", async () => {
+    const { run, read, notifications, subscription, workspace } = await setup();
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+    );
+
+    const started = (await run({ command: 'sleep 0.3; echo all done', background: true })) as string;
+    const pid = started.match(/PID: (\d+)/)![1]!;
+    expect(await read({ pid, waitSeconds: 5 })).toContain('Exit code: 0');
+
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
+  });
+});
+
+describe('execute_command: the tool description promises only what the config turns on', () => {
+  const describeTool = async (config: ExecuteCommandToolConfig) => {
+    const sandbox = new LocalSandbox({ workingDirectory: process.cwd(), isolation: 'none' });
+    const workspace = new Workspace({ sandbox, tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: config } });
+    const tools = await createWorkspaceTools(workspace);
+    const tool = tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND] as any;
+    const background = tool.inputSchema.shape.background.description as string;
+    return { description: tool.description as string, background };
+  };
+
+  it('promises neither notifications nor detaching by default', async () => {
+    const { description, background } = await describeTool({});
+    expect(description).not.toMatch(/notif/i);
+    expect(description).not.toContain('moves to the background');
+    expect(background).not.toMatch(/notif/i);
+  });
+
+  it('describes notifications and the configured detach time when they are on', async () => {
+    const { description, background } = await describeTool({
+      foregroundDetachMs: 45_000,
+      backgroundProcesses: { notifyOnExit: true },
+    });
+    expect(description).toContain('a notification with its exit code');
+    expect(description).toContain('still running after 45 seconds moves to the background');
+    expect(background).toContain('You are notified when it exits');
   });
 });
