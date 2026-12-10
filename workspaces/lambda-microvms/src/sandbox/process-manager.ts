@@ -54,7 +54,7 @@ interface SandboxdProcess {
 
 /**
  * A process in one VM. The handle holds the endpoint of the VM it runs in, never the sandbox's current one: when that
- * VM ends, the handle ends with it (exit 137) and never reaches a process on a VM that replaced it. It names the
+ * VM ends, the handle ends with it (exit 137, or 143 when sandboxd's terminate hook ends the process first) and never reaches a process on a VM that replaced it. It names the
  * process by sandboxd's own id, so a reused OS pid never reattaches it to another process.
  */
 export class LambdaMicrovmProcessHandle extends ProcessHandle {
@@ -148,7 +148,7 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
 
   /**
    * Pull output until the process is done. A poll that fails is retried; it never resumes a suspended VM (the owner
-   * suspended it, and the process is frozen with it), it waits for the VM to run again. Only a gone VM ends it (137),
+   * suspended it, and the process is frozen with it), it waits for the VM to run again. Only a gone VM ends it (137, or the exit its terminate hook gave),
    * including one the sandbox ended because it stopped answering (Endpoint `unresponsive`).
    */
   async #pump(): Promise<number> {
@@ -449,7 +449,7 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     for (const h of this._tracked.values()) if (h instanceof LambdaMicrovmProcessHandle) h.resume();
   }
 
-  /** The VM `microvmId` was terminated: its processes' handles end (137) and stop calling it. */
+  /** The VM `microvmId` was terminated: its processes' handles end (137 unless sandboxd reported an exit) and stop calling it. */
   vmEnded(microvmId: string, note: string): void {
     for (const h of this._tracked.values()) {
       if (h instanceof LambdaMicrovmProcessHandle && h.endpoint.target.microvmId === microvmId) h.ended(note);

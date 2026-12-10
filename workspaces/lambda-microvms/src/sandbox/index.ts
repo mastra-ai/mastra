@@ -189,7 +189,7 @@ export interface LambdaMicrovmSandboxOptions extends Omit<MastraSandboxOptions, 
   fileTransferTimeoutMs?: number;
   /**
    * How long a VM that AWS reports RUNNING may answer no request before the sandbox ends it as unreachable, in ms. Its
-   * processes end (137) and the next call starts a new VM, rather than every call waiting on it until its lifetime runs
+   * processes end (137, or 143 if sandboxd's terminate hook ends them first) and the next call starts a new VM, rather than every call waiting on it until its lifetime runs
    * out. 5 minutes (`DEFAULT_UNRESPONSIVE_MS`) by default: five times a request's own timeout, and over twice the
    * longest a new VM gets to answer.
    *
@@ -507,7 +507,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
           `Sandbox ${this.id}: ${e.paths.join(', ')} no longer listed as mounted on MicroVM ${vm}; ending it and starting a new one`,
         );
         await this.terminate(vm);
-        // Its handles end now (137): a launch that fails below would otherwise leave them paused, with no record left.
+        // Its handles end now (137, or 143 if the terminate hook got there first): a launch that fails below would otherwise leave them paused, with no record left.
         this.processes.vmEnded(vm, 'it held a volume no longer listed');
         await this.registry.delete(this.id, vm);
         this._endpoint = undefined;
@@ -816,7 +816,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /**
    * The VM answered no request for `unresponsiveTimeoutMs` while AWS reported it RUNNING: end it and the process handles
-   * on it (137). The endpoint then reports it gone, which forgets it here and in the registry, so the next call starts a
+   * on it (137, or 143 if sandboxd's terminate hook ends a process first). The endpoint then reports it gone, which forgets it here and in the registry, so the next call starts a
    * new one. Throws when it could not be ended: it is not forgotten, and the next unanswered request tries again.
    */
   async #endUnresponsive(vm: string, silentMs: number): Promise<void> {
@@ -1126,7 +1126,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     if (!record) return;
     try {
       const found = await this.suspend(record.microvmId);
-      // Already gone: its handles end (137), and it is forgotten. A suspended one keeps them paused for the next start.
+      // Already gone: its handles end (137, or the exit the terminate hook gave), and it is forgotten. A suspended one keeps them paused for the next start.
       if (found === 'TERMINATED' || found === 'TERMINATING') {
         this.processes.vmEnded(record.microvmId, 'the VM had ended when the sandbox stopped');
         await this.registry.delete(this.id, record.microvmId).catch(() => {});
@@ -1150,7 +1150,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /**
    * After a failed suspend, what AWS says the VM is: RUNNING, the sandbox carries on with it and its handles read on;
-   * ended, its handles end (137). Suspended, they stay paused until the next start. A start, stop or destroy meanwhile
+   * ended, its handles end (137, or the exit the terminate hook gave). Suspended, they stay paused until the next start. A start, stop or destroy meanwhile
    * decides instead.
    */
   #settleStopped(vm: string, state: string, endpoint: Endpoint | undefined, generation: number): void {
@@ -1177,7 +1177,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     }
   }
 
-  /** End the VM and forget it. Process handles on it end (137). */
+  /** End the VM and forget it. Process handles on it end: 137, or 143 when sandboxd's terminate hook ends the process first. */
   override async destroy(): Promise<void> {
     this.#lifecycle++;
     await this.#endUnrecorded();
