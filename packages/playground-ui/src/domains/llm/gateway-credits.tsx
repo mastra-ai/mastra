@@ -68,11 +68,19 @@ export function GatewayCreditsRunError() {
   );
 }
 
-/** Reads as a link inside the notice; a native button when the host buys credits in place, like the setup guide's. */
+/**
+ * Reads as a link inside the notice; a native button when the host buys credits in place, like the setup guide's. As
+ * tall as the notice's line (`h-4`), so it doesn't push the text below the warning icon.
+ */
 export function AddGatewayCreditsLink({ credits }: { credits: GatewayCredits }) {
   if (!credits.onAddCredits) {
     return (
-      <Button variant="link" size="sm" render={<a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />}>
+      <Button
+        variant="link"
+        size="sm"
+        className="h-4"
+        render={<a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />}
+      >
         Add credits
       </Button>
     );
@@ -81,7 +89,7 @@ export function AddGatewayCreditsLink({ credits }: { credits: GatewayCredits }) 
     <button
       type="button"
       onClick={credits.onAddCredits}
-      className={cn(buttonVariants({ variant: 'link', size: 'sm' }), 'text-caption')}
+      className={cn(buttonVariants({ variant: 'link', size: 'sm' }), 'h-4')}
     >
       Add credits
     </button>
