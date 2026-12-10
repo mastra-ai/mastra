@@ -253,6 +253,7 @@ import { QueueHealthStorage } from './storage/domains/queue-health/base.js';
 import { SandboxEnvsStorage } from './storage/domains/sandbox-envs/base.js';
 import { SkillOverridesStorage } from './storage/domains/skill-overrides/base.js';
 import { SourceControlStorage } from './storage/domains/source-control/base.js';
+import { UserProfilesStorage } from './storage/domains/user-profiles/base.js';
 import { VoiceSettingsStorage } from './storage/domains/voice-settings/base.js';
 import { WorkItemSplitModeError, WorkItemsStorage } from './storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, Card } from './storage/domains/work-items/base.js';
@@ -278,6 +279,7 @@ import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
+import { createUserDirectory, createUserProfileRecorder } from './user-profiles.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
 import {
   createWorkspaceFactory,
@@ -1184,6 +1186,10 @@ export class MastraFactory {
     const skillOverridesStorage = storage.registerDomain(new SkillOverridesStorage());
     const voiceSettingsStorage = storage.registerDomain(new VoiceSettingsStorage());
     const openRunsStorage = storage.registerDomain(new OpenRunsStorage());
+    // Who signed in, so the people behind sessions and events have names even where
+    // the auth provider can't look them up.
+    const userProfilesStorage = storage.registerDomain(new UserProfilesStorage());
+    const userDirectory = createUserDirectory(userProfilesStorage, auth && isUserProvider(auth) ? auth : undefined);
     // Every app-table domain handle the route builders and integrations need,
     // threaded explicitly (no service locator).
     const domains = {
@@ -1204,7 +1210,7 @@ export class MastraFactory {
       auth: routeAuth,
       audit: auditStorage,
       projects: factoryProjectsStorage,
-      users: auth && isUserProvider(auth) ? auth : undefined,
+      users: userDirectory,
       sinks: integrations,
       agentTenant: requestContext => {
         const user = getFactoryAuthUserFromContext(requestContext);
@@ -2455,6 +2461,7 @@ export class MastraFactory {
                     'factory-sandbox-tools',
                     createFactorySandboxTools(scope, {
                       sessions: sourceControlSessions,
+                      restartSandbox: input => sessionRetirement.restartSessionSandbox(input),
                       resetSandbox: input => sessionRetirement.resetSessionSandbox(input),
                       findSandbox: async ({ sourceControl, orgId, sessionId }) => {
                         const session = await sourceControl.sessions.getBySessionId(sessionId);
@@ -2581,7 +2588,7 @@ export class MastraFactory {
             liveSessions: (liveSessions = liveSessionsTouchingTheFeed(controller, eventBus, sourceControlSessions)),
             announceMove: (scope, move) => announceMove(eventBus, scope, move),
             auth: routeAuth,
-            ...(auth && isUserProvider(auth) ? { users: auth } : {}),
+            users: userDirectory,
             authStorage,
             audit: auditDomain,
             publicOrigin,
@@ -2854,6 +2861,7 @@ export class MastraFactory {
             middleware: [
               ...timing,
               createFactoryAuthGate(auth, authOptions),
+              createUserProfileRecorder(userProfilesStorage),
               createReservedNotificationSourceGuard(),
               boardRunGuard,
               createSessionAccessGuard({

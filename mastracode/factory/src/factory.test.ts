@@ -1119,6 +1119,7 @@ describe('MastraFactory.prepare', () => {
       'skill-overrides',
       'voice-settings',
       'open-runs',
+      'user-profiles',
     ]);
     expect(storage.domainNames().every(name => storage.isDomainReady(name))).toBe(true);
   });
@@ -1972,7 +1973,7 @@ describe('MastraFactory.prepare', () => {
       'factory_list_side_sessions',
       'factory_subscribe_session',
       'factory_unsubscribe_session',
-      'factory_recreate_sandbox',
+      'restart_sandbox',
       'factory_sandbox_port_url',
     ];
 
@@ -1999,7 +2000,7 @@ describe('MastraFactory.prepare', () => {
       for (const name of [...READ_TOOLS, ...MANAGEMENT_TOOLS]) expect(none).not.toHaveProperty(name);
     });
 
-    it('offers a session its own sandbox recreate only on Platform sandboxes', async () => {
+    it('offers a session its own sandbox restart only on Platform sandboxes', async () => {
       class Sandbox extends FactorySandbox {
         constructor(readonly provider: string) {
           super();
@@ -2020,11 +2021,11 @@ describe('MastraFactory.prepare', () => {
         return extraTools({ requestContext: sessionContext(false) });
       };
 
-      expect(await toolsWith('platform')).toHaveProperty('factory_recreate_sandbox');
+      expect(await toolsWith('platform')).toHaveProperty('restart_sandbox');
       expect(await toolsWith('platform')).toHaveProperty('factory_sandbox_port_url');
-      expect(await toolsWith('e2b')).not.toHaveProperty('factory_recreate_sandbox');
-      expect(await toolsWith('local')).not.toHaveProperty('factory_recreate_sandbox');
-      expect(await toolsWith(undefined)).not.toHaveProperty('factory_recreate_sandbox');
+      expect(await toolsWith('e2b')).not.toHaveProperty('restart_sandbox');
+      expect(await toolsWith('local')).not.toHaveProperty('restart_sandbox');
+      expect(await toolsWith(undefined)).not.toHaveProperty('restart_sandbox');
     });
 
     async function reviewFactory(
@@ -2821,11 +2822,11 @@ describe('MastraFactory.prepare', () => {
     expect(json).toHaveBeenCalledWith({ authEnabled: false, authenticated: false }, 404);
   });
 
-  it('installs the auth gate, session access guard and tenant credential primer when auth is configured', async () => {
+  it('installs the auth gate, profile recorder, session access guard and tenant credential primer when auth is configured', async () => {
     // Both modes mount the custom-providers primer and the SPA static
     // middleware is environment-dependent (present when ui/dist exists), so
-    // assert the delta: the gate, the session access guard and the credential
-    // primer replace the open mode's interactive marker (the gate marks
+    // assert the delta: the gate, the profile recorder, the session access guard
+    // and the credential primer replace the open mode's interactive marker (the gate marks
     // signed-in requests itself).
     const openConfig = await prepareFactory({ storage: fakeStorage(), auth: null });
     const openMiddleware = (openConfig.buildServerConfig as () => { middleware?: unknown[] })().middleware ?? [];
@@ -2834,7 +2835,7 @@ describe('MastraFactory.prepare', () => {
 
     const gatedConfig = await prepareFactory({ storage: fakeStorage(), auth: fakeProvider() });
     const gatedMiddleware = (gatedConfig.buildServerConfig as () => { middleware?: unknown[] })().middleware ?? [];
-    expect(gatedMiddleware).toHaveLength(openMiddleware.length + 2);
+    expect(gatedMiddleware).toHaveLength(openMiddleware.length + 3);
   });
 
   it('passes the resolved auth provider to both server.auth and studio.auth', async () => {

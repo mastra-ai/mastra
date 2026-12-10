@@ -21980,16 +21980,16 @@
       },
       "tencent/Hy4": {
         "cost": {
-          "input": 0.7089,
-          "output": 2.12585,
-          "cache_read": 0.0357
+          "input": 0.834,
+          "output": 2.501,
+          "cache_read": 0.042
         }
       },
       "tencent/Hy4-flash": {
         "cost": {
-          "input": 0.0595,
-          "output": 0.23885,
-          "cache_read": 0.00255
+          "input": 0.07,
+          "output": 0.281,
+          "cache_read": 0.003
         }
       },
       "thinkingmachines/Inkling-2-Mini": {
@@ -24923,8 +24923,8 @@
       },
       "kimi-k2.6": {
         "cost": {
-          "input": 0.65076,
-          "output": 3.2538
+          "input": 0.6528,
+          "output": 3.263999
         }
       },
       "kimi-k2.7-code": {
@@ -25076,9 +25076,9 @@
       },
       "minimax-m3.1-flash": {
         "cost": {
-          "input": 0.15,
-          "output": 0.6,
-          "cache_read": 0.015
+          "input": 0.075,
+          "output": 0.3,
+          "cache_read": 0.0075
         }
       },
       "minimax-m4": {
@@ -25104,8 +25104,8 @@
       },
       "ministral-3-14b-instruct-2512": {
         "cost": {
-          "input": 0.32538,
-          "output": 0.43384
+          "input": 0.3264,
+          "output": 0.4352
         }
       },
       "ministral-3b-2512": {
@@ -25403,8 +25403,8 @@
       },
       "qwen3-coder-next": {
         "cost": {
-          "input": 0.16269,
-          "output": 0.86768
+          "input": 0.1632,
+          "output": 0.8704
         }
       },
       "qwen3-max": {
@@ -26320,7 +26320,7 @@
           "tiers": [
             {
               "input": 2,
-              "output": 6,
+              "output": 7.2,
               "cache_read": 2,
               "tier": {
                 "type": "context",
@@ -26330,7 +26330,7 @@
           ],
           "context_over_200k": {
             "input": 2,
-            "output": 6,
+            "output": 7.2,
             "cache_read": 2
           }
         }
@@ -32283,9 +32283,9 @@
       },
       "deepseek-ai/DeepSeek-V4-Pro": {
         "cost": {
-          "input": 0.89,
-          "output": 1.5069,
-          "cache_read": 0.2
+          "input": 0.75726,
+          "output": 1.5781,
+          "cache_read": 0.21
         }
       },
       "deepseek-ai/DeepSeek-V4-Pro-0813": {
@@ -32297,9 +32297,9 @@
       },
       "deepseek-ai/DeepSeek-V4.1-Flash": {
         "cost": {
-          "input": 0.05,
-          "output": 0.48,
-          "cache_read": 0.018
+          "input": 0.0019,
+          "output": 0.5,
+          "cache_read": 0.0019
         }
       },
       "deepseek-ai/DeepSeek-V4.1-Flash-1017": {
@@ -32342,9 +32342,9 @@
       },
       "google/gemma-4-26B-A4B-it": {
         "cost": {
-          "input": 0.06164,
-          "output": 0.2668,
-          "cache_read": 0.03588
+          "input": 0.09,
+          "output": 0.27,
+          "cache_read": 0.049
         }
       },
       "google/gemma-4-31B-it": {
@@ -32549,9 +32549,9 @@
       },
       "tencent/Hy4": {
         "cost": {
-          "input": 0.7089,
-          "output": 2.12585,
-          "cache_read": 0.0357
+          "input": 0.834,
+          "output": 2.501,
+          "cache_read": 0.042
         }
       },
       "tencent/Hy4-flash": {
@@ -35455,13 +35455,6 @@
           "cache_read": 0.3429
         }
       },
-      "hy3": {
-        "cost": {
-          "input": 0.1543,
-          "output": 0.6286,
-          "cache_read": 0.0154
-        }
-      },
       "hy4": {
         "cost": {
           "input": 0.3429,
@@ -35474,13 +35467,6 @@
           "input": 0.07142857,
           "output": 0.28571429,
           "cache_read": 0.00428571
-        }
-      },
-      "inkling-2-mini-uncensored": {
-        "cost": {
-          "input": 0.1429,
-          "output": 0.7143,
-          "cache_read": 0.0286
         }
       },
       "kimi-k2-6": {
@@ -36096,9 +36082,9 @@
       },
       "deepseek/deepseek-v4-flash-0731": {
         "cost": {
-          "input": 0.0458,
-          "output": 0.27,
-          "cache_read": 0.035
+          "input": 0.06,
+          "output": 0.18,
+          "cache_read": 0.015
         }
       },
       "deepseek/deepseek-v4-flash-vision-exp": {
@@ -36110,16 +36096,16 @@
       },
       "deepseek/deepseek-v4-pro": {
         "cost": {
-          "input": 0.8688,
-          "output": 1.5217,
-          "cache_read": 0.2
+          "input": 0.74712,
+          "output": 1.5075,
+          "cache_read": 0.21
         }
       },
       "deepseek/deepseek-v4-pro-0813": {
         "cost": {
-          "input": 0.2007,
+          "input": 0.1294,
           "output": 4.4,
-          "cache_read": 0.2
+          "cache_read": 0.13
         }
       },
       "deepseek/deepseek-v4.1-flash": {
@@ -36850,9 +36836,9 @@
       },
       "minimax/minimax-m3.1-flash": {
         "cost": {
-          "input": 0.1875,
-          "output": 0.75,
-          "cache_read": 0.01875
+          "input": 0.15,
+          "output": 0.6,
+          "cache_read": 0.015
         }
       },
       "minimax/minimax-m4": {
@@ -38920,16 +38906,16 @@
       },
       "~deepseek/deepseek-pro-latest": {
         "cost": {
-          "input": 0.2007,
+          "input": 0.1294,
           "output": 4.4,
-          "cache_read": 0.2
+          "cache_read": 0.13
         }
       },
       "~deepseek/deepseek-v4-flash-latest": {
         "cost": {
-          "input": 0.0458,
-          "output": 0.27,
-          "cache_read": 0.035
+          "input": 0.06,
+          "output": 0.18,
+          "cache_read": 0.015
         }
       },
       "~google/gemini-carbon-latest": {
@@ -40376,9 +40362,9 @@
       },
       "deepseek-v4.1-flash-1017": {
         "cost": {
-          "input": 0.0776,
-          "output": 0.58685,
-          "cache_read": 0.005335
+          "input": 0.04365,
+          "output": 0.2619,
+          "cache_read": 0.00291
         }
       },
       "deepseek-v4.1-flash-1017-ultrafast": {
@@ -40404,9 +40390,9 @@
       },
       "deepseek-v4.1-flash-latest": {
         "cost": {
-          "input": 0.0776,
-          "output": 0.58685,
-          "cache_read": 0.005335
+          "input": 0.04365,
+          "output": 0.2619,
+          "cache_read": 0.00291
         }
       },
       "deepseek-v4.1-flash-uncensored": {
@@ -40575,9 +40561,9 @@
       },
       "gemma-4-26b-a4b-it": {
         "cost": {
-          "input": 0.06499,
-          "output": 0.2813,
-          "cache_read": 0.0097
+          "input": 0.0873,
+          "output": 0.2619,
+          "cache_read": 0.013095
         }
       },
       "gemma-4-31b-it": {
@@ -40693,9 +40679,9 @@
       },
       "glm-5.2": {
         "cost": {
-          "input": 0.582,
-          "output": 1.94,
-          "cache_read": 0.0873,
+          "input": 0.605,
+          "output": 2.123,
+          "cache_read": 0.154,
           "cache_write": 0
         }
       },
@@ -40722,9 +40708,9 @@
       },
       "glm-5.3-flash": {
         "cost": {
-          "input": 0.07,
-          "output": 0.245,
-          "cache_read": 0.014
+          "input": 0.08,
+          "output": 0.2,
+          "cache_read": 0.01
         }
       },
       "glm-5.3-flash-cybersecurity": {
@@ -41043,7 +41029,7 @@
       "gpt-oss-120b": {
         "cost": {
           "input": 0.0291,
-          "output": 0.1455,
+          "output": 0.1649,
           "cache_read": 0.004365
         }
       },
@@ -41376,7 +41362,7 @@
         "cost": {
           "input": 0.1358,
           "output": 0.2716,
-          "cache_read": 0.003589
+          "cache_read": 0.002813
         }
       },
       "mimo-v2.6-pro": {
@@ -41815,9 +41801,9 @@
       },
       "qwen4-35b-a3b": {
         "cost": {
-          "input": 0.05,
-          "output": 0.3,
-          "cache_read": 0.005
+          "input": 0.0388,
+          "output": 0.291,
+          "cache_read": 0.00485
         }
       },
       "qwen4-max": {
@@ -43268,8 +43254,8 @@
       },
       "consensusprotocol/glm-5.3-flash": {
         "cost": {
-          "input": 0.1,
-          "output": 0.25,
+          "input": 0.08,
+          "output": 0.2,
           "cache_read": 0.01
         }
       },
@@ -43606,57 +43592,57 @@
       },
       "flexai/deepseek-v4-flash": {
         "cost": {
-          "input": 0.1261,
-          "output": 0.2522,
-          "cache_read": 0.018915
+          "input": 0.0776,
+          "output": 0.2619,
+          "cache_read": 0.01164
         }
       },
       "flexai/deepseek-v4-flash-0731": {
         "cost": {
-          "input": 0.1261,
-          "output": 0.2522,
-          "cache_read": 0.018915
+          "input": 0.0776,
+          "output": 0.2619,
+          "cache_read": 0.01164
         }
       },
       "flexai/deepseek-v4.1-flash-1017": {
         "cost": {
-          "input": 0.0776,
-          "output": 0.58685,
-          "cache_read": 0.005335
+          "input": 0.04365,
+          "output": 0.2619,
+          "cache_read": 0.00291
         }
       },
       "flexai/deepseek-v4.1-flash-latest": {
         "cost": {
-          "input": 0.0776,
-          "output": 0.58685,
-          "cache_read": 0.005335
+          "input": 0.04365,
+          "output": 0.2619,
+          "cache_read": 0.00291
         }
       },
       "flexai/gemma-4-26b-a4b-it": {
         "cost": {
-          "input": 0.06499,
-          "output": 0.2813,
-          "cache_read": 0.0097
+          "input": 0.0873,
+          "output": 0.2619,
+          "cache_read": 0.013095
         }
       },
       "flexai/glm-5.2": {
         "cost": {
-          "input": 0.582,
-          "output": 1.94,
-          "cache_read": 0.0873
+          "input": 0.679,
+          "output": 2.134,
+          "cache_read": 0.10185
         }
       },
       "flexai/glm-5.3-flash": {
         "cost": {
-          "input": 0.08536,
+          "input": 0.097,
           "output": 0.2425,
-          "cache_read": 0.012804
+          "cache_read": 0.01455
         }
       },
       "flexai/gpt-oss-120b": {
         "cost": {
           "input": 0.0291,
-          "output": 0.1455,
+          "output": 0.1649,
           "cache_read": 0.004365
         }
       },
@@ -43664,21 +43650,21 @@
         "cost": {
           "input": 0.1358,
           "output": 0.2716,
-          "cache_read": 0.003589
+          "cache_read": 0.002813
         }
       },
       "flexai/minimax-m3.1-flash": {
         "cost": {
-          "input": 0.1455,
-          "output": 0.582,
+          "input": 0.13095,
+          "output": 0.5238,
           "cache_read": 0.01455
         }
       },
       "flexai/qwen4-35b-a3b": {
         "cost": {
-          "input": 0.0582,
-          "output": 0.3492,
-          "cache_read": 0.00291
+          "input": 0.0388,
+          "output": 0.291,
+          "cache_read": 0.00485
         }
       },
       "google-ai-studio/gemini-3-flash-preview": {
@@ -45170,13 +45156,6 @@
         "cost": {
           "input": 0.36,
           "output": 0.87
-        }
-      },
-      "tencent/deepseek-v4-flash-0731": {
-        "cost": {
-          "input": 0.15,
-          "output": 0.6,
-          "cache_read": 0.003
         }
       },
       "tencent/deepseek-v4-pro": {
@@ -47426,16 +47405,16 @@
       },
       "google/gemini-4-argon": {
         "cost": {
-          "input": 2,
-          "output": 10,
-          "cache_read": 0.1
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2
         }
       },
       "google/gemini-4-carbon": {
         "cost": {
-          "input": 2,
-          "output": 10,
-          "cache_read": 0.1
+          "input": 4,
+          "output": 20,
+          "cache_read": 0.2
         }
       },
       "google/gemini-4-hydrogen": {
@@ -51123,6 +51102,13 @@
           "cache_read": 4.998
         }
       },
+      "baidu/ernie-5.5-flash-preview": {
+        "cost": {
+          "input": 0.32,
+          "output": 1.3,
+          "cache_read": 0.032
+        }
+      },
       "baidu/ernie-light-dt-1.0-intl": {
         "cost": {
           "input": 1.3,
@@ -51193,6 +51179,13 @@
           "input": 2.5,
           "output": 10,
           "cache_read": 1.25
+        }
+      },
+      "creekside/qwen4-35b-a3b-uncensored": {
+        "cost": {
+          "input": 0.099,
+          "output": 0.594,
+          "cache_read": 0.0099
         }
       },
       "deepseek-ai/DeepSeek-R1-0528": {
@@ -52235,6 +52228,13 @@
           "input": 0.1,
           "output": 0.5,
           "cache_read": 0.004
+        }
+      },
+      "meta/muse-ember-1.1": {
+        "cost": {
+          "input": 0.07,
+          "output": 0.35,
+          "cache_read": 0.002
         }
       },
       "meta/muse-glimmer-30b": {
@@ -54123,6 +54123,13 @@
           "input": 0.0375,
           "output": 0.15,
           "cache_read": 0.0075
+        }
+      },
+      "thinkingmachines/inkling-2-small": {
+        "cost": {
+          "input": 0.15,
+          "output": 0.5,
+          "cache_read": 0.03
         }
       },
       "thinkingmachines/inkling:thinking": {
@@ -57088,18 +57095,18 @@
     "models": {
       "anthropic/claude-haiku-5.5": {
         "cost": {
-          "input": 0.13,
-          "output": 0.65,
-          "cache_read": 0.013,
-          "cache_write": 0.1625
+          "input": 0.117,
+          "output": 0.585,
+          "cache_read": 0.0117,
+          "cache_write": 0.14625
         }
       },
       "anthropic/claude-sonnet-5.5": {
         "cost": {
-          "input": 2.34,
-          "output": 11.7,
-          "cache_read": 0.117,
-          "cache_write": 2.925
+          "input": 2.6,
+          "output": 13,
+          "cache_read": 0.13,
+          "cache_write": 3.25
         }
       },
       "deepseek/deepseek-v4-flash": {
@@ -60126,6 +60133,13 @@
           "cache_read": 0
         }
       },
+      "flint-v1.1-free": {
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cache_read": 0
+        }
+      },
       "gemini-3-flash": {
         "cost": {
           "input": 0.5,
@@ -62200,9 +62214,9 @@
       },
       "deepseek/deepseek-v4-flash-0731": {
         "cost": {
-          "input": 0.0458,
-          "output": 0.27,
-          "cache_read": 0.035
+          "input": 0.06,
+          "output": 0.18,
+          "cache_read": 0.015
         }
       },
       "deepseek/deepseek-v4-flash-vision-exp": {
@@ -62214,16 +62228,16 @@
       },
       "deepseek/deepseek-v4-pro": {
         "cost": {
-          "input": 0.8688,
-          "output": 1.5217,
-          "cache_read": 0.2
+          "input": 0.74712,
+          "output": 1.5075,
+          "cache_read": 0.21
         }
       },
       "deepseek/deepseek-v4-pro-0813": {
         "cost": {
-          "input": 0.1805,
+          "input": 0.1294,
           "output": 4.4,
-          "cache_read": 0.18
+          "cache_read": 0.13
         }
       },
       "deepseek/deepseek-v4.1-flash": {
@@ -64245,9 +64259,9 @@
       },
       "qwen/qwen3.6-35b-a3b": {
         "cost": {
-          "input": 0.116,
-          "output": 0.867,
-          "cache_read": 0.104
+          "input": 0.12,
+          "output": 0.9,
+          "cache_read": 0.108
         }
       },
       "qwen/qwen3.6-flash": {
@@ -65074,9 +65088,9 @@
       },
       "~deepseek/deepseek-pro-latest": {
         "cost": {
-          "input": 0.1805,
+          "input": 0.1294,
           "output": 4.4,
-          "cache_read": 0.18
+          "cache_read": 0.13
         }
       },
       "~deepseek/deepseek-v4-flash-latest": {
@@ -74117,48 +74131,48 @@
     "models": {
       "claude-fable-5": {
         "cost": {
-          "input": 8.24,
-          "output": 41.2,
-          "cache_read": 0.824,
-          "cache_write": 10.3
+          "input": 5.15,
+          "output": 25.75,
+          "cache_read": 0.515,
+          "cache_write": 6.4375
         }
       },
       "claude-fable-5-1": {
         "cost": {
-          "input": 8.24,
-          "output": 41.2,
-          "cache_read": 0.206,
-          "cache_write": 10.3
+          "input": 5.15,
+          "output": 25.75,
+          "cache_read": 0.12875,
+          "cache_write": 6.4375
         }
       },
       "claude-fable-5-2": {
         "cost": {
-          "input": 6.592,
-          "output": 32.96,
-          "cache_read": 0.1648,
-          "cache_write": 8.24
+          "input": 4.12,
+          "output": 20.6,
+          "cache_read": 0.103,
+          "cache_write": 5.15
         }
       },
       "claude-haiku-4-5": {
         "cost": {
-          "input": 0.824,
-          "output": 4.12,
-          "cache_read": 0.0824,
-          "cache_write": 1.03
+          "input": 0.6695,
+          "output": 3.3475,
+          "cache_read": 0.06695,
+          "cache_write": 0.836875
         }
       },
       "claude-haiku-5-5": {
         "cost": {
-          "input": 0.0824,
-          "output": 0.412,
-          "cache_read": 0.00824,
-          "cache_write": 0.103,
+          "input": 0.07725,
+          "output": 0.38625,
+          "cache_read": 0.007725,
+          "cache_write": 0.0965625,
           "tiers": [
             {
-              "input": 0.412,
-              "output": 2.06,
-              "cache_read": 0.0412,
-              "cache_write": 0.515,
+              "input": 0.38625,
+              "output": 1.93125,
+              "cache_read": 0.038625,
+              "cache_write": 0.4828125,
               "tier": {
                 "type": "context",
                 "size": 100000
@@ -74169,58 +74183,58 @@
       },
       "claude-opus-4-7": {
         "cost": {
-          "input": 4.12,
-          "output": 20.6,
-          "cache_read": 0.412,
-          "cache_write": 5.15
+          "input": 3.3475,
+          "output": 16.7375,
+          "cache_read": 0.33475,
+          "cache_write": 4.184375
         }
       },
       "claude-opus-4-8": {
         "cost": {
-          "input": 4.12,
-          "output": 20.6,
-          "cache_read": 0.412,
-          "cache_write": 5.15
+          "input": 3.3475,
+          "output": 16.7375,
+          "cache_read": 0.33475,
+          "cache_write": 4.184375
         }
       },
       "claude-opus-5": {
         "cost": {
-          "input": 4.12,
-          "output": 20.6,
-          "cache_read": 0.412,
-          "cache_write": 5.15
+          "input": 3.8625,
+          "output": 19.3125,
+          "cache_read": 0.38625,
+          "cache_write": 4.828125
         }
       },
       "claude-opus-5-5": {
         "cost": {
-          "input": 3.296,
-          "output": 16.48,
-          "cache_read": 0.1648,
-          "cache_write": 4.12
+          "input": 2.678,
+          "output": 13.39,
+          "cache_read": 0.1339,
+          "cache_write": 3.3475
         }
       },
       "claude-sonnet-4-6": {
         "cost": {
-          "input": 2.472,
-          "output": 12.36,
-          "cache_read": 0.2472,
-          "cache_write": 3.09
+          "input": 1.545,
+          "output": 7.725,
+          "cache_read": 0.1545,
+          "cache_write": 1.93125
         }
       },
       "claude-sonnet-5": {
         "cost": {
-          "input": 1.648,
-          "output": 8.24,
-          "cache_read": 0.1648,
-          "cache_write": 2.06
+          "input": 1.545,
+          "output": 7.725,
+          "cache_read": 0.1545,
+          "cache_write": 1.93125
         }
       },
       "claude-sonnet-5-5": {
         "cost": {
-          "input": 1.648,
-          "output": 8.24,
-          "cache_read": 0.0824,
-          "cache_write": 2.06
+          "input": 1.03,
+          "output": 5.15,
+          "cache_read": 0.0515,
+          "cache_write": 1.2875
         }
       },
       "deepseek-v3.2-tee": {

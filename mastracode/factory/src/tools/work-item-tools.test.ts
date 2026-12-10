@@ -472,7 +472,7 @@ describe('approval', () => {
         'factory_start_session',
         'factory_answer_approval',
         'factory_switch_session_model',
-        'factory_recreate_sandbox',
+        'restart_sandbox',
         'factory_sandbox_port_url',
         'factory_list_side_sessions',
         'factory_subscribe_session',
