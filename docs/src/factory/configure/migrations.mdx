@@ -155,7 +155,7 @@ During `prepare()`, Factory reads the journal and logs one line when a migration
 [factory] storage migrations not finished: 0004_work_phase_outcomes (pending), 0005_review_outcomes (pending). Run factory.migrate() to apply them.
 ```
 
-Startup never applies migrations and doesn't wait for them. If Factory can't read the migration state, it logs `[factory] storage migrations could not be checked` and continues starting. Startup doesn't create the journal, so a database that has never run the migrate command lists every migration as `pending`. A project created after the last run is also listed as `pending` until the next run, even though its first load stores current boards. That run records it as `done` without changing its boards.
+Startup never applies migrations and doesn't wait for them. If Factory can't read the migration state, it logs `[factory] storage migrations could not be checked` and continues starting. Startup doesn't create the journal, so a database that has never run the migrate command lists every migration as `pending`. A project created after the last run is also listed as `pending` until the next run, even though its first load stores current boards. That run records it as `done` and leaves its boards unchanged. If nothing has read the project's intake rules yet, the run gives it the current default rules, as its first read would.
 
 ## Related
 

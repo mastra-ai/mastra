@@ -1385,7 +1385,8 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
  * The body of `StoredBoardsStorage.#ensureIntakeRoutes` on a caller's transaction: takes the
  * project's route lock (inserting the lock row if it has none), applies each pending stored-route
  * migration, and adds each default the lock row doesn't list. Inserting a lock row a racing writer
- * also inserted fails on the unique index; the caller retries.
+ * also inserted fails on the unique index, which aborts a Postgres transaction: the caller retries
+ * its whole transaction from fresh reads, never just this call.
  */
 export async function ensureIntakeRoutesWith(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<void> {
   if (await ops.findOne(INTAKE_ROUTE_LOCKS, scopeWhere(scope))) await lockIntakeRoutes(ops, scope);

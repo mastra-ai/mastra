@@ -51,6 +51,8 @@ type RouteState =
 interface ProjectSetup {
   org: string;
   routes: RouteState;
+  /** Stores no boards yet: its first load seeds them. */
+  boardless?: boolean;
 }
 
 function whereOf(scope: StoredBoardScope) {
@@ -85,7 +87,7 @@ async function seedProjects(seed: FactoryStorageTestSeed, setups: Record<string,
     const project = await seed.projects.create({ orgId: setup.org, userId: 'user-1', input: { name } });
     const scope = { orgId: setup.org, factoryProjectId: project.id };
     const where = whereOf(scope);
-    await seed.boards.seedBoards(scope, [boardDefinitionOf(workBoard)]);
+    if (!setup.boardless) await seed.boards.seedBoards(scope, [boardDefinitionOf(workBoard)]);
     projects[name] = scope;
     if (setup.routes === 'new') continue;
     if (setup.routes === 'unlocked') {
@@ -301,31 +303,53 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     expect(await stored(seed.storage, unread!)).toEqual(after);
   });
 
-  it("updates a project's routes once when a read and the runner reach it together", async () => {
-    const reference = await (await createSharedFactoryDatabaseForTests()).connect('race-reference');
-    const { project: referenceProject } = await seedProjects(reference, {
-      project: { org: 'org-a', routes: 'joining' },
-    });
-    await readLikeAProcess(reference, referenceProject!);
-    const expected = await stored(reference.storage, referenceProject!);
+  // `unlocked` has both insert the project's first lock row: the loser's transaction aborts and retries.
+  // One test per fixture, so each test's stores close before the next opens theirs.
+  it.each(['joining', 'unlocked'] as const)(
+    "updates a project's routes once when a read and the runner reach it together (%s)",
+    async routes => {
+      const reference = await (await createSharedFactoryDatabaseForTests()).connect(`race-reference-${routes}`);
+      const { project: referenceProject } = await seedProjects(reference, { project: { org: 'org-a', routes } });
+      await readLikeAProcess(reference, referenceProject!);
+      const expected = await stored(reference.storage, referenceProject!);
 
-    for (let round = 0; round < 3; round++) {
-      const database = await createSharedFactoryDatabaseForTests();
-      const runner = await database.connect(`race-runner-${round}`);
-      const reader = await database.connect(`race-reader-${round}`);
-      const { project } = await seedProjects(runner, { project: { org: 'org-a', routes: 'joining' } });
+      for (let round = 0; round < 3; round++) {
+        const database = await createSharedFactoryDatabaseForTests();
+        const runner = await database.connect(`race-runner-${routes}-${round}`);
+        const reader = await database.connect(`race-reader-${routes}-${round}`);
+        const { project } = await seedProjects(runner, { project: { org: 'org-a', routes } });
 
-      const [report] = await Promise.all([apply(runner.storage), reader.boards.listIntakeRoutes(project!)]);
+        const [report] = await Promise.all([apply(runner.storage), reader.boards.listIntakeRoutes(project!)]);
 
-      expect(report).toMatchObject({ outcome: 'finished', complete: true });
-      const after = await stored(runner.storage, project!);
-      expect(after, `round ${round}`).toEqual(expected);
-      // Each key and default once, the linked rule added once, the retirement logged once.
-      const lock = after.lock[0] as { route_migrations: string[]; seeded_defaults: string[] };
-      expect(lock.route_migrations).toEqual(ROUTE_KEYS);
-      expect(new Set(lock.seeded_defaults).size).toBe(lock.seeded_defaults.length);
-      expect(after.routes.filter(route => route.name === LINKED_PULL_REQUEST_ROUTE.name)).toHaveLength(1);
-      expect(after.decisions).toHaveLength(1);
+        expect(report).toMatchObject({ outcome: 'finished', complete: true });
+        const after = await stored(runner.storage, project!);
+        expect(after, `${routes} round ${round}`).toEqual(expected);
+        // Each key and default once, the linked rule added once, the retirement logged once.
+        expect(after.lock).toHaveLength(1);
+        const lock = after.lock[0] as { route_migrations: string[]; seeded_defaults: string[] };
+        expect(lock.route_migrations).toEqual(ROUTE_KEYS);
+        expect(new Set(lock.seeded_defaults).size).toBe(lock.seeded_defaults.length);
+        expect(after.routes.filter(route => route.name === LINKED_PULL_REQUEST_ROUTE.name)).toHaveLength(1);
+        expect(after.decisions).toHaveLength(routes === 'joining' ? 1 : 0);
+      }
+    },
+  );
+
+  it('leaves a project that stores no boards yet as its first load would, when the runner reaches it first', async () => {
+    for (const routes of ['new', 'unlocked'] as const) {
+      const reference = await (await createSharedFactoryDatabaseForTests()).connect(`boardless-reference-${routes}`);
+      const { project: referenceProject } = await seedProjects(reference, {
+        project: { org: 'org-a', routes, boardless: true },
+      });
+      await readLikeAProcess(reference, referenceProject!);
+      const expected = await stored(reference.storage, referenceProject!);
+
+      const seed = await (await createSharedFactoryDatabaseForTests()).connect(`boardless-${routes}`);
+      const { project } = await seedProjects(seed, { project: { org: 'org-a', routes, boardless: true } });
+      expect(await apply(seed.storage)).toMatchObject({ outcome: 'finished', complete: true });
+      await readLikeAProcess(seed, project!);
+
+      expect(await stored(seed.storage, project!), routes).toEqual(expected);
     }
   });
 
@@ -445,7 +469,13 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
 
         const run = apply(runner.storage, { migrations: late });
         try {
-          await sawDue.promise;
+          // A run that ends without reaching the check fails here instead of waiting out the timeout.
+          await Promise.race([
+            sawDue.promise,
+            run.then(report => {
+              throw new Error(`The run ended before its batch checked the project: ${JSON.stringify(report)}`);
+            }),
+          ]);
           await reader.boards.listIntakeRoutes(project!);
         } finally {
           resume.resolve();
