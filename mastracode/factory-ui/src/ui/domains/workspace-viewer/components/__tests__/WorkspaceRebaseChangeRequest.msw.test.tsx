@@ -2,11 +2,12 @@ import { Toaster } from '@mastra/playground-ui/components/Toaster';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import type { FactoryUserSession } from '@internal/factory-contract';
+import { CHANGE_REQUEST_REFRESH_MS } from '../../../workspaces/hooks/useSessionChangeRequest';
 import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
 
 const SESSION_ID = 'session-gitlab-1';
@@ -65,6 +66,9 @@ function installHandlers({
 } = {}) {
   const counts = { changeRequest: 0, rebase: 0 };
   let behind = needsRebase;
+  const fallBehind = () => {
+    behind = true;
+  };
   server.use(
     http.get(`${TEST_BASE_URL}/web/workspace/changes`, () =>
       HttpResponse.json({ workspacePath: WORKSPACE, available: true, additions: 0, deletions: 0, changes: [] }),
@@ -81,7 +85,7 @@ function installHandlers({
       return response;
     }),
   );
-  return counts;
+  return Object.assign(counts, { fallBehind });
 }
 
 function renderPanel() {
@@ -102,6 +106,10 @@ async function confirmRebase() {
 }
 
 describe('Rebasing a merge request from the workspace panel', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('rebases a merge request that fell behind and stops offering it afterwards', async () => {
     const counts = installHandlers();
     const { client } = renderPanel();
@@ -121,6 +129,20 @@ describe('Rebasing a merge request from the workspace panel', () => {
 
     await waitFor(() => expect(counts.changeRequest).toBe(1));
     expect(screen.queryByRole('button', { name: 'Rebase merge request' })).toBeNull();
+  });
+
+  it('starts offering the rebase when the merge request falls behind while the panel stays open', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'], shouldAdvanceTime: true });
+    const counts = installHandlers({ needsRebase: false });
+    renderPanel();
+    await waitFor(() => expect(counts.changeRequest).toBe(1));
+    expect(screen.queryByRole('button', { name: 'Rebase merge request' })).toBeNull();
+
+    // Someone merges into main; nothing in the session changes.
+    counts.fallBehind();
+    await vi.advanceTimersByTimeAsync(CHANGE_REQUEST_REFRESH_MS);
+
+    await screen.findByRole('button', { name: 'Rebase merge request' });
   });
 
   it('offers nothing to a viewer the server does not let rebase', async () => {

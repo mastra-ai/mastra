@@ -6,6 +6,9 @@ import { queryKeys } from '../../../../api/keys';
 import { invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
 import { getSessionChangeRequest, rebaseSessionChangeRequest } from '../services/user-sessions';
 
+/** How often an open panel asks the code host again: a change request falls behind without the session doing anything. */
+export const CHANGE_REQUEST_REFRESH_MS = 60_000;
+
 /** The change request the session opened, read from its code host. Reads nothing until `enabled`. */
 export function useSessionChangeRequest(sessionId: string | undefined, { enabled }: { enabled: boolean }) {
   const { baseUrl } = useApiConfig();
@@ -13,6 +16,7 @@ export function useSessionChangeRequest(sessionId: string | undefined, { enabled
     queryKey: queryKeys.sessionChangeRequest(sessionId),
     queryFn: sessionId && enabled ? () => getSessionChangeRequest(baseUrl, sessionId) : skipToken,
     staleTime: 30_000,
+    refetchInterval: CHANGE_REQUEST_REFRESH_MS,
   });
 }
 
