@@ -109,6 +109,68 @@ const approvalChunk = {
   payload: { toolCallId: 'call-1', toolName: 'edit_file', args: {} },
 };
 
+describe('an approval replayed from a run another process holds, answered on that process', () => {
+  it('offers it again when the answer rolls back before its run starts', async () => {
+    const { agent, session, events } = await setup();
+    let listed = true;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(
+      async () => (listed ? storedApproval : { runs: [] }) as never,
+    );
+    const approve = vi.spyOn(session, 'approveToolCall').mockResolvedValue(undefined as never);
+    const offers = () => events.filter(event => event.type === 'tool_approval_required').length;
+
+    const replaying = replay(session, approvalChunk);
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
+
+    // The holding process claims the run to resume it: storage stops listing the call.
+    listed = false;
+    await vi.waitFor(() => expect(session.approval.list()).toEqual([]), { timeout: 5_000 });
+    await replaying;
+    expect(session.displayState.get().pendingApprovals.has('call-1')).toBe(false);
+
+    // Preparing the resume failed and the claim rolled back: the call is parked again.
+    listed = true;
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1', runId: 'run-a' })).toBe(true), {
+      timeout: 5_000,
+    });
+    expect(offers()).toBe(2);
+    expect(session.displayState.get().pendingApprovals.has('call-1')).toBe(true);
+
+    expect(session.respondToToolApproval({ toolCallId: 'call-1', decision: 'approve' })).toEqual({ accepted: true });
+    await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+    expect(approve.mock.calls[0]![0]).toMatchObject({ toolCallId: 'call-1', runId: 'run-a', threadId: 'thread-a' });
+  });
+
+  it("leaves another thread's pending card with the same call id", async () => {
+    const { agent, session } = await setup();
+    let listed = true;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(
+      async () => (listed ? storedApproval : { runs: [] }) as never,
+    );
+
+    const replaying = replay(session, approvalChunk);
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
+
+    // Thread B parks a call with the same id; its card replaces thread A's under that id.
+    void session.approval.arm({ toolName: 'edit_file', toolCallId: 'call-1', threadId: 'thread-b', runId: 'run-b' });
+    session.emit({
+      type: 'tool_approval_required',
+      threadId: 'thread-b',
+      toolCallId: 'call-1',
+      toolName: 'edit_file',
+      args: {},
+    });
+
+    listed = false;
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1', runId: 'run-a' })).toBe(false), {
+      timeout: 5_000,
+    });
+    await replaying;
+    expect(session.approval.isArmed({ toolCallId: 'call-1', runId: 'run-b' })).toBe(true);
+    expect(session.displayState.get().pendingApprovals.has('call-1')).toBe(true);
+  });
+});
+
 describe('a failed answer to an approval replayed from a run another process holds', () => {
   it('does not tear down the thread the session switched to while checking storage', async () => {
     const { agent, session, events } = await setup();

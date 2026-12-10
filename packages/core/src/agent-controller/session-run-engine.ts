@@ -1,3 +1,4 @@
+import { AGENT_RESUME_CLAIM_STALE_MS } from '../agent';
 import type { Agent } from '../agent';
 import type { SpanChunk } from '../agent/message-list/message-part-spans';
 import { isSpanChunk, MessagePartSpans } from '../agent/message-list/message-part-spans';
@@ -1038,22 +1039,36 @@ export class SessionRunEngine {
           return promise;
         };
         const armedBindingGeneration = this.#session.run.bindingGeneration();
-        let approvalPromise = armApproval();
-        // A gate for a run another process holds can be answered there instead;
-        // stop offering it here once storage shows it no longer waits.
-        const stopWatchingElsewhere =
-          pubsub &&
-          reachesOtherProcesses(pubsub) &&
-          currentRunId &&
-          !agentThreadStreamRuntime.hasThreadRun(currentRunId, pubsub)
-            ? this.#releaseWhenAnsweredElsewhere(agent, binding, toolCallId)
-            : undefined;
         const stillBound = () =>
           this.#session.run.bindingGeneration() === armedBindingGeneration &&
           this.#session.thread.getId() === state.threadId &&
           this.#session.identity.getResourceId() === state.resourceId;
+        // A gate for a run another process holds can be answered there instead.
+        const heldElsewhere =
+          !!pubsub &&
+          reachesOtherProcesses(pubsub) &&
+          !!currentRunId &&
+          !agentThreadStreamRuntime.hasThreadRun(currentRunId, pubsub);
 
-        try {
+        const offer = async (): Promise<void> => {
+          const approvalPromise = armApproval();
+          const watcher = heldElsewhere
+            ? this.#releaseWhenAnsweredElsewhere(agent, binding, toolCallId, stillBound, () => {
+                // The answer elsewhere failed before its run started: offer the call
+                // again, off the consumer loop, which has moved on.
+                offer().catch(error => this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) }));
+              })
+            : undefined;
+          try {
+            await settle(approvalPromise);
+          } finally {
+            // A watcher that released the gate keeps watching for the answer to roll back.
+            if (!watcher?.released()) watcher?.stop();
+          }
+        };
+
+        const settle = async (first: ReturnType<typeof armApproval>): Promise<void> => {
+          let approvalPromise = first;
           while (true) {
             const approval = await approvalPromise;
 
@@ -1130,9 +1145,9 @@ export class SessionRunEngine {
             }
             break;
           }
-        } finally {
-          stopWatchingElsewhere?.();
-        }
+        };
+
+        await offer();
         break;
       }
 
@@ -1662,27 +1677,53 @@ export class SessionRunEngine {
    * storage for it to stop awaiting approval: it was answered on the holding
    * process, or the run ended there. Release the local gate without a decision
    * then, so it stops showing as waiting and the consumer loop goes on to read
-   * the run's continuation. Returns a stop function.
+   * the run's continuation.
+   *
+   * A resume claims the run before it prepares, and rolls the claim back if
+   * preparing fails, which lists the call as awaiting approval again. So after
+   * releasing, keep watching for as long as a claim can stay unstarted, and
+   * call `onRestored` if the call comes back so it can be offered again.
    */
   #releaseWhenAnsweredElsewhere(
     agent: Agent,
     binding: { threadId?: string; runId?: string; resourceId?: string; abortSignal?: AbortSignal },
     toolCallId: string,
-  ): () => void {
+    stillBound: () => boolean,
+    onRestored: () => void,
+  ): { stop: () => void; released: () => boolean } {
     let stopped = false;
+    let releasedAt: number | undefined;
     const gate = { toolCallId, threadId: binding.threadId, runId: binding.runId };
+    const watching = () => !stopped && !binding.abortSignal?.aborted && stillBound();
     void (async () => {
-      while (!stopped && !binding.abortSignal?.aborted) {
+      while (watching()) {
         await new Promise(resolve => setTimeout(resolve, ANSWERED_ELSEWHERE_POLL_MS));
-        if (stopped || !this.#session.approval.isArmed(gate)) continue;
-        // Only a read confirming the call no longer waits releases it.
-        if ((await this.#isAwaitingApproval(agent, binding, toolCallId)) !== false) continue;
-        if (stopped) return;
-        this.#session.displayState.clearPendingApprovals(this.#session.approval.detach(gate));
+        if (!watching()) return;
+        if (releasedAt === undefined) {
+          if (!this.#session.approval.isArmed(gate)) continue;
+          // Only a read confirming the call no longer waits releases it.
+          if ((await this.#isAwaitingApproval(agent, binding, toolCallId)) !== false || !watching()) continue;
+          releasedAt = Date.now();
+          const released = this.#session.approval.detach(gate);
+          // The pending card is keyed by call id alone: leave it while another
+          // thread or run still has a gate for the same id.
+          if (!this.#session.approval.isArmed({ toolCallId })) {
+            this.#session.displayState.clearPendingApprovals(released);
+          }
+          continue;
+        }
+        if (Date.now() - releasedAt > AGENT_RESUME_CLAIM_STALE_MS) return;
+        if ((await this.#isAwaitingApproval(agent, binding, toolCallId)) !== true || !watching()) continue;
+        if (this.#session.approval.isArmed(gate)) return;
+        onRestored();
+        return;
       }
     })();
-    return () => {
-      stopped = true;
+    return {
+      stop: () => {
+        stopped = true;
+      },
+      released: () => releasedAt !== undefined,
     };
   }
 
