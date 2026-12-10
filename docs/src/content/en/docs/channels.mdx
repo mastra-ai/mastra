@@ -235,7 +235,7 @@ Set `replyMode: 'tool'` to have the agent post only through a `reply_in_thread` 
 
 - Reply text and tool calls stay out of the thread. `textDisplay` and `toolDisplay` default to `'hidden'`.
 - The typing status names the agent's current step, for example "is listing repo root", using each tool call's `description` argument.
-- With `streaming: true` on the adapter, `reply_in_thread` streams into the thread while the model writes it. Without it, each reply posts once it's complete.
+- With `streaming: true` on the adapter, `reply_in_thread` streams into the thread while the model writes it. Without it, each reply posts once it's complete. If you [register `reply_in_thread` on the agent](#reply-mode-on-durable-agents) and the run has a memory thread, a streamed reply is complete as soon as the model has written the call, before the call is approved or runs.
 - The agent's prompt tells it to post a one-line opener on long work, then the outcome, and to write for people rather than agents.
 - The agent marks the reply that ends its turn with `final: true`. The run stops once that reply posts. Runs started from somewhere else, such as a web prompt on a linked thread, keep going.
 - If the run ends with plain text and no final reply, Mastra posts that text to the thread, unless it repeats a reply the agent already posted.
@@ -270,7 +270,15 @@ export const yourAgent = new Agent({
 
 `instructions` adds your own lines to the reply prompt. Pass a function, `({ canReply }) => string[]`, to vary them by whether the run can post. If you set `textDisplay: 'show'`, the agent's text posts directly and gets the same prompt, but no `reply_in_thread` tool. Settings you set on the adapter yourself, such as `toolDisplay`, win over the reply mode defaults.
 
-With a [durable agent](/docs/harness/durable-agents) whose steps can run on more than one server, register `reply_in_thread` on the agent as well. Mastra adds its own copy of the tool to each model step, and a different server that runs the tool call can't rebuild that copy. A tool you register on the agent is rebuilt wherever the call runs, and reply mode uses it in place of its own. Reply mode leaves the registered tool out of runs that can't post through it: runs with no chat thread, runs on an adapter without `replyMode`, and runs with `textDisplay: 'show'`:
+Runs that didn't start from a message, such as a schedule or a web chat on a thread that started in a channel, find the thread from their memory thread and post there too.
+
+:::note
+Reply mode has only been tested with Slack. The typing status is cut to 50 characters to fit Slack's inline status.
+:::
+
+### Reply mode on durable agents
+
+With a [durable agent](/docs/harness/durable-agents) whose steps can run on more than one server, register `reply_in_thread` on the agent as well. Mastra adds its own copy of the tool to each model step, and a different server that runs the tool call can't rebuild that copy. A tool you register on the agent is rebuilt wherever the call runs, and reply mode uses it in place of its own. With streaming on and a memory thread, the server that streams a reply also finishes it once the model has written the call, and records the call on the thread, so the server that runs the call doesn't post it again. Reply mode leaves the registered tool out of runs that can't post through it: runs with no chat thread, runs on an adapter without `replyMode`, and runs with `textDisplay: 'show'`:
 
 ```typescript title="src/mastra/agents/your-agent.ts"
 import { createChannelReplyTool, resolveChannelRenderContext } from '@mastra/core/channels'
@@ -286,13 +294,7 @@ export const yourAgent = new Agent({
 })
 ```
 
-A retried reply call usually posts once: when the run has a memory thread, the tool records each call on it before posting, so a call that already ran is skipped. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the tool posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
-
-Runs that didn't start from a message, such as a schedule or a web chat on a thread that started in a channel, find the thread from their memory thread and post there too.
-
-:::note
-Reply mode has only been tested with Slack. The typing status is cut to 50 characters to fit Slack's inline status.
-:::
+A retried reply call usually posts once: when the run has a memory thread, each call is recorded on it before its reply posts, so a call that already ran is skipped. The model step records a streamed reply from a registered tool; the tool records the rest. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the reply posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost, or left unfinished if it was streaming, rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
 
 ## Runs that don't start from a message
 

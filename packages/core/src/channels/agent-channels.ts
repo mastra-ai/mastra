@@ -1462,6 +1462,7 @@ export class AgentChannels {
             return !!platform && !!this.adapterConfigs[platform]?.replyMode;
           },
           async () => this.getMastra()?.getStorage()?.getStore('memory'),
+          platform => threadLinkOptions(this.adapterConfigs[platform]?.threadLink),
         ),
       );
     }

@@ -1,15 +1,19 @@
 import type { SentMessage } from 'chat';
 import { z } from 'zod';
 
+import type { MessageList } from '../agent/message-list';
+import type { IMastraLogger } from '../logger/logger';
 import { endRunAfterStep } from '../loop/shared/tool-ended-run';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
 import type { RequestContext } from '../request-context';
+import { toStandardSchema } from '../schema';
 import type { MemoryStorage } from '../storage/domains/memory/base';
 import { RunFenceConflictError } from '../storage/run-fencing';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
 import type { ToolExecutionContext } from '../tools/types';
+import { validateToolInput } from '../tools/validation';
 import type { ChannelToolName } from './chat-tools';
 import type { ChatChannelRenderContext } from './output-processor';
 import { DEFAULT_LINK_LABEL, NEW_CHANNEL_THREAD_KEY } from './thread-link-processor';
@@ -98,9 +102,11 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
         const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
         if (toolCallId) replyStreams(requestContext).delete(toolCallId);
         if (claim === 'taken') {
+          // Not a warning: this is also how the tool sees every streamed reply that
+          // ChannelReplyStreamProcessor already finished in the model step.
           context?.mastra
             ?.getLogger()
-            ?.warn('[channels] skipped a reply_in_thread call that an earlier attempt already claimed', {
+            ?.debug('[channels] skipped a reply_in_thread call that an earlier attempt already claimed', {
               runId: context.agent?.runId,
               toolCallId,
             });
@@ -190,6 +196,25 @@ async function claimReply(
   const { toolCallId, threadId, resourceId, runId } = context?.agent ?? {};
   const memoryStore = threadId && toolCallId ? await context?.mastra?.getStorage()?.getStore('memory') : undefined;
   if (!memoryStore || !threadId) return undefined;
+  return recordReply({ runId, toolCallId, threadId, resourceId }, memoryStore, context?.mastra?.getLogger(), url);
+}
+
+type ReplyClaim = Awaited<ReturnType<typeof claimReply>>;
+
+interface ReplyCall {
+  runId?: string;
+  toolCallId?: string;
+  threadId: string;
+  resourceId?: string;
+}
+
+/** The claim behind `claimReply`, for a caller that already has the call's ids and store. */
+async function recordReply(
+  { runId, toolCallId, threadId, resourceId }: ReplyCall,
+  memoryStore: MemoryStorage,
+  logger: IMastraLogger | undefined,
+  url: string | undefined,
+): Promise<ReplyClaim> {
   const key = `${runId ?? ''}:${toolCallId}`;
   const claimed = (metadata: Record<string, unknown> | undefined) =>
     Array.isArray(metadata?.[REPLIES_KEY]) ? (metadata[REPLIES_KEY] as string[]) : [];
@@ -212,7 +237,7 @@ async function claimReply(
   } catch (error) {
     // A fenced-out worker no longer owns the run; another one does and will post.
     if (error instanceof RunFenceConflictError) throw error;
-    context?.mastra?.getLogger()?.warn('[channels] could not record a reply; posting it unrecorded', { error });
+    logger?.warn('[channels] could not record a reply; posting it unrecorded', { error });
     return undefined;
   }
   if (taken) return 'taken';
@@ -235,12 +260,10 @@ async function claimReply(
           return;
         } catch (error) {
           if (attempt < RELEASE_ATTEMPTS) continue;
-          context?.mastra
-            ?.getLogger()
-            ?.error('[channels] could not release a failed reply; a retry of this call will skip it', {
-              key,
-              error,
-            });
+          logger?.error('[channels] could not release a failed reply; a retry of this call will skip it', {
+            key,
+            error,
+          });
           return;
         }
       }
@@ -274,6 +297,12 @@ function claimLinkInContext(requestContext: RequestContext, url: string | undefi
 
 /** Live posts of `reply_in_thread` calls whose text is still streaming in, by tool call id. */
 const STREAMS_KEY = 'mastra__channelReplyStreams';
+
+/**
+ * Set by reply mode on each model step: whether the step's `reply_in_thread` is the agent's own,
+ * which every process can rebuild, rather than reply mode's copy for this step.
+ */
+export const AGENT_REPLY_TOOL_KEY = 'mastra__channelAgentReplyTool';
 
 interface ReplyStream {
   /** Show the text decoded from the args so far. */
@@ -359,38 +388,62 @@ function openReplyStream({ chatThread, logger }: ChatChannelRenderContext): Repl
   };
 }
 
+/** A streamed reply the model step finishes itself, and where its call is recorded. */
+interface FinishingReply {
+  stream: ReplyStream;
+  runId: string;
+  threadId: string;
+  resourceId?: string;
+  memoryStore: MemoryStorage;
+  link?: ChannelThreadLinkProcessorOptions;
+  logger?: IMastraLogger;
+}
+
 /**
  * Streams a `reply_in_thread` call's `text` into the thread while the model is
  * still writing it, so a long reply appears as it is written instead of all at
- * once when the call completes. The tool finishes the post with the validated
- * text. Runs whose adapter doesn't stream, or that show reply text, are left
- * alone.
+ * once when the call completes. When the call can be recorded on the run's memory
+ * thread, this finishes the post once the model has written the call, and the tool,
+ * on whichever process runs it, finds the call recorded and posts nothing. Otherwise
+ * the tool finishes the post with the validated text. Runs whose adapter doesn't
+ * stream, or that show reply text, are left alone.
  */
 export class ChannelReplyStreamProcessor implements Processor {
   readonly id = 'channel-reply-stream';
   readonly #resolveRender: RenderResolver;
   readonly #postsUnsentAnswer: (requestContext: RequestContext) => boolean;
   readonly #memoryStore: () => Promise<MemoryStorage | undefined>;
+  readonly #link: (platform: string) => ChannelThreadLinkProcessorOptions | undefined;
 
   /**
    * @param postsUnsentAnswer Whether a run that ends without replying gets its
    * final text posted: only runs that came in on a channel whose adapter uses `replyMode`.
    * @param memoryStore Where `reply_in_thread` records its calls, cleared when the run ends.
+   * @param link The session link the reply tool on this platform ends a new thread's first reply with.
    */
   constructor(
     resolveRender: RenderResolver,
     postsUnsentAnswer: (requestContext: RequestContext) => boolean = () => false,
     memoryStore: () => Promise<MemoryStorage | undefined> = async () => undefined,
+    link: (platform: string) => ChannelThreadLinkProcessorOptions | undefined = () => undefined,
   ) {
     this.#resolveRender = resolveRender;
     this.#postsUnsentAnswer = postsUnsentAnswer;
     this.#memoryStore = memoryStore;
+    this.#link = link;
   }
 
-  async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
+  async processOutputStream({
+    part,
+    state,
+    requestContext,
+    messageList,
+    abortSignal,
+  }: ProcessOutputStreamArgs): Promise<ChunkType> {
     if (!requestContext) return part;
     const args = (state.args ??= {}) as Record<string, string>;
     const called = (state.called ??= {}) as Record<string, true>;
+    const finishing = (state.finishing ??= {}) as Record<string, FinishingReply>;
     if (part.type === 'tool-call-input-streaming-start' && part.payload.toolName === REPLY_TOOL_NAME) {
       // Resolve the thread the same way the tool does, so a run started from
       // the web UI or woken by a signal streams too, not only a channel-started one.
@@ -398,17 +451,42 @@ export class ChannelReplyStreamProcessor implements Processor {
       // A static adapter (`streaming: false`) posts each reply whole, so the tool does too.
       if (render?.textDisplay !== 'hidden' || !render.streaming?.enabled) return part;
       args[part.payload.toolCallId] = '';
-      replyStreams(requestContext).set(part.payload.toolCallId, openReplyStream(render));
+      const stream = openReplyStream(render);
+      let recorded: Omit<FinishingReply, 'stream'> | undefined;
+      try {
+        recorded = await this.#recordedHere(part.runId, requestContext, messageList, render);
+      } catch (error) {
+        // A throw here would fail the whole model step; the tool can still finish this post.
+        render.logger?.warn('[channels] could not decide where to record a streamed reply; leaving it to the tool', {
+          error,
+        });
+      }
+      if (recorded) finishing[part.payload.toolCallId] = { stream, ...recorded };
+      else replyStreams(requestContext).set(part.payload.toolCallId, stream);
     } else if (part.type === 'tool-call-delta' && part.payload.toolCallId in args) {
       const json = (args[part.payload.toolCallId] += part.payload.argsTextDelta);
       const text = partialStringField(json, 'text');
-      if (text !== undefined) replyStreams(requestContext).get(part.payload.toolCallId)?.update(text);
+      const stream =
+        finishing[part.payload.toolCallId]?.stream ?? replyStreams(requestContext).get(part.payload.toolCallId);
+      if (text !== undefined) stream?.update(text);
+    } else if (part.type === 'tool-call' && part.payload.toolCallId in finishing) {
+      const reply = finishing[part.payload.toolCallId]!;
+      try {
+        await finishReply(reply, part.payload.toolCallId, part.payload.args, requestContext, abortSignal);
+      } finally {
+        delete args[part.payload.toolCallId];
+        delete finishing[part.payload.toolCallId];
+      }
     } else if ((part.type === 'tool-error' || part.type === 'tool-result') && part.payload.toolCallId in args) {
       // A tool that finished this post took it out of the run's streams. One still here is a
       // preview: its call failed, or ran on another process, which posted the reply whole.
+      // One this step meant to finish never got its tool-call chunk, so nothing recorded it.
+      const unfinished = finishing[part.payload.toolCallId];
       delete args[part.payload.toolCallId];
       delete called[part.payload.toolCallId];
-      await discardStream(requestContext, part.payload.toolCallId);
+      delete finishing[part.payload.toolCallId];
+      if (unfinished) await unfinished.stream.discard();
+      else await discardStream(requestContext, part.payload.toolCallId);
     } else if (part.type === 'tool-call' && part.payload.toolCallId in args) {
       called[part.payload.toolCallId] = true;
     } else if (part.type === 'step-finish') {
@@ -426,12 +504,38 @@ export class ChannelReplyStreamProcessor implements Processor {
       // One it never finished will not run, so its post keeps the text shown so far.
       for (const toolCallId of Object.keys(args)) {
         if (called[toolCallId]) await discardStream(requestContext, toolCallId);
+        else if (finishing[toolCallId]) await finishing[toolCallId].stream.close();
         else await closeStream(requestContext, toolCallId);
       }
       state.args = {};
       state.called = {};
+      state.finishing = {};
     }
     return part;
+  }
+
+  /**
+   * Where to record a reply call this step finishes itself, or undefined to leave its post to
+   * the tool. Only for the agent's own tool: reply mode's copy exists only on this process, so
+   * another process fails the call, and each retry of it would post the reply again.
+   */
+  async #recordedHere(
+    runId: string | undefined,
+    requestContext: RequestContext,
+    messageList: MessageList | undefined,
+    render: ChatChannelRenderContext,
+  ): Promise<Omit<FinishingReply, 'stream'> | undefined> {
+    if (requestContext.get(AGENT_REPLY_TOOL_KEY) !== true || !runId) return undefined;
+    const memoryStore = await this.#memoryStore().catch(() => undefined);
+    if (!memoryStore) return undefined;
+    const memory = parseMemoryRequestContext(requestContext);
+    // A durable model step doesn't restore the run's memory on its request context; its message
+    // list has the thread. The tool records under the same ids, which come from the run's state.
+    const { threadId, resourceId } = memory?.thread?.id
+      ? { threadId: memory.thread.id, resourceId: memory.resourceId }
+      : (messageList?.serialize().memoryInfo ?? {});
+    if (!threadId) return undefined;
+    return { runId, threadId, resourceId, memoryStore, link: this.#link(render.platform), logger: render.logger };
   }
 
   /**
@@ -566,6 +670,62 @@ async function discardStream(requestContext: RequestContext, toolCallId: string)
   const stream = streams.get(toolCallId);
   streams.delete(toolCallId);
   await stream?.discard();
+}
+
+/**
+ * Finishes a streamed reply once the model has written its call, and records the call so its
+ * tool step posts nothing, on any process. A post this can't stand behind is deleted, and the
+ * tool decides: it rejects bad arguments, skips a call an earlier attempt owns, and posts a
+ * reply it finds unrecorded.
+ */
+async function finishReply(
+  reply: FinishingReply,
+  toolCallId: string,
+  args: unknown,
+  requestContext: RequestContext,
+  abortSignal: AbortSignal | undefined,
+): Promise<void> {
+  let claim: ReplyClaim;
+  try {
+    // The tool's own validation, so both sides agree on what it repairs (such as `"final": null`).
+    const input = validateToolInput(toStandardSchema(replyInput), args, REPLY_TOOL_NAME);
+    if (input.error) return await reply.stream.discard();
+    const url = sessionLink(requestContext, reply.link);
+    claim = await recordReply(
+      { runId: reply.runId, toolCallId, threadId: reply.threadId, resourceId: reply.resourceId },
+      reply.memoryStore,
+      reply.logger,
+      url,
+    );
+    // Finishing a post the tool can't find recorded would have it post the reply again.
+    if (!claim || claim === 'taken') return await reply.stream.discard();
+    const suffix = claim.linked ? `\n\n[${reply.link?.label ?? DEFAULT_LINK_LABEL}](${url})` : '';
+    // A cancelled run keeps the claim: the post may still land, and the call won't run.
+    const finished = await untilAborted(reply.stream.finish(input.data.text, suffix), abortSignal);
+    // Slack refused the post, so the tool posts the reply whole.
+    if (finished === false) await claim.release();
+    // As the tool does, so later replies of this context skip building the link.
+    else if (finished && claim.linked) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
+  } catch (error) {
+    if (claim && claim !== 'taken') await claim.release();
+    await reply.stream.discard();
+    // A fenced-out worker no longer owns the run; another one does and will post.
+    if (error instanceof RunFenceConflictError) throw error;
+    // A throw here would fail the whole model step.
+    reply.logger?.warn('[channels] could not finish a streamed reply; leaving it to the tool', { error });
+  }
+}
+
+/** Resolves undefined once the run is cancelled, without waiting for `promise`. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const aborted = () => resolve(undefined);
+    // Handled in every outcome, so a rejection after the run was cancelled isn't left unhandled.
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', aborted));
+    if (signal.aborted) aborted();
+    else signal.addEventListener('abort', aborted, { once: true });
+  });
 }
 
 const ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };

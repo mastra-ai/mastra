@@ -1,11 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MessageList } from '../agent/message-list';
 import { takeEndRunAfterStep } from '../loop/shared/tool-ended-run';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
 import { RunFenceConflictError } from '../storage/run-fencing';
 
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
-import { ChannelReplyStreamProcessor, createChannelReplyTool, partialStringField, REPLY_TOOL_NAME } from './reply-tool';
+import {
+  AGENT_REPLY_TOOL_KEY,
+  ChannelReplyStreamProcessor,
+  createChannelReplyTool,
+  partialStringField,
+  REPLY_TOOL_NAME,
+} from './reply-tool';
 import type { ChannelReplyOptions } from './reply-tool';
 import { MastraStateAdapter } from './state-adapter';
 import { markNewChannelThread } from './thread-link-processor';
@@ -865,6 +872,263 @@ describe('streaming reply_in_thread into the thread', () => {
     const { requestContext } = channelRun({ textDisplay: 'show', post: thread.post });
     await feed(requestContext, ['{"text": "Hello"}']);
     expect(thread.post).not.toHaveBeenCalled();
+  });
+
+  // COR-1738: the model step and the tool step can run on different processes, so the tool can't
+  // finish a post the model step opened. With the agent's own reply tool and a memory thread, the
+  // model step finishes the post itself and records the call, and the tool step posts nothing.
+  describe('finished by the model step', () => {
+    async function modelStep({
+      thread = streamingThread(),
+      agentTool = true,
+      memoryThread = true,
+      newThread = false,
+      messageList,
+      replyLink = link,
+    }: {
+      thread?: ReturnType<typeof streamingThread>;
+      agentTool?: boolean;
+      memoryThread?: boolean;
+      newThread?: boolean;
+      messageList?: MessageList;
+      /** The adapter's session link, shared by the processor and the tool as hosts configure them. */
+      replyLink?: ChannelReplyOptions['link'];
+    } = {}) {
+      const storage = new InMemoryStore();
+      const memory = (await storage.getStore('memory'))!;
+      await memory.saveThread({
+        thread: { id: 'thread-1', resourceId: 'resource-1', title: 't', createdAt: new Date(), updatedAt: new Date() },
+      });
+      const { requestContext } = channelRun({ post: thread.post as never });
+      if (memoryThread) requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      if (newThread) markNewChannelThread(requestContext);
+      // Reply mode sets this on each step.
+      requestContext.set(AGENT_REPLY_TOOL_KEY, agentTool);
+      const processor = new ChannelReplyStreamProcessor(
+        stashed,
+        () => false,
+        async () => memory,
+        () => replyLink,
+      );
+      const state: Record<string, unknown> = {};
+      const run = new AbortController();
+      const send = (type: string, payload: Record<string, unknown>) =>
+        processor.processOutputStream({
+          part: { type, runId: 'run-1', from: 'AGENT', payload },
+          state,
+          requestContext,
+          messageList,
+          abortSignal: run.signal,
+        } as any);
+      /** The model writes a whole `reply_in_thread` call. */
+      const write = async (toolCallId: string, args: Record<string, unknown>) => {
+        await send('tool-call-input-streaming-start', { toolCallId, toolName: REPLY_TOOL_NAME });
+        await send('tool-call-delta', { toolCallId, argsTextDelta: JSON.stringify(args) });
+        await tick();
+        return send('tool-call', { toolCallId, toolName: REPLY_TOOL_NAME, args });
+      };
+      /** The call's tool step, on a process with its own request context, as a worker runs it. */
+      const toolStep = async (toolCallId: string, input: { text: string; final?: boolean | null }) => {
+        const elsewhere = channelRun({ post: thread.post as never });
+        if (newThread) markNewChannelThread(elsewhere.requestContext);
+        const tool = createChannelReplyTool(elsewhere.requestContext, { link: replyLink, resolveRender: stashed })[
+          REPLY_TOOL_NAME
+        ] as unknown as ReplyTool;
+        return tool.execute(input as never, {
+          mastra: { getStorage: () => storage, getLogger: () => undefined },
+          agent: { toolCallId, runId: 'run-1', threadId: 'thread-1', resourceId: 'resource-1' },
+        });
+      };
+      const claims = async () =>
+        (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplies;
+      return { thread, memory, requestContext, state, send, write, toolStep, claims, abort: () => run.abort() };
+    }
+
+    it('finishes the post once the model has written the call, and the tool step posts nothing', async () => {
+      const step = await modelStep();
+
+      await step.write('c1', { text: 'On it, running the tests.' });
+      expect(step.thread.streamed.join('')).toBe('On it, running the tests.');
+      await expect(step.toolStep('c1', { text: 'On it, running the tests.' })).resolves.toEqual({ posted: true });
+
+      expect(step.thread.post).toHaveBeenCalledTimes(1);
+      expect(step.thread.deleted).toEqual([]);
+    });
+
+    it('finishes in place a reply whose arguments the tool repairs, like "final": null', async () => {
+      const step = await modelStep();
+
+      await step.write('c1', { text: 'Done.', final: null });
+      await step.toolStep('c1', { text: 'Done.', final: null });
+
+      expect(step.thread.post).toHaveBeenCalledTimes(1);
+      expect(step.thread.deleted).toEqual([]);
+      expect(await step.claims()).toEqual(['run-1:c1']);
+    });
+
+    it('deletes the preview of a call with arguments the tool rejects', async () => {
+      const step = await modelStep();
+
+      await step.write('c1', { text: 'Hi', threadId: 't' });
+
+      expect(step.thread.deleted).toEqual(['Hi']);
+      expect(await step.claims()).toBeUndefined();
+    });
+
+    it('deletes the preview of a call an earlier attempt already posted', async () => {
+      const step = await modelStep();
+      await step.toolStep('c1', { text: 'On it.' });
+
+      // The model step runs again and writes the same call.
+      await step.write('c1', { text: 'On it.' });
+
+      expect(step.thread.whole).toEqual([{ markdown: 'On it.' }]);
+      expect(step.thread.deleted).toEqual(['On it.']);
+    });
+
+    it('deletes the preview and leaves the reply to the tool when the call cannot be recorded', async () => {
+      const step = await modelStep();
+      vi.spyOn(step.memory, 'updateThreadMetadata').mockRejectedValueOnce(new Error('connection reset'));
+
+      await step.write('c1', { text: 'On it.' });
+      await step.toolStep('c1', { text: 'On it.' });
+
+      expect(step.thread.deleted).toEqual(['On it.']);
+      expect(step.thread.whole).toEqual([{ markdown: 'On it.' }]);
+    });
+
+    it('lets the tool post the reply whole when the streamed post fails', async () => {
+      const step = await modelStep({ thread: streamingThread({ fail: true }) });
+
+      await step.write('c1', { text: 'On it.' });
+      expect(await step.claims()).toEqual([]);
+      await step.toolStep('c1', { text: 'On it.' });
+
+      expect(step.thread.whole).toEqual([{ markdown: 'On it.' }]);
+      expect(await step.claims()).toEqual(['run-1:c1']);
+    });
+
+    it('stops waiting for the post when the run is cancelled, and keeps the call recorded', async () => {
+      // Slack never answers.
+      const thread = streamingThread();
+      thread.post.mockImplementation(() => new Promise(() => {}));
+      const step = await modelStep({ thread });
+
+      const called = step.write('c1', { text: 'On it.' });
+      await vi.waitFor(async () => expect(await step.claims()).toEqual(['run-1:c1']));
+      step.abort();
+      await called;
+      await step.toolStep('c1', { text: 'On it.' });
+
+      expect(thread.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('ends only the first reply of a new thread with the session link', async () => {
+      const buildLink = vi.fn(() => SESSION_URL);
+      const step = await modelStep({ newThread: true, replyLink: { label: 'Open session ↗', link: buildLink } });
+
+      await step.write('c1', { text: 'On it.' });
+      await step.write('c2', { text: 'Done.' });
+      // Once the link is out, later replies of the run don't build it again.
+      expect(buildLink).toHaveBeenCalledTimes(1);
+      await step.toolStep('c2', { text: 'Done.' });
+
+      expect(step.thread.post).toHaveBeenCalledTimes(2);
+      expect(step.thread.streamed.join('')).toBe(`On it.\n\n[Open session ↗](${SESSION_URL})Done.`);
+      expect((await step.memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelThreadLinked).toBe(
+        'run-1:c1',
+      );
+    });
+
+    // A durable model step's request context doesn't carry the run's memory; its message list does.
+    it('records the call under the thread of the message list when the request context has no memory', async () => {
+      const step = await modelStep({
+        memoryThread: false,
+        messageList: new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' }),
+      });
+
+      await step.write('c1', { text: 'On it.' });
+      await step.toolStep('c1', { text: 'On it.' });
+
+      expect(await step.claims()).toEqual(['run-1:c1']);
+      expect(step.thread.post).toHaveBeenCalledTimes(1);
+      expect(step.thread.deleted).toEqual([]);
+    });
+
+    it('deletes the preview and fails the step on a worker that no longer owns the run', async () => {
+      const step = await modelStep();
+      const conflict = new RunFenceConflictError(
+        { runId: 'run-1', generation: 1, ownerId: 'worker-a' } as never,
+        'updateThreadMetadata',
+      );
+      vi.spyOn(step.memory, 'updateThreadMetadata').mockRejectedValueOnce(conflict);
+
+      await expect(step.write('c1', { text: 'On it.' })).rejects.toBe(conflict);
+
+      expect(step.thread.deleted).toEqual(['On it.']);
+    });
+
+    // A provider that sends the arguments only with the call opens the post at the finish, after the claim.
+    it('hands the reply back to the tool when finishing the post throws after the call was recorded', async () => {
+      const step = await modelStep();
+      step.thread.post.mockImplementationOnce(() => {
+        throw new Error('socket closed');
+      });
+
+      await step.send('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME });
+      await step.send('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'On it.' } });
+      expect(await step.claims()).toEqual([]);
+      await step.toolStep('c1', { text: 'On it.' });
+
+      expect(step.thread.whole).toEqual([{ markdown: 'On it.' }]);
+      expect(step.thread.streamed).toEqual([]);
+    });
+
+    // Hosts give the processor and the tool the same link, so both fail the same way.
+    it('deletes the preview, and the tool fails the call, when the session link cannot be built', async () => {
+      const broken = {
+        link: () => {
+          throw new Error('link failed');
+        },
+      };
+      const step = await modelStep({ newThread: true, replyLink: broken });
+
+      await step.write('c1', { text: 'On it.' });
+      await expect(step.toolStep('c1', { text: 'On it.' })).rejects.toThrow('link failed');
+
+      expect(step.thread.deleted).toEqual(['On it.']);
+      expect(step.thread.whole).toEqual([]);
+      expect(await step.claims()).toEqual([]);
+    });
+
+    it('deletes the preview of a call whose result arrives without the call itself', async () => {
+      const step = await modelStep();
+
+      await step.send('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME });
+      await step.send('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' });
+      await tick();
+      await step.send('tool-error', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, error: 'not found' });
+
+      expect(step.thread.deleted).toEqual(['On it']);
+      expect(step.state.finishing).toEqual({});
+    });
+
+    // Reply mode's own copy of the tool exists only on the process that ran the model step, and a
+    // run without a memory thread has nowhere to record the call: the tool finishes the post.
+    it.each([
+      ["reply mode's own copy of the tool", { agentTool: false }],
+      ['a run without a memory thread', { memoryThread: false }],
+    ])('leaves the post to the tool for %s', async (_name, options) => {
+      const step = await modelStep(options);
+
+      await step.write('c1', { text: 'On it.' });
+      expect(await step.claims()).toBeUndefined();
+      await (await replyTool(step.requestContext)).execute({ text: 'On it.' }, { agent: { toolCallId: 'c1' } });
+
+      expect(step.thread.post).toHaveBeenCalledTimes(1);
+      expect(step.thread.streamed.join('')).toBe('On it.');
+      expect(step.thread.deleted).toEqual([]);
+    });
   });
 });
 

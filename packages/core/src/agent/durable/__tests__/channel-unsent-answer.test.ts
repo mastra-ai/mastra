@@ -9,13 +9,13 @@
  */
 import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { InMemoryServerCache } from '../../../cache';
 import type { AgentChannels } from '../../../channels/agent-channels';
 import type { ChatChannelRenderContext } from '../../../channels/output-processor';
 import { ChannelReplyModeProcessor } from '../../../channels/reply-mode';
-import { ChannelReplyStreamProcessor, REPLY_TOOL_NAME } from '../../../channels/reply-tool';
+import { ChannelReplyStreamProcessor, createChannelReplyTool, REPLY_TOOL_NAME } from '../../../channels/reply-tool';
 import { resolveChannelRenderContext } from '../../../channels/thread-lookup';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
@@ -83,7 +83,8 @@ function text(delta: string): LanguageModelV2StreamPart[] {
   ];
 }
 
-function model(steps: Step[]) {
+/** With `streamsReplies`, a `reply_in_thread` call's arguments arrive in pieces before the call, as providers stream them. */
+function model(steps: Step[], streamsReplies = false) {
   let call = 0;
   return new MockLanguageModelV2({
     doStream: async ({ abortSignal }) => {
@@ -97,21 +98,28 @@ function model(steps: Step[]) {
         toolName: 'note',
         input: JSON.stringify({ text: 'plan' }),
       });
+      const replyInput =
+        'reply' in step
+          ? JSON.stringify({
+              text: step.reply,
+              ...(step.final && { final: true }),
+              ...(step.rejected && { threadId: 't' }),
+            })
+          : '';
       const parts: LanguageModelV2StreamPart[] =
         'note' in step
           ? [note(`c${call}`)]
           : 'reply' in step
             ? [
-                {
-                  type: 'tool-call',
-                  toolCallId: `c${call}`,
-                  toolName: REPLY_TOOL_NAME,
-                  input: JSON.stringify({
-                    text: step.reply,
-                    ...(step.final && { final: true }),
-                    ...(step.rejected && { threadId: 't' }),
-                  }),
-                },
+                ...(streamsReplies
+                  ? ([
+                      { type: 'tool-input-start', id: `c${call}`, toolName: REPLY_TOOL_NAME },
+                      { type: 'tool-input-delta', id: `c${call}`, delta: replyInput.slice(0, 15) },
+                      { type: 'tool-input-delta', id: `c${call}`, delta: replyInput.slice(15) },
+                      { type: 'tool-input-end', id: `c${call}` },
+                    ] satisfies LanguageModelV2StreamPart[])
+                  : []),
+                { type: 'tool-call', toolCallId: `c${call}`, toolName: REPLY_TOOL_NAME, input: replyInput },
                 ...(step.then ? text(step.then) : []),
               ]
             : 'post' in step
@@ -150,6 +158,12 @@ class SerializingPubSub extends EventEmitterPubSub {
 
 type Engine = 'plain' | 'default' | 'evented';
 
+/** A message in the chat thread: posted whole, or streamed in as the model wrote it. */
+type ThreadMessage = { text: string; streamed: boolean; deleted: boolean };
+
+/** What each `reply_in_thread` call of a run returned, in order. */
+type RunReport = { replies: unknown[] };
+
 describe('a channel run that answers in plain text', () => {
   const cleanup: Array<() => Promise<unknown>> = [];
   afterEach(async () => {
@@ -167,6 +181,9 @@ describe('a channel run that answers in plain text', () => {
       outsideThread = false,
       blocksReplies = false,
       nextRun = [],
+      streamsInto,
+      slackHoldsStreams = false,
+      report,
     }: {
       failPosts?: string[];
       memoryMovesMessages?: boolean;
@@ -175,6 +192,15 @@ describe('a channel run that answers in plain text', () => {
       blocksReplies?: boolean;
       /** Steps of a second run that reuses the first run's request context. */
       nextRun?: Step[];
+      /**
+       * Streams replies into the thread, as Slack does, with the reply tool registered on the
+       * agent as Factory does. Every message the thread gets lands here.
+       */
+      streamsInto?: ThreadMessage[];
+      /** Slack never completes a streamed post, and the person cancels the run once one opens. */
+      slackHoldsStreams?: boolean;
+      /** Filled with what each `reply_in_thread` call returned. */
+      report?: RunReport;
     } = {},
   ) {
     const storage = new InMemoryStore();
@@ -182,17 +208,36 @@ describe('a channel run that answers in plain text', () => {
     // Shared like Redis in production: the processes read one run log.
     const cache = new InMemoryServerCache();
     const posted: string[] = [];
-    const llm = model([...steps, ...nextRun]);
+    const llm = model([...steps, ...nextRun], !!streamsInto);
+    /** The `reply_in_thread` calls recorded on the run's memory thread. */
+    const recorded = async () => {
+      const thread = await (await storage.getStore('memory'))!.getThreadById({ threadId: 'slack-thread' });
+      return (thread?.metadata?.mastra__channelReplies as string[] | undefined) ?? [];
+    };
+    let streamOpened!: () => void;
+    const slackHolding = new Promise<void>(resolve => (streamOpened = resolve));
     const instance = (runsSteps: boolean) => {
       const render = {
         platform: 'slack',
         textDisplay: 'hidden',
-        streaming: { enabled: false },
+        streaming: { enabled: !!streamsInto },
         chatThread: {
           id: OWN_THREAD,
-          async post({ markdown }: { markdown: string }) {
+          async post(content: { markdown: string } | AsyncIterable<string>) {
+            if (Symbol.asyncIterator in content) {
+              if (slackHoldsStreams) {
+                streamOpened();
+                return new Promise(() => {});
+              }
+              const message: ThreadMessage = { text: '', streamed: true, deleted: false };
+              streamsInto?.push(message);
+              for await (const chunk of content) message.text += chunk;
+              return { id: `s${streamsInto?.length}`, delete: async () => void (message.deleted = true) };
+            }
+            const { markdown } = content;
             if (failPosts.includes(markdown)) throw new Error('Slack is unreachable');
             posted.push(markdown);
+            streamsInto?.push({ text: markdown, streamed: false, deleted: false });
             return { id: `m${posted.length}`, delete: async () => {} };
           },
         },
@@ -203,30 +248,33 @@ describe('a channel run that answers in plain text', () => {
       } as unknown as AgentChannels;
       const resolveRender = async (requestContext?: RequestContext) =>
         resolveChannelRenderContext(requestContext, () => channels);
+      const tools = {
+        note: createTool({
+          id: 'note',
+          description: 'Take a note',
+          inputSchema: z.object({ text: z.string() }),
+          execute: async ({ text }) => ({ noted: text }),
+        }),
+        // Stands in for the channel's `postMessage` tool: same input and result.
+        postMessage: createTool({
+          id: 'postMessage',
+          description: 'Post a message to a chat thread',
+          inputSchema: z.object({ threadId: z.string(), message: z.string() }),
+          execute: async ({ threadId, message }) => {
+            if (threadId === OWN_THREAD) posted.push(message);
+            return { messageId: `p${posted.length}`, threadId };
+          },
+        }),
+      };
       const agent = new Agent({
         id: 'answer-agent',
         name: 'Answer Agent',
         instructions: 'Answer in the thread.',
         model: llm,
         memory: new MockMemory({ storage }),
-        tools: {
-          note: createTool({
-            id: 'note',
-            description: 'Take a note',
-            inputSchema: z.object({ text: z.string() }),
-            execute: async ({ text }) => ({ noted: text }),
-          }),
-          // Stands in for the channel's `postMessage` tool: same input and result.
-          postMessage: createTool({
-            id: 'postMessage',
-            description: 'Post a message to a chat thread',
-            inputSchema: z.object({ threadId: z.string(), message: z.string() }),
-            execute: async ({ threadId, message }) => {
-              if (threadId === OWN_THREAD) posted.push(message);
-              return { messageId: `p${posted.length}`, threadId };
-            },
-          }),
-        },
+        tools: streamsInto
+          ? ({ requestContext }) => ({ ...tools, ...createChannelReplyTool(requestContext, { resolveRender }) })
+          : tools,
         inputProcessors: [
           new ChannelReplyModeProcessor({ resolveRender, adapter: () => ({ replyMode: 'tool' }) }),
           // Like Observational Memory: from the second step on, it saves the run's earlier messages
@@ -244,7 +292,11 @@ describe('a channel run that answers in plain text', () => {
             : []),
         ],
         outputProcessors: [
-          new ChannelReplyStreamProcessor(resolveRender, () => true),
+          new ChannelReplyStreamProcessor(
+            resolveRender,
+            () => true,
+            streamsInto ? async () => storage.getStore('memory') : undefined,
+          ),
           ...(blocksReplies
             ? [
                 {
@@ -288,8 +340,20 @@ describe('a channel run that answers in plain text', () => {
         memory: { thread: 'slack-thread', resource: 'team' },
         requestContext,
       });
+      if (slackHoldsStreams) {
+        // Cancelled once the call is recorded, so the model step is waiting on Slack to finish the post.
+        void slackHolding
+          .then(() => vi.waitFor(async () => expect(await recorded()).not.toEqual([]), { timeout: 5_000 }))
+          .then(() => agent.abortRunStream(output.runId!));
+      }
       for await (const chunk of output.fullStream) {
         if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
+        if (
+          (chunk.type === 'tool-result' || chunk.type === 'tool-error') &&
+          chunk.payload.toolName === REPLY_TOOL_NAME
+        ) {
+          report?.replies.push(chunk.type === 'tool-result' ? chunk.payload.result : { error: chunk.payload.error });
+        }
       }
       // The fallback post may land just after the stream ends.
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -472,6 +536,42 @@ describe('a channel run that answers in plain text', () => {
         await run(engine, workers, reads, [{ reply: ANSWER }, { text: ANSWER }], { memoryMovesMessages: true }),
       ).toEqual([ANSWER]);
     },
+  );
+
+  // COR-1738: the reply tool finished the streamed post through the request context the model
+  // step left it on. A worker rebuilds that context for each step, and the tool step can run on
+  // another process, so the tool posted every streamed reply again. The registered tool makes
+  // every layout able to run the call.
+  it.each(topologies)(
+    'shows each streamed reply once, finished where it was streamed, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { reply: ANSWER, final: true }], {
+        streamsInto: thread,
+        report,
+      });
+
+      expect(report.replies).toEqual([{ posted: true }, { posted: true }]);
+      expect(thread).toEqual([NOTE, ANSWER].map(text => ({ text, streamed: true, deleted: false })));
+    },
+  );
+
+  // The model step waits on Slack to finish a streamed reply. Every engine must hand the run's
+  // cancel to that wait, or a post Slack never completes holds the run open. The call stays
+  // recorded while the step stops waiting; the durable engines clear it once the run has ended.
+  it.each(topologies)(
+    'ends a run cancelled while Slack holds a streamed reply open, without posting it again, on %s',
+    async (_name, engine, workers, reads) => {
+      const posted = await run(engine, workers, reads, [{ reply: ANSWER, final: true }, { text: CLOSING }], {
+        streamsInto: [],
+        slackHoldsStreams: true,
+      });
+
+      expect(posted).toEqual([]);
+    },
+    10_000,
   );
 
   it.each(replyTopologies)(

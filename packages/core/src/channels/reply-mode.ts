@@ -4,7 +4,7 @@ import type { ChatChannelRenderContext } from './output-processor';
 import { ChannelReplyGuidanceProcessor } from './reply-guidance-processor';
 import type { ChannelReplyGuidanceOptions } from './reply-guidance-processor';
 import { ChannelReplyReminderProcessor } from './reply-reminder-processor';
-import { createChannelReplyTool, REPLY_TOOL_NAME } from './reply-tool';
+import { AGENT_REPLY_TOOL_KEY, createChannelReplyTool, REPLY_TOOL_NAME } from './reply-tool';
 import type { ChannelThreadLinkProcessorOptions } from './thread-link-processor';
 import type { TypingStatusFn } from './typing-status';
 
@@ -119,6 +119,8 @@ export class ChannelReplyModeProcessor implements Processor {
 
   async processInputStep(args: ProcessInputStepArgs) {
     const { requestContext, state } = args;
+    // Each step decides again: a step without reply mode's tools must not inherit the last one's.
+    requestContext?.set(AGENT_REPLY_TOOL_KEY, false);
     const render = await this.#deps.resolveRender(requestContext, state);
     const adapter = render && this.#deps.adapter(render.platform);
     // An agent may register the reply tool so other processes can rebuild it. Runs that
@@ -146,6 +148,7 @@ export class ChannelReplyModeProcessor implements Processor {
             link: threadLinkOptions(adapter.threadLink),
           }),
         };
+    requestContext.set(AGENT_REPLY_TOOL_KEY, tools === args.tools);
     const withTools = { ...args, tools };
     new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(withTools);
     await new ChannelReplyReminderProcessor({ afterMs: config.reminderAfterMs, now: this.#deps.now }).processInputStep(
