@@ -52,10 +52,29 @@ All factory functions accept `BrightDataClientOptions`, exported from `@mastra/b
     description: 'Bright Data API token. Falls back to the `BRIGHTDATA_API_TOKEN` environment variable.',
     isOptional: true,
   },
+  {
+    name: 'timeout',
+    type: 'number',
+    description: 'Request timeout in milliseconds. A per-request `timeout` overrides it.',
+    isOptional: true,
+    defaultValue: '120000',
+  },
+  {
+    name: 'webUnlockerZone',
+    type: 'string',
+    description: 'Zone for `webFetch` requests. Falls back to the `BRIGHTDATA_WEB_UNLOCKER_ZONE` environment variable.',
+    isOptional: true,
+    defaultValue: "'sdk_unlocker'",
+  },
+  {
+    name: 'serpZone',
+    type: 'string',
+    description: 'Zone for `webSearch` requests. Falls back to the `BRIGHTDATA_SERP_ZONE` environment variable.',
+    isOptional: true,
+    defaultValue: "'sdk_serp'",
+  },
 ]}
 />
-
-Additional fields supported by the `bdclient` constructor (such as `timeout`, `webUnlockerZone`, `serpZone`, and `rateLimit`) can be passed through the same options object.
 
 ## `createBrightDataTools()`
 
