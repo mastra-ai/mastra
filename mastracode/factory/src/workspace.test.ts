@@ -5856,6 +5856,25 @@ describe('factory environment sandbox context', () => {
       expect(getGithubRefreshTarget(requestContext)?.mint).toBeTypeOf('function');
     });
 
+    // `mint` writes the repositories' names into the credential note, and a renamed repository keeps
+    // its id, so a rename replaces the target too.
+    it('replaces the refresh target when an environment repository was renamed', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      await resolver({ requestContext });
+      const first = getGithubRefreshTarget(requestContext);
+      await resolver({ requestContext });
+      expect(getGithubRefreshTarget(requestContext)).toBe(first);
+
+      const docs = await github.sourceControlStorage.repositories.get({ id: 'repository-2' } as never);
+      (docs as { slug: string }).slug = 'octocat/handbook';
+      await resolver({ requestContext });
+
+      expect(getGithubRefreshTarget(requestContext)).not.toBe(first);
+    });
+
     // A resolution that fails before its minter exists must not leave the request a target whose
     // `mint` calls it: the retry on the same request would keep that target.
     it('re-mints after a resolution whose sandbox construction failed was retried on the same request', async () => {

@@ -976,7 +976,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       skillExtension?.id ?? null,
       session.orgId,
       repository.id,
-      tokenRepositoryIds,
+      // With their names: `mint` writes them into the credential note, and a renamed repository
+      // keeps its id.
+      tokenRepositoryIds.map(id => [id, repositorySlug(id)]),
     ]);
 
     // Construct (or fetch) the session's memoized sandbox instance.
