@@ -46,8 +46,9 @@ function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 
 type Gate = { at: 'model' | 'tool' | 'none'; entered: () => void; released: Promise<void> };
 
 /** The first call of the run asks for the tool; every later call answers. Each call records `label`. */
-function scriptedModel(calls: string[], label: string, gate: Gate, host: string) {
+function scriptedModel(calls: string[], label: string, gate: Gate, host: string, modelId?: string) {
   return new MockLanguageModelV2({
+    ...(modelId ? { modelId } : {}),
     doStream: async () => {
       calls.push(label);
       if (calls.length === 1) {
@@ -77,11 +78,17 @@ afterEach(async () => {
 /**
  * Runs the agent on A, which stops taking steps at `gateAt`, so B runs every later step.
  * @param modelList - The model function returns a one-entry list with a fixed id instead of a model
+ * @param routedModelId - A model id for the routed model, so tool sources can tell it from the primary
  * @returns The model calls (`host:model`), the memory and workspace each tool call received
- * (`host:memory`, `host:workspace`), and the route each workspace resolution saw (`host:route`)
+ * (`host:memory`, `host:workspace`), the route each workspace resolution saw (`host:route`), and the
+ * hosts of the `tools` function's calls
  */
-async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
+async function routedRun(
+  gateAt: Gate['at'],
+  { modelList = false, routedModelId = undefined as string | undefined } = {},
+) {
   const calls: string[] = [];
+  const toolsCalls: string[] = [];
   const toolMemory: string[] = [];
   const toolWorkspace: string[] = [];
   const workspaceResolutions: string[] = [];
@@ -99,7 +106,7 @@ async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
   const instance = (host: string) => {
     const models = {
       primary: scriptedModel(calls, `${host}:primary`, gate, host),
-      routed: scriptedModel(calls, `${host}:routed`, gate, host),
+      routed: scriptedModel(calls, `${host}:routed`, gate, host, routedModelId),
     };
     const memories = { primary: new MockMemory({ storage }), routed: new MockMemory({ storage }) };
     const workspaces = {
@@ -128,6 +135,7 @@ async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
         return workspaces[route];
       },
       tools: ({ requestContext }) => {
+        toolsCalls.push(host);
         requestContext.set('route', 'from-tools');
         return {
           lookup: createTool({
@@ -175,7 +183,7 @@ async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
   }
   const full = await read;
   expect(full.text).toBe('It is Paris.');
-  return { calls, toolMemory, toolWorkspace, workspaceResolutions };
+  return { calls, toolMemory, toolWorkspace, workspaceResolutions, toolsCalls };
 }
 
 describe('a cold rebuild of an agent whose tools function writes the model, memory and workspace route', () => {
@@ -213,6 +221,26 @@ describe('a cold rebuild of an agent whose tools function writes the model, memo
       expect(toolMemory).toEqual(['B:routed']);
       expect(toolWorkspace).toEqual(['B:primary']);
       expect(workspaceResolutions).toContain('B:routed');
+    },
+    30_000,
+  );
+
+  // B's tool step builds the tools cold and its model step completes that build: it resolves the model
+  // and model list from the run's snapshot, which no `tools` function has written. The tool step's build
+  // resolved its model after the write, so it recorded the routed one. When tool sources cannot tell the
+  // two apart, the model step completes; when they can, it refuses the tools and rebuilds in full. Either
+  // way it runs on the primary model.
+  it.each([
+    { modelList: false, routedModelId: undefined, toolsCallsOnB: 1 },
+    { modelList: true, routedModelId: undefined, toolsCallsOnB: 1 },
+    { modelList: false, routedModelId: 'routed-model-id', toolsCallsOnB: 2 },
+    { modelList: true, routedModelId: 'routed-model-id', toolsCallsOnB: 2 },
+  ])(
+    'runs a model step that follows a cold tool step on the model the run started with (model list: $modelList, routed model id: $routedModelId)',
+    async ({ modelList, routedModelId, toolsCallsOnB }) => {
+      const { calls, toolsCalls } = await routedRun('model', { modelList, routedModelId });
+      expect(calls).toEqual(['A:primary', 'B:primary']);
+      expect(toolsCalls.filter(host => host === 'B')).toHaveLength(toolsCallsOnB);
     },
     30_000,
   );
