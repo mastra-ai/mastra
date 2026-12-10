@@ -109,6 +109,11 @@ function replay(session: Session<any>, threadId = 'thread-a') {
 describe('an approval replayed from a run another process holds', () => {
   it('stops offering it once the run continues after an answer on that process', async () => {
     const { session } = await setup();
+    // Snapshots share live maps, so record what each one showed when it was sent.
+    const cardShown: boolean[] = [];
+    session.subscribe(event => {
+      if (event.type === 'display_state_changed') cardShown.push(event.displayState.pendingApprovals.has('call-1'));
+    });
     const approve = vi.spyOn(session, 'approveToolCall');
     const stream = replay(session);
     stream.push({ type: 'start', runId: 'run-a' }, approvalChunk);
@@ -116,9 +121,12 @@ describe('an approval replayed from a run another process holds', () => {
     expect(session.displayState.get().pendingApprovals.has('call-1')).toBe(true);
 
     // The offer does not hold up the stream: the continuation is read while it stands.
-    stream.push(...continuation);
+    stream.push(continuation[0]);
     await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(false));
     expect(session.displayState.get().pendingApprovals.has('call-1')).toBe(false);
+    // Subscribers see the card go as soon as the call resumes, before its result.
+    expect(cardShown.at(-1)).toBe(false);
+    stream.push(continuation[1]);
     expect(approve).not.toHaveBeenCalled();
     stream.end();
     await stream.done;

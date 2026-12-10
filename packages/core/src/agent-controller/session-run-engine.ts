@@ -1705,6 +1705,8 @@ export class SessionRunEngine {
       // thread or run still has a gate for the same id.
       if (!this.#session.approval.isArmed({ toolCallId: gateToolCallId })) {
         this.#session.displayState.clearPendingApprovals(released);
+        // A resumed call emits nothing of its own, so publish the cleared card now.
+        this.#session.emit({ type: 'display_state_changed', displayState: this.#session.displayState.get() });
       }
     }
   }

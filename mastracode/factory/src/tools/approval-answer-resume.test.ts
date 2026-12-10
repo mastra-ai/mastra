@@ -85,10 +85,13 @@ beforeEach(async () => {
 afterEach(async () => {
   resetTenantCredentialResolverForTests();
   for (const stop of stops.splice(0).reverse()) await stop();
+  openedSchemas.clear();
   await mock.stop();
   vi.unstubAllEnvs();
   rmSync(directory, { recursive: true, force: true });
 });
+
+const openedSchemas = new Set<string>();
 
 /** Opens the session database; a second call with the same `schemaName` opens it again, as another process would. */
 async function sessionStorage(backend: string, schemaName = `approval_answer_${randomUUID().replaceAll('-', '')}`) {
@@ -96,6 +99,12 @@ async function sessionStorage(backend: string, schemaName = `approval_answer_${r
     return new LibSQLStore({ id: 'approval-answer', url: `file:${path.join(directory, 'mastra.db')}` });
   }
   const storage = new PostgresStore({ id: 'approval-answer', connectionString: postgresUrl!, schemaName });
+  if (openedSchemas.has(schemaName)) {
+    stops.push(() => storage.close());
+    return storage;
+  }
+  openedSchemas.add(schemaName);
+  // Registered first, so it runs after every controller sharing the schema has stopped.
   stops.push(async () => {
     // The resumed run can still be saving its last messages; Postgres aborts one side, so ask again.
     await vi.waitFor(() => storage.pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`), { timeout: 10_000 });
