@@ -56,6 +56,11 @@ export interface ChannelReplyOptions {
   resolveRender: RenderResolver;
   /** Link to the thread in the host's web UI, appended to the first reply of a new channel thread. */
   link?: ChannelThreadLinkProcessorOptions;
+  /**
+   * Set to the adapter's `streaming`. With it on, `reply_in_thread` posts without asking for
+   * approval, because a streamed reply already shows in the thread while it is written.
+   */
+  streaming?: boolean;
 }
 
 /**
@@ -136,10 +141,9 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
       },
     }),
   };
-  // The reply tool is how the agent speaks in reply mode, so it never waits for approval, even in a
-  // run that requires approval for its other tools. A streamed reply is finished in the model step,
-  // before the tool step where approval is asked, so only a tool with this mark is finished there.
-  markApprovalExempt(tools[REPLY_TOOL_NAME]);
+  // A streamed reply shows while the model writes it, so it can't wait for approval. Only a tool
+  // with this mark is finished in the model step.
+  if (options.streaming) markApprovalExempt(tools[REPLY_TOOL_NAME]);
   return tools;
 }
 

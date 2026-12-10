@@ -225,7 +225,9 @@ describe('evented run whose tool steps run on another process', () => {
       return {
         // Registering the reply tool on the agent lets B rebuild it; reply mode then uses the agent's on A too.
         ...(agentTool
-          ? { tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender }) }
+          ? {
+              tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender, streaming: true }),
+            }
           : {}),
         inputProcessors: [
           new ChannelReplyModeProcessor({

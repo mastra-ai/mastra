@@ -1267,21 +1267,25 @@ describe('streaming reply_in_thread into the thread', () => {
       expect(thread.streamed).toEqual([]);
     });
 
-    // Only the reply tool from createChannelReplyTool skips approval, so only it is finished before the
-    // tool step. A `reply_in_thread` an agent builds itself posts in its own tool step, after approval.
+    // Only a reply tool that skips approval is finished before the tool step: the one from
+    // createChannelReplyTool built with `streaming: true`. Any other posts in its own tool step, after approval.
     it.each([
-      ['the reply tool from createChannelReplyTool', true],
-      ['a reply_in_thread tool the agent built itself', false],
-    ])('finishes the post in the model step only for %s', async (_name, fromChannels) => {
+      ['the reply tool from createChannelReplyTool built for streaming', 'streaming', true],
+      ['the reply tool from createChannelReplyTool built without streaming', 'static', false],
+      ['a reply_in_thread tool the agent built itself', 'own', false],
+    ] as const)('finishes the post in the model step only for %s', async (_name, built, fromChannels) => {
       const step = await modelStep();
-      const own = fromChannels
-        ? createChannelReplyTool(step.requestContext, { resolveRender: stashed })[REPLY_TOOL_NAME]
-        : createTool({
-            id: REPLY_TOOL_NAME,
-            description: 'Post in the thread',
-            inputSchema: z.object({ text: z.string() }),
-            execute: async () => ({ posted: true }),
-          });
+      const own =
+        built !== 'own'
+          ? createChannelReplyTool(step.requestContext, { resolveRender: stashed, streaming: built === 'streaming' })[
+              REPLY_TOOL_NAME
+            ]
+          : createTool({
+              id: REPLY_TOOL_NAME,
+              description: 'Post in the thread',
+              inputSchema: z.object({ text: z.string() }),
+              execute: async () => ({ posted: true }),
+            });
       await new ChannelReplyModeProcessor({
         resolveRender: async requestContext => stashed(requestContext!),
         adapter: () => ({ replyMode: 'tool' }),

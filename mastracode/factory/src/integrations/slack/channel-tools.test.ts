@@ -58,9 +58,12 @@ async function factoryWithSlack({
   bindChannels = true,
   boundCard = null,
   bindingStatus = 'active',
+  streaming,
 }: {
   threadMetadata?: Record<string, unknown>;
   textDisplay?: 'show' | 'hidden';
+  /** The caller's Slack `streaming` option; Factory streams unless it is `false`. */
+  streaming?: false;
   bindChannels?: boolean;
   /** The card the session's active run works on. */
   boundCard?: Record<string, unknown> | null | 'missing';
@@ -85,7 +88,7 @@ async function factoryWithSlack({
   const adapter = { name: 'slack', startTyping: vi.fn() };
   const slack = new SlackIntegration({
     signingSecret: 'secret',
-    ...(textDisplay ? { adapterOptions: { textDisplay } } : {}),
+    adapterOptions: { ...(textDisplay ? { textDisplay } : {}), ...(streaming === false ? { streaming } : {}) },
   });
   // The display options Factory hands to channels, with the test adapter in place of Slack's.
   const { adapter: _real, ...options } = slack.channels(ctxWith(boundCard, bindingStatus)).adapters.slack as Record<
@@ -133,6 +136,21 @@ describe('Slack channel tools', () => {
     expect(post).toHaveBeenCalledWith(
       expect.objectContaining({ files: [expect.objectContaining({ filename: 'report.pdf' })] }),
     );
+  });
+
+  // A streamed reply shows in Slack while the model writes it, so it can't also wait for approval.
+  it('posts replies without asking for approval while Slack streams, and asks once streaming is off', async () => {
+    // Core's approval check reads this mark on the tool.
+    const skipsApproval = (tool: unknown) =>
+      (tool as Record<symbol, unknown>)[Symbol.for('mastra.tool.approvalExempt')] === true;
+    const streamed = await factoryWithSlack();
+    const unstreamed = await factoryWithSlack({ streaming: false });
+
+    const streamedTools = await streamed.slack.agentTools({ requestContext: streamed.requestContext });
+    const unstreamedTools = await unstreamed.slack.agentTools({ requestContext: unstreamed.requestContext });
+
+    expect(skipsApproval(streamedTools[REPLY_TOOL_NAME])).toBe(true);
+    expect(skipsApproval(unstreamedTools[REPLY_TOOL_NAME])).toBe(false);
   });
 
   it('reads the thread once to decide, and not at all on a run that came from Slack', async () => {

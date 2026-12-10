@@ -150,10 +150,11 @@ export class ChannelReplyModeProcessor implements Processor {
           ...createChannelReplyTool(requestContext, {
             resolveRender: async () => render,
             link: threadLinkOptions(adapter.threadLink),
+            streaming: render.streaming?.enabled,
           }),
         };
-    // Only a tool built by createChannelReplyTool skips approval, so only that one is finished in
-    // the model step. Any other `reply_in_thread` posts in its own tool step, after approval.
+    // Only a reply tool that skips approval (streaming on) is finished in the model step. Any
+    // other `reply_in_thread` posts in its own tool step, after approval.
     requestContext.set(AGENT_REPLY_TOOL_KEY, tools === args.tools && isApprovalExempt(tools[REPLY_TOOL_NAME]));
     const withTools = { ...args, tools };
     new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(withTools);

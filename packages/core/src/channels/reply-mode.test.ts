@@ -4,6 +4,7 @@ import { MessageList } from '../agent/message-list';
 import type { ProcessInputStepArgs } from '../processors';
 import { RequestContext } from '../request-context';
 import type { ChunkType } from '../stream';
+import { isApprovalExempt } from '../tools/toolchecks';
 import { ChannelReplyModeProcessor, channelReplyTypingStatus } from './reply-mode';
 import type { ChannelReplyModeAdapter } from './reply-mode';
 import { REPLY_TOOL_NAME } from './reply-tool';
@@ -81,6 +82,17 @@ describe('ChannelReplyModeProcessor', () => {
     expect(Object.keys(result!.tools!)).toEqual(['other', REPLY_TOOL_NAME]);
     expect(guidance).toHaveLength(1);
     expect(String(guidance[0]!.content)).toContain('Link the PR.');
+  });
+
+  // A streamed reply shows while the model writes it, so only then does it skip approval.
+  it('adds a reply_in_thread that skips approval only when the adapter streams', async () => {
+    const streamed = { platform: 'slack', textDisplay: 'hidden', streaming: { enabled: true }, chatThread: {} };
+
+    const streamedReply = (await step({ replyMode: 'tool' }, streamed)).result!.tools![REPLY_TOOL_NAME];
+    const staticReply = (await step({ replyMode: 'tool' })).result!.tools![REPLY_TOOL_NAME];
+
+    expect(isApprovalExempt(streamedReply)).toBe(true);
+    expect(isApprovalExempt(staticReply)).toBe(false);
   });
 
   it('leaves runs alone when the adapter is not in reply mode or the run has no chat thread', async () => {

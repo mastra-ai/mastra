@@ -164,7 +164,7 @@ type Engine = 'plain' | 'default' | 'evented';
 type ThreadMessage = { text: string; streamed: boolean; deleted: boolean };
 
 /** What each `reply_in_thread` call of a run returned, in order. */
-type RunReport = { replies: unknown[]; heldForApproval?: string[]; errors?: string[] };
+type RunReport = { replies: unknown[]; heldForApproval?: string[]; errors?: string[]; denied?: string[] };
 
 describe('a channel run that answers in plain text', () => {
   const cleanup: Array<() => Promise<unknown>> = [];
@@ -188,6 +188,9 @@ describe('a channel run that answers in plain text', () => {
       report,
       requireToolApproval = false,
       fga,
+      streaming = true,
+      toolStreaming = streaming,
+      declinesHeldCall = false,
     }: {
       failPosts?: string[];
       memoryMovesMessages?: boolean;
@@ -209,6 +212,12 @@ describe('a channel run that answers in plain text', () => {
       requireToolApproval?: boolean;
       /** Tool authorization on every process's server, with the run started by a signed-in user. */
       fga?: IFGAProvider;
+      /** With `streamsInto`: whether the adapter streams. */
+      streaming?: boolean;
+      /** The `streaming` option the registered reply tool is built with, the adapter's unless set. */
+      toolStreaming?: boolean;
+      /** The person declines the call the run is held on. */
+      declinesHeldCall?: boolean;
     } = {},
   ) {
     const storage = new InMemoryStore();
@@ -228,7 +237,7 @@ describe('a channel run that answers in plain text', () => {
       const render = {
         platform: 'slack',
         textDisplay: 'hidden',
-        streaming: { enabled: !!streamsInto },
+        streaming: { enabled: !!streamsInto && streaming },
         chatThread: {
           id: OWN_THREAD,
           async post(content: { markdown: string } | AsyncIterable<string>) {
@@ -281,7 +290,10 @@ describe('a channel run that answers in plain text', () => {
         model: llm,
         memory: new MockMemory({ storage }),
         tools: streamsInto
-          ? ({ requestContext }) => ({ ...tools, ...createChannelReplyTool(requestContext, { resolveRender }) })
+          ? ({ requestContext }) => ({
+              ...tools,
+              ...createChannelReplyTool(requestContext, { resolveRender, streaming: toolStreaming }),
+            })
           : tools,
         inputProcessors: [
           new ChannelReplyModeProcessor({ resolveRender, adapter: () => ({ replyMode: 'tool' }) }),
@@ -357,20 +369,42 @@ describe('a channel run that answers in plain text', () => {
           .then(() => vi.waitFor(async () => expect(await recorded()).not.toEqual([]), { timeout: 5_000 }))
           .then(() => agent.abortRunStream(output.runId!));
       }
-      for await (const chunk of output.fullStream) {
-        if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
-        if (chunk.type === 'error') report?.errors?.push(String((chunk.payload.error as Error)?.message));
-        if (
-          (chunk.type === 'tool-result' || chunk.type === 'tool-error') &&
-          chunk.payload.toolName === REPLY_TOOL_NAME
-        ) {
-          report?.replies.push(chunk.type === 'tool-result' ? chunk.payload.result : { error: chunk.payload.error });
+      let held: string | undefined;
+      const read = async (stream: typeof output.fullStream) => {
+        for await (const chunk of stream) {
+          if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
+          if (chunk.type === 'error') report?.errors?.push(String((chunk.payload.error as Error)?.message));
+          if (
+            (chunk.type === 'tool-result' || chunk.type === 'tool-error') &&
+            chunk.payload.toolName === REPLY_TOOL_NAME
+          ) {
+            report?.replies.push(chunk.type === 'tool-result' ? chunk.payload.result : { error: chunk.payload.error });
+          }
+          if (chunk.type === 'tool-output-denied') report?.denied?.push(chunk.payload.toolName);
+          // The durable engines keep a run held for approval open, so stop reading there.
+          if (chunk.type === 'tool-call-approval') {
+            report?.heldForApproval?.push(chunk.payload.toolName);
+            held = chunk.payload.toolCallId;
+            break;
+          }
         }
-        // The durable engines keep a run held for approval open, so stop reading there.
-        if (chunk.type === 'tool-call-approval') {
-          report?.heldForApproval?.push(chunk.payload.toolName);
-          break;
-        }
+      };
+      await read(output.fullStream);
+      if (declinesHeldCall && held) {
+        const toolCallId = held;
+        held = undefined;
+        // Retried until the run's suspension is saved, which the durable engines do after the chunk.
+        const resumed = await vi.waitFor(
+          () =>
+            agent.declineToolCall({
+              runId: output.runId!,
+              toolCallId,
+              memory: { thread: 'slack-thread', resource: 'team' },
+              requestContext,
+            }),
+          { timeout: 5_000 },
+        );
+        await read(resumed.fullStream);
       }
       // The fallback post may land just after the stream ends.
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -575,8 +609,8 @@ describe('a channel run that answers in plain text', () => {
     },
   );
 
-  // The model step finishes a streamed reply before the tool step, where approval is asked. The reply
-  // tool is how the agent speaks, so it never asks, and the run's other tools still do.
+  // A streamed reply shows while the model writes it, so it can't also wait for approval. The run's
+  // other tools still do.
   it.each(topologies)(
     'posts a streamed reply once without asking approval, and holds the next tool call for it, on %s',
     async (_name, engine, workers, reads) => {
@@ -592,6 +626,65 @@ describe('a channel run that answers in plain text', () => {
       expect(thread).toEqual([{ text: NOTE, streamed: true, deleted: false }]);
       expect(report.replies).toEqual([{ posted: true }]);
       expect(report.heldForApproval).toEqual(['note']);
+    },
+  );
+
+  // Without streaming nothing shows before the call runs, so a run that requires approval holds the
+  // reply like any other tool, as before reply mode finished replies in the model step.
+  it.each(topologies)(
+    'holds a reply for approval and posts nothing when the adapter does not stream, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], heldForApproval: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        streaming: false,
+        report,
+        requireToolApproval: true,
+      });
+
+      expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
+      expect(thread).toEqual([]);
+    },
+  );
+
+  it.each(topologies)(
+    'posts nothing when the person declines a reply held for approval, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], heldForApproval: [], denied: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        streaming: false,
+        report,
+        requireToolApproval: true,
+        declinesHeldCall: true,
+      });
+
+      expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
+      expect(report.denied).toEqual([REPLY_TOOL_NAME]);
+      expect(thread).toEqual([]);
+    },
+  );
+
+  // A reply tool registered without `streaming: true` keeps asking for approval even when the adapter
+  // streams, so the model step leaves the reply to its tool call.
+  it.each(topologies)(
+    'holds the reply of a tool registered without streaming for approval, on %s',
+    async (_name, engine, workers, reads) => {
+      const report: RunReport = { replies: [], heldForApproval: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: [],
+        toolStreaming: false,
+        report,
+        requireToolApproval: true,
+      });
+
+      expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
+      expect(report.replies).toEqual([]);
     },
   );
 

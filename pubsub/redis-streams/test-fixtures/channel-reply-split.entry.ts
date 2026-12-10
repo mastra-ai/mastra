@@ -147,7 +147,9 @@ const agent = new Agent({
   // As Factory registers it, so a process that didn't run the model step can rebuild it.
   ...(process.env.NO_AGENT_TOOL === '1'
     ? {}
-    : { tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender, link }) }),
+    : {
+        tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender, link, streaming: true }),
+      }),
   inputProcessors: [new ChannelReplyModeProcessor({ resolveRender, adapter: () => ({ replyMode: 'tool' }) })],
   outputProcessors: [
     new ChannelReplyStreamProcessor(
