@@ -50,6 +50,10 @@ interface Start {
   stdinOpen: boolean;
   stdinWritten: number;
   from: Record<OutputStream, number>;
+  // Bytes before `from` that the guest discarded, and the handle never saw.
+  skipped?: Record<OutputStream, number>;
+  // Born paused: the sandbox is being stopped, so its reads wait for a start.
+  paused?: boolean;
 }
 
 /** One command in a Sahara sandbox, as Mastra's process handle. */
@@ -64,9 +68,15 @@ class SaharaProcessHandle extends ProcessHandle {
 
   #exitCode: number | undefined;
   #ended: Command | undefined;
+  // Set once a kill was sent; the command counts as killed once the signal is
+  // answered, or its record says a signal ended it.
+  #killSent = false;
   #killed = false;
   #stdinWritten: number;
   #stdinClosed = false;
+  #stdinClosing: Promise<void> | undefined;
+  // Output bytes the guest discarded before the handle read them.
+  readonly #skipped: Record<OutputStream, number>;
   #stdinQueue: Promise<unknown> = Promise.resolve();
   // The reads that are open, which a pause cancels.
   readonly #reads = new Set<SaharaOutputRead>();
@@ -84,11 +94,31 @@ class SaharaProcessHandle extends ProcessHandle {
     this.#stdinOpen = start.stdinOpen;
     this.#stdinWritten = start.stdinWritten;
     this.#from = start.from;
+    this.#skipped = { stdout: start.skipped?.stdout ?? 0, stderr: start.skipped?.stderr ?? 0 };
+    if (start.paused === true) {
+      this.#paused = gate();
+    }
     this.#done = this.#follow();
   }
 
   get exitCode(): number | undefined {
     return this.#exitCode;
+  }
+
+  override get stdoutTruncated(): boolean {
+    return super.stdoutTruncated || this.#skipped.stdout > 0;
+  }
+
+  override get stderrTruncated(): boolean {
+    return super.stderrTruncated || this.#skipped.stderr > 0;
+  }
+
+  override get stdoutDroppedBytes(): number {
+    return super.stdoutDroppedBytes + this.#skipped.stdout;
+  }
+
+  override get stderrDroppedBytes(): number {
+    return super.stderrDroppedBytes + this.#skipped.stderr;
   }
 
   /** The Sahara sandbox the command runs in. */
@@ -126,20 +156,22 @@ class SaharaProcessHandle extends ProcessHandle {
       return false;
     }
     await this.#running();
-    this.#killed = true;
+    this.#killSent = true;
     try {
       // SIGKILL to every process of the command. Sent again after an answer
       // was lost, it kills nothing more: the command is gone already.
       await this.#guest.reach(id => this.#guest.client.signal(id, this.pid, 'kill'), this.#sandboxId);
+      this.#killed = true;
       return true;
     } catch (error) {
-      // A command that ended before the signal reached it was not killed.
+      // A command that ended before the signal reached it was not killed; one
+      // that runs yet was not reached. Whether a signal that may have landed
+      // killed it is settled by its record, when it ends.
       const command = await this.#guest
         .reach(id => this.#guest.client.command(id, this.pid), this.#sandboxId)
         .catch(() => undefined);
       if (command !== undefined && command.state !== 'running') {
-        this.#killed = false;
-        return false;
+        return command.state === 'signalled';
       }
       throw error;
     }
@@ -152,20 +184,28 @@ class SaharaProcessHandle extends ProcessHandle {
     if (!this.#stdinOpen) {
       throw new Error(`Process ${this.pid} was started without standard input (stdinMode: 'ignore')`);
     }
-    if (this.#stdinClosed) {
+    if (this.#stdinClosed || this.#stdinClosing !== undefined) {
       throw new Error(`Process ${this.pid} has had its standard input closed`);
     }
     await this.#running();
     await this.#writeStdin(new TextEncoder().encode(data), false);
   }
 
-  override async closeStdin(): Promise<void> {
+  /** Close the command's standard input. Callers at once share one close; a close that fails can be made again. */
+  override closeStdin(): Promise<void> {
     if (this.#exitCode !== undefined || !this.#stdinOpen || this.#stdinClosed) {
-      return;
+      return Promise.resolve();
     }
-    this.#stdinClosed = true;
-    await this.#running();
-    await this.#writeStdin(new Uint8Array(0), true);
+    this.#stdinClosing ??= (async () => {
+      try {
+        await this.#running();
+        await this.#writeStdin(new Uint8Array(0), true);
+        this.#stdinClosed = true;
+      } finally {
+        this.#stdinClosing = undefined;
+      }
+    })();
+    return this.#stdinClosing;
   }
 
   /** Stop following the command, and cancel the reads that are open: a read is a use that keeps the sandbox awake. */
@@ -195,7 +235,11 @@ class SaharaProcessHandle extends ProcessHandle {
     if (this.#exitCode !== undefined) {
       return;
     }
-    this.#abandoned = why;
+    this.#stopReads(why);
+  }
+
+  #stopReads(why: string): void {
+    this.#abandoned ??= why;
     for (const read of this.#reads) {
       void read.cancel();
     }
@@ -240,10 +284,19 @@ class SaharaProcessHandle extends ProcessHandle {
   /** Read both streams to their end, then learn how the command ended. */
   async #follow(): Promise<void> {
     try {
-      await Promise.all([
+      const drains = [
         this.#drain('stdout', text => this.emitStdout(text)),
         this.#drain('stderr', text => this.emitStderr(text)),
-      ]);
+      ];
+      try {
+        await Promise.all(drains);
+      } catch (error) {
+        // The other read is stopped, and its end awaited, before the handle
+        // settles: no read is left open once the caller has a result.
+        this.#stopReads(error instanceof Error ? error.message : String(error));
+        await Promise.allSettled(drains);
+        throw error;
+      }
       this.#settle(await this.#end());
     } catch (error) {
       this.#settleLost(error);
@@ -309,7 +362,12 @@ class SaharaProcessHandle extends ProcessHandle {
           continue;
         }
         if (refused(error, 'offset_not_held')) {
-          at = (await this.#command())[stream].kept_from;
+          // The guest no longer holds the bytes from here: they count as dropped.
+          const keptFrom = (await this.#command())[stream].kept_from;
+          if (keptFrom > at) {
+            this.#skipped[stream] += keptFrom - at;
+          }
+          at = keptFrom;
           continue;
         }
         // An answer that says the command, or its sandbox, is gone ends the
@@ -361,6 +419,9 @@ class SaharaProcessHandle extends ProcessHandle {
 
   #settle(command: Command): void {
     this.#ended = command;
+    if (this.#killSent && command.state === 'signalled') {
+      this.#killed = true;
+    }
     switch (command.state) {
       case 'exited':
         this.#exitCode = command.exit_code ?? EXIT_LOST;
@@ -403,7 +464,27 @@ class SaharaProcessHandle extends ProcessHandle {
  * with the same sandbox id, and `get()` takes one up by its id.
  */
 export class SaharaProcessManager extends SandboxProcessManager<SaharaSandbox> {
-  override async spawn(command: string, options: SpawnProcessOptions = {}): Promise<ProcessHandle> {
+  // Set while the sandbox is stopped: handles made then are born paused.
+  #paused = false;
+  // Spawns sent to the guest that have no handle yet, which stop() waits for.
+  readonly #spawning = new Set<Promise<unknown>>();
+  // Lookups of commands by id that are on their way, one per id.
+  readonly #getting = new Map<string, Promise<ProcessHandle | undefined>>();
+
+  override spawn(command: string, options: SpawnProcessOptions = {}): Promise<ProcessHandle> {
+    const spawning = this.#spawn(command, options);
+    const settled = spawning.catch(() => undefined);
+    this.#spawning.add(settled);
+    void settled.then(() => this.#spawning.delete(settled));
+    return spawning;
+  }
+
+  /** Wait for the spawns already sent: their handles are made, paused when the sandbox is stopping. */
+  async spawnsSettled(): Promise<void> {
+    await Promise.all([...this.#spawning]);
+  }
+
+  #spawn(command: string, options: SpawnProcessOptions): Promise<ProcessHandle> {
     return this.sandbox.retryOnDead(async () => {
       const { client, sandboxId } = this.sandbox.connection();
       // The base spawn wrapper merged the sandbox's env into options.env.
@@ -433,7 +514,7 @@ export class SaharaProcessManager extends SandboxProcessManager<SaharaSandbox> {
       const handle = new SaharaProcessHandle(
         this.sandbox,
         sandboxId,
-        { pid, startTime, stdinOpen: stdin, stdinWritten: 0, from: { stdout: 0, stderr: 0 } },
+        { pid, startTime, stdinOpen: stdin, stdinWritten: 0, from: { stdout: 0, stderr: 0 }, paused: this.#paused },
         options,
       );
       this._tracked.set(pid, handle);
@@ -462,11 +543,23 @@ export class SaharaProcessManager extends SandboxProcessManager<SaharaSandbox> {
   }
 
   /** The handle for a command: one this instance follows, or one the guest holds, taken up by its id. */
-  override async get(pid: string): Promise<ProcessHandle | undefined> {
+  // The release option is applied by the base class's wrapper.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  override get(pid: string, options?: { release?: boolean }): Promise<ProcessHandle | undefined> {
     const tracked = this._tracked.get(pid);
     if (tracked !== undefined) {
-      return tracked;
+      return Promise.resolve(tracked);
     }
+    // Callers at once share one lookup, and so one handle; one that fails is not kept.
+    let getting = this.#getting.get(pid);
+    if (getting === undefined) {
+      getting = this.#takeUp(pid).finally(() => this.#getting.delete(pid));
+      this.#getting.set(pid, getting);
+    }
+    return getting;
+  }
+
+  async #takeUp(pid: string): Promise<ProcessHandle | undefined> {
     const { client, sandboxId } = this.sandbox.connection();
     let command: Command;
     try {
@@ -484,6 +577,8 @@ export class SaharaProcessManager extends SandboxProcessManager<SaharaSandbox> {
       stdinOpen: !command.stdin_closed,
       stdinWritten: command.stdin_written,
       from: { stdout: command.stdout.kept_from, stderr: command.stderr.kept_from },
+      skipped: { stdout: command.stdout.kept_from, stderr: command.stderr.kept_from },
+      paused: this.#paused,
     });
     this._tracked.set(pid, handle);
     // One that has ended is read to its end first, so that the handle says
@@ -496,6 +591,7 @@ export class SaharaProcessManager extends SandboxProcessManager<SaharaSandbox> {
 
   /** Stop following every command, while the sandbox is paused. */
   pause(): void {
+    this.#paused = true;
     for (const handle of this._tracked.values()) {
       (handle as SaharaProcessHandle).pause();
     }
@@ -503,6 +599,7 @@ export class SaharaProcessManager extends SandboxProcessManager<SaharaSandbox> {
 
   /** Follow the commands of `sandboxId` again; those of another sandbox ended with it. */
   resume(sandboxId: string): void {
+    this.#paused = false;
     for (const handle of this._tracked.values()) {
       (handle as SaharaProcessHandle).resume(sandboxId);
     }

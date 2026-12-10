@@ -475,6 +475,9 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
   override async stop(): Promise<void> {
     this.#stopHeartbeat();
     this.processes.pause();
+    // A spawn already sent may start its command after this: it is waited
+    // for, and its handle is born paused, so no read of it resumes the sandbox.
+    await this.processes.spawnsSettled();
     // One that this instance never started is found first: a later program
     // with the same id pauses the sandbox an earlier one left running.
     if (this.#sandboxId === undefined) {

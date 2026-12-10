@@ -318,3 +318,120 @@ test('a command that was read after it ended, and released, is not listed or tak
     false,
   );
 });
+
+test('a kill whose signal did not reach a command that runs on throws, and the command is not counted as killed', async () => {
+  const fake = install();
+  const sandbox = sandboxOn(fake);
+  await sandbox._start();
+  const handle = await sandbox.processes.spawn('server');
+  const signal = fake.signal.bind(fake);
+  fake.signal = async () => {
+    throw new Error('the request was not sent');
+  };
+
+  await assert.rejects(handle.kill(), /not sent/);
+  fake.signal = signal;
+  fake.commandsById.get(handle.pid)!.end('exited', { exitCode: 0 });
+  const result = await handle.wait();
+
+  assert.equal(result.success, true);
+  assert.equal(result.killed, undefined);
+});
+
+test('a kill whose answer was lost, after the signal ended the command, counts as a kill', async () => {
+  const fake = install();
+  const sandbox = sandboxOn(fake);
+  await sandbox._start();
+  const handle = await sandbox.processes.spawn('server');
+  const signal = fake.signal.bind(fake);
+  fake.signal = async (...args) => {
+    await signal(...args);
+    throw new Error('the answer was lost');
+  };
+
+  assert.equal(await handle.kill(), true);
+  const result = await handle.wait();
+  assert.equal(result.killed, true);
+  assert.equal(result.success, false);
+});
+
+test('closeStdin() that fails can be made again, and the second sends the end of input', async () => {
+  const fake = install();
+  const sandbox = sandboxOn(fake);
+  await sandbox._start();
+  const handle = await sandbox.processes.spawn('cat');
+  const input = fake.input.bind(fake);
+  let fail = true;
+  fake.input = async (...args) => {
+    if (fail) {
+      fail = false;
+      throw new Error('the request was not sent');
+    }
+    return input(...args);
+  };
+
+  await assert.rejects(handle.closeStdin(), /not sent/);
+  await Promise.all([handle.closeStdin(), handle.closeStdin()]);
+
+  assert.equal(fake.commandsById.get(handle.pid)!.stdinClosed, true);
+});
+
+test('get() at once for one command makes one handle', async () => {
+  const fake = install();
+  const first = sandboxOn(fake);
+  await first._start();
+  const started = await first.processes.spawn('server');
+
+  const second = sandboxOn(fake);
+  await second._start();
+  const [a, b] = await Promise.all([second.processes.get(started.pid), second.processes.get(started.pid)]);
+
+  assert.ok(a !== undefined);
+  assert.equal(a, b);
+});
+
+test('get() of an ended command whose early output the guest discarded reports it as dropped', async () => {
+  const fake = install();
+  const first = sandboxOn(fake);
+  await first._start();
+  const started = await first.processes.spawn('echo done');
+  await started.wait();
+  const command = fake.command.bind(fake);
+  fake.command = async (...args) => {
+    const found = await command(...args);
+    return { ...found, stdout: { ...found.stdout, kept_from: 2 } };
+  };
+
+  const second = sandboxOn(fake);
+  await second._start();
+  const handle = await second.processes.get(started.pid);
+
+  assert.ok(handle !== undefined);
+  const result = await handle.wait();
+  assert.equal(result.stdout, 'ne\n');
+  assert.equal(result.stdoutTruncated, true);
+  assert.equal(result.stdoutDroppedBytes, 2);
+});
+
+test('stop() while a spawn is on its way leaves the sandbox paused, with no read of the new command open', async () => {
+  const fake = install();
+  const sandbox = sandboxOn(fake);
+  await sandbox._start();
+  const startCommand = fake.startCommand.bind(fake);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => (release = resolve));
+  fake.startCommand = async (...args) => {
+    await held;
+    return startCommand(...args);
+  };
+
+  const spawning = sandbox.processes.spawn('server');
+  const stopping = sandbox.stop();
+  release();
+  const [handle] = await Promise.all([spawning, stopping]);
+
+  const id = sandbox.connection().sandboxId;
+  assert.equal(fake.pauses.at(-1)?.readsOpen, 0);
+  assert.equal(fake.readsOpen(id), 0);
+  assert.equal(handle.exitCode, undefined);
+});
