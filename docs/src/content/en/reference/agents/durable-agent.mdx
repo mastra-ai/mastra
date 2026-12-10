@@ -910,21 +910,21 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: '(result: AgentStepFinishEventData) => void | Promise<void>',
     isOptional: true,
     description:
-      'Called when a step in the agentic loop finishes. Only the stream of the process that started the run calls it. Use `runHooks.onStepFinish` on the agent to see every step. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
+      "Called when a step in the agentic loop finishes. Only the stream of the process that started the run calls it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onStepFinish` on the agent to see every step. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
   },
   {
     name: 'onFinish',
     type: '(result: AgentFinishEventData) => void | Promise<void>',
     isOptional: true,
     description:
-      'Called when the run completes successfully. Aborted runs call `onAbort`; failed runs call `onError`. Only the stream of the process that started the run calls it. Use `runHooks.onFinish` on the agent to report every run. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
+      "Called when the run completes successfully. Aborted runs call `onAbort`; failed runs call `onError`. Only the stream of the process that started the run calls it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onFinish` on the agent to report every run. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
   },
   {
     name: 'onError',
     type: '(error: Error) => void | Promise<void>',
     isOptional: true,
     description:
-      'Called when the run errors. Only the stream of the process that started the run calls it. Use `runHooks.onError` on the agent to report every failure. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
+      "Called when the run errors. Only the stream of the process that started the run calls it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onError` on the agent to report every failure. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
   },
   {
     name: 'onSuspended',
@@ -938,7 +938,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['onAbort']",
     isOptional: true,
     description:
-      'Called when the run is aborted via `abortSignal`, `result.abort()`, `abortRunStream()`, or `abortThreadStream()`. Receives the steps completed before the abort and, in `text`, the assistant text streamed so far. Only the stream of the process that started the run calls it. Use `runHooks.onAbort` on the agent to report every abort. See [Report on runs](/docs/harness/durable-agents#report-on-runs).',
+      "Called when the run is aborted via `abortSignal`, `result.abort()`, `abortRunStream()`, or `abortThreadStream()`. Receives the steps completed before the abort and, in `text`, the assistant text streamed so far. Only the stream of the process that started the run calls it. A callback set in the agent's `defaultOptions` is called by whichever process runs the step instead. Use `runHooks.onAbort` on the agent to report every abort. See [Report on runs](/docs/harness/durable-agents#report-on-runs).",
   },
   {
     name: 'onIterationComplete',
