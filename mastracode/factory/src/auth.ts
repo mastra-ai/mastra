@@ -392,13 +392,14 @@ async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, us
 }
 
 /**
- * The permissions a Platform API key's scope grants, or `undefined` when the
- * caller isn't a key. A key without a scope, or with a malformed one, grants
- * nothing: the Factory needs a key scoped to it.
+ * The permissions a Platform API key grants, or `undefined` when the caller
+ * isn't a key. A key without a scope has a member's access on the Platform, so
+ * it writes here too; a malformed scope grants nothing.
  */
 function platformApiKeyPermissions(apiKey: unknown): string[] | undefined {
   if (!apiKey || typeof apiKey !== 'object') return undefined;
   const scope = (apiKey as { scope?: unknown }).scope;
+  if (scope === null) return ['factory:read', 'factory:write'];
   if (!scope || typeof scope !== 'object') return [];
   const permissions = (scope as { permissions?: unknown }).permissions;
   if (!Array.isArray(permissions)) return [];
