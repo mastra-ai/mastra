@@ -144,7 +144,44 @@ const prompt = [
   },
 ];
 
-describe('Gateway protocol selection and fallback', () => {
+describe('Gateway native SDK selection contract', () => {
+  it.each(['chat', 'responses'] as const)('preserves native image-detail controls on %s', async api => {
+    const { model, requests } = await gateway();
+    await model('openai', 'gpt-6.1-sol', api).doGenerate({
+      prompt: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'file',
+              mediaType: 'image/png',
+              data: new URL('https://example.test/image.png'),
+              providerOptions: { openai: { imageDetail: 'low' } },
+            },
+          ],
+        },
+      ],
+    });
+    expect(requests[0]!.body).toMatchObject(
+      api === 'chat'
+        ? {
+            messages: [
+              {
+                role: 'user',
+                content: [{ type: 'image_url', image_url: { url: 'https://example.test/image.png', detail: 'low' } }],
+              },
+            ],
+          }
+        : {
+            input: [
+              {
+                role: 'user',
+                content: [{ type: 'input_image', image_url: 'https://example.test/image.png', detail: 'low' }],
+              },
+            ],
+          },
+    );
+  });
   it('does not reuse a cached SDK bound to a previous gateway endpoint', async () => {
     const first = await gateway();
     const second = await gateway();
@@ -155,12 +192,173 @@ describe('Gateway protocol selection and fallback', () => {
     expect(first.requests).toHaveLength(1);
     expect(second.requests).toHaveLength(1);
   });
+  it.each([false, true])(
+    'keeps native and OpenRouter calls isolated in one cached router; streaming=%s',
+    async stream => {
+      const { model, requests } = await gateway();
+      const router = model('openai', 'gpt-6.1-sol');
+      await Promise.all(
+        Array.from({ length: 12 }, async (_, lane) => {
+          const native = lane % 2 === 0;
+          const options = {
+            prompt,
+            headers: { 'x-test-lane': String(lane) },
+            tools: [
+              { type: 'function' as const, name: 'lookup', inputSchema: { type: 'object' as const }, strict: native },
+            ],
+            providerOptions: native
+              ? { openai: { reasoningEffort: 'high' } }
+              : { openrouter: { reasoning: { effort: 'low' } } },
+          };
+          const result = stream ? await router.doStream(options) : await router.doGenerate(options);
+          const parts = stream ? await Array.fromAsync(result.stream) : result.content;
+          const text = parts
+            .filter(part => part.type === 'text' || part.type === 'text-delta')
+            .map(part => (part.type === 'text' ? part.text : part.type === 'text-delta' ? part.delta : ''))
+            .join('');
+          expect(text).toBe(native ? '42' : 'Gateway reply.');
+        }),
+      );
+      expect(requests).toHaveLength(12);
+      for (const request of requests) {
+        const native = Number(request.lane) % 2 === 0;
+        expect(request.path).toBe(native ? '/v1/responses' : '/v1/chat/completions');
+        expect(request.body.reasoning).toMatchObject({ effort: native ? 'high' : 'low' });
+        const tools = request.body.tools as Array<{ strict?: boolean; function?: { strict?: boolean } }>;
+        expect((tools[0]!.function ?? tools[0]!).strict).toBe(native);
+      }
+    },
+  );
+
+  it('uses the explicit API namespace when calling a model owned by another provider', async () => {
+    const { model, requests } = await gateway();
+    await model('anthropic', 'claude-sonnet-4-5', 'responses').doGenerate({
+      prompt,
+      providerOptions: { openai: { reasoningEffort: 'high' } },
+    });
+    expect(requests[0]).toMatchObject({
+      path: '/v1/responses',
+      body: { model: 'anthropic/claude-sonnet-4-5', reasoning: { effort: 'high' } },
+    });
+    await expect(
+      model('anthropic', 'claude-sonnet-4-5', 'responses').doGenerate({
+        prompt,
+        providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 1024 } } },
+      }),
+    ).rejects.toThrow('providerOptions.anthropic');
+    expect(requests).toHaveLength(1);
+  });
+  it.each([false, true])('uses Google native wire only when the gateway advertises it; streaming=%s', async stream => {
+    const { model, requests } = await gateway(true);
+    const google = model('google', 'gemini-3.8-flash');
+    const options = {
+      prompt,
+      providerOptions: { google: { thinkingConfig: { thinkingBudget: 1024, includeThoughts: true } } },
+    };
+    if (stream) {
+      const parts = [];
+      for await (const part of (await google.doStream(options)).stream) parts.push(part);
+      expect(
+        parts
+          .filter(part => part.type === 'text-delta')
+          .map(part => part.delta)
+          .join(''),
+      ).toBe('Native Google reply.');
+    } else
+      expect((await google.doGenerate(options)).content).toContainEqual({ type: 'text', text: 'Native Google reply.' });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.path).toBe(
+      `/v1beta/models/gemini-3.8-flash:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`,
+    );
+    expect(requests[0]!.body).toMatchObject({
+      contents: [{ role: 'user', parts: [{ text: 'Hello' }] }],
+      generationConfig: { thinkingConfig: { thinkingBudget: 1024 } },
+    });
+    expect(requests[0]!.body).not.toHaveProperty('model');
+  });
+
+  it.each([false, true])(
+    'accepts Vercel reasoning items without a status through native xAI; streaming=%s',
+    async stream => {
+      const { model } = await gateway();
+      const target = model('x-ai', 'grok-4.5');
+      const parts = [];
+      if (stream) for await (const part of (await target.doStream({ prompt })).stream) parts.push(part);
+      else parts.push(...(await target.doGenerate({ prompt })).content);
+      expect(parts.filter(part => part.type === 'error')).toEqual([]);
+      expect(
+        parts
+          .filter(part => part.type === 'text' || part.type === 'text-delta')
+          .map(part => (part.type === 'text' ? part.text : part.type === 'text-delta' ? part.delta : ''))
+          .join(''),
+      ).toBe('42');
+      expect(JSON.stringify(parts)).toContain('opaque-xai-state');
+    },
+  );
 
   it('uses the gateway-owned path when Google native API is absent', async () => {
     const { model, requests } = await gateway();
     const result = await model('google', 'gemini-3.8-flash').doGenerate({ prompt });
     expect(result.content).toContainEqual({ type: 'text', text: 'Gateway reply.' });
     expect(requests[0]!.path).toBe('/v1/chat/completions');
+    expect(JSON.stringify(requests[0]!.body)).not.toContain('createdAt');
+  });
+
+  it('reports missing Google native support before inference instead of dropping Google controls', async () => {
+    const { model, requests } = await gateway();
+    await expect(
+      model('google', 'gemini-3.8-flash').doGenerate({
+        prompt,
+        providerOptions: { google: { thinkingConfig: { thinkingBudget: 1024 } } },
+      }),
+    ).rejects.toThrow('generateContent');
+    expect(requests).toEqual([]);
+  });
+
+  it('sends remote PDFs as native Responses file URLs', async () => {
+    const { model, requests } = await gateway();
+    await model('openai', 'gpt-6.1-sol').doGenerate({
+      prompt: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Read the PDF.' },
+            {
+              type: 'file',
+              mediaType: 'application/pdf',
+              filename: 'invoice.pdf',
+              data: new URL('https://example.test/invoice.pdf'),
+            },
+          ],
+        },
+      ],
+    });
+    expect(requests[0]).toMatchObject({
+      path: '/v1/responses',
+      body: {
+        input: [
+          {
+            role: 'user',
+            content: [
+              { type: 'input_text', text: 'Read the PDF.' },
+              { type: 'input_file', filename: 'invoice.pdf', file_url: 'https://example.test/invoice.pdf' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(requests[0])).not.toContain('file_data');
+  });
+  it('honors an explicit Chat API while keeping native OpenAI controls and internal metadata separate', async () => {
+    const { model, requests } = await gateway();
+    await model('openai', 'gpt-6.1-sol', 'chat').doGenerate({
+      prompt,
+      providerOptions: { openai: { reasoningEffort: 'high' } },
+    });
+    expect(requests[0]).toMatchObject({
+      path: '/v1/chat/completions',
+      body: { model: 'openai/gpt-6.1-sol', reasoning_effort: 'high' },
+    });
     expect(JSON.stringify(requests[0]!.body)).not.toContain('createdAt');
   });
 
@@ -173,5 +371,110 @@ describe('Gateway protocol selection and fallback', () => {
       }),
     ).rejects.toThrow('providerOptions.mistral');
     expect(requests).toEqual([]);
+  });
+  it.each([false, true])(
+    'uses Chat for portable controls missing from Responses and preserves native sampling controls; streaming=%s',
+    async stream => {
+      const { model, requests } = await gateway();
+      const target = model('openai', 'gpt-6.1-sol');
+      const options = {
+        prompt,
+        topK: 20,
+        stopSequences: ['END'],
+        temperature: 0.6,
+        providerOptions: { openai: { reasoningEffort: 'high' } },
+      };
+      const warnings = [];
+      if (stream) {
+        for await (const part of (await target.doStream(options)).stream)
+          if (part.type === 'stream-start') warnings.push(...part.warnings);
+      } else warnings.push(...(await target.doGenerate(options)).warnings);
+      expect(requests[0]).toMatchObject({
+        path: '/v1/chat/completions',
+        body: { top_k: 20, stop: ['END'], temperature: 0.6, reasoning_effort: 'high' },
+      });
+      expect(warnings.some(warning => warning.type === 'unsupported' && warning.feature === 'topK')).toBe(false);
+    },
+  );
+  it('refuses portable Chat controls when Responses is explicitly selected', async () => {
+    const { model, requests } = await gateway();
+    await expect(model('openai', 'gpt-6.1-sol', 'responses').doGenerate({ prompt, topK: 20 })).rejects.toThrow(
+      'Use Chat',
+    );
+    expect(requests).toEqual([]);
+  });
+
+  it.each(['previousResponseId', 'reasoningEncryptedContent', 'itemId'])(
+    'refuses Responses-only state on explicit Chat (%s)',
+    async field => {
+      const { model, requests } = await gateway();
+      await expect(
+        model('openai', 'gpt-6.1-sol', 'chat').doGenerate({
+          prompt,
+          providerOptions: { openai: { [field]: 'opaque-state' } },
+        }),
+      ).rejects.toThrow('Responses');
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it('keeps Google inline media and thought signatures on function-call continuation', async () => {
+    const { model, requests } = await gateway(true);
+    const google = model('google', 'gemini-3.8-flash');
+    const tools = [
+      {
+        type: 'function' as const,
+        name: 'lookup',
+        inputSchema: { type: 'object' as const, properties: { city: { type: 'string' } } },
+      },
+    ];
+    const messages = [
+      {
+        role: 'user' as const,
+        content: [
+          { type: 'text' as const, text: 'Read the image and look up the weather.' },
+          { type: 'file' as const, mediaType: 'image/png', data: { type: 'data' as const, data: 'aGVsbG8=' } },
+        ],
+      },
+    ];
+    const first = await google.doGenerate({ prompt: messages, tools });
+    const call = first.content.find(part => part.type === 'tool-call');
+    if (!call || call.type !== 'tool-call') throw new Error('Missing native Google function call');
+    await google.doGenerate({
+      tools,
+      prompt: [
+        ...messages,
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
+              input: JSON.parse(call.input),
+              providerOptions: call.providerMetadata,
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: [
+            {
+              type: 'tool-result',
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
+              output: { type: 'json', value: { temperature: 20 } },
+            },
+          ],
+        },
+      ],
+    });
+    expect(requests[0]!.body).toMatchObject({
+      contents: [
+        { parts: [{ text: expect.any(String) }, { inlineData: { mimeType: 'image/png', data: 'aGVsbG8=' } }] },
+      ],
+    });
+    expect(JSON.stringify(requests[1]!.body)).toContain('google-signature');
+    expect(JSON.stringify(requests[1]!.body)).toContain('functionResponse');
   });
 });
