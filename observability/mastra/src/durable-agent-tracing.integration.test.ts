@@ -1281,6 +1281,8 @@ describe.each([false, true])(
           restore.attributes.caller === 'tool-step' ? 'tool-missing' : 'placeholder',
         );
         expect(restore.metadata.swallowed).toBeUndefined();
+        // Each turn makes one call, so no step joined another's rebuild.
+        expect(restore.metadata.joinedSteps).toBeUndefined();
         // What describes the rebuild is not copied to the spans under it; the run id is.
         for (const child of all.filter(span => parentOf(span) === idOf(restore))) {
           expect(child.metadata?.runId).toBe(output.runId);
