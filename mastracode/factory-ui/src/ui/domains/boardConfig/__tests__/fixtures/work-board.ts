@@ -1,5 +1,5 @@
 import { workBoard } from '@mastra/factory/boards';
-import { codeBehaviourOf } from '@mastra/factory/boards/stored-board';
+import { codeBehaviourOf, grantedTools } from '@mastra/factory/boards/stored-board';
 import { workSeedWithTriage } from '@mastra/factory/boards/work-seeds';
 
 import type { StoredBoardInfo, StoredBoardResponse } from '../../../../../api/types';
@@ -13,6 +13,11 @@ export function storedWorkBoard(board: Partial<StoredBoardInfo> = {}, canEdit = 
   return {
     board: {
       ...definition,
+      // The route serves only the tools a phase can grant.
+      phases: definition.phases.map(({ tools, ...phase }) => {
+        const granted = grantedTools(tools);
+        return granted ? { ...phase, tools: granted } : phase;
+      }),
       description: description ?? null,
       revision: 1,
       source: 'builtin',

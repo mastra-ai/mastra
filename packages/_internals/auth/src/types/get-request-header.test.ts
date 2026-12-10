@@ -25,6 +25,13 @@ describe('getRequestHeader', () => {
     expect(getRequestHeader({ headers, header: () => undefined }, 'cookie')).toBe('session=headers');
   });
 
+  it('falls through to later header sources when an earlier one lacks the header', () => {
+    const raw = new Request('http://localhost/');
+    expect(getRequestHeader({ raw, headers: new Headers(), header: () => 'token' }, 'authorization')).toBe('token');
+    expect(getRequestHeader({ raw, headers: { authorization: 'plain' } }, 'authorization')).toBe('plain');
+    expect(getRequestHeader({ raw, header: () => undefined }, 'authorization')).toBeNull();
+  });
+
   it('uses header() for Express-like requests (plain headers object)', () => {
     const request = {
       headers: { cookie: 'session=express', authorization: 'Bearer tok' } as Record<

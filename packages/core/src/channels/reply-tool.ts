@@ -1,6 +1,7 @@
 import type { SentMessage } from 'chat';
 import { z } from 'zod';
 
+import { endRunAfterStep } from '../loop/shared/tool-ended-run';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
 import type { RequestContext } from '../request-context';
@@ -17,9 +18,11 @@ import type { ChannelThreadLinkProcessorOptions } from './thread-link-processor'
 export const REPLY_TOOL_NAME = 'reply_in_thread';
 
 /**
- * Which reply carries the session link: `claimed` while that reply is posting,
- * `posted` once it landed. Claimed before any await, so overlapping replies
- * can't both take it; a failed post hands it back to the next reply.
+ * Whether a reply from this request context carries the session link: `claimed`
+ * while it is posting, `posted` once it landed; a failed post hands it back to
+ * the next reply. Decides the link only when the call can't be recorded on the
+ * run's memory thread. Otherwise `LINK_KEY` in thread metadata does, since each
+ * process, and each tool rebuild, has its own request context.
  */
 const LINKED_KEY = 'mastra__channelReplyLinked';
 type LinkState = 'claimed' | 'posted' | undefined;
@@ -27,6 +30,12 @@ type LinkState = 'claimed' | 'posted' | undefined;
 const replyInput = z
   .object({
     text: z.string().trim().min(1).max(12_000).describe('The message to post, in markdown.'),
+    final: z
+      .boolean()
+      .optional()
+      .describe(
+        'True when your turn is done once this posts: your answer, the outcome, or a question you need answered first. Leave it out for a note that you are starting or a progress update while you keep working.',
+      ),
   })
   .strict();
 
@@ -56,13 +65,35 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
     [REPLY_TOOL_NAME]: createTool({
       id: REPLY_TOOL_NAME,
       description:
-        'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
+        'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Set `final` on the message that ends your turn; nothing more is posted after it. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no final post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
       inputSchema: replyInput,
       execute: async (input, context) => {
+        // Built before the claim, which takes the link in the same update. A callback that
+        // throws fails the call only once the claim shows it is new: a retry of a call that
+        // already posted is still skipped.
+        let url: string | undefined;
+        let linkError: unknown;
+        try {
+          url = sessionLink(requestContext, options.link);
+        } catch (error) {
+          linkError = error;
+        }
         // A tool step can run again after its post went out: its worker died, or the
         // step was retried, before the result was saved. Claim the call first so the
         // retry, here or on another process, doesn't post the reply a second time.
-        const claim = await claimReply(context);
+        const claim = await claimReply(context, url);
+        if (linkError && claim !== 'taken') {
+          await claim?.release();
+          throw linkError;
+        }
+        // A final reply is the answer: once it is out, the run doesn't call the model again. Only
+        // in a run the thread started; one from outside it (a web prompt on a linked thread)
+        // still answers where it came from.
+        const answered = () => {
+          const runContext = context?.requestContext ?? requestContext;
+          if (input.final && runContext.get('channel')) endRunAfterStep(runContext);
+          return { posted: true };
+        };
         const toolCallId = context?.agent?.toolCallId;
         const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
         if (toolCallId) replyStreams(requestContext).delete(toolCallId);
@@ -74,11 +105,12 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
               toolCallId,
             });
           await streamed?.discard();
-          return { posted: true };
+          return answered();
         }
         let link: string | undefined;
         try {
-          link = claimFirstReplyLink(requestContext, options.link);
+          link = claim ? (claim.linked ? url : undefined) : claimLinkInContext(requestContext, url);
+          if (link) requestContext.set(LINKED_KEY, 'claimed' satisfies LinkState);
           const suffix = link ? `\n\n[${options.link?.label ?? DEFAULT_LINK_LABEL}](${link})` : '';
           // ChannelReplyStreamProcessor may already be streaming this call's text
           // into the thread; finish that post rather than posting it again.
@@ -93,7 +125,7 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
           throw error;
         }
         if (link) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
-        return { posted: true };
+        return answered();
       },
     }),
   };
@@ -101,6 +133,11 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
 
 /** Thread metadata: the `reply_in_thread` calls that already posted (or started to), newest last. */
 const REPLIES_KEY = 'mastra__channelReplies';
+/**
+ * Thread metadata: the call whose reply carries the session link. Kept for the
+ * thread's life, as a thread is new once; outside `REPLIES_KEY`, which drops old calls.
+ */
+const LINK_KEY = 'mastra__channelThreadLinked';
 const KEPT_REPLIES = 100;
 const RELEASE_ATTEMPTS = 3;
 
@@ -141,10 +178,15 @@ async function releaseRunReplies(
  * there first; that attempt posted, or died while posting, so this one skips:
  * a lost reply is rarer here than a duplicate. Without a memory thread there is
  * nothing to record in and the call always posts.
+ *
+ * With a session `url`, the same update takes the thread's link for this call
+ * unless another call holds it, so a thread gets one link across processes where
+ * the store updates metadata atomically (Postgres, LibSQL).
  */
 async function claimReply(
   context: ToolExecutionContext | undefined,
-): Promise<'taken' | { release(): Promise<void> } | undefined> {
+  url: string | undefined,
+): Promise<'taken' | { linked: boolean; release(): Promise<void> } | undefined> {
   const { toolCallId, threadId, resourceId, runId } = context?.agent ?? {};
   const memoryStore = threadId && toolCallId ? await context?.mastra?.getStorage()?.getStore('memory') : undefined;
   if (!memoryStore || !threadId) return undefined;
@@ -152,14 +194,18 @@ async function claimReply(
   const claimed = (metadata: Record<string, unknown> | undefined) =>
     Array.isArray(metadata?.[REPLIES_KEY]) ? (metadata[REPLIES_KEY] as string[]) : [];
   let taken = false;
+  let linked = false;
   try {
     const thread = await memoryStore.updateThreadMetadata({
       id: threadId,
       resourceId,
       update: latest => {
+        // Set on every call: LibSQL runs this again when it retries the transaction.
         const keys = claimed(latest.metadata);
         taken = keys.includes(key);
-        return taken ? undefined : { [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES) };
+        linked = !taken && !!url && !latest.metadata?.[LINK_KEY];
+        if (taken) return undefined;
+        return { [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES), ...(linked ? { [LINK_KEY]: key } : {}) };
       },
     });
     if (!thread) return undefined;
@@ -171,14 +217,20 @@ async function claimReply(
   }
   if (taken) return 'taken';
   return {
-    // The post failed, so a retry should post. A claim left behind would skip that retry.
+    linked,
+    // The post failed, so a retry should post, and the next reply carry the link.
+    // A claim left behind would skip that retry.
     release: async () => {
       for (let attempt = 1; ; attempt++) {
         try {
           await memoryStore.updateThreadMetadata({
             id: threadId,
             resourceId,
-            update: latest => ({ [REPLIES_KEY]: claimed(latest.metadata).filter(k => k !== key) }),
+            update: latest => ({
+              [REPLIES_KEY]: claimed(latest.metadata).filter(k => k !== key),
+              // Only while it is still ours: another writer may have replaced it since.
+              ...(linked && latest.metadata?.[LINK_KEY] === key ? { [LINK_KEY]: undefined } : {}),
+            }),
           });
           return;
         } catch (error) {
@@ -197,21 +249,27 @@ async function claimReply(
 }
 
 /**
- * The session link the first reply of a new session ends with, claimed for
- * this reply. With reply text hidden, the session-link processor's text delta
- * never reaches the thread, so the tool carries the link instead.
+ * The session link the first reply of a new session ends with, unless a reply
+ * from this request context already posted it. Still built while one is posting
+ * with it: that reply may fail and hand the link back before this one claims.
+ * With reply text hidden, the session-link processor's text delta never reaches
+ * the thread, so the tool carries the link instead.
  */
-function claimFirstReplyLink(
+function sessionLink(
   requestContext: RequestContext,
   link: ChannelThreadLinkProcessorOptions | undefined,
 ): string | undefined {
-  if (!link || !requestContext.get(NEW_CHANNEL_THREAD_KEY) || (requestContext.get(LINKED_KEY) as LinkState)) {
+  if (!link || !requestContext.get(NEW_CHANNEL_THREAD_KEY) || requestContext.get(LINKED_KEY) === 'posted') {
     return undefined;
   }
   const memory = parseMemoryRequestContext(requestContext);
-  const url = link.link({ requestContext, threadId: memory?.thread?.id, resourceId: memory?.resourceId });
-  if (url) requestContext.set(LINKED_KEY, 'claimed' satisfies LinkState);
-  return url;
+  return link.link({ requestContext, threadId: memory?.thread?.id, resourceId: memory?.resourceId }) || undefined;
+}
+
+/** Takes the link for this reply when there is no thread to record it in: once per request context. */
+function claimLinkInContext(requestContext: RequestContext, url: string | undefined): string | undefined {
+  // Checked again after the claim's await: an overlapping reply may have taken it meanwhile.
+  return url && !(requestContext.get(LINKED_KEY) as LinkState) ? url : undefined;
 }
 
 /** Live posts of `reply_in_thread` calls whose text is still streaming in, by tool call id. */
@@ -399,10 +457,11 @@ export class ChannelReplyStreamProcessor implements Processor {
       }
     }
     if (NOT_ANSWERED.has(result.finishReason)) return messageList;
-    const { text, replied, posts } = runEnding(result.steps);
-    if (!text || replied || !this.#postsUnsentAnswer(requestContext)) return messageList;
+    const { text, replies, posts } = runEnding(result.steps);
+    if (!text || !this.#postsUnsentAnswer(requestContext)) return messageList;
     const render = await this.#resolveRender(requestContext);
     if (render?.textDisplay !== 'hidden') return messageList;
+    if (replies.includes(text)) return messageList;
     if (posts.some(post => post.threadId === render.chatThread.id && post.text === text)) return messageList;
     try {
       await render.chatThread.post({ markdown: text });
@@ -425,19 +484,20 @@ const POST_TOOL_NAME: ChannelToolName = 'postMessage';
 const NOT_ANSWERED = new Set(['error', 'abort', 'aborted', 'tripwire', 'suspended']);
 
 /**
- * The text a run ended its turn with, whether `reply_in_thread` posted, and what
+ * The text a run ended its turn with, if it ended on text, what `reply_in_thread` posted, and what
  * `postMessage` posted into which threads. Only a call whose result says it posted
  * counts. A call the tool refused records an error result, and one whose post failed
  * records a tool error.
  */
 function runEnding(steps: OutputResult['steps']): {
   text?: string;
-  replied: boolean;
+  replies: string[];
   posts: { threadId: string; text?: string }[];
 } {
   const sent = new Map<string, string | undefined>();
+  const replyTexts = new Map<string, string | undefined>();
+  const replies: string[] = [];
   const posts: { threadId: string; text?: string }[] = [];
-  let replied = false;
   let ending = '';
   for (const step of steps) {
     ending = '';
@@ -447,6 +507,7 @@ function runEnding(steps: OutputResult['steps']): {
       } else if (part.type === 'tool-call') {
         ending = '';
         if (part.toolName === POST_TOOL_NAME) sent.set(part.toolCallId, postedText(part.input));
+        else if (part.toolName === REPLY_TOOL_NAME) replyTexts.set(part.toolCallId, replyText(part.input));
       } else if (part.type === 'tool-result') {
         const { type, value } = (part.output ?? {}) as {
           type?: unknown;
@@ -454,15 +515,25 @@ function runEnding(steps: OutputResult['steps']): {
         };
         // The result as the model saw it, `{ type: 'json', value }` on every engine.
         if (type !== 'json') continue;
-        if (part.toolName === REPLY_TOOL_NAME && value?.posted === true) replied = true;
-        else if (part.toolName === POST_TOOL_NAME && typeof value?.threadId === 'string') {
+        if (part.toolName === REPLY_TOOL_NAME && value?.posted === true) {
+          const text = replyTexts.get(part.toolCallId);
+          if (text) replies.push(text);
+        } else if (part.toolName === POST_TOOL_NAME && typeof value?.threadId === 'string') {
           posts.push({ threadId: value.threadId, text: sent.get(part.toolCallId) });
         }
       }
     }
   }
-  const text = ending.trim();
-  return { text: text && text !== EMPTY_MESSAGE ? text : undefined, replied, posts };
+  // A last step that called tools didn't end the turn: something stopped the run there, such as a
+  // final reply. Its text isn't an answer, and the step may not record the reply when text follows it.
+  const text = steps.at(-1)?.finishReason === 'tool-calls' ? '' : ending.trim();
+  return { text: text && text !== EMPTY_MESSAGE ? text : undefined, replies, posts };
+}
+
+/** The text a `reply_in_thread` call posted. */
+function replyText(input: unknown): string | undefined {
+  const text = (input as { text?: unknown } | undefined)?.text;
+  return typeof text === 'string' ? text.trim() : undefined;
 }
 
 /** The text a `postMessage` call sent: a plain string, `{ markdown }` or `{ raw }`. */

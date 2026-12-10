@@ -15,30 +15,88 @@ ModelsLab provides text-to-speech (TTS) only. The Mastra integration submits an 
 npm install @mastra/voice-modelslab@latest
 ```
 
-## API key
+## Usage
 
-Set `MODELSLAB_API_KEY` or pass the key through `speechModel.apiKey`. The constructor throws `MODELSLAB_API_KEY is not set` when neither value is available.
+### Configure the API key
 
-## Usage example
+`ModelsLabVoice` reads `MODELSLAB_API_KEY` when `speechModel.apiKey` isn't set. The constructor throws `MODELSLAB_API_KEY is not set` when neither value is available.
 
-```typescript
+```bash title=".env"
+MODELSLAB_API_KEY=your-modelslab-api-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { ModelsLabVoice } from '@mastra/voice-modelslab'
 
-const voice = new ModelsLabVoice({
-  speechModel: {
-    apiKey: process.env.MODELSLAB_API_KEY,
-  },
-  speaker: '5',
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new ModelsLabVoice(),
 })
-
-const audioStream = await voice.speak('Hello, world!', {
-  speaker: 'nova',
-  language: 'english',
-  speed: 1,
-})
-
-const speakers = await voice.getSpeakers()
 ```
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. ModelsLab doesn't support speech-to-text, so pair it with another provider if the agent also needs to listen. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+The integration saves whatever file ModelsLab returns without converting it. Match the file extension to the format of the audio URL in the response if it isn't MP3.
+
+## Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `MODELSLAB_API_KEY`.
 
 ## Constructor parameters
 

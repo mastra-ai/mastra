@@ -6,6 +6,7 @@ import type { ComposerAttachment } from './attachments/composer-attachments';
 import { ThreadInputContext } from './drafts/thread-input-context';
 import type { ThreadProps } from './thread';
 import type { AgentSettingsType } from './types';
+import type { ToolApprovalOptions } from '@/domains/chat/context/tool-call-context';
 
 export interface AgentChatDraft {
   text: string;
@@ -82,6 +83,8 @@ export interface AgentChatFeatures {
   modelOverride?: string;
   settings?: AgentSettingsType;
   mcpAppTools?: ThreadProps['mcpAppTools'];
+  /** The words on tool approval prompts, and an "Always allow" choice for the tools it accepts. */
+  toolApproval?: ToolApprovalOptions;
   /**
    * Where an empty thread's greeting and composer sit: `center` (the default) in the middle of the chat, or `bottom`
    * where an open thread docks its composer, for a chat flanked by open side panels.

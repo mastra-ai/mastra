@@ -127,6 +127,27 @@ describe('Slack reply tool across processes', () => {
     expect(visible).toEqual([]);
   });
 
+  // Each process, and each tool step that rebuilds the tools on a cold one, used to carry
+  // its own "linked" flag, so a new thread got the session link under several replies.
+  const linked = (messages: Message[]) => messages.filter(m => m.text.includes('https://example.test/session'));
+
+  it('puts the session link of a new thread on one reply when the tool steps run on two other processes', async () => {
+    const { visible, results } = await run({ workers: [{}, {}], shared: { LINK: '1' } });
+
+    expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
+    expect(visible).toHaveLength(texts.length);
+    expect(linked(visible)).toHaveLength(1);
+  });
+
+  it('puts the session link of a new thread on one reply when parallel replies reach a cold process', async () => {
+    const { visible, workerPids, results } = await run({ workers: [{}], shared: { LINK: '1' } });
+
+    expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
+    expect(visible.every(m => m.pid === workerPids[0])).toBe(true);
+    expect(visible).toHaveLength(texts.length);
+    expect(linked(visible)).toHaveLength(1);
+  });
+
   // One reply: a crash also kills the worker's other replies mid-send, and those
   // are lost by design (claimed before posting), which isn't what this checks.
   it('posts a reply once when its worker dies after posting, before the result is saved', async () => {

@@ -488,6 +488,35 @@ describe('createSubagentTool workspace propagation', () => {
   });
 });
 
+describe('createSubagentTool input processors', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("passes the definition's input processors to the subagent Agent constructor", async () => {
+    mockStream.mockResolvedValue(createMockStreamResponse('result'));
+    const processor = { id: 'cache' };
+    const tool = createSubagentTool({
+      subagents: [{ ...subagents[0]!, inputProcessors: [processor] }],
+      resolveModel,
+      fallbackModelId: 'test-model',
+    });
+
+    await (tool as any).execute({ agentType: 'explore', task: 'Find stuff' }, { agent: { toolCallId: 'tc-ip-1' } });
+
+    expect(MockAgent.lastConstructorOpts.inputProcessors).toEqual([processor]);
+  });
+
+  it('adds no input processors when the definition has none', async () => {
+    mockStream.mockResolvedValue(createMockStreamResponse('result'));
+    const tool = createSubagentTool({ subagents, resolveModel, fallbackModelId: 'test-model' });
+
+    await (tool as any).execute({ agentType: 'explore', task: 'Find stuff' }, { agent: { toolCallId: 'tc-ip-2' } });
+
+    expect(MockAgent.lastConstructorOpts.inputProcessors).toBeUndefined();
+  });
+});
+
 describe('createSubagentTool allowedWorkspaceTools filtering', () => {
   beforeEach(() => {
     vi.clearAllMocks();

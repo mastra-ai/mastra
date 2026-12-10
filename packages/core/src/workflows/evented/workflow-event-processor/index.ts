@@ -54,7 +54,7 @@ import type {
 } from '../../../workflows/types';
 import type { Workflow } from '../../../workflows/workflow';
 import { workflowTermination, completeWorkflowSpan } from '../../execution-outcome';
-import { hydrateStepResults } from '../../run-journal';
+import { hydrateStepResults, isStepResultStub } from '../../run-journal';
 import { createRunStorage } from '../../run-storage';
 import type { HeaderPatchResult, RunStorage } from '../../run-storage';
 import { computeScheduleDefinitionHash } from '../../scheduler/definition-hash';
@@ -128,6 +128,8 @@ export type ProcessorArgs = {
   parentContext?: {
     workflowId: string;
     input: any;
+    /** Storage v2 only: see {@link ParentWorkflow.startedBy}. */
+    startedBy?: string;
   };
   retryCount?: number;
   perStep?: boolean;
@@ -152,7 +154,10 @@ export type ProcessorArgs = {
   guardedOnlySnapshotId?: string;
 };
 
-type StoredParentWorkflow = Omit<ParentWorkflow, 'stepGraph' | 'stepResults' | 'input' | 'parentWorkflow'> &
+type StoredParentWorkflow = Omit<
+  ParentWorkflow,
+  'stepGraph' | 'stepResults' | 'input' | 'parentWorkflow' | 'startedBy'
+> &
   NestedWorkflowParent & { parentWorkflow?: StoredParentWorkflow };
 
 export type ParentWorkflow = {
@@ -162,6 +167,11 @@ export type ParentWorkflow = {
   resume: boolean;
   /** Not carried on storage v2: the parent's dispatches load its step results. */
   stepResults?: Record<string, StepResult<any, any, any, any>>;
+  /**
+   * Storage v2 only: the occurrence stamp of the nested step (`stepResults[stepId]`) when the
+   * descriptor dropped its step results, so the hand-back is guarded against it as on v1.
+   */
+  startedBy?: string;
   parentWorkflow?: ParentWorkflow;
   timeTravel?: TimeTravelExecutionParams;
   restart?: RestartExecutionParams;
@@ -942,7 +952,15 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   private serializeParentWorkflow(parent: ParentWorkflow): StoredParentWorkflow {
-    const { stepResults: _, input: __, guardedOnlySnapshotId: ___, parentWorkflow, ...continuation } = parent;
+    // A restored continuation gets the step results of its time, so the stamp of this time is dropped.
+    const {
+      stepResults: _,
+      input: __,
+      guardedOnlySnapshotId: ___,
+      startedBy: ____,
+      parentWorkflow,
+      ...continuation
+    } = parent;
     return {
       ...continuation,
       parentWorkflow: parentWorkflow ? this.serializeParentWorkflow(parentWorkflow) : undefined,
@@ -953,7 +971,9 @@ export class WorkflowEventProcessor extends EventProcessor {
     if (!('executionPath' in parent)) {
       throw new Error(`Missing continuation for parent workflow ${parent.workflowId}`);
     }
-    const continuation = parent as StoredParentWorkflow;
+    // A continuation stored by a worker that kept the descriptor stamp would otherwise pair a stamp
+    // from before the suspension with the fresh step results below.
+    const { startedBy: _storedStamp, ...continuation } = parent as StoredParentWorkflow & { startedBy?: string };
     const live =
       this.#resolveLiveWorkflow(continuation as ParentWorkflow) ?? this.#tryResolveWorkflow(parent.workflowId);
     if (!live) {
@@ -1387,6 +1407,17 @@ export class WorkflowEventProcessor extends EventProcessor {
     // event carries no step results, so the occurrence it expected is kept with the run.
     const writtenStatus = timeTravel ? timeTravel.stepResults?.[targetId!]?.status : 'suspended';
     const appliedTriggerEventIds = header?.appliedTriggerEventIds ?? [];
+    // A top-level resume or time travel applies to a stored run. Found missing, the run finished and
+    // its snapshot was declined and deleted: this is a late copy of the event, not a run to recreate.
+    // (A nested run started after a parent resume inherits the resume and has no run stored yet.)
+    if (trigger && !header && !parentWorkflow) {
+      this.mastra.getLogger()?.debug('Ignoring a repeated workflow trigger: the run is no longer stored', {
+        workflowId,
+        runId,
+        eventId,
+      });
+      return;
+    }
     const alreadyApplied = trigger && !!header && appliedTriggerEventIds.includes(eventId);
     if (alreadyApplied) {
       const latest = appliedTriggerEventIds.at(-1) === eventId;
@@ -1495,10 +1526,24 @@ export class WorkflowEventProcessor extends EventProcessor {
         ...(tracingContext ? { tracingContext } : {}),
       };
       const pruneSnapshot = this.#pruneSnapshotOf(workflow);
-      await runStorage.writeSnapshot(
+      // Written only while the run's last applied trigger is still the one read above, and while the
+      // run read above is still stored: another delivery of this event may have applied it and moved
+      // the run on since, or finished it and deleted its declined snapshot (and the id was reused).
+      const written = await runStorage.writeSnapshot(
         pruneSnapshot ? pruneSnapshot({ snapshot: runningSnapshot, workflowStatus: 'running' }) : runningSnapshot,
         resourceId,
+        trigger
+          ? { expectedLastTriggerEventId: appliedTriggerEventIds.at(-1) ?? null, storedRun: header ?? undefined }
+          : undefined,
       );
+      if (!written) {
+        this.mastra.getLogger()?.debug('Ignoring a repeated workflow trigger: another delivery applied it first', {
+          workflowId,
+          runId,
+          eventId,
+        });
+        return;
+      }
 
       if (parentWorkflow) {
         const parentStorage = this.#runStorage(parentWorkflow.workflowId, parentWorkflow.runId);
@@ -2050,7 +2095,9 @@ export class WorkflowEventProcessor extends EventProcessor {
         prevResult,
         // The child completes the loop leaf under the occurrence stored for it, which a restart or a
         // resume re-drives as well; otherwise the leaf stays 'running' and the next iteration is stale.
-        loopStepResults[getEntryId(step.step)]?.metadata?.startedBy,
+        // On storage v2 the descriptor carries the occurrence the child ran for, while the loaded
+        // results hold the stored one, which a later iteration may have replaced.
+        parentWorkflow.startedBy ?? loopStepResults[getEntryId(step.step)]?.metadata?.startedBy,
       );
       return;
     }
@@ -3522,10 +3569,10 @@ export class WorkflowEventProcessor extends EventProcessor {
         // the step with the same resume data instead of re-suspending it
         // (#25365). With step guards the claim is guarded and stamps this
         // delivery, whatever the stored status: a retry finds its own failed
-        // attempt. On storage v1 a repeated resume finds the step already
-        // claimed and is refused before the step runs; on v2 its expected
-        // occurrence is read from the stored step, so only the trigger check in
-        // the start handler stops it (COR-1666). Without guards only a still-suspended
+        // attempt. A repeated resume finds the step already claimed and is
+        // refused before the step runs. A distinct second resume event loads
+        // the claimed occurrence as its expected one, so only the trigger check
+        // in the start handler stops it (COR-1666). Without guards only a still-suspended
         // record is claimed, and like the guard above, read-then-write narrows
         // the race window rather than closing it — closing it needs an
         // expectedStatus compare-and-set on `updateWorkflowResults` across all
@@ -6173,7 +6220,48 @@ export class WorkflowEventProcessor extends EventProcessor {
       storageVersion,
       () => this.#dispatchInScope(event, storageVersion, prefetched),
       data => this.#pastLastEntry(data),
+      data => this.#stampedStepIdOf(data),
     );
+  }
+
+  /** The step whose stamp a step message with `data` carries (see `#stampedStepId`), resolved here. */
+  #stampedStepIdOf(data: Record<string, any>): string | undefined {
+    try {
+      const workflow = this.#resolveLiveWorkflow(data as ProcessorArgs);
+      return workflow ? this.#stampedStepId(workflow, data.executionPath) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * The step a step message at `executionPath` claims and completes, whose occurrence stamp the
+   * sender keeps on storage v2. None for a foreach: its iterations are not guarded, and the stamp
+   * would land on the aggregate record.
+   */
+  #stampedStepId(workflow: Workflow, executionPath: number[] | undefined): string | undefined {
+    if (!executionPath?.length) return undefined;
+    let entry = workflow.stepGraph[executionPath[0]!];
+    if (entry?.type === 'parallel' || entry?.type === 'conditional') entry = entry.steps[executionPath[1]!];
+    if (!entry || entry.type === 'foreach') return undefined;
+    return getStepId(workflow, executionPath) ?? undefined;
+  }
+
+  /**
+   * Puts the stamp the sender of a v2 step message held for its own step back on that step's
+   * record, so the step guards compare the sender's stamp with the stored one, as on v1. The
+   * record is replaced, not edited: it is shared with the loaded run.
+   */
+  #restoreSentStamp(workflow: Workflow, workflowData: Omit<ProcessorArgs, 'workflow'>, sentStartedBy: unknown) {
+    const sent = sentStartedBy !== undefined ? sentStartedBy : workflowData.parentContext?.startedBy;
+    if (sent !== null && typeof sent !== 'string') return;
+    const stepId = this.#stampedStepId(workflow, workflowData.executionPath);
+    const record = stepId === undefined ? undefined : workflowData.stepResults?.[stepId];
+    if (!record || isStepResultStub(record)) return;
+    workflowData.stepResults[stepId!] = {
+      ...record,
+      metadata: { ...record.metadata, startedBy: sent ?? undefined },
+    } as StepResult<any, any, any, any>;
   }
 
   /** Whether a step run with `data` ends its run, or `undefined` when its workflow can't be resolved here. */
@@ -6247,7 +6335,8 @@ export class WorkflowEventProcessor extends EventProcessor {
     if (storageVersion === 2) {
       data = hydrateEventData(type, data, currentState);
     }
-    const workflowData = { ...(data as Omit<ProcessorArgs, 'workflow'>), eventId: event.id };
+    const { sentStartedBy, ...eventData } = data as Record<string, any>;
+    const workflowData = { ...(eventData as Omit<ProcessorArgs, 'workflow'>), eventId: event.id };
 
     if (currentState?.status === 'canceled' && type !== 'workflow.end' && type !== 'workflow.cancel') {
       return;
@@ -6382,6 +6471,7 @@ export class WorkflowEventProcessor extends EventProcessor {
 
     if (storageVersion === 2 && workflow && STEP_MESSAGES.has(type)) {
       await this.#hydrateEntrySteps(workflow, workflowData);
+      this.#restoreSentStamp(workflow, workflowData, sentStartedBy);
     }
 
     switch (type) {

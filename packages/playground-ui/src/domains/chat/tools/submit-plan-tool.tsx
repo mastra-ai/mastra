@@ -167,7 +167,7 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
   const trimmedFeedback = feedback.trim();
 
   const resume = (action: 'approved' | 'rejected', feedback?: string) => {
-    approveToolcall(toolCallId, {
+    void approveToolcall(toolCallId, {
       action,
       ...(feedback ? { feedback } : {}),
       path,
