@@ -85,6 +85,7 @@ describe('phase tools on a board definition', () => {
     ],
     ['an empty tool id', { tools: [''] }, 'A tool id uses letters, digits, `_` and `-`.'],
     ['a malformed tool id', { tools: ['deploy preview'] }, 'A tool id uses letters, digits, `_` and `-`.'],
+    ['a tool id too long for a model', { tools: ['t'.repeat(65)] }, 'A tool id is at most 64 characters.'],
     ['a tool granted twice', { tools: [OPEN, OPEN] }, 'A phase grants each tool once.'],
     ['tools that are not a list', { tools: OPEN }, 'Pass a list of tool ids.'],
     ['the retired exit outcome field', { exitTool: { id: OPEN, outcome: 'ship' } }, 'exitTool must be a tool name'],

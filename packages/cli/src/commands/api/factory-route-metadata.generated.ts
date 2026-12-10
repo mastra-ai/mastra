@@ -2763,6 +2763,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "__schema8": {
           "type": "string",
+          "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
@@ -6815,6 +6816,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "__schema9": {
           "type": "string",
+          "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
@@ -7312,6 +7314,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "__schema8": {
           "type": "string",
+          "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
@@ -9409,6 +9412,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "__schema13": {
           "type": "string",
+          "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
@@ -9906,6 +9910,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "__schema8": {
           "type": "string",
+          "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }
@@ -10438,6 +10443,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         },
         "__schema8": {
           "type": "string",
+          "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_-]+$"
         }
       }

@@ -38,13 +38,14 @@ async function boundCard(requestContext: RequestContext | undefined, workItems: 
 /**
  * Why the card's phase refuses `tool` to the session bound as `role`, or `undefined` when a board
  * that grants it in no phase leaves it to every phase, or the session works the phase granting it.
+ * `elsewhere` marks a tool only other phases grant, as opposed to this phase granting it to another session.
  */
 function grantRefusal(
   board: NonNullable<Parameters<typeof roleWorksPhase>[0]>,
   stage: string,
   role: Parameters<typeof roleWorksPhase>[2],
   tool: string,
-): string | undefined {
+): { reason: string; elsewhere: boolean } | undefined {
   const here = board.phases[stage]?.name ?? stage;
   const granting = Object.values(board.phases)
     .filter(phase => grantsTool(phase, tool))
@@ -53,11 +54,14 @@ function grantRefusal(
   if (grantsTool(board.phases[stage], tool)) {
     // A session bound while the card was in an earlier phase stays bound after it moves on.
     if (!roleWorksPhase(board, stage, role)) {
-      return `${here} grants ${tool} only to the session working it; this session works the card in another phase.`;
+      return {
+        reason: `${here} grants ${tool} only to the session working it; this session works the card in another phase.`,
+        elsewhere: false,
+      };
     }
     return undefined;
   }
-  return `${here} does not grant ${tool}; only ${granting.join(', ')} may call it.`;
+  return { reason: `${here} does not grant ${tool}; only ${granting.join(', ')} may call it.`, elsewhere: true };
 }
 
 /**
@@ -81,7 +85,7 @@ export async function phaseGrantRefusal(options: {
   // A phase's exit tool ends it, whatever the board's grants say.
   const current = board.phases[stage];
   if (current?.kind === 'working' && current.exitTool?.id === options.tool) return undefined;
-  return grantRefusal(board, stage, binding.role, options.tool);
+  return grantRefusal(board, stage, binding.role, options.tool)?.reason;
 }
 
 /**
@@ -118,7 +122,8 @@ export async function phaseToolRefusal(options: {
     return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with the change request.`;
   }
   const refusal = grantRefusal(board, stage, binding.role, options.tool);
-  return refusal?.endsWith('may call it.') ? `${refusal} Report this phase's outcome instead.` : refusal;
+  if (!refusal) return undefined;
+  return refusal.elsewhere ? `${refusal.reason} Report this phase's outcome instead.` : refusal.reason;
 }
 
 /**

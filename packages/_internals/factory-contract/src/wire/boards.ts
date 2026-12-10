@@ -11,12 +11,20 @@ export const CREATE_CHANGE_REQUEST_TOOL = 'source_control_create_change_request'
 /** The most tools one phase grants. */
 export const MAX_PHASE_TOOLS = 64;
 
+/** The longest tool id: model providers refuse tool names past 64 characters. */
+export const MAX_TOOL_ID_LENGTH = 64;
+
 /**
  * The session tools a phase grants, by id. Once a phase of a board grants a tool, a session may
  * call it only from a card in a phase that grants it; a tool no phase grants stays open to every phase.
  */
 export const phaseToolsSchema = z
-  .array(z.string().regex(/^[a-zA-Z0-9_-]+$/, 'A tool id uses letters, digits, `_` and `-`.'))
+  .array(
+    z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]+$/, 'A tool id uses letters, digits, `_` and `-`.')
+      .max(MAX_TOOL_ID_LENGTH, `A tool id is at most ${MAX_TOOL_ID_LENGTH} characters.`),
+  )
   .max(MAX_PHASE_TOOLS)
   .refine(tools => new Set(tools).size === tools.length, 'A phase grants each tool once.');
 
