@@ -171,6 +171,37 @@ describe('syncing a session checkout after the code host rebased its branch', ()
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
   });
 
+  it.each([
+    { kind: 'an ignored', ignored: true },
+    { kind: 'an untracked', ignored: false },
+  ])('keeps $kind local file when the new head starts tracking its path', async ({ ignored }) => {
+    // The session keeps local settings in a file Git ignores (or just has not added).
+    if (ignored) await writeFile(path.join(checkout, '.git', 'info', 'exclude'), 'local.env\n');
+    await writeFile(path.join(checkout, 'local.env'), 'SESSION_SECRET=keep-me\n');
+    // The rebased branch now carries a tracked file at the same path.
+    const rebasedHead = rebaseOnHost();
+    await writeFile(path.join(host, 'local.env'), 'FROM_REMOTE=1\n');
+    git(host, 'add', '-f', 'local.env');
+    git(host, 'commit', '-m', 'Track local.env');
+    git(host, 'push', 'origin', BRANCH);
+    const remoteHead = git(host, 'rev-parse', 'HEAD');
+    expect(remoteHead).not.toBe(rebasedHead);
+
+    const failure = await sync({ expectedHeadSha: remoteHead, pushedHeads: [pushedHead] }).catch(error => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    // Names the file and how to finish, since the head is already fetched.
+    expect(failure.message).toContain('local.env');
+    expect(failure.message).toContain(`git checkout -B ${BRANCH} ${remoteHead}`);
+    expect(await readFile(path.join(checkout, 'local.env'), 'utf8')).toBe('SESSION_SECRET=keep-me\n');
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+
+    // Following the message finishes the sync.
+    await rm(path.join(checkout, 'local.env'));
+    git(checkout, 'checkout', '-B', BRANCH, remoteHead);
+    expect(await readFile(path.join(checkout, 'local.env'), 'utf8')).toBe('FROM_REMOTE=1\n');
+  });
+
   it('fast-forwards a checkout that is only behind its remote branch', async () => {
     git(host, 'fetch', 'origin');
     git(host, 'checkout', '-B', BRANCH, `origin/${BRANCH}`);

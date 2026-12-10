@@ -829,6 +829,8 @@ export interface SyncedSessionBranch {
  * no uncommitted tracked changes, and its tip must already be on the remote,
  * either reachable from the new head or from one of `pushedHeads`, the heads
  * the branch had on the provider before the rewrite. Anything else is refused.
+ * Untracked and ignored files are left alone too: when the new head tracks one
+ * of their paths, the checkout is refused instead of replacing the file.
  */
 export async function syncSessionBranchToRemote(
   sandbox: ExecutableSandbox,
@@ -905,11 +907,30 @@ export async function syncSessionBranchToRemote(
       'pull-failed',
     );
   }
-  const updated = await execute(sandbox, 'git', ['-C', workdir, 'checkout', '-B', branch, 'FETCH_HEAD'], {
-    timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
-    phase: 'session branch sync checkout',
-  });
-  if (updated.exitCode !== 0) throw classifyGitFailure(updated, 'pull-failed');
+  // Git replaces an ignored file without asking when the new head tracks its path; an agent's
+  // local `.env` is exactly that. `--no-overwrite-ignore` makes it refuse, as it does for untracked files.
+  const updated = await execute(
+    sandbox,
+    'git',
+    ['-C', workdir, 'checkout', '--no-overwrite-ignore', '-B', branch, 'FETCH_HEAD'],
+    { timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS, phase: 'session branch sync checkout' },
+  );
+  if (updated.exitCode !== 0) {
+    const collisions = /would be overwritten by checkout:\n((?:[ \t]+.*\n?)+)/.exec(updated.stderr)?.[1];
+    if (collisions) {
+      const files = collisions
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+        .join(', ');
+      // The new head is already fetched, so the checkout can be finished without credentials.
+      throw new MaterializeError(
+        `The remote branch now tracks files this checkout holds as untracked or ignored local files: ${files}. Move or delete them, then run \`git checkout -B ${branch} ${expectedHeadSha}\` in the checkout.`,
+        'pull-failed',
+      );
+    }
+    throw classifyGitFailure(updated, 'pull-failed');
+  }
   return { headSha: expectedHeadSha, changed: true };
 }
 
