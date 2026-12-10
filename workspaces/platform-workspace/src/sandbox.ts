@@ -25,12 +25,13 @@ import { PlatformApiError, PlatformClient } from './client.js';
 import type {
   E2BCommandsFactory,
   E2BExecResult,
+  E2BAttachRunner,
   E2BExecRunner,
   E2BFiles,
   E2BFilesFactory,
   ExecLease,
 } from './e2b-exec.js';
-import { commandsForLease, e2bFilesForLease, execViaE2BLease } from './e2b-exec.js';
+import { attachViaE2BLease, commandsForLease, e2bFilesForLease, execViaE2BLease } from './e2b-exec.js';
 import { isBrokenSandboxError, PlatformSandboxFilesystem } from './sandbox-filesystem.js';
 import type { SandboxTemplateBuilder, SerializedSandboxTemplate } from './template.js';
 import { getSandboxTemplateBuildEnvs, serializeSandboxTemplate } from './template.js';
@@ -86,6 +87,8 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
   instructions?: InstructionsOption;
   /** Injected E2B exec implementation used by tests. */
   e2bExecRunner?: E2BExecRunner;
+  /** Injected E2B reattach implementation used by tests. */
+  e2bAttachRunner?: E2BAttachRunner;
   /** Injected E2B files-API handle used by {@link PlatformSandbox.filesystem} in tests. */
   e2bFilesFactory?: E2BFilesFactory;
   /** Injected E2B commands-API handle used by {@link PlatformSandbox.processes} in tests. */
@@ -487,6 +490,7 @@ export class PlatformSandbox extends MastraSandbox {
   private readonly _instructionsOverride?: InstructionsOption;
   private _createdAt: Date | null = null;
   private readonly _e2bExecRunner: E2BExecRunner;
+  private readonly _e2bAttachRunner: E2BAttachRunner;
   private readonly _e2bFilesFactory: E2BFilesFactory;
   /** Files handle for the current lease, rebuilt whenever the lease changes. */
   private _e2bFiles: { lease: CachedExecLease; files: E2BFiles } | null = null;
@@ -538,6 +542,7 @@ export class PlatformSandbox extends MastraSandbox {
     this._timeout = options.timeout;
     this._instructionsOverride = options.instructions;
     this._e2bExecRunner = options.e2bExecRunner ?? execViaE2BLease;
+    this._e2bAttachRunner = options.e2bAttachRunner ?? attachViaE2BLease;
     this._e2bFilesFactory = options.e2bFilesFactory ?? e2bFilesForLease;
     this._e2bCommandsFactory = options.e2bCommandsFactory ?? commandsForLease;
   }
@@ -606,6 +611,7 @@ export class PlatformSandbox extends MastraSandbox {
       ...(this._timeout !== undefined && { timeout: this._timeout }),
       ...(this._instructionsOverride !== undefined && { instructions: this._instructionsOverride }),
       e2bExecRunner: this._e2bExecRunner,
+      e2bAttachRunner: this._e2bAttachRunner,
     });
     clone._templateDefinition = this._templateDefinition ? structuredClone(this._templateDefinition) : undefined;
     clone._templateBuildEnvs = this._templateBuildEnvs ? { ...this._templateBuildEnvs } : undefined;
@@ -1052,6 +1058,10 @@ export class PlatformSandbox extends MastraSandbox {
    * - **Other `PlatformApiError`s** (404/500/501) propagate directly.
    * - **Real command result** (an exit code, or `timedOut: true`) returns
    *   normally.
+   * - **Stream dropped after the command started** (the sandbox went to sleep,
+   *   or the lease expired) → the command is still running, so the retry
+   *   reattaches to its PID on a fresh lease, which also wakes the sandbox,
+   *   instead of running it a second time.
    *
    * Returns a result with a real `exitCode` OR `timedOut: true`. Never
    * returns `{ exitCode: null, timedOut: false }` — that case throws.
@@ -1082,13 +1092,19 @@ export class PlatformSandbox extends MastraSandbox {
     let lastResult: E2BExecResult | undefined;
     let lastLease: CachedExecLease | undefined;
     let attemptsMade = 0;
+    // Set once the command has started: from then on, retries reattach rather than resend.
+    let pid: number | undefined;
+    let stdoutSoFar = '';
+    let stderrSoFar = '';
+    const startedAt = Date.now();
     // Two attempts by default: initial + one retry. On the second attempt we drop the
     // cached lease so we don't reuse a JWT that may itself be the cause of
     // the transport failure — but only if the cache still holds the same
     // lease we just failed against. A concurrent exec sharing this instance
     // may have already cached a fresh, unrelated lease in between, and we
     // must not discard that.
-    for (let attempt = 0; attempt < attempts; attempt++) {
+    // Reattaching doesn't resend the command, so it's allowed even when only one send is.
+    for (let attempt = 0; attempt < (pid === undefined ? attempts : 2); attempt++) {
       if (attempt > 0 && lastLease && this._lease === lastLease) this._lease = null;
       let lease: CachedExecLease;
       try {
@@ -1130,13 +1146,25 @@ export class PlatformSandbox extends MastraSandbox {
         // E2B treats a missing timeoutMs as its 60s default and 0 as no limit.
         ...(effectiveTimeout != null && effectiveTimeout >= 0 && { timeoutMs: effectiveTimeout }),
       };
-      const result = await this._e2bExecRunner(lease, execOptions);
-      lastResult = result;
+      const result =
+        pid === undefined
+          ? await this._e2bExecRunner(lease, execOptions)
+          : await this._e2bAttachRunner(lease, {
+              pid,
+              ...(execOptions.timeoutMs !== undefined && {
+                timeoutMs:
+                  execOptions.timeoutMs === 0 ? 0 : Math.max(1, execOptions.timeoutMs - (Date.now() - startedAt)),
+              }),
+            });
+      stdoutSoFar += result.stdout;
+      stderrSoFar += result.stderr;
+      lastResult = { ...result, stdout: stdoutSoFar, stderr: stderrSoFar };
       // `null` exitCode with `timedOut: false` means the call ended without
       // an exit code — a transport failure (connection drop, expired token).
       // Any other outcome (real exit code
       // or timed-out) is a valid result and we return it.
-      if (result.exitCode !== null || result.timedOut) return result;
+      if (result.exitCode !== null || result.timedOut) return lastResult;
+      pid ??= result.pid;
     }
 
     // Both attempts failed at the transport layer against a live sandbox.

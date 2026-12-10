@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { supportsNetworking } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { E2BExecLease, E2BExecOptions, E2BExecResult, E2BExecRunner } from './e2b-exec.js';
+import type { E2BAttachRunner, E2BExecLease, E2BExecOptions, E2BExecResult, E2BExecRunner } from './e2b-exec.js';
 import { PlatformFactorySandbox } from './factory-sandbox.js';
 import { commandInCwd, PlatformSandbox } from './sandbox.js';
 import { serializeSandboxTemplate, Template } from './template.js';
@@ -1406,6 +1406,68 @@ describe('PlatformSandbox', () => {
       // Two attempts: the failed one and the successful retry, each with a
       // distinct token proving the cached lease was dropped between them.
       expect(runner.mock.calls.map(([lease]) => lease.jwt)).toEqual(['jwt.first', 'jwt.second']);
+    });
+
+    it('waits for a command through a sandbox sleep by reattaching to it, instead of running it again', async () => {
+      // The sandbox went to sleep mid-build: the stream drops but the build is
+      // still running. A fresh lease wakes the sandbox; the client reattaches
+      // to the same PID and returns the build's real result.
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
+        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
+      const runner = vi.fn<E2BExecRunner>(async () => ({
+        ...transportFailure('[unavailable] the connection ended before the stream completed'),
+        stdout: 'compiling\n',
+        pid: 41,
+      }));
+      const attach = vi.fn<E2BAttachRunner>(async () => execResult({ exitCode: 0, stdout: 'built\n' }));
+
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        e2bExecRunner: runner,
+        e2bAttachRunner: attach,
+      });
+
+      await sandbox._start();
+      const result = await sandbox.executeCommand('pnpm build', [], { timeout: 0 });
+
+      expect(result).toMatchObject({ success: true, exitCode: 0, stdout: 'compiling\nbuilt\n', timedOut: false });
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(attach.mock.calls.map(([lease, options]) => [lease.jwt, options])).toEqual([
+        ['jwt.second', { pid: 41, timeoutMs: 0 }],
+      ]);
+    });
+
+    it('reattaches even for a command that may only be sent once', async () => {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
+        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
+      const runner = vi.fn<E2BExecRunner>(async () => ({ ...transportFailure(), pid: 41 }));
+      const attach = vi.fn<E2BAttachRunner>(async () => execResult({ exitCode: 0 }));
+
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        e2bExecRunner: runner,
+        e2bAttachRunner: attach,
+      });
+      await sandbox._start();
+
+      await sandbox.filesystem.copyFile('/workspace/a.txt', '/workspace/b.txt');
+
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledTimes(1);
     });
 
     it('throws SandboxDestroyedError when a transport failure is followed by 410 on the retry mint', async () => {

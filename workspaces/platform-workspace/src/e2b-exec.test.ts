@@ -11,15 +11,18 @@ const e2b = vi.hoisted(() => {
     }
   }
   class TimeoutError extends Error {}
+  /** What E2B throws when the stream ends because the sandbox went to sleep. */
+  class SandboxNotRunningError extends TimeoutError {}
   const run = vi.fn();
+  const connect = vi.fn();
   const constructorOptions: unknown[] = [];
   class Sandbox {
-    readonly commands = { run };
+    readonly commands = { run, connect };
     constructor(options: unknown) {
       constructorOptions.push(options);
     }
   }
-  return { CommandExitError, TimeoutError, Sandbox, run, constructorOptions };
+  return { CommandExitError, TimeoutError, SandboxNotRunningError, Sandbox, run, connect, constructorOptions };
 });
 
 vi.mock('e2b', () => ({
@@ -28,7 +31,21 @@ vi.mock('e2b', () => ({
   Sandbox: e2b.Sandbox,
 }));
 
-import { execViaE2BLease } from './e2b-exec.js';
+import { attachViaE2BLease, execViaE2BLease } from './e2b-exec.js';
+
+/** A started command whose wait settles with `outcome` after streaming `output`. */
+function started(
+  pid: number,
+  outcome: () => Promise<{ exitCode: number; stdout: string; stderr: string }>,
+  output?: string,
+) {
+  return async (_commandOrPid: unknown, options: { onStdout?: (chunk: string) => void }) => {
+    if (output) options.onStdout?.(output);
+    return { pid, wait: outcome };
+  };
+}
+
+const SLEPT = 'the connection to sandbox sbx_1 ended before the stream completed';
 
 const LEASE = {
   sandboxId: 'sbx_1',
@@ -41,11 +58,12 @@ const LEASE = {
 describe('execViaE2BLease', () => {
   beforeEach(() => {
     e2b.run.mockReset();
+    e2b.connect.mockReset();
     e2b.constructorOptions.length = 0;
   });
 
   it('authenticates directly to the leased sandbox and runs the command through envd', async () => {
-    e2b.run.mockResolvedValue({ exitCode: 0, stdout: 'ok', stderr: '' });
+    e2b.run.mockImplementation(started(41, async () => ({ exitCode: 0, stdout: 'ok', stderr: '' }), 'ok'));
     const onStdout = vi.fn();
 
     const result = await execViaE2BLease(LEASE, {
@@ -67,7 +85,7 @@ describe('execViaE2BLease', () => {
     ]);
     expect(e2b.run).toHaveBeenCalledWith(
       'echo ok',
-      expect.objectContaining({ cwd: '/workspace', envs: { A: '1' }, timeoutMs: 5_000 }),
+      expect.objectContaining({ background: true, cwd: '/workspace', envs: { A: '1' }, timeoutMs: 5_000 }),
     );
     expect(result).toEqual({
       exitCode: 0,
@@ -79,7 +97,7 @@ describe('execViaE2BLease', () => {
   });
 
   it('returns non-zero command exits as command results', async () => {
-    e2b.run.mockRejectedValue(new e2b.CommandExitError(7, 'out', 'err'));
+    e2b.run.mockImplementation(started(41, () => Promise.reject(new e2b.CommandExitError(7, 'out', 'err'))));
 
     await expect(execViaE2BLease(LEASE, { command: 'false' })).resolves.toEqual({
       exitCode: 7,
@@ -91,10 +109,9 @@ describe('execViaE2BLease', () => {
   });
 
   it('marks E2B timeouts as timed out and preserves streamed output', async () => {
-    e2b.run.mockImplementation(async (_command, options) => {
-      options.onStdout('partial');
-      throw new e2b.TimeoutError('deadline exceeded');
-    });
+    e2b.run.mockImplementation(
+      started(41, () => Promise.reject(new e2b.TimeoutError('[deadline_exceeded] deadline exceeded')), 'partial'),
+    );
 
     await expect(execViaE2BLease(LEASE, { command: 'sleep 10' })).resolves.toEqual({
       exitCode: null,
@@ -102,7 +119,40 @@ describe('execViaE2BLease', () => {
       stderr: '',
       truncated: false,
       timedOut: true,
-      closeReason: 'deadline exceeded',
+      closeReason: '[deadline_exceeded] deadline exceeded',
+      pid: 41,
     });
+  });
+
+  it('reports a sandbox going to sleep as a dropped stream with the PID, not a timeout', async () => {
+    e2b.run.mockImplementation(
+      started(41, () => Promise.reject(new e2b.SandboxNotRunningError(`[unavailable] ${SLEPT}`)), 'partial'),
+    );
+
+    await expect(execViaE2BLease(LEASE, { command: 'pnpm build' })).resolves.toMatchObject({
+      exitCode: null,
+      stdout: 'partial',
+      timedOut: false,
+      pid: 41,
+    });
+  });
+});
+
+describe('attachViaE2BLease', () => {
+  beforeEach(() => {
+    e2b.connect.mockReset();
+  });
+
+  it('reattaches to the running command by PID and waits for it to end', async () => {
+    e2b.connect.mockImplementation(started(41, async () => ({ exitCode: 0, stdout: 'rest', stderr: '' }), 'rest'));
+
+    await expect(attachViaE2BLease(LEASE, { pid: 41, timeoutMs: 60_000 })).resolves.toEqual({
+      exitCode: 0,
+      stdout: 'rest',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+    });
+    expect(e2b.connect).toHaveBeenCalledWith(41, expect.objectContaining({ timeoutMs: 60_000 }));
   });
 });
