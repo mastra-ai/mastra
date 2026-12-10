@@ -150,8 +150,8 @@ export function splitColumns(columns: string): string[] {
   let depth = 0;
   let current = '';
   for (const char of columns) {
-    if (char === '(' || char === '[') depth++;
-    if (char === ')' || char === ']') depth--;
+    if (char === '(') depth++;
+    if (char === ')') depth--;
     if (/\s/.test(char) && depth === 0) {
       if (current) parts.push(current);
       current = '';
@@ -168,9 +168,9 @@ export function splitColumns(columns: string): string[] {
  * `auto-fit` depend on the list's width, so they count as one.
  */
 export function expandColumns(columns: string): string[] {
-  return splitColumns(columns).flatMap(part => {
-    if (part.startsWith('[')) return [];
-    if (!part.startsWith('repeat(')) return [part];
+  const unnamed = columns.replace(/\[[^\]]*\]/g, ' ');
+  return splitColumns(unnamed).flatMap(part => {
+    if (!/^repeat\(/i.test(part)) return [part];
     const comma = part.indexOf(',');
     const count = Number(part.slice('repeat('.length, comma));
     if (!Number.isInteger(count)) return [part];

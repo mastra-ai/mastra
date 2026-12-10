@@ -17,6 +17,8 @@ describe('DataListSkeleton', () => {
     ['repeat(2, minmax(0, calc(100% - (2rem + 1px))))', 2],
     ['[start] auto [content-start wide] 1fr [end]', 2],
     ['repeat(2, [name] auto [value] 1fr)', 4],
+    ['repeat(2,[start]1fr[end])', 2],
+    ['REPEAT(2, 1fr)', 2],
     ['auto repeat(auto-fill, minmax(8rem, 1fr))', 2],
   ])('renders one header cell per track of %s', (columns, tracks) => {
     const { container } = render(<DataListSkeleton columns={columns} />);
