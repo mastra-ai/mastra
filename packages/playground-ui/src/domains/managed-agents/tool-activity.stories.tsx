@@ -32,8 +32,11 @@ function call(toolCallId: string, toolName: string, args: ToolArgs, state: CallS
     return { type: 'tool-invocation', toolInvocation: { state: 'call', toolCallId, toolName, args } };
   }
   if (state === 'failed') {
-    const result = { error: 'Linear returned 403: missing scope issues:write' };
-    return { type: 'tool-invocation', toolInvocation: { state: 'output-error', toolCallId, toolName, args, result } };
+    const errorText = 'Linear returned 403: missing scope issues:write';
+    return {
+      type: 'tool-invocation',
+      toolInvocation: { state: 'output-error', toolCallId, toolName, args, errorText },
+    };
   }
   return {
     type: 'tool-invocation',
@@ -200,7 +203,11 @@ function ToolActivityReplay({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
-      if (target instanceof HTMLElement && target.closest('input, textarea, [role="listbox"], [role="menu"]')) return;
+      if (
+        target instanceof HTMLElement &&
+        target.closest('input, textarea, button, a, [role="button"], [role="listbox"], [role="menu"]')
+      )
+        return;
       const step = (by: number) => setIndex(current => (current + by + FRAMES.length) % FRAMES.length);
       if (event.key === 'ArrowRight') step(1);
       else if (event.key === 'ArrowLeft') step(-1);

@@ -6,7 +6,7 @@ import { getTaskSignalData, isSignalData } from '../messages/signal-data';
 import type { SignalData } from '../messages/signal-data';
 import { toolCardKind, toolInteraction } from './tool-card-kind';
 import type { ToolCardContext, ToolCardKind } from './tool-card-kind';
-import { groupConsecutive } from '@/ds/components/ai/tool-call';
+import { groupConsecutive, TOOL_GROUP_MIN } from '@/ds/components/ai/tool-call';
 import type { ConsecutiveGroups } from '@/ds/components/ai/tool-call';
 
 /** Cards that only draw: nothing in them waits on the reader. */
@@ -37,16 +37,16 @@ export const toolGroupKey = (member: ToolGroupMember): string =>
   isContextSignalPart(member) ? `signal:${member.data.id}` : readToolPart(member).toolCallId;
 
 /** Mirrors the renderers: step markers, non-signal data and hidden tools put nothing on screen. */
-const drawsNothing = (part: MessageFactoryPart, context: ToolCardContext): boolean => {
+export const drawsNothing = (part: MessageFactoryPart, context: ToolCardContext): boolean => {
   if (part.type === 'step-start') return true;
   if (isDataPart(part)) return !(part.type === 'data-signal' && isSignalData(part.data));
   return isToolPart(part) && toolCardKind(readToolPart(part), context) === 'hidden';
 };
 
-/** Keeps only the runs with a tool call in them: context signals alone are not a group of tools. */
-function withToolCalls(groups: ConsecutiveGroups<ToolGroupMember>): ConsecutiveGroups<ToolGroupMember> {
+/** Keeps only the runs with at least `min` tool calls: context signals join a run but never count toward it. */
+function withToolCalls(groups: ConsecutiveGroups<ToolGroupMember>, min: number): ConsecutiveGroups<ToolGroupMember> {
   for (const [key, run] of groups.byFirstKey) {
-    if (run.some(isToolPart)) continue;
+    if (run.filter(isToolPart).length >= min) continue;
     groups.byFirstKey.delete(key);
     for (const member of run) groups.memberKeys.delete(toolGroupKey(member));
   }
@@ -55,13 +55,13 @@ function withToolCalls(groups: ConsecutiveGroups<ToolGroupMember>): ConsecutiveG
 
 /**
  * Runs of plain calls fold under their first member's key. A part that draws nothing neither joins nor breaks a run.
- * With `withContextSignals`, context signals join a run beside the calls too. `min` is how many members fold,
- * `TOOL_GROUP_MIN` by default.
+ * `min` is how many calls fold, `TOOL_GROUP_MIN` by default. With `withContextSignals`, context signals join a run
+ * beside the calls too, without counting toward `min`.
  */
 export function collectToolGroups(
   parts: readonly MessageFactoryPart[],
   context: ToolCardContext,
-  { withContextSignals = false, min }: { withContextSignals?: boolean; min?: number } = {},
+  { withContextSignals = false, min = TOOL_GROUP_MIN }: { withContextSignals?: boolean; min?: number } = {},
 ): ConsecutiveGroups<ToolGroupMember> {
   const groups = groupConsecutive(
     parts.filter(part => !drawsNothing(part, context)),
@@ -69,8 +69,9 @@ export function collectToolGroups(
       key: toolGroupKey,
       joins: (part): part is ToolGroupMember =>
         (isToolPart(part) && foldsIntoGroup(part, context)) || (withContextSignals && isContextSignalPart(part)),
-      ...(min !== undefined && { min }),
+      // Signals don't count, so every run is kept here and the ones with too few calls dropped below.
+      min: withContextSignals ? 1 : min,
     },
   );
-  return withContextSignals ? withToolCalls(groups) : groups;
+  return withContextSignals ? withToolCalls(groups, min) : groups;
 }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { REPLY, SECOND } from '@/ds/components/ai/annotations/__tests__/annotating-chat';
@@ -96,6 +97,25 @@ describe('quotes in the managed-agents chat', () => {
         typeAndSend('Only this');
         expect(chat.sent).toEqual(['1. > Open rows\n\nOnly this']);
       });
+    });
+  });
+
+  describe('when the person copies from the keyboard', () => {
+    it('hands focus back to the conversation it came from', async () => {
+      const user = userEvent.setup();
+      renderChat({ quotes: true });
+      const conversation = screen.getByRole('region', { name: 'Conversation' });
+      conversation.focus();
+      dragSelect([textNode(REPLY), 0], [textNode(REPLY), 'Open rows'.length]);
+      await screen.findByRole('button', { name: 'Add to chat' });
+
+      await user.tab();
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Copy' }));
+      await user.keyboard('{Enter}');
+
+      await waitFor(() => expect(screen.queryByRole('toolbar', { name: 'Selected text' })).toBeNull());
+      expect(document.activeElement).toBe(conversation);
     });
   });
 });

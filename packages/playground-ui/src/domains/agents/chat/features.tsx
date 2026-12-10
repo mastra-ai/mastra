@@ -119,7 +119,7 @@ export interface AgentChatFeatures {
 export interface ToolActivityOptions {
   /** Folds runs of calls into one line. `false` keeps every call its own row. Defaults to `true`. */
   collapses?: boolean;
-  /** How many rows in a row fold: calls, and context signals when `contextSignals` is `with-tools`. Defaults to 3. */
+  /** How many calls in a row fold. Context signals join a run but never count toward it. Defaults to 3. */
   collapseFrom?: number;
   /**
    * What the folded line says: `count` (the default) the number of steps, "3 steps"; `words` what the running call is

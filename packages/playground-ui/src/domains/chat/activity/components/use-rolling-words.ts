@@ -124,7 +124,12 @@ export function useRollingWords(
     const boxElement = box.current;
     const saidElement = said.current;
     const previous = before.current;
-    if (!boxElement || !saidElement || previous?.key === words) return;
+    if (!boxElement || !saidElement) return;
+    if (previous?.key === words) {
+      // The words stayed but what they sit in moved on: the next change rolls against the new surroundings.
+      if (previous.within !== within) before.current = { ...previous, within };
+      return;
+    }
 
     const clone = saidElement.cloneNode(true);
     const moving = moves(saidElement) && previous?.within === within;

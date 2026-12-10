@@ -36,7 +36,7 @@ import { ToolRunLine } from '@/domains/chat/messages/tool-run-line';
 import type { DataMessagePart, ToolCardProps } from '@/domains/chat/tools/tool-card';
 import { badgeStatus, isSettledState } from '@/domains/chat/tools/tool-card-kind';
 import type { ToolCardContext } from '@/domains/chat/tools/tool-card-kind';
-import { collectToolGroups, isContextSignalPart, toolGroupKey } from '@/domains/chat/tools/tool-groups';
+import { collectToolGroups, drawsNothing, isContextSignalPart, toolGroupKey } from '@/domains/chat/tools/tool-groups';
 import type { ToolGroupMember } from '@/domains/chat/tools/tool-groups';
 import { useRevealedParts } from '@/ds/components/ai/message-reveal';
 import { isTaskTool, ToolCallGroup } from '@/ds/components/ai/tool-call';
@@ -196,7 +196,7 @@ export const MessageRowView = memo(function MessageRowView({
   const revealing = shownParts !== parts;
 
   const toolContext = useMemo<ToolCardContext>(() => ({ metadata, mcpAppTools }), [metadata, mcpAppTools]);
-  const { contextSignals, toolActivity } = useAgentChatFeatures();
+  const { contextSignals, toolActivity, activityAppearance = 'row' } = useAgentChatFeatures();
   const contextWithTools = contextSignals === 'with-tools';
   const collapses = toolActivity?.collapses ?? true;
   const collapseFrom = toolActivity?.collapseFrom;
@@ -219,11 +219,11 @@ export const MessageRowView = memo(function MessageRowView({
         status: badgeStatus(call, dataParts, isRunning),
         hasResult: isSettledState(call.state),
       }));
-      // Live while the run is still on these calls: nothing the reader sees has come after them yet.
+      // Live while the run is still on these calls: nothing the reader sees, such as the answer, has come after them.
       const lastMember = group.at(-1);
       const lastIndex = shownParts.findIndex(part => part === lastMember);
       const after = lastIndex === -1 ? [] : shownParts.slice(lastIndex + 1);
-      const live = isRunning && after.every(part => part.type === 'step-start');
+      const live = isRunning && after.every(part => drawsNothing(part, toolContext));
       const rows = group.map(member => {
         if (isContextSignalPart(member)) {
           return <SignalBadge key={toolGroupKey(member)} signal={member.data} />;
@@ -249,6 +249,7 @@ export const MessageRowView = memo(function MessageRowView({
               calls={steps.map(step => ({ ...step, status: ACTIVITY_CALL_STATUS[step.status] }))}
               live={live}
               source={toolSource}
+              appearance={activityAppearance}
             >
               {rows}
             </ToolRunLine>
@@ -320,6 +321,8 @@ export const MessageRowView = memo(function MessageRowView({
     renderToolEffects,
     summary,
     toolSource,
+    activityAppearance,
+    toolContext,
     shownParts,
     message.id,
     running.isRunning,

@@ -100,3 +100,48 @@ describe('toolActivity', () => {
     expect(screen.getByRole('group', { name: 'Read files' })).toBeTruthy();
   });
 });
+
+describe('the words line while a call runs', () => {
+  const running = (toolCallId: string, command: string): MastraMessagePart => ({
+    type: 'tool-invocation',
+    toolInvocation: { state: 'call', toolCallId, toolName: 'execute_command', args: { command } },
+  });
+  const stdout: MastraMessagePart = { type: 'data-sandbox-stdout', data: { output: 'PASS billing.test.ts' } };
+
+  it('stays live through sandbox output, which puts nothing on screen', () => {
+    renderReply([read('a', 'src/a.ts'), running('b', 'pnpm test'), stdout], true);
+    expect(screen.getByRole('group', { name: 'Running pnpm test' })).toBeTruthy();
+  });
+
+  it("draws in the chat's appearance: rows by default, inline when the chat asks", () => {
+    const { unmount } = renderReply([read('a', 'src/a.ts'), read('b', 'src/b.ts')], false);
+    expect(screen.getByRole('group', { name: 'Read files' }).getAttribute('data-appearance')).toBe('row');
+    unmount();
+
+    renderReply([read('a', 'src/a.ts'), read('b', 'src/b.ts')], false, { ...WORDS, activityAppearance: 'inline' });
+    expect(screen.getByRole('group', { name: 'Read files' }).getAttribute('data-appearance')).toBe('inline');
+  });
+});
+
+describe('a context signal beside the calls', () => {
+  const scopes: MastraMessagePart = {
+    type: 'data-signal',
+    data: { id: 's1', type: 'state', tagName: 'knowledge-scopes', contents: 'Your session has access to: org' },
+  };
+
+  it('joins a run without counting toward it, so the step count matches the calls', () => {
+    renderReply([scopes, read('a', 'src/a.ts'), read('b', 'src/b.ts')], false, {
+      contextSignals: 'with-tools',
+      toolActivity: { collapseFrom: 2 },
+    });
+    expect(screen.getByRole('group', { name: 'Tool group: 2 steps' })).toBeTruthy();
+  });
+
+  it('does not fold beside a single call', () => {
+    renderReply([scopes, read('a', 'src/a.ts')], false, {
+      contextSignals: 'with-tools',
+      toolActivity: { collapseFrom: 2 },
+    });
+    expect(screen.queryByRole('group', { name: /^Tool group:/ })).toBeNull();
+  });
+});

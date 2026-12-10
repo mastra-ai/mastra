@@ -301,26 +301,30 @@ function Ask() {
 }
 
 describe('a context signal streamed into a run', () => {
-  it('joins the call in one group that says what is running, then what it did', { timeout: 30_000 }, async () => {
-    let release = () => {};
-    serveRunWithContextSignal(
-      new Promise<void>(resolve => {
-        release = resolve;
-      }),
-    );
-    renderThread(MANAGED, <Ask />, []);
-    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+  it(
+    'joins the reply beside its call while it streams, and stays there once it ends',
+    { timeout: 30_000 },
+    async () => {
+      let release = () => {};
+      serveRunWithContextSignal(
+        new Promise<void>(resolve => {
+          release = resolve;
+        }),
+      );
+      renderThread(MANAGED, <Ask />, []);
+      fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
 
-    const running = await openToolGroup('Using Slack');
-    expect(running.contains(scopesRow())).toBe(true);
-    expect(within(rowOf(running)).queryByRole('button', { name: 'Copy message' })).toBeNull();
+      const slack = await screen.findByText('Slack send message', undefined, TURN);
+      expect(rowOf(scopesRow())).toBe(rowOf(slack));
+      expect(within(rowOf(slack)).queryByRole('button', { name: 'Copy message' })).toBeNull();
 
-    release();
-    await screen.findByText('Posted.', undefined, TURN);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Ask' }).hasAttribute('disabled')).toBe(false));
+      release();
+      await screen.findByText('Posted.', undefined, TURN);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Ask' }).hasAttribute('disabled')).toBe(false));
 
-    const settled = screen.getByRole('group', { name: 'Used Slack' });
-    expect(settled.contains(scopesRow())).toBe(true);
-    expect(within(rowOf(settled)).getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
-  });
+      const reply = rowOf(screen.getByText('Slack send message'));
+      expect(rowOf(scopesRow())).toBe(reply);
+      expect(within(reply).getAllByRole('button', { name: 'Copy message' })).toHaveLength(1);
+    },
+  );
 });

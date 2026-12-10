@@ -84,8 +84,11 @@ export function QuoteSelectionToolbar({ containerRef, onQuote }: QuoteSelectionT
 
   const copy = () => {
     if (!selection) return;
+    // Read before closing: closing clears it. Copy hands focus to nothing else, so it goes back where it came from.
+    const origin = originRef.current;
     copyToClipboard(selection.text);
     finish();
+    origin?.focus();
   };
 
   return (

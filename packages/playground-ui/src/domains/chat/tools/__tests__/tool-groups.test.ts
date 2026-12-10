@@ -88,10 +88,15 @@ describe('collectToolGroups', () => {
       return { firsts: [...byFirstKey.keys()], members: [...memberKeys] };
     };
 
-    it('folds as soon as a second member joins', () => {
+    it('folds from two calls, with signals joining a run but never counting toward it', () => {
       expect(withSignals([call('a'), call('b')])).toEqual({ firsts: ['a'], members: ['b'] });
-      expect(withSignals([scopes('s1'), call('a')])).toEqual({ firsts: ['signal:s1'], members: ['a'] });
+      expect(withSignals([scopes('s1'), call('a')])).toEqual({ firsts: [], members: [] });
       expect(withSignals([call('a')])).toEqual({ firsts: [], members: [] });
+    });
+
+    it('keeps the default of three calls when no count is given, signals or not', () => {
+      const { byFirstKey } = collectToolGroups([scopes('s1'), call('a'), call('b')], {}, { withContextSignals: true });
+      expect([...byFirstKey.keys()]).toEqual([]);
     });
 
     it('folds a knowledge-scopes signal and two calls into one run, led by the signal', () => {
@@ -106,13 +111,13 @@ describe('collectToolGroups', () => {
       expect(withSignals([scopes('s1'), scopes('s2'), scopes('s3')])).toEqual({ firsts: [], members: [] });
     });
 
-    it('still keeps a call waiting on approval out of the fold, which ends the run before it', () => {
+    it('still keeps a call waiting on approval out of the fold', () => {
       const approval = {
         metadata: { requireApprovalMetadata: { view: { toolCallId: 'b', toolName: 'view', args: {} } } },
       };
       expect(withSignals([scopes('s1'), call('a'), call('b'), call('c')], approval)).toEqual({
-        firsts: ['signal:s1'],
-        members: ['a'],
+        firsts: [],
+        members: [],
       });
     });
   });
