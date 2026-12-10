@@ -230,9 +230,9 @@ async function sendNotificationRecord({
   if (current.priority === 'high' && current.summarySignalId && threadState === 'active') return null;
 
   // A pending record that already has a signal ID was put back in the queue
-  // because the run it woke failed before the model read it. Send a new signal
-  // rather than reusing that ID: a same-key update may have replaced the
-  // summary while it was queued, and reusing the ID would keep the old text.
+  // because the run it woke failed before the model read it. The signal ID is
+  // derived from its content, so an unchanged retry overwrites the saved copy
+  // and a same-key update that replaced the summary is sent as a new signal.
   const signal = createNotificationSignal({
     ...current,
     status: 'delivered',

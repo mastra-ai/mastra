@@ -27,7 +27,7 @@ class SerializingPubSub extends EventEmitterPubSub {
 
 const resourceId = 'wake-failure-user';
 const threadId = 'wake-failure-thread';
-const summary = 'Review verdict for platform#6731: approved';
+const summary = 'Review verdict: approved';
 
 async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 3000): Promise<T> {
   const startedAt = Date.now();
@@ -175,8 +175,8 @@ describe('a notification wake on an evented API process with a separate worker',
       record => record?.status === 'delivered',
     );
     expect(delivered).toMatchObject({ deliveryAttempts: 1 });
-    // The retry sends a new signal; the copy saved by the failed wake stays in the thread.
-    expect(delivered?.deliveredSignalId).not.toBe(signalId);
+    // The content didn't change, so the retry reuses the signal ID and overwrites the failed wake's copy.
+    expect(delivered?.deliveredSignalId).toBe(signalId);
     // Both runs ran on the worker; the process that sent the notification ran no steps.
     expect(new Set(callers)).toEqual(new Set(['worker']));
     // The retry run is done once its reply is saved; a successful run is never requeued.
@@ -186,7 +186,6 @@ describe('a notification wake on an evented API process with a separate worker',
     );
     await flushWatcher();
     await expect(signalMessages(signalId)).resolves.toHaveLength(1);
-    await expect(signalMessages(delivered!.deliveredSignalId!)).resolves.toHaveLength(1);
     await expect(getRecord(result.record.id)).resolves.toMatchObject({ status: 'delivered', deliveryAttempts: 1 });
   });
 

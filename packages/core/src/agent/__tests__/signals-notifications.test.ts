@@ -513,7 +513,7 @@ describe('Agent signals: state and notification signals', () => {
   describe('when the woken run fails before the model reads the notification', () => {
     const resourceId = 'wake-failure-user';
     const threadId = 'wake-failure-thread';
-    const summary = 'Review verdict for platform#6731: approved';
+    const summary = 'Review verdict: approved';
 
     async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = 2000): Promise<T> {
       const startedAt = Date.now();
@@ -650,7 +650,7 @@ describe('Agent signals: state and notification signals', () => {
       const savedSignals = async () => {
         const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
         return messages.filter(
-          message => JSON.stringify(message.content).includes('platform#6731') && message.role !== 'assistant',
+          message => JSON.stringify(message.content).includes('Review verdict') && message.role !== 'assistant',
         );
       };
       // The retry's run output isn't exposed by the dispatcher; its saved reply marks the end of the run.
@@ -679,8 +679,18 @@ describe('Agent signals: state and notification signals', () => {
     }
 
     it('puts an immediately delivered notification back in the queue and delivers it on retry', async () => {
-      const { notifications, prompts, requeues, model, agent, mastra, getRecord, signalMessages, waitForReply } =
-        setup();
+      const {
+        notifications,
+        prompts,
+        requeues,
+        model,
+        agent,
+        mastra,
+        getRecord,
+        signalMessages,
+        savedSignals,
+        waitForReply,
+      } = setup();
       await agent.getMemory().then(memory => memory?.createThread({ threadId, resourceId }));
 
       const result = await agent.sendNotificationSignal(
@@ -714,18 +724,20 @@ describe('Agent signals: state and notification signals', () => {
       );
       expect(prompts.join('\n')).toContain(summary);
       await waitForReply();
-      // The retry sends a new signal; the copy saved by the failed wake stays in the thread.
+      // The content didn't change, so the retry reuses the signal ID and overwrites
+      // the copy saved by the failed wake instead of adding another.
+      expect(prompts.join('\n').split(summary)).toHaveLength(2);
       const delivered = await getRecord(result.record.id);
-      expect(delivered).toMatchObject({ status: 'delivered', deliveryAttempts: 1 });
-      expect(delivered?.deliveredSignalId).not.toBe(signalId);
+      expect(delivered).toMatchObject({ status: 'delivered', deliveryAttempts: 1, deliveredSignalId: signalId });
       await expect(signalMessages(signalId)).resolves.toHaveLength(1);
-      await expect(signalMessages(delivered!.deliveredSignalId!)).resolves.toHaveLength(1);
+      await expect(savedSignals()).resolves.toHaveLength(1);
       // Only the failed wake was requeued; the successful retry was not.
       expect(requeues).toHaveLength(1);
     });
 
     it('puts a dispatched notification back in the queue when its wake fails', async () => {
-      const { notifications, requeues, model, agent, mastra, getRecord, signalMessages, waitForReply } = setup();
+      const { notifications, requeues, model, agent, mastra, getRecord, signalMessages, savedSignals, waitForReply } =
+        setup();
       const record = await notifications.createNotification({
         agentId: agent.id,
         resourceId,
@@ -755,16 +767,14 @@ describe('Agent signals: state and notification signals', () => {
       expect(retry.delivered).toHaveLength(1);
       await waitForReply();
       const delivered = await getRecord(record.id);
-      expect(delivered).toMatchObject({ status: 'delivered', deliveryAttempts: 1 });
-      expect(delivered?.deliveredSignalId).not.toBe(signalId);
+      expect(delivered).toMatchObject({ status: 'delivered', deliveryAttempts: 1, deliveredSignalId: signalId });
       await expect(signalMessages(signalId)).resolves.toHaveLength(1);
-      await expect(signalMessages(delivered!.deliveredSignalId!)).resolves.toHaveLength(1);
+      await expect(savedSignals()).resolves.toHaveLength(1);
       expect(requeues).toHaveLength(1);
     });
 
-    it('delivers the updated summary when a same-key update replaces a notification waiting for retry', async () => {
+    it('keeps one saved copy across repeated failed wakes', async () => {
       const { notifications, prompts, model, agent, mastra, getRecord, savedSignals, waitForReply } = setup();
-      const updated = 'Review verdict for platform#6731: changes requested';
       const record = await notifications.createNotification({
         agentId: agent.id,
         resourceId,
@@ -773,7 +783,43 @@ describe('Agent signals: state and notification signals', () => {
         kind: 'review',
         priority: 'high',
         summary,
-        dedupeKey: 'platform#6731',
+        deliverAt: new Date(1),
+      });
+
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        await dispatchDueNotifications({
+          mastra,
+          storage: notifications,
+          now: new Date(Date.now() + attempt * 60_000),
+        });
+        await waitFor(
+          () => getRecord(record.id),
+          current => current?.status === 'pending' && current.deliveryAttempts === attempt,
+        );
+      }
+      await expect(savedSignals()).resolves.toHaveLength(1);
+
+      model.failing = false;
+      prompts.length = 0;
+      await dispatchDueNotifications({ mastra, storage: notifications, now: new Date(Date.now() + 10 * 60_000) });
+      await waitForReply();
+      await expect(getRecord(record.id)).resolves.toMatchObject({ status: 'delivered', deliveryAttempts: 3 });
+      await expect(savedSignals()).resolves.toHaveLength(1);
+      expect(prompts.join('\n').split(summary)).toHaveLength(2);
+    });
+
+    it('delivers the updated summary when a same-key update replaces a notification waiting for retry', async () => {
+      const { notifications, prompts, model, agent, mastra, getRecord, savedSignals, waitForReply } = setup();
+      const updated = 'Review verdict: changes requested';
+      const record = await notifications.createNotification({
+        agentId: agent.id,
+        resourceId,
+        threadId,
+        source: 'github',
+        kind: 'review',
+        priority: 'high',
+        summary,
+        dedupeKey: 'review-1',
         deliverAt: new Date(1),
       });
 
@@ -782,7 +828,7 @@ describe('Agent signals: state and notification signals', () => {
         () => getRecord(record.id),
         current => current?.status === 'pending' && current.deliveryAttempts === 1,
       );
-      // A newer verdict for the same PR arrives while the notification waits for its retry.
+      // A newer verdict for the same review arrives while the notification waits for its retry.
       const coalesced = await notifications.createNotification({
         agentId: agent.id,
         resourceId,
@@ -791,7 +837,7 @@ describe('Agent signals: state and notification signals', () => {
         kind: 'review',
         priority: 'high',
         summary: updated,
-        dedupeKey: 'platform#6731',
+        dedupeKey: 'review-1',
         deliverAt: new Date(1),
       });
       expect(coalesced.id).toBe(record.id);
