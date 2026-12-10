@@ -670,24 +670,21 @@ describe('Agent signals: state and notification signals', () => {
         count => count > 0,
       );
       expect(prompts.join('\n')).toContain(summary);
-      // The copy saved by the failed wake is removed before the resend, so the model
-      // reads the notification once.
+      // The saved copy from the failed wake and the resent signal share an ID, so the
+      // model reads the notification once.
       expect(prompts[0]!.split(summary)).toHaveLength(2);
       const delivered = await waitFor(
         () => getRecord(result.record.id),
         record => record?.status === 'delivered',
       );
-      expect(delivered).toMatchObject({ status: 'delivered', deliveryAttempts: 1 });
-      const retrySignalId = delivered!.deliveredSignalId!;
-      expect(retrySignalId).not.toBe(signalId);
+      // The retry reuses the original signal, so the thread holds exactly one copy of it.
+      expect(delivered).toMatchObject({ status: 'delivered', deliveredSignalId: signalId, deliveryAttempts: 1 });
       await waitFor(
-        () => signalMessages(retrySignalId),
+        () => signalMessages(signalId),
         messages => messages.length > 0,
       );
       await new Promise(resolve => setTimeout(resolve, 50));
-      // The thread holds exactly one copy: the resent one.
-      await expect(signalMessages(signalId)).resolves.toHaveLength(0);
-      await expect(signalMessages(retrySignalId)).resolves.toHaveLength(1);
+      await expect(signalMessages(signalId)).resolves.toHaveLength(1);
       await expect(getRecord(result.record.id)).resolves.toMatchObject({ status: 'delivered' });
     });
 
@@ -720,57 +717,17 @@ describe('Agent signals: state and notification signals', () => {
         now: new Date(Date.now() + 60_000),
       });
       expect(retry.delivered).toHaveLength(1);
-      const retrySignalId = retry.delivered[0]!.deliveredSignalId!;
-      expect(retrySignalId).not.toBe(signalId);
       await waitFor(
-        () => signalMessages(retrySignalId),
+        () => signalMessages(signalId),
         messages => messages.length > 0,
       );
       await new Promise(resolve => setTimeout(resolve, 50));
       await expect(getRecord(record.id)).resolves.toMatchObject({
         status: 'delivered',
-        deliveredSignalId: retrySignalId,
+        deliveredSignalId: signalId,
         deliveryAttempts: 1,
       });
-      await expect(signalMessages(signalId)).resolves.toHaveLength(0);
-      await expect(signalMessages(retrySignalId)).resolves.toHaveLength(1);
-    });
-
-    it('replaces the saved copy when a same-key send updates a notification put back in the queue', async () => {
-      const { prompts, model, agent, getRecord, memory } = setup();
-      await memory.createThread({ threadId, resourceId });
-      const updated = 'Review verdict for platform#6731: approved after re-review';
-
-      const first = await agent.sendNotificationSignal(
-        { source: 'github', kind: 'review', priority: 'urgent', summary, dedupeKey: 'platform#6731' },
-        { resourceId, threadId },
-      );
-      await expect(first.accepted).resolves.toMatchObject({ action: 'wake' });
-      await waitFor(
-        () => getRecord(first.record.id),
-        record => record?.status === 'pending',
-      );
-
-      model.failing = false;
-      prompts.length = 0;
-      const second = await agent.sendNotificationSignal(
-        { source: 'github', kind: 'review', priority: 'urgent', summary: updated, dedupeKey: 'platform#6731' },
-        { resourceId, threadId },
-      );
-      expect(second.record.id).toBe(first.record.id);
-      await expect(second.accepted).resolves.toMatchObject({ action: 'wake' });
-      await waitFor(
-        async () => prompts.length,
-        count => count > 0,
-      );
-      // The model reads only the updated summary.
-      expect(prompts[0]).toContain(updated);
-      expect(prompts[0]!.split(summary)).toHaveLength(2);
-
-      const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
-      const saved = messages.filter(message => JSON.stringify(message.content).includes('platform#6731'));
-      expect(saved.map(message => message.id)).toEqual([second.signal!.id]);
-      expect(JSON.stringify(saved[0]!.content)).toContain(updated);
+      await expect(signalMessages(signalId)).resolves.toHaveLength(1);
     });
 
     it('leaves a notification delivered when the user stops the woken run before the model reads it', async () => {

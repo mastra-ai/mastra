@@ -3,16 +3,10 @@ import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
 import type { AgentSignalIfIdleOptions, SendAgentSignalOptions, SendAgentSignalResult } from '../agent/types';
 import type { PubSub } from '../events';
 import type { Mastra } from '../mastra';
-import type { MastraMemory } from '../memory';
 import type { NotificationDeliveryPolicyInput } from './delivery-policy';
 import { resolveDeliveryFailureUpdate } from './delivery-policy';
 import { readNotificationRoutingRequirement } from './routing';
-import {
-  createNotificationSignal,
-  createNotificationSummarySignal,
-  removeSavedNotificationSignal,
-  summarizeNotifications,
-} from './signals';
+import { createNotificationSignal, createNotificationSummarySignal, summarizeNotifications } from './signals';
 import type { NotificationsStorage } from './storage';
 import type { NotificationDeliveryDecision, NotificationDeliveryThreadState, NotificationRecord } from './types';
 import { requeueNotificationIfWakeFails } from './wake-outcome';
@@ -25,7 +19,6 @@ type NotificationDispatchAgent = {
   resolveNotificationDeliveryDecision?: (
     input: NotificationDeliveryPolicyInput,
   ) => Promise<NotificationDeliveryDecision> | NotificationDeliveryDecision;
-  getMemory?: () => Promise<MastraMemory | undefined>;
 };
 
 /**
@@ -236,12 +229,18 @@ async function sendNotificationRecord({
     );
   if (current.priority === 'high' && current.summarySignalId && threadState === 'active') return null;
 
-  const signal = createNotificationSignal({
-    ...current,
-    status: 'delivered',
-    deliveredAt: now,
-    lastDeliveryAttemptAt: now,
-  });
+  // A pending record that already has a signal ID was put back in the queue
+  // because the run it woke failed before the model read it. Resend the same
+  // signal so the thread keeps a single copy of it.
+  const signal = createNotificationSignal(
+    {
+      ...current,
+      status: 'delivered',
+      deliveredAt: now,
+      lastDeliveryAttemptAt: now,
+    },
+    current.deliveredSignalId,
+  );
   const { streamOptions, hold } = await resolveDeliveryTimeDecision(agent, {
     record: current,
     threadState,
@@ -257,7 +256,6 @@ async function sendNotificationRecord({
     scopes: routing?.scopes,
     ...(routing?.idleBehavior === 'persist' ? { idleBehavior: 'persist' as const } : {}),
   });
-  await removeSavedNotificationSignal(agent.getMemory?.bind(agent), current);
   const result = await sendNotificationSignalToAgent(agent, signal, target);
   // `accepted` rejects when the signal could not be routed/started (e.g. a
   // misconfigured agent). Let that propagate so the caller records the

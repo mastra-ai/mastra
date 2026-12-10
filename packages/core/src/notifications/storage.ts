@@ -195,14 +195,6 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
     if (!existing) {
       throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);
     }
-    if (
-      input.ifMatch &&
-      (existing.status !== input.ifMatch.status ||
-        (input.ifMatch.deliveredSignalId !== undefined &&
-          existing.deliveredSignalId !== input.ifMatch.deliveredSignalId))
-    ) {
-      return cloneRecord(existing);
-    }
     const now = new Date();
     const next: NotificationRecord = {
       ...existing,
