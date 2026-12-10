@@ -1,7 +1,6 @@
 // The action groups are absent: CSS pins them to the box's bottom corners in both layouts.
 const PARTS = '[data-slot="composer-box-content"] > :not([data-slot="composer-actions"])';
 const DETAILS = '[data-slot="composer-actions-detail"] > *';
-const GROUPS = '[data-slot="composer-actions-start"], [data-slot="composer-actions-end"]';
 const LINE_HIDDEN = '[data-composer-line-hidden]';
 
 interface Offset {
@@ -21,18 +20,17 @@ interface LineHidden {
   display: string;
 }
 
+interface Detail {
+  width: number;
+  opacity: number;
+  position: string;
+}
+
 interface Layout {
   boxHeight: number;
   parts: Map<HTMLElement, Offset>;
-  details: Map<HTMLElement, Offset & Presence>;
+  details: Map<HTMLElement, Detail>;
   lineHidden: Map<HTMLElement, LineHidden>;
-}
-
-const isEndGroup = (element: Element) => element.getAttribute('data-slot') === 'composer-actions-end';
-
-function offsetFrom(anchor: DOMRect, element: Element, fromEnd: boolean): Offset {
-  const rect = element.getBoundingClientRect();
-  return { x: fromEnd ? rect.right - anchor.right : rect.left - anchor.left, y: rect.top - anchor.top };
 }
 
 /**
@@ -65,12 +63,16 @@ function readLayout(box: HTMLElement): Layout {
   const parts = new Map<HTMLElement, Offset>();
   for (const part of box.querySelectorAll<HTMLElement>(PARTS)) parts.set(part, partOffset(boxRect, part));
 
-  const details = new Map<HTMLElement, Offset & Presence>();
+  const details = new Map<HTMLElement, Detail>();
   for (const detail of box.querySelectorAll<HTMLElement>(DETAILS)) {
-    const group = detail.closest(GROUPS);
-    if (!group) continue;
-    const offset = offsetFrom(group.getBoundingClientRect(), detail, isEndGroup(group));
-    details.set(detail, { ...offset, ...presence(detail) });
+    const style = getComputedStyle(detail);
+    // Hidden, it's taken out of the row: it has no room there, whatever it measures.
+    const inRow = style.position !== 'absolute' && style.visibility !== 'hidden';
+    details.set(detail, {
+      width: inRow ? detail.getBoundingClientRect().width : 0,
+      opacity: Number(style.opacity),
+      position: style.position,
+    });
   }
 
   const lineHidden = new Map<HTMLElement, LineHidden>();
@@ -136,36 +138,39 @@ function animateStatus(
 }
 
 /**
- * Text the one-line layout drops grows in and shrinks out in place, so it never lands on the input
- * mid-slide. Leaving, it stays laid out until the glide ends; a negative margin swallows its flex gap,
- * so neither end of the glide jumps by the gap.
+ * Parts the one-line layout drops, and actions an idle line hides, grow in and shrink out in place, so
+ * their neighbors slide along and nothing lands on them mid-glide. Leaving, the part stays laid out
+ * (`held`, the style that kept it in the row) until the glide ends; a negative margin swallows its flex
+ * gap, so neither end of the glide jumps by the gap.
  */
-function glideLineHidden(
+function glideInPlace(
   element: HTMLElement,
-  from: LineHidden,
-  to: LineHidden,
+  from: { width: number; opacity: number },
+  to: { width: number; opacity: number },
+  held: { property: string; value: string },
   timing: KeyframeAnimationOptions,
   glides: boolean,
 ): Animation | undefined {
   const leaving = to.width < 0.5;
   if (leaving && !glides) return undefined;
-  const keyframes: PropertyIndexedKeyframes = { opacity: leaving ? [1, 0] : [0, 1] };
+  const keyframes: PropertyIndexedKeyframes = { opacity: [from.opacity, to.opacity] };
   if (glides) {
-    const parent = element.parentElement;
-    const gap = parent ? Number.parseFloat(getComputedStyle(parent).columnGap) || 0 : 0;
-    const shown = { width: px(leaving ? from.width : to.width), margin: '0px' };
-    const gone = { width: '0px', margin: px(-gap) };
-    const [start, end] = leaving ? [shown, gone] : [gone, shown];
-    keyframes.width = [start.width, end.width];
-    keyframes.marginInlineEnd = [start.margin, end.margin];
+    let row = element.parentElement;
+    while (row && getComputedStyle(row).display === 'contents') row = row.parentElement;
+    const gap = row ? Number.parseFloat(getComputedStyle(row).columnGap) || 0 : 0;
+    // From the width it has now, so a glide that reverses another mid-flight picks up where that one was.
+    const margin = (width: number) => px(width < 0.5 ? -gap : 0);
+    keyframes.width = [px(from.width), px(to.width)];
+    keyframes.marginInlineEnd = [margin(from.width), margin(to.width)];
     keyframes.minWidth = ['0px', '0px'];
     keyframes.overflow = ['clip', 'clip'];
   }
   if (!leaving) return element.animate(keyframes, timing);
 
-  element.style.display = from.display;
+  keyframes.visibility = ['visible', 'visible'];
+  element.style.setProperty(held.property, held.value);
   const animation = element.animate(keyframes, timing);
-  releaseWhenDone(element, 'display', animation);
+  releaseWhenDone(element, held.property, animation);
   return animation;
 }
 
@@ -210,42 +215,39 @@ export function morphComposerLine(root: HTMLElement, apply: () => void, running:
     animations.push(box.animate({ height: [px(first.boxHeight), px(last.boxHeight)] }, timing));
   }
 
-  if (glides) {
-    for (const [part, to] of last.parts) {
-      const from = first.parts.get(part);
-      if (!from || !moved(from, to)) continue;
-      animations.push(part.animate({ translate: [`${px(from.x - to.x)} ${px(from.y - to.y)}`, '0 0'] }, timing));
-    }
-  }
-
   for (const [detail, to] of last.details) {
     const from = first.details.get(detail);
     if (!from || from.opacity === to.opacity) continue;
-    if (to.shown) {
-      animations.push(detail.animate({ opacity: [from.opacity, to.opacity] }, timing));
-      continue;
-    }
-    // Leaving, it holds the spot and width it had in its group and is gone before the input slides over it.
-    const held = `${px(from.x - to.x)} ${px(from.y - to.y)}`;
-    animations.push(
-      detail.animate(
-        {
-          opacity: [from.opacity, to.opacity],
-          visibility: ['visible', 'visible'],
-          translate: [held, held],
-          width: [px(from.width), px(from.width)],
-          maxWidth: ['none', 'none'],
-        },
-        { ...timing, duration: Number(timing.duration) / 2 },
-      ),
-    );
+    const held = { property: 'position', value: from.position };
+    const glide = glideInPlace(detail, from, to, held, timing, glides);
+    if (glide) animations.push(glide);
   }
 
   for (const [element, to] of last.lineHidden) {
     const from = first.lineHidden.get(element);
     if (!from || Math.abs(from.width - to.width) < 0.5) continue;
-    const glide = glideLineHidden(element, from, to, timing, glides);
+    const opacity = (width: number) => (width < 0.5 ? 0 : 1);
+    const held = { property: 'display', value: from.display };
+    const glide = glideInPlace(
+      element,
+      { width: from.width, opacity: opacity(from.width) },
+      { width: to.width, opacity: opacity(to.width) },
+      held,
+      timing,
+      glides,
+    );
     if (glide) animations.push(glide);
+  }
+
+  // Measured once the glides above have started: the width they grow or give back carries the parts the rest of the way.
+  if (glides) {
+    const boxRect = box.getBoundingClientRect();
+    for (const [part, from] of first.parts) {
+      if (!part.isConnected) continue;
+      const to = partOffset(boxRect, part);
+      if (!moved(from, to)) continue;
+      animations.push(part.animate({ translate: [`${px(from.x - to.x)} ${px(from.y - to.y)}`, '0 0'] }, timing));
+    }
   }
 
   return animations;
