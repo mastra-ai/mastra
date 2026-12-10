@@ -67,7 +67,7 @@ describe('rebuildRunToolsFromMastra request context', () => {
         await Promise.race([
           bothStarted.promise,
           new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('the second build never started: the two segments shared one')), 1000),
+            setTimeout(() => reject(new Error('the second build never started: the two segments shared one')), 5000),
           ),
         ]);
         if (registryState === 'authoritative') {

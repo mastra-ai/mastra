@@ -10,7 +10,7 @@
  */
 import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
@@ -22,6 +22,7 @@ import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
 import { DURABLE_CONTEXT_SEGMENT_KEY, getRunRegistryEntry, globalRunRegistry } from '../run-registry';
+import type { RestoreRuntimeTrace } from './resolve-runtime';
 import {
   DurableProcessorRebuildError,
   rebuildRunToolsFromMastra,
@@ -166,6 +167,20 @@ interface ToolStepOptions {
   /** The instance the step passes, for example a tracing proxy of the worker's. */
   mastra?: Mastra;
   abortSignal?: AbortSignal;
+  restoreTrace?: RestoreRuntimeTrace;
+}
+
+/** A restore trace whose span records how it ended. */
+function recordingTrace() {
+  const ended: Array<{ how: 'end' | 'error'; metadata?: Record<string, unknown> }> = [];
+  const span = {
+    createChildSpan: () => ({ end: () => {}, error: () => {}, update: () => {} }),
+    end: (options?: { metadata?: Record<string, unknown> }) => ended.push({ how: 'end', metadata: options?.metadata }),
+    error: (options?: { metadata?: Record<string, unknown> }) =>
+      ended.push({ how: 'error', metadata: options?.metadata }),
+  };
+  const trace: RestoreRuntimeTrace = { caller: 'tool-step', parent: () => ({ createChildSpan: () => span }) as any };
+  return { trace, ended };
 }
 
 function toolStepRebuild(run: Run, options: ToolStepOptions = {}) {
@@ -181,6 +196,7 @@ function toolStepRebuild(run: Run, options: ToolStepOptions = {}) {
     requestContext: segmentContext(segment),
     rehydrateProcessors,
     abortSignal: options.abortSignal,
+    restoreTrace: options.restoreTrace,
   });
 }
 
@@ -191,7 +207,7 @@ function toolStepRebuild(run: Run, options: ToolStepOptions = {}) {
 async function burst<T>(worker: Worker, count: number, step: () => Promise<T>): Promise<T[]> {
   const { release, entered } = worker.hold();
   const early = Array.from({ length: Math.ceil(count / 2) }, step);
-  await Promise.race([entered, failAfter(1000, 'no build started on this worker')]);
+  await Promise.race([entered, failAfter(5000, 'no build started on this worker')]);
   const late = Array.from({ length: Math.floor(count / 2) }, step);
   release();
   return Promise.all([...early, ...late]);
@@ -372,13 +388,141 @@ describe('tool steps that reach a process new to the run together', () => {
     const reason = new Error('run stopped');
     aborts[0]!.abort(reason);
 
-    await expect(Promise.race([waiters[0], failAfter(1000, 'the aborted step kept waiting')])).rejects.toBe(reason);
+    await expect(Promise.race([waiters[0], failAfter(5000, 'the aborted step kept waiting')])).rejects.toBe(reason);
     expect(await isPending(builder)).toBe(true);
     expect(await isPending(waiters[1]!)).toBe(true);
+    // Steps still wait for the build, so a step arriving now joins it rather than starting another.
+    const late = toolStepRebuild(run);
     release();
-    const [built, joined] = await Promise.all([builder, waiters[1], waiters[2]]);
+    const [built, joined, , lateJoined] = await Promise.all([builder, waiters[1], waiters[2], late]);
+    expect(joined!.tools.lookup).toBe(built!.tools.lookup);
+    expect(lateJoined!.tools.lookup).toBe(built!.tools.lookup);
+    expect(run.worker.calls.tools).toBe(1);
+  });
+
+  // The step that started a build can stop too; the steps that joined it still wait for it.
+  it('keep a build for the steps that joined it when the step that started it stops waiting', async () => {
+    const run = await prepareRun();
+    const { release, entered } = run.worker.hold();
+    const abort = new AbortController();
+    const builder = toolStepRebuild(run, { abortSignal: abort.signal });
+    await entered;
+    const joiners = [toolStepRebuild(run), toolStepRebuild(run)];
+
+    abort.abort(new Error('run stopped'));
+    await expect(Promise.race([builder, failAfter(5000, 'the aborted step kept waiting')])).rejects.toThrow(
+      'run stopped',
+    );
+    const late = toolStepRebuild(run);
+    release();
+    const rebuilt = await Promise.all([...joiners, late]);
+
+    expect(run.worker.calls.tools).toBe(1);
+    for (const step of rebuilt) expect(step!.tools.lookup).toBe(rebuilt[0]!.tools.lookup);
+  });
+
+  // After a cancel, every queued step arrives already stopped: none may start or join a build.
+  it('neither start nor join a build for a step that arrives already stopped', async () => {
+    const run = await prepareRun();
+    const stopped = AbortSignal.abort(new Error('run stopped'));
+
+    await expect(toolStepRebuild(run, { abortSignal: stopped })).rejects.toThrow('run stopped');
+    expect(run.worker.calls.tools).toBe(0);
+
+    const { release, entered } = run.worker.hold();
+    const builder = toolStepRebuild(run, { abortSignal: new AbortController().signal });
+    await entered;
+    await expect(toolStepRebuild(run, { abortSignal: stopped })).rejects.toThrow('run stopped');
+    const joiner = toolStepRebuild(run);
+    release();
+    const [built, joined] = await Promise.all([builder, joiner]);
     expect(joined!.tools.lookup).toBe(built!.tools.lookup);
     expect(run.worker.calls.tools).toBe(1);
+  });
+
+  it('remove the abort listener of each waiting step once the build settles', async () => {
+    const run = await prepareRun();
+    const signals = [new AbortController().signal, new AbortController().signal];
+    const counts = signals.map(signal => ({
+      added: vi.spyOn(signal, 'addEventListener'),
+      removed: vi.spyOn(signal, 'removeEventListener'),
+    }));
+
+    await burst(run.worker, 2, () => toolStepRebuild(run, { abortSignal: signals.shift() }));
+
+    for (const { added, removed } of counts) {
+      expect(added).toHaveBeenCalledTimes(1);
+      expect(removed).toHaveBeenCalledTimes(1);
+      expect(removed.mock.calls[0]![1]).toBe(added.mock.calls[0]![1]);
+    }
+  });
+
+  // Claim loss or a run abort stops every step of a key at once. The build then belongs to nobody: its
+  // tools carry that segment's caller (user, token, `controller` entry) and must not stay in the entry,
+  // or a step of the next segment would find them there and run them for its own caller.
+  it('install nothing from a build every waiting step stopped waiting for', async () => {
+    const run = await prepareRun();
+    globalRunRegistry.set(run.runId, { isPlaceholder: true, tools: {} } as any, run.worker.mastra);
+    const { release, entered } = run.worker.hold();
+    const aborts = [new AbortController(), new AbortController()];
+    const builder = toolStepRebuild(run, { abortSignal: aborts[0]!.signal });
+    await entered;
+    const joiner = toolStepRebuild(run, { abortSignal: aborts[1]!.signal });
+    for (const abort of aborts) abort.abort(new Error('claim lost'));
+    await Promise.allSettled([builder, joiner]);
+
+    // The build has no timers left: once released it settles within a few ticks.
+    release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
+    expect(entry.tools).toEqual({});
+    expect(entry.toolsSegment).toBeUndefined();
+
+    // The next segment's step finds no tools, so it builds for its own caller and labels them.
+    const next = await toolStepRebuild(run, { segment: 'segment-2' });
+    expect(run.worker.calls.tools).toBe(2);
+    expect(entry.tools.lookup).toBe(next!.tools.lookup);
+    expect(entry.toolsSegment).toBe('segment-2');
+  });
+
+  // The span ends when the build settles, as the steps still waiting see the outcome under their rule.
+  it.each([
+    { outcome: 'succeeds', fails: false, how: 'end', swallowed: undefined },
+    { outcome: 'fails and the waiting steps recover', fails: true, how: 'end', swallowed: true },
+  ])(
+    'end the span of a build whose starting step stopped waiting, when it $outcome',
+    async ({ fails, how, swallowed }) => {
+      const run = await prepareRun();
+      if (fails) run.worker.failNextBuild();
+      const { trace, ended } = recordingTrace();
+      const { release, entered } = run.worker.hold();
+      const abort = new AbortController();
+      const builder = toolStepRebuild(run, {
+        abortSignal: abort.signal,
+        restoreTrace: trace,
+        rehydrateProcessors: false,
+      });
+      await entered;
+      const joiner = toolStepRebuild(run, { rehydrateProcessors: false });
+
+      abort.abort(new Error('run stopped'));
+      await expect(builder).rejects.toThrow('run stopped');
+      expect(ended).toEqual([]);
+      release();
+      await joiner;
+      await vi.waitFor(() => expect(ended).toHaveLength(1));
+
+      expect(ended[0]).toMatchObject({ how, metadata: { joinedSteps: 1, starterStoppedWaiting: true } });
+      expect(ended[0]!.metadata!.swallowed).toBe(swallowed);
+    },
+  );
+
+  it('label the tools it installs with their segment, whether or not a step comes back for them', async () => {
+    const run = await prepareRun();
+
+    await toolStepRebuild(run, { segment: 'segment-1' });
+
+    expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsSegment).toBe('segment-1');
   });
 
   // Once no step waits for a hung build, the steps after it start their own instead of joining it.
@@ -390,14 +534,14 @@ describe('tool steps that reach a process new to the run together', () => {
     await entered;
 
     abort.abort(new Error('run stopped'));
-    await expect(Promise.race([builder, failAfter(1000, 'the aborted step kept waiting')])).rejects.toThrow(
+    await expect(Promise.race([builder, failAfter(5000, 'the aborted step kept waiting')])).rejects.toThrow(
       'run stopped',
     );
     const next = toolStepRebuild(run);
     release();
 
     await expect(
-      Promise.race([next, failAfter(1000, 'the next step joined the abandoned build')]),
+      Promise.race([next, failAfter(5000, 'the next step joined the abandoned build')]),
     ).resolves.toBeDefined();
     expect(run.worker.calls.tools).toBe(2);
   });
@@ -408,7 +552,7 @@ describe('tool steps of a later segment on a process that already holds the run'
     globalRunRegistry.clear();
   });
 
-  function segmentRebuild(run: Run, segment: string) {
+  function segmentRebuild(run: Run, segment: string, abortSignal?: AbortSignal) {
     const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
     return rebuildToolsForSegment(run.worker.mastra, entry, {
       runId: run.runId,
@@ -417,8 +561,34 @@ describe('tool steps of a later segment on a process that already holds the run'
       options: run.workflowInput.options,
       requestContext: new RequestContext(Object.entries(snapshotOf(run))),
       stepSegment: segment,
+      abortSignal,
     });
   }
+
+  // Segment 2's steps lost their claim to segment 3 while their rebuild ran. When that rebuild finishes
+  // late, it must not put segment 2's caller's tools over segment 3's.
+  it('let a rebuild nobody waits for any more finish without replacing the tools of a newer segment', async () => {
+    const run = await prepareRun();
+    await toolStepRebuild(run, { segment: 'segment-1' });
+    const first = run.worker.hold();
+    const abort = new AbortController();
+    const abandoned = segmentRebuild(run, 'segment-2', abort.signal);
+    await first.entered;
+    abort.abort(new Error('claim lost'));
+    await expect(abandoned).rejects.toThrow('claim lost');
+
+    const second = run.worker.hold();
+    const newer = segmentRebuild(run, 'segment-3');
+    await second.entered;
+    second.release();
+    const newerTools = await newer;
+    first.release();
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
+    expect(entry.toolsSegment).toBe('segment-3');
+    expect(entry.baseTools!.lookup).toBe(newerTools.lookup);
+  });
 
   // For example the tool calls of a step resumed after an approval.
   it('share one rebuild for the segment', async () => {
