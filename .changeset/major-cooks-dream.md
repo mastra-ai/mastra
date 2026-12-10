@@ -2,12 +2,18 @@
 '@mastra/psychoscript': minor
 ---
 
-Added `isolation: 'worker'` to run each Code Mode program in its own worker thread. The default, `isolation: 'in-process'`, keeps running programs on the main thread. Tools still run on the main thread with the call's context (request context, tracing, database clients). A program that uses more than `workerOptions.memoryLimitMb` (default 128), including binary data such as `Uint8Array`, or that stops responding (for example a regular expression that runs too long), fails with `MemoryLimitExceeded` or `TimeoutExceeded` while the process keeps serving other requests. Starting the worker adds roughly 50 to 100 ms to each `execute` call.
+Added `isolation: 'worker'`, which runs each Code Mode program in its own worker thread with a memory limit. Tools still run on the main thread. Use it when one process serves several tenants, or when programs handle content you don't control.
 
 ```ts
 new PsychoscriptCodeModeProcessor({
+  limits: { timeoutMs: 30_000 },
   isolation: 'worker',
   workerOptions: { memoryLimitMb: 128 },
-  timeoutMs: 30_000,
 });
 ```
+
+**Other changes**
+
+- Limits and checkpoint options moved under `limits` and `checkpoints`.
+- Progress events are now `data-code-mode-call` data parts, so AI SDK UI clients receive them while a program runs ([#32808](https://github.com/mastra-ai/mastra/issues/32808)).
+- Programs use psychoscript's built-in `console`. Its lines arrive in the result's `logs`.
