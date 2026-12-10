@@ -121,7 +121,13 @@ describe('keep-apart startup checks: none rules', () => {
     expect(
       compile({
         'team:$orgId:$teamId': { access: [{ principal: 'audience:$orgId:public', role: 'none' }] },
-        'team:acme:eng': { access: [{ principal: 'audience:acme:public', role: 'none' }, { principal: 'org:acme', role: 'viewer' }, { principal: 'audience:acme:public', role: 'viewer' }] },
+        'team:acme:eng': {
+          access: [
+            { principal: 'audience:acme:public', role: 'none' },
+            { principal: 'org:acme', role: 'viewer' },
+            { principal: 'audience:acme:public', role: 'viewer' },
+          ],
+        },
       }),
     ).toThrow(/on "team:acme:eng" can never apply/);
   });
@@ -187,9 +193,7 @@ describe('keep-apart startup checks: exclusive', () => {
   });
 
   it('refuses exclusive on a concrete address', () => {
-    expect(
-      compile({ 'client:$orgId:$clientId': {}, 'client:acme:a': { exclusive: true } }),
-    ).toThrow(
+    expect(compile({ 'client:$orgId:$clientId': {}, 'client:acme:a': { exclusive: true } })).toThrow(
       'Knowledge scope "client:acme:a" is a concrete address; set exclusive on its declaration "client:$orgId:$clientId" instead.',
     );
   });
