@@ -110,6 +110,9 @@ export const chefAgent = new Agent({
     myWorkflow,
   },
   memory,
+  // After each reply, Studio's composer shows the message the user will likely send next as its
+  // placeholder, and Tab fills it in. A low-cost OpenAI model writes it, not this agent's model.
+  promptSuggestions: true,
   voice: new OpenAIVoice(),
 });
 
