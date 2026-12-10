@@ -295,6 +295,8 @@ export const yourAgent = new Agent({
 })
 ```
 
+When the tool call posts a reply, the tool has to find the chat thread on the server that runs the call. With the `resolveRender` shown above, that lookup can fail on a server that didn't start the run. The call then fails with "This session is no longer linked to a chat thread." The tool call posts the reply with `streaming: false`, with tool authorization (FGA) configured, and when the model step couldn't finish a streamed reply. Runs started through an agent controller find the thread through the controller.
+
 A retried reply call usually posts once. When the run has a memory thread, each call is recorded on it under its call ID, and a retry of a recorded call doesn't post. The tool records a call before it posts. For a streamed reply from a registered tool, the model step records the call once the model has written it, after the text started showing, and then finishes the post. A model step that runs again and writes the call under a new ID can post the reply again. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the reply posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost, or left unfinished if it was streaming, rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
 
 ## Runs that don't start from a message
