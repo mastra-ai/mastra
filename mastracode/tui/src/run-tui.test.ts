@@ -142,9 +142,13 @@ describe('runTui', () => {
         for (const command of COMMANDS) {
           expect(listed(command.name, describeCommand(command)), command.name).toBe(true);
         }
-        for (const option of [...Object.values(TUI_OPTIONS), ...Object.values(ACP_OPTIONS)]) {
+        const options = [...Object.values(TUI_OPTIONS), ...Object.values(ACP_OPTIONS)];
+        for (const option of options) {
           expect(listed(`--${option.key}`, option.help), option.key).toBe(true);
         }
+        // The interactive and ACP options share one help column.
+        const helpColumns = options.map(option => lines.find(line => line.endsWith(option.help))!.indexOf(option.help));
+        expect(new Set(helpColumns).size, `help columns ${helpColumns.join(', ')}`).toBe(1);
         expect(text).toContain('Headless (non-interactive) mode options:');
         expect(text).toMatch(/^ {2}--output, -o /m);
         expect(createMastraCode).not.toHaveBeenCalled();
@@ -190,6 +194,52 @@ describe('runTui', () => {
       cwd.mockRestore();
       fs.rmSync(project, { recursive: true, force: true });
       exit.mockRestore();
+      stdout.restore();
+    }
+  });
+
+  it('scaffolds a plugin with `mastracode plugin scaffold <dir>`, and prints usage without <dir>', async () => {
+    const stdout = captureStdout();
+    const stderrChunks: string[] = [];
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown, ...rest: unknown[]) => {
+      stderrChunks.push(String(chunk));
+      (rest.find(arg => typeof arg === 'function') as (() => void) | undefined)?.();
+      return true;
+    }) as typeof process.stderr.write);
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'mastracode-plugin-'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(project);
+    try {
+      createMastraCode.mockReset();
+      process.argv = ['node', 'mastracode', 'plugin', 'scaffold'];
+      await runTui();
+      expect(exit).toHaveBeenLastCalledWith(1);
+      expect(stderrChunks.join('')).toBe('Usage: mastracode plugin scaffold <dir> [--id <id>] [--name <name>]\n');
+      expect(fs.readdirSync(project)).toEqual([]);
+
+      process.argv = [
+        'node',
+        'mastracode',
+        'plugin',
+        'scaffold',
+        './foo-tools',
+        '--id',
+        'acme.foo',
+        '--name',
+        'Foo Tools',
+      ];
+      await runTui();
+      expect(exit).toHaveBeenLastCalledWith(0);
+      const pluginDir = path.join(project, 'foo-tools');
+      expect(stdout.text()).toContain(`Created Mastra Code plugin scaffold at ${pluginDir}`);
+      const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, '.mastracode-plugin.json'), 'utf8'));
+      expect(manifest.plugins).toEqual([expect.objectContaining({ id: 'acme.foo', name: 'Foo Tools' })]);
+      expect(createMastraCode).not.toHaveBeenCalled();
+    } finally {
+      cwd.mockRestore();
+      fs.rmSync(project, { recursive: true, force: true });
+      exit.mockRestore();
+      stderr.mockRestore();
       stdout.restore();
     }
   });

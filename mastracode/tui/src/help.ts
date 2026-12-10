@@ -14,9 +14,13 @@ interface Row {
   help: string;
 }
 
-/** Rows as an indented two-column block, the help column aligned three spaces after the widest label. */
-function renderRows(rows: readonly Row[]): string {
-  const width = Math.max(...rows.map(row => row.label.length)) + 3;
+/** The help column for `rows`: three spaces after the widest label. */
+function helpColumn(rows: readonly Row[]): number {
+  return Math.max(...rows.map(row => row.label.length)) + 3;
+}
+
+/** Rows as an indented two-column block, the help column at `width` (by default, three spaces after the widest label). */
+function renderRows(rows: readonly Row[], width = helpColumn(rows)): string {
   return rows.map(({ label, help }) => `  ${label.padEnd(width)}${help}`).join('\n');
 }
 
@@ -46,6 +50,10 @@ export function formatCliUsage(): string {
       help: describeCommand(command),
     })),
   );
+  const tuiOptions = optionRows(TUI_OPTIONS);
+  const acpOptions = optionRows(ACP_OPTIONS);
+  // The interactive and ACP options read as one list under two headings, so they share a help column.
+  const optionColumn = helpColumn([...tuiOptions, ...acpOptions]);
 
   return `
 Usage:
@@ -57,10 +65,10 @@ ${commands}
   Run mastracode <command> --help for a command's usage.
 
 Interactive TUI options:
-${renderRows(optionRows(TUI_OPTIONS))}
+${renderRows(tuiOptions, optionColumn)}
 
 ACP server options:
-${renderRows(optionRows(ACP_OPTIONS))}
+${renderRows(acpOptions, optionColumn)}
 
 ${formatHeadlessUsageSections()}`;
 }
