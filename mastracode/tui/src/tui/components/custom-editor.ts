@@ -5,7 +5,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CURSOR_MARKER, Editor, matchesKey, visibleWidth } from '@earendil-works/pi-tui';
+import { CURSOR_MARKER, Editor, matchesKey, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import type { EditorTheme, SelectItem, TUI } from '@earendil-works/pi-tui';
 import { getClipboardImage, getClipboardText } from '@mastra/code-sdk/clipboard/index';
 import type { ClipboardImage } from '@mastra/code-sdk/clipboard/index';
@@ -228,6 +228,8 @@ export class CustomEditor extends Editor {
 
   private _cachedModeColorHex?: string;
   private _cachedColorFn?: (s: string) => string;
+  /** Predicted next message, shown dimmed while the input is empty. */
+  private promptSuggestion: string | undefined;
 
   private requestEditorRender(): void {
     if (this.requestRender) {
@@ -281,7 +283,62 @@ export class CustomEditor extends Editor {
     this.actionHandlers.set(action, handler);
   }
 
+  /**
+   * Shows a predicted next message dimmed in the empty input; Tab fills it in. Typing anything
+   * dismisses it. Pass `undefined` to remove it. Only the first line of `text` is shown.
+   */
+  setPromptSuggestion(text: string | undefined): void {
+    const next = text?.split('\n', 1)[0]?.trim() || undefined;
+    if (next === this.promptSuggestion) return;
+    this.promptSuggestion = next;
+    this.requestEditorRender();
+  }
+
+  getPromptSuggestion(): string | undefined {
+    return this.promptSuggestion;
+  }
+
+  /** Fills the input with the shown suggestion. Returns false when none is shown. */
+  private acceptPromptSuggestion(): boolean {
+    const suggestion = this.shownPromptSuggestion();
+    if (!suggestion) return false;
+    this.promptSuggestion = undefined;
+    this.setText(suggestion);
+    this.requestEditorRender();
+    return true;
+  }
+
+  private shownPromptSuggestion(): string | undefined {
+    if (!this.promptSuggestion || this.getText().length > 0) return undefined;
+    if (this.voiceListening || this.isShowingAutocomplete()) return undefined;
+    return this.promptSuggestion;
+  }
+
+  /**
+   * The empty input's row with the suggestion in place of the blank: the cursor highlights its
+   * first character, the rest is dimmed and cut to the row with an ellipsis.
+   */
+  private renderPromptSuggestionRow(
+    emptyRow: string,
+    suggestion: string,
+    paddingX: number,
+    innerWidth: number,
+    dimOpen: string,
+    textOpen: string,
+  ): string {
+    const text = truncateToWidth(suggestion, innerWidth, '…');
+    const first = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)][0]?.segment ?? '';
+    const marker = emptyRow.includes(CURSOR_MARKER) ? CURSOR_MARKER : '';
+    const fill = ' '.repeat(Math.max(0, innerWidth - visibleWidth(text)));
+    const pad = ' '.repeat(paddingX);
+    // Reverse video off (27) rather than a full reset, so the dim color and panel shade carry on.
+    return `${pad}${marker}${dimOpen}\x1b[7m${first}\x1b[27m${text.slice(first.length)}${textOpen}${fill}${pad}`;
+  }
+
   render(width: number): string[] {
+    // Typing, pasting or recalling history dismisses the suggestion for good, even if the input is
+    // emptied again.
+    if (this.promptSuggestion && this.getText().length > 0) this.promptSuggestion = undefined;
     const text = this.getText().trimStart();
     const isSlash = text.startsWith('/');
     const isAt = text.startsWith('@');
@@ -406,6 +463,19 @@ export class CustomEditor extends Editor {
           [...this.voiceTranscriptText].length
         : 0;
     const greyOpen = `\x1b[38;2;${parseHex(theme.getTheme().muted).join(';')}m`;
+
+    const suggestion = this.shownPromptSuggestion();
+    const suggestionWidth = contentWidth - paddingX * 2;
+    if (suggestion && suggestionWidth > 0 && contentLines.length > 0) {
+      contentLines[0] = this.renderPromptSuggestionRow(
+        contentLines[0]!,
+        suggestion,
+        paddingX,
+        suggestionWidth,
+        greyOpen,
+        textColorOpen,
+      );
+    }
 
     for (let i = contentLines.length - 1; i >= 0; i--) {
       if (greyRemaining > 0) {
@@ -1346,6 +1416,10 @@ export class CustomEditor extends Editor {
 
     if (matchesKey(data, 'tab') && this.isShowingAutocomplete()) {
       this.completeAutocompleteSelection({ appendTrailingSpace: true });
+      return;
+    }
+
+    if (matchesKey(data, 'tab') && this.acceptPromptSuggestion()) {
       return;
     }
 

@@ -12,6 +12,7 @@ import { askModalQuestion } from '../modal-question.js';
 import type { NotificationMode } from '../notify.js';
 import { showModalOverlay } from '../overlay.js';
 import { applyPreviewLinesToRenderedComponents } from '../preview-lines.js';
+import { cancelPromptSuggestion } from '../prompt-suggestion.js';
 import { handleApiKeysCommand } from './api-keys.js';
 import type { SlashCommandContext } from './types.js';
 
@@ -185,6 +186,7 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
     thinkingLevel: (state?.thinkingLevel ?? globalSettings.preferences.thinkingLevel) as string,
     currentModelId: ctx.state.session.model.get() ?? '',
     escapeAsCancel: ctx.state.editor.escapeEnabled,
+    promptSuggestions: ctx.state.promptSuggestionsEnabled,
     mouse: {
       dialogs: globalSettings.preferences.mouseDialogs ?? false,
       input: globalSettings.preferences.mouseInput ?? false,
@@ -237,6 +239,13 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         ctx.state.editor.escapeEnabled = enabled;
         await ctx.state.session.state.set({ escapeAsCancel: enabled });
         await ctx.state.session.thread.setSetting({ key: 'escapeAsCancel', value: enabled });
+      },
+      onPromptSuggestionsChange: enabled => {
+        const current = loadSettings();
+        current.preferences.promptSuggestions = enabled;
+        saveSettings(current);
+        ctx.state.promptSuggestionsEnabled = enabled;
+        if (!enabled) cancelPromptSuggestion(ctx.state);
       },
       onMouseChange: ({ dialogs, input }) => {
         const current = loadSettings();

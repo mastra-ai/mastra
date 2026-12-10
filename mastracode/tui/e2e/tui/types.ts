@@ -34,6 +34,7 @@ export type ScenarioName =
   | 'ask-user-advanced-prompts'
   | 'ask-user-typed-abort'
   | 'automated-chat'
+  | 'prompt-suggestion'
   | 'automated-chat-unix-pubsub'
   | 'background-adoption-deferred'
   | 'background-adoption-awaited'
@@ -370,6 +371,8 @@ export type McE2eScenario = {
   enableObservationalMemory?: boolean;
   /** Opt into title model work, which deterministic TUI scenarios suppress by default. */
   enableTitleGeneration?: boolean;
+  /** Opt into next-prompt suggestions after each turn, which deterministic TUI scenarios suppress by default. */
+  enablePromptSuggestions?: boolean;
   aimockFixture?: string;
   env?: (context: McE2ePrepareContext) => Record<string, string | null>;
   entrypoint?: (context: McE2ePrepareContext) => string;

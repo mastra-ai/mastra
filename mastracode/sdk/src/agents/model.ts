@@ -12,7 +12,7 @@ import type { CredentialStore, OAuthAccountRecord } from '../auth/types.js';
 import { MODEL_ROUTE_MAX_ENTRIES } from '../constants.js';
 import { MODEL_FALLBACK_STATE_KEY, parsePendingModelFallback } from '../model-fallback.js';
 import type { ModelFallback, PendingModelFallback } from '../model-fallback.js';
-import { toMemoryModelId } from '../onboarding/packs.js';
+import { resolveAutoOMModelId, toMemoryModelId } from '../onboarding/packs.js';
 import {
   getCustomProviderId,
   loadSettings,
@@ -914,4 +914,19 @@ export async function getGoalJudgeModel(
   const judgeModelId = goal?.judgeModelId || loadSettings(settingsPath).models.goalJudgeModel;
   if (!judgeModelId) return undefined;
   return resolveModel(judgeModelId, { remapForCodexOAuth: true, requestContext });
+}
+
+/**
+ * Model for the agent's `promptSuggestions`: the low-cost model observational memory's `'auto'`
+ * picks for the session's model (such as `anthropic/claude-haiku-5-5` for a Claude session), or the
+ * session's own model when its provider has none or can't be signed in to. Thinking is off: the
+ * suggestion is one short line. Resolved through mastracode's gateway so stored credentials and
+ * OAuth logins apply, which a bare model ID handed to core's router would miss.
+ */
+export function getPromptSuggestionModel({ requestContext }: { requestContext: RequestContext }): ResolvedModel {
+  const controller = requestContext.get('controller') as AgentControllerRequestContext<any> | undefined;
+  const { modelId } = requestModelRoute(requestContext, controller);
+  if (!modelId) throw new Error('No model selected. Use /models to select a model first.');
+  const suggestionModelId = resolveAutoOMModelId(modelId, providerId => canUseProvider(providerId, { requestContext }));
+  return resolveModel(suggestionModelId, { thinkingLevel: 'off', remapForCodexOAuth: true, requestContext });
 }

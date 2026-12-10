@@ -198,6 +198,7 @@ import { processShortcutsScenario } from './process-shortcuts.js';
 import { profileCommandScenario } from './profile-command.js';
 import { promptContextInstructionsScenario } from './prompt-context-instructions.js';
 import { promptQueueInterleaveScenario } from './prompt-queue-interleave.js';
+import { promptSuggestionScenario } from './prompt-suggestion.js';
 import { providerHistoryCompatScenario } from './provider-history-compat.js';
 import { providerHistoryRejectionRetryScenario } from './provider-history-rejection-retry.js';
 import { providerSafetyRejectionScenario } from './provider-safety-rejection.js';
@@ -307,6 +308,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'ask-user-typed-abort': askUserTypedAbortScenario,
   'ask-user-recommended-option': askUserRecommendedOptionScenario,
   'automated-chat': automatedChatScenario,
+  'prompt-suggestion': promptSuggestionScenario,
   'automated-chat-unix-pubsub': automatedChatUnixPubSubScenario,
   'background-adoption-deferred': backgroundAdoptionDeferredScenario,
   'background-adoption-awaited': backgroundAdoptionAwaitedScenario,
