@@ -1146,6 +1146,14 @@ SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[]
       'Voice provider for speech input and output, such as `OpenAIVoice` or `CompositeVoice`. Pass a function to create one per request.',
   },
   {
+    name: 'promptSuggestions',
+    type: 'boolean | PromptSuggestionsConfig',
+    isOptional: true,
+    defaultValue: 'false',
+    description:
+      "Lets [`suggestNextPrompt()`](/reference/agents/suggestNextPrompt) predict the user's next message after each reply, for a chat composer to offer. Requires `memory`. Pass `true` for the defaults, or an object to set the model, instructions, provider options, and limits. Studio shows the prediction in the composer. See [Prompt suggestions](/docs/agents/prompt-suggestions).",
+  },
+  {
     name: 'inputProcessors',
     type: '(Processor | ProcessorWorkflow)[] | ({ requestContext: RequestContext }) => (Processor | ProcessorWorkflow)[] | Promise<(Processor | ProcessorWorkflow)[]>',
     isOptional: true,

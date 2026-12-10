@@ -513,6 +513,41 @@ The server publishes all requested IDs through its shared PubSub backend, even w
 
 The server must use a core version supporting thread-wide cancellation and clear-on-abort. Upgrade `@mastra/core` alongside `@mastra/server`. Unsupported requests return HTTP 501 rather than using older cancellation behavior. With fine-grained authorization enabled, both cancellation routes require `memory:write` permission on the thread in addition to Agent execution permission.
 
+### `suggestNextPrompt()`
+
+Predicts the message the user is likely to send next in a memory thread, from the agent's latest reply, so a chat composer can offer it. The agent must be configured with [`promptSuggestions`](/docs/agents/prompt-suggestions). `details()` reports `promptSuggestions: true` for such an agent, so a client can skip the request for other agents.
+
+```typescript
+const controller = new AbortController()
+
+const { suggestion } = await agent.suggestNextPrompt({
+  threadId: 'thread-abc',
+  resourceId: 'user-123',
+  abortSignal: controller.signal,
+})
+```
+
+<PropertiesTable
+  content={[
+  { name: 'threadId', type: 'string', description: 'Memory thread whose conversation the suggestion continues.' },
+  { name: 'resourceId', type: 'string', isOptional: true, description: 'Resource ID for the memory thread.' },
+  {
+    name: 'requestContext',
+    type: 'RequestContext | Record<string, any>',
+    isOptional: true,
+    description: 'Request context sent to the server, so a suggestion model chosen from it matches the chat.',
+  },
+  {
+    name: 'abortSignal',
+    type: 'AbortSignal',
+    isOptional: true,
+    description: 'Cancels the request. Abort it when the user starts typing or a new run starts.',
+  },
+]}
+/>
+
+Returns `{ suggestion: { text: string; afterMessageId: string } | null }`. `suggestion` is `null` when the agent has suggestions turned off, the thread isn't waiting on the user, or the model finds no likely next message. Clients that ask after the same reply share one model call on the server. The route requires Agent execution permission, and memory read access to the thread when fine-grained authorization is enabled. A server whose `@mastra/core` predates prompt suggestions returns HTTP 501.
+
 ### `streamUntilIdle()`
 
 Deprecated. Use `stream(messages, { untilIdle: true })` instead.

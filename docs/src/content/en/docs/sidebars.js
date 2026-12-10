@@ -76,6 +76,11 @@ const sidebars = {
             },
             {
               type: 'doc',
+              id: 'agents/prompt-suggestions',
+              label: 'Prompt Suggestions',
+            },
+            {
+              type: 'doc',
               id: 'agents/code-mode',
               label: 'Code Mode',
             },

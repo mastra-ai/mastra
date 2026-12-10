@@ -1,0 +1,144 @@
+---
+title: "Prompt suggestions | Agents"
+description: "Predict the message a user is likely to send next, and offer it in a chat composer as a one-key shortcut."
+packages:
+  - "@mastra/core"
+  - "@mastra/client-js"
+  - "@mastra/react"
+---
+
+# Prompt suggestions
+
+Prompt suggestions predict the message a user is likely to send next in a conversation with an agent. Once the agent finishes a reply, a chat composer can show the prediction as its placeholder, and the user accepts it with a single key or types something else. Each suggestion comes from a short call to a low-cost model that reads the thread's recent messages.
+
+Studio, [Mastra Code](https://code.mastra.ai), and any app built on [`@mastra/client-js`](/reference/client-js/agents) or `@mastra/react` read suggestions from the same agent method, so you configure them once on the agent.
+
+## Turn on prompt suggestions
+
+Set `promptSuggestions` on an agent that has [memory](/docs/memory/overview). Suggestions read the thread's stored messages, so an agent without memory has nothing to predict from.
+
+```typescript title="src/mastra/agents/support-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { Memory } from '@mastra/memory'
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  description: 'Helps customers with orders, deliveries, and returns.',
+  instructions: 'You help customers with their orders. Answer briefly and offer the next step.',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  memory: new Memory(),
+  promptSuggestions: true,
+})
+```
+
+Open the agent in [Studio](/docs/studio/overview) and send a message. When the reply ends, the composer shows the predicted next message as its placeholder. Press <kbd>Tab</kbd> to put it in the composer, then edit it or send it. Typing anything else replaces it.
+
+## Choose the model
+
+By default `model` is `'auto'`, which picks a low-cost model from the same provider as the agent's model and asks it to think as little as it can:
+
+| Agent's provider | Suggestion model |
+| - | - |
+| Anthropic | `__GATEWAY_ANTHROPIC_MODEL_HAIKU__` |
+| OpenAI | `__GATEWAY_OPENAI_MODEL_LUNA__` |
+| Google | `__GATEWAY_GOOGLE_MODEL_FLASH_LITE__` |
+| DeepSeek | `__GATEWAY_DEEPSEEK_MODEL_FLASH__` |
+
+A model from the same provider uses credentials the agent already has. For any other provider, or when the agent's model is an AI SDK model instance with its own client or API key, `'auto'` uses the agent's own model.
+
+Predicting a short message doesn't need reasoning, and a reasoning model would add seconds before the suggestion shows. To choose the model yourself, pass a model string, a model config, or a function of the request context:
+
+```typescript title="src/mastra/agents/support-agent.ts"
+export const supportAgent = new Agent({
+  // ...
+  promptSuggestions: {
+    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    maxMessages: 8,
+  },
+})
+```
+
+You can also replace the built-in system prompt with `instructions`, or set `providerOptions` to change how much the model thinks. See [`Agent.suggestNextPrompt()`](/reference/agents/suggestNextPrompt) for every option.
+
+## Ask for a suggestion
+
+Ask for a suggestion after the agent's reply ends. Each method resolves to `null` when the model finds no likely next message.
+
+### From server code
+
+Call [`suggestNextPrompt()`](/reference/agents/suggestNextPrompt) with the thread the user is chatting in:
+
+```typescript title="src/suggest.ts"
+const suggestion = await supportAgent.suggestNextPrompt({
+  threadId: 'thread-123',
+  resourceId: 'user-123',
+})
+
+if (suggestion) {
+  console.log(suggestion.text) // "Can I return it without the receipt?"
+}
+```
+
+### From a client app
+
+`@mastra/client-js` calls the same method through the server. Abort the request when the user starts typing or sends a message:
+
+```typescript title="src/composer.ts"
+const controller = new AbortController()
+
+const { suggestion } = await mastraClient.getAgent('support-agent').suggestNextPrompt({
+  threadId: 'thread-123',
+  resourceId: 'user-123',
+  abortSignal: controller.signal,
+})
+```
+
+In React, `useAgentPromptSuggestion()` from `@mastra/react/hooks/agents` fetches a suggestion each time a run ends, hides it while a run is active, and cancels the pending request when a new run starts. Opening a conversation fetches nothing, so reading old threads costs no model calls. Render it inside `MastraReactProvider` and `MastraQueryClientProvider` from `@mastra/react/hooks/query`:
+
+```tsx title="src/components/composer.tsx"
+import { useState } from 'react'
+import { useAgentPromptSuggestion } from '@mastra/react/hooks/agents'
+
+export function Composer({ threadId, isRunning }: { threadId: string; isRunning: boolean }) {
+  const [draft, setDraft] = useState('')
+  const suggestion = useAgentPromptSuggestion({
+    agentId: 'support-agent',
+    threadId,
+    resourceId: 'user-123',
+    isRunning,
+  })
+
+  return (
+    <textarea
+      value={draft}
+      placeholder={suggestion?.text ?? 'Message the agent'}
+      onChange={event => setDraft(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Tab' && !draft && suggestion) {
+          event.preventDefault()
+          setDraft(suggestion.text)
+        }
+      }}
+    />
+  )
+}
+```
+
+### From an agent controller session
+
+An [agent controller](/docs/harness/agent-controller) session suggests from its current thread with [`session.suggestNextPrompt()`](/reference/agent-controller/session#suggestnextprompt-requestcontext-abortsignal-), and clients reach it with `mastraClient.getAgentController(id).session(sessionId).suggestNextPrompt()`.
+
+## How suggestions behave
+
+- **Only after a finished reply:** The thread's latest message must be the agent's reply. While the user's message is still waiting for an answer, the method returns `null`.
+- **One model call per reply:** Suggestions are kept per thread and reply, so every tab or client that asks after the same reply shares one model call. Concurrent callers join the call in progress, and it stops only once every caller has aborted.
+- **Recent messages only:** The model reads the last 12 stored messages by default, with long messages shortened. Tool results aren't sent. When [observational memory](/docs/memory/observational-memory) records a current task, the model reads it too.
+- **Discarded when unclear:** A reply that reads as the assistant speaking, has no prediction, or runs past `maxLength` (200 characters by default) returns `null` instead of half a message.
+- **Never throws:** A failed or aborted model call returns `null` and logs a warning. A composer has no error to show for a missing suggestion.
+
+## Related
+
+- [`Agent.suggestNextPrompt()` reference](/reference/agents/suggestNextPrompt)
+- [Agents API in the client SDK](/reference/client-js/agents#suggestnextprompt)
+- [Memory](/docs/memory/overview)

@@ -267,6 +267,17 @@ await session.abort()
 
 Returns: `Promise<void>`
 
+#### `suggestNextPrompt({ requestContext?, abortSignal? })`
+
+Predict the message the user is likely to send next on the current thread, from the agent's latest reply. The session builds the request context the agent's run would get, so a suggestion model chosen from it matches the session's. See [Prompt suggestions](/docs/agents/prompt-suggestions).
+
+```typescript
+const suggestion = await session.suggestNextPrompt({ abortSignal })
+if (suggestion) composer.setPlaceholder(suggestion.text)
+```
+
+Returns: `Promise<PromptSuggestion | null>`. The result is `null` when no thread is selected, the session's agent has no `promptSuggestions`, or [`Agent.suggestNextPrompt()`](/reference/agents/suggestNextPrompt) returns `null`.
+
 ### Workspace
 
 #### `getWorkspace()`
