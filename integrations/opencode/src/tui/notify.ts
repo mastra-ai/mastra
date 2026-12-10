@@ -52,6 +52,17 @@ export function inertMessage(status: RpcStatus): string | undefined {
   return status.lastError.message;
 }
 
+/** Names the first invalid option, as `path: message`, for the toast the TUI shows on start. */
+export function optionsProblem(error: unknown): string {
+  const issues = (error as { issues?: unknown } | undefined)?.issues;
+  const issue = Array.isArray(issues) ? (issues[0] as { path?: unknown; message?: unknown } | undefined) : undefined;
+  if (issue !== undefined && typeof issue.message === 'string') {
+    const path = Array.isArray(issue.path) ? issue.path.join('.') : '';
+    return `${path === '' ? 'options' : path}: ${issue.message}`;
+  }
+  return 'invalid options';
+}
+
 /**
  * Whether an event of `sessionRoot` should toast: only for the session family on screen or in an
  * open tab. Events from sessions this terminal does not show would interrupt for nothing.

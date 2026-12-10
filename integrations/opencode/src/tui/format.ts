@@ -1,4 +1,4 @@
-import type { RpcActivity, RpcStatus } from '../rpc.js';
+import type { Observations, RpcActivity, RpcStatus } from '../rpc.js';
 import type { SessionView } from './view-state.js';
 
 // Text for the footer, the sidebar and the dialogs. Pure, so it runs under Vitest without OpenTUI.
@@ -139,6 +139,17 @@ export function recentActivity(activity: readonly RpcActivity[], count: number):
 /** A resolved `provider/model`, or a placeholder before the first Observer or Reflector call. */
 export function modelText(model: string): string {
   return model === '' ? 'not resolved yet' : model;
+}
+
+/** The line under `/memory view`: size, reflection count and age of the observations. */
+export function recordLine(record: Observations, now: number): string {
+  const parts = [`${formatTokens(record.observationTokens)}k tokens`];
+  if (record.generation > 0) parts.push(`reflected ${record.generation}x`);
+  if (record.updatedAt !== undefined) {
+    const age = relativeTime(record.updatedAt, now);
+    parts.push(age === 'now' ? 'updated just now' : `updated ${age} ago`);
+  }
+  return parts.join(', ');
 }
 
 /** A one-line status summary for the `/memory` dialog. */

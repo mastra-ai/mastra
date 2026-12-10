@@ -1,4 +1,10 @@
-import { settingsSchema } from '../rpc.js';
+import {
+  MAX_TOKENS,
+  MIN_MESSAGE_TOKENS,
+  MIN_OBSERVATION_TOKENS,
+  messageTokensSchema,
+  observationTokensSchema,
+} from '../rpc.js';
 import type { Settings } from '../rpc.js';
 import { formatThreshold } from './format.js';
 
@@ -26,13 +32,15 @@ const PRESETS: Record<ThresholdKey, readonly number[]> = {
   observationTokens: [10_000, 20_000, 30_000, 40_000, 60_000, 80_000, 100_000, 150_000],
 };
 
+const SCHEMAS = { messageTokens: messageTokensSchema, observationTokens: observationTokensSchema } as const;
+const MINIMUM: Record<ThresholdKey, number> = {
+  messageTokens: MIN_MESSAGE_TOKENS,
+  observationTokens: MIN_OBSERVATION_TOKENS,
+};
+
 /** The smallest and largest value the server accepts for a threshold. */
 export function thresholdBounds(key: ThresholdKey): { min: number; max: number } {
-  const schema = settingsSchema.shape[key];
-  return {
-    min: schema.minValue ?? 0,
-    max: schema.maxValue ?? Number.MAX_SAFE_INTEGER,
-  };
+  return { min: MINIMUM[key], max: MAX_TOKENS };
 }
 
 /**
@@ -66,6 +74,6 @@ export function parseThreshold(key: ThresholdKey, input: string): { value: numbe
   if (match === null) return { error: range };
   const number = Number(match[1]);
   const value = Math.round(match[2] === 'k' || number < 1000 ? number * 1000 : number);
-  const parsed = settingsSchema.shape[key].safeParse(value);
+  const parsed = SCHEMAS[key].safeParse(value);
   return parsed.success ? { value: parsed.data } : { error: range };
 }

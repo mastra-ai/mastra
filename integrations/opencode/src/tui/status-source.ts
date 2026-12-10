@@ -18,7 +18,10 @@ export interface StatusPort {
   onReconnect(handler: () => void): () => void;
 }
 
-/** Callbacks for every event, whether or not its session is watched; used for toasts. */
+/**
+ * Callbacks for every event, whether or not its session is watched, and for every fetched
+ * status; used for toasts.
+ */
 export interface StatusHooks {
   status?(status: RpcStatus): void;
   activity?(entry: RpcSessionActivity): void;
@@ -66,6 +69,8 @@ export function createStatusSource(port: StatusPort, hooks: StatusHooks = {}): S
     const current = () => sessions.get(sessionID) === entry && entry.fetches === fetch;
     try {
       const result = await port.fetch(sessionID);
+      // An inert server part never publishes events, so its status reaches the hooks only here.
+      safely(() => hooks.status?.(result.status));
       if (!current()) return;
       update(entry, withFetched(entry.view, result, entry.statusEvents !== statusEvents));
     } catch (error) {
