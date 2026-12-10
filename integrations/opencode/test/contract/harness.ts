@@ -21,7 +21,8 @@ export const PACKAGE_DIR = fileURLToPath(new URL('../../', import.meta.url));
 export const root = mkdtempSync(path.join(realpathSync.native(tmpdir()), 'mastra-om-contract-'));
 
 // Upper case, because Windows lists names as stored (`Path`, `ComSpec`).
-const KEEP = ['PATH', 'SYSTEMROOT', 'WINDIR', 'PATHEXT', 'COMSPEC', 'SHELL'];
+// MASTRA_OM_RECORD asks the probe tests to rewrite test/fixtures/context.
+const KEEP = ['PATH', 'SYSTEMROOT', 'WINDIR', 'PATHEXT', 'COMSPEC', 'SHELL', 'MASTRA_OM_RECORD'];
 for (const key of Object.keys(process.env)) {
   // Model keys and personal settings would otherwise leak into the host.
   if (!KEEP.includes(key.toUpperCase())) delete process.env[key];
