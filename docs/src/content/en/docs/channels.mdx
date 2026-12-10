@@ -147,7 +147,7 @@ export const deleteFile = createTool({
 })
 ```
 
-When the agent calls this tool, users see a card with the tool name, arguments, and Approve and Deny actions. The tool only executes after approval. In [reply mode](#reply-mode) with `streaming: true`, `reply_in_thread` posts without asking for approval.
+When the agent calls this tool, users see a card with the tool name, arguments, and Approve and Deny actions. The tool only executes after approval.
 
 To replace that card with your own message, for example to localize the buttons, return `{ kind: 'post', message: card }` from a `toolDisplay` function. A custom function replaces rendering for every tool event, not only approvals. Mastra's default action handler only resumes the run when the buttons keep the ids it expects. See [Custom approval cards](/reference/agents/channels#custom-approval-cards).
 
@@ -235,8 +235,7 @@ Set `replyMode: 'tool'` to have the agent post only through a `reply_in_thread` 
 
 - Reply text and tool calls stay out of the thread. `textDisplay` and `toolDisplay` default to `'hidden'`.
 - The typing status names the agent's current step, for example "is listing repo root", using each tool call's `description` argument.
-- With `streaming: true` on the adapter and no tool authorization (FGA), `reply_in_thread` streams into the thread while the model writes it. Otherwise each reply posts once it's complete. If you [register the tool from `createChannelReplyTool` on the agent](#reply-mode-on-durable-agents) with `streaming: true` and the run has a memory thread, a streamed reply is complete as soon as the model has written the call, before the call runs. If recording the call or finishing the post fails, the tool call posts the reply instead.
-- With `streaming: true` the reply shows while the model writes it, so `reply_in_thread` isn't held for approval. With streaming off, a run that requires approval holds `reply_in_thread` like any other tool.
+- With `streaming: true` on the adapter, `reply_in_thread` streams into the thread while the model writes it. Without it, each reply posts once it's complete.
 - The agent's prompt tells it to post a one-line opener on long work, then the outcome, and to write for people rather than agents.
 - The agent marks the reply that ends its turn with `final: true`. The run stops once that reply posts. Runs started from somewhere else, such as a web prompt on a linked thread, keep going.
 - If the run ends with plain text and no final reply, Mastra posts that text to the thread, unless it repeats a reply the agent already posted.
@@ -271,15 +270,9 @@ export const yourAgent = new Agent({
 
 `instructions` adds your own lines to the reply prompt. Pass a function, `({ canReply }) => string[]`, to vary them by whether the run can post. If you set `textDisplay: 'show'`, the agent's text posts directly and gets the same prompt, but no `reply_in_thread` tool. Settings you set on the adapter yourself, such as `toolDisplay`, win over the reply mode defaults.
 
-Runs that didn't start from a message, such as a schedule or a web chat on a thread that started in a channel, find the thread from their memory thread and post there too.
+With `streaming: true`, a reply shows in the thread while the model writes it. Tool approval and tool authorization (FGA) check the `reply_in_thread` call only after that, when the call starts. Mastra deletes a reply that is declined, denied, or fails, but people in the thread may already have seen it. On an agent that isn't durable, a reply denied by tool authorization stays in the thread. To keep unchecked text out of the thread, either let the agent always call `reply_in_thread`, with no approval prompt for it and an FGA rule that permits it, or set `streaming: false`. With streaming off, each reply posts whole, only after those checks pass.
 
-:::note
-Reply mode has only been tested with Slack. The typing status is cut to 50 characters to fit Slack's inline status.
-:::
-
-### Reply mode on durable agents
-
-With a [durable agent](/docs/harness/durable-agents) whose steps can run on more than one server, register `reply_in_thread` on the agent as well. Mastra adds its own copy of the tool to each model step, and a different server that runs the tool call can't rebuild that copy. A tool you register on the agent is rebuilt wherever the call runs, and reply mode uses it in place of its own. With streaming on and a memory thread, the server that streams a reply also finishes it once the model has written the call, before the call runs. It records the call on the thread, so the server that runs the call doesn't post it again. This needs the tool from `createChannelReplyTool` with `streaming: true`, which you pass when the adapter streams. Without it, the tool call posts the reply and approval applies. A `reply_in_thread` tool you build yourself asks for approval like any other tool, and its own tool call posts its replies. With streaming on, a preview of its reply shows in the thread while the model writes it, before approval. Turn `streaming` off to avoid that. With tool authorization (FGA) configured, replies aren't streamed, and the tool call posts each reply whole once the call is authorized. Reply mode leaves the registered tool out of runs that can't post through it: runs with no chat thread, runs on an adapter without `replyMode`, and runs with `textDisplay: 'show'`:
+With a [durable agent](/docs/harness/durable-agents) whose steps can run on more than one server, register `reply_in_thread` on the agent as well. Mastra adds its own copy of the tool to each model step, and a different server that runs the tool call can't rebuild that copy. A tool you register on the agent is rebuilt wherever the call runs, and reply mode uses it in place of its own. Reply mode leaves the registered tool out of runs that can't post through it: runs with no chat thread, runs on an adapter without `replyMode`, and runs with `textDisplay: 'show'`:
 
 ```typescript title="src/mastra/agents/your-agent.ts"
 import { createChannelReplyTool, resolveChannelRenderContext } from '@mastra/core/channels'
@@ -291,15 +284,17 @@ export const yourAgent = new Agent({
       resolveRender: context => resolveChannelRenderContext(context, () => yourAgent.getChannels()),
       // Match the adapter's threadLink so the first reply keeps its link
       link: { link: ({ threadId }) => `https://app.example.com/threads/${threadId}` },
-      // Match the adapter's streaming so replies stream without waiting for approval
-      streaming: true,
     }),
 })
 ```
 
-When the tool call posts a reply, the tool has to find the chat thread on the server that runs the call. With the `resolveRender` shown above, that lookup can fail on a server that didn't start the run. The call then fails with "This session is no longer linked to a chat thread." The tool call posts the reply with `streaming: false`, with tool authorization (FGA) configured, and when the model step couldn't finish a streamed reply. Runs started through an agent controller find the thread through the controller.
+A retried reply call usually posts once: when the run has a memory thread, the tool records each call on it before posting, so a call that already ran is skipped. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the tool posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
 
-A retried reply call usually posts once. When the run has a memory thread, each call is recorded on it under its call ID, and a retry of a recorded call doesn't post. The tool records a call before it posts. For a streamed reply from a registered tool, the model step records the call once the model has written it, after the text started showing, and then finishes the post. A model step that runs again and writes the call under a new ID can post the reply again. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the reply posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost, or left unfinished if it was streaming, rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
+Runs that didn't start from a message, such as a schedule or a web chat on a thread that started in a channel, find the thread from their memory thread and post there too.
+
+:::note
+Reply mode has only been tested with Slack. The typing status is cut to 50 characters to fit Slack's inline status.
+:::
 
 ## Runs that don't start from a message
 
