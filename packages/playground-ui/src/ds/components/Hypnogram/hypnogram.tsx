@@ -182,7 +182,9 @@ export function HypnogramPlot({
         onBlur?.(event);
       }}
       onKeyDown={event => {
+        // Keys take over from a pointer resting on the plot: the tooltip follows the selection until it moves again.
         setKeyboard(true);
+        setPointer(undefined);
         onKeyDown?.(event);
       }}
       onPointerDown={event => {

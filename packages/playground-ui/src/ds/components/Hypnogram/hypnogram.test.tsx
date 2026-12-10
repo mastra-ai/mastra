@@ -113,6 +113,21 @@ describe('Hypnogram', () => {
     expect(screen.queryByText(/@/)).toBeNull();
   });
 
+  it('moves the tooltip to the selected segment when a key is pressed with the pointer still on the plot', () => {
+    const tooltip = (at: number, segment: HypnogramSegment | undefined) => `${segment?.id} @ ${at.toFixed(2)}`;
+    const { rerender } = render(<Chart tooltip={tooltip} />);
+    const plot = screen.getByTestId('plot');
+
+    fireEvent.pointerMove(plot, { clientX: 200 });
+    expect(screen.getByText('b @ 0.50')).toBeTruthy();
+    // The host moves its selection on the key, as a slider does; the pointer hasn't moved.
+    rerender(<Chart active="c" tooltip={tooltip} />);
+    fireEvent.keyDown(plot, { key: 'ArrowRight' });
+
+    expect(screen.getByText('c @ 0.70')).toBeTruthy();
+    expect(screen.queryByText('b @ 0.50')).toBeNull();
+  });
+
   it('reports the segment under the pointer while scrubbing', () => {
     const onScrub = vi.fn();
     render(<Chart onScrub={onScrub} />);

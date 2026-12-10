@@ -21,6 +21,12 @@ function clockLabel(time: number, now: number): string {
 
 const defaultLabels: MovesGraphLabels = { elapsed: elapsedLabel, moment: clockLabel };
 
+/** Whether an agent worked a stay, for its tooltip and the slider's readout. None for an end state, where nothing runs. */
+function activityLabel(stay: { ended: boolean; working: boolean }): string | undefined {
+  if (stay.ended) return undefined;
+  return stay.working ? 'Agent working' : 'Parked, no agent';
+}
+
 /**
  * A card's phase history as a hypnogram: one lane per phase visited, a block per stay, a band for
  * each move, scrubbable by pointer or keys. Stays in phases where no agent runs are hatched. There's
@@ -49,6 +55,7 @@ export function MovesGraph({
     const current = !stay.entry.exitedAt;
     const lasted = labels.elapsed(stay.from, stay.to);
     return {
+      status: activityLabel(stay),
       ...stay,
       ...describe(stay.entry.stage),
       index,
@@ -123,7 +130,13 @@ export function MovesGraph({
           aria-valuemin={1}
           aria-valuemax={points.length}
           aria-valuenow={(active ?? last) + 1}
-          aria-valuetext={announced ? `${announced.name}, ${announced.lasted}, entered ${announced.moment}` : undefined}
+          aria-valuetext={
+            announced
+              ? [announced.name, announced.lasted, `entered ${announced.moment}`, announced.status]
+                  .filter(Boolean)
+                  .join(', ')
+              : undefined
+          }
           onKeyDown={step}
           onFocus={() => setStepped(current => current ?? pointed ?? last)}
           onBlur={() => setStepped(undefined)}
@@ -139,7 +152,8 @@ export function MovesGraph({
                 kind={point.kind}
                 name={point.name}
                 lasted={point.lasted}
-                working={point.ended ? undefined : point.working}
+                status={point.status}
+                working={point.working}
               />
             );
           }}

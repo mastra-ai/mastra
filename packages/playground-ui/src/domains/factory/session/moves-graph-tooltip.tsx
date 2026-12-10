@@ -13,6 +13,7 @@ export function MovesGraphTooltip({
   kind,
   name,
   lasted,
+  status,
   working,
 }: {
   clock: string;
@@ -20,8 +21,10 @@ export function MovesGraphTooltip({
   kind?: BoardPhaseKind;
   name: string;
   lasted: string;
-  /** Whether an agent ran there. Left out for an end state, where nothing runs. */
-  working?: boolean;
+  /** Whether an agent worked the stay, in words. Left out for an end state, where nothing runs. */
+  status?: string;
+  /** Draws the status swatch solid, like a working stay's bar, or hatched. */
+  working: boolean;
 }) {
   return (
     <div className="flex min-w-36 flex-col gap-1">
@@ -39,11 +42,11 @@ export function MovesGraphTooltip({
           {lasted}
         </Txt>
       </span>
-      {working === undefined ? null : (
+      {status ? (
         <HypnogramLegendItem fill={working ? 'solid' : 'hatched'} className={stageColorClass(stage, kind)}>
-          {working ? 'Agent working' : 'Parked, no agent'}
+          {status}
         </HypnogramLegendItem>
-      )}
+      ) : null}
     </div>
   );
 }

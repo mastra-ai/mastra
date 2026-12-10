@@ -52,4 +52,21 @@ describe('MovesGraph', () => {
     fireEvent.pointerLeave(plot);
     expect(screen.queryByText('Agent working')).toBeNull();
   });
+
+  it('follows the arrow keys from a hovered stay, in the tooltip and for screen readers', () => {
+    render(<MovesGraph history={history} phases={phases} now={now} />);
+    const plot = screen.getByRole('slider', { name: 'Moves' });
+
+    fireEvent.pointerMove(plot, { clientX: 60, clientY: 14 });
+    expect(screen.getByText('Parked, no agent')).toBeTruthy();
+    fireEvent.keyDown(plot, { key: 'ArrowRight' });
+
+    const tooltip = screen.getByText('Agent working').closest('[data-slot="chart-tooltip"]')?.textContent;
+    expect(tooltip).toContain('Planning');
+    expect(screen.queryByText('Parked, no agent')).toBeNull();
+    expect(plot.getAttribute('aria-valuetext')).toMatch(/^Planning, 30m so far, entered .+, Agent working$/);
+
+    fireEvent.keyDown(plot, { key: 'Home' });
+    expect(plot.getAttribute('aria-valuetext')).toMatch(/^Intake, 30m, entered .+, Parked, no agent$/);
+  });
 });
