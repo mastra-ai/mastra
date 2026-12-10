@@ -448,6 +448,57 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('adopts Auto-approve off saved on another thread after its own save of the setting failed', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onB.state.set({ yolo: false });
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
+      try {
+        await onA.state.set({ yolo: true }).catch(() => undefined);
+      } finally {
+        write.mockRestore();
+      }
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('saves the later Auto-approve change when a direct save overlaps it', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const memory = (await env.storage.getStore('memory'))!;
+      const list = memory.listThreads.bind(memory);
+      // The direct save's lookup of the session's threads finishes after the later change's,
+      // as when thread creation's catch-up save races a setting change.
+      const lookup = vi.spyOn(memory, 'listThreads').mockImplementationOnce(async input => {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return list(input);
+      });
+      try {
+        const direct = onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] });
+        await onA.state.set({ yolo: true });
+        await direct;
+      } finally {
+        lookup.mockRestore();
+      }
+
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(true);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('keeps Auto-approve off after a host with an older copy saves another preference', async () => {
     const env = setup(engine);
     try {

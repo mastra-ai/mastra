@@ -206,6 +206,9 @@ type SessionPreferencesSnapshot = { sessionId: string; savedAt: number; savedAts
   unknown
 >;
 
+/** What a preference save carried: unsaved-change counts to clear and per-key times to learn. */
+type SavedPreferences = { unsaved: ReadonlyMap<string, number>; known: Record<string, number> };
+
 function preferenceSavedAt(snapshot: SessionPreferencesSnapshot, key: string): number {
   const savedAt = snapshot.savedAts?.[key];
   return typeof savedAt === 'number' ? savedAt : snapshot.savedAt;
@@ -824,10 +827,17 @@ export class SessionThread {
     for (const key of keys) this.#unsavedPreferences.set(key, (this.#unsavedPreferences.get(key) ?? 0) + 1);
   }
 
-  /** Clear the unsaved changes a successful save carried, keeping any made after it captured them. */
-  #preferencesSaved(carried: ReadonlyMap<string, number>): void {
-    for (const [key, count] of carried) {
+  /**
+   * Record a successful save: clear the unsaved changes it carried, keeping any made after it
+   * captured them, and learn the times it saved. Times are learned only once the write lands, so a
+   * failed save never makes a newer value saved elsewhere look older than this host's.
+   */
+  #preferencesSaved({ unsaved, known }: SavedPreferences): void {
+    for (const [key, count] of unsaved) {
       if (this.#unsavedPreferences.get(key) === count) this.#unsavedPreferences.delete(key);
+    }
+    for (const [key, time] of Object.entries(known)) {
+      this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
     }
   }
 
@@ -836,14 +846,14 @@ export class SessionThread {
    * get a new time. Every other key keeps the time it was last saved: the stored value when another
    * host saved it after this host last saw it, otherwise this host's value with the time it learned
    * it. Re-stamping an unchanged key would let a host holding an older copy override a newer change
-   * made elsewhere. Pass the returned `unsaved` to {@link #preferencesSaved} once the write succeeds.
+   * made elsewhere. Pass the returned `saved` to {@link #preferencesSaved} once the write succeeds.
    */
   #sessionPreferencesMetadata(
     values: Record<string, unknown>,
     carried: SessionPreferencesSnapshot | undefined,
     changedKeys: readonly string[],
     newestElsewhere: number,
-  ): { settings: Record<string, unknown>; unsaved: ReadonlyMap<string, number> } {
+  ): { settings: Record<string, unknown>; saved: SavedPreferences } {
     const sessionId = this.#owner.identity.getId();
     const keys = this.#sessionPreferenceKeys();
     const unsaved = new Map(this.#unsavedPreferences);
@@ -858,6 +868,8 @@ export class SessionThread {
     const savedAt = this.#sessionPreferencesSavedAt;
     const snapshot: Record<string, unknown> = {};
     const savedAts: Record<string, number> = {};
+    // Times this host saved itself; values carried from storage are left for the next refresh to adopt.
+    const known: Record<string, number> = {};
     for (const key of SESSION_PERSISTED_STATE_KEYS) {
       const carriedAt = carried?.[key] !== undefined ? preferenceSavedAt(carried!, key) : undefined;
       if (key in values && (changedKeys.includes(key) || unsaved.has(key))) {
@@ -874,11 +886,11 @@ export class SessionThread {
       } else {
         continue;
       }
-      this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, savedAts[key]);
+      known[key] = savedAts[key];
     }
     return {
       settings: { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId },
-      unsaved,
+      saved: { unsaved, known },
     };
   }
 
@@ -886,7 +898,7 @@ export class SessionThread {
    * Save the live session-wide preferences on a thread, under this session's own keys so other
    * sessions' snapshots on the same thread are untouched. Only changed keys get a new time; the
    * thread's other saved values keep theirs (see {@link #sessionPreferencesMetadata}). Values are
-   * captured when the save is called; the snapshot is built from the stored row inside the thread's
+   * captured right before the write is queued; the snapshot is built from the stored row inside the thread's
    * metadata write queue, so saves land in order and a branch thread's row can be read.
    */
   async saveSessionPreferences({
@@ -896,11 +908,14 @@ export class SessionThread {
     threadId: string;
     changedKeys?: readonly string[];
   }): Promise<void> {
-    const values = this.#savableSessionPreferences();
-    if (!values || !this.#store?.hasStorage()) return;
-    const sessionId = this.#owner.identity.getId();
+    if (!this.#store?.hasStorage()) return;
     const newestElsewhere = await this.#newestPreferenceTime(changedKeys);
-    let unsaved: ReadonlyMap<string, number> | undefined;
+    // Captured after the lookup, in the same synchronous step that queues the write, so saves on a
+    // thread queue in the order their values were captured and a later value always gets a later time.
+    const values = this.#savableSessionPreferences();
+    if (!values) return;
+    const sessionId = this.#owner.identity.getId();
+    let saved: SavedPreferences | undefined;
     try {
       await this.setSettingsOn({
         threadId,
@@ -911,7 +926,7 @@ export class SessionThread {
             changedKeys,
             newestElsewhere,
           );
-          unsaved = built.unsaved;
+          saved = built.saved;
           return built.settings;
         },
       });
@@ -919,7 +934,7 @@ export class SessionThread {
       this.markPreferencesUnsaved(changedKeys);
       throw error;
     }
-    if (unsaved) this.#preferencesSaved(unsaved);
+    if (saved) this.#preferencesSaved(saved);
   }
 
   /**
@@ -1613,7 +1628,7 @@ export class SessionThread {
             metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
           },
         });
-        if (createdPreferences) this.#preferencesSaved(createdPreferences.unsaved);
+        if (createdPreferences) this.#preferencesSaved(createdPreferences.saved);
       } catch (err) {
         // saveThread failed after lock was swapped; restore previous lock state.
         try {
