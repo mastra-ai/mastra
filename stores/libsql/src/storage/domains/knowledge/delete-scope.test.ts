@@ -36,6 +36,20 @@ async function setup(id: string, vector?: MemoryVector, embedder = conceptEmbedd
 }
 
 describe('host-only Knowledge scope deletion on LibSQL', () => {
+  it('refuses a different expected scope identity without changing pages', async () => {
+    const { knowledge, store, scope, page } = await setup('expected-identity');
+    await expect(
+      knowledge.deleteScope({
+        scope: 'docs:acme',
+        expectedScopeId: 'another-scope',
+        expectedPages: 3,
+        deletedBy: 'host:test',
+      }),
+    ).rejects.toThrow();
+    expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
+    expect(await store.getPage({ id: page.id, read: 'all' })).toEqual(page);
+  });
+
   it.each([false, true])('hides deleted content when vector cleanup fails: %s', async failDeletes => {
     const vector = new MemoryVector();
     const { knowledge, page } = await setup(`vectors_${failDeletes}`, vector);
@@ -79,7 +93,10 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
       return doEmbed(input);
     });
     const write = knowledge.upsertPage({
-      scope: 'docs:acme', path: 'guide/install', name: 'Refund', body: 'Reimbursement guide',
+      scope: 'docs:acme',
+      path: 'guide/install',
+      name: 'Refund',
+      body: 'Reimbursement guide',
     });
     try {
       await entered.promise;
@@ -92,8 +109,9 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
     }
     expect(vector.ids()).toContain(`page:${page.id}`);
     const tools = knowledge.createTools({ principals: ['docs:acme'] });
-    expect(await tools.knowledge_search!.execute!({ query: 'refund' } as never, {} as never))
-      .toMatchObject({ results: [] });
+    expect(await tools.knowledge_search!.execute!({ query: 'refund' } as never, {} as never)).toMatchObject({
+      results: [],
+    });
   });
 
   it('keeps scope deletion out of agent tools even for an owner', async () => {

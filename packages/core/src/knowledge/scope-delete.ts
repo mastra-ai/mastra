@@ -5,6 +5,7 @@ import type { KnowledgePageTreeHost } from './page-trees';
 
 export interface KnowledgeDeleteScopeInput {
   scope: string;
+  expectedScopeId?: string;
   expectedPages: number;
   deletedBy: string;
 }
@@ -17,6 +18,9 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
   const storage = await host.getStorage();
   const [scope] = await storage.getScopesByAddress([input.scope]);
   if (!scope) throw new KnowledgeNotFoundError('scope', input.scope);
+  if (input.expectedScopeId !== undefined && scope.id !== input.expectedScopeId) {
+    throw new KnowledgeConflictError(input.expectedScopeId);
+  }
   const pages: KnowledgePage[] = [scope];
   for (let index = 0; index < pages.length; index++) {
     for (const list of ['listChildPages', 'listChildScopes'] as const) {
