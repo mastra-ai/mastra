@@ -887,6 +887,12 @@ export interface RunRegistryEntry {
    */
   toolsRequestContext?: RequestContext;
   /**
+   * Set when a tool step's cold rebuild put its tools here: what they were built for. A model step
+   * of the same segment and scope grant, restoring the same context, reuses them and resolves only
+   * what the tool step did not.
+   */
+  toolsBuild?: { segment?: string; scopes: string[]; fromSnapshot: boolean };
+  /**
    * The method that started the run (`stream` or `generate`). A warm resume
    * rebuilds its tools for this method, so a streamed run's sub-agents keep
    * streaming whatever the resume's `closeOnSuspend` is (#29436).

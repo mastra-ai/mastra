@@ -315,23 +315,28 @@ describe('a worker that cannot rebuild what the run needs', () => {
   );
 
   // The model step's output-processor check is skipped when B's tool step already filled the run's
-  // entry with the processors and their states. B's model step rebuild then fails in its processor
-  // list lookup, inside the tool build, so the step falls back to the run's saved model config, which
-  // this mock provider cannot be rebuilt from, and fails on it, not with a processor rebuild error.
+  // entry with the processors and their states. B's model step then fails to resolve the model: first
+  // while completing the tool step's rebuild, then in the full rebuild it falls back to. So the step
+  // falls back to the run's saved model config, which this mock provider cannot be rebuilt from, and
+  // fails on it, not with a processor rebuild error.
   it('skips the output-processor check when an earlier step on the worker installed the processors', async () => {
     const modelCalls: string[] = [];
     const seen: Array<{ host: string; type: string }> = [];
     // A runs the first model step; B runs the tool step, whose rebuild installs the processors, then
     // the answer step, whose rebuild fails.
     const { chunks, full } = await runOnWorker((host, gate) => {
-      // B's tool step lists the processors before it runs the tool, and must succeed so it installs
-      // them; B's model step rebuild lists them after, and fails.
+      // B's tool step resolves the model only lazily, before it runs the tool; B's model step resolves
+      // it after, and fails.
       let toolRan = false;
+      const model = scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate });
       return {
         model: [
           {
             id: 'primary',
-            model: scriptedModel(modelCalls, host, { toolName: 'lookup', answer: 'It is Paris.', handover: gate }),
+            model: () => {
+              if (host === 'B' && toolRan) throw new Error('model store unreachable');
+              return model;
+            },
           },
         ],
         tools: {
@@ -344,10 +349,6 @@ describe('a worker that cannot rebuild what the run needs', () => {
               return { city: 'Paris' };
             },
           }),
-        },
-        inputProcessors: () => {
-          if (host === 'B' && toolRan) throw new Error('processor store unreachable');
-          return [];
         },
         outputProcessors: [rewriting('redact', 'Paris', '[city]', seen, host)],
       };

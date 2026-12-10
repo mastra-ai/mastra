@@ -26,11 +26,18 @@ import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
 import { SaveQueueManager } from '../../save-queue';
+import { readDurableRunScopeGrant } from '../../scopes';
 import { formatToolName, rawToolNamesOf } from '../../tool-name';
 import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
 import { recordRunSavedMessages } from '../run-message-refs';
-import { getRunRegistryEntry, globalRunRegistry, setRunRegistryEntry } from '../run-registry';
+import {
+  getRunRegistryEntry,
+  getStepSegment,
+  globalRunRegistry,
+  setRunRegistryEntry,
+  shareColdBuild,
+} from '../run-registry';
 import type {
   RunRegistryEntry,
   SerializableDurableState,
@@ -92,8 +99,8 @@ interface RestoreSpan {
   fail(error: unknown): void;
   /** The failure passed to `fail` is recovered from: the step goes on without what failed. */
   swallow(): void;
-  /** Ends the span, with the failure if one was recorded. Only the first call counts. */
-  end(): void;
+  /** Ends the span, with the failure if one was recorded and `metadata`. Only the first call counts. */
+  end(metadata?: Record<string, unknown>): void;
 }
 
 /**
@@ -159,12 +166,12 @@ async function openRestoreSpan(
     swallow: () => {
       if (failure) failure.swallowed = true;
     },
-    end: () => {
+    end: (metadata = {}) => {
       if (ended || !span) return;
       ended = true;
       try {
         if (!failure) {
-          span.end({ metadata: { phasesMs } });
+          span.end({ metadata: { phasesMs, ...metadata } });
         } else if (failure.swallowed) {
           // The rebuild did not fail the step: the step goes on with fallbacks (the run's saved model config,
           // no rebuilt tools or processors) and may still fail on them. The span says what failed.
@@ -172,6 +179,7 @@ async function openRestoreSpan(
           span.end({
             metadata: {
               phasesMs,
+              ...metadata,
               swallowed: true,
               ...(failure.phase ? { failedPhase: failure.phase } : {}),
               error: { name, message },
@@ -181,7 +189,7 @@ async function openRestoreSpan(
           span.error({
             error: failure.error instanceof Error ? failure.error : new Error(String(failure.error)),
             endSpan: true,
-            metadata: { phasesMs, ...(failure.phase ? { failedPhase: failure.phase } : {}) },
+            metadata: { phasesMs, ...metadata, ...(failure.phase ? { failedPhase: failure.phase } : {}) },
           });
         }
       } catch {
@@ -594,6 +602,125 @@ async function assertNoOutputProcessorsLost(
   if (outputProcessors?.length) throw new DurableProcessorRebuildError(agentId, cause);
 }
 
+/** The agent's model list as the registry holds it, or `undefined` when the agent has none. */
+function toRegistryModelList(rawModelList: unknown): RegistryModelListEntry[] | undefined {
+  if (!Array.isArray(rawModelList)) return undefined;
+  return rawModelList.map((entry: any) => ({
+    id: entry.id,
+    model: entry.model,
+    maxRetries: entry.maxRetries ?? 0,
+    enabled: entry.enabled ?? true,
+    headers: entry.headers,
+  }));
+}
+
+/**
+ * What a tool step's rebuild was built for, recorded with its tools as `toolsBuild`. Everything else the
+ * build reads is fixed for the run: the agent and its version, the run's options and memory settings,
+ * and its request-context snapshot. The step's live token and user are fixed per segment.
+ */
+function toolsBuildOf(
+  options: Parameters<typeof rebuildRunToolsFromMastra>[0],
+): NonNullable<RunRegistryEntry['toolsBuild']> {
+  return {
+    segment: getStepSegment(options.runId, options.requestContext),
+    scopes: readDurableRunScopeGrant(options.state?.scopeGrant),
+    fromSnapshot: options.requestContextEntries !== undefined,
+  };
+}
+
+/** Whether the entry's tools were built by a tool step for the caller and scopes this model step restores. */
+function holdsToolStepBuildFor(entry: RunRegistryEntry, options: ResolveRuntimeOptions): boolean {
+  const build = entry.toolsBuild;
+  if (!build) return false;
+  const scopes = readDurableRunScopeGrant(options.input.state?.scopeGrant);
+  return (
+    build.segment === options.stepSegment &&
+    build.fromSnapshot === (options.input.requestContextEntries !== undefined) &&
+    build.scopes.length === scopes.length &&
+    build.scopes.every((scope, index) => scope === scopes[index])
+  );
+}
+
+/** Whether the entry holds every processor list a model step runs with. */
+function holdsProcessorPipeline(entry: RunRegistryEntry, skipOutputProcessors: boolean): boolean {
+  return (
+    entry.inputProcessors !== undefined &&
+    entry.llmRequestInputProcessors !== undefined &&
+    entry.processorStates !== undefined &&
+    (skipOutputProcessors || entry.outputProcessors !== undefined)
+  );
+}
+
+/**
+ * Completes an entry a tool step's cold rebuild filled, so a model step that follows on this process does
+ * not build the tools again. That rebuild left the tools, memory, workspace and save queue, but no model,
+ * and no processors when the tool steps left output processing to the caller. Only those are resolved.
+ *
+ * @returns Whether the entry is now complete. On `false` the caller rebuilds in full, under the failure
+ * rules of a full rebuild, so a failure here changes no outcome.
+ */
+async function completeToolStepBuild(
+  mastra: Mastra | undefined,
+  entry: RunRegistryEntry | undefined,
+  options: ResolveRuntimeOptions,
+): Promise<boolean> {
+  if (!mastra || !entry || !holdsToolStepBuildFor(entry, options)) return false;
+  const { runId, agentId, input, logger } = options;
+  const restore = await openRestoreSpan(options.restoreTrace, runId, {
+    reason: coldReason(entry),
+    completesToolStepBuild: true,
+  });
+  let closeScope: (() => void) | undefined;
+  try {
+    const agent = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, input.agentVersionId));
+    const requestContext = restoreRequestContext(
+      input.requestContextEntries,
+      options.requestContext,
+      undefined,
+      input.state?.scopeGrant,
+    );
+    closeScope = agent.__openPreparationScope?.(requestContext);
+    const model: MastraLanguageModel | undefined = await restore.phase('model', () =>
+      (agent as any).getModel?.({ requestContext }),
+    );
+    if (!model) throw new Error(`Agent "${agentId}" resolved no model`);
+    const rawModelList = await restore.phase('modelList', () => (agent as any).getModelList?.(requestContext));
+
+    const skipOutputProcessors = leavesOutputProcessorsToCaller(input.options, entry, options.requestContext, runId);
+    let processors: Partial<Awaited<ReturnType<typeof rebuildProcessorPipeline>>> = {};
+    if (!holdsProcessorPipeline(entry, skipOutputProcessors)) {
+      processors = await rebuildProcessorPipeline({
+        agent,
+        agentId,
+        requestContext,
+        emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
+        processorStates: entry.processorStates,
+        skipOutputProcessors,
+        logger,
+        phase: restore.phase,
+      });
+    }
+
+    Object.assign(entry, processors, {
+      model,
+      modelList: toRegistryModelList(rawModelList) ?? entry.modelList,
+      isPlaceholder: false,
+    });
+    return true;
+  } catch (error) {
+    restore.fail(error);
+    restore.swallow();
+    logger?.debug?.(
+      `[DurableAgent:${agentId}] Completing the tool step's rebuild failed, rebuilding in full: ${error}`,
+    );
+    return false;
+  } finally {
+    closeScope?.();
+    restore.end();
+  }
+}
+
 /**
  * Resolve all runtime dependencies needed for durable step execution.
  *
@@ -643,7 +770,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // real model instance (every in-process seeding site stores the live model;
   // placeholders and metadata-only stubs do not).
   const globalEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-  const hasHydratedEntry = isHydratedRegistryEntry(globalEntry);
+  const hasHydratedEntry =
+    isHydratedRegistryEntry(globalEntry) || (await completeToolStepBuild(mastra, globalEntry, options));
   // Prefer the full toolset over `tools`: after the first step `tools` holds the
   // per-step snapshot the model was shown (possibly narrowed by processors such
   // as ToolSearchProcessor), and seeding from it would drop every tool the
@@ -751,15 +879,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       model = resolvedModel ?? resolveModel(input.modelConfig, mastra);
 
       const rawModelList = await restore.phase('modelList', () => (agent as any).getModelList?.(resolveRequestContext));
-      if (rawModelList && Array.isArray(rawModelList)) {
-        modelList = rawModelList.map((entry: any) => ({
-          id: entry.id,
-          model: entry.model,
-          maxRetries: entry.maxRetries ?? 0,
-          enabled: entry.enabled ?? true,
-          headers: entry.headers,
-        }));
-      }
+      modelList = toRegistryModelList(rawModelList) ?? modelList;
 
       memory = rebuiltMemory;
       workspace = rebuiltWorkspace;
@@ -948,17 +1068,52 @@ export async function rebuildRunToolsFromMastra(options: {
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
   restoreTrace?: RestoreRuntimeTrace;
 }): Promise<RebuiltRunTools | undefined> {
-  const {
-    mastra,
-    runId,
-    agentId,
-    state,
-    options: execOptions,
-    requestContextEntries,
-    requestContext,
-    logger,
-  } = options;
+  const { mastra, runId, agentId, options: execOptions, logger } = options;
   if (!mastra) return undefined;
+
+  // The tool calls of one model step can reach a process new to the run together. They share one build:
+  // the first starts it, the others wait for it and run with its tools and its build context.
+  const buildKey = JSON.stringify([toolsBuildOf(options), Boolean(options.rehydrateProcessors)]);
+  const shared = shareColdBuild(runId, mastra, buildKey, () => buildRunTools(mastra, options));
+  const { restore, result, failure } = await shared.build;
+  // The step that started the build owns its span; a step that joined it records nothing there.
+  const span = shared.joined ? undefined : restore;
+  try {
+    if (!failure) return result;
+    const { error, agentResolved } = failure;
+    span?.fail(error);
+    if (error instanceof DurableProcessorRebuildError) throw error;
+
+    const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+    // Falling back would silently drop call-time toolsets, so surface the failure.
+    if ((execOptions?.toolsetToolNames?.length ?? 0) > 0 && !isHydratedRegistryEntry(entry)) {
+      throw error;
+    }
+    if (agentResolved && options.rehydrateProcessors && (!entry?.outputProcessors || !entry.processorStates)) {
+      throw new DurableProcessorRebuildError(agentId, error);
+    }
+    logger?.debug?.(`[DurableAgent:${agentId}] Failed to rebuild tools from Mastra for run ${runId}: ${error}`);
+    span?.swallow();
+    return undefined;
+  } finally {
+    const joinedSteps = shared.joiners();
+    span?.end(joinedSteps > 0 ? { joinedSteps } : {});
+  }
+}
+
+/** One cold tool build: its span, which the step that started it ends, and its result or its failure. */
+interface RunToolsBuild {
+  restore: RestoreSpan;
+  result?: RebuiltRunTools;
+  failure?: { error: unknown; agentResolved: boolean };
+}
+
+/** Builds the run's tools for {@link rebuildRunToolsFromMastra}. Never rejects: a failure is returned. */
+async function buildRunTools(
+  mastra: Mastra,
+  options: Parameters<typeof rebuildRunToolsFromMastra>[0],
+): Promise<RunToolsBuild> {
+  const { runId, agentId, state, options: execOptions, requestContextEntries, requestContext, logger } = options;
 
   const restore = await openRestoreSpan(options.restoreTrace, runId, {
     rehydrateProcessors: Boolean(options.rehydrateProcessors),
@@ -1044,6 +1199,8 @@ export async function rebuildRunToolsFromMastra(options: {
     // live per-request instances from a populated in-process entry.
     const patch: Partial<RunRegistryEntry> = {
       tools,
+      toolsRequestContext: resolveRequestContext,
+      toolsBuild: toolsBuildOf(options),
       workspace,
       memory,
       saveQueueManager,
@@ -1065,7 +1222,13 @@ export async function rebuildRunToolsFromMastra(options: {
         !!registryModel &&
         registryModel.__metadataOnly !== true &&
         (existing.baseTools !== undefined || existing.tools !== undefined);
-      if (!hasAuthoritativeToolSnapshot && Object.keys(existing.tools ?? {}).length === 0) existing.tools = tools;
+      if (!hasAuthoritativeToolSnapshot && Object.keys(existing.tools ?? {}).length === 0) {
+        // The tools write to the context they were built with (the delegation bail flag), so later steps
+        // read the flag from this build's context, never another build's.
+        existing.tools = tools;
+        existing.toolsRequestContext = resolveRequestContext;
+        existing.toolsBuild = toolsBuildOf(options);
+      }
       existing.workspace ??= workspace;
       existing.memory ??= memory;
       existing.saveQueueManager ??= saveQueueManager;
@@ -1082,7 +1245,7 @@ export async function rebuildRunToolsFromMastra(options: {
       setRunRegistryEntry(runId, existing, mastra as Mastra | undefined);
     }
 
-    return {
+    const result: RebuiltRunTools = {
       tools,
       workspace,
       memory,
@@ -1094,25 +1257,12 @@ export async function rebuildRunToolsFromMastra(options: {
       processorStates: existing.processorStates,
       requestContext: resolveRequestContext,
     };
+    return { restore, result };
   } catch (error) {
-    restore.fail(error);
-    if (error instanceof DurableProcessorRebuildError) throw error;
-
-    const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-    // Falling back would silently drop call-time toolsets, so surface the failure.
-    if ((execOptions?.toolsetToolNames?.length ?? 0) > 0 && !isHydratedRegistryEntry(entry)) {
-      throw error;
-    }
-    if (agentResolved && options.rehydrateProcessors && (!entry?.outputProcessors || !entry.processorStates)) {
-      throw new DurableProcessorRebuildError(agentId, error);
-    }
-    logger?.debug?.(`[DurableAgent:${agentId}] Failed to rebuild tools from Mastra for run ${runId}: ${error}`);
-    restore.swallow();
-    return undefined;
+    return { restore, failure: { error, agentResolved } };
   } finally {
-    // As in resolveRuntimeDependencies: the scope closes before the span ends.
+    // Closed when the build settles, before the step that started it ends the span.
     closeScope?.();
-    restore.end();
   }
 }
 

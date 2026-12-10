@@ -294,6 +294,49 @@ export function clearResumeInFlight(runId: string, toolCallId: string): void {
   if (current.size === 0) inFlightResumes.delete(runId);
 }
 
+interface PendingColdBuild {
+  promise: Promise<unknown>;
+  joiners: number;
+}
+
+/** Cold rebuilds in flight, per unwrapped instance, by run id and build key. */
+const pendingColdBuilds = new WeakMap<Mastra, Map<string, PendingColdBuild>>();
+
+/**
+ * Runs `start` once for concurrent callers: a caller that arrives while a build with the same run and
+ * key is pending gets that build's promise instead of starting another. The slot is dropped when the
+ * build settles, before any caller resumes, so a later caller reads the registry entry the build wrote,
+ * and a failed build is never handed to a caller that did not wait for it.
+ *
+ * @param key - Everything the build depends on that can differ between steps of the run
+ * @param start - Must not reject: callers apply their own rules to a failure, so it resolves to one
+ * @returns The build, whether this caller joined one already running, and how many callers joined it
+ */
+export function shareColdBuild<T>(
+  runId: string,
+  mastra: Mastra,
+  key: string,
+  start: () => Promise<T>,
+): { build: Promise<T>; joined: boolean; joiners: () => number } {
+  const instance = unwrapMastraTracingProxy(mastra);
+  let builds = pendingColdBuilds.get(instance);
+  if (!builds) pendingColdBuilds.set(instance, (builds = new Map()));
+  const slotKey = `${runId}\u0000${key}`;
+
+  const pending = builds.get(slotKey);
+  if (pending) {
+    pending.joiners++;
+    return { build: pending.promise as Promise<T>, joined: true, joiners: () => pending.joiners };
+  }
+
+  const slot: PendingColdBuild = { promise: Promise.resolve(), joiners: 0 };
+  slot.promise = start().finally(() => {
+    if (builds.get(slotKey) === slot) builds.delete(slotKey);
+  });
+  builds.set(slotKey, slot);
+  return { build: slot.promise as Promise<T>, joined: false, joiners: () => slot.joiners };
+}
+
 /**
  * Hold a run's registry entry alive while an operation is in flight.
  *

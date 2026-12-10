@@ -943,9 +943,6 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           // These tools were built for this segment's caller, so a later step from another segment
           // must rebuild them rather than reuse them.
           if (registryEntry && stepSegment !== undefined) registryEntry.toolsSegment = stepSegment;
-          // Keep the context of an already-resolved tool when only its dependencies were rebuilt.
-          // Otherwise later steps need the rebuilt tools' context to read the delegation bail flag.
-          if (registryEntry && !tool) registryEntry.toolsRequestContext = rebuilt.requestContext;
           rebuiltTools = rebuilt.tools;
           rebuiltWorkspace = rebuilt.workspace;
           rebuiltMemory = rebuilt.memory;
