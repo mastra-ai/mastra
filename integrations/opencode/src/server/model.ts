@@ -79,8 +79,8 @@ export class HostModelError extends Error {
    */
   constructor(message: string, cause?: unknown, retryable?: boolean) {
     super(message, cause === undefined ? undefined : { cause });
-    // An own enumerable-free property, as the AI SDK defines it; the engine reads it with
-    // `hasOwnProperty`, so a prototype getter would not count.
+    // Set on the instance: the engine checks it with `hasOwnProperty`, so a class field declared
+    // on the prototype would not count.
     Object.defineProperty(this, API_CALL_ERROR_MARKER, { value: true });
     const details = cause === undefined ? {} : failureDetails(cause);
     if (details.status !== undefined) this.statusCode = details.status;
@@ -139,7 +139,15 @@ export function rewriteGenerate(runtime: Runtime, event: GenerateEvent): boolean
  * again inside `doStream` and fails there as a {@link HostModelError}.
  */
 export function roleModel(role: Role, runtime: Runtime): ObservationalMemoryModel {
-  return async ({ requestContext }: { requestContext: RequestContext }) => {
+  return roleModelFunction(role, runtime);
+}
+
+/** {@link roleModel} with its precise type, for callers that hand it to a Mastra `Agent`. */
+export function roleModelFunction(
+  role: Role,
+  runtime: Runtime,
+): (args: { requestContext: RequestContext }) => Promise<LanguageModelV2> {
+  return async ({ requestContext }) => {
     const sessionID = sessionIDFrom(requestContext);
     const ctx = sessionID === undefined ? undefined : runtime.ctxFor(sessionID);
     if (sessionID === undefined || ctx === undefined) return createShim(runtime, role, sessionID);
