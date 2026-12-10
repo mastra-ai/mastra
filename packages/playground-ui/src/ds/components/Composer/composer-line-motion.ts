@@ -15,14 +15,18 @@ interface Presence {
   shown: boolean;
 }
 
-interface LineHidden {
+/** Where it stands in its row; read mid-glide, so a glide that reverses another picks up where that one was. */
+interface Room {
   width: number;
+  marginInlineEnd: number;
+  opacity: number;
+}
+
+interface LineHidden extends Room {
   display: string;
 }
 
-interface Detail {
-  width: number;
-  opacity: number;
+interface Detail extends Room {
   position: string;
 }
 
@@ -70,6 +74,7 @@ function readLayout(box: HTMLElement): Layout {
     const inRow = style.position !== 'absolute' && style.visibility !== 'hidden';
     details.set(detail, {
       width: inRow ? detail.getBoundingClientRect().width : 0,
+      marginInlineEnd: Number.parseFloat(style.marginInlineEnd) || 0,
       opacity: Number(style.opacity),
       position: style.position,
     });
@@ -77,9 +82,12 @@ function readLayout(box: HTMLElement): Layout {
 
   const lineHidden = new Map<HTMLElement, LineHidden>();
   for (const element of box.querySelectorAll<HTMLElement>(LINE_HIDDEN)) {
+    const style = getComputedStyle(element);
     lineHidden.set(element, {
       width: element.getBoundingClientRect().width,
-      display: getComputedStyle(element).display,
+      marginInlineEnd: Number.parseFloat(style.marginInlineEnd) || 0,
+      opacity: Number(style.opacity),
+      display: style.display,
     });
   }
 
@@ -145,8 +153,8 @@ function animateStatus(
  */
 function glideInPlace(
   element: HTMLElement,
-  from: { width: number; opacity: number },
-  to: { width: number; opacity: number },
+  from: Room,
+  to: Room,
   held: { property: string; value: string },
   timing: KeyframeAnimationOptions,
   glides: boolean,
@@ -158,10 +166,9 @@ function glideInPlace(
     let row = element.parentElement;
     while (row && getComputedStyle(row).display === 'contents') row = row.parentElement;
     const gap = row ? Number.parseFloat(getComputedStyle(row).columnGap) || 0 : 0;
-    // From the width it has now, so a glide that reverses another mid-flight picks up where that one was.
-    const margin = (width: number) => px(width < 0.5 ? -gap : 0);
+    const margin = ({ width, marginInlineEnd }: Room) => px(width < 0.5 ? -gap : marginInlineEnd);
     keyframes.width = [px(from.width), px(to.width)];
-    keyframes.marginInlineEnd = [margin(from.width), margin(to.width)];
+    keyframes.marginInlineEnd = [margin(from), margin({ ...to, marginInlineEnd: 0 })];
     keyframes.minWidth = ['0px', '0px'];
     keyframes.overflow = ['clip', 'clip'];
   }
@@ -226,16 +233,10 @@ export function morphComposerLine(root: HTMLElement, apply: () => void, running:
   for (const [element, to] of last.lineHidden) {
     const from = first.lineHidden.get(element);
     if (!from || Math.abs(from.width - to.width) < 0.5) continue;
-    const opacity = (width: number) => (width < 0.5 ? 0 : 1);
+    // Laid out as `display: none`, it reads fully opaque.
+    const shown = (room: Room) => ({ ...room, opacity: room.width < 0.5 ? 0 : room.opacity });
     const held = { property: 'display', value: from.display };
-    const glide = glideInPlace(
-      element,
-      { width: from.width, opacity: opacity(from.width) },
-      { width: to.width, opacity: opacity(to.width) },
-      held,
-      timing,
-      glides,
-    );
+    const glide = glideInPlace(element, shown(from), shown(to), held, timing, glides);
     if (glide) animations.push(glide);
   }
 
