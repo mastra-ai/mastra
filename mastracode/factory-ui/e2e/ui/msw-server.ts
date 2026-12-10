@@ -1,3 +1,4 @@
+import { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 
@@ -70,6 +71,8 @@ export const server = setupServer(
   http.get('*/web/jira/projects', () => HttpResponse.json({ error: 'not_found' }, { status: 404 })),
   // incident.io intake is optional; feature tests override this ambient 404.
   http.get('*/web/incidentio/status', () => HttpResponse.json({ error: 'not_found' }, { status: 404 })),
+  // Ambient tool catalog: Factory's own session tools; catalog tests override it with `server.use(...)`.
+  http.get('*/web/factory/tools', () => HttpResponse.json({ tools: FACTORY_SESSION_TOOLS })),
   // Ambient tool list for the Mastra Connect tools section; tool-list tests override it with `server.use(...)`.
   http.get('*/web/integrations/platform/connect-tools/tools', () =>
     HttpResponse.json({ toolsSource: 'default', tools: [] }),

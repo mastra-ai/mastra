@@ -2,7 +2,6 @@ import {
   PhaseSettingsPanel,
   DEFAULT_SESSION,
   MAX_OUTCOMES,
-  PHASE_TOOLS,
   cardRuleProblem,
   defaultOutcomes,
   exitToolOutcome,
@@ -113,7 +112,7 @@ export function PhasePanel({
         exitToolPick: exitToolOutcome(own ?? defaults, phase.exitTool?.approved),
         max: MAX_OUTCOMES,
       }}
-      phaseTools={PHASE_TOOLS}
+      toolCatalog={host.toolCatalog}
       defaultSession={DEFAULT_SESSION}
       boardId={boardId}
       disabled={disabled}
@@ -178,10 +177,7 @@ export function PhasePanel({
       onExitOutcome={(result, outcome) =>
         onChange({ ...phase, exitTool: { ...phase.exitTool, id: exitToolId, [result]: outcome } })
       }
-      onTools={tools => {
-        const granted = PHASE_TOOLS.filter(tool => tools.includes(tool.id)).map(tool => tool.id);
-        onChange({ ...phase, tools: granted.length > 0 ? granted : null });
-      }}
+      onTools={tools => onChange({ ...phase, tools: tools.length > 0 ? tools : null })}
       onNextPhases={nextPhases => onChange(withExitOutcome(withNextPhases(phase, nextPhases), phases))}
       onOutcomes={outcomes => onChange(withExitOutcome(renamedExitOutcome(phase, outcomes), phases))}
       onUnfinished={onUnfinished}

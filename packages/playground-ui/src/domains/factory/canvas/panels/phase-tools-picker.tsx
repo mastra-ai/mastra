@@ -1,22 +1,22 @@
-import { PanelRow } from '../panel-parts';
-import type { PanelPhaseTool } from './types';
-import { Switch } from '@/ds/components/Switch';
+import { catalogGroups } from '../../tools/tool-catalog';
+import type { ToolCatalogState } from '../../tools/tool-catalog';
+import { ToolCatalogPicker } from '../../tools/tool-catalog-picker';
+import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 
 /**
- * The restricted tools a working phase grants. Once any phase of the board grants a tool, sessions may call it
- * only for cards in a phase that grants it; a board that grants it nowhere leaves it to every phase.
+ * The session tools a working phase grants. Once any phase of the board grants a tool, sessions may call it only for
+ * cards in a phase that grants it; a board that grants it nowhere leaves it to every phase.
  */
 export function PhaseToolsPicker({
   phaseName,
-  tools,
+  catalog,
   granted,
   disabled,
   onChange,
 }: {
   phaseName: string;
-  /** The tools a phase can grant. */
-  tools: readonly PanelPhaseTool[];
+  catalog: ToolCatalogState;
   granted: readonly string[];
   disabled: boolean;
   onChange: (tools: string[]) => void;
@@ -27,18 +27,34 @@ export function PhaseToolsPicker({
         Once a phase grants a tool, sessions can only call it for cards in a phase that grants it. Grant it nowhere to
         leave it to every phase.
       </Txt>
-      {tools.map(tool => (
-        <PanelRow key={tool.id} label={tool.label}>
-          <Switch
-            aria-label={`${phaseName}: ${tool.label.toLowerCase()}`}
-            checked={granted.includes(tool.id)}
-            disabled={disabled}
-            onCheckedChange={checked =>
-              onChange(checked ? [...granted, tool.id] : granted.filter(name => name !== tool.id))
-            }
-          />
-        </PanelRow>
-      ))}
+      {catalog.status === 'pending' ? (
+        <Txt variant="meta" tone="muted">
+          Loading tools…
+        </Txt>
+      ) : catalog.status === 'error' ? (
+        <div className="flex items-center gap-2">
+          <Txt variant="meta" tone="destructive">
+            Couldn&apos;t load the tools.
+          </Txt>
+          <Button size="sm" onClick={catalog.onRetry}>
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <>
+          {catalog.problem && (
+            <Txt variant="meta" tone="muted">
+              {catalog.problem}
+            </Txt>
+          )}
+          <div className="border-border rounded-lg border">
+            <ToolCatalogPicker
+              groups={catalogGroups(catalog.tools, { granted })}
+              selection={{ selected: granted, onChange, disabled, label: phaseName }}
+            />
+          </div>
+        </>
+      )}
     </>
   );
 }

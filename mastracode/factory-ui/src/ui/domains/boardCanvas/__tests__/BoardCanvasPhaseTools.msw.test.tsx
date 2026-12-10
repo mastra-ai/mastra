@@ -1,0 +1,95 @@
+import { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
+import { compileStoredBoard, storedBoardInputSchema } from '@mastra/factory/boards/stored-board';
+import { screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+
+import { waitForMutationsIdle } from '../../../../../e2e/ui/render';
+import { openPhase, serveSaves } from '../../boardConfig/__tests__/fixtures/canvas';
+import {
+  BOARD_URL,
+  FACTORY_ID,
+  renderAt,
+  serveBoard,
+  stubFactory,
+} from '../../boardConfig/__tests__/fixtures/factory-app';
+import { storedWorkBoard } from '../../boardConfig/__tests__/fixtures/work-board';
+
+const CONFIG = `/factories/${FACTORY_ID}/work/config`;
+const SOURCE_CONTROL = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'source_control').map(tool => tool.id);
+
+const saveWork = () => serveSaves(BOARD_URL, body => storedWorkBoard({ ...body, revision: 2 }));
+
+/** Work, with its Review phase granting `tools`. */
+function workReviewGranting(tools: string[]) {
+  return storedWorkBoard({
+    phases: storedWorkBoard().board.phases.map(phase => (phase.key === 'pr-review' ? { ...phase, tools } : phase)),
+  });
+}
+
+describe("Granting a phase's tools from the catalog", () => {
+  it('lets Review alone review change requests, and the server compiles it', async () => {
+    stubFactory();
+    serveBoard(storedWorkBoard());
+    const saved = saveWork();
+    const user = userEvent.setup();
+    const { client } = renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    await user.click(await tools.findByRole('button', { name: `Source control: 0 of ${SOURCE_CONTROL.length}` }));
+    await user.click(tools.getByRole('switch', { name: 'Review: reviews change requests' }));
+    expect(tools.getByRole('button', { name: `Source control: 1 of ${SOURCE_CONTROL.length}` })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    const phases = saved.mock.calls[0][0].phases;
+    expect(phases?.find(phase => phase.key === 'pr-review')?.tools).toEqual(['source_control_review_change_request']);
+    // Building keeps the grant it had.
+    expect(phases?.find(phase => phase.key === 'execute')?.tools).toEqual(['source_control_create_change_request']);
+    const compiled = compileStoredBoard(storedBoardInputSchema.parse({ key: 'work', name: 'Work', phases }));
+    expect(compiled.phases['pr-review']).toMatchObject({ tools: ['source_control_review_change_request'] });
+  });
+
+  it("grants every tool of a group from the group's checkbox", async () => {
+    stubFactory();
+    serveBoard(storedWorkBoard());
+    const saved = saveWork();
+    const user = userEvent.setup();
+    const { client } = renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    const group = await tools.findByRole('checkbox', { name: 'Review: all source control tools' });
+    expect(group).not.toBeChecked();
+    await user.click(group);
+    expect(group).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    const reviewPhase = saved.mock.calls[0][0].phases.find(phase => phase.key === 'pr-review');
+    expect(reviewPhase?.tools).toEqual(SOURCE_CONTROL);
+  });
+
+  it('shows a granted tool no session gets as not available, and takes it back', async () => {
+    stubFactory();
+    serveBoard(workReviewGranting(['deploy_preview']));
+    const saved = saveWork();
+    const user = userEvent.setup();
+    const { client } = renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    expect(await tools.findByRole('button', { name: 'Not available: 1 of 1' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(tools.getByText('No session gets this tool now. Turn it off to stop granting it.')).toBeInTheDocument();
+    await user.click(tools.getByRole('switch', { name: 'Review: deploy_preview' }));
+    expect(tools.queryByRole('button', { name: /Not available/ })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    expect(saved.mock.calls[0][0].phases.find(phase => phase.key === 'pr-review')?.tools).toBeNull();
+  });
+});

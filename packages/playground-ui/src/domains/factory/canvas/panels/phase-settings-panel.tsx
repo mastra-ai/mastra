@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { BoardPhaseKind } from '../../board/board-icons';
 import { MAX_PHASE_INSTRUCTIONS, MAX_PHASE_OBJECTIVE, phaseGoalRunsValid } from '../../board/phase-run-fields';
 import type { AvailableModelOption } from '../../models/model-packs';
+import type { ToolCatalogState } from '../../tools/tool-catalog';
 import { SidePanel } from '../canvas-frame';
 import { LimitCount, PanelRow, PanelSection } from '../panel-parts';
 import { PhaseAgent } from './phase-agent';
@@ -21,7 +22,6 @@ import type {
   PanelPhase,
   PanelPhaseOutcome,
   PanelPhaseRunner,
-  PanelPhaseTool,
   PanelRuleGroup,
   PanelSkill,
   PhaseRuleField,
@@ -74,8 +74,8 @@ export interface PhaseSettingsPanelProps {
   skillBadges: readonly string[];
   /** What the board's rules work out about the phase's outcomes. */
   outcomes: PhaseOutcomesInfo;
-  /** The restricted tools a working phase can grant. */
-  phaseTools: readonly PanelPhaseTool[];
+  /** The session tools a working phase can grant. */
+  toolCatalog: ToolCatalogState;
   /** The session a phase that names none works in. */
   defaultSession: string;
   boardId: string;
@@ -134,7 +134,7 @@ export function PhaseSettingsPanel({
   newSkillHref,
   skillBadges,
   outcomes,
-  phaseTools,
+  toolCatalog,
   defaultSession,
   boardId,
   disabled,
@@ -285,14 +285,14 @@ export function PhaseSettingsPanel({
             <button
               type="button"
               onClick={() => setRunsOpen(true)}
-              className="flex min-h-6 items-center justify-between gap-1.5 text-left text-muted-foreground hover:text-foreground"
+              className="text-muted-foreground hover:text-foreground flex min-h-6 items-center justify-between gap-1.5 text-left"
             >
               <Txt as="span" variant="caption">
                 Instructions, goal, session
               </Txt>
               {runProblems.length > 0 && (
                 <>
-                  <IconExclamationTriangle aria-hidden tone="warning" className="ml-auto size-icon-xs" />
+                  <IconExclamationTriangle aria-hidden tone="warning" className="size-icon-xs ml-auto" />
                   <span className="sr-only">(can&apos;t save)</span>
                 </>
               )}
@@ -301,17 +301,15 @@ export function PhaseSettingsPanel({
             {runProblems}
           </PanelSection>
 
-          {phaseTools.length > 0 && (
-            <PanelSection icon={<IconLock />} title="Tools">
-              <PhaseToolsPicker
-                phaseName={phase.name}
-                tools={phaseTools}
-                granted={phase.tools ?? []}
-                disabled={disabled}
-                onChange={onTools}
-              />
-            </PanelSection>
-          )}
+          <PanelSection icon={<IconLock />} title="Tools">
+            <PhaseToolsPicker
+              phaseName={phase.name}
+              catalog={toolCatalog}
+              granted={phase.tools ?? []}
+              disabled={disabled}
+              onChange={onTools}
+            />
+          </PanelSection>
 
           <PanelSection icon={<IconFlag2 />} title="Ends">
             <PanelRow label="Exit tool">

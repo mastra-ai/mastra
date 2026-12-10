@@ -4,6 +4,10 @@ import type { ReactNode } from 'react';
 import type { SettingsScope } from '../preferences/settings-scope';
 import { SettingsSubsection } from '../preferences/settings-subsection';
 
+import { catalogGroups, grantSummary } from '../tools/tool-catalog';
+import type { CatalogGrantBoard, ToolCatalogState } from '../tools/tool-catalog';
+import { ToolCatalogPicker } from '../tools/tool-catalog-picker';
+
 import { useFactorySettingsSlice } from './factory-settings-host';
 import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
@@ -108,6 +112,15 @@ export interface FactorySettingsTools {
   scope?: SettingsScope;
   /** Lets the user turn each connection on or off; without it every listed connection is in use. */
   selection?: SettingsToolSelection;
+  /** Every tool sessions get, with the boards whose phases grant them. */
+  catalog?: SettingsToolCatalog;
+}
+
+/** The session tool catalog, and the boards whose phases may grant its tools. */
+export interface SettingsToolCatalog {
+  state: ToolCatalogState;
+  /** The project's boards; undefined until they load. */
+  boards: readonly CatalogGrantBoard[] | undefined;
 }
 
 const SECTION_LABEL = 'Mastra Connect';
@@ -121,6 +134,12 @@ export function ToolsSection() {
         <Notice variant="info">
           <Notice.Message>{tools.notice}</Notice.Message>
         </Notice>
+      )}
+      {tools.catalog && (
+        <CatalogList
+          catalog={tools.catalog}
+          connections={connections.status === 'success' ? connections.connections : []}
+        />
       )}
       {connections.status === 'pending' ? (
         <SettingsContainer>
@@ -223,6 +242,47 @@ function ConnectionList({
           errorMsg={toolList.errorMessage ?? "Couldn't list the tools."}
           onRetry={toolList.onRetry}
         />
+      )}
+    </SettingsContainer>
+  );
+}
+
+function CatalogList({
+  catalog,
+  connections,
+}: {
+  catalog: SettingsToolCatalog;
+  connections: SettingsToolConnection[];
+}) {
+  const { state, boards } = catalog;
+  if (state.status === 'pending') {
+    return (
+      <SettingsContainer>
+        <SettingsSkeleton variant="item" label="Loading session tools" />
+      </SettingsContainer>
+    );
+  }
+  if (state.status === 'error') {
+    return (
+      <SettingsContainer>
+        <RetryRow label="Session tools" errorMsg="Couldn't load the session tools." onRetry={state.onRetry} />
+      </SettingsContainer>
+    );
+  }
+  const groups = catalogGroups(state.tools, {
+    connections: connections.map(connection => ({
+      integrationId: connection.integrationId,
+      name: connection.providerName,
+    })),
+  });
+  return (
+    <SettingsContainer>
+      <SettingsListHeader>Session tools</SettingsListHeader>
+      {state.problem && <SettingsRow label="Tools" errorMsg={state.problem} />}
+      {groups.length === 0 ? (
+        <SettingsEmptyRow>No session tools</SettingsEmptyRow>
+      ) : (
+        <ToolCatalogPicker groups={groups} note={tool => (boards ? grantSummary(tool.id, boards) : undefined)} />
       )}
     </SettingsContainer>
   );

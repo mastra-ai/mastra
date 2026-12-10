@@ -398,7 +398,8 @@ describe("Granting a phase's tools", () => {
     const { client } = renderAt(`${DELIVERY_CONFIG}/qa`);
 
     const panel = within(await screen.findByRole('complementary', { name: 'QA' }));
-    const grant = await panel.findByRole('switch', { name: 'QA: opens change requests' });
+    await user.click(await panel.findByRole('button', { name: /^Source control: 0 of \d+$/ }));
+    const grant = panel.getByRole('switch', { name: 'QA: opens change requests' });
     expect(grant).not.toBeChecked();
     await user.click(grant);
     await user.type(panel.getByRole('textbox', { name: 'QA exit tool' }), 'source_control_create_change_request');
