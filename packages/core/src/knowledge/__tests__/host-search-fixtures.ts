@@ -45,6 +45,7 @@ export function createHostSearchTests(createStore: () => MastraCompositeStore) {
       const expected = await searchKnowledgeExplorerPages(await knowledge.getStorage(), input);
       expect(expected).toHaveLength(20);
       expect(await knowledge.searchPages(input)).toEqual(expected);
+      expect(await knowledge.searchPages({ ...input, scopeIds: [] })).toEqual([]);
     });
 
     it('returns keyword results when the embedder fails', async () => {

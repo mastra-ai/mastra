@@ -347,11 +347,11 @@ export class Knowledge extends MastraBase {
    */
   async searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]> {
     const store = await this.getStorage();
+    if (input.scopeIds?.length === 0) return [];
     if (!this.#semantic) return searchKnowledgeExplorerPages(store, input);
     const limit = input.limit ?? DEFAULT_KNOWLEDGE_PAGE_SEARCH_LIMIT;
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge list limit must be a positive integer');
     const max = Math.min(limit, MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-    if (input.scopeIds?.length === 0) return [];
     const [lexical, semantic] = await Promise.all([
       searchKnowledgeExplorerPages(store, { ...input, limit: max }),
       !input.query.trim()
