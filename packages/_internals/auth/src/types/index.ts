@@ -1,3 +1,5 @@
+import type { User } from '../index';
+
 export interface HonoRequestLike {
   raw?: Request;
   headers?: Headers | Record<string, string | string[] | undefined>;
@@ -30,20 +32,28 @@ export function getRequestHeader(request: MastraAuthRequest, name: string): stri
     return request.headers.get(name);
   }
 
-  if (request.raw instanceof Request) {
-    return request.raw.headers.get(name);
+  // Try each header source in turn so one that lacks the header doesn't hide another that has it.
+  const fromRaw = request.raw instanceof Request ? request.raw.headers.get(name) : null;
+  if (fromRaw !== null) {
+    return fromRaw;
   }
 
   const headers = request.headers;
   if (headers instanceof Headers) {
-    return headers.get(name);
+    const value = headers.get(name);
+    if (value !== null) {
+      return value;
+    }
   }
 
   if (typeof request.header === 'function') {
-    return request.header(name) ?? null;
+    const value = request.header(name);
+    if (value != null) {
+      return value;
+    }
   }
 
-  if (headers && typeof headers === 'object') {
+  if (headers && typeof headers === 'object' && !(headers instanceof Headers)) {
     return headerFromPlainObject(headers, name);
   }
 
@@ -80,6 +90,13 @@ export type MastraAuthConfig<TUser = unknown, TContext = unknown> = {
    * Maps the authenticated user to a resource ID for memory/thread scoping.
    */
   mapUserToResourceId?(user: TUser): string | undefined | null;
+
+  /**
+   * Normalizes the authenticated user to the `MastraUser` shape passed to
+   * dynamic configuration callbacks as `user`. Defaults to the shared
+   * normalization (`id`/`sub`/`userId`, `name`, `email`, `avatarUrl`/`picture`, `role`).
+   */
+  toMastraUser?(user: TUser): User;
 
   /**
    * Authorization function for the server.

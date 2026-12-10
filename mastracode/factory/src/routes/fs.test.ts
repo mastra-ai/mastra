@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, mkdir, realpath, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { LocalFilesystem } from '@mastra/core/workspace';
+import { PlatformFactorySandbox } from '@mastra/platform-workspace';
+import type { PlatformFactorySandboxOptions } from '@mastra/platform-workspace';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +23,7 @@ afterEach(() => {
 import {
   buildFsRoutes,
   listArtifacts,
+  listSessionWorkspaceFiles,
   listSessionWorkspaceTree,
   listSessionRenderedPath,
   listSessionWorkspaceChanges,
@@ -224,6 +227,15 @@ describe('readWorkspaceFile', () => {
 const WORKDIR = '/workspaces/acme/repo';
 const BASE_SHA = '0123456789abcdef0123456789abcdef01234567';
 
+const COMMIT_IDENTITY = [
+  '-c',
+  'user.name=Factory',
+  '-c',
+  'user.email=factory@example.com',
+  '-c',
+  'commit.gpgsign=false',
+];
+
 function makeSession(overrides: Partial<SourceControlSession> = {}): SourceControlSession {
   return {
     id: 'row-1',
@@ -231,6 +243,7 @@ function makeSession(overrides: Partial<SourceControlSession> = {}): SourceContr
     projectRepositoryId: 'pr-1',
     orgId: 'org-1',
     userId: 'user-1',
+    visibility: 'org',
     branch: 'main',
     title: null,
     baseBranch: 'main',
@@ -297,7 +310,14 @@ function seedSessionSandbox(
   return { executeCommand };
 }
 
-function makeSessionFs({ session = makeSession() }: { session?: SourceControlSession } = {}) {
+function makeSessionFs({
+  session = makeSession(),
+  ownThreadResourceId,
+}: {
+  session?: SourceControlSession;
+  /** The memory resource the session's own thread is on; no thread when omitted. */
+  ownThreadResourceId?: string;
+} = {}) {
   const ensureUser = vi.fn(async () => undefined);
   return {
     ensureUser,
@@ -308,12 +328,24 @@ function makeSessionFs({ session = makeSession() }: { session?: SourceControlSes
         tenant: () => ({ orgId: session.orgId, userId: session.userId }),
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => session) },
+      sessions: { getBySessionId: vi.fn(async () => session), getSourceControlBySessionId: vi.fn(async () => null) },
+      controller: {
+        queryThreadById: vi.fn(async () =>
+          ownThreadResourceId ? ({ id: session.sessionId, resourceId: ownThreadResourceId } as never) : null,
+        ),
+      },
     },
   };
 }
 
-async function requestSessionRoute(path: string, sessionFs: ReturnType<typeof makeSessionFs>['deps']) {
+/** Session fs deps on a provider that provisions on start, so a session this process never opened stays unreadable. */
+function unattachableSessionFs() {
+  const create = vi.fn();
+  const deps: SessionFsDeps = { ...makeSessionFs().deps, sandbox: { provider: 'docker', create } as never };
+  return { create, deps };
+}
+
+async function requestSessionRoute(path: string, sessionFs: SessionFsDeps) {
   const route = buildFsRoutes({ sessionFs }).find(candidate => candidate.path === path);
   if (!route || !('handler' in route)) throw new Error(`Missing route: ${path}`);
 
@@ -352,7 +384,7 @@ describe('local filesystem routes auth', () => {
         tenant: () => undefined,
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     for (const path of localRoutes) {
@@ -374,7 +406,7 @@ describe('local filesystem routes auth', () => {
         isOrganizationAdmin: async () => false,
       },
       // An unresolved session must not fall through to the host workspace.
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     const request = async (path: string, query: string) => {
@@ -404,7 +436,7 @@ describe('local filesystem routes auth', () => {
         tenant: () => undefined,
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     const response = await requestLocalRoute({ path: '/web/fs/list', root, sessionFs });
@@ -485,6 +517,43 @@ function attachHostSandbox(parent: string, slugs: string[]) {
 describe('live session file tree', () => {
   const names = (listing: { entries: Array<{ name: string; type: string }> }) =>
     listing.entries.map(entry => `${entry.type === 'directory' ? 'd' : 'f'} ${entry.name}`);
+
+  it('reads a submitted plan in a checkout of a multi-repository session', async () => {
+    const { parent } = await seedHostCheckouts(['acme/mastra', 'acme/website']);
+    const planPath = 'mastra/.artifacts/plans/issue-30361.md';
+    await mkdir(join(parent, 'mastra', '.artifacts', 'plans'), { recursive: true });
+    await writeFile(join(parent, 'mastra', '.gitignore'), '.env\n.artifacts/\n');
+    await writeFile(join(parent, planPath), '# Approved scope\n');
+
+    const listing = await listSessionRenderedPath(makeSession(), 'mastra/.artifacts');
+    expect(listing.rootPath).toBe(join(parent, 'mastra', '.artifacts'));
+    expect(listing.entries).toContainEqual(expect.objectContaining({ path: 'plans/issue-30361.md' }));
+    await expect(readSessionWorkspaceFile(makeSession(), planPath)).resolves.toMatchObject({
+      path: planPath,
+      content: '# Approved scope\n',
+    });
+    await expect(listSessionRenderedPath(makeSession(), 'unrelated/.artifacts')).rejects.toThrow(
+      'Root is not approved for rendered workspace access',
+    );
+    await writeFile(join(parent, 'mastra', '.env'), 'SECRET=123');
+    await symlink(join(parent, 'mastra', '.env'), join(parent, 'mastra', '.artifacts', 'plans', 'secret.md'));
+    await expect(readSessionWorkspaceFile(makeSession(), 'mastra/.artifacts/plans/secret.md')).rejects.toThrow(
+      'Path is not available in this session',
+    );
+  });
+
+  it('rejects a symlinked checkout before listing external artifacts', async () => {
+    const { parent } = await seedHostCheckouts(['acme/mastra', 'acme/website']);
+    const outside = await realpath(await mkdtemp(join(tmpdir(), 'factory-external-artifacts-')));
+    await mkdir(join(outside, '.artifacts'), { recursive: true });
+    await writeFile(join(outside, '.artifacts', 'hidden-plan.md'), 'private plan');
+    await rm(join(parent, 'mastra'), { recursive: true });
+    await symlink(outside, join(parent, 'mastra'));
+
+    await expect(listSessionRenderedPath(makeSession(), 'mastra/.artifacts')).rejects.toThrow(
+      'Path is not available in this session',
+    );
+  });
 
   it('lists one directory, folders first, without git internals or ignored entries', async () => {
     await seedHostCheckouts();
@@ -681,12 +750,246 @@ describe('live session file tree', () => {
     await expect(listSessionWorkspaceTree(makeSession(), 'docs/../..')).rejects.toThrow('escapes');
   });
 
+  it('indexes every file the tree could open, in every checkout', async () => {
+    const { parent } = await seedHostCheckouts(['acme/repo', 'acme/docs']);
+    const repo = join(parent, 'repo');
+    await writeFile(join(repo, 'gone.ts'), '');
+    await writeFile(join(repo, '.gitmodules'), '[submodule "lib"]\n\tpath = vendor/lib\n\turl = ../lib.git\n');
+    await execFileAsync('git', ['-C', repo, 'add', 'gone.ts', 'README.md']);
+    await execFileAsync('git', [
+      '-C',
+      repo,
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `160000,${'a'.repeat(40)},vendor/lib`,
+    ]);
+    await rm(join(repo, 'gone.ts'));
+
+    const index = await listSessionWorkspaceFiles(makeSession());
+
+    expect(index).toMatchObject({ workspacePath: makeSession().sessionId, available: true, truncated: false });
+    expect(index.paths.toSorted()).toEqual([
+      'docs/.gitignore',
+      'docs/README.md',
+      'docs/src/agent.ts',
+      'docs/src/nested/deep.ts',
+      'repo/.gitignore',
+      'repo/.gitmodules',
+      'repo/README.md',
+      'repo/src/agent.ts',
+      'repo/src/nested/deep.ts',
+    ]);
+  });
+
+  it('indexes the files at a multi-repository root that the tree opens, without listing a checkout twice', async () => {
+    const { parent } = await seedHostCheckouts(['acme/repo', 'acme/docs']);
+    await writeFile(join(parent, 'notes.md'), '# notes');
+    await mkdir(join(parent, '.artifacts', 'plans'), { recursive: true });
+    await writeFile(join(parent, '.artifacts', 'plans', 'x.md'), '# plan');
+    await mkdir(join(parent, '.git'));
+    await writeFile(join(parent, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    for (const dir of [parent, join(parent, 'repo')]) {
+      await mkdir(join(dir, '.mastra-sandbox'));
+      await writeFile(join(dir, '.mastra-sandbox', 'setup'), 'done');
+    }
+    await symlink('repo/README.md', join(parent, 'readme-link.md'));
+    await symlink('repo/.env', join(parent, 'env-link'));
+    await symlink('docs', join(parent, 'docs-link'));
+
+    const index = await listSessionWorkspaceFiles(makeSession());
+
+    expect(index.truncated).toBe(false);
+    expect(index.paths.toSorted()).toEqual([
+      '.artifacts/plans/x.md',
+      'docs/.gitignore',
+      'docs/README.md',
+      'docs/src/agent.ts',
+      'docs/src/nested/deep.ts',
+      'notes.md',
+      'readme-link.md',
+      'repo/.gitignore',
+      'repo/README.md',
+      'repo/src/agent.ts',
+      'repo/src/nested/deep.ts',
+    ]);
+    for (const path of index.paths) await expect(readSessionWorkspaceFile(makeSession(), path)).resolves.toBeTruthy();
+  });
+
+  it('indexes a file with a merge conflict once', async () => {
+    const { parent } = await seedHostCheckouts();
+    const repo = join(parent, 'repo');
+    const git = (...args: string[]) => execFileAsync('git', ['-C', repo, ...COMMIT_IDENTITY, ...args]);
+    await git('add', 'README.md');
+    await git('commit', '-q', '-m', 'base');
+    await git('checkout', '-q', '-b', 'theirs');
+    await writeFile(join(repo, 'README.md'), 'theirs');
+    await git('commit', '-q', '-am', 'theirs');
+    await git('checkout', '-q', '-');
+    await writeFile(join(repo, 'README.md'), 'ours');
+    await git('commit', '-q', '-am', 'ours');
+    await expect(git('merge', '-q', 'theirs')).rejects.toThrow();
+
+    const index = await listSessionWorkspaceFiles(makeSession());
+
+    expect(index.paths.toSorted()).toEqual(['.gitignore', 'README.md', 'src/agent.ts', 'src/nested/deep.ts']);
+  });
+
+  it('leaves out a gitlink with no .gitmodules entry and an untracked nested repository', async () => {
+    const { parent } = await seedHostCheckouts();
+    const repo = join(parent, 'repo');
+    const git = (dir: string, ...args: string[]) => execFileAsync('git', ['-C', dir, ...COMMIT_IDENTITY, ...args]);
+    await execFileAsync('git', ['init', '-q', join(repo, 'tools')]);
+    await writeFile(join(repo, 'tools', 'run.sh'), 'echo run');
+    await execFileAsync('git', ['init', '-q', join(repo, 'vendor', 'kit')]);
+    await writeFile(join(repo, 'vendor', 'kit', 'index.ts'), 'export {};\n');
+    await git(join(repo, 'vendor', 'kit'), 'add', 'index.ts');
+    await git(join(repo, 'vendor', 'kit'), 'commit', '-q', '-m', 'kit');
+    await git(repo, 'add', 'vendor/kit');
+
+    const index = await listSessionWorkspaceFiles(makeSession());
+
+    expect(index.paths.toSorted()).toEqual(['.gitignore', 'README.md', 'src/agent.ts', 'src/nested/deep.ts']);
+    for (const path of index.paths) await expect(readSessionWorkspaceFile(makeSession(), path)).resolves.toBeTruthy();
+  });
+
+  it('indexes only the symlinks that open to a readable file', async () => {
+    const { parent } = await seedHostCheckouts();
+    const repo = join(parent, 'repo');
+    const outside = await mkdtemp(join(tmpdir(), 'factory-index-outside-'));
+    await writeFile(join(outside, 'secret.txt'), 'secret');
+    await symlink('../README.md', join(repo, 'src', 'readme-link.md'));
+    await symlink('nested', join(repo, 'src', 'nested-link'));
+    await symlink('../.env', join(repo, 'src', 'env-link.txt'));
+    await symlink(join(outside, 'secret.txt'), join(repo, 'src', 'secret-link.txt'));
+    await symlink('missing.ts', join(repo, 'src', 'broken.ts'));
+    await execFileAsync('git', ['-C', repo, 'add', 'src/readme-link.md', 'src/nested-link', 'src/env-link.txt']);
+
+    const index = await listSessionWorkspaceFiles(makeSession());
+
+    expect(index.paths.toSorted()).toEqual([
+      '.gitignore',
+      'README.md',
+      'src/agent.ts',
+      'src/nested/deep.ts',
+      'src/readme-link.md',
+    ]);
+    for (const path of index.paths) await expect(readSessionWorkspaceFile(makeSession(), path)).resolves.toBeTruthy();
+  });
+
+  it('says the index is partial past its size cap, keeping only whole paths', async () => {
+    const { parent } = await seedHostCheckouts();
+    const folder = ['a', 'b', 'c'].map(letter => letter.repeat(240)).join('/');
+    await mkdir(join(parent, 'repo', folder), { recursive: true });
+    const created = Array.from(
+      { length: 5_200 },
+      (_, i) => `${folder}/${'f'.repeat(110)}-${String(i).padStart(5, '0')}.ts`,
+    );
+    for (let start = 0; start < created.length; start += 200) {
+      await Promise.all(created.slice(start, start + 200).map(path => writeFile(join(parent, 'repo', path), '')));
+    }
+    const whole = new Set([...created, '.gitignore', 'README.md', 'src/agent.ts', 'src/nested/deep.ts']);
+
+    const index = await listSessionWorkspaceFiles(makeSession());
+
+    expect(index.truncated).toBe(true);
+    expect(index.paths.length).toBeGreaterThan(4_000);
+    expect(index.paths.length).toBeLessThan(whole.size);
+    expect(index.paths.filter(path => !whole.has(path))).toEqual([]);
+  });
+
+  it('indexes the checkouts that answer when one cannot be listed, and says the index is partial', async () => {
+    const { parent, executeCommand } = await seedHostCheckouts(['acme/repo', 'acme/docs']);
+    const host = executeCommand.getMockImplementation()!;
+    executeCommand.mockImplementation(async (command, args = [], options) =>
+      args.includes(join(parent, 'docs')) && args.includes('--deleted')
+        ? { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' }
+        : host(command, args, options),
+    );
+
+    const index = await listSessionWorkspaceFiles(makeSession());
+
+    expect(index).toMatchObject({ available: true, truncated: true });
+    expect(index.paths.toSorted()).toEqual([
+      'repo/.gitignore',
+      'repo/README.md',
+      'repo/src/agent.ts',
+      'repo/src/nested/deep.ts',
+    ]);
+  });
+
+  it('leaves out a checkout replaced by a symlink to a repository outside the working directory', async () => {
+    const { parent } = await seedHostCheckouts(['acme/repo', 'acme/docs']);
+    const outside = await realpath(await mkdtemp(join(tmpdir(), 'factory-index-outside-')));
+    await execFileAsync('git', ['init', '-q', outside]);
+    await writeFile(join(outside, 'secret.txt'), 'secret');
+    await execFileAsync('git', ['-C', outside, 'add', 'secret.txt']);
+    await execFileAsync('git', ['-C', outside, ...COMMIT_IDENTITY, 'commit', '-q', '-m', 'outside']);
+    await rm(join(parent, 'docs'), { recursive: true });
+    await symlink(outside, join(parent, 'docs'));
+
+    const index = await listSessionWorkspaceFiles(makeSession());
+
+    expect(index.paths.toSorted()).toEqual([
+      'repo/.gitignore',
+      'repo/README.md',
+      'repo/src/agent.ts',
+      'repo/src/nested/deep.ts',
+    ]);
+    expect(index.truncated).toBe(true);
+  });
+
+  it('fails the index when no checkout can be listed', async () => {
+    const { executeCommand } = await seedHostCheckouts();
+    const host = executeCommand.getMockImplementation()!;
+    executeCommand.mockImplementation(async (command, args = [], options) =>
+      args.includes('--deleted')
+        ? { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' }
+        : host(command, args, options),
+    );
+
+    await expect(listSessionWorkspaceFiles(makeSession())).rejects.toThrow('Unable to list files');
+  });
+
+  it('indexes nothing for a session with no sandbox in this process on a provider it cannot attach to', async () => {
+    const { create, deps } = unattachableSessionFs();
+    await expect(listSessionWorkspaceFiles(makeSession(), deps)).resolves.toEqual({
+      workspacePath: makeSession().sessionId,
+      available: false,
+      reason: 'unsupported',
+      paths: [],
+      truncated: false,
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('reports a session with no sandbox in this process as unavailable without starting one', async () => {
-    await expect(listSessionWorkspaceTree(makeSession(), 'src')).resolves.toEqual({
+    const { create, deps } = unattachableSessionFs();
+    await expect(listSessionWorkspaceTree(makeSession(), 'src', deps)).resolves.toEqual({
       workspacePath: makeSession().sessionId,
       path: 'src',
       available: false,
+      reason: 'unsupported',
       entries: [],
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('gives no reason for changes of a path that names no Factory session, so nothing offers to wake it', async () => {
+    const { deps } = makeSessionFs();
+    deps.sessions.getBySessionId = vi.fn(async () => null);
+
+    const changes = await (await requestSessionRoute('/web/workspace/changes', deps))('?workspacePath=deleted');
+    const patches = await (await requestSessionRoute('/web/workspace/changes/patches', deps))('?workspacePath=deleted');
+
+    expect(await changes.json()).toEqual({ workspacePath: 'deleted', available: false, changes: [] });
+    expect(await patches.json()).toEqual({
+      workspacePath: 'deleted',
+      available: false,
+      changes: [],
+      scope: 'branch',
+      patches: {},
+      omittedPatches: {},
     });
   });
 
@@ -703,11 +1006,12 @@ describe('live session file tree', () => {
     await expect(readSessionWorkspaceFile(makeSession(), 'README.md')).rejects.toThrow('Unable to check ignored files');
   });
 
-  it('serves the tree and file routes after authorizing the caller', async () => {
+  it('serves the tree, file and file index routes after authorizing the caller', async () => {
     await seedHostCheckouts();
     const { deps, ensureUser } = makeSessionFs();
     const tree = await requestSessionRoute('/web/workspace/tree', deps);
     const file = await requestSessionRoute('/web/workspace/file', deps);
+    const files = await requestSessionRoute('/web/workspace/files', deps);
     const id = makeSession().sessionId;
 
     const listing = await tree(`?workspacePath=${id}&path=src`);
@@ -718,23 +1022,76 @@ describe('live session file tree', () => {
 
     expect((await file(`?workspacePath=${id}&path=src/agent.ts`)).status).toBe(200);
     expect((await file(`?workspacePath=${id}&path=.env`)).status).toBe(403);
-    expect(ensureUser).toHaveBeenCalledTimes(5);
+    const index = await files(`?workspacePath=${id}`);
+    expect(index.status).toBe(200);
+    expect((await index.json()).paths.toSorted()).toEqual([
+      '.gitignore',
+      'README.md',
+      'src/agent.ts',
+      'src/nested/deep.ts',
+    ]);
+    expect(ensureUser).toHaveBeenCalledTimes(6);
   });
 
-  it("refuses another user's session before touching its sandbox", async () => {
+  it("refuses another user's private session before touching its sandbox", async () => {
     const { executeCommand } = await seedHostCheckouts();
-    const { deps } = makeSessionFs();
+    const { deps } = makeSessionFs({ session: makeSession({ visibility: 'private' }) });
+    deps.auth.tenant = () => ({ orgId: 'org-1', userId: 'someone-else' });
+    const tree = await requestSessionRoute('/web/workspace/tree', deps);
+    const files = await requestSessionRoute('/web/workspace/files', deps);
+
+    expect((await tree(`?workspacePath=${makeSession().sessionId}`)).status).toBe(403);
+    expect((await files(`?workspacePath=${makeSession().sessionId}`)).status).toBe(403);
+    expect(executeCommand).not.toHaveBeenCalled();
+  });
+
+  it("serves another org member's org-visible session on its Factory's memory", async () => {
+    await seedHostCheckouts();
+    const { deps } = makeSessionFs({
+      session: makeSession({ visibility: 'org', factoryProjectId: 'fp-1' }),
+      ownThreadResourceId: 'fp-1',
+    });
+    deps.auth.tenant = () => ({ orgId: 'org-1', userId: 'someone-else' });
+    const tree = await requestSessionRoute('/web/workspace/tree', deps);
+    const rendered = await requestSessionRoute('/web/workspace/rendered/list', deps);
+    const id = makeSession().sessionId;
+
+    expect((await tree(`?workspacePath=${id}&path=src`)).status).toBe(200);
+    expect((await rendered(`?workspacePath=${id}&root=.artifacts`)).status).toBe(200);
+  });
+
+  it("refuses another member an org-visible session still on its owner's memory", async () => {
+    const { executeCommand } = await seedHostCheckouts();
+    const { deps } = makeSessionFs({
+      session: makeSession({ visibility: 'org', factoryProjectId: 'fp-1' }),
+      ownThreadResourceId: 'user-1',
+    });
     deps.auth.tenant = () => ({ orgId: 'org-1', userId: 'someone-else' });
     const tree = await requestSessionRoute('/web/workspace/tree', deps);
 
     expect((await tree(`?workspacePath=${makeSession().sessionId}`)).status).toBe(403);
     expect(executeCommand).not.toHaveBeenCalled();
   });
+
+  it('refuses an org-visible session to a caller from another org', async () => {
+    const { executeCommand } = await seedHostCheckouts();
+    const { deps } = makeSessionFs({ session: makeSession({ visibility: 'org' }) });
+    deps.auth.tenant = () => ({ orgId: 'org-2', userId: 'user-1' });
+    const tree = await requestSessionRoute('/web/workspace/tree', deps);
+    const files = await requestSessionRoute('/web/workspace/files', deps);
+
+    expect((await tree(`?workspacePath=${makeSession().sessionId}`)).status).toBe(403);
+    expect((await files(`?workspacePath=${makeSession().sessionId}`)).status).toBe(403);
+    expect(executeCommand).not.toHaveBeenCalled();
+  });
 });
 
 describe('listSessionRenderedPath', () => {
-  it('lists rendered entries from the session sandbox in one command', async () => {
+  it('confines the rendered root before listing session sandbox entries', async () => {
     const { executeCommand } = seedSessionSandbox(script => {
+      if (script.includes('readlink -f')) {
+        return { exitCode: 0, stdout: `${WORKDIR}\0${WORKDIR}/.artifacts\0` };
+      }
       expect(script).toContain(`'${WORKDIR}/.artifacts'`);
       return {
         exitCode: 0,
@@ -756,16 +1113,17 @@ describe('listSessionRenderedPath', () => {
       expect.objectContaining({ name: 'understand-pr', path: 'understand-pr', type: 'directory', size: 0 }),
       expect.objectContaining({ name: 'HISTORY.md', path: 'understand-pr/HISTORY.md', type: 'file', size: 5 }),
     ]);
-    expect(executeCommand).toHaveBeenCalledTimes(1);
-    expect(executeCommand.mock.calls[0]?.[2]?.maxRetainedBytes).toBe(Infinity);
+    expect(executeCommand).toHaveBeenCalledTimes(2);
+    expect(executeCommand.mock.calls[1]?.[2]?.maxRetainedBytes).toBe(Infinity);
   });
 
-  it('returns an empty listing when this process holds no sandbox for the session', async () => {
-    // Never seeded: the passive read path resolves through the memo only —
-    // it must not construct or provision anything.
-    const listing = await listSessionRenderedPath(makeSession(), '.artifacts');
+  it('returns an empty listing when this process holds no sandbox for the session and cannot attach', async () => {
+    // Never seeded, and the provider would provision on start: nothing may be constructed.
+    const { create, deps } = unattachableSessionFs();
+    const listing = await listSessionRenderedPath(makeSession(), '.artifacts', deps);
 
     expect(listing.entries).toEqual([]);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('returns an empty listing when the rendered root does not exist', async () => {
@@ -897,11 +1255,13 @@ describe('readSessionWorkspaceFile', () => {
     });
   });
 
-  it('errors without provisioning when this process holds no sandbox for the session', async () => {
+  it('errors without provisioning when this process holds no sandbox for the session and cannot attach', async () => {
     // Never seeded: reads must fail cleanly rather than construct a sandbox.
-    await expect(readSessionWorkspaceFile(makeSession(), '.artifacts/a.md')).rejects.toThrow(
+    const { create, deps } = unattachableSessionFs();
+    await expect(readSessionWorkspaceFile(makeSession(), '.artifacts/a.md', deps)).rejects.toThrow(
       'Session workspace is not available',
     );
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
@@ -976,6 +1336,18 @@ describe('workspace changes', () => {
     }
   });
 
+  it('says git could not read the checkout, so the UI does not blame the sandbox', async () => {
+    seedSessionSandbox(() => ({ exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' }));
+
+    const session = makeSession();
+    await expect(listSessionWorkspaceChanges(session)).resolves.toEqual({
+      workspacePath: session.sessionId,
+      available: false,
+      reason: 'unreadable',
+      changes: [],
+    });
+  });
+
   it('keeps committed session-branch changes visible after the worktree is clean', async () => {
     const { executeCommand } = seedSessionSandbox(
       (_script, command) =>
@@ -993,6 +1365,7 @@ describe('workspace changes', () => {
     });
     expect(executeCommand).toHaveBeenCalledWith('git', ['-C', WORKDIR, 'merge-base', 'HEAD', 'origin/main'], {
       timeout: 30_000,
+      env: { GIT_OPTIONAL_LOCKS: '0' },
     });
   });
 
@@ -1013,15 +1386,6 @@ describe('workspace changes', () => {
 });
 
 describe('workspace patches', () => {
-  const COMMIT_IDENTITY = [
-    '-c',
-    'user.name=Factory',
-    '-c',
-    'user.email=factory@example.com',
-    '-c',
-    'commit.gpgsign=false',
-  ];
-
   async function seedRepositories(slugs: string[] = ['acme/repo']) {
     const parent = await realpath(await mkdtemp(join(tmpdir(), 'factory-patches-')));
     const dirs = slugs.map(slug => join(parent, slug.split('/')[1]!));
@@ -1343,6 +1707,7 @@ describe('workspace changes across environment repositories', () => {
     // The boot has not recorded `acme/site` yet: it compares against its own HEAD.
     expect(executeCommand).toHaveBeenCalledWith('git', ['-C', DIRS['acme/site'], 'merge-base', 'HEAD', 'origin/HEAD'], {
       timeout: 30_000,
+      env: { GIT_OPTIONAL_LOCKS: '0' },
     });
   });
 
@@ -1354,6 +1719,7 @@ describe('workspace changes across environment repositories', () => {
     await expect(listSessionWorkspaceChanges(session)).resolves.toEqual({
       workspacePath: session.sessionId,
       available: false,
+      reason: 'unreadable',
       changes: [],
       repositories: [
         { slug: 'acme/repo', prefix: 'repo/', available: false, changes: [] },
@@ -1392,5 +1758,176 @@ describe('workspace changes across environment repositories', () => {
       path: 'docs/guide.md',
       content: '# Guide',
     });
+  });
+});
+
+describe('session reads from a process that never opened the workspace', () => {
+  const PROXY = 'https://proxy.test/v1/e2b/projects/proj_1/sandbox';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  /**
+   * Session fs deps over a real Platform provider and a scripted proxy. The
+   * VM's home is /home/user and its checkout has one edited file. With
+   * `dieAfterProbe`, the proxy reports the VM destroyed (410) once the attach
+   * has probed its home, as when the VM goes away while being read.
+   */
+  function platformSessionFs({
+    dieAfterProbe = false,
+    dieWhen,
+  }: { dieAfterProbe?: boolean; dieWhen?: (command: string) => boolean } = {}) {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const requests: string[] = [];
+    let gone = false;
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      requests.push(`${init?.method ?? 'GET'} ${url.slice(PROXY.length) || '/'}`);
+      if (gone && url.startsWith(`${PROXY}/sbx-1`)) {
+        return json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, 410);
+      }
+      if (url === `${PROXY}/sbx-1`)
+        return json({ id: 'sbx-1', createdAt: '2026-12-01T00:00:00.000Z', destroyedAt: null });
+      if (url === `${PROXY}/sbx-1/exec-lease`) {
+        return json({
+          provider: 'e2b',
+          sandboxId: 'sbx-1',
+          providerResourceId: 'e2b_sbx_1',
+          jwt: 'jwt',
+          wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
+          subprotocol: 'e2b-access-token',
+          // No expiry, so every command mints a lease and sees a VM that went away.
+          expiresAt: null,
+        });
+      }
+      return new Response('{}', { status: 500 });
+    });
+    // What reached the VM: each command line with the environment it ran under.
+    const commands: Array<{ command: string; env?: Record<string, string> }> = [];
+    const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, { command, env }) => {
+      commands.push({ command, ...(env ? { env } : {}) });
+      if ((command === 'pwd' && dieAfterProbe) || dieWhen?.(command)) gone = true;
+      const stdout =
+        command === 'pwd'
+          ? '/home/user\n'
+          : command.includes('merge-base')
+            ? `${BASE_SHA}\n`
+            : command.includes('--porcelain=v1')
+              ? ' M src/edited.ts\0'
+              : command.includes('mastracode-numstat')
+                ? '3\t1\tsrc/edited.ts\0'
+                : // The file route's symlink check, then `SandboxFilesystem`'s before a native call.
+                  command.includes('readlink -f --')
+                  ? '/home/user/repo\0/home/user/repo/README.md\0'
+                  : command.includes('realpath "$p"')
+                    ? '/home/user/repo\n/home/user/repo'
+                    : '';
+      const exitCode = command.includes('--name-status') || command.includes('check-ignore') ? 1 : 0;
+      return { exitCode, stdout, stderr: '', truncated: false, timedOut: false };
+    };
+    const session = makeSession();
+    const deps: SessionFsDeps = {
+      ...makeSessionFs({ session }).deps,
+      sessions: {
+        getBySessionId: async () => session,
+        getSourceControlBySessionId: async () =>
+          ({
+            projectRepositories: { get: async () => ({ id: 'pr-1', repositoryId: 'repo-1' }) },
+            repositories: { get: async () => ({ id: 'repo-1', slug: 'acme/repo' }) },
+          }) as never,
+      },
+      sandbox: new PlatformFactorySandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_1',
+        environmentId: 'env_1',
+        fetch: fetch as never,
+        e2bExecRunner,
+      }),
+    };
+    return { deps, session, requests, commands };
+  }
+
+  // A restarted server, another replica or an idle unload holds no instance
+  // for the session; the Changes tab used to say the sandbox was not running.
+  it('lists the changes of a running VM by attaching to it, and never provisions', async () => {
+    const { deps, session, requests, commands } = platformSessionFs();
+
+    const changes = await requestSessionRoute('/web/workspace/changes', deps);
+    const response = await changes(`?workspacePath=${session.sessionId}`);
+
+    // The reader runs beside the session's agent, so its git status and diff
+    // must not take the checkout's optional index lock.
+    const git = commands.filter(({ command }) => /--porcelain=v1|--name-status|mastracode-numstat/.test(command));
+    expect(git).toHaveLength(3);
+    for (const { command, env } of git) expect(env, command).toMatchObject({ GIT_OPTIONAL_LOCKS: '0' });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      workspacePath: session.sessionId,
+      available: true,
+      additions: 3,
+      deletions: 1,
+      changes: [{ path: 'src/edited.ts', status: 'modified', additions: 3, deletions: 1 }],
+    });
+    expect(requests).toContain('GET /sbx-1');
+    expect(requests.every(request => request.includes('/sbx-1'))).toBe(true);
+  });
+
+  it('reads a VM that goes away mid-read as gone, without its id or the provider message', async () => {
+    const { deps, session, requests } = platformSessionFs({ dieAfterProbe: true });
+
+    const changes = await (
+      await requestSessionRoute('/web/workspace/changes', deps)
+    )(`?workspacePath=${session.sessionId}`);
+    expect(changes.status).toBe(200);
+    expect(await changes.json()).toEqual({
+      workspacePath: session.sessionId,
+      available: false,
+      reason: 'gone',
+      changes: [],
+    });
+
+    // A single file read that hits the same failure answers a fixed message.
+    const reread = platformSessionFs({ dieAfterProbe: true });
+    const file = await (
+      await requestSessionRoute('/web/workspace/file', reread.deps)
+    )(`?workspacePath=${session.sessionId}&path=README.md`);
+    expect(file.status).toBe(403);
+    expect(await file.json()).toEqual({ error: 'Session workspace is not available: its sandbox no longer exists' });
+
+    for (const sent of [requests, reread.requests]) {
+      expect(sent.some(request => request.startsWith('POST /') && !request.includes('/sbx-1/'))).toBe(false);
+    }
+  });
+
+  // The tree and file routes read through the provider's native files API
+  // after a symlink check that runs as a command; the VM can go in between.
+  it('reads a VM that goes away before a native file call as gone, without its id or the provider message', async () => {
+    const beforeNativeCall = (command: string) => command.includes('realpath "$p"');
+
+    const listing = platformSessionFs({ dieWhen: beforeNativeCall });
+    const tree = await (
+      await requestSessionRoute('/web/workspace/tree', listing.deps)
+    )(`?workspacePath=${listing.session.sessionId}`);
+    expect(tree.status).toBe(200);
+    expect(await tree.json()).toEqual({
+      workspacePath: listing.session.sessionId,
+      path: '',
+      available: false,
+      reason: 'gone',
+      entries: [],
+    });
+
+    const reading = platformSessionFs({ dieWhen: beforeNativeCall });
+    const file = await (
+      await requestSessionRoute('/web/workspace/file', reading.deps)
+    )(`?workspacePath=${reading.session.sessionId}&path=README.md`);
+    expect(file.status).toBe(403);
+    expect(await file.json()).toEqual({ error: 'Session workspace is not available: its sandbox no longer exists' });
+    // The native call was reached: the lease it asked for is what found the VM gone.
+    expect(reading.requests.filter(request => request === 'POST /sbx-1/exec-lease').length).toBeGreaterThan(0);
   });
 });

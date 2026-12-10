@@ -7,7 +7,7 @@ packages:
   - "@mastra/mcp"
 ---
 
-# Fine-Grained Authorization (FGA)
+# Fine-grained authorization (FGA)
 
 :::note
 
@@ -40,7 +40,7 @@ const mastra = new Mastra({
     auth: new MastraAuthWorkos({
       /* ... */
       fetchMemberships: true,
-      mapUserToResourceId: user => user.teamId,
+      mapUserToResourceId: user => user.organizationId,
     }),
     fga: new MastraFGAWorkos({
       resourceMapping: {
@@ -119,7 +119,7 @@ const mastra = new Mastra({
   server: {
     auth: new MastraAuthWorkos({
       /* ... */
-      mapUserToResourceId: user => user.teamId,
+      mapUserToResourceId: user => user.organizationId,
     }),
     storedResources: {
       scope: true,
@@ -222,6 +222,7 @@ When an FGA provider is configured, Mastra automatically checks authorization at
 | Agent tool execution | `tools:execute` | `tool` | `${agentId}:${toolName}` |
 | MCP tool execution | `tools:execute` | `tool` by default, or the server-level `fga.resourceMapping` override | `JSON.stringify([serverName, toolName])` by default, or the server-level derived ID |
 | Thread and memory access | `memory:read`, `memory:write`, `memory:delete` | `thread` | `threadId` |
+| Resource working memory (`GET /memory/working-memory`) | `memory:read` | `resource` | The caller's mapped `resourceId`, or the requested `resourceId` |
 | Stored resource routes | Stored resource permission for the route action | Stored resource type | Route record ID, or the stored-resource scope for collection routes |
 | HTTP resource routes | Configured per route | Configured per route | Configured per route |
 

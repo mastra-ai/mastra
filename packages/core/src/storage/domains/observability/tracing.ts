@@ -177,7 +177,7 @@ export const spanRecordSchema = z
       .number()
       .nullish()
       .describe('Milliseconds from the model call to the first token received; null when unknown'),
-    errorCount: z.number().int().nullish().describe('Errors in this span and all nested spans; null when unknown'),
+    errorCount: z.number().int().nullish().describe('Failures originating directly on this span; null when unknown'),
 
     // Database timestamps
     ...dbTimestamps,
@@ -736,6 +736,9 @@ export function toLightSpanRecord(span: SpanRecord): LightSpanRecord {
     inputPreview: lightPreview(span.inputPreview, span.input),
     outputPreview: lightPreview(span.outputPreview, span.output),
     errorPreview: lightPreview(span.errorPreview, span.error),
+    outcome: span.outcome,
+    stopReason: span.stopReason,
+    stopReasonContext: span.stopReasonContext,
     createdAt: span.createdAt,
     updatedAt: span.updatedAt,
   };
@@ -785,6 +788,13 @@ export const lightSpanRecordSchema = z
     inputPreview: inputPreviewField.nullable().optional(),
     outputPreview: outputPreviewField.nullable().optional(),
     errorPreview: errorPreviewField.nullable().optional(),
+
+    // How the span ended, so a trace view can tell a blocked, limited or aborted run from a
+    // success: those runs end without an error. Same fields as the full record; nullish for
+    // stores that don't record them and rows that predate them.
+    outcome: spanRecordSchema.shape.outcome,
+    stopReason: spanRecordSchema.shape.stopReason,
+    stopReasonContext: spanRecordSchema.shape.stopReasonContext,
 
     // Database timestamps
     ...dbTimestamps,

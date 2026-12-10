@@ -9,6 +9,10 @@ packages:
 
 The `CloudflareDeployer` bundles your Mastra server and generates a `wrangler.jsonc` file conforming to Cloudflare's [wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/). Cloudflare deploys this as a Cloudflare Worker.
 
+:::note
+For new projects, the recommended route is the [Deploy to Cloudflare](/integrations/deploy/cloudflare) guide. It runs Mastra in a Worker entry you write yourself with the Hono adapter and the `cf` CLI.
+:::
+
 ## Installation
 
 To use `CloudflareDeployer`, install the `@mastra/deployer-cloudflare` package:
@@ -16,6 +20,8 @@ To use `CloudflareDeployer`, install the `@mastra/deployer-cloudflare` package:
 ```bash npm2yarn
 npm install @mastra/deployer-cloudflare@latest
 ```
+
+Use `zod` 4.5.0 or later, because earlier versions take longer to load and can push a Worker over Cloudflare's startup time limit.
 
 ## Usage example
 
@@ -75,6 +81,66 @@ Use `vars` in the `CloudflareDeployer` constructor only for non-sensitive config
 ## Build output
 
 After running `mastra build`, the deployer generates a `wrangler.jsonc` file conforming to Cloudflare's [wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/). It points to files inside `.mastra/output` so you need to run `mastra build` before deploying with Wrangler.
+
+## Minification and source maps
+
+The generated `wrangler.jsonc` sets `minify: true`. Wrangler minifies the Worker when it bundles it for deployment, which cuts the upload size about in half. A Worker keeps its own source code in memory, so a smaller bundle also leaves more of the Worker memory limit for your agents.
+
+Wrangler keeps function and class names when it minifies (`keep_names` defaults to `true`), so code that reads `constructor.name` or an error's `name` keeps working. Leave `keep_names` on.
+
+Stack traces from a minified Worker point at positions in the minified file. Wrangler 4.150 and later upload source maps by default, skipping any they can't resolve, and Cloudflare uses them to map the stack traces of uncaught exceptions in [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/) and real-time logs back to the files that `mastra build` wrote to `.mastra/output`. Errors that Mastra catches and logs, such as a failing route handler, appear as log messages and aren't mapped. The `stack` property your code reads at runtime isn't mapped either. Source maps don't count toward the Worker size limit and don't affect startup time.
+
+Older Wrangler versions only upload source maps when you set `upload_source_maps: true` in the deployer options. With that setting, Wrangler fails the deployment if it can't resolve a source map.
+
+To map stack traces all the way back to your own files in `src/`, also turn on source maps for the Mastra build:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
+
+export const mastra = new Mastra({
+  bundler: {
+    sourcemap: true,
+  },
+  deployer: new CloudflareDeployer({
+    name: 'your-project-name',
+  }),
+})
+```
+
+To turn off minification or source map uploads, pass the setting to the constructor:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
+
+export const mastra = new Mastra({
+  deployer: new CloudflareDeployer({
+    name: 'your-project-name',
+    minify: false,
+    upload_source_maps: false,
+  }),
+})
+```
+
+To skip minification for a single deployment, run `npx wrangler deploy --no-minify`.
+
+## Tool schema validation
+
+Cloudflare Workers don't allow code generation from strings while handling a request, so Ajv can't compile JSON Schemas there. On Workers, Mastra validates tool schemas written as JSON Schema, and MCP tool input and output, with the `@cfworker/json-schema` interpreter instead. `CloudflareDeployer` sets this up for you. If you bundle a Worker yourself, Wrangler, the Cloudflare Vite plugin, and the `cf` CLI select the interpreter through the `workerd` export condition.
+
+Ajv isn't available on Workers, so two Ajv-specific options throw there instead of skipping checks you asked for:
+
+- Passing `ajvOptions` to `toStandardSchema()`, for example to add custom formats or keywords.
+- Calling `getAjv()` on a wrapped schema.
+
+The interpreter accepts and rejects the same input as Ajv, except in three known cases:
+
+- It accepts `0.3` as a multiple of `0.1`.
+- It accepts `a@b` as an `email`.
+- It validates schemas that declare a `$schema` other than draft-07 or 2020-12, such as 2019-09 or draft-04. Outside Workers, these schemas fail validation with a `no schema with key or ref` error.
+
+AI SDK v4 tools that define `parameters` as plain JSON Schema still fail on Workers ([#32132](https://github.com/mastra-ai/mastra/issues/32132)). Use `createTool()` for these tools instead.
 
 ## Cloudflare bindings
 

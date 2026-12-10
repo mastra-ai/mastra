@@ -49,9 +49,6 @@ describe('GitLab issue reconciler', () => {
         orgId: project.orgId,
         connectionId: connection.id,
         repositoryId: repository.id,
-        createdByUserId: project.createdBy,
-        sandboxProvider: 'local',
-        sandboxWorkdir: '/workspace',
       });
       await seeded.intake.saveConfig({
         orgId: project.orgId,
@@ -63,7 +60,6 @@ describe('GitLab issue reconciler', () => {
         integrationId: 'gitlab',
         sourceId: SOURCE_ID,
         factoryProjectId: project.id,
-        board: 'work',
       });
       await seeded.workItems.upsert({
         orgId: project.orgId,
@@ -148,7 +144,7 @@ describe('GitLab issue reconciler', () => {
       const decisions = await seeded.workItems.listDeferredDecisions(project.orgId, project.id);
       expect(decisions).toHaveLength(1);
       expect(decisions[0]).toMatchObject({
-        decision: { type: 'transition', board: 'work', stage: 'done' },
+        decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: 'completed' } },
       });
       const [item] = await seeded.workItems.list({ orgId: project.orgId, factoryProjectId: project.id });
       expect((item)).toMatchObject({ metadata: {authorTrusted: false}, workItem: { metadata: {author: 'Maintainer Person', state: 'closed', labelColors: { bug: '#428BCA' }} } });

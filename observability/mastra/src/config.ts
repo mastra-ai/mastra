@@ -48,13 +48,44 @@ export interface CustomSamplerOptions {
 }
 
 /**
- * Sampling strategy configuration
+ * Sampling strategy configuration.
+ * `type` accepts the `SamplingStrategyType` enum or its string value, for example `'ratio'`.
  */
 export type SamplingStrategy =
+  | { type: `${SamplingStrategyType.ALWAYS}` }
+  | { type: `${SamplingStrategyType.NEVER}` }
+  | { type: `${SamplingStrategyType.RATIO}`; probability: number }
+  | { type: `${SamplingStrategyType.CUSTOM}`; sampler: (options?: CustomSamplerOptions) => boolean };
+
+/**
+ * Sampling strategy after construction, keyed on the `SamplingStrategyType` enum.
+ * Instances store this form so their config stays assignable to older `@mastra/core` types.
+ */
+export type ResolvedSamplingStrategy =
   | { type: SamplingStrategyType.ALWAYS }
   | { type: SamplingStrategyType.NEVER }
   | { type: SamplingStrategyType.RATIO; probability: number }
   | { type: SamplingStrategyType.CUSTOM; sampler: (options?: CustomSamplerOptions) => boolean };
+
+/**
+ * Converts a sampling strategy given with a string `type` (for example `'ratio'`) to its enum form.
+ * @internal
+ */
+export function resolveSamplingStrategy(sampling: SamplingStrategy): ResolvedSamplingStrategy {
+  switch (sampling.type) {
+    case SamplingStrategyType.ALWAYS:
+      return { type: SamplingStrategyType.ALWAYS };
+    case SamplingStrategyType.NEVER:
+      return { type: SamplingStrategyType.NEVER };
+    case SamplingStrategyType.RATIO:
+      return { type: SamplingStrategyType.RATIO, probability: sampling.probability };
+    case SamplingStrategyType.CUSTOM:
+      return { type: SamplingStrategyType.CUSTOM, sampler: sampling.sampler };
+    default:
+      // Unknown types pass through unchanged, so sampling still reports them as not implemented.
+      return sampling;
+  }
+}
 
 // ============================================================================
 // Observability Configuration Types
@@ -72,6 +103,17 @@ export interface ObservabilityInstanceConfig {
   sampling?: SamplingStrategy;
   /** Custom exporters */
   exporters?: ObservabilityExporter[];
+  /**
+   * Keep configured MastraStorageExporter instances on Mastra Platform deployments.
+   * Defaults to false: when MASTRA_DEPLOYMENT_ID is set, MastraStorageExporter
+   * and the deprecated DefaultExporter are skipped. Set to true to persist to
+   * your own storage alongside Platform observability. Applies to this instance,
+   * including exporters registered later; does not add an exporter automatically.
+   * Storage domains reporting local persistence remain disabled on Platform,
+   * with a warning during exporter initialization, even when this is true.
+   * The deprecated DefaultExporter remains disabled on Platform.
+   */
+  retainStorageExporterOnPlatform?: boolean;
   /** Observability bridge (e.g., OpenTelemetry bridge for context extraction) */
   bridge?: ObservabilityBridge;
   /** Custom span output processors */
@@ -136,6 +178,13 @@ export interface ObservabilityInstanceConfig {
     level?: LogLevel;
   };
 }
+
+/**
+ * Instance config after construction, with `sampling` in its enum form.
+ */
+export type ResolvedObservabilityInstanceConfig = Omit<ObservabilityInstanceConfig, 'sampling'> & {
+  sampling?: ResolvedSamplingStrategy;
+};
 
 /**
  * Complete Observability registry configuration
@@ -232,6 +281,7 @@ const observabilityInstanceConfigFields = {
   serviceName: z.string().min(1, 'Service name is required'),
   sampling: samplingStrategySchema.optional(),
   exporters: z.array(z.any()).optional(),
+  retainStorageExporterOnPlatform: z.boolean().optional(),
   bridge: z.any().optional(),
   spanOutputProcessors: z.array(z.any()).optional(),
   includeInternalSpans: z.boolean().optional(),

@@ -1,14 +1,16 @@
 import type { ArrayElementWrapperProps } from '@autoform/react';
-import { Check, Trash2 } from 'lucide-react';
 import { useContext, useRef } from 'react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { ArrayAddButtonContext, FieldPathContext, FormReadOnlyContext } from '../field-context';
 import { useSectionDisclosure } from '../use-section-disclosure';
 import { isPlainObject } from '../utils';
 import { Button } from '@/ds/components/Button';
+import { CardInset } from '@/ds/components/Card';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/ds/components/Collapsible';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Txt } from '@/ds/components/Txt';
+import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
+import { TrashIcon } from '@/ds/icons/TrashIcon';
 
 const HUMAN_SUMMARY_KEYS = ['title', 'name', 'label'];
 
@@ -35,18 +37,16 @@ export function ArrayElementWrapper({ children, onRemove, index }: ArrayElementW
   const itemLabel = `Item ${index + 1}${summary ? `: ${summary}` : ''}`;
 
   return (
-    <Collapsible
-      open={expanded}
-      onOpenChange={setExpanded}
-      className="overflow-hidden rounded-lg border border-border bg-background motion-reduce:[&_[data-slot=collapsible-content]]:transition-none motion-reduce:[&_svg]:transition-none"
-    >
+    <Collapsible open={expanded} onOpenChange={setExpanded} render={<CardInset flush />}>
       <div className="flex min-w-0 items-center gap-1 pr-1">
         <CollapsibleTrigger
           ref={triggerRef}
           aria-label={invalid ? `${itemLabel}, Needs input` : itemLabel}
-          className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-left text-caption focus-visible:-outline-offset-1"
+          variant="caption"
+          inset="sm"
+          className="min-h-11 min-w-0 flex-1"
         >
-          <DisclosureChevron direction="right" className="size-3.5 text-muted-foreground" />
+          <DisclosureChevron direction="right" tone="muted" className="size-3.5" />
           <span className="shrink-0 text-muted-foreground">Item {index + 1}</span>
           {summary && (
             <span className="truncate text-foreground" title={summary}>
@@ -54,7 +54,7 @@ export function ArrayElementWrapper({ children, onRemove, index }: ArrayElementW
             </span>
           )}
           {invalid && (
-            <Txt as="span" variant="meta" className="ml-auto shrink-0 text-destructive-foreground">
+            <Txt as="span" variant="meta" tone="destructive" className="ml-auto shrink-0">
               Needs input
             </Txt>
           )}
@@ -71,28 +71,30 @@ export function ArrayElementWrapper({ children, onRemove, index }: ArrayElementW
               addButtonRef?.current?.focus();
             }}
           >
-            <Trash2 />
+            <TrashIcon />
           </Button>
         )}
       </div>
-      <CollapsibleContent keepMounted className="border-t border-border p-3">
-        {children}
-        {!readOnly && (
-          <div className="flex justify-end pt-2">
-            <Button
-              type="button"
-              className="min-h-11"
-              aria-label={`Done editing item ${index + 1}`}
-              onClick={() => {
-                setExpanded(false);
-                triggerRef.current?.focus();
-              }}
-              icon={<Check />}
-            >
-              Done
-            </Button>
-          </div>
-        )}
+      <CollapsibleContent keepMounted divided>
+        <div className="p-3">
+          {children}
+          {!readOnly && (
+            <div className="flex justify-end pt-2">
+              <Button
+                type="button"
+                className="min-h-11"
+                aria-label={`Done editing item ${index + 1}`}
+                onClick={() => {
+                  setExpanded(false);
+                  triggerRef.current?.focus();
+                }}
+                icon={<IconCheckmark2Medium />}
+              >
+                Done
+              </Button>
+            </div>
+          )}
+        </div>
       </CollapsibleContent>
     </Collapsible>
   );

@@ -32,7 +32,7 @@ Arthur Engine associates traces with tasks in two ways:
 - **By service name**: Set `serviceName` in the observability config. Arthur Engine automatically routes traces to the task matching that name, creating it if needed.
 - **By task ID**: Pass a pre-existing `taskId` to the exporter to send traces to a specific task directly.
 
-If both are provided, `taskId` takes precedence.
+If both are provided, Arthur Engine routes traces by `serviceName` and ignores `taskId`.
 
 ### Environment variables
 
@@ -45,7 +45,7 @@ ARTHUR_BASE_URL=http://localhost:3030
 ARTHUR_TASK_ID=your-task-id
 ```
 
-### Zero-Config Setup
+### Zero-config setup
 
 With environment variables set, use the exporter with no configuration:
 
@@ -66,7 +66,7 @@ export const mastra = new Mastra({
 })
 ```
 
-### Explicit Configuration
+### Explicit configuration
 
 You can also pass credentials directly (takes precedence over environment variables):
 
@@ -95,7 +95,7 @@ export const mastra = new Mastra({
 
 ## Configuration options
 
-### Complete Configuration
+### Complete configuration
 
 ```typescript
 new ArthurExporter({

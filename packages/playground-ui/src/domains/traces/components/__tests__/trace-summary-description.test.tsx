@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, assert, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { TraceSummaryDescription } from '../trace-summary-description';
 
 afterEach(cleanup);
@@ -41,28 +41,32 @@ describe('TraceSummaryDescription', () => {
     ['Success', rootSpan],
     ['Running', { ...rootSpan, endedAt: null }],
     ['Error', { ...rootSpan, error: { message: 'boom' } }],
+    // A run its runtime stopped ends without an error; its recorded outcome says how it ended. (OBS-974)
+    ['Blocked', { ...rootSpan, outcome: 'blocked', stopReason: 'guardrail' }],
+    ['Limit', { ...rootSpan, outcome: 'limit', stopReason: 'max_steps' }],
+    // An outcome it does not know reads as recorded, even one named like an object key.
+    ['__proto__', { ...rootSpan, outcome: '__proto__' }],
+    ['toString', { ...rootSpan, outcome: 'toString' }],
   ])('shows the trace as %s', (label, span) => {
     render(<TraceSummaryDescription rootSpan={span} />);
 
     expect(screen.getByLabelText('Trace status').textContent).toBe(label);
   });
 
-  it('links the entity name when a href is provided', () => {
-    render(
-      <TraceSummaryDescription
-        rootSpan={rootSpan}
-        entityHref="/agents/weather-agent/chat/new"
-        LinkComponent={props => <a {...props} />}
-      />,
-    );
+  it('opens the entity through onOpenEntity', () => {
+    const onOpenEntity = vi.fn();
+    render(<TraceSummaryDescription rootSpan={rootSpan} onOpenEntity={onOpenEntity} />);
 
-    const link = screen.getByRole('link', { name: /Weather Agent/ });
-    expect(link.getAttribute('href')).toBe('/agents/weather-agent/chat/new');
+    fireEvent.click(screen.getByRole('button', { name: /Weather Agent/ }));
+
+    expect(onOpenEntity).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('link')).toBeNull();
   });
 
-  it('renders the entity name as plain text without a href', () => {
+  it('renders the entity name as plain text without onOpenEntity', () => {
     render(<TraceSummaryDescription rootSpan={rootSpan} />);
 
+    expect(screen.queryByRole('button', { name: /Weather Agent/ })).toBeNull();
     expect(screen.queryByRole('link')).toBeNull();
   });
 

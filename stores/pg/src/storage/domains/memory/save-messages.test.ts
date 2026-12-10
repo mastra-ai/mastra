@@ -1,3 +1,4 @@
+import { ErrorCategory, MastraError } from '@mastra/core/error';
 import type { MastraDBMessage } from '@mastra/core/memory';
 import type { QueryResult } from 'pg';
 import { describe, expect, it } from 'vitest';
@@ -27,7 +28,12 @@ class RecordingTxClient implements TxClient {
     throw new Error('not implemented');
   }
 
-  async manyOrNone<T = any>(): Promise<T[]> {
+  async manyOrNone<T = any>(query: string, values?: QueryValues): Promise<T[]> {
+    // The thread lock: every thread asked for exists.
+    if (query.includes('FOR NO KEY UPDATE') && Array.isArray(values)) {
+      this.queries.push({ query, values });
+      return (values[0] as string[]).map(id => ({ id })) as T[];
+    }
     return this.sourceMessages as T[];
   }
 
@@ -73,7 +79,15 @@ class RecordingDbClient extends RecordingDbClientBase {
     return null;
   }
 
-  override async oneOrNone<T = any>(_query: string, values?: QueryValues): Promise<T | null> {
+  saveThreadResult?: Record<string, unknown> | null;
+
+  override async oneOrNone<T = any>(query: string, values?: QueryValues): Promise<T | null> {
+    if (query.includes('INSERT INTO') && Array.isArray(values)) {
+      this.queries.push({ query, values });
+      if (this.saveThreadResult !== undefined) return this.saveThreadResult as T | null;
+      const [id, resourceId, title, metadata, createdAt, createdAtZ, updatedAt, updatedAtZ] = values;
+      return { id, resourceId, title, metadata, createdAt, createdAtZ, updatedAt, updatedAtZ } as T;
+    }
     const id = Array.isArray(values) ? values[0] : undefined;
     return id ? ((this.threads.get(String(id)) as T | undefined) ?? null) : null;
   }
@@ -110,7 +124,7 @@ describe('MemoryPG.saveMessages', () => {
 
     await memory.saveMessages({ messages: [createMessage({ id: 'message-1', createdAt })] });
 
-    const [insertQuery, threadUpdateQuery] = client.txClient.queries;
+    const [, insertQuery, threadUpdateQuery] = client.txClient.queries;
     expect(insertQuery!.values![3]).toBe(createdAt.toISOString());
     expect(insertQuery!.values![4]).toBe(createdAt.toISOString());
     expect(threadUpdateQuery!.values![0]).toMatch(/Z$/);
@@ -129,8 +143,8 @@ describe('MemoryPG.saveMessages', () => {
       ],
     });
 
-    expect(client.txClient.queries).toHaveLength(2);
-    const [insertQuery, threadUpdateQuery] = client.txClient.queries;
+    expect(client.txClient.queries).toHaveLength(3);
+    const [, insertQuery, threadUpdateQuery] = client.txClient.queries;
     expect(insertQuery!.query).toContain(
       'VALUES ($1, $2, $3, $4, $5, $6, $7, $8), ($9, $10, $11, $12, $13, $14, $15, $16), ($17, $18, $19, $20, $21, $22, $23, $24)',
     );
@@ -151,7 +165,7 @@ describe('MemoryPG.saveMessages', () => {
       ],
     });
 
-    const [insertQuery] = client.txClient.queries;
+    const [, insertQuery] = client.txClient.queries;
     expect(insertQuery!.query).toContain('VALUES ($1, $2, $3, $4, $5, $6, $7, $8)');
     expect(insertQuery!.query).not.toContain('$9');
     expect(insertQuery!.values).toHaveLength(8);
@@ -167,8 +181,8 @@ describe('MemoryPG.saveMessages', () => {
 
     await memory.saveMessages({ messages });
 
-    expect(client.txClient.queries).toHaveLength(3);
-    const [firstInsertQuery, secondInsertQuery, threadUpdateQuery] = client.txClient.queries;
+    expect(client.txClient.queries).toHaveLength(4);
+    const [, firstInsertQuery, secondInsertQuery, threadUpdateQuery] = client.txClient.queries;
     expect(firstInsertQuery!.query).toContain('INSERT INTO "public"."mastra_messages"');
     expect(firstInsertQuery!.values).toHaveLength(65528);
     expect(secondInsertQuery!.query).toContain('INSERT INTO "public"."mastra_messages"');
@@ -250,8 +264,11 @@ describe('MemoryPG.saveMessages', () => {
       ],
     });
 
-    expect(client.txClient.queries).toHaveLength(3);
-    const [insertQuery, firstThreadUpdate, secondThreadUpdate] = client.txClient.queries;
+    expect(client.txClient.queries).toHaveLength(4);
+    const [threadLock, insertQuery, firstThreadUpdate, secondThreadUpdate] = client.txClient.queries;
+    // Every touched thread is locked, in one statement, before any message row.
+    expect(threadLock!.query).toContain('FOR NO KEY UPDATE');
+    expect(threadLock!.values).toEqual([['thread-1', 'thread-2']]);
     expect(insertQuery!.query).toContain('INSERT INTO "public"."mastra_messages"');
     expect(firstThreadUpdate!.values![2]).toBe('thread-1');
     expect(secondThreadUpdate!.values![2]).toBe('thread-2');
@@ -329,6 +346,97 @@ describe('MemoryPG.saveThread', () => {
     expect(saved.metadata).toEqual({ text: 'ab', path: String.raw`literal\u0000` });
     expect(JSON.parse(client.queries[0]!.values![3] as string)).toEqual(saved.metadata);
   });
+
+  it('keeps resourceId and createdAt out of the conflict update and guards on the stored owner', async () => {
+    const client = new RecordingDbClient();
+    const memory = new MemoryPG({ client });
+    const now = new Date();
+
+    await memory.saveThread({
+      thread: { id: 'thread-1', resourceId: 'resource-1', title: 'T', metadata: {}, createdAt: now, updatedAt: now },
+    });
+
+    const query = client.queries[0]!.query;
+    const setClause = query.slice(query.indexOf('DO UPDATE SET'), query.indexOf('WHERE'));
+    expect(setClause).not.toContain('"resourceId"');
+    expect(setClause).not.toContain('"createdAt"');
+    expect(setClause).not.toContain('"createdAtZ"');
+    expect(setClause).toContain('"updatedAt" = EXCLUDED."updatedAt"');
+    expect(query).toContain('WHERE t."resourceId" = EXCLUDED."resourceId"');
+    expect(query).toContain('RETURNING *');
+  });
+
+  it('returns the stored createdAt instead of the input createdAt on a re-save', async () => {
+    const client = new RecordingDbClient();
+    const storedCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+    const updatedAt = new Date('2026-02-01T00:00:00.000Z');
+    client.saveThreadResult = {
+      id: 'thread-1',
+      resourceId: 'resource-1',
+      title: 'Renamed',
+      metadata: '{"k":"v"}',
+      createdAt: storedCreatedAt,
+      createdAtZ: storedCreatedAt,
+      updatedAt,
+      updatedAtZ: updatedAt,
+    };
+    const memory = new MemoryPG({ client });
+
+    const saved = await memory.saveThread({
+      thread: {
+        id: 'thread-1',
+        resourceId: 'resource-1',
+        title: 'Renamed',
+        metadata: { k: 'v' },
+        createdAt: new Date('2030-01-01T00:00:00.000Z'),
+        updatedAt,
+      },
+    });
+
+    expect(saved).toEqual({
+      id: 'thread-1',
+      resourceId: 'resource-1',
+      title: 'Renamed',
+      metadata: { k: 'v' },
+      createdAt: storedCreatedAt,
+      updatedAt,
+    });
+  });
+
+  it('returns undefined metadata when the thread has none', async () => {
+    const client = new RecordingDbClient();
+    const memory = new MemoryPG({ client });
+
+    const saved = await memory.saveThread({
+      thread: {
+        id: 'thread-1',
+        resourceId: 'resource-1',
+        title: 'No metadata',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    });
+
+    expect(saved.metadata).toBeUndefined();
+  });
+
+  it('refuses to move an existing thread to another resource', async () => {
+    const client = new RecordingDbClient();
+    client.saveThreadResult = null;
+    const memory = new MemoryPG({ client });
+    const now = new Date();
+
+    const error = await memory
+      .saveThread({
+        thread: { id: 'thread-1', resourceId: 'resource-2', title: 'T', metadata: {}, createdAt: now, updatedAt: now },
+      })
+      .catch(e => e);
+
+    expect(error).toBeInstanceOf(MastraError);
+    expect(error.id).toBe('MASTRA_STORAGE_PG_SAVE_THREAD_RESOURCE_ID_MISMATCH');
+    expect(error.category).toBe(ErrorCategory.USER);
+    expect(error.message).toContain('updateThreadResourceId');
+  });
 });
 
 describe('MemoryPG.saveResource', () => {
@@ -371,8 +479,14 @@ describe('MemoryPG.copyThread', () => {
     expect(messageInsert.query).toContain('mastra_messages');
     // INSERT … SELECT carries createdAt/createdAtZ (and content) verbatim from the source row.
     expect(messageInsert.query).toMatch(/INSERT INTO [\s\S]*SELECT \$1, \$2, content, "createdAt", "createdAtZ"/);
-    // Only ids and the target resource are bound; no timestamps or content cross into JS.
-    expect(messageInsert.values).toEqual([result.messageIdMap!['message-1'], 'thread-2', 'resource-1', 'message-1']);
+    // Only ids, the target resource and the source thread are bound; no timestamps or content cross into JS.
+    expect(messageInsert.values).toEqual([
+      result.messageIdMap!['message-1'],
+      'thread-2',
+      'resource-1',
+      'message-1',
+      'thread-1',
+    ]);
     expect(messageInsert.values!.some(v => v instanceof Date || (typeof v === 'string' && v.includes('T')))).toBe(
       false,
     );

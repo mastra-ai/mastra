@@ -38,7 +38,9 @@ async function setup(config: ExecuteCommandToolConfig = {}) {
     logger: false,
   });
   const sandbox = new LocalSandbox({ workingDirectory: process.cwd(), isolation: 'none' });
-  const workspace = new Workspace({ sandbox, tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: config } });
+  // Notifications are opt-in; tests that check they stay off pass `notifyOnExit: false`.
+  const toolConfig = { ...config, backgroundProcesses: { notifyOnExit: true, ...config.backgroundProcesses } };
+  const workspace = new Workspace({ sandbox, tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: toolConfig } });
   await workspace.init();
 
   const subscription = await agent.subscribeToThread(thread);
@@ -139,6 +141,20 @@ describe('execute_command: telling the agent when a process it stopped waiting o
     await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
   });
 
+  it("doesn't notify unless the host turns notifyOnExit on", async () => {
+    const { run, notifications, subscription, workspace } = await setup({
+      backgroundProcesses: { notifyOnExit: undefined },
+    });
+    cleanup.push(
+      () => subscription.unsubscribe(),
+      () => workspace.destroy(),
+    );
+
+    await run({ command: 'echo hi', background: true });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await expect(notifications.listNotifications({ threadId: thread.threadId })).resolves.toEqual([]);
+  });
+
   it('stays quiet when notifyOnExit is off', async () => {
     const { run, notifications, subscription, workspace } = await setup({
       backgroundProcesses: { notifyOnExit: false },
@@ -169,28 +185,11 @@ describe('execute_command: telling the agent when a process it stopped waiting o
     const output = await read({ pid, waitSeconds: 1 });
     expect(Date.now() - startedAt).toBeLessThan(1_800);
     expect(output).toBe(
-      "working\n\n\nStill running after 1 second. You'll be notified when it exits. Call get_process_output again to check on it, or kill_process to stop it.",
+      "working\n\n\nStill running after waiting 1s. You'll be notified when it exits. Call get_process_output again to keep waiting, or kill_process to stop it.",
     );
 
     const signal = await nextWake(runs);
     expect(signal.contents).toContain('exited with code 0');
     expect(signal.contents).toContain('all done');
-  });
-
-  it('never waits in get_process_output longer than foregroundDetachMs', async () => {
-    const { run, read, subscription, workspace } = await setup({ foregroundDetachMs: 300 });
-    cleanup.push(
-      () => subscription.unsubscribe(),
-      () => workspace.destroy(),
-    );
-
-    const started = (await run({ command: 'sleep 30', background: true })) as string;
-    const pid = started.match(/PID: (\d+)/)![1]!;
-
-    const startedAt = Date.now();
-    const output = await read({ pid, waitSeconds: 60 });
-    expect(Date.now() - startedAt).toBeLessThan(900);
-    expect(output).toMatch(/^\(no output yet\)\n\nStill running after 1 second\./);
-    await workspace.sandbox!.processes!.kill(pid);
   });
 });

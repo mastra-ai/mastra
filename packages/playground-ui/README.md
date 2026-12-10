@@ -10,7 +10,7 @@ npm install @mastra/playground-ui
 
 ## Usage
 
-Import the package styles once in your React application.
+In an app that doesn't run Tailwind, import the compiled styles once.
 
 ```tsx
 import '@mastra/playground-ui/style.css';
@@ -21,12 +21,24 @@ export function SaveButton() {
 }
 ```
 
-With a Tailwind build of your own, compile one sheet instead of `style.css`: import the components' stylesheet uncompiled, and `sources.css` so Tailwind emits the classes the compiled components use.
+### With a Tailwind build of your own
+
+An app that runs Tailwind v4 (4.3 or later) must not import `style.css`. Compile one sheet instead: import the components' stylesheet uncompiled, and `sources.css` so Tailwind emits the classes the compiled components use.
 
 ```css
 @import 'tailwindcss';
 @import '@mastra/playground-ui/components.css';
 @import '@mastra/playground-ui/sources.css';
+```
+
+`style.css` holds its own compiled utilities. Loaded next to the app's Tailwind output, every utility the two sheets share is declared twice, and the later copy can override a responsive variant, so a base class such as `flex-col` beats `md:flex-row`. Tailwind's guidance for component libraries is the same: put `@source` in the library's CSS and let the app `@import` it into its own build ([tailwindlabs/tailwindcss#18587](https://github.com/tailwindlabs/tailwindcss/discussions/18587)).
+
+### Fonts
+
+To use Mastra's product fonts, Mona Sans for text and Commit Mono for code, add `fonts.css`. The font files ship inside the package as woff2, split by script so a page only downloads the characters it renders, and the stylesheet points the font tokens at them. Without it, text uses the system font stacks.
+
+```css
+@import '@mastra/playground-ui/fonts.css';
 ```
 
 ### Metadata
@@ -91,6 +103,106 @@ Use `variant="subtle"` for a persistent neutral fill, such as a selected view. I
   My PRs
 </Button>
 ```
+
+### Loading buttons
+
+Pass `loading` to the button whose action is in progress: it shows the spinner, keeps the button's size and blocks clicks. Don't put a `Spinner` or a spinning icon in a button yourself: the `playground-ui/button-loading` lint rule reports it.
+
+```tsx
+<Button variant="primary" icon={<IconPlusMedium />} loading={createProject.isPending} onClick={create}>
+  Create project
+</Button>
+```
+
+- The loader takes the place of the button's icon (`icon`, else `iconEnd`, else the glyph of an icon-only button), so the button keeps its size. A button without an icon gets the loader on the left. Pass the icon through `icon`, not as a child, or it stays beside the loader.
+- The label stays: "Create project", not "Creating project…". The person sees which action is running, and the button's name doesn't change under a screen reader.
+- Clicks and submits do nothing, and the button keeps focus (`aria-disabled` and `aria-busy` instead of `disabled`). `disabled` only needs the other reasons the button can't be used.
+- The button keeps its own colours and the loader takes the icon's: loading isn't the disabled look, which is too faint to read in a light theme.
+- The loader appears after 150ms, so an action that finishes sooner changes nothing on screen.
+- Other buttons that must wait (Cancel, the second action) are `disabled`, not `loading`.
+- In a `Dialog` with `pending`, `DialogAction` is loading on its own. With two actions, pass `loading` to each. `AlertDialog.Action` closes the dialog when clicked; to keep it open while loading, use `Dialog` with `pending`.
+
+### Central Icons
+
+Interface icons come from [Central Icons](https://iconists.co/central), in one style: round, outlined, 2px corners, 2px stroke (`@central-icons-react/round-outlined-radius-2-stroke-2`). Use them for every interface icon. `lucide-react` remains only where Central has no matching glyph, such as `Unplug` or `Network`. Brand and product icons, such as `OpenAIIcon` or `AgentIcon`, stay as their own components.
+
+Each icon is its own module under `@mastra/playground-ui/icons/central/`. An icon inside a design system component, such as a button or menu item, takes its size from that component. Anywhere else, wrap it in `Icon` or give it a `size-icon-*` class. Don't set `size`, `width`, `height` or a size class on an icon: the `playground-ui/icon-size-from-parent` lint rule reports it. The **Icons** docs page in Storybook covers the sizes and the optical inset a few edge-to-edge shapes get. Icons are decorative (`aria-hidden`) unless you pass `aria-label`. Prefer labelling the button or link that contains them.
+
+```tsx
+import { Icon } from '@mastra/playground-ui/icons/Icon';
+import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMagnifyingGlass';
+
+<Icon size="sm">
+  <IconMagnifyingGlass />
+</Icon>;
+```
+
+An icon takes the color of the text around it. To set its own ink, pass `tone`: the `Txt` tones (`muted`, `faint`, `destructive`, `warning`, `success`, `info`…) or a Badge hue (`amber`, `blue`, `purple`…) that tells kinds apart, such as a folder and a script. `spin` turns an icon while something runs, and holds it still when the system asks for reduced motion. `Icon` takes the same `tone`.
+
+```tsx
+<IconLock tone="muted" />
+<IconLoadingCircle spin />
+```
+
+The **Icons/All Icons** Storybook story shows every icon available.
+
+#### Adding an icon
+
+The icons are committed to this package, so installing and building need no license key. Adding one requires Mastra's Central Icons license key, from the `CENTRAL MASTRA` item in 1Password.
+
+1. Find the name in Central's [icon list](https://iconists.co/central) or in the Central Figma library, for example `IconArrowRight`.
+2. From `packages/playground-ui`, run the generator with the key and the names to add:
+
+   ```bash
+   CENTRAL_LICENSE_KEY=<key> pnpm icons:central IconArrowRight IconCalendar
+   ```
+
+   It checks the key with Central, installs the pinned package in a temporary directory, writes one TSX module per icon to `src/ds/icons/central/`, and adds the names to `central-icons.json`. Running it with no names regenerates the current set, for example after raising `version` in `central-icons.json`.
+
+3. Commit `src/ds/icons/central/`. Don't edit the generated files by hand.
+
+Only add icons from this one style, and only icons a screen uses. The license covers icons inside Mastra's products. It doesn't cover the complete library, or offering the icons on their own as an icon set or download. See [CENTRAL-ICONS-LICENSE.md](./CENTRAL-ICONS-LICENSE.md). Never commit the license key.
+
+### Icon picker
+
+`IconPicker` lets a user give an entity an icon and a color. The host stores the value as plain JSON, two slugs such as `{ "name": "rocket", "color": "orange" }`, never a component name or a CSS color.
+
+Parse the stored value on read, draw it with `IconTile`, and place `IconPicker` where the user edits it:
+
+```tsx
+import {
+  IconPicker,
+  IconPickerColors,
+  IconPickerContent,
+  IconPickerGrid,
+  IconPickerHeader,
+  IconPickerSearch,
+  IconPickerTrigger,
+  IconTile,
+  parseIconAppearance,
+} from '@mastra/playground-ui/components/IconPicker';
+
+const icon = parseIconAppearance(board.icon);
+
+<IconTile appearance={icon} fallback={<IconKanbanView />} />;
+
+<IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })} fallback={<IconKanbanView />}>
+  <IconPickerTrigger label="Board icon" />
+  <IconPickerContent>
+    <IconPickerHeader>
+      <IconPickerSearch />
+      <IconPickerColors />
+    </IconPickerHeader>
+    <IconPickerGrid />
+  </IconPickerContent>
+</IconPicker>;
+```
+
+The grid's first cell is the host's `fallback`, drawn in a dashed slot. Picking it sends `undefined`, so the entity goes back to the host default.
+
+`parseIconAppearance` never throws. A name this build doesn't know returns `undefined`, so the host's `fallback` draws. A color it doesn't know becomes `neutral`. On the server, check only the shape (two short kebab-case strings), so a newer UI's icons are never rejected by an older server. `iconAppearanceSchema` is the strict version, for forms.
+
+Names are permanent: never remove or rename one, because stored data points at it. To change a glyph, point the existing name at the new one in `icon-catalog.ts`. A test fails if a shipped name disappears. The **Design System/Elements/IconPicker** and **IconTile** Storybook stories show every icon and color.
 
 ### Tool icons
 
@@ -299,26 +411,28 @@ Semantic values follow the existing `html.light` mode; dark mode is the default.
 
 #### Surfaces
 
-| Token          | Utility         | Used for                                                                            |
-| -------------- | --------------- | ----------------------------------------------------------------------------------- |
-| `--background` | `bg-background` | The page canvas                                                                     |
-| `--sidebar`    | `bg-sidebar`    | App chrome, one step behind the canvas                                              |
-| `--card`       | `bg-card`       | Cards, panels, settings sections                                                    |
-| `--popover`    | `bg-popover`    | Menus, dropdowns, tooltips                                                          |
-| `--dialog`     | `bg-dialog`     | Dialogs, drawers, alert dialogs. Off-white in light mode so fields inside stand out |
-| `--muted`      | `bg-muted`      | A quiet region inside a container                                                   |
+| Token          | Utility         | Used for                                      |
+| -------------- | --------------- | --------------------------------------------- |
+| `--background` | `bg-background` | The page canvas                               |
+| `--sidebar`    | `bg-sidebar`    | App chrome, one step behind the canvas        |
+| `--card`       | `bg-card`       | Cards, panels, settings sections              |
+| `--popover`    | `bg-popover`    | Menus, dropdowns, tooltips                    |
+| `--dialog`     | `bg-dialog`     | Dialogs, drawers, alert dialogs               |
+| `--nested`     | `bg-nested`     | A box inside a card or dialog, with no border |
+| `--muted`      | `bg-muted`      | A quiet region inside a container             |
 
 #### Fields
 
-Text fields, textareas, input groups, and the default Select, Combobox, and DateTimePicker triggers read their fill and outline from these tokens. You don't set them at the call site: cards, overlays, and dialogs set them for every field inside, so a field is never darker than the surface it sits on.
+Text fields, textareas, input groups, and the default Select, Combobox, and DateTimePicker triggers read their fill and outline from these tokens. You don't set them at the call site: the page, cards, overlays, dialogs, and boxes painted with `bg-card` set them for every field inside, so the same field is the card color on the page and a light tint inside a card.
 
-| Token                | Utility             | Used for                                                                                 |
-| -------------------- | ------------------- | ---------------------------------------------------------------------------------------- |
-| `--field`            | `bg-field`          | Field fill. `--card` on the page, `--field-on-surface` inside a card, overlay, or dialog |
-| `--field-on-surface` | none                | Field fill inside a surface: one step lighter in dark mode, white in light mode          |
-| `--field-disabled`   | `bg-field-disabled` | Disabled field fill                                                                      |
-| `--field-rim`        | none                | Resting outline. Stronger inside white surfaces in light mode                            |
-| `--field-rim-focus`  | none                | Focus outline                                                                            |
+| Token                           | Utility             | Used for                                                                                                                           |
+| ------------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `--field`                       | `bg-field`          | Field fill. `--card` on the page, `--field-on-surface` inside a card, overlay, or dialog, `--field-on-nested` on a `bg-nested` box |
+| `--field-on-surface`            | none                | Field fill inside a surface: a light tint of the card                                                                              |
+| `--field-hover`, `--field-open` | none                | Tint of a field while hovered, and while its menu is open                                                                          |
+| `--field-disabled`              | `bg-field-disabled` | Disabled field fill                                                                                                                |
+| `--field-rim`                   | none                | Resting outline                                                                                                                    |
+| `--field-rim-focus`             | none                | Focus outline                                                                                                                      |
 
 A field in an error state sets `--field-rim` and `--field-rim-focus` to `--destructive-indicator`, so the red outline shows on every surface and stays red while focused.
 
@@ -372,7 +486,7 @@ Opacity is allowed only through design-system tokens, for layers whose job is to
 - Scrims and overlays: `scrim`.
 - Badge fills: `badge-{hue}-strong` and `badge-{hue}-subtle`, so a badge tints with the card or row it sits on.
 - Neutral hairlines: the `border` ladder, `surface-rim`, field/inset rims, and `gray-alpha-*`.
-- Effects that fade, glow, or animate inside a design-system component, such as the Composer ring and the sidebar meter bloom.
+- Effects that fade, glow, or animate inside a design-system component, such as the Composer ring.
 
 Product code does not add opacity modifiers (`bg-green-500/20`) or `color-mix()` to chromatic colors, and does not write literal colors (`#hex`, `rgb()`, `oklch()`) outside the theme. Masks, brand marks, and screens that render before the theme loads are the exceptions.
 
@@ -380,20 +494,22 @@ Product code does not add opacity modifiers (`bg-green-500/20`) or `color-mix()`
 
 Choose a role at its authored opacity. Avoid extra modifiers such as `border-border/50` or `border-border-strong/40`. Existing roles cover the following uses without adding a new token value:
 
-| Role                | Token / utility                                              | Use                                                                     |
-| ------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------- |
-| Surface edge        | `--surface-rim` / `border-surface-rim`                       | App frame, panel and card edges; frame headers that meet them           |
-| Content divider     | `--border` / `border-border`                                 | Internal separators and filled control edges                            |
-| Outlined control    | `--border-strong` / `border-border-strong`                   | Transparent controls at rest                                            |
-| Hover / focus       | `--border-hover`, `--border-focus`                           | Interactive control states                                              |
-| Field edge          | `--field-rim`, `--field-rim-on-surface`, `--field-rim-focus` | Field recipes resolve the edge for their parent surface and focus state |
-| Badge / avatar trim | `--inset-highlight`, `--inset-rim`                           | `shadow-inset` combines a top highlight and rim                         |
+| Role                | Token / utility                            | Use                                                            |
+| ------------------- | ------------------------------------------ | -------------------------------------------------------------- |
+| Surface edge        | `--surface-rim` / `border-surface-rim`     | App frame, panel and card edges; frame headers that meet them  |
+| Row divider         | `--separator` / `border-separator`         | Lines between rows of a card, list or settings group           |
+| Content divider     | `--border` / `border-border`               | Internal separators and filled control edges                   |
+| Outlined control    | `--border-strong` / `border-border-strong` | Transparent controls at rest                                   |
+| Hover / focus       | `--border-hover`, `--border-focus`         | Interactive control states                                     |
+| Field edge          | `--field-rim`, `--field-rim-focus`         | `shadow-input` draws the field edge and repaints it on focus   |
+| Overlay edge        | `--overlay-rim`                            | `shadow-overlay` draws the edge of menus, popovers and dialogs |
+| Badge / avatar trim | `--inset-rim`                              | `shadow-inset` draws a 1px rim                                 |
 
-`border-surface-rim` is an inline Tailwind alias of the existing `--surface-rim`, also exported in `BorderColors`. It resolves local overrides on the styled element. `shadow-rim` draws this same color inside the box; `shadow-raised` and `shadow-overlay` combine it with a lip and drop shadows. Do not add a border on an edge those recipes already draw. `MainCard` reserves 1px for its inset rim so child dividers cannot overlap it.
+`border-surface-rim` is an inline Tailwind alias of the existing `--surface-rim`, also exported in `BorderColors`. It resolves local overrides on the styled element. `shadow-rim` draws this same color inside the box, and `shadow-raised` adds a drop shadow to it. `shadow-overlay` combines `--overlay-rim` with a larger drop shadow. None of them draw a top highlight. Do not add a border on an edge those recipes already draw. `MainCard` reserves 1px for its inset rim so child dividers cannot overlap it.
 
 `Header` is a layout primitive: every instance uses `border-surface-rim`, matching the surrounding frame or panel. Call sites do not choose a tone. `border={false}` hides the edge. Internal content separators use `border-border` directly or a separator component.
 
-Storybook's Foundations/Surface renders border tokens as isolated 1px edges on named backgrounds, with composed surfaces labeled separately. Foundations/Elevation shows the full recipes and each inset edge separately. Switch themes to inspect the actual token values in context; no extra opacity is applied to these previews.
+Storybook's Design System/Foundations/Surface renders border tokens as isolated 1px edges on named backgrounds, with composed surfaces labeled separately. Design System/Foundations/Elevation shows the full recipes and each inset edge separately. Switch themes to inspect the actual token values in context; no extra opacity is applied to these previews.
 
 To migrate removed tokens:
 
@@ -414,6 +530,8 @@ To migrate removed tokens:
 | `--ring`, `ring-ring`                                 | `--border-focus`, `ring-border-focus`             |
 | `--shadow-focus-ring`, `--focus-halo`                 | none; focus has no halo                           |
 | `--surface-rim-focus`, `--field-rim-focus-on-surface` | `--border-focus`                                  |
+| `--field-rim-on-surface`                              | `--field-rim`                                     |
+| `--elevation-lip`, `--inset-highlight`                | none; surfaces have no top highlight              |
 | `focusRing.visible` and siblings                      | `focusRing`, or `focusRingInset` in clipped rows  |
 
 Keyboard focus is a 1px `--border-focus` outline on `:focus-visible`, and the base layer draws it on any focusable element that does not style its own. `focusRing` from `primitives/transitions` applies it explicitly, `focusRingInset` draws it inside a full-bleed row whose edge is clipped, and `focusRingOffset` sets it 2px out on checkboxes, radios, switches, and filled `primary` and `destructive` buttons, where a flush line vanishes into the fill. It is an outline, not a `ring-*`, because a ring rewrites `box-shadow` and would erase a raised surface's rim. Fields, buttons, and clickable cards show focus on that rim instead: `surfaceRimFocus` from `primitives/form-element` repaints it to `--border-focus`, the same colour and weight, and the surface keeps its elevation.
@@ -424,21 +542,34 @@ Keyboard focus is a 1px `--border-focus` outline on `:focus-visible`, and the ba
 <SankeyChart getNodeColor={() => 'var(--span-agent)'} getLinkColor={() => 'var(--chart-blue)'} />
 ```
 
-Foundations/Color has one story each for monochrome and chromatic ramps, semantic roles, products, charts, span types, and brand colors. Badge and avatar examples live in Elements/Products; the semantic Sankey example lives in Metrics/SankeyChart.
+Design System/Foundations/Color has one story each for monochrome and chromatic ramps, semantic roles, products, charts, span types, and brand colors. Badge and avatar examples live in Design System/Elements/Products; the semantic Sankey example lives in Metrics/SankeyChart.
 
 ### Typography
 
 Text uses roles, not sizes. A role such as `body-sm` or `caption` sets size, line height, weight, and tracking together. Render text with `Txt`, or use the matching `text-<role>` utility inside a component's own markup.
 
-Shared components own their typography. Use their existing size and semantic variant APIs, and let compound slots style direct children through inheritance. Use `Txt` for text that the call site owns. Do not add a generic text-role prop or wrap arbitrary children just to migrate a CSS class. A specialized surface can use the existing `className` escape hatch with a DS role when the component's defaults do not fit.
+Roles use two weights. Regular (`--font-weight-normal`, 465) is for anything read: `body`, `body-sm`, `caption`, `lead`, and `menu`. Strong (`--font-weight-medium`, 515) is for anything that labels or heads something: `label`, `column`, `eyebrow`, `meta`, and every heading role. Text without a role inherits regular. `font-normal` and `font-medium` resolve to the same two weights, so inline emphasis such as a highlighted name in a sentence stays on the scale. Before adding `font-medium` to a role, check whether another role already pairs that size with the strong weight: `text-body font-medium` is `subheading`, and `text-body-sm font-medium` is `label`.
 
-Floating menu rows, values, and search fields use `menu`: 13px text at weight 450 with a 20px line height and −0.01em tracking. DropdownMenu, ContextMenu, Select, and Combobox share this role; their triggers keep the button label role. Labels use the muted foreground tone, with lighter icons. Hover, keyboard highlight, and open submenus increase the contrast of both labels and icons together.
+Shared components own their typography. Use their existing size and semantic variant APIs, and let compound slots style direct children through inheritance. Use `Txt` for text that the call site owns. Do not add a generic text-role prop or wrap arbitrary children just to migrate a CSS class. When a component's defaults do not fit, add a prop or variant to the component: a call site's `className` only places it (see [Lint rules](#lint-rules)).
+
+Floating menu rows, values, and search fields use `menu`: 13px text at the regular weight with a 20px line height and −0.01em tracking. DropdownMenu, ContextMenu, Select, and Combobox share this role; their triggers keep the button label role. Labels use the muted foreground tone, with lighter icons. Hover, keyboard highlight, and open submenus increase the contrast of both labels and icons together.
 
 `hero` and `lead` share the responsive typography of welcome pages. `eyebrow` supplies the size, weight, tracking, and uppercase treatment of section labels. Use `font="display"` when the display family is needed independently of the role.
 
 `display-lg` is the 28px role for plan prices and credit balances. `display` remains 22px. Use `<Txt variant="display-lg">$250</Txt>` without size or weight overrides.
 
 `Txt` defaults to the `body` role. With `as="strong"` or `as="b"`, omitting `variant` keeps the text bold; an explicit variant uses that role's weight.
+
+`tone` sets the ink: `ink`, `muted`, `faint`, and the status inks `destructive`, `warning`, `success` and `info` for text on a plain surface. How the text fits its box is a prop too: `truncate` keeps one line and ends it with an ellipsis, `lines={2}` shows at most two lines, `wrap` sets how lines break (`pretty`, `balance`, `pre` for a log or a payload, `anywhere` for a long id, `nowrap`), `align` sets the edge, and `numeric` gives every digit the same width. `quiet` keeps text muted until it's pointed at: `quiet="self"` for the text itself, `quiet="group"` for a description that brightens with the card or row it sits in. A `Button` whose label is a changing count ("3 selected") takes `numeric` too.
+
+```tsx
+<Txt variant="body-sm" tone="destructive" lines={2}>
+  {error.message}
+</Txt>
+<Txt variant="caption" numeric align="end">
+  1,204
+</Txt>
+```
 
 `Txt` renders text elements: headings, paragraphs, inline text, labels, and timestamps. Use `Code` for preformatted code. `Txt` cannot render a button, input, link, table, list, or layout container, and has no `render` prop. Keep controls and layout on their own components and put `Txt` at the text leaf:
 
@@ -481,7 +612,7 @@ Card titles use 13px text with a 150% line height. Choose the complete role rath
 </Txt>
 ```
 
-These roles preserve the existing Factory card typography. Control labels remain `label` at 500 weight.
+These roles preserve the existing Factory card typography. Control labels remain `label` at the strong weight.
 
 #### Monospace
 
@@ -501,15 +632,15 @@ Monospace is a typeface, not another role. `font="mono"` swaps the family to `--
 | Values a user copies or compares by character      | Status text and badges that name a state  |
 |                                                    | Prose, descriptions, and empty-state copy |
 
-Time is mono: a timestamp marks a moment and a duration measures one, and both are machine values a user compares digit by digit. Other numbers (counts, costs, scores, percentages) stay in the body face; add `tabular-nums` where their digits should line up, such as table columns. Data visualization is the exception: KPI values, chart axes, and chart tooltips stay in the body face with `tabular-nums`, even for timestamps and durations, so a row of KPIs or a set of charts reads in one face.
+Time is mono: a timestamp marks a moment and a duration measures one, and both are machine values a user compares digit by digit. Other numbers (counts, costs, scores, percentages) stay in the body face; give them `numeric` (`tabular-nums`) where their digits should line up, such as table columns. Data visualization is the exception: KPI values, chart axes, and chart tooltips stay in the body face with `tabular-nums`, even for timestamps and durations, so a row of KPIs or a set of charts reads in one face.
 
 Mono pairs with the text roles: `body` for logs, `body-sm` for values in tables and fields, `caption` for secondary identifiers, and `meta` for compact values such as versions. Heading roles stay proportional.
 
-Product code never writes the `font-mono` class, and lint rejects it outside the design system. Use `Txt font="mono"` for identifiers, timestamps, and durations, `InlineCode` or `CodeBlock` for code, and `tabular-nums` for numbers. A raw `<pre>` or `<code>` element is already monospace.
+Product code never writes the `font-mono` class, and lint rejects it outside the design system. Use `Txt font="mono"` for identifiers, timestamps, and durations, `InlineCode` or `CodeBlock` for code, and `Txt numeric` for numbers. A raw `<pre>` or `<code>` element is already monospace.
 
-`--font-mono` defaults to the system monospace stack. Override it in an unlayered rule in your own CSS to use a product face, and every mono value follows.
+`--font-mono` defaults to the system monospace stack, and `fonts.css` points it at Commit Mono. To use another face, override it in an unlayered rule in your own CSS, and every mono value follows.
 
-At the same font size, a monospace face usually looks larger than the body face because its lowercase letters are taller. Set `--font-mono-size-adjust` to the body face's x-height ratio and mono text scales to match it. Measure the ratio for your body face; `0.508` is Mona Sans. Keycaps (`kbd`) keep their full size, because they are single capitals and x-height matching would only shrink them.
+At the same font size, a monospace face usually looks larger than the body face because its lowercase letters are taller. Set `--font-mono-size-adjust` to the body face's x-height ratio and mono text scales to match it. Measure the ratio for your body face; `fonts.css` sets `0.508` for Mona Sans. Keycaps (`kbd`) keep their full size, because they are single capitals and x-height matching would only shrink them.
 
 ```css
 :root {
@@ -559,30 +690,69 @@ See DataDisplay/Meter in Storybook for the billing states. Feedback/Dialog’s R
 
 ### Lint rules
 
-The package ships its design-system lint rules as an [oxlint](https://oxc.rs/docs/guide/usage/linter) JS plugin that apps on the design system can enable. Load the plugin and spread the recommended rules into your `oxlint.config.ts`:
+The package ships its design-system lint rules as an [oxlint](https://oxc.rs/docs/guide/usage/linter) JS plugin. Extend its `recommended` config in your `oxlint.config.ts`. It turns every rule on, and off in tests, so your config lists only your opt-outs:
 
 ```ts
-import { copyRuleExclusions, recommended as playgroundUiRules } from '@mastra/playground-ui/oxlint';
+import { recommended } from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 
 export default defineConfig({
-  jsPlugins: ['@mastra/playground-ui/oxlint'],
-  rules: { ...playgroundUiRules },
-  overrides: [copyRuleExclusions],
+  extends: [recommended],
+  overrides: [
+    {
+      // Hundreds of existing hits, separate cleanup.
+      files: ['src/**'],
+      rules: { 'playground-ui/text-role': 'off' },
+    },
+  ],
 });
 ```
 
-| Rule                                   | Flags                                                                                            |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `playground-ui/icon-button-size`       | A `<Button>` holding only an icon without an `icon-*` size                                       |
-| `playground-ui/text-role`              | Tailwind text sizes (`text-sm`, `text-[13px]`) instead of a text role                            |
-| `playground-ui/txt-tone`               | A `text-foreground` / `text-muted-foreground` / `text-placeholder` class on `<Txt>`              |
-| `playground-ui/font-mono`              | `font-mono` on `<Txt>`; `{ anywhere: true, allowIn: ['Input'] }` checks every class string       |
-| `playground-ui/no-barrel-imports`      | Imports, re-exports and `vi.mock()` of the package root or a `components`/`hooks`/`utils` barrel |
-| `playground-ui/no-text-separators`     | Decorative pipes, middots, bullets, spaced or double hyphens, and em dashes in authored UI copy  |
-| `playground-ui/no-text-layout-spacing` | Repeated spaces, tabs, or nonbreaking spaces used to lay out UI copy                             |
+| Rule                                   | Flags                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `playground-ui/icon-button-size`       | A `<Button>` holding only an icon without an `icon-*` size                                                                                                               |
+| `playground-ui/button-icon-prop`       | An icon beside a `<Button>` label as a child instead of `icon` / `iconEnd`                                                                                               |
+| `playground-ui/button-loading`         | A `Spinner` or spinning icon inside a `<Button>` instead of its `loading` prop                                                                                           |
+| `playground-ui/icon-size-from-parent`  | An icon with its own `size-*` / `h-*` / `w-*` class instead of its parent's size, an `<Icon size>` or `size-icon-*`                                                      |
+| `playground-ui/text-role`              | Tailwind text sizes (`text-sm`, `text-[13px]`) instead of a text role                                                                                                    |
+| `playground-ui/txt-tone`               | A `text-foreground` / `text-muted-foreground` / `text-placeholder` class on `<Txt>`                                                                                      |
+| `playground-ui/font-mono`              | `font-mono` on `<Txt>`; `{ anywhere: true, allowIn: ['Input'] }` checks every class string                                                                               |
+| `playground-ui/no-barrel-imports`      | Imports, re-exports and `vi.mock()` of the package root or a `components`/`hooks`/`utils` barrel                                                                         |
+| `playground-ui/placeholder-text`       | A placeholder in Title Case or with a trailing ellipsis                                                                                                                  |
+| `playground-ui/no-text-separators`     | Decorative pipes, middots, bullets, spaced or double hyphens, and em dashes in authored UI copy                                                                          |
+| `playground-ui/no-text-layout-spacing` | Repeated spaces, tabs, or nonbreaking spaces used to lay out UI copy                                                                                                     |
+| `playground-ui/no-page-width`          | A centred `max-w-*` column instead of a `PageLayout` variant                                                                                                             |
+| `playground-ui/page-layout-props`      | A `PageLayout` without a `variant`, or with props its variant doesn't take                                                                                               |
+| `playground-ui/no-page-spacing`        | Padding or spacing around a page's body that `PageLayout` already provides                                                                                               |
+| `playground-ui/date-locale`            | A pinned locale, a forced 12/24-hour clock or a date-fns display pattern on a date or time                                                                               |
+| `playground-ui/spacing-scale`          | A spacing utility off the scale: 0, px, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16                                                                                               |
+| `playground-ui/no-ds-class-override`   | A class on a design system component that does more than place it, a parent restyling its children, or `!`                                                               |
+| `playground-ui/disclosure-chevron`     | A chevron rotated (`open && 'rotate-180'`, `group-aria-expanded:rotate-90`) or swapped (`open ? <Down /> : <Right />`) by an open state instead of `<DisclosureChevron>` |
 
-Turn rules off per glob in `overrides`, for example for tests and stories.
+Turn a rule off per glob in `overrides`, with a one-line reason. For a one-off exception, disable the rule on that line and say why: `// oxlint-disable-next-line playground-ui/disclosure-chevron -- points at the sort direction`.
+
+#### Placement-only classNames
+
+A design system component's look comes from its props. At a call site, its `className` (and any `*ClassName` prop) may only place it:
+
+- size: `w-*`, `h-*`, `size-*`, `min-*`, `max-*`
+- flex or grid placement: `flex-1`, `shrink-0`, `basis-*`, `self-*`, `order-*`, `col-span-*`
+- margins and position: `mt-2`, `absolute`, `inset-0`, `z-10`
+- visibility of the whole element: `hidden`, `md:block`, `sr-only`
+- how a picture fills its box: `object-cover`
+- `group` and `peer` markers, `@container`, and custom properties the component reads, such as `[--field-max-width:13.75rem]`
+
+Colour, type, padding, borders, radius, shadows, opacity, text behaviour, the layout of the component's children (`flex`, `gap-*`) and variants that reach inside (`*:`, `[&>svg]:`) are reported. Use a prop instead, for example `<Txt tone="muted" truncate numeric>` or `<IconLock tone="muted" />`, or lay out the children on an element you own:
+
+```tsx
+<CollapsibleContent>
+  <div className="flex flex-col gap-2">{rows}</div>
+</CollapsibleContent>
+```
+
+An element of your own may lay out what it holds (`*:col-start-1`, `[&>svg]:size-4`) but not restyle it: `[&_svg]:text-muted-foreground` or `[&_li]:my-0` reaches into design system parts past their props, so it's reported too. Tone the icon on itself (`<IconTarget tone="faint" />`), and set a library's own parts (`[&_.recharts-surface]`) where you render them. `!` is reported on any element: it beats a component's declaration instead of asking it for another, so `min-w-0!` on a card becomes a prop such as `<MetricsCard fill>`.
+
+When no prop fits, add one to the component rather than restyling it at the call site. The rule reads class strings in literals, template literals, `cn()` calls, ternaries, `&&`, clsx objects and constants declared in the same file. It checks components imported from `@mastra/playground-ui`, `@/ds/` or a `ds/` folder, and in a design system story, the component imported from its own folder. The design system's own definitions are exempt.
 
 #### Copy rules
 
@@ -592,9 +762,7 @@ The copy rules inspect JSX text, copy props, copy-named fields and helpers such 
 
 Code, preformatted content, Markdown sources, agent prompts, tool descriptions, browser tab titles assigned to `document.title`, and technical style or schema fields are excluded. JSX source indentation is normalized before checking whitespace. The rules report without automatic fixes because a metadata row and a sentence need different replacements.
 
-In this workspace, the copy rules apply only to the `src` trees in Playground, Playground UI, and Factory UI. Tests, stories, fixtures, and generated source are excluded.
-
-Both rules are part of `recommended`. Consumers that need only these rules can use `copyRules`. Put `copyRuleExclusions` after the rule-enabling override to keep authored UI copy separate from test and story content.
+Both rules are on in `recommended` and off in tests and stories (`*.test.*`, `*.spec.*`, `*.stories.*`, `*.story.*`) and under `e2e/`, `test/`, `tests/`, `__tests__/`, `__mocks__/`, `__fixtures__/`, `fixtures/` and `generated/` folders. Turn them off for other files, such as a `*.generated.tsx`, per glob in `overrides`.
 
 The root `pnpm lint` command includes Playground, Playground UI, and Factory UI in regular CI linting. Run `pnpm turbo lint --filter=@internal/playground` to build its required dependency types and check Playground on its own. Documentation prose keeps its existing Vale and Remark checks.
 

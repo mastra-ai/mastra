@@ -1,3 +1,4 @@
+import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { CodeEditor } from '@mastra/playground-ui/components/CodeEditor';
 import { MarkdownRenderer } from '@mastra/playground-ui/components/MarkdownRenderer';
@@ -7,12 +8,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/c
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
 import { useCopyToClipboard } from '@mastra/playground-ui/hooks/use-copy-to-clipboard';
+import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
+import { IconPencil } from '@mastra/playground-ui/icons/central/IconPencil';
+import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
 import { raisedSurfaceStyle } from '@mastra/playground-ui/primitives/raised-surface';
 import { controlStateColorTransition, focusRingInset } from '@mastra/playground-ui/primitives/transitions';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useMemoryConfig } from '@mastra/react/hooks/memory';
-import { RefreshCcwIcon, ExternalLink, X, Pencil } from 'lucide-react';
 import { useState } from 'react';
 import { useWorkingMemory } from '../../context/agent-working-memory-context';
 import { CodeDisplay } from './code-display';
@@ -64,15 +67,8 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
             Working Memory
           </Txt>
           {isWorkingMemoryEnabled && workingMemorySource && (
-            <Txt
-              as="span"
-              variant="column"
-              className={cn(
-                'rounded px-2 py-0.5',
-                workingMemorySource === 'resource'
-                  ? 'bg-badge-purple-strong text-badge-purple-foreground'
-                  : 'bg-badge-blue-strong text-badge-blue-foreground',
-              )}
+            <Badge
+              variant={workingMemorySource === 'resource' ? 'purple' : 'blue'}
               title={
                 workingMemorySource === 'resource'
                   ? 'Shared across all threads for this agent'
@@ -80,7 +76,7 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
               }
             >
               {workingMemorySource}
-            </Txt>
+            </Badge>
           )}
         </div>
         {isWorkingMemoryEnabled && !threadExists && (
@@ -117,23 +113,19 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                             <div className="pointer-events-none">
                               <MarkdownRenderer>{workingMemoryData}</MarkdownRenderer>
                             </div>
-                            {isCopied && (
-                              <Txt
-                                as="span"
-                                variant="meta"
-                                className="pointer-events-none absolute top-2 right-2 z-20 rounded-full bg-success-subtle px-1.5 py-0.5 text-success-subtle-foreground"
+                            {isCopied ? (
+                              <Badge
+                                variant="success"
+                                size="sm"
+                                className="pointer-events-none absolute top-2 right-2 z-20"
                               >
                                 Copied!
-                              </Txt>
+                              </Badge>
+                            ) : (
+                              <span className="pointer-events-none absolute top-2 right-2 z-20 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+                                <Badge size="sm">Click to copy</Badge>
+                              </span>
                             )}
-                            <Txt
-                              as="span"
-                              variant="meta"
-                              tone="muted"
-                              className="pointer-events-none absolute top-2 right-2 z-20 rounded-full bg-card px-1.5 py-0.5 opacity-0 transition-opacity group-hover:opacity-100"
-                            >
-                              Click to copy
-                            </Txt>
                           </div>
                         </ScrollArea>
                       </div>
@@ -166,11 +158,10 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button
-                        icon={<Pencil />}
+                        icon={<IconPencil />}
                         type="button"
                         aria-disabled="true"
                         onClick={event => event.preventDefault()}
-                        className="cursor-not-allowed opacity-50"
                       >
                         Edit working memory
                       </Button>
@@ -180,7 +171,7 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                     </TooltipContent>
                   </Tooltip>
                 ) : (
-                  <Button icon={<Pencil />} onClick={() => setIsEditing(true)} disabled={isUpdating}>
+                  <Button icon={<IconPencil />} onClick={() => setIsEditing(true)} disabled={isUpdating}>
                     Edit working memory
                   </Button>
                 )}
@@ -197,12 +188,12 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
                       toast.error('Failed to update working memory');
                     }
                   }}
-                  disabled={isUpdating}
+                  loading={isUpdating}
                 >
-                  {isUpdating ? <RefreshCcwIcon className="h-3 w-3 animate-spin" /> : 'Save changes'}
+                  Save changes
                 </Button>
                 <Button
-                  icon={<X />}
+                  icon={<IconCrossMedium />}
                   onClick={() => {
                     setEditState({ source: workingMemoryData, value: workingMemoryData ?? '' });
                     setIsEditing(false);
@@ -232,7 +223,7 @@ export const AgentWorkingMemory = ({ agentId }: AgentWorkingMemoryProps) => {
             <Txt as="span" variant="body" className="block">
               Learn about working memory
             </Txt>
-            <ExternalLink className="h-3 w-3" />
+            <IconSquareArrowTopRight className="size-icon-xs" />
           </a>
         </div>
       )}

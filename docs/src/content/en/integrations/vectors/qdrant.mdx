@@ -72,7 +72,7 @@ It provides a production-ready service with a convenient API to store, search, a
 ]}
 />
 
-#### Creating a `named vectors` Collection
+#### Creating a `named vectors` collection
 
 ```typescript
 // Create a collection with multiple named vector spaces
@@ -121,7 +121,7 @@ await store.createIndex({
 ]}
 />
 
-#### Upserting into Named Vector Spaces
+#### Upserting into named vector spaces
 
 ```typescript
 // Upsert into the "text" vector space
@@ -238,7 +238,7 @@ interface IndexStats {
 
 ### `updateVector()`
 
-Update a single vector by ID or by metadata filter. Either `id` or `filter` must be provided, but not both.
+Update a single vector by ID, or every vector that matches a metadata filter. Either `id` or `filter` must be provided, but not both.
 
 <PropertiesTable
   content={[

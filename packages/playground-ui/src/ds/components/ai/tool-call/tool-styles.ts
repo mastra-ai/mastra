@@ -166,7 +166,7 @@ const TOOL_STYLES: Record<string, ToolStyle> = {
     detailKeys: ['sessionId'],
   },
   factory_answer_approval: { pose: 'asking', label: 'Answer approval', detailKeys: ['sessionId'] },
-  factory_recreate_sandbox: { pose: 'stopping', label: 'Recreate sandbox' },
+  restart_sandbox: { pose: 'stopping', label: 'Restart sandbox' },
   factory_sandbox_port_url: {
     pose: 'connecting',
     label: 'Open sandbox port',
@@ -212,11 +212,6 @@ const TOOL_STYLES: Record<string, ToolStyle> = {
     pose: 'asking',
     label: 'Request review',
     detailKeys: ['changeRequestId'],
-  },
-  source_control_publish_test_check: {
-    pose: 'inspecting',
-    label: 'Publish test result',
-    detailKeys: ['title', 'changeRequestId'],
   },
   source_control_comment_change_request: {
     pose: 'messaging',

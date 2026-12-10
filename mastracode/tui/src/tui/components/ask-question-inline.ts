@@ -21,9 +21,18 @@ import {
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui';
 import type { Focusable, SelectItem, TUI } from '@earendil-works/pi-tui';
-import { BOX_INDENT_STR, theme, getSelectListTheme, getEditorTheme, getThemeGeneration } from '../theme.js';
+import {
+  BOX_INDENT_STR,
+  theme,
+  getSelectListTheme,
+  getEditorTheme,
+  getThemeGeneration,
+  menuCursor,
+  menuSelected,
+} from '../theme.js';
 import type { ChatSpacingKind } from './chat-spacing.js';
 import { MultilineInput } from './multiline-input.js';
+import type { InlinePrompt } from './prompt-choices.js';
 import { card } from './surface.js';
 import { WrappingSelectList } from './wrapping-select-list.js';
 
@@ -36,7 +45,7 @@ export type AskQuestionSelectionMode = 'single_select' | 'multi_select';
 
 export interface AskQuestionInlineOptions {
   question: string;
-  options?: Array<{ label: string; description?: string }>;
+  options?: Array<{ label: string; description?: string; recommended?: boolean }>;
   /** Controls whether options are single- or multi-select. Defaults to single_select. */
   selectionMode?: AskQuestionSelectionMode;
   /** Format the text shown after an answer is selected. Defaults to `question → answer`. */
@@ -53,6 +62,13 @@ export interface AskQuestionInlineOptions {
    * Enable for prompts that legitimately want paragraph-length replies (e.g. ask_user).
    */
   multiline?: boolean;
+  /**
+   * Answer in the prompt slot: options open there in place of the input (renderChoices) and free text is typed
+   * into the input itself (submitTypedAnswer); the card in the chat keeps one row for the answer.
+   */
+  inSlot?: boolean;
+  /** What Esc does, shown in the hint as `Esc to <escapeLabel>`. Defaults to `skip`. */
+  escapeLabel?: string;
   onSubmit: (answer: string) => void;
   /**
    * Called instead of `onSubmit` when the prompt is multi-select, with every selected
@@ -74,7 +90,7 @@ export class AskQuestionBorderedBox {
   private selectList?: WrappingSelectList;
   private input?: Input | MultilineInput;
   private hintText: string;
-  items: Array<{ label: string; description?: string }>;
+  items: Array<{ label: string; description?: string; recommended?: boolean }>;
   private answered = false;
   private cancelled = false;
   private selectedValue?: string;
@@ -85,11 +101,13 @@ export class AskQuestionBorderedBox {
   private streaming = false;
   /** Rows the card last took while waiting for an answer; the settled card keeps this height. */
   private liveHeight = 0;
+  /** Answered in the prompt slot: the card shows one row for the answer instead of the list or field. */
+  compact = false;
 
   constructor(
     questionLines: string[],
     hintText: string,
-    items: Array<{ label: string; description?: string }>,
+    items: Array<{ label: string; description?: string; recommended?: boolean }>,
     selectList?: WrappingSelectList,
     input?: Input | MultilineInput,
     streaming?: boolean,
@@ -177,7 +195,7 @@ export class AskQuestionBorderedBox {
 
   /**
    * Borderless card with a colored left bar (▎):
-   * - waiting for an answer: accent bar, bold question, ❯ options, hint
+   * - waiting for an answer: accent bar, bold question, → options, hint
    * - answered: muted question with the options frozen (✓ on the chosen ones), or "✓ answer" for
    *   free text; a card answered live keeps the height it had while waiting (see render)
    */
@@ -209,6 +227,17 @@ export class AskQuestionBorderedBox {
     if (this.answered) {
       const asked = question(s => theme.fg('muted', s));
       const cancelledLine = `${theme.fg('error', '✗')} ${theme.fg('dim', '(cancelled)')}`;
+      if (this.compact) {
+        // One row, where the card waited for the answer.
+        const answers = this.selectedValues ?? (this.selectedValue != null ? [this.selectedValue] : []);
+        const answer = answers.join(', ').split('\n')[0] ?? '';
+        const shown = answers.join(', ').includes('\n') ? `${answer} …` : answer;
+        return out(t.border, [
+          ...asked,
+          '',
+          this.cancelled ? cancelledLine : `${icon} ${theme.fg('secondary', shown)}`,
+        ]);
+      }
       if (this.items.length > 0) {
         // Option prompts keep their list in place: ✓ on the chosen options, the rest dimmed.
         const chosen = new Set(this.selectedValues ?? (this.selectedValue != null ? [this.selectedValue] : []));
@@ -232,6 +261,9 @@ export class AskQuestionBorderedBox {
     }
 
     // Waiting for an answer
+    if (this.compact) {
+      return out(t.accent, [...question(s => theme.bold(theme.fg('text', s))), '', theme.fg('dim', this.hintText)]);
+    }
     const body = this.selectList ? this.selectList.render(innerWidth) : this.input ? this.input.render(innerWidth) : [];
     return out(t.accent, [
       ...question(s => theme.bold(theme.fg('text', s))),
@@ -243,10 +275,10 @@ export class AskQuestionBorderedBox {
   }
 }
 
-/** Option list styling shared by inline prompts: accent ❯ cursor, bold selected label, ●/○ toggles. */
+/** Option list styling shared by inline prompts: the menus' accent → cursor and bold label, ●/○ toggles. */
 export const INLINE_CARD_LIST_STYLE = {
   get cursor() {
-    return theme.fg('accent', '❯ ');
+    return menuCursor();
   },
   get checked() {
     return theme.fg('accent', '●') + '   ';
@@ -254,10 +286,10 @@ export const INLINE_CARD_LIST_STYLE = {
   get unchecked() {
     return theme.fg('dim', '○') + '   ';
   },
-  selectedLabel: (label: string) => theme.bold(label),
+  selectedLabel: (label: string) => menuSelected(label),
 };
 
-export class AskQuestionInlineComponent extends Container implements Focusable {
+export class AskQuestionInlineComponent extends Container implements Focusable, InlinePrompt {
   private borderedBox: AskQuestionBorderedBox;
   private selectList?: WrappingSelectList;
   private input?: Input | MultilineInput;
@@ -271,6 +303,11 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
   private allowCustomResponse = true;
   private multiSelect = false;
   private answered = false;
+  /** Answered in the prompt slot (see AskQuestionInlineOptions.inSlot). */
+  private inSlot = false;
+  /** Waiting for free text typed into the input itself. */
+  private typedAnswer = false;
+  private escapeLabel = 'skip';
 
   /**
    * Create a pre-answered instance for rendering from chat history.
@@ -278,7 +315,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
    */
   static fromHistory(
     question: string,
-    options: Array<{ label: string; description?: string }> | undefined,
+    options: Array<{ label: string; description?: string; recommended?: boolean }> | undefined,
     answer: string,
     cancelled: boolean,
   ): AskQuestionInlineComponent {
@@ -345,6 +382,8 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
       this.multiline = Boolean(options.multiline);
       this.allowCustomResponse = options.allowCustomResponse ?? true;
       this.multiSelect = options.selectionMode === 'multi_select';
+      this.inSlot = Boolean(options.inSlot);
+      this.escapeLabel = options.escapeLabel ?? 'skip';
 
       const questionLines = options.question.split('\n');
 
@@ -353,9 +392,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
         hintText = this.selectHintText();
         this.buildSelectMode(options.options);
       } else {
-        hintText = this.useMultiline()
-          ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-          : 'Enter to submit · Esc to skip';
+        hintText = this.inputHintText();
         this.buildInputMode();
       }
 
@@ -366,6 +403,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
         this.selectList,
         this.input,
       );
+      this.borderedBox.compact = this.inSlot;
     } else {
       // Streaming mode — empty bordered box, will be populated by updateArgs()
       this.borderedBox = new AskQuestionBorderedBox([], '', [], undefined, undefined, true);
@@ -387,7 +425,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
     }
     if (Array.isArray(a.options)) {
       this.borderedBox.items = a.options.filter(
-        (o: unknown): o is { label: string; description?: string } =>
+        (o: unknown): o is { label: string; description?: string; recommended?: boolean } =>
           typeof o === 'object' && o !== null && typeof (o as any).label === 'string',
       );
     }
@@ -399,12 +437,13 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
    */
   activate(options: {
     question: string;
-    options?: Array<{ label: string; description?: string }>;
+    options?: Array<{ label: string; description?: string; recommended?: boolean }>;
     selectionMode?: AskQuestionSelectionMode;
     isNegativeAnswer?: (answer: string) => boolean;
     allowEmptyInput?: boolean;
     allowCustomResponse?: boolean;
     multiline?: boolean;
+    inSlot?: boolean;
     tui?: TUI;
     onSubmit: (answer: string) => void;
     onSubmitMulti?: (answers: string[]) => void;
@@ -420,6 +459,8 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
     this.allowCustomResponse = options.allowCustomResponse ?? true;
     this.multiline = Boolean(options.multiline);
     this.multiSelect = options.selectionMode === 'multi_select';
+    this.inSlot = Boolean(options.inSlot);
+    this.borderedBox.compact = this.inSlot;
 
     // Update question text and items to final values
     this.borderedBox.questionLines = options.question.split('\n');
@@ -431,9 +472,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
       hintText = this.selectHintText();
       this.buildSelectMode(options.options);
     } else {
-      hintText = this.useMultiline()
-        ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-        : 'Enter to submit · Esc to skip';
+      hintText = this.inputHintText();
       this.buildInputMode();
     }
 
@@ -445,16 +484,28 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
 
   /** Hint line shown under an option list, tailored to single- vs multi-select. */
   private selectHintText(): string {
+    if (this.inSlot) return 'Pick an answer below';
     return this.multiSelect
-      ? 'Space to toggle · Enter to confirm · Esc to skip'
-      : '↑↓ to navigate · Enter to select · Esc to skip';
+      ? `Space to toggle · Enter to confirm · Esc to ${this.escapeLabel}`
+      : `↑↓ to navigate · Enter to select · Esc to ${this.escapeLabel}`;
   }
 
-  private buildSelectMode(opts: Array<{ label: string; description?: string }>): void {
-    const items: SelectItem[] = opts.map(opt => ({
-      value: opt.label,
-      label: opt.description ? `${opt.label}  ${theme.fg('dim', opt.description)}` : opt.label,
-    }));
+  /** Hint line for a free-text answer. */
+  private inputHintText(): string {
+    if (this.inSlot) return `Type your answer below · Esc to ${this.escapeLabel}`;
+    return this.useMultiline()
+      ? `Enter to submit · Shift+Enter/\\+Enter for new line · Esc to ${this.escapeLabel}`
+      : `Enter to submit · Esc to ${this.escapeLabel}`;
+  }
+
+  private buildSelectMode(opts: Array<{ label: string; description?: string; recommended?: boolean }>): void {
+    const items: SelectItem[] = opts.map(opt => {
+      const label = opt.recommended ? `${opt.label}  ${theme.fg('accent', '(recommended)')}` : opt.label;
+      return {
+        value: opt.label,
+        label: opt.description ? `${label}  ${theme.fg('dim', opt.description)}` : label,
+      };
+    });
 
     // "Custom response..." only applies to single-select: it switches to free-text.
     // Multi-select toggles a fixed option set, so the escape hatch doesn't apply.
@@ -498,13 +549,7 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
 
     // Clear items so the answered state renders as free-text, not select
     this.borderedBox.items = [];
-    this.borderedBox.setInteractive(
-      undefined,
-      this.input,
-      this.useMultiline()
-        ? 'Enter to submit · Shift+Enter/\\+Enter for new line · Esc to skip'
-        : 'Enter to submit · Esc to skip',
-    );
+    this.borderedBox.setInteractive(undefined, this.input, this.inputHintText());
   }
 
   /** Whether this prompt should render a multiline editor (vs a single-line input). */
@@ -513,6 +558,12 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
   }
 
   private buildInputMode(): void {
+    if (this.inSlot) {
+      // The answer is typed into the input itself (submitTypedAnswer), not a field of its own.
+      this.input = undefined;
+      this.typedAnswer = true;
+      return;
+    }
     if (this.useMultiline()) {
       // Multiline editor — opted in by callers that expect paragraph-length answers.
       const multilineInput = new MultilineInput(this.tui!, getEditorTheme());
@@ -601,6 +652,8 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
 
     if (this.selectList) {
       this.selectList.handleInput(data);
+    } else if (this.typedAnswer) {
+      if (getKeybindings().matches(data, 'tui.select.cancel')) this.handleCancel();
     } else if (this.input) {
       const kb = getKeybindings();
       if (kb.matches(data, 'tui.select.cancel')) {
@@ -613,5 +666,31 @@ export class AskQuestionInlineComponent extends Container implements Focusable {
 
   getChatSpacingKind(): ChatSpacingKind {
     return 'other';
+  }
+
+  /** Whether the answer is typed into the input (free text answered in the prompt slot). */
+  get takesTypedAnswer(): boolean {
+    return this.typedAnswer && !this.answered;
+  }
+
+  /** The input's submitted text, as the answer; empty text is ignored unless empty answers are allowed. */
+  submitTypedAnswer(text: string): boolean {
+    if (!this.takesTypedAnswer || (!text.trim() && !this.allowEmptyInput)) return false;
+    this.handleAnswer(this.multiline ? text : text.trim());
+    return true;
+  }
+
+  /** The option list, drawn in the prompt slot in place of the input. */
+  renderChoices(width: number): string[] {
+    if (!this.selectList) return [];
+    const hint = this.multiSelect
+      ? `Space to toggle · Enter to confirm · Esc to ${this.escapeLabel}`
+      : `Enter to select · Esc to ${this.escapeLabel}`;
+    return [...this.selectList.render(width), '', theme.fg('dim', hint)];
+  }
+
+  /** No options left to pick: answered, cancelled, or the answer is now typed into the input. */
+  get settled(): boolean {
+    return this.answered || !this.selectList;
   }
 }

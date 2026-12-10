@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { MastraFGAPermissions } from '../../../../auth/ee';
 import { executeAdoptedBackgroundOperation } from '../../../../background-tasks/adoption';
+import { sanitizeToolArguments } from '../../../../background-tasks/resolve-config';
 import type { ToolBackgroundConfig } from '../../../../background-tasks/types';
 import type { PubSub } from '../../../../events/pubsub';
 import { STEP_MODEL_MESSAGES_KEY } from '../../../../loop/run-scope-keys';
@@ -15,21 +16,46 @@ import {
 } from '../../../../loop/shared/steps/background-task-result-core';
 import { executeToolCall } from '../../../../loop/shared/steps/execute-tool-core';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
-import { resolveFrameworkSuspendedToolIdentity } from '../../../../loop/shared/suspended-tool-run-id';
+import {
+  computeModelOutputProviderMetadata,
+  readModelOutput,
+  resolveModelOutputAfterToolResultProcessors,
+  snapshotToolResult,
+  hasToolResultProcessor,
+  withAgentWorkflowToolMarker,
+} from '../../../../loop/shared/steps/tool-result-commit-core';
+import type { ToolResultCommitOutcome } from '../../../../loop/shared/steps/tool-result-commit-core';
+import {
+  ownToolCallSuspendData,
+  resolveFrameworkSuspendedToolIdentity,
+} from '../../../../loop/shared/suspended-tool-run-id';
 import type { ResolvedSuspendedToolIdentity } from '../../../../loop/shared/suspended-tool-run-id';
 import { TOOL_ABORT_NOTICE } from '../../../../loop/shared/tool-abort-grace';
+import { takeEndRunAfterStep } from '../../../../loop/shared/tool-ended-run';
 import { applyToolPayloadTransformToChunk } from '../../../../loop/shared/tool-payload-transform';
-import { runBeforeApprovalChecks } from '../../../../loop/workflows/agentic-execution/tool-approval-verdict';
+import { isMastraTimeoutError } from '../../../../loop/timeout';
+import {
+  INTERNAL_APPROVAL_KEYS,
+  runBeforeApprovalChecks,
+} from '../../../../loop/workflows/agentic-execution/tool-approval-verdict';
 import type { Mastra } from '../../../../mastra';
 import type { MastraMemory } from '../../../../memory/memory';
 import type { MemoryConfig } from '../../../../memory/types';
 import { EntityType, SpanType, createObservabilityContext } from '../../../../observability';
-import type { ExportedSpan, ObservabilityContext, SpanTermination } from '../../../../observability';
+import type {
+  AIModelGenerationSpan,
+  ExportedSpan,
+  ObservabilityContext,
+  SpanTermination,
+} from '../../../../observability';
 import { compactStopReasonContext } from '../../../../observability/outcome-schema';
+import { extractUsageMetrics, isUsageIncomplete, subtractReportedUsage } from '../../../../observability/usage';
 import type { ProcessorState } from '../../../../processors';
 import { BACKGROUND_WORK_CONTEXT } from '../../../../processors/background-work-signals';
+import { isProcessorWorkflow } from '../../../../processors/is-processor-workflow';
 import { ProcessorRunner } from '../../../../processors/runner';
-import type { RequestContext } from '../../../../request-context';
+import { RequestContext } from '../../../../request-context';
+import { persistProcessorDataChunk } from '../../../../stream/base/output';
 import type { ChunkType } from '../../../../stream/types';
 import { ChunkFrom } from '../../../../stream/types';
 import {
@@ -40,7 +66,12 @@ import {
 import { findProviderToolByName } from '../../../../tools/provider-tool-utils';
 import { ToolStream } from '../../../../tools/stream';
 import { getToolTitle } from '../../../../tools/tool-title';
-import { resolveToolOutputValidationSchema, validateToolOutput } from '../../../../tools/validation';
+import {
+  getModelFacingValidationError,
+  resolveToolOutputValidationSchema,
+  validateToolOutput,
+} from '../../../../tools/validation';
+import type { ModelFacingValidationError } from '../../../../tools/validation';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import type { SuspendOptions } from '../../../../workflows/step';
 import { defineLazyWriter } from '../../../../workflows/utils';
@@ -50,36 +81,83 @@ import type { MessageList } from '../../../message-list';
 import type { MastraDBMessage } from '../../../message-list/state/types';
 import { startRunStep } from '../../../run-lease-fence';
 import type { SaveQueueManager } from '../../../save-queue';
+import {
+  CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT,
+  intersectDurableRunScopeGrants,
+  narrowDurableRunScopeGrant,
+  restoreRunAgentScopes,
+} from '../../../scopes';
 import { resolveDeclineReason } from '../../../tool-approval';
 import { TripWire } from '../../../trip-wire';
+import { ensureRemoteAbortListener, readRunDeadline } from '../../abort-transport';
 import { DurableStepIds } from '../../constants';
 import {
   assertExecutionNotSuperseded,
+  assertExecutionNotSupersededInStorage,
   assertExecutionOwned,
+  getExecutionClaim,
   getExecutionOwnershipGuard,
   isExecutionFenceError,
+  runFencedToClaim,
 } from '../../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../../memory-fga';
-import { clearResumeInFlight, getRunRegistryEntry, globalRunRegistry, markRunActive } from '../../run-registry';
+import {
+  clearResumeInFlight,
+  DURABLE_CONTEXT_SEGMENT_KEY,
+  getLiveRunRequestContext,
+  getRunRegistryEntry,
+  getStepSegment,
+  globalRunRegistry,
+  markRunActive,
+} from '../../run-registry';
+import {
+  claimSegmentEnd,
+  liveSegmentSpan,
+  segmentAutoResume,
+  segmentOwnsStep,
+  segmentSpanData,
+} from '../../segment-spans';
 import { emitSuspendedEvent, emitChunkEvent } from '../../stream-adapter';
+import { PUBLISH_AFTER_SAVE_KEY, capturedPublishes, capturingPubSub } from '../../suspension-publishes';
+import type { CapturedPublish } from '../../suspension-publishes';
 import type {
   DurableToolCallInput,
   DurableToolCallOutput,
   DurableLLMStepOutput,
   SerializableDurableOptions,
   AgentSuspendedEventData,
+  DurableAgenticWorkflowInput,
   RunRegistryEntry,
 } from '../../types';
+import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import {
+  hasRunEndedInStorage,
+  isRunParkedInStorage,
+  pipelineRequestContext,
+  resolveOutputPipeline,
+} from '../../utils/output-pipeline';
+import type { DurableOutputPipeline } from '../../utils/output-pipeline';
 import {
   rebuildRunToolsFromMastra,
+  rebuildToolsForSegment,
   resolveTool,
   restoreRequestContext,
+  restoreWorkerApprovalPolicy,
   toolRequiresApproval,
 } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
-import { carriedSpanClocks } from '../shared/iteration-state';
+import {
+  CompletionOutcome,
+  hasRunEnded,
+  recordBackgroundResult,
+  trackCompletionPublish,
+} from '../shared/background-results';
+import { calculateAccumulatedUsage, carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState } from '../shared/message-list-state';
+import { loadRunConstants } from '../shared/run-constants';
+import { responseRecordSchema } from '../shared/schemas';
+import type { AccumulatedUsage, BaseIterationState } from '../shared/schemas';
 
 /**
  * Input schema for the durable tool call step.
@@ -88,6 +166,7 @@ import { readMessageListState } from '../shared/message-list-state';
 const durableToolCallInputSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
+  scopeGrant: z.object({ version: z.literal(1), scopes: z.array(z.string()) }).optional(),
   args: z.record(z.string(), z.any()).optional(),
   providerMetadata: z.record(z.string(), z.any()).optional(),
   providerExecuted: z.boolean().optional(),
@@ -106,6 +185,10 @@ const durableToolCallInputSchema = z.object({
   timeToFirstTokenMs: z.number().optional(),
   // Model usage of the step that produced this call, reported on its suspension chunk
   stepUsage: z.any().optional(),
+  // Other tool calls of the step run at the same time, so a suspension reports no model usage
+  sideBySide: z.boolean().optional(),
+  // The model that answered the step that produced this call, and the cost its provider reported
+  response: responseRecordSchema.optional(),
 });
 
 /**
@@ -124,10 +207,20 @@ const serializedErrorSchema = z.object({
   name: z.string(),
   message: z.string(),
   stack: z.string().optional(),
+  __mastraSpanErrorOrigin: z
+    .object({
+      traceId: z.string(),
+      spanId: z.string(),
+      occurrenceId: z.string(),
+      attemptId: z.string().optional(),
+    })
+    .optional(),
 });
 
 const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   result: z.any().optional(),
+  // This call wrote a tripwire part to the run's produced thread stream (set by withExecutionFence)
+  threadTripwire: z.boolean().optional(),
   modelOutputComputed: z.boolean().optional(),
   mappingError: serializedErrorSchema.optional(),
   // Set when execution was interrupted by request abort (not a tool error); no result/error
@@ -168,6 +261,7 @@ const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
       z.object({
         type: z.string(),
         data: z.any().optional(),
+        id: z.string().optional(),
         messageId: z.string().optional(),
       }),
     )
@@ -183,7 +277,37 @@ const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   delegationBailed: z.boolean().optional(),
   // Why that delegation failed, carried the same way for the root spans' outcome.
   tracingDelegationFailure: z.custom<SpanTermination>().optional(),
+  // Set when the total deadline aborted this tool call. Carried on the step
+  // output so a later step on another worker, which may never have received
+  // the abort request, still ends the run as the deadline.
+  deadlineTimeout: z.object({ timeoutType: z.literal('total'), timeoutMs: z.number() }).optional(),
+  // Set when abort() stopped this tool call; carried for the same reason.
+  runAborted: z.boolean().optional(),
+  // Set when a tool ended the run after this step (a channel reply marked final); carried for the
+  // same reason as `delegationBailed`.
+  endsRun: z.boolean().optional(),
 });
+
+/**
+ * Marks a tool call the run was stopped during, however the tool settled: the total deadline or
+ * abort(). The next step may run on a worker that never received the abort request, so the mark
+ * travels on the step output. An abort only this execution saw (lost ownership) is not the run's.
+ */
+function runStopOf(
+  signal: AbortSignal | undefined,
+  runSignal: AbortSignal | undefined,
+): { deadlineTimeout?: DurableToolDeadlineTimeout; runAborted?: true } {
+  if (!signal?.aborted || !runSignal?.aborted) return {};
+  const reason: unknown = runSignal.reason;
+  if (isMastraTimeoutError(reason)) {
+    return reason.timeoutType === 'total'
+      ? { deadlineTimeout: { timeoutType: 'total', timeoutMs: reason.timeoutMs } }
+      : {};
+  }
+  return { runAborted: true };
+}
+
+type DurableToolDeadlineTimeout = { timeoutType: 'total'; timeoutMs: number };
 
 /**
  * Flush messages to memory before suspending.
@@ -214,9 +338,9 @@ async function flushMessagesBeforeSuspension({
   threadExists?: boolean;
   onThreadCreated?: () => void;
   beforePersist?: () => Promise<void>;
-}) {
+}): Promise<boolean> {
   if (!saveQueueManager || !messageList || !threadId || memoryConfig?.readOnly) {
-    return;
+    return true;
   }
 
   try {
@@ -234,13 +358,36 @@ async function flushMessagesBeforeSuspension({
     }
 
     // Flush all pending messages immediately
-    await saveQueueManager.flushMessages(messageList, threadId, memoryConfig, { beforePersist });
+    await saveQueueManager.flushMessages(messageList, threadId, memoryConfig, { beforePersist, throwOnError: true });
+    return true;
   } catch (error) {
     // A superseded execution must not suspend the run it no longer owns.
     if (isExecutionFenceError(error)) throw error;
     // Otherwise don't throw — suspension should proceed even if flush fails
+    return false;
   }
 }
+
+/**
+ * Context for output processors on a tool result. A live context is reused only for the execution that
+ * owns it. A context rebuilt from the run snapshot is returned as before; whether a rebuilt entry can
+ * outlive a resume by another caller is tracked in COR-1660.
+ */
+function toolResultRequestContext(
+  registryEntry: RunRegistryEntry | undefined,
+  runId: string,
+  stepRequestContext: RequestContext | undefined,
+) {
+  if (registryEntry?.requestContextRebuilt) return registryEntry.requestContext;
+  return getLiveRunRequestContext(registryEntry, runId, stepRequestContext) ?? stepRequestContext;
+}
+
+/** What the stream reports for a background task result its output processors failed on. */
+export const BACKGROUND_RESULT_PROCESSOR_FAILURE = 'An output processor failed on this background task result';
+
+/** What the stream reports for a background task result still being processed when the run finished. */
+export const BACKGROUND_RESULT_STILL_PROCESSING =
+  'This background task result was still being processed when the run finished; it is saved';
 
 class DurableOutputProcessorError extends Error {
   constructor(error: unknown) {
@@ -257,7 +404,8 @@ class DurableChunkPublishError extends Error {
 }
 
 /**
- * Run a tool-result or tool-error chunk through the run's output processor
+ * Run a chunk plain passes through the output processors (tool results and
+ * errors, tool output, data a processToolResult hook writes) through the run's output processor
  * pipeline and emit it (or a tripwire when blocked) via pubsub. Returns the
  * processed chunk, or `null` if a processor blocked it. `onEmit` sees every
  * chunk emitted, including parts a processor stashed for reprocessing.
@@ -268,6 +416,7 @@ class DurableChunkPublishError extends Error {
 async function processChunkThroughOutputProcessors(
   chunk: ChunkType,
   registryEntry: RunRegistryEntry | undefined,
+  stepRequestContext: RequestContext | undefined,
   pubsub: PubSub | undefined,
   runId: string,
   agentName: string,
@@ -293,7 +442,7 @@ async function processChunkThroughOutputProcessors(
     runner,
     processorStates: registryEntry?.processorStates as Map<string, ProcessorState> | undefined,
     observabilityContext,
-    requestContext: registryEntry?.requestContext,
+    requestContext: toolResultRequestContext(registryEntry, runId, stepRequestContext),
     messageList,
     streamWriter: pubsub
       ? {
@@ -308,7 +457,8 @@ async function processChunkThroughOutputProcessors(
               collectDataPart?.({ type: data.type, data: data.data, messageId: writerOptions?.messageId });
             }
             try {
-              await emitChunkEvent(pubsub, runId, data as ChunkType);
+              // Marked processed: plain enqueues what processOutputStream writes past the output processors.
+              await emitChunkEvent(pubsub, runId, data as ChunkType, true);
             } catch (error) {
               throw new DurableChunkPublishError(error);
             }
@@ -318,10 +468,12 @@ async function processChunkThroughOutputProcessors(
     emitChunk: async c => {
       if (pubsub) {
         // Mark chunks the processors ran on so the stream consumer doesn't run
-        // them again. Without a runner (no processors, or none in this process)
-        // the chunk goes out unmarked and the consumer processes it.
+        // them again, and chunks of a run whose processor list is empty here, which
+        // are final as they are. Only when this process could not learn the list does
+        // the chunk go out unmarked for the consumer to process.
+        const final = !!runner || registryEntry?.outputProcessors?.length === 0;
         try {
-          await emitChunkEvent(pubsub, runId, c, !!runner);
+          await emitChunkEvent(pubsub, runId, c, final || undefined);
         } catch (error) {
           throw new DurableChunkPublishError(error);
         }
@@ -339,6 +491,21 @@ async function processChunkThroughOutputProcessors(
     // this pipeline, so end the spans opened for this chunk here.
     endSpansAfterProcessing: true,
   });
+}
+
+/**
+ * The run's `autoResumeSuspendedTools` for its current segment, persisted with each suspension: a resume can override
+ * the value the run started with, and a later resume in another process that leaves the option out reads the latest
+ * one back from the snapshot. The resume carries its value on the segment's request context, which reaches a step on
+ * any worker; this process's registry entry stands in when user code cleared it. (#30190)
+ */
+function runAutoResumeSuspendPayload(
+  carried: boolean | undefined,
+  registryEntry: Pick<RunRegistryEntry, 'autoResumeSuspendedTools'> | undefined,
+  startOptions: Pick<SerializableDurableOptions, 'autoResumeSuspendedTools'> | undefined,
+): { __autoResumeSuspendedTools?: boolean } {
+  const value = carried ?? registryEntry?.autoResumeSuspendedTools ?? startOptions?.autoResumeSuspendedTools;
+  return value === undefined ? {} : { __autoResumeSuspendedTools: value };
 }
 
 /**
@@ -364,7 +531,12 @@ async function processChunkThroughOutputProcessors(
  * this step and resumes with the decision/result — so none of main's
  * pending-tool plumbing applies here.
  */
-export function createDurableToolCallStep() {
+/**
+ * @param options.publishSuspensionAfterSave - The step runs on the native evented engine, which saves a
+ * suspension after this step returns and possibly in another process. Suspension events are then captured in the
+ * suspend payload for the worker that saves it to publish, instead of waiting on this process's run registry.
+ */
+export function createDurableToolCallStep(options?: { publishSuspensionAfterSave?: boolean }) {
   return createStep({
     id: DurableStepIds.TOOL_CALL,
     inputSchema: durableToolCallInputSchema,
@@ -375,8 +547,7 @@ export function createDurableToolCallStep() {
         mastra,
         suspend,
         resumeData: workflowResumeData,
-        suspendData,
-        requestContext,
+        requestContext: stepRequestContext,
         actor,
         getInitData,
         getStepResultAsync,
@@ -387,8 +558,73 @@ export function createDurableToolCallStep() {
       // Access pubsub via symbol
       const pubsub = (params as any)[PUBSUB_SYMBOL] as PubSub | undefined;
 
-      const typedInput = inputData as DurableToolCallInput;
+      // Calls of runs started by earlier versions, and Inngest's, carry the model step's span. The results
+      // don't pass it or its id on: nothing after this step reads them.
+      const { stepSpanData: carriedStepSpanData, stepSpanId, ...typedInput } = inputData as DurableToolCallInput;
       const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
+      let llmOutputRead: Promise<DurableLLMStepOutput | null | undefined> | undefined;
+      const readLLMOutput = () =>
+        (llmOutputRead ??= Promise.resolve(getStepResultAsync?.<DurableLLMStepOutput>(DurableStepIds.LLM_EXECUTION)));
+      /**
+       * The exported MODEL_STEP span of the step that made this call. The process that ran that step
+       * kept it; any other process reads it from the step's stored result.
+       */
+      const readStepSpanData = async (): Promise<ExportedSpan<SpanType.MODEL_STEP> | undefined> => {
+        if (carriedStepSpanData) return carriedStepSpanData as ExportedSpan<SpanType.MODEL_STEP>;
+        const kept = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.openStepSpanData;
+        if (kept && kept.id === stepSpanId) return kept;
+        const llmOutput = await readLLMOutput().catch(() => undefined);
+        return llmOutput?.stepSpanData as ExportedSpan<SpanType.MODEL_STEP> | undefined;
+      };
+      const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
+      // A replay receives the original foreach input, not the tool's effective grant when it parked.
+      const checkpointScopeGrant = suspendData
+        ? intersectDurableRunScopeGrants(typedInput.scopeGrant, (suspendData as { scopeGrant?: unknown }).scopeGrant)
+        : typedInput.scopeGrant;
+      // Get context from init data (the parent workflow input)
+      const initData = getInitData<{
+        runId: string;
+        agentId: string;
+        agentVersionId?: string;
+        options: SerializableDurableOptions;
+        state: {
+          threadId?: string;
+          resourceId?: string;
+          memoryConfig?: MemoryConfig;
+          threadExists?: boolean;
+        };
+        requestContextEntries?: Record<string, unknown>;
+        agentSpanData?: unknown;
+        modelSpanData?: unknown;
+        completionStartTime?: Date | string;
+        timeToFirstTokenMs?: number;
+        accumulatedUsage: AccumulatedUsage;
+        generationReportedUsage?: AccumulatedUsage;
+        generationReportedSteps?: number;
+        reportedCosts?: BaseIterationState['reportedCosts'];
+        iterationCount?: number;
+      }>();
+
+      const { runId, options: agentOptions, state } = initData;
+      const runSpans = { ...initData, agentSpanData: (await loadRunConstants(params, initData)).agentSpanData };
+      const liveContext = getLiveRunRequestContext(
+        getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
+        params.runId,
+        stepRequestContext,
+      );
+      const requestContext = liveContext ?? stepRequestContext ?? new RequestContext();
+      // A nested evented step keeps its own context. Only its verified grant is shared with the owning run.
+      const liveScopeContext = getLiveRunRequestContext(
+        getRunRegistryEntry(runId, mastra as Mastra | undefined),
+        runId,
+        stepRequestContext,
+      );
+      const scopeGrant = liveScopeContext
+        ? narrowDurableRunScopeGrant(checkpointScopeGrant, liveScopeContext)
+        : checkpointScopeGrant;
+      restoreRunAgentScopes(requestContext, scopeGrant, Boolean(liveContext));
+      let toolRequestContext = requestContext;
+      const effectiveScopeGrant = () => narrowDurableRunScopeGrant(scopeGrant, toolRequestContext);
 
       // Extract resumeData from tool call arguments (autoResumeSuspendedTools path)
       // When the LLM auto-resumes a suspended tool, it injects `resumeData` into the
@@ -406,8 +642,8 @@ export function createDurableToolCallStep() {
       // local copy whose mutations don't cross the step boundary, so parts are
       // collected here and carried on the output record for the mapping step
       // to persist into the authoritative messageList (#19375 parity port).
-      const processorDataParts: Array<{ type: string; data?: unknown; messageId?: string }> = [];
-      const collectProcessorDataPart = (part: { type: string; data?: unknown; messageId?: string }) => {
+      const processorDataParts: Array<{ type: string; data?: unknown; id?: string; messageId?: string }> = [];
+      const collectProcessorDataPart = (part: { type: string; data?: unknown; id?: string; messageId?: string }) => {
         ownership?.throwIfLost();
         processorDataParts.push(part);
       };
@@ -424,31 +660,12 @@ export function createDurableToolCallStep() {
           ? (workflowResumeData as { approved: boolean; reason?: string })
           : undefined;
 
-      // Get context from init data (the parent workflow input)
-      const initData = getInitData<{
-        runId: string;
-        agentId: string;
-        options: SerializableDurableOptions;
-        state: {
-          threadId?: string;
-          resourceId?: string;
-          memoryConfig?: MemoryConfig;
-          threadExists?: boolean;
-        };
-        requestContextEntries?: Record<string, unknown>;
-        agentSpanData?: unknown;
-        modelSpanData?: unknown;
-        completionStartTime?: Date | string;
-        timeToFirstTokenMs?: number;
-      }>();
-
-      const { runId, options: agentOptions, state } = initData;
       const logger = (mastra as any)?.getLogger?.();
 
       // End the open MODEL_STEP + MODEL_GENERATION + AGENT_RUN as `suspended` before
       // pausing — stores persist only span-end events, so an un-ended root is dropped if
       // the run is never resumed. On resume a fresh root is opened (see DurableAgent.resume).
-      const endSpansAsSuspended = (info: { toolCallId?: string; toolName?: string; reason?: string }) => {
+      const endSpansAsSuspended = async (info: { toolCallId?: string; toolName?: string; reason?: string }) => {
         try {
           const obs = (mastra as Mastra | undefined)?.observability?.getSelectedInstance({ requestContext });
           if (!obs) return;
@@ -458,11 +675,28 @@ export function createDurableToolCallStep() {
             toolName: info.toolName,
             toolCallId: info.toolCallId,
           };
-          // After a prior resume, end the resume spans (registry override) — they are the
-          // active root for this segment. Otherwise end the threaded originals.
+          // The pair this execution reports under: the run's first, or the one a resume or
+          // recovery carried on the request context.
           const reg = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-          const agentSpanData = reg?.resumeAgentSpanData ?? initData.agentSpanData;
-          const modelSpanData = reg?.resumeModelSpanData ?? initData.modelSpanData;
+          const segment = segmentSpanData(requestContext, runId, runSpans, reg);
+          if (typedInput.sideBySide && !segment.carried) {
+            const claimed = await claimSegmentEnd({
+              mastra: mastra as Mastra,
+              requestContext,
+              runId,
+              iterationCount: initData.iterationCount,
+              outcome: 'suspend',
+            });
+            // Without a claim, a run this execution no longer owns has failed, which ended its spans.
+            const owned =
+              claimed ??
+              (await assertOwned().then(
+                () => true,
+                error => !isExecutionFenceError(error),
+              ));
+            if (!owned) return;
+          }
+          const { agentSpanData, modelSpanData } = segment;
           // Rebuilt spans come from the run-start snapshot, so end them with the clocks
           // their segment captured: the loop state's (or this step's, on the first
           // iteration) for the originals.
@@ -474,10 +708,26 @@ export function createDurableToolCallStep() {
                   completionStartTime: typedInput.completionStartTime,
                   timeToFirstTokenMs: typedInput.timeToFirstTokenMs,
                 },
+            segment.carried,
           );
-          if (typedInput.stepSpanData) {
-            obs.rebuildSpan(typedInput.stepSpanData as ExportedSpan<SpanType.MODEL_STEP>)?.end({
+          // This segment made the suspended step's model call only when it owns the step; a later
+          // suspension of the same step, after a resume, made none. The generation records the
+          // run total so far less what earlier suspensions recorded, like the regular agent.
+          // Tool calls that run side by side can each suspend here, so none of them records it.
+          // A total the provider left partly unknown is not recorded either: its known detail
+          // counts would be reported without the total they are part of.
+          const stepSpanData = await readStepSpanData();
+          const ownsStep = !!stepSpanData && segmentOwnsStep(segment, stepSpanData);
+          const reported = initData.generationReportedUsage;
+          const total = calculateAccumulatedUsage(initData.accumulatedUsage, typedInput.stepUsage);
+          const usage =
+            reported && ownsStep && !typedInput.sideBySide && !isUsageIncomplete(total)
+              ? subtractReportedUsage(total, reported)
+              : undefined;
+          if (stepSpanData && ownsStep) {
+            (liveSegmentSpan(stepSpanData, reg?.openStepSpan) ?? obs.rebuildSpan(stepSpanData))?.end({
               output,
+              ...(reported ? { attributes: { usage: extractUsageMetrics(typedInput.stepUsage) } } : {}),
               outcome: 'suspend',
               stopReason: info.reason === 'approval' ? 'approval_required' : null,
               stopReasonContext:
@@ -489,12 +739,13 @@ export function createDurableToolCallStep() {
                   : null,
             });
           }
+          const agentSpan = agentSpanData && obs.rebuildSpan(agentSpanData);
           if (modelSpanData) {
-            obs.rebuildSpan(modelSpanData as ExportedSpan<SpanType.MODEL_GENERATION>)?.end({
+            const end = {
               output,
               attributes,
-              outcome: 'suspend',
-              stopReason: info.reason === 'approval' ? 'approval_required' : null,
+              outcome: 'suspend' as const,
+              stopReason: info.reason === 'approval' ? ('approval_required' as const) : null,
               stopReasonContext:
                 info.reason === 'approval'
                   ? compactStopReasonContext('approval_required', {
@@ -502,23 +753,40 @@ export function createDurableToolCallStep() {
                       toolName: info.toolName,
                     })
                   : null,
-            });
+            };
+            const modelSpan = obs.rebuildSpan(modelSpanData) as AIModelGenerationSpan | undefined;
+            // A hidden generation reports its usage on its parent; a rebuilt one has no live parent.
+            if (modelSpan?.isInternal) modelSpan.parent ??= agentSpan;
+            if (usage) {
+              // As at the end of the run: the model that answered, and the cost its provider reported.
+              const servedBy = typedInput.response?.servedBy;
+              const servedName = servedBy && `llm: '${servedBy.modelId}'`;
+              if (servedName && modelSpan && modelSpan.name !== servedName) modelSpan.update({ name: servedName });
+              const costs = initData.reportedCosts?.slice(initData.generationReportedSteps ?? 0) ?? [];
+              modelSpan?.createTracker()?.endGeneration({
+                ...end,
+                attributes: {
+                  ...attributes,
+                  ...(servedBy ? { model: servedBy.modelId, provider: servedBy.provider } : {}),
+                },
+                usage,
+                stepProviderMetadata: [...costs, typedInput.response?.reportedCost].map(cost => cost ?? undefined),
+              });
+            } else modelSpan?.end(end);
           }
-          if (agentSpanData) {
-            obs.rebuildSpan(agentSpanData as ExportedSpan<SpanType.AGENT_RUN>)?.end({
-              output,
-              attributes,
-              outcome: 'suspend',
-              stopReason: info.reason === 'approval' ? 'approval_required' : null,
-              stopReasonContext:
-                info.reason === 'approval'
-                  ? compactStopReasonContext('approval_required', {
-                      toolCallId: info.toolCallId,
-                      toolName: info.toolName,
-                    })
-                  : null,
-            });
-          }
+          agentSpan?.end({
+            output,
+            attributes,
+            outcome: 'suspend',
+            stopReason: info.reason === 'approval' ? 'approval_required' : null,
+            stopReasonContext:
+              info.reason === 'approval'
+                ? compactStopReasonContext('approval_required', {
+                    toolCallId: info.toolCallId,
+                    toolName: info.toolName,
+                  })
+                : null,
+          });
         } catch (error) {
           // Span bookkeeping must never break suspension.
           logger?.warn?.(`[DurableAgent] Failed to end spans on suspend: ${error}`);
@@ -548,6 +816,14 @@ export function createDurableToolCallStep() {
       // back to the Mastra-wide tool registry (exact name, provider-tool
       // name, then by id). Mirrors the non-durable tool-call step.
       let registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+      // A call that passed its own outputProcessors holds them only in the process that prepared the run.
+      // Anywhere else this step runs no output processors, not even the agent's own, which the call
+      // replaced, and publishes every chunk unmarked, so the starting process's reader applies them.
+      const leavesOutputToCaller = leavesOutputProcessorsToCaller(agentOptions, registryEntry, requestContext, runId);
+      /** The mark for chunks that are final where they are produced, unless the reader still processes them. */
+      const finalMark = leavesOutputToCaller ? undefined : true;
+      /** The entry whose output processors this step runs; none when they are left to the caller's reader. */
+      const outputEntry = () => (leavesOutputToCaller ? undefined : registryEntry);
       const registryModel = registryEntry?.model as { __metadataOnly?: boolean } | undefined;
       const hasAuthoritativeToolSnapshot =
         !!registryEntry &&
@@ -559,16 +835,35 @@ export function createDurableToolCallStep() {
 
       // Tracing context for per-chunk PROCESSOR_RUN spans: the run's AGENT_RUN span (live
       // in-process, rebuilt cross-process). Without it they export as orphan trace roots.
-      const processorAgentSpanData = registryEntry?.resumeAgentSpanData ?? initData.agentSpanData;
+      const processorAgentSpanData = segmentSpanData(requestContext, runId, runSpans, registryEntry).agentSpanData;
       const processorAgentSpan =
-        registryEntry?.resumeAgentSpan ??
-        registryEntry?.agentSpan ??
-        (processorAgentSpanData && observability
-          ? observability.rebuildSpan(processorAgentSpanData as ExportedSpan<SpanType.AGENT_RUN>)
-          : undefined);
+        liveSegmentSpan(processorAgentSpanData, registryEntry?.resumeAgentSpan, registryEntry?.agentSpan) ??
+        (processorAgentSpanData && observability ? observability.rebuildSpan(processorAgentSpanData) : undefined);
       const processorObservabilityContext = processorAgentSpan
         ? createObservabilityContext({ currentSpan: processorAgentSpan })
         : undefined;
+
+      // The cached tools were built for an earlier segment's caller, for example when another host
+      // resumed the run. Rebuild them for this segment's caller before resolving the approved call,
+      // so nothing built for the earlier caller runs (COR-1660). A failed rebuild fails the step.
+      const stepSegment = getStepSegment(runId, requestContext);
+      if (
+        registryEntry &&
+        mastra &&
+        stepSegment !== undefined &&
+        registryEntry.toolsSegment !== undefined &&
+        registryEntry.toolsSegment !== stepSegment
+      ) {
+        await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
+          runId,
+          agentId: initData.agentId,
+          agentVersionId: initData.agentVersionId,
+          state: state as any,
+          options: agentOptions,
+          requestContext: restoreRequestContext(initData.requestContextEntries, requestContext, undefined, scopeGrant),
+        });
+        registryEntry.toolsSegment = stepSegment;
+      }
 
       let tool = registryEntry?.tools?.[toolName];
       let mastraTools: Record<string, any> | undefined;
@@ -615,22 +910,31 @@ export function createDurableToolCallStep() {
       // threadId regardless. Without this guard every tool call on a memoryless durable run would
       // pay for a full rebuild to obtain something that can neither exist nor be used.
       const needsSaveQueueForFlush = !registryEntry?.saveQueueManager && !!state?.threadId;
-      // A persistence-only rebuild restores tools and the save queue, but not processors.
-      const needsProcessorPipeline = !registryEntry?.outputProcessors || !registryEntry.processorStates;
+      // A persistence-only rebuild restores tools and the save queue, but not processors. A run whose call
+      // replaced the output processors runs none here, so it needs none rebuilt and must not fail on them.
+      const needsProcessorPipeline =
+        !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
       if (((!tool && !hasAuthoritativeToolSnapshot) || needsSaveQueueForFlush || needsProcessorPipeline) && mastra) {
         const rebuilt = await rebuildRunToolsFromMastra({
           mastra: mastra as Mastra,
           runId,
           agentId: initData.agentId,
-          state: state as any,
+          agentVersionId: initData.agentVersionId,
+          state: { ...state, scopeGrant } as any,
           options: agentOptions,
           requestContextEntries: initData.requestContextEntries,
           requestContext,
-          rehydrateProcessors: true,
+          rehydrateProcessors: !leavesOutputToCaller,
           logger,
         });
         if (rebuilt) {
           registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+          // These tools were built for this segment's caller, so a later step from another segment
+          // must rebuild them rather than reuse them.
+          if (registryEntry && stepSegment !== undefined) registryEntry.toolsSegment = stepSegment;
+          // Keep the context of an already-resolved tool when only its dependencies were rebuilt.
+          // Otherwise later steps need the rebuilt tools' context to read the delegation bail flag.
+          if (registryEntry && !tool) registryEntry.toolsRequestContext = rebuilt.requestContext;
           rebuiltTools = rebuilt.tools;
           rebuiltWorkspace = rebuilt.workspace;
           rebuiltMemory = rebuilt.memory;
@@ -658,12 +962,15 @@ export function createDurableToolCallStep() {
       // miss: tool ids are not unique across agents, so a global lookup first
       // could execute another agent's same-id tool. A hydrated registry's
       // per-step snapshot is authoritative and must not fall back to this full
-      // catalog when prepareStep or an input processor omitted a tool.
-      if (!tool && !hasAuthoritativeToolSnapshot) {
+      // catalog when prepareStep or an input processor omitted a tool. If a
+      // pinned agent could not be rebuilt, only an already-resolved tool is safe.
+      const canUseGlobalTools =
+        !hasAuthoritativeToolSnapshot && (!initData.agentVersionId || rebuiltTools !== undefined);
+      if (!tool && canUseGlobalTools) {
         tool = resolveTool(toolName, mastra as Mastra);
       }
 
-      if (!tool && !hasAuthoritativeToolSnapshot && mastra) {
+      if (!tool && canUseGlobalTools && mastra) {
         mastraTools = (mastra as Mastra).listTools?.() as Record<string, any> | undefined;
         if (mastraTools) {
           tool = findProviderToolByName(mastraTools as any, toolName) as typeof tool;
@@ -692,6 +999,31 @@ export function createDurableToolCallStep() {
       const activeToolKey = toolKey ?? toolName;
       const isHiddenByActiveTools = effectiveActiveTools !== undefined && !effectiveActiveTools.includes(activeToolKey);
 
+      /**
+       * Publishes the error of a call that never ran (unknown tool, unparsable args). Plain commits it
+       * in its mapping step through the output processors, so it is processed here, where it is produced.
+       */
+      const publishUnrunToolError = async (error: unknown) => {
+        if (!pubsub) return;
+        await processChunkThroughOutputProcessors(
+          {
+            type: 'tool-error',
+            runId,
+            from: ChunkFrom.AGENT,
+            payload: { toolCallId, toolName, args, error, providerMetadata: typedInput.providerMetadata },
+          },
+          outputEntry(),
+          requestContext,
+          pubsub,
+          runId,
+          initData.agentId,
+          logger,
+          undefined,
+          processorObservabilityContext,
+          collectProcessorDataPart,
+        );
+      };
+
       if (!tool || isHiddenByActiveTools) {
         const availableToolNames =
           effectiveActiveTools ??
@@ -704,17 +1036,11 @@ export function createDurableToolCallStep() {
           name: 'ToolNotFoundError',
           message: `Tool "${toolName}" not found.${availableToolsStr}. Call tools by their exact name only — never add prefixes, namespaces, or colons.`,
         };
-        if (pubsub) {
-          await emitChunkEvent(pubsub, runId, {
-            type: 'tool-error',
-            runId,
-            from: ChunkFrom.AGENT,
-            payload: { toolCallId, toolName, args, error },
-          });
-        }
+        await publishUnrunToolError(error);
         return {
           ...typedInput,
           error,
+          ...(processorDataParts.length ? { processorDataParts } : {}),
         };
       }
 
@@ -725,15 +1051,21 @@ export function createDurableToolCallStep() {
             `Tool "${toolName}" received invalid arguments — the provided JSON could not be parsed. Please provide valid JSON arguments.`,
           ),
         );
-        if (pubsub) {
-          await emitChunkEvent(pubsub, runId, {
-            type: 'tool-error',
-            runId,
-            from: ChunkFrom.AGENT,
-            payload: { toolCallId, toolName, args, error },
-          });
-        }
-        return { ...typedInput, error };
+        await publishUnrunToolError(error);
+        return { ...typedInput, error, ...(processorDataParts.length ? { processorDataParts } : {}) };
+      }
+
+      // Drop a `_background` override the resolved policy disallows (#31614, #31612) before the
+      // args reach schema validation, the approval checks, `beforeApproval`, and execute, so a
+      // stray model field cannot fail a strict schema or leak into the tool. An allowed override
+      // is left in place for the background dispatch extraction below.
+      if (typeof args === 'object' && args !== null) {
+        args = sanitizeToolArguments({
+          args,
+          toolName,
+          toolConfig: (tool as { backgroundConfig?: ToolBackgroundConfig } | undefined)?.backgroundConfig,
+          agentConfig: registryEntry?.backgroundTasksConfig,
+        });
       }
 
       // Get memory-related state for message persistence. Fall back to the
@@ -755,20 +1087,88 @@ export function createDurableToolCallStep() {
         runId,
         mastra as Mastra | undefined,
       )?.messageList;
+      /**
+       * Publishes an approval prompt through the output processors, as plain's outputWriter does:
+       * a processor that drops it drops it, and one that blocks it publishes a tripwire while the run
+       * still parks. A processor that throws must not leave the caller without the prompt of a parked
+       * call, so the prompt then goes out as it is, which is plain's fallback too.
+       */
+      const publishApprovalPrompt = async (approvalChunk: ChunkType, target = pubsub) => {
+        if (!target) return;
+        try {
+          await processChunkThroughOutputProcessors(
+            approvalChunk,
+            outputEntry(),
+            requestContext,
+            target,
+            runId,
+            initData.agentId,
+            logger,
+            messageList,
+            undefined,
+            collectProcessorDataPart,
+          );
+        } catch (error) {
+          if (isExecutionFenceError(error)) throw error;
+          logger?.error?.('[DurableAgent] Error publishing approval chunk; delivering it directly instead', {
+            runId,
+            error,
+          });
+          await emitChunkEvent(target, runId, approvalChunk, finalMark);
+        }
+      };
       // Hold suspension chunks/events until the engine has saved the suspended
       // snapshot, when the running engine supports that (#26435).
-      const publishAfterPersist = async (publish: () => Promise<void>) => {
+      const publishAfterSave: CapturedPublish[] = [];
+      /** The suspend payload's share of the publishes captured for after the save. */
+      const capturedForAfterSave = () =>
+        publishAfterSave.length > 0
+          ? {
+              [PUBLISH_AFTER_SAVE_KEY]: capturedPublishes(publishAfterSave, {
+                executionId: getExecutionClaim(stepRequestContext ?? requestContext, runId)?.executionId,
+                agentId: initData.agentId,
+              }),
+            }
+          : {};
+      // A background task's tool suspends after this step has returned. Its prompt waits for
+      // the task to be stored as suspended, then goes out from the task's suspend hook. Each
+      // suspension's prompt is a batch tagged with the manager's id for that `suspend()` call: the hook
+      // publishes the batch of the call the task was stored with. A resumed tool can suspend again
+      // while that hook runs, and its batch waits for its own save.
+      let capturingBackgroundSuspension: CapturedPublish[] | undefined;
+      const backgroundSuspensionBatches: { request: number; publishes: CapturedPublish[] }[] = [];
+      const publishBackgroundSuspension = async (request: number | undefined) => {
+        const index = backgroundSuspensionBatches.findIndex(batch => batch.request === request);
+        if (index === -1) return;
+        // Earlier batches belong to suspensions answered before their hooks ran.
+        const [batch] = backgroundSuspensionBatches.splice(0, index + 1).slice(-1);
+        if (!pubsub) return;
+        for (const { topic, event } of batch!.publishes) {
+          await pubsub.publish(topic, event as any);
+        }
+      };
+      const publishAfterPersist = async (publish: (target: PubSub) => Promise<void>) => {
         const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
         // Once the new suspension is saved, a later resume of the tool call is a decision on
         // that suspension, not a duplicate. Clearing earlier would let a duplicate approval
         // of the previous gate approve the new one (#27365).
         const resumedToolCallId = entry?.resumeToolCallId;
-        const clearAndPublish = async () => {
+        const clearAndPublish = async (target = pubsub) => {
           if (resumedToolCallId !== undefined) clearResumeInFlight(runId, resumedToolCallId);
-          await publish();
+          if (target) await publish(target);
         };
+        // The native evented engine saves the suspension after this step returns, maybe in another
+        // process, which then publishes what is captured here (see onSuspendPersisted).
+        if (capturingBackgroundSuspension && pubsub) {
+          await clearAndPublish(capturingPubSub(pubsub, capturingBackgroundSuspension));
+          return;
+        }
+        if (options?.publishSuspensionAfterSave && pubsub) {
+          await clearAndPublish(capturingPubSub(pubsub, publishAfterSave));
+          return;
+        }
         const pending = entry?.pendingSuspensionEvents;
-        if (pending) pending.push(clearAndPublish);
+        if (pending) pending.push(() => clearAndPublish());
         else await clearAndPublish();
       };
       let resumeMessageList = messageList;
@@ -779,12 +1179,10 @@ export function createDurableToolCallStep() {
         (msg.content?.parts ?? []).some(
           part => part?.type === 'tool-invocation' && part.toolInvocation?.toolCallId === toolCallId,
         );
-      if (
-        workflowResumeData !== undefined &&
-        memory &&
-        state?.threadId &&
-        !messageList?.get.all.db().some(hasInvocation)
-      ) {
+      // This process's copy of the conversation is current only if it holds this call. The model step that made
+      // the call may have run on another worker, leaving here the copy of an earlier step or none.
+      const holdsCall = !!messageList?.get.all.db().some(hasInvocation);
+      if (workflowResumeData !== undefined && memory && state?.threadId && !holdsCall) {
         const { messages } = await memory.recall({
           threadId: state.threadId,
           resourceId: state.resourceId,
@@ -802,9 +1200,9 @@ export function createDurableToolCallStep() {
         }
       }
       // Replayed step transcripts supply context only, not messages to persist.
-      let contextMessageList = messageList;
+      let contextMessageList = holdsCall ? messageList : undefined;
       if (!contextMessageList) {
-        const llmOutput = await getStepResultAsync?.<DurableLLMStepOutput>(DurableStepIds.LLM_EXECUTION);
+        const llmOutput = await readLLMOutput();
         const messageListState = await readMessageListState(params, llmOutput ?? {});
         if (messageListState) {
           contextMessageList = createRunMessageList({
@@ -824,9 +1222,37 @@ export function createDurableToolCallStep() {
       // claimed the run.
       const assertNotSuperseded = () =>
         assertExecutionNotSuperseded({ runId, agentId: initData.agentId, requestContext, mastra: mastra as Mastra });
+      // A late suspension gets that rule only with ownership in storage: a released lease can't show
+      // whether another execution claimed and finished the run since, so a lease keeps the strict check.
+      const assertSuspensionNotSuperseded = () =>
+        assertExecutionNotSupersededInStorage({
+          runId,
+          agentId: initData.agentId,
+          requestContext,
+          mastra: mastra as Mastra,
+        });
+      // Those writes carry the run's claim, so storage rejects one that lands after a successor
+      // raised the memory fence, even though it passed the check above (#30182).
+      const claimFenceArgs = {
+        requestContext,
+        runId,
+        memoryStore: async () => memory?.storage.getStore('memory'),
+      };
 
       // Remote workers have no registry message list; persist updates through the recovered resume list.
-      const doFlush = async (messagesToFlush = messageList ?? resumeMessageList) => {
+      const doFlush = async (messagesToFlush = messageList ?? resumeMessageList, beforePersist = assertOwned) => {
+        if (!messagesToFlush && processorDataParts.length) {
+          const invocation = [...(contextMessageList?.get.all.db() ?? [])].reverse().find(hasInvocation);
+          if (invocation) {
+            // Replayed context is not new output. Seed only the invocation that owns the
+            // questions, so adding data parts marks that one message for persistence.
+            messagesToFlush = createRunMessageList({
+              mastra,
+              threadId: state?.threadId,
+              resourceId: state?.resourceId,
+            }).add(invocation, 'memory');
+          }
+        }
         if (
           saveQueueManager &&
           messagesToFlush &&
@@ -835,8 +1261,12 @@ export function createDurableToolCallStep() {
           state.resourceId &&
           !state.memoryConfig?.readOnly
         ) {
-          const authorizationRequestContext =
-            registryEntry?.requestContext ?? restoreRequestContext(initData.requestContextEntries, requestContext);
+          const authorizationRequestContext = restoreRequestContext(
+            initData.requestContextEntries,
+            requestContext,
+            getLiveRunRequestContext(registryEntry, runId, requestContext),
+            effectiveScopeGrant(),
+          );
           const authorizeMemory = (permission: Parameters<typeof authorizeDurableMemory>[1]['permission']) =>
             authorizeDurableMemory(getDurableMemoryAuthorizationChecks(registryEntry), {
               mastra: mastra as Mastra | undefined,
@@ -851,7 +1281,17 @@ export function createDurableToolCallStep() {
           await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE);
           if (!threadExists) await authorizeMemory(MastraFGAPermissions.MEMORY_READ);
         }
-        await flushMessagesBeforeSuspension({
+        let flushedDataParts: typeof processorDataParts = [];
+        if (messagesToFlush && processorDataParts.length) {
+          const invocation = [...messagesToFlush.get.all.db()].reverse().find(hasInvocation);
+          if (invocation) {
+            flushedDataParts = processorDataParts.splice(0);
+            for (const part of flushedDataParts) {
+              persistProcessorDataChunk(messagesToFlush, part.messageId ?? invocation.id, part);
+            }
+          }
+        }
+        const flushed = await flushMessagesBeforeSuspension({
           saveQueueManager,
           messageList: messagesToFlush,
           memory,
@@ -862,28 +1302,50 @@ export function createDurableToolCallStep() {
           onThreadCreated: () => {
             threadExists = true;
           },
-          beforePersist: assertOwned,
+          beforePersist,
         });
+        if (!flushed) {
+          logger?.warn?.('Failed to persist messages before durable tool suspension', {
+            runId,
+            toolCallId,
+          });
+          // Keep the parts for the mapping step to persist if this save did not land.
+          processorDataParts.unshift(...flushedDataParts);
+        }
       };
 
       // 2. Check if tool requires approval. Prefer the live policy on the
       //    in-process registry (which preserves the function form with real
-      //    toolName/args); fall back to the JSON-safe boolean shadow on the
-      //    serialized workflow input for cross-process engines.
+      //    toolName/args). On a worker that rebuilt a controller session, the
+      //    controller rebuilds its policy from the session's saved settings.
+      //    Otherwise fall back to the JSON-safe boolean shadow on the
+      //    serialized workflow input.
       const registryRequireToolApproval = registryEntry?.requireToolApproval;
-      const effectiveRequireToolApproval =
-        registryRequireToolApproval !== undefined ? registryRequireToolApproval : agentOptions.requireToolApproval;
       // Prefer the live in-process request context. On a cross-process worker
       // (or a resume after restart) the registry is empty, so fall back to the
       // persisted `requestContextEntries` snapshot — the same source the tool
       // rebuild uses — so context-aware approval predicates still see the
       // request scope captured when the run started.
-      const approvalRequestContext =
-        registryEntry?.requestContext ?? restoreRequestContext(initData.requestContextEntries, requestContext);
+      const approvalRequestContext = restoreRequestContext(
+        initData.requestContextEntries,
+        requestContext,
+        getLiveRunRequestContext(registryEntry, runId, requestContext),
+        effectiveScopeGrant(),
+      );
+      // A serialized `false` is the starting host's decision for this turn (Auto-approve, or a channel
+      // that can't show approval buttons, which only that host knows about), so it is kept as is.
+      const effectiveRequireToolApproval =
+        registryRequireToolApproval ??
+        (agentOptions.requireToolApproval === false
+          ? false
+          : ((await restoreWorkerApprovalPolicy(mastra as Mastra | undefined, approvalRequestContext, logger)) ??
+            agentOptions.requireToolApproval));
       const requiresApproval = await toolRequiresApproval(tool, effectiveRequireToolApproval, args, {
         toolName,
         requestContext: Object.fromEntries(
-          [...approvalRequestContext.entries()].filter(([key]) => key !== '__mastra_requireToolApproval'),
+          [...approvalRequestContext.entries()].filter(
+            ([key]) => key !== DURABLE_CONTEXT_SEGMENT_KEY && !INTERNAL_APPROVAL_KEYS.has(key),
+          ),
         ),
         // Use the same rebuilt-workspace fallback as execution (above), so
         // workspace-aware approval policies see their workspace cross-process.
@@ -1052,26 +1514,32 @@ export function createDurableToolCallStep() {
               logger: logger as any,
             },
           );
-          await emitChunkEvent(pubsub, runId, {
-            type: 'tool-call-resumed',
+          // Marked processed: plain enqueues the resume ack past the output processors.
+          await emitChunkEvent(
+            pubsub,
             runId,
-            from: ChunkFrom.AGENT,
-            payload: {
-              toolCallId: matchedEntry.toolCallId ?? toolCallId,
-              toolName: matchedEntry.toolName ?? toolName,
-              kind: type,
-              args: displayed.payload.args,
-              ...(typeof matchedEntry.delegatedToolCallId === 'string'
-                ? { delegatedToolCallId: matchedEntry.delegatedToolCallId }
-                : {}),
-              ...(typeof matchedEntry.delegatedToolName === 'string'
-                ? { delegatedToolName: matchedEntry.delegatedToolName }
-                : {}),
-              ...(type === 'suspension' ? { suspendPayload: (displayed.payload as any).suspendPayload } : {}),
-              resumeSchema: displayed.payload.resumeSchema,
+            {
+              type: 'tool-call-resumed',
+              runId,
+              from: ChunkFrom.AGENT,
+              payload: {
+                toolCallId: matchedEntry.toolCallId ?? toolCallId,
+                toolName: matchedEntry.toolName ?? toolName,
+                kind: type,
+                args: displayed.payload.args,
+                ...(typeof matchedEntry.delegatedToolCallId === 'string'
+                  ? { delegatedToolCallId: matchedEntry.delegatedToolCallId }
+                  : {}),
+                ...(typeof matchedEntry.delegatedToolName === 'string'
+                  ? { delegatedToolName: matchedEntry.delegatedToolName }
+                  : {}),
+                ...(type === 'suspension' ? { suspendPayload: (displayed.payload as any).suspendPayload } : {}),
+                resumeSchema: displayed.payload.resumeSchema,
+              },
+              ...(displayed.metadata ? { metadata: displayed.metadata } : {}),
             },
-            ...(displayed.metadata ? { metadata: displayed.metadata } : {}),
-          });
+            finalMark,
+          );
         }
       };
 
@@ -1091,6 +1559,24 @@ export function createDurableToolCallStep() {
         });
         if (rejection) {
           const result = rejection.output;
+          // A failed input check here is Mastra's own validation error. Map it now, in this
+          // process: llm-mapping only sees the serialized copy, which lost the marker.
+          const validationError = getModelFacingValidationError(result);
+          const mappingTool = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.tools?.[toolName] ?? tool;
+          const validationErrorOutput =
+            validationError && mappingTool.toModelOutput
+              ? {
+                  providerMetadata: (await computeModelOutputProviderMetadata({
+                    tool: mappingTool,
+                    toolName,
+                    toolCallId,
+                    result,
+                    validationError,
+                    existingProviderMetadata: typedInput.providerMetadata as Record<string, unknown> | undefined,
+                  })) as typeof typedInput.providerMetadata,
+                  modelOutputComputed: true,
+                }
+              : undefined;
           if (pubsub) {
             try {
               const resultChunk = await applyToolPayloadTransformToChunk(
@@ -1098,7 +1584,14 @@ export function createDurableToolCallStep() {
                   type: 'tool-result' as const,
                   runId,
                   from: ChunkFrom.AGENT,
-                  payload: { toolCallId, toolName, args, result, providerExecuted },
+                  payload: {
+                    toolCallId,
+                    toolName,
+                    args,
+                    result,
+                    ...(validationErrorOutput ? { providerMetadata: validationErrorOutput.providerMetadata } : {}),
+                    providerExecuted,
+                  },
                 },
                 {
                   policy: toolPayloadTransform,
@@ -1109,7 +1602,8 @@ export function createDurableToolCallStep() {
               );
               await processChunkThroughOutputProcessors(
                 resultChunk,
-                registryEntry,
+                outputEntry(),
+                requestContext,
                 pubsub,
                 runId,
                 initData.agentId,
@@ -1128,6 +1622,7 @@ export function createDurableToolCallStep() {
           return {
             ...typedInput,
             result,
+            ...(validationErrorOutput ?? {}),
             ...(processorDataParts.length ? { processorDataParts } : {}),
           };
         }
@@ -1167,13 +1662,13 @@ export function createDurableToolCallStep() {
               logger: logger as any,
             },
           );
-          await publishAfterPersist(() => emitChunkEvent(pubsub, runId, approvalChunk));
+          await publishAfterPersist(target => publishApprovalPrompt(approvalChunk, target));
         }
 
         // Emit suspended event for the stream adapter
         if (pubsub) {
-          await publishAfterPersist(() =>
-            emitSuspendedEvent(pubsub, runId, {
+          await publishAfterPersist(target =>
+            emitSuspendedEvent(target, runId, {
               toolCallId,
               toolName,
               args,
@@ -1184,7 +1679,7 @@ export function createDurableToolCallStep() {
         }
 
         // End the trace's open spans as suspended before pausing.
-        endSpansAsSuspended({ toolCallId, toolName, reason: 'approval' });
+        await endSpansAsSuspended({ toolCallId, toolName, reason: 'approval' });
 
         // Suspend and wait for approval
         return suspend(
@@ -1193,6 +1688,13 @@ export function createDurableToolCallStep() {
             toolCallId,
             toolName,
             args,
+            scopeGrant: effectiveScopeGrant(),
+            ...capturedForAfterSave(),
+            ...runAutoResumeSuspendPayload(
+              segmentAutoResume(requestContext, runId),
+              getRunRegistryEntry(runId, mastra as Mastra | undefined),
+              agentOptions,
+            ),
           },
           {
             resumeLabel: toolCallId,
@@ -1271,7 +1773,8 @@ export function createDurableToolCallStep() {
               // Processes through output processors and emits (or emits a tripwire when blocked).
               await processChunkThroughOutputProcessors(
                 deniedChunk as ChunkType,
-                registryEntry,
+                outputEntry(),
+                requestContext,
                 pubsub,
                 runId,
                 initData.agentId,
@@ -1375,7 +1878,7 @@ export function createDurableToolCallStep() {
           await (tool as any).onInputAvailable({
             toolCallId,
             input: cleanedArgs,
-            messages: messageList ? messageList.get.input.aiV5.model() : [],
+            messages: contextMessageList?.get.input.aiV5.model() ?? [],
           });
         } catch (hookError) {
           logger?.error?.('Error calling onInputAvailable', hookError);
@@ -1391,12 +1894,16 @@ export function createDurableToolCallStep() {
         };
       }
 
-      // Rebuild the forwarded model_step span and pass it as the tool's tracing context so
-      // the TOOL_CALL span nests under the LLM call (matches the non-durable path).
+      // The TOOL_CALL span nests under the forwarded model_step (matches the non-durable path). A
+      // resumed execution did not open the step that suspended, so its tool call nests under its
+      // own generation instead, as the non-durable resume does.
+      const toolSegment = segmentSpanData(requestContext, runId, runSpans, registryEntry);
+      const stepSpanData = observability ? await readStepSpanData() : undefined;
+      const toolParentData =
+        stepSpanData && segmentOwnsStep(toolSegment, stepSpanData) ? stepSpanData : toolSegment.modelSpanData;
       const stepSpan =
-        typedInput.stepSpanData && observability
-          ? observability.rebuildSpan(typedInput.stepSpanData as ExportedSpan<SpanType.MODEL_STEP>)
-          : undefined;
+        liveSegmentSpan(toolParentData, registryEntry?.resumeModelSpan) ??
+        (toolParentData && observability ? observability.rebuildSpan(toolParentData) : undefined);
       const toolTracingContext = stepSpan ? { currentSpan: stepSpan } : undefined;
 
       // Track whether the tool's suspend callback was invoked so we can skip
@@ -1405,9 +1912,42 @@ export function createDurableToolCallStep() {
       // so execution continues past the suspend call).
       let wasSuspended = false;
 
+      // A tool step can run on a worker whose LLM step ran elsewhere, so it subscribes to abort
+      // requests too. Otherwise a deadline or abort() published while the tool runs never reaches it.
+      // Only a real entry: a cold worker without one keeps no registry state. Called on every tool
+      // step rather than keyed on the signal: a step whose subscribe failed earlier retries it, and a
+      // warm worker re-arms the deadline this segment carries. The listener reuses the entry's
+      // controller; a signal with no controller behind it would be replaced, so leave it alone.
+      if (
+        pubsub &&
+        registryEntry &&
+        !registryEntry.isPlaceholder &&
+        (!registryEntry.abortSignal || registryEntry.abortController)
+      ) {
+        try {
+          await ensureRemoteAbortListener(pubsub, runId, mastra as Mastra | undefined, readRunDeadline(requestContext));
+          registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined) ?? registryEntry;
+        } catch (error) {
+          logger?.warn?.('Failed to subscribe to cross-process abort requests', {
+            runId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
       // Forward abort signal from the run registry so tools can observe
       // cancellation (mirrors the non-durable tool-call-step).
       const toolAbortSignal = ownership?.composeSignal(registryEntry?.abortSignal) ?? registryEntry?.abortSignal;
+
+      // A queued step must not start tool side effects after its run has stopped.
+      if (toolAbortSignal?.aborted) {
+        return {
+          ...typedInput,
+          result: TOOL_ABORT_NOTICE,
+          aborted: true,
+          ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
+        };
+      }
 
       // Provide outputWriter so context.writer.write() / context.writer.custom()
       // emit chunks through pubsub (matching the regular agent's tool streaming).
@@ -1415,14 +1955,33 @@ export function createDurableToolCallStep() {
       // regular agent does for tool-written data parts (#25122).
       const outputWriter = pubsub
         ? async (chunk: any) => {
-            if (typeof chunk?.type === 'string' && chunk.type.startsWith('data-') && !chunk.transient) {
-              collectProcessorDataPart({ type: chunk.type, data: chunk.data, messageId: chunk.messageId });
+            const dataPart = chunk?.type === 'tool-output' ? chunk.payload?.output : chunk;
+            if (typeof dataPart?.type === 'string' && dataPart.type.startsWith('data-') && !dataPart.transient) {
+              collectProcessorDataPart({
+                type: dataPart.type,
+                data: dataPart.data,
+                id: dataPart.id,
+                messageId: dataPart.messageId,
+              });
             }
-            await emitChunkEvent(pubsub, runId, chunk as ChunkType);
+            // Plain sends what a tool writes through outputWriter, which runs the output processors.
+            await processChunkThroughOutputProcessors(
+              chunk as ChunkType,
+              outputEntry(),
+              requestContext,
+              pubsub,
+              runId,
+              initData.agentId,
+              logger,
+              messageList,
+              processorObservabilityContext,
+              collectProcessorDataPart,
+            );
           }
         : undefined;
 
-      let delegationMessages = registryEntry?.runScope?.get(STEP_MODEL_MESSAGES_KEY);
+      // The prompt is this process's only if it ran the model step that made the call.
+      let delegationMessages = holdsCall ? registryEntry?.runScope?.get(STEP_MODEL_MESSAGES_KEY) : undefined;
       if (isAgentTool && !delegationMessages && contextMessageList) {
         // Cold workers must exclude synthetic context by ID before model conversion drops IDs.
         const delegationList = createRunMessageList({ mastra });
@@ -1435,10 +1994,18 @@ export function createDurableToolCallStep() {
 
       const toolOptionsWithoutWriter = {
         toolCallId,
+        // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
+        runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),
-        getMessages: messageList ? () => messageList.get.all.db() : undefined,
+        getMessages: contextMessageList ? () => contextMessageList.get.all.db() : undefined,
         workspace,
         requestContext,
+        [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]: (context: RequestContext) => {
+          if (context !== requestContext) {
+            restoreRunAgentScopes(context, narrowDurableRunScopeGrant(scopeGrant, requestContext));
+          }
+          toolRequestContext = context;
+        },
         mcp: registryEntry?.mcp,
         tracingContext: toolTracingContext,
         // Use the actor supplied for this workflow segment. A resumed segment
@@ -1463,143 +2030,80 @@ export function createDurableToolCallStep() {
         ...(toolAbortSignal ? { abortSignal: toolAbortSignal } : {}),
         outputWriter,
         // In-execution suspend callback — allows tools to suspend mid-execution
-        suspend: async (suspendPayload: any, suspendOptions?: SuspendOptions) => {
-          wasSuspended = true;
-          // When a delegated sub-agent requests approval, the delegation tool
-          // wrapper passes its inner suspended run id via `suspendOptions.runId`
-          // (see the agent-tool wrapper's `suspend(..., { runId, isAgentSuspend })`).
-          // Persist it with the approval so the resume leg targets that inner
-          // run instead of restarting the sub-agent from scratch.
-          const delegatedRunId =
-            typeof suspendOptions?.runId === 'string' && suspendOptions.runId !== runId
-              ? suspendOptions.runId
-              : undefined;
-          // Set by the agent-tool wrapper when a delegated sub-agent paused: the sub-agent's own
-          // tool call. Carried alongside the delegation call, which stays the resume key. Ignored
-          // unless the wrapper raised the pause, so a plain tool's suspend options can't set it.
-          const fromDelegate = suspendOptions?.isAgentSuspend === true;
-          const delegatedToolCallId =
-            fromDelegate && typeof suspendOptions?.delegatedToolCallId === 'string'
-              ? suspendOptions.delegatedToolCallId
-              : undefined;
-          const delegatedToolName =
-            fromDelegate && typeof suspendOptions?.delegatedToolName === 'string'
-              ? suspendOptions.delegatedToolName
-              : undefined;
-          if (suspendOptions?.requireToolApproval) {
-            const innerApproval =
-              typeof suspendOptions.requireToolApproval === 'object' && suspendOptions.requireToolApproval
-                ? suspendOptions.requireToolApproval
-                : typeof suspendPayload?.requireToolApproval === 'object' && suspendPayload?.requireToolApproval
-                  ? suspendPayload.requireToolApproval
-                  : null;
+        suspend: (suspendPayload: any, suspendOptions?: SuspendOptions) =>
+          suspendToolCall(suspendPayload, suspendOptions, assertOwned),
+      };
+      // `beforePersist` guards the suspension's memory writes. A background
+      // task can suspend after the run settled and released its claim, so with
+      // ownership in storage it passes the post-settlement check instead of the
+      // strict one (#30182).
+      const suspendToolCall = async (
+        suspendPayload: any,
+        suspendOptions: SuspendOptions | undefined,
+        beforePersist: typeof assertOwned,
+      ) => {
+        wasSuspended = true;
+        // When a delegated sub-agent requests approval, the delegation tool
+        // wrapper passes its inner suspended run id via `suspendOptions.runId`
+        // (see the agent-tool wrapper's `suspend(..., { runId, isAgentSuspend })`).
+        // Persist it with the approval so the resume leg targets that inner
+        // run instead of restarting the sub-agent from scratch.
+        const delegatedRunId =
+          typeof suspendOptions?.runId === 'string' && suspendOptions.runId !== runId
+            ? suspendOptions.runId
+            : undefined;
+        // Set by the agent-tool wrapper when a delegated sub-agent paused: the sub-agent's own
+        // tool call. Carried alongside the delegation call, which stays the resume key. Ignored
+        // unless the wrapper raised the pause, so a plain tool's suspend options can't set it.
+        const fromDelegate = suspendOptions?.isAgentSuspend === true;
+        const delegatedToolCallId =
+          fromDelegate && typeof suspendOptions?.delegatedToolCallId === 'string'
+            ? suspendOptions.delegatedToolCallId
+            : undefined;
+        const delegatedToolName =
+          fromDelegate && typeof suspendOptions?.delegatedToolName === 'string'
+            ? suspendOptions.delegatedToolName
+            : undefined;
+        if (suspendOptions?.requireToolApproval) {
+          const innerApproval =
+            typeof suspendOptions.requireToolApproval === 'object' && suspendOptions.requireToolApproval
+              ? suspendOptions.requireToolApproval
+              : typeof suspendPayload?.requireToolApproval === 'object' && suspendPayload?.requireToolApproval
+                ? suspendPayload.requireToolApproval
+                : null;
 
-            const approvalToolName = innerApproval?.toolName ?? toolName;
-            const approvalArgs = innerApproval?.args !== undefined ? innerApproval.args : args;
+          const approvalToolName = innerApproval?.toolName ?? toolName;
+          const approvalArgs = innerApproval?.args !== undefined ? innerApproval.args : args;
 
-            // Tool is requesting approval during execution
-            await stopGoalActivity({ agentId: initData.agentId, runId });
+          // Tool is requesting approval during execution
+          await stopGoalActivity({ agentId: initData.agentId, runId });
 
-            // Add approval metadata to message before persisting
-            addToolMetadata({
-              type: 'approval',
-              resumeSchema: approvalResumeSchema,
-              delegatedRunId,
-              delegatedToolCallId,
-              delegatedToolName,
-              ...(innerApproval ? { approvalToolName, approvalArgs } : {}),
-            });
-
-            await doFlush();
-
-            if (pubsub) {
-              const approvalChunk = await applyToolPayloadTransformToChunk(
-                {
-                  type: 'tool-call-approval' as const,
-                  runId,
-                  from: ChunkFrom.AGENT,
-                  payload: {
-                    toolCallId,
-                    toolName: approvalToolName,
-                    args: approvalArgs,
-                    ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
-                    ...(delegatedToolName ? { delegatedToolName } : {}),
-                    resumeSchema: approvalResumeSchema,
-                    updatedAt: Date.now(),
-                    usage: typedInput.stepUsage,
-                  },
-                },
-                {
-                  policy: toolPayloadTransform,
-                  tools: toolsForTransform,
-                  logger: logger as any,
-                },
-              );
-              await publishAfterPersist(() => emitChunkEvent(pubsub, runId, approvalChunk));
-            }
-
-            if (pubsub) {
-              await publishAfterPersist(() =>
-                emitSuspendedEvent(pubsub, runId, {
-                  toolCallId,
-                  toolName: approvalToolName,
-                  args: approvalArgs,
-                  type: 'approval',
-                  resumeSchema: approvalResumeSchema,
-                }),
-              );
-            }
-
-            endSpansAsSuspended({ toolCallId, toolName: approvalToolName, reason: 'approval' });
-
-            return suspend(
-              {
-                type: 'approval',
-                requireToolApproval: { toolCallId, toolName: approvalToolName, args: approvalArgs },
-                // Persist the inner suspended run id in the workflow snapshot,
-                // partitioned per tool call (resumeLabel = toolCallId), so the
-                // resume leg can recover it even if message metadata is stale.
-                ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
-              },
-              { resumeLabel: toolCallId },
-            );
-          }
-          // General tool suspension (e.g., tool calls context.agent.suspend())
-          const suspendedEventData: AgentSuspendedEventData = {
-            toolCallId,
-            toolName,
-            args,
-            suspendPayload,
-            type: 'suspension',
-            resumeSchema: suspendOptions?.resumeSchema,
-          };
-
-          // Add suspension metadata to message before persisting
+          // Add approval metadata to message before persisting
           addToolMetadata({
-            type: 'suspension',
-            suspendPayload,
-            resumeSchema: suspendOptions?.resumeSchema,
+            type: 'approval',
+            resumeSchema: approvalResumeSchema,
             delegatedRunId,
             delegatedToolCallId,
             delegatedToolName,
+            ...(innerApproval ? { approvalToolName, approvalArgs } : {}),
           });
 
-          await doFlush();
+          await doFlush(undefined, beforePersist);
 
           if (pubsub) {
-            const suspensionChunk = await applyToolPayloadTransformToChunk(
+            const approvalChunk = await applyToolPayloadTransformToChunk(
               {
-                type: 'tool-call-suspended' as const,
+                type: 'tool-call-approval' as const,
                 runId,
                 from: ChunkFrom.AGENT,
                 payload: {
                   toolCallId,
-                  toolName,
+                  toolName: approvalToolName,
+                  args: approvalArgs,
                   ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
                   ...(delegatedToolName ? { delegatedToolName } : {}),
-                  suspendPayload,
-                  args,
-                  resumeSchema: suspendOptions?.resumeSchema,
+                  resumeSchema: approvalResumeSchema,
+                  updatedAt: Date.now(),
                   usage: typedInput.stepUsage,
                 },
               },
@@ -1609,28 +2113,116 @@ export function createDurableToolCallStep() {
                 logger: logger as any,
               },
             );
-            await publishAfterPersist(() => emitChunkEvent(pubsub, runId, suspensionChunk));
-            await publishAfterPersist(() => emitSuspendedEvent(pubsub, runId, suspendedEventData));
+            await publishAfterPersist(target => publishApprovalPrompt(approvalChunk, target));
           }
 
-          endSpansAsSuspended({ toolCallId, toolName, reason: 'suspension' });
+          if (pubsub) {
+            await publishAfterPersist(target =>
+              emitSuspendedEvent(target, runId, {
+                toolCallId,
+                toolName: approvalToolName,
+                args: approvalArgs,
+                type: 'approval',
+                resumeSchema: approvalResumeSchema,
+              }),
+            );
+          }
+
+          await endSpansAsSuspended({ toolCallId, toolName: approvalToolName, reason: 'approval' });
 
           return suspend(
             {
-              type: 'suspension',
-              toolCallSuspended: suspendPayload,
-              toolCallId,
-              toolName,
-              resumeLabel: suspendOptions?.resumeLabel,
+              type: 'approval',
+              requireToolApproval: { toolCallId, toolName: approvalToolName, args: approvalArgs },
               // Persist the inner suspended run id in the workflow snapshot,
               // partitioned per tool call (resumeLabel = toolCallId), so the
-              // resume leg continues the delegate's suspended run instead of
-              // restarting it (#20496; mirrors the approval branch above).
+              // resume leg can recover it even if message metadata is stale.
               ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
+              scopeGrant: effectiveScopeGrant(),
+              ...capturedForAfterSave(),
+              ...runAutoResumeSuspendPayload(
+                segmentAutoResume(requestContext, runId),
+                getRunRegistryEntry(runId, mastra as Mastra | undefined),
+                agentOptions,
+              ),
             },
             { resumeLabel: toolCallId },
           );
-        },
+        }
+        // General tool suspension (e.g., tool calls context.agent.suspend())
+        const suspendedEventData: AgentSuspendedEventData = {
+          toolCallId,
+          toolName,
+          args,
+          suspendPayload,
+          type: 'suspension',
+          resumeSchema: suspendOptions?.resumeSchema,
+        };
+
+        // Add suspension metadata to message before persisting
+        addToolMetadata({
+          type: 'suspension',
+          suspendPayload,
+          resumeSchema: suspendOptions?.resumeSchema,
+          delegatedRunId,
+          delegatedToolCallId,
+          delegatedToolName,
+        });
+
+        await doFlush(undefined, beforePersist);
+
+        if (pubsub) {
+          const suspensionChunk = await applyToolPayloadTransformToChunk(
+            {
+              type: 'tool-call-suspended' as const,
+              runId,
+              from: ChunkFrom.AGENT,
+              payload: {
+                toolCallId,
+                toolName,
+                ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
+                ...(delegatedToolName ? { delegatedToolName } : {}),
+                suspendPayload,
+                args,
+                resumeSchema: suspendOptions?.resumeSchema,
+                usage: typedInput.stepUsage,
+              },
+            },
+            {
+              policy: toolPayloadTransform,
+              tools: toolsForTransform,
+              logger: logger as any,
+            },
+          );
+          // Marked processed: plain enqueues the suspension prompt past the output processors.
+          await publishAfterPersist(target => emitChunkEvent(target, runId, suspensionChunk, finalMark));
+          await publishAfterPersist(target => emitSuspendedEvent(target, runId, suspendedEventData));
+        }
+
+        await endSpansAsSuspended({ toolCallId, toolName, reason: 'suspension' });
+
+        return suspend(
+          {
+            type: 'suspension',
+            toolCallSuspended: suspendPayload,
+            toolCallId,
+            toolName,
+            resumeLabel: suspendOptions?.resumeLabel,
+            // Persist the inner suspended run id in the workflow snapshot,
+            // partitioned per tool call (resumeLabel = toolCallId), so the
+            // resume leg continues the delegate's suspended run instead of
+            // restarting it (#20496; mirrors the approval branch above).
+            ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
+            scopeGrant: effectiveScopeGrant(),
+            ...capturedForAfterSave(),
+            ...runAutoResumeSuspendPayload(
+              segmentAutoResume(requestContext, runId),
+              getRunRegistryEntry(runId, mastra as Mastra | undefined),
+              agentOptions,
+            ),
+          },
+          { resumeLabel: toolCallId },
+        );
       };
       // Raw `Tool` instances resolved from the Mastra registry (the cross-process
       // fallback path) are not wrapped by CoreToolBuilder, so they only get a
@@ -1644,17 +2236,217 @@ export function createDurableToolCallStep() {
 
       // Live-attempt barrier only. Durable recovery must use persisted task and
       // transcript state because this Promise does not survive workflow replay.
-      let resolveReconciliation!: (outcome: { error?: unknown }) => void;
-      const reconciliationComplete = new Promise<{ error?: unknown }>(resolve => {
-        resolveReconciliation = resolve;
-      });
-      const backgroundResultMetadata = (taskId: string, status: 'running' | 'completed' | 'failed') => ({
-        ...typedInput.providerMetadata,
-        mastra: {
-          ...(typeof typedInput.providerMetadata?.mastra === 'object' ? typedInput.providerMetadata.mastra : {}),
-          backgroundTask: { taskId, status },
+      // `validationError` is read from the result in `onResult`, in the process that ran the
+      // task, so an awaited call can map its result after the stored copy dropped the marker.
+      let resolveReconciliation!: (outcome: { error?: unknown; validationError?: ModelFacingValidationError }) => void;
+      const reconciliationComplete = new Promise<{ error?: unknown; validationError?: ModelFacingValidationError }>(
+        resolve => {
+          resolveReconciliation = resolve;
         },
-      });
+      );
+      // Marked here so a later step needn't resolve the tool to know it ran a workflow (#30219).
+      const backgroundResultMetadata = (taskId: string, status: 'running' | 'completed' | 'failed') =>
+        withAgentWorkflowToolMarker(
+          {
+            ...typedInput.providerMetadata,
+            mastra: {
+              ...(typeof typedInput.providerMetadata?.mastra === 'object' ? typedInput.providerMetadata.mastra : {}),
+              backgroundTask: { taskId, status },
+            },
+          },
+          tool,
+        );
+      /**
+       * Publishes a marked tool-error for the call with a fixed message and nothing from the tool, so
+       * readers learn the call ended without seeing a result its processors did not clear.
+       * @param marks - `notForThread` when the run already parked or ended, as for the completion it replaces
+       */
+      const publishFixedToolError = async (
+        bgRunId: string,
+        task: { taskId: string; status: 'completed' | 'failed' },
+        message: string,
+        marks?: { notForThread: true },
+      ) => {
+        if (!pubsub) return;
+        try {
+          await emitChunkEvent(
+            pubsub,
+            bgRunId,
+            {
+              type: 'tool-error',
+              runId: bgRunId,
+              from: ChunkFrom.AGENT,
+              payload: {
+                toolCallId,
+                toolName,
+                error: { name: 'DurableOutputProcessorError', message },
+                providerMetadata: backgroundResultMetadata(task.taskId, task.status),
+              },
+            } as ChunkType,
+            true,
+            marks,
+          );
+        } catch (emitError) {
+          logger?.error?.('[DurableAgent] Failed to publish a background task result', {
+            runId,
+            toolCallId,
+            error: emitError,
+          });
+        }
+      };
+      /**
+       * Publishes what a finished background task reports on its run's stream: the result or error, and
+       * the call it belongs to when that call is replayed. Plain enqueues these on the run's stream, so
+       * the output processors run over them, and drops them once the run's stream has closed. Here they
+       * go through the run's output processors while the run executes, as the step's own results do: a
+       * processor may drop one, a block publishes a tripwire. They are processed unless the run is known
+       * to have ended: this process finished it, or its stored status is terminal; an evicted entry is not.
+       * A parked run, and one whose status is not stored, count as live. A run known to have ended, a run
+       * whose call replaced the processors, and a process that cannot learn them publish unmarked for
+       * readers. A run another process finished may not show as ended yet, so a completion just after
+       * its end can still run the processors, whose output then goes out after FINISH, unread.
+       *
+       * When the processors fail, or cannot be listed, before anything for the call went out, the raw
+       * chunk could leak what a redaction processor exists to hide, so a fixed tool-error for the call
+       * goes out instead, marked, carrying nothing from the tool; plain's stream errors there. A failure
+       * after something went out (a held part that fails as it is released) and a failed publish are
+       * logged and end the call's chunks there. The result is still saved through onResult.
+       *
+       * The task's hooks (saving the result, announcing the task's completion) do not wait for this, so
+       * a processor may wait for that completion. The run waits instead: a background check before its
+       * step goes on and the finish before FINISH await what this process is still publishing, at most
+       * 30 s each, after which the chunks follow whenever the processors finish. A check or finish
+       * executed by another process does not see these and does not wait.
+       * @param bgRunId - The run that dispatched the task
+       * @param chunks - The chunks to publish, in order
+       * @param task - The task's id and how it ended, for the tool-error that replaces them on a failure
+       */
+      const publishBackgroundCompletion = async (
+        bgRunId: string,
+        chunks: ChunkType[],
+        task: { taskId: string; status: 'completed' | 'failed' },
+        completion: CompletionOutcome,
+      ) => {
+        if (!pubsub || chunks.length === 0) return;
+        const publishProcessorFailure = async (error: unknown) => {
+          logger?.error?.('[DurableAgent] Output processors failed on a background task result', {
+            runId,
+            toolCallId,
+            error,
+          });
+          // It replaces the completion, so it reaches a produced thread only when the completion would have.
+          const marks = (await isAfterRun()) ? ({ notForThread: true } as const) : undefined;
+          await completion.publish({ type: 'tool-error' }, () =>
+            publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_PROCESSOR_FAILURE, marks),
+          );
+        };
+        let pipeline: DurableOutputPipeline = { final: false };
+        // A completion that arrives once the run parked or ended is one plain drops, since its stream is closed. It
+        // still reaches run-stream readers, but never a produced thread stream, which no reader closes for it. Whether
+        // it is processed is decided apart, below.
+        let afterRun = true;
+        /**
+         * Whether the run parked or ended, read again until it did: output processors can run while the run parks, so
+         * a chunk they release is checked when it goes out. Only a positive signal counts, as for the processing
+         * below: a missing status says nothing.
+         */
+        const isAfterRun = async () => {
+          if (!afterRun) {
+            afterRun =
+              hasRunEnded(runId, mastra as Mastra | undefined) ||
+              (await hasRunEndedInStorage(mastra as Mastra | undefined, runId)) ||
+              (await isRunParkedInStorage(mastra as Mastra | undefined, runId));
+          }
+          return afterRun;
+        };
+        if (bgRunId === runId && !leavesOutputToCaller) {
+          const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+          afterRun = false;
+          await isAfterRun();
+          if (entry?.outputProcessors?.length === 0) {
+            // No output processors here: the chunks are final as they are, whatever the run's status.
+            pipeline = { final: true };
+          } else if (
+            // Processed unless the run is known to have ended. Whether a live run's status is persisted
+            // depends on the snapshot policy and the engine, and a registry entry can be evicted while the
+            // run goes on, so only a positive signal counts as the end: this process finished the run, or
+            // its stored status is terminal. A run in any other state gets its processors, rebuilt when
+            // the entry is gone, rather than a raw result.
+            !hasRunEnded(runId, mastra as Mastra | undefined) &&
+            !(await hasRunEndedInStorage(mastra as Mastra | undefined, runId))
+          ) {
+            try {
+              pipeline = await resolveOutputPipeline({
+                mastra: mastra as Mastra | undefined,
+                runId,
+                input: initData as unknown as DurableAgenticWorkflowInput,
+                requestContext,
+                logger,
+              });
+            } catch (error) {
+              return publishProcessorFailure(error);
+            }
+          }
+        }
+        // CompletionOutcome records when the call's outcome (its result, an error or a tripwire) reached the
+        // run stream: a failure after that cannot be reported as the outcome, since readers already have one.
+        // The re-sent tool call and data a processor writes are not an outcome, so a failure after them still
+        // reports one. Once the run gave the call up, nothing more goes out for it.
+        const publish = (chunk: ChunkType, final?: true) =>
+          completion.publish(chunk, async () => {
+            try {
+              // An unfinished completion reaches run-stream readers as today, whose reader may still process it, but
+              // never a produced thread stream, which no reader processes; nor does one that arrived after the run.
+              const forThread = final && !(await isAfterRun());
+              await emitChunkEvent(pubsub, bgRunId, chunk, final, forThread ? undefined : { notForThread: true });
+            } catch (error) {
+              throw new DurableChunkPublishError(error);
+            }
+          });
+        for (const chunk of chunks) {
+          try {
+            if (!pipeline.final) {
+              await publish(chunk);
+              continue;
+            }
+            await processAndEmitChunk(chunk, {
+              runner: pipeline.runner,
+              processorStates: pipeline.processorStates,
+              requestContext: pipelineRequestContext(
+                getRunRegistryEntry(runId, mastra as Mastra | undefined),
+                runId,
+                requestContext,
+              ),
+              messageList,
+              endSpansAfterProcessing: true,
+              // Plain enqueues what processOutputStream writes past the output processors.
+              streamWriter: { custom: async data => publish(data as ChunkType, true) },
+              emitChunk: processed => publish(processed, true),
+            });
+          } catch (error) {
+            // Nothing more goes out for this call after a failure.
+            if (error instanceof DurableChunkPublishError) {
+              logger?.error?.('[DurableAgent] Failed to publish a background task result', {
+                runId,
+                toolCallId,
+                error: error.cause,
+              });
+              return;
+            }
+            if (completion.published) {
+              logger?.error?.('[DurableAgent] Output processors failed on a background task result already published', {
+                runId,
+                toolCallId,
+                error,
+              });
+              return;
+            }
+            return publishProcessorFailure(error);
+          }
+        }
+      };
+      let backgroundCompletionPublished: Promise<void> = Promise.resolve();
+
       // Background task dispatch via the shared dispatch ladder with the
       // durable policy: steps replay under at-least-once redelivery, so an
       // already-running task is restarted to reattach hooks and
@@ -1683,16 +2475,22 @@ export function createDurableToolCallStep() {
         emitTaskStarted: async task => {
           // Emit background-task-started chunk via PubSub
           if (pubsub) {
-            await emitChunkEvent(pubsub, runId, {
-              type: 'background-task-started' as any,
+            // Marked processed: plain enqueues it past the output processors.
+            await emitChunkEvent(
+              pubsub,
               runId,
-              from: ChunkFrom.AGENT,
-              payload: {
-                taskId: task.id,
-                toolName,
-                toolCallId,
+              {
+                type: 'background-task-started' as any,
+                runId,
+                from: ChunkFrom.AGENT,
+                payload: {
+                  taskId: task.id,
+                  toolName,
+                  toolCallId,
+                },
               },
-            });
+              finalMark,
+            );
           }
         },
         taskContext: info => ({
@@ -1723,8 +2521,21 @@ export function createDurableToolCallStep() {
                     // suspension state (#23739) — never the model-authored one.
                     suspendedToolRunId: taskContext?.suspendedToolRunId,
                     suspend: async (data?: unknown, options?: SuspendOptions) => {
-                      await toolOptions.suspend?.(data, options);
-                      return taskContext?.suspend?.(data, options);
+                      // The run may have settled and stopped fencing its writes. The suspension's
+                      // memory save carries the run's claim, so storage rejects it once a successor
+                      // raised the memory fence, even when it lands after the ownership check (#30182).
+                      const publishes: CapturedPublish[] = [];
+                      capturingBackgroundSuspension = publishes;
+                      try {
+                        await runFencedToClaim(claimFenceArgs, () =>
+                          suspendToolCall(data, options, assertSuspensionNotSuperseded),
+                        );
+                      } finally {
+                        capturingBackgroundSuspension = undefined;
+                      }
+                      // Captured before the task is stored as suspended, which happens once the tool returns.
+                      const request = await taskContext?.suspend?.(data, options);
+                      if (request !== undefined) backgroundSuspensionBatches.push({ request, publishes });
                     },
                     outputWriter: async (chunk: any) => {
                       await taskContext?.onProgress?.(chunk);
@@ -1751,9 +2562,10 @@ export function createDurableToolCallStep() {
             if (!pubsub) return;
             try {
               const bgRunId = chunk.payload.runId;
+              const completionChunks: ChunkType[] = [];
               // Emit tool-call chunk so UIs can render the invocation inline
               if (bgRunId !== runId || (bgRunId === runId && resumeData != null)) {
-                void emitChunkEvent(pubsub, bgRunId, {
+                completionChunks.push({
                   type: 'tool-call',
                   runId: bgRunId,
                   from: ChunkFrom.AGENT,
@@ -1763,11 +2575,11 @@ export function createDurableToolCallStep() {
                     args: cleanedArgs,
                     title: getToolTitle(tool),
                   },
-                });
+                } as ChunkType);
               }
 
               if (chunk.type === 'background-task-completed') {
-                void emitChunkEvent(pubsub, bgRunId, {
+                completionChunks.push({
                   type: 'tool-result',
                   runId: bgRunId,
                   from: ChunkFrom.AGENT,
@@ -1783,9 +2595,9 @@ export function createDurableToolCallStep() {
                     providerMetadata: backgroundResultMetadata(chunk.payload.taskId, 'completed'),
                     providerExecuted,
                   },
-                });
+                } as ChunkType);
               } else if (chunk.type === 'background-task-failed') {
-                void emitChunkEvent(pubsub, bgRunId, {
+                completionChunks.push({
                   type: 'tool-error',
                   runId: bgRunId,
                   from: ChunkFrom.AGENT,
@@ -1796,6 +2608,29 @@ export function createDurableToolCallStep() {
                     args: cleanedArgs,
                     providerMetadata: backgroundResultMetadata(chunk.payload.taskId, 'failed'),
                   },
+                } as ChunkType);
+              }
+              const task = {
+                taskId: chunk.payload.taskId,
+                status: chunk.type === 'background-task-failed' ? ('failed' as const) : ('completed' as const),
+              };
+              // The task's hooks do not wait for these: saving the result and announcing the task's
+              // completion must not depend on output processors, which may themselves wait for that
+              // completion. The run waits for them instead, before the step after a background check
+              // and before FINISH, in this process.
+              const completion = new CompletionOutcome();
+              backgroundCompletionPublished = backgroundCompletionPublished.then(() =>
+                publishBackgroundCompletion(bgRunId, completionChunks, task, completion),
+              );
+              const runEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined) ?? registryEntry;
+              if (runEntry) {
+                trackCompletionPublish(runEntry, backgroundCompletionPublished, async () => {
+                  // The run finishes without the processed result: the stream gets a terminal outcome for
+                  // the call instead, and the result, published whenever the processors finish, is dropped.
+                  // A result already in flight settles first, so readers get one outcome either way.
+                  await completion.abandon(() =>
+                    publishFixedToolError(bgRunId, task, BACKGROUND_RESULT_STILL_PROCESSING),
+                  );
                 });
               }
             } catch {
@@ -1810,6 +2645,7 @@ export function createDurableToolCallStep() {
                 resolveReconciliation({ error });
                 throw error;
               }
+              resolveReconciliation({});
               return;
             }
 
@@ -1819,77 +2655,98 @@ export function createDurableToolCallStep() {
               // process restart.
               const liveEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
               const mappingTool = liveEntry?.tools?.[toolName] ?? tool;
-              await applyBackgroundToolResult({
-                params,
-                currentRunId: runId,
-                hasResumeData: resumeData != null,
-                args: cleanedArgs,
-                messageList,
-                approvalGrant: approvalGrant as Record<string, unknown> | undefined,
-                baseProviderMetadata: typedInput.providerMetadata as any,
-                // Resolve the tool-level transform from the live registry at
-                // completion, since the entry may have been rebuilt after dispatch.
-                // Use the same resolved run/agent/Mastra policy as the other chunks.
-                transformForTranscript: async result => {
-                  const failed = params.status === 'failed';
-                  const transformCarrier = await applyToolPayloadTransformToChunk(
-                    {
-                      type: failed ? 'tool-error' : 'tool-result',
-                      payload: {
-                        toolCallId: params.toolCallId,
-                        toolName: params.toolName,
-                        args: cleanedArgs,
-                        ...(failed ? { error: params.error } : { result: params.result }),
-                      },
-                      metadata: {} as Record<string, any>,
+              const baseProviderMetadata = withAgentWorkflowToolMarker(typedInput.providerMetadata, mappingTool);
+              // Resolve the tool-level transform from the live registry at
+              // completion, since the entry may have been rebuilt after dispatch.
+              // Use the same resolved run/agent/Mastra policy as the other chunks.
+              const transformForTranscript = async (result: unknown) => {
+                const failed = params.status === 'failed';
+                const transformCarrier = await applyToolPayloadTransformToChunk(
+                  {
+                    type: failed ? 'tool-error' : 'tool-result',
+                    payload: {
+                      toolCallId: params.toolCallId,
+                      toolName: params.toolName,
+                      args: cleanedArgs,
+                      ...(failed ? { error: params.error } : { result: params.result }),
                     },
-                    {
-                      policy: toolPayloadTransform,
-                      toolTransform: (mappingTool as { transform?: any })?.transform,
-                      tools: toolsForTransform,
-                      logger: logger as any,
-                      transformInput: {
-                        providerMetadata: typedInput.providerMetadata as Record<string, unknown> | undefined,
-                      },
+                    metadata: {} as Record<string, any>,
+                  },
+                  {
+                    policy: toolPayloadTransform,
+                    toolTransform: (mappingTool as { transform?: any })?.transform,
+                    tools: toolsForTransform,
+                    logger: logger as any,
+                    transformInput: {
+                      providerMetadata: typedInput.providerMetadata as Record<string, unknown> | undefined,
                     },
-                  );
-                  const transcriptArgsTransform = getTransformedToolPayload(
+                  },
+                );
+                const transcriptArgsTransform = getTransformedToolPayload(
+                  transformCarrier.metadata,
+                  'transcript',
+                  'input-available',
+                );
+                const transcriptResultTransform = getTransformedToolPayload(
+                  transformCarrier.metadata,
+                  'transcript',
+                  failed ? 'error' : 'output-available',
+                );
+                return {
+                  transcriptArgs: hasTransformedToolPayload(transcriptArgsTransform)
+                    ? transcriptArgsTransform.transformed
+                    : cleanedArgs,
+                  transcriptResult: hasTransformedToolPayload(transcriptResultTransform)
+                    ? transcriptResultTransform.transformed
+                    : result,
+                  providerMetadata: withToolPayloadTransformProviderMetadata(
+                    baseProviderMetadata as any,
                     transformCarrier.metadata,
-                    'transcript',
-                    'input-available',
-                  );
-                  const transcriptResultTransform = getTransformedToolPayload(
-                    transformCarrier.metadata,
-                    'transcript',
-                    failed ? 'error' : 'output-available',
-                  );
-                  return {
-                    transcriptArgs: hasTransformedToolPayload(transcriptArgsTransform)
-                      ? transcriptArgsTransform.transformed
-                      : cleanedArgs,
-                    transcriptResult: hasTransformedToolPayload(transcriptResultTransform)
-                      ? transcriptResultTransform.transformed
-                      : result,
-                    providerMetadata: withToolPayloadTransformProviderMetadata(
-                      typedInput.providerMetadata as any,
-                      transformCarrier.metadata,
-                    ) as any,
-                  };
-                },
-                toModelOutput: mappingTool.toModelOutput,
-                // Respect a custom idGenerator for the fallback appended message —
-                // parity with main, which reads generateId from its run scope.
-                generateId: mastra ? () => (mastra as Mastra).generateId() : undefined,
-                logger: logger as any,
-                flush: async () => {
-                  if (saveQueueManager && state?.threadId && !state?.memoryConfig?.readOnly) {
-                    await saveQueueManager.flushMessages(messageList, state.threadId, state.memoryConfig, {
+                  ) as any,
+                };
+              };
+              const toModelOutput = mappingTool.toModelOutput;
+              // Later steps apply this result again (see below); they reuse these instead of calling the tool's hooks twice.
+              let transcript: ReturnType<typeof transformForTranscript> | undefined;
+              let modelOutput: Promise<unknown> | undefined;
+              const applyTo = (list: MessageList, flush: () => Promise<void>) =>
+                applyBackgroundToolResult({
+                  params,
+                  currentRunId: runId,
+                  hasResumeData: resumeData != null,
+                  args: cleanedArgs,
+                  messageList: list,
+                  approvalGrant: approvalGrant as Record<string, unknown> | undefined,
+                  baseProviderMetadata: baseProviderMetadata as any,
+                  transformForTranscript: result => (transcript ??= transformForTranscript(result)),
+                  toModelOutput:
+                    toModelOutput && (output => (modelOutput ??= Promise.resolve().then(() => toModelOutput(output)))),
+                  // Respect a custom idGenerator for the fallback appended message —
+                  // parity with main, which reads generateId from its run scope.
+                  generateId: mastra ? () => (mastra as Mastra).generateId() : undefined,
+                  logger: logger as any,
+                  flush,
+                });
+              await applyTo(messageList, async () => {
+                const threadId = state?.threadId;
+                if (saveQueueManager && threadId && !state?.memoryConfig?.readOnly) {
+                  // Like a late suspend, the result can land after the run settled: the write carries its claim.
+                  await runFencedToClaim(claimFenceArgs, () =>
+                    saveQueueManager.flushMessages(messageList, threadId, state.memoryConfig, {
                       beforePersist: assertNotSuperseded,
-                    });
-                  }
-                },
+                    }),
+                  );
+                }
               });
-              resolveReconciliation({});
+              if (info.disposition !== 'awaited' && liveEntry) {
+                // Later steps rebuild the transcript from workflow state; they apply this result too.
+                recordBackgroundResult(liveEntry, params.taskId, params.toolCallId, reconciliationComplete).apply =
+                  list => applyTo(list, async () => {});
+              }
+              resolveReconciliation({
+                validationError:
+                  params.status === 'completed' ? getModelFacingValidationError(params.result) : undefined,
+              });
               if (info.disposition !== 'awaited' && state?.threadId && state?.resourceId) {
                 const owner = Object.values(mastra?.listAgents?.() ?? {}).find(agent => agent.id === initData.agentId);
                 void owner?.__notifyBackgroundTaskFinished({
@@ -1899,9 +2756,12 @@ export function createDurableToolCallStep() {
                   toolCallId: params.toolCallId,
                   toolName: params.toolName,
                   status: params.status === 'failed' ? 'failed' : 'completed',
-                  requestContext:
-                    registryEntry?.requestContext ??
-                    restoreRequestContext(initData.requestContextEntries, requestContext),
+                  requestContext: restoreRequestContext(
+                    initData.requestContextEntries,
+                    requestContext,
+                    getLiveRunRequestContext(registryEntry, runId, requestContext),
+                    scopeGrant,
+                  ),
                 });
               }
             } catch (error) {
@@ -1911,7 +2771,11 @@ export function createDurableToolCallStep() {
           },
 
           onExecution: async (params: any) => {
-            if (!messageList) return;
+            // Called with `suspendedAt` once the task is stored as suspended.
+            if (!messageList) {
+              if (params.suspendedAt) await publishBackgroundSuspension(params.suspendRequest);
+              return;
+            }
 
             await applyBackgroundToolExecution({
               params,
@@ -1932,11 +2796,14 @@ export function createDurableToolCallStep() {
             // A superseded execution skips the write. The hook runs outside this
             // step (the background-task manager calls it), so the error is not
             // rethrown: that would fail the task instead of stopping the step.
-            if (saveQueueManager && state?.threadId && !state?.memoryConfig?.readOnly) {
+            const threadId = state?.threadId;
+            if (saveQueueManager && threadId && !state?.memoryConfig?.readOnly) {
               try {
-                await saveQueueManager.flushMessages(messageList, state.threadId, state.memoryConfig, {
-                  beforePersist: assertNotSuperseded,
-                });
+                await runFencedToClaim(claimFenceArgs, () =>
+                  saveQueueManager.flushMessages(messageList, threadId, state.memoryConfig, {
+                    beforePersist: assertNotSuperseded,
+                  }),
+                );
               } catch (error) {
                 if (!isExecutionFenceError(error)) throw error;
                 logger?.debug?.('[DurableAgent] Skipped background-task metadata flush: execution superseded', {
@@ -1945,6 +2812,7 @@ export function createDurableToolCallStep() {
                 });
               }
             }
+            if (params.suspendedAt) await publishBackgroundSuspension(params.suspendRequest);
           },
 
           onComplete: toolBgConfig?.onComplete ?? bgConfig?.onTaskComplete,
@@ -1954,13 +2822,27 @@ export function createDurableToolCallStep() {
 
       if (bgOutcome.status !== 'sync') {
         if (bgOutcome.disposition === 'awaited') {
-          const completedTask = await bgOutcome.waitForCompletion({ abortSignal: toolAbortSignal });
+          let completedTask: Awaited<ReturnType<typeof bgOutcome.waitForCompletion>>;
+          try {
+            completedTask = await bgOutcome.waitForCompletion({ abortSignal: toolAbortSignal });
+          } catch (error) {
+            if (!toolAbortSignal?.aborted || error !== toolAbortSignal.reason) throw error;
+            return {
+              ...typedInput,
+              args: cleanedArgs,
+              result: TOOL_ABORT_NOTICE,
+              aborted: true,
+              ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
+            };
+          }
           // Cancellation deregisters the task context without calling onResult, so there is no reconciliation to await.
+          let reconciledValidationError: ModelFacingValidationError | undefined;
           if (completedTask.status !== 'cancelled') {
             const reconciliation = await reconciliationComplete;
             if (reconciliation.error) {
               throw reconciliation.error;
             }
+            reconciledValidationError = reconciliation.validationError;
           }
 
           if (completedTask.status !== 'completed') {
@@ -1976,10 +2858,28 @@ export function createDurableToolCallStep() {
             // Normalize a void result to null like executeToolCall does, so the loop continues.
             result: completedTask.result === undefined ? null : completedTask.result,
             providerMetadata: backgroundResultMetadata(bgOutcome.taskId, 'completed'),
+            // Map a validation error here: llm-mapping only sees the stored copy, which lost the marker.
+            ...(reconciledValidationError
+              ? {
+                  providerMetadata: await computeModelOutputProviderMetadata({
+                    tool: getRunRegistryEntry(runId, mastra as Mastra | undefined)?.tools?.[toolName] ?? tool,
+                    toolName,
+                    toolCallId,
+                    result: completedTask.result,
+                    validationError: reconciledValidationError,
+                    existingProviderMetadata: backgroundResultMetadata(bgOutcome.taskId, 'completed'),
+                  }),
+                  modelOutputComputed: true,
+                }
+              : {}),
             ...(bgOutcome.status === 'started' ? (approvalGrant ?? {}) : {}),
             ...(processorDataParts.length ? { processorDataParts } : {}),
           };
         }
+
+        // Lets the background check wait for this task's result to be applied once it finishes.
+        const dispatchEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+        if (dispatchEntry) recordBackgroundResult(dispatchEntry, bgOutcome.taskId, toolCallId, reconciliationComplete);
 
         if (bgOutcome.status === 'started') {
           // Return placeholder result so the LLM can continue
@@ -2015,7 +2915,12 @@ export function createDurableToolCallStep() {
         | undefined => {
         let bailed = false;
         let failure: SpanTermination | undefined;
-        for (const rc of [registryEntry?.requestContext, rebuiltRequestContext, requestContext]) {
+        for (const rc of [
+          registryEntry?.requestContext,
+          registryEntry?.toolsRequestContext,
+          rebuiltRequestContext,
+          requestContext,
+        ]) {
           if (rc?.get('__mastra_delegationBailed')) {
             bailed = true;
             rc.set('__mastra_delegationBailed', false);
@@ -2027,12 +2932,38 @@ export function createDurableToolCallStep() {
         if (registryEntry) registryEntry.tracingDelegationFailure = failure;
         return { delegationBailed: true, ...(failure ? { tracingDelegationFailure: failure } : {}) };
       };
+      // A tool that finished the run's work marks the context it was built with, like a bail.
+      const consumeEndRunSignal = (): { endsRun: true } | undefined => {
+        let ended = false;
+        for (const rc of [
+          toolRequestContext,
+          registryEntry?.requestContext,
+          registryEntry?.toolsRequestContext,
+          rebuiltRequestContext,
+          requestContext,
+        ]) {
+          if (takeEndRunAfterStep(rc)) ended = true;
+        }
+        return ended ? { endsRun: true } : undefined;
+      };
       let mappingFailure: { error: unknown } | undefined;
 
-      // A run that loses its thread lease while this call runs lets it finish before it stops.
+      // A run that loses its thread lease while this call runs lets it finish before it stops. The step stays
+      // running until the tool body settles, even after the abort grace hands control back to the loop.
       const settleRunTool = startRunStep(registryEntry);
+      let outcomeRecorded!: () => void;
+      const outcomeRecordedPromise = new Promise<void>(resolve => (outcomeRecorded = resolve));
+      // An outcome that settles in time is recorded for the deadline save only after mapping and the output
+      // processors, below. The run step stays open until then, so a deadline in between waits for it.
+      let recordedAtStepEnd = false;
+      let stepEnded = false;
       try {
-        ownership?.throwIfLost();
+        try {
+          ownership?.throwIfLost();
+        } catch (error) {
+          settleRunTool();
+          throw error;
+        }
         const outcome = await executeToolCall({
           tool: tool as any,
           args: cleanedArgs,
@@ -2040,13 +2971,128 @@ export function createDurableToolCallStep() {
           toolCallId,
           toolName,
           abortSignal: toolAbortSignal,
-          assertNotBailedOut: () => ownership?.throwIfLost(),
+          // Past a total deadline the outcome is still needed (recorded below); the step stops right after.
+          assertNotBailedOut: () => {
+            if (!registryEntry?.executionFence?.deadlineError) ownership?.throwIfLost();
+          },
           // Run-activity tracking brackets live execution (durable-only bookkeeping).
           acquireExecution: () => markRunActive(runId),
+          // Settles once the tool body has settled and its outcome below is recorded where needed, which the deadline save waits for.
+          onToolSettled: () =>
+            void outcomeRecordedPromise.then(() => {
+              if (!recordedAtStepEnd || stepEnded) settleRunTool();
+            }),
           logger: logger as any,
-        }).finally(settleRunTool);
+        })
+          .then(async settled => {
+            // The total deadline ended the run while this call ran, so the call's own commit is rejected
+            // below. Leave the result where the deadline save looks for it, before the call reads as settled.
+            // A call that failed in time is left there too: its step merges only once every sibling settles.
+            if (
+              registryEntry?.executionFence?.deadlineError ||
+              (registryEntry?.timeoutTotalMs && settled.status === 'error')
+            ) {
+              // processToolResult hooks can redact or block a result, and they do not run past the deadline.
+              // When one could apply, save only the abort notice so the raw value never reaches memory.
+              const resultProcessed = registryEntry.outputProcessors?.some(processor =>
+                isProcessorWorkflow(processor)
+                  ? processor.__processToolResult !== false
+                  : typeof processor.processToolResult === 'function',
+              );
+              let lateOutcome: ToolResultCommitOutcome =
+                settled.status === 'error'
+                  ? {
+                      kind: 'error',
+                      errorText: settled.error instanceof Error ? settled.error.message : String(settled.error),
+                    }
+                  : {
+                      kind: 'result',
+                      result: settled.status === 'aborted' || resultProcessed ? TOOL_ABORT_NOTICE : settled.result,
+                    };
+              // The transform metadata makes transcript transforms apply to the saved result on recall.
+              // When it cannot be computed, save only the abort notice so the raw value never reaches memory.
+              let lateTransformMetadata: DurableToolCallOutput['transformMetadata'];
+              try {
+                const chunk = await applyToolPayloadTransformToChunk(
+                  settled.status === 'error'
+                    ? {
+                        type: 'tool-error' as const,
+                        runId,
+                        from: ChunkFrom.AGENT,
+                        payload: { toolCallId, toolName, args, error: serializeError(settled.error) },
+                      }
+                    : {
+                        type: 'tool-result' as const,
+                        runId,
+                        from: ChunkFrom.AGENT,
+                        payload: {
+                          toolCallId,
+                          toolName,
+                          args,
+                          result: lateOutcome.result,
+                          providerMetadata: typedInput.providerMetadata,
+                          providerExecuted,
+                        },
+                      },
+                  {
+                    transformInput: { args, providerMetadata: typedInput.providerMetadata },
+                    policy: toolPayloadTransform,
+                    toolTransform: (tool as { transform?: any })?.transform,
+                    tools: toolsForTransform,
+                    logger: logger as any,
+                  },
+                );
+                lateTransformMetadata = (chunk as { metadata?: Record<string, any> })
+                  .metadata as DurableToolCallOutput['transformMetadata'];
+              } catch (transformError) {
+                logger?.warn?.(`[DurableAgent] Failed to transform the late result of ${toolName}: ${transformError}`);
+                lateOutcome = { kind: 'result', result: TOOL_ABORT_NOTICE };
+              }
+              let lateProviderMetadata = withToolPayloadTransformProviderMetadata(
+                typedInput.providerMetadata as Record<string, any> | undefined,
+                lateTransformMetadata,
+              );
+              // Save what toModelOutput returns, so the next turn sends the model the mapped output, not the raw result.
+              // When mapping fails, save only the abort notice.
+              if (
+                settled.status === 'success' &&
+                lateOutcome.kind === 'result' &&
+                lateOutcome.result !== TOOL_ABORT_NOTICE
+              ) {
+                try {
+                  lateProviderMetadata = await computeModelOutputProviderMetadata({
+                    tool: getRunRegistryEntry(runId, mastra as Mastra | undefined)?.tools?.[toolName] ?? tool,
+                    toolName,
+                    toolCallId,
+                    result: settled.rawResult,
+                    validationError: getModelFacingValidationError(settled.rawResult),
+                    existingProviderMetadata: lateProviderMetadata,
+                    parentSpan: stepSpan,
+                  });
+                } catch (mappingError) {
+                  logger?.warn?.(`[DurableAgent] Failed to map the late result of ${toolName}: ${mappingError}`);
+                  lateOutcome = { kind: 'result', result: TOOL_ABORT_NOTICE };
+                }
+              }
+              (registryEntry.settledToolResults ??= []).push({
+                toolCallId,
+                toolName,
+                args: cleanedArgs,
+                outcome: lateOutcome,
+                ...(approvalGrant ?? {}),
+                providerMetadata: lateProviderMetadata,
+              });
+            } else if (registryEntry?.timeoutTotalMs) {
+              recordedAtStepEnd = true;
+            }
+            return settled;
+          })
+          .finally(outcomeRecorded);
 
         ownership?.throwIfLost();
+        if (liveScopeContext && liveScopeContext !== toolRequestContext) {
+          restoreRunAgentScopes(liveScopeContext, effectiveScopeGrant(), true);
+        }
         if (outcome.status === 'error') {
           // Route through the catch below so error serialization and the
           // tool-error chunk emission stay on the single existing path.
@@ -2063,7 +3109,22 @@ export function createDurableToolCallStep() {
         let modelOutputComputed: boolean | undefined;
         const mappingTool = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.tools?.[toolName] ?? tool;
         const toModelOutput = mappingTool.toModelOutput;
-        if (toModelOutput && outcome.status === 'success') {
+        // Read in the process that ran the tool, before the result is serialized.
+        const validationError =
+          outcome.status === 'success' ? getModelFacingValidationError(outcome.rawResult) : undefined;
+        if (toModelOutput && outcome.status === 'success' && validationError) {
+          // Mastra's own validation errors skip the mapper, as on the main engine.
+          modelOutputComputed = true;
+          providerMetadata = (await computeModelOutputProviderMetadata({
+            tool: mappingTool,
+            toolName,
+            toolCallId,
+            result: outcome.rawResult,
+            validationError,
+            existingProviderMetadata: providerMetadata as Record<string, unknown> | undefined,
+            parentSpan: stepSpan,
+          })) as typeof providerMetadata;
+        } else if (toModelOutput && outcome.status === 'success') {
           modelOutputComputed = true;
           const mappingSpan = stepSpan?.createChildSpan({
             type: SpanType.MAPPING,
@@ -2094,6 +3155,11 @@ export function createDurableToolCallStep() {
             throw mappingError;
           }
         }
+        // Mark results of an agent's workflow tools here, like the mapping above:
+        // llm-mapping may run where the run registry, and so the tool, is gone (#30219).
+        if (outcome.status === 'success') {
+          providerMetadata = withAgentWorkflowToolMarker(providerMetadata, mappingTool);
+        }
 
         // Run processToolResult hooks before the tool-result chunk is emitted.
         // In this engine subscribers receive tool-result chunks HERE, at
@@ -2105,7 +3171,13 @@ export function createDurableToolCallStep() {
         // through the returned `result` field. Requires a live messageList,
         // so a cross-process resume skips this hook; the chunk pipeline below
         // still runs with the rebuilt output processors.
-        if (!wasSuspended && registryEntry?.outputProcessors?.length && registryEntry.processorStates && messageList) {
+        if (
+          !wasSuspended &&
+          !leavesOutputToCaller &&
+          registryEntry?.outputProcessors?.length &&
+          registryEntry.processorStates &&
+          messageList
+        ) {
           const resultProcessorRunner = new ProcessorRunner({
             inputProcessors: [],
             outputProcessors: registryEntry.outputProcessors,
@@ -2114,6 +3186,12 @@ export function createDurableToolCallStep() {
             agent: registryEntry.agent,
             processorStates: registryEntry.processorStates,
           });
+          const resultBeforeProcessors = result;
+          const resultSnapshotBeforeProcessors =
+            mappingTool?.toModelOutput && hasToolResultProcessor(registryEntry.outputProcessors)
+              ? snapshotToolResult(resultBeforeProcessors)
+              : undefined;
+          let processorsSucceeded = false;
           try {
             await resultProcessorRunner.runProcessToolResult({
               // The accumulated StepResult[] is not reconstructable at
@@ -2127,8 +3205,9 @@ export function createDurableToolCallStep() {
               toolCallId,
               toolArgs: cleanedArgs,
               result,
+              modelOutput: readModelOutput(providerMetadata),
               ...(processorObservabilityContext ?? {}),
-              requestContext: registryEntry.requestContext,
+              requestContext: toolResultRequestContext(registryEntry, runId, requestContext),
               retryCount: 0,
               writer: pubsub
                 ? {
@@ -2136,6 +3215,19 @@ export function createDurableToolCallStep() {
                       data: { type: string; data?: unknown; transient?: boolean },
                       writerOptions?: { messageId?: string },
                     ) => {
+                      // Plain routes this hook's data through outputWriter, which runs the output processors.
+                      await processChunkThroughOutputProcessors(
+                        data as ChunkType,
+                        outputEntry(),
+                        requestContext,
+                        pubsub,
+                        runId,
+                        initData.agentId,
+                        logger,
+                        messageList,
+                        processorObservabilityContext,
+                        collectProcessorDataPart,
+                      );
                       if (data.type.startsWith('data-') && !data.transient) {
                         collectProcessorDataPart({
                           type: data.type,
@@ -2143,7 +3235,6 @@ export function createDurableToolCallStep() {
                           messageId: writerOptions?.messageId,
                         });
                       }
-                      await emitChunkEvent(pubsub, runId, data as ChunkType);
                     },
                   }
                 : undefined,
@@ -2156,6 +3247,7 @@ export function createDurableToolCallStep() {
             if (postProcessorResult !== undefined && postProcessorResult !== result) {
               result = postProcessorResult;
             }
+            processorsSucceeded = true;
           } catch (processorError) {
             ownership?.throwIfLost();
             if (processorError instanceof TripWire) {
@@ -2172,12 +3264,13 @@ export function createDurableToolCallStep() {
               };
               if (pubsub) {
                 try {
-                  await emitChunkEvent(pubsub, runId, {
-                    type: 'tripwire',
+                  // Marked processed: plain enqueues a processor's tripwire past the output processors.
+                  await emitChunkEvent(
+                    pubsub,
                     runId,
-                    from: ChunkFrom.AGENT,
-                    payload: tripwire,
-                  } as ChunkType);
+                    { type: 'tripwire', runId, from: ChunkFrom.AGENT, payload: tripwire } as ChunkType,
+                    true,
+                  );
                 } catch (emitError) {
                   logger?.warn?.(`[DurableAgent] Failed to emit tripwire chunk for ${toolName}: ${emitError}`);
                 }
@@ -2199,6 +3292,40 @@ export function createDurableToolCallStep() {
             // keeps the run alive.
             logger?.warn?.(`[DurableAgent] processToolResult failed for tool "${toolName}": ${processorError}`);
             result = { error: 'Tool result processing failed' };
+            // The mapped output came from the unprocessed value; the model must not read it either.
+            if (providerMetadata?.mastra && 'modelOutput' in providerMetadata.mastra) {
+              const { modelOutput: _unprocessed, ...mastra } = providerMetadata.mastra;
+              providerMetadata = { ...providerMetadata, mastra };
+            }
+          }
+
+          // Carry a model output a processor rewrote (or a re-mapping of the result it
+          // rewrote) into the emitted chunk and the serialized step output. Outside the
+          // try so a failing `toModelOutput` fails the run, as it does before the hook.
+          if (processorsSucceeded && outcome.status === 'success') {
+            let resolvedProviderMetadata: typeof providerMetadata;
+            try {
+              resolvedProviderMetadata = (await resolveModelOutputAfterToolResultProcessors({
+                messageList,
+                tool: mappingTool,
+                toolName,
+                toolCallId,
+                resultBeforeProcessors,
+                resultSnapshotBeforeProcessors,
+                providerMetadata,
+                // Read from `outcome.rawResult` above, before the result was serialized.
+                validationError,
+                parentSpan: stepSpan,
+              })) as typeof providerMetadata;
+            } catch (mappingError) {
+              mappingFailure = { error: mappingError };
+              throw mappingError;
+            }
+            ownership?.throwIfLost();
+            if (resolvedProviderMetadata !== providerMetadata) {
+              providerMetadata = resolvedProviderMetadata;
+              modelOutputComputed = true;
+            }
           }
         }
 
@@ -2236,7 +3363,8 @@ export function createDurableToolCallStep() {
             // Runs through output processors (tripwire/blocking/redaction) and emits
             await processChunkThroughOutputProcessors(
               resultChunk,
-              registryEntry,
+              outputEntry(),
+              requestContext,
               pubsub,
               runId,
               initData.agentId,
@@ -2260,24 +3388,65 @@ export function createDurableToolCallStep() {
           resultHidden = !resultEmitted;
         }
 
+        // Its step merges only once every sibling settles; a total deadline before then saves it from here.
+        // A result hidden from the stream is still saved, as the step's merge does.
+        if (registryEntry?.timeoutTotalMs && !wasSuspended) {
+          (registryEntry.settledToolResults ??= []).push({
+            toolCallId,
+            toolName,
+            args: cleanedArgs,
+            outcome: { kind: 'result', result },
+            ...(approvalGrant ?? {}),
+            providerMetadata: withToolPayloadTransformProviderMetadata(
+              providerMetadata as Record<string, any> | undefined,
+              transformMetadata,
+            ),
+          });
+        }
+
         return {
           ...typedInput,
+          scopeGrant: effectiveScopeGrant(),
           providerMetadata,
           result,
           ...(outcome.status === 'aborted' ? { aborted: true } : {}),
+          ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           modelOutputComputed,
           ...(resultHidden ? { resultHidden: true } : {}),
           ...(approvalGrant ?? {}),
           ...(processorDataParts.length ? { processorDataParts } : {}),
           ...(transformMetadata ? { transformMetadata } : {}),
           ...consumeDelegationBailSignal(),
+          ...consumeEndRunSignal(),
         };
       } catch (error) {
+        // The deadline took the run while a call that returned in time was still being mapped or
+        // processed: save it as cut off, never with its unprocessed result or as a failure. The run's
+        // abort reason marks the deadline before `deadlineError` does: that is set only once the
+        // replacement claim is in place, and the call can return while it is still being acquired.
+        const deadlineReason = registryEntry?.abortSignal?.reason;
+        if (
+          registryEntry &&
+          recordedAtStepEnd &&
+          (registryEntry.executionFence?.deadlineError ||
+            (isMastraTimeoutError(deadlineReason) && deadlineReason.timeoutType === 'total')) &&
+          ownership?.isLost() &&
+          !registryEntry.settledToolResults?.some(settled => settled.toolCallId === toolCallId)
+        ) {
+          (registryEntry.settledToolResults ??= []).push({
+            toolCallId,
+            toolName,
+            args: cleanedArgs,
+            outcome: { kind: 'result', result: TOOL_ABORT_NOTICE },
+          });
+        }
         ownership?.throwIfLost();
         if (mappingFailure?.error === error) {
           return {
             ...typedInput,
+            scopeGrant: effectiveScopeGrant(),
             mappingError: serializeError(error),
+            ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           };
         }
         // Output processor failures and authorization denials must fail the run
@@ -2299,7 +3468,13 @@ export function createDurableToolCallStep() {
                 type: 'tool-error' as const,
                 runId,
                 from: ChunkFrom.AGENT,
-                payload: { toolCallId, toolName, args, error: toolError },
+                payload: {
+                  toolCallId,
+                  toolName,
+                  args,
+                  error: toolError,
+                  providerMetadata: typedInput.providerMetadata,
+                },
               },
               {
                 policy: toolPayloadTransform,
@@ -2315,7 +3490,8 @@ export function createDurableToolCallStep() {
             // Runs through output processors (tripwire/blocking/redaction) and emits
             await processChunkThroughOutputProcessors(
               errorChunk,
-              registryEntry,
+              outputEntry(),
+              requestContext,
               pubsub,
               runId,
               initData.agentId,
@@ -2335,13 +3511,19 @@ export function createDurableToolCallStep() {
 
         return {
           ...typedInput,
+          scopeGrant: effectiveScopeGrant(),
           error: toolError,
           ...(approvalGrant ?? {}),
           ...(processorDataParts.length ? { processorDataParts } : {}),
           ...(errorTransformMetadata ? { transformMetadata: errorTransformMetadata } : {}),
+          ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           // A hook may bail on a FAILED delegation too (success: false).
           ...consumeDelegationBailSignal(),
+          ...consumeEndRunSignal(),
         };
+      } finally {
+        stepEnded = true;
+        if (recordedAtStepEnd) settleRunTool();
       }
     },
   });

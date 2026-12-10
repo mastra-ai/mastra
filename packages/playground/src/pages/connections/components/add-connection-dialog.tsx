@@ -27,6 +27,7 @@ import {
   headlessAuthFieldKey,
   headlessAuthFields,
   headlessAuthRequiresForm,
+  isHeadlessAuthFieldVisible,
   supportsHeadlessAuth,
   usePendingConnect,
 } from '@mastra/playground-ui/domains/connect';
@@ -98,7 +99,8 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
     connect(provider);
   };
 
-  const fields = attempt && collecting ? headlessAuthFields(attempt) : [];
+  const allFields = attempt && collecting ? headlessAuthFields(attempt) : [];
+  const fields = allFields.filter(field => isHeadlessAuthFieldVisible(allFields, field, values));
   const missingRequired = fields.some(field => !!field.required && !values[headlessAuthFieldKey(field)]?.trim());
 
   const submitForm = () => {
@@ -133,14 +135,9 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
 
         {!attempt ? (
           <DialogBody layout="fill" flush>
-            <Command className="bg-transparent" loop label="Search providers">
+            <Command loop label="Search providers">
               <CommandInput aria-label="Search providers" placeholder="Search providers" />
-              <CommandList
-                scrollArea
-                scrollAreaMask
-                scrollAreaClassName="h-[min(26rem,calc(100dvh-16rem))]"
-                className="px-2 py-2"
-              >
+              <CommandList inset scrollArea scrollAreaMask scrollAreaClassName="h-[min(26rem,calc(100dvh-16rem))]">
                 <CommandEmpty>No providers match your search.</CommandEmpty>
                 {providers.map(provider => (
                   <CommandItem
@@ -149,7 +146,7 @@ export function AddConnectionDialog({ providers, open, onOpenChange }: AddConnec
                     onSelect={() => startConnect(provider)}
                   >
                     <ProviderLogo logoUrl={provider.logoUrl} />
-                    <Txt as="span" variant="body-sm" tone="ink" className="min-w-0 truncate">
+                    <Txt as="span" variant="body-sm" tone="ink" truncate className="min-w-0">
                       {provider.displayName ?? provider.id}
                     </Txt>
                   </CommandItem>

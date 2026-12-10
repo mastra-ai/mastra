@@ -16,9 +16,13 @@ The Redis storage implementation provides a high-performance storage solution us
 npm install @mastra/redis
 ```
 
+With `connectionString` or `host`, `RedisStore` connects with protocol version 3 (RESP3), which needs Redis 6 or later. For an older server, or a proxy that rejects the `HELLO 3` handshake, [pass a client](#using-pre-configured-client) created with `RESP: 2`.
+
+The client `RedisStore` creates has no command timeout, so a storage call made while the client reconnects waits for the connection.
+
 ## Usage
 
-### Using Connection String
+### Using connection string
 
 ```typescript
 import { RedisStore } from '@mastra/redis'
@@ -31,7 +35,7 @@ const storage = new RedisStore({
 await storage.init()
 ```
 
-### Using Host/Port Configuration
+### Using host and port configuration
 
 ```typescript
 import { RedisStore } from '@mastra/redis'
@@ -47,9 +51,9 @@ const storage = new RedisStore({
 await storage.init()
 ```
 
-### Using Pre-configured Client
+### Using pre-configured client
 
-For advanced configurations such as Sentinel, you can pass a pre-configured Redis client:
+For advanced configurations such as Sentinel, you can pass a pre-configured Redis client. Create it with `redis` 6, the version `@mastra/redis` depends on. The client keeps its own options, and the `redis` default rejects a command that waits more than 5 seconds to be sent. Set `commandOptions: { timeout: undefined }` if storage calls must wait for a reconnect:
 
 ```typescript
 import { RedisStore } from '@mastra/redis'
@@ -126,9 +130,9 @@ const storage = new RedisStore({
 You must provide either `connectionString`, `host`, or `client`. These options are mutually exclusive.
 :::
 
-## Additional Notes
+## Additional notes
 
-### Key Structure
+### Key structure
 
 The Redis storage implementation uses the following key patterns:
 
@@ -165,7 +169,7 @@ const storage = new RedisStore({
 
 Redis Cluster isn't supported. `RedisStore` accepts only a standalone client from `createClient()`, and several operations read or write keys that hash to different slots, which Redis Cluster rejects with a `CROSSSLOT` error.
 
-### Accessing the Underlying Client
+### Accessing the underlying client
 
 You can access the underlying Redis client for custom operations:
 
@@ -192,7 +196,7 @@ When shutting down your application, close the Redis connection:
 await storage.close()
 ```
 
-## Usage Example
+## Usage example
 
 ### Adding memory to an agent
 

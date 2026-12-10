@@ -1,4 +1,3 @@
-import { Braces, ListTodo, MessageSquareReply, ScrollText } from 'lucide-react';
 import {
   compressionRatio,
   extractedValueEntries,
@@ -11,6 +10,10 @@ import { Code } from '@/ds/components/Code';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
 import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
+import { IconChatBubble7Plus } from '@/ds/icons/central/IconChatBubble7Plus';
+import { IconCodeBrackets } from '@/ds/icons/central/IconCodeBrackets';
+import { IconScript } from '@/ds/icons/central/IconScript';
+import { IconTodos } from '@/ds/icons/central/IconTodos';
 import { formatDuration } from '@/utils/duration';
 
 export interface ObservationStatsProps {
@@ -31,7 +34,7 @@ export const ObservationStats = ({ inputTokens, outputTokens, durationMs }: Obse
   if (stats.length === 0) return null;
 
   return (
-    <Txt as="p" variant="meta" tone="muted" className="tabular-nums">
+    <Txt as="p" variant="meta" tone="muted" numeric>
       <Metadata>
         {stats.map(stat => (
           <Metadata.Item key={stat}>{stat}</Metadata.Item>
@@ -63,20 +66,22 @@ export const ObservationSections = ({
     <>
       {observations &&
         (hasSideSections ? (
-          <ActivityItem icon={<ScrollText />} label={observationsLabel} aria-label={observationsLabel} defaultOpen>
+          <ActivityItem icon={<IconScript />} label={observationsLabel} aria-label={observationsLabel} defaultOpen>
             <ObservationRenderer observations={observations} maxHeight={maxHeight} />
           </ActivityItem>
         ) : (
           <ObservationRenderer observations={observations} maxHeight={maxHeight} />
         ))}
       {currentTask && (
-        <ActivityItem icon={<ListTodo />} label="Current task" aria-label="Current task">
-          <MarkdownRenderer className="text-caption text-foreground">{currentTask}</MarkdownRenderer>
+        <ActivityItem icon={<IconTodos />} label="Current task" aria-label="Current task">
+          <MarkdownRenderer size="caption">{currentTask}</MarkdownRenderer>
         </ActivityItem>
       )}
       {suggestedResponse && (
-        <ActivityItem icon={<MessageSquareReply />} label="Suggested response" aria-label="Suggested response">
-          <MarkdownRenderer className="text-caption text-foreground/80 italic">{suggestedResponse}</MarkdownRenderer>
+        <ActivityItem icon={<IconChatBubble7Plus />} label="Suggested response" aria-label="Suggested response">
+          <MarkdownRenderer size="caption" tone="muted">
+            {suggestedResponse}
+          </MarkdownRenderer>
         </ActivityItem>
       )}
     </>
@@ -100,19 +105,22 @@ export const Extractions = ({ extractedValues, extractionFailures = [] }: Extrac
     .join(', ');
 
   return (
-    <ActivityItem icon={<Braces />} label="Extractions" detail={detail} aria-label="Extractions">
+    <ActivityItem icon={<IconCodeBrackets />} label="Extractions" detail={detail} aria-label="Extractions">
       {entries.map(([slug, value]) => (
         <div key={slug} className="rounded-md border border-border bg-fill-subtle p-2">
-          <Txt as="p" variant="meta" tone="muted" className="uppercase">
+          <Txt as="p" variant="eyebrow" tone="muted">
             {slug}
           </Txt>
           {typeof value === 'object' && value !== null ? (
             <Code
-              className="mt-1 max-h-40 overflow-auto text-caption break-words whitespace-pre-wrap text-foreground/80"
+              size="caption"
+              tone="muted"
+              overflow="wrap"
+              className="mt-1 max-h-40"
               code={formatExtractedValue(value)}
             />
           ) : (
-            <MarkdownRenderer className="mt-1 text-caption text-foreground/80">
+            <MarkdownRenderer size="caption" tone="muted" className="mt-1">
               {formatExtractedValue(value)}
             </MarkdownRenderer>
           )}
@@ -123,7 +131,7 @@ export const Extractions = ({ extractedValues, extractionFailures = [] }: Extrac
           key={failure.slug}
           className="rounded-md border border-destructive-edge bg-destructive-subtle p-2 text-destructive-subtle-foreground"
         >
-          <Txt as="p" variant="meta" className="uppercase">
+          <Txt as="p" variant="eyebrow">
             {failure.slug}
           </Txt>
           <Txt as="p" variant="caption" className="mt-1">

@@ -179,6 +179,33 @@ describe('Knowledge read routes', () => {
       expect(graph.grants).toHaveLength(4);
     });
 
+    it("sends the store's declared grants and labels on the first request, before anything else resolved them", async () => {
+      const { mastra, support, eng } = await setup();
+      const store = await mastra.getKnowledge('main')!.getStorage();
+      vi.spyOn(store, 'getScopeDeclarations').mockResolvedValue({
+        ...declarations,
+        'org:$orgId': { displayLabel: '$orgId organization' },
+      });
+      const graph = await call(GET_KNOWLEDGE_GRAPH_ROUTE, { mastra, knowledgeKey: 'main' });
+      expect(graph.grants).toEqual(
+        expect.arrayContaining([
+          { principal: 'role:acme:admin', principalLabel: 'acme admin', target: support.id, role: 'owner' },
+          { principal: 'role:acme:admin', principalLabel: 'acme admin', target: eng.id, role: 'owner' },
+        ]),
+      );
+      expect(graph.grants).toHaveLength(4);
+    });
+
+    it("labels scope pages from the store's declarations on the first tree request", async () => {
+      const { mastra } = await setup();
+      const store = await mastra.getKnowledge('main')!.getStorage();
+      vi.spyOn(store, 'getScopeDeclarations').mockResolvedValue({
+        'org:$orgId': { displayLabel: '$orgId organization' },
+      });
+      const tree = await call(GET_KNOWLEDGE_TREE_ROUTE, { mastra, knowledgeKey: 'main' });
+      expect(tree.pages.map((page: { displayLabel?: string }) => page.displayLabel)).toEqual(['acme organization']);
+    });
+
     it('sends a signed-in caller only grants from principal scopes it can read', async () => {
       const { mastra, acme, support } = await setup(declarations);
       const knowledge = mastra.listKnowledge().main as unknown as Record<string, unknown>;
@@ -338,6 +365,25 @@ describe('Knowledge read routes', () => {
     expect(names((await call(GET_KNOWLEDGE_TREE_ROUTE, { mastra, knowledgeKey: 'main', cursor: '' })).pages)).toEqual([
       'Acme',
     ]);
+  });
+
+  it('400s a search word over 128 characters', async () => {
+    const { mastra } = await setup();
+    await expect(
+      call(SEARCH_KNOWLEDGE_ROUTE, { mastra, knowledgeKey: 'main', q: `roadmap ${'x'.repeat(129)}` }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'Knowledge search words can be at most 128 characters; one word has 129',
+    });
+  });
+
+  it('400s a cursor the store cannot decode', async () => {
+    const { mastra, acme } = await setup();
+    const args = { mastra, knowledgeKey: 'main', cursor: 'not-a-cursor' };
+    // The 400 keeps the caller's cursor out of the message.
+    const badRequest = { status: 400, message: 'Invalid Knowledge cursor: this store cannot decode it' };
+    await expect(call(GET_KNOWLEDGE_TREE_ROUTE, { ...args, parentId: acme.id })).rejects.toMatchObject(badRequest);
+    await expect(call(GET_KNOWLEDGE_ACTIVITY_ROUTE, args)).rejects.toMatchObject(badRequest);
   });
 
   it('filters instances and gates reads by FGA when configured', async () => {
@@ -519,6 +565,50 @@ describe('Knowledge read routes with app auth', () => {
 
     const search = await call(SEARCH_KNOWLEDGE_ROUTE, { mastra, requestContext, knowledgeKey: 'main', q: 'roadmap' });
     expect(search.results.map((hit: { page: { name: string } }) => hit.page.name)).not.toContain('Roadmap');
+  });
+
+  it("lists only the note stamp scopes the caller's principals can read", async () => {
+    const { mastra, support, eng, refunds } = await setupWithAuth();
+    const store = await (mastra.listKnowledge().main as any).getStorage();
+    const stampScopeIds = [support.id, eng.id];
+    const own = await store.addNote({
+      pageId: refunds.id,
+      text: 'Refunds close at 5pm',
+      stampScopeIds,
+      mentions: [],
+      provenance,
+    });
+    const macros = await store.createPage({ parentId: support.id, name: 'Macros', provenance });
+    const mentioning = await store.addNote({
+      pageId: macros.id,
+      text: 'See [[Refunds]]',
+      stampScopeIds,
+      mentions: [refunds.id],
+      provenance,
+    });
+
+    const read = (principals: unknown) =>
+      call(GET_KNOWLEDGE_PAGE_ROUTE, {
+        mastra,
+        requestContext: asCaller(principals),
+        knowledgeKey: 'main',
+        pageId: refunds.id,
+      });
+    const stampsOf = (notes: Array<{ id: string; stampScopeIds: string[] }>, id: string) =>
+      notes.find(note => note.id === id)?.stampScopeIds;
+    const page = await read(['team:acme:support']);
+    expect(stampsOf(page.notes, own.id)).toEqual([support.id]);
+    expect(stampsOf(page.mentionedBy, mentioning.id)).toEqual([support.id]);
+    const everything = await read('all');
+    expect(stampsOf(everything.notes, own.id)).toEqual(stampScopeIds);
+    expect(stampsOf(everything.mentionedBy, mentioning.id)).toEqual(stampScopeIds);
+
+    const search = (principals: unknown) =>
+      call(SEARCH_KNOWLEDGE_ROUTE, { mastra, requestContext: asCaller(principals), knowledgeKey: 'main', q: '5pm' });
+    const searchStamps = (results: Array<{ type: string; note?: { id: string; stampScopeIds: string[] } }>) =>
+      results.find(hit => hit.type === 'note' && hit.note?.id === own.id)?.note?.stampScopeIds;
+    expect(searchStamps((await search(['team:acme:support'])).results)).toEqual([support.id]);
+    expect(searchStamps((await search('all')).results)).toEqual(stampScopeIds);
   });
 
   it('404s a page outside what the caller can read', async () => {

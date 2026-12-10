@@ -1,22 +1,4 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import {
-  AlertTriangle,
-  Bell,
-  Box,
-  Database,
-  FlaskConical,
-  Home,
-  Key,
-  LayoutGrid,
-  ListTodo,
-  Plug,
-  Search,
-  Settings,
-  Users,
-  Waypoints,
-  Workflow,
-  Wrench,
-} from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Sidebar, useSidebar } from '.';
 import { Avatar } from '@/ds/components/Avatar';
@@ -34,13 +16,29 @@ import { Input } from '@/ds/components/Input';
 import { LogoWithoutText } from '@/ds/components/Logo';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 import { LogsIcon, MetricsIcon, TraceIcon } from '@/ds/icons';
+import { IconAgents } from '@/ds/icons/central/IconAgents';
+import { IconBell2 } from '@/ds/icons/central/IconBell2';
+import { IconBox } from '@/ds/icons/central/IconBox';
+import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
+import { IconHome } from '@/ds/icons/central/IconHome';
+import { IconKey2 } from '@/ds/icons/central/IconKey2';
+import { IconLab } from '@/ds/icons/central/IconLab';
+import { IconLayoutGrid1 } from '@/ds/icons/central/IconLayoutGrid1';
+import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
+import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
+import { IconPlugin1 } from '@/ds/icons/central/IconPlugin1';
+import { IconServer1 } from '@/ds/icons/central/IconServer1';
+import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
+import { IconTodos } from '@/ds/icons/central/IconTodos';
+import { IconUserDuo } from '@/ds/icons/central/IconUserDuo';
+import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 import { focusRing } from '@/ds/primitives/transitions';
 import { KeyboardShortcutsProvider } from '@/lib/keyboard/keyboard-shortcuts-context';
 import { useKeydown } from '@/lib/keyboard/use-keydown';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Sidebar> = {
-  title: 'Layout/Sidebar',
+  title: 'Design System/Layout/Sidebar',
   component: Sidebar,
   decorators: [
     (Story, context) => (
@@ -84,6 +82,9 @@ type SidebarStoryProps = {
   header?: 'default' | 'command';
   version?: string;
   variant?: 'default' | 'raised';
+  /** Customize sidebar rearranges the whole sidebar rather than only showing and hiding its optional links. */
+  customizable?: boolean;
+  reorderable?: boolean;
 };
 
 function SidebarSearchDialog() {
@@ -92,7 +93,7 @@ function SidebarSearchDialog() {
       <DialogTrigger
         render={
           <Sidebar.SearchTrigger aria-label="Search" shortcut="⌘ K">
-            <Search />
+            <IconMagnifyingGlass />
           </Sidebar.SearchTrigger>
         }
       />
@@ -109,7 +110,20 @@ function SidebarSearchDialog() {
   );
 }
 
-function SidebarStory({ header = 'default', version, variant = 'default' }: SidebarStoryProps) {
+function storyViewForUrl(pathname: string) {
+  if (pathname === '/gateway' || pathname.startsWith('/gateway/')) return 'gateway';
+  if (pathname === '/environments' || pathname.startsWith('/environments/')) return 'environments';
+  if (pathname === '/settings') return 'settings';
+  return undefined;
+}
+
+function SidebarStory({
+  header = 'default',
+  version,
+  variant = 'default',
+  customizable,
+  reorderable,
+}: SidebarStoryProps) {
   const { state, expand } = useSidebar();
   const [view, setView] = useState('root');
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -121,7 +135,7 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
 
   return (
     <div className={variant === 'raised' ? 'flex h-dvh w-dvw bg-sidebar' : 'flex h-dvh w-dvw bg-background'}>
-      <Sidebar variant={variant} className={variant === 'default' ? 'border-r border-border' : undefined}>
+      <Sidebar variant={variant === 'default' ? 'divided' : variant}>
         {header === 'command' ? (
           <Sidebar.CommandHeader>
             <a href="/projects" aria-label="Project list" className={cn('flex min-w-0 flex-1 rounded-md', focusRing)}>
@@ -148,13 +162,15 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
         )}
 
         <Sidebar.Nav>
-          <Sidebar.NavStack value={view} onValueChange={setView}>
+          <Sidebar.NavStack value={view} onValueChange={setView} viewForUrl={storyViewForUrl}>
             <Sidebar.NavStack.Root>
               <Sidebar.Sections
+                customizable={customizable}
+                reorderable={reorderable}
                 sections={[
                   {
                     key: 'overview',
-                    links: [{ name: 'Overview', url: '/', icon: <Home /> }],
+                    links: [{ name: 'Overview', url: '/', icon: <IconHome /> }],
                   },
                   {
                     key: 'observability',
@@ -162,7 +178,7 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
                     links: [
                       { name: 'Metrics', url: '/metrics', icon: <MetricsIcon /> },
                       { name: 'Traces', url: '/traces', icon: <TraceIcon />, isActive: true },
-                      { name: 'Intelligence', url: '/intelligence', icon: <LayoutGrid /> },
+                      { name: 'Intelligence', url: '/intelligence', icon: <IconLayoutGrid1 /> },
                       { name: 'Logs', url: '/logs', icon: <LogsIcon /> },
                     ],
                   },
@@ -170,31 +186,31 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
                     key: 'infrastructure',
                     title: 'Infrastructure',
                     links: [
-                      { name: 'Deploys', url: '/deploys', icon: <Box /> },
-                      { name: 'Gateway', url: '/gateway', icon: <Workflow />, opensView: true },
-                      { name: 'Databases', url: '/databases', icon: <Database /> },
+                      { name: 'Deploys', url: '/deploys', icon: <IconBox /> },
+                      { name: 'Gateway', url: '/gateway', icon: <WorkflowIcon /> },
+                      { name: 'Databases', url: '/databases', icon: <IconServer1 /> },
                     ],
                     moreLinks: [
-                      { name: 'Tools', url: '/tools', icon: <Wrench /> },
-                      { name: 'Workspaces', url: '/workspaces', icon: <LayoutGrid /> },
+                      { name: 'Tools', url: '/tools', icon: <IconMaintenance /> },
+                      { name: 'Workspaces', url: '/workspaces', icon: <IconLayoutGrid1 /> },
                     ],
                   },
                   {
                     key: 'evals',
                     title: 'Evals',
-                    links: [{ name: 'Experiments', url: '/experiments', icon: <FlaskConical /> }],
+                    links: [{ name: 'Experiments', url: '/experiments', icon: <IconLab /> }],
                   },
                   {
                     key: 'agent-learning',
                     title: 'Agent Learning',
-                    links: [{ name: 'Issues', url: '/issues', icon: <ListTodo /> }],
+                    links: [{ name: 'Issues', url: '/issues', icon: <IconTodos /> }],
                   },
                   {
                     key: 'project-settings',
                     separator: true,
                     links: [
-                      { name: 'Environments', url: '/environments', icon: <Waypoints />, opensView: true },
-                      { name: 'Settings', url: '/settings', icon: <Settings />, opensView: true },
+                      { name: 'Environments', url: '/environments', icon: <IconAgents /> },
+                      { name: 'Settings', url: '/settings', icon: <IconSettingsGear5 /> },
                     ],
                   },
                 ]}
@@ -203,25 +219,25 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
 
             <Sidebar.NavStack.View value="gateway" title="Gateway" returnFocusRef={menuTriggerRef}>
               <Sidebar.NavList>
-                <Sidebar.NavLink link={{ name: 'API keys', url: '/gateway/api-keys', icon: <Key /> }} isActive />
+                <Sidebar.NavLink link={{ name: 'API keys', url: '/gateway/api-keys', icon: <IconKey2 /> }} isActive />
                 <Sidebar.NavLink link={{ name: 'Usage', url: '/gateway/usage', icon: <MetricsIcon /> }} />
-                <Sidebar.NavLink link={{ name: 'Threads', url: '/gateway/threads', icon: <Workflow /> }} />
+                <Sidebar.NavLink link={{ name: 'Threads', url: '/gateway/threads', icon: <WorkflowIcon /> }} />
                 <Sidebar.NavLink link={{ name: 'Logs', url: '/gateway/logs', icon: <LogsIcon /> }} />
-                <Sidebar.NavLink link={{ name: 'Settings', url: '/gateway/settings', icon: <Settings /> }} />
+                <Sidebar.NavLink link={{ name: 'Settings', url: '/gateway/settings', icon: <IconSettingsGear5 /> }} />
               </Sidebar.NavList>
             </Sidebar.NavStack.View>
 
             <Sidebar.NavStack.View value="environments" title="Environments" returnFocusRef={menuTriggerRef}>
               <Sidebar.NavList>
-                <Sidebar.NavLink link={{ name: 'Environments', url: '/environments', icon: <Waypoints /> }} isActive />
-                <Sidebar.NavLink link={{ name: 'Environment variables', url: '/variables', icon: <Key /> }} />
+                <Sidebar.NavLink link={{ name: 'Environments', url: '/environments', icon: <IconAgents /> }} isActive />
+                <Sidebar.NavLink link={{ name: 'Environment variables', url: '/variables', icon: <IconKey2 /> }} />
               </Sidebar.NavList>
             </Sidebar.NavStack.View>
 
             <Sidebar.NavStack.View value="settings" title="Settings" returnFocusRef={menuTriggerRef}>
               <Sidebar.NavList>
-                <Sidebar.NavLink link={{ name: 'General', url: '/settings', icon: <Settings /> }} isActive />
-                <Sidebar.NavLink link={{ name: 'Connect', url: '/settings/connect', icon: <Plug /> }} />
+                <Sidebar.NavLink link={{ name: 'General', url: '/settings', icon: <IconSettingsGear5 /> }} isActive />
+                <Sidebar.NavLink link={{ name: 'Connect', url: '/settings/connect', icon: <IconPlugin1 /> }} />
               </Sidebar.NavList>
             </Sidebar.NavStack.View>
           </Sidebar.NavStack>
@@ -233,7 +249,7 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
             value="$4"
             status="Credits are low"
             tone="warning"
-            icon={<AlertTriangle className="size-3 shrink-0 text-warning-foreground" aria-hidden />}
+            icon={<IconExclamationTriangle tone="warning" className="size-3 shrink-0" aria-hidden />}
             href="/organization/billing"
             linkLabel="Credit balance"
           />
@@ -252,33 +268,29 @@ function SidebarStory({ header = 'default', version, variant = 'default' }: Side
                 }
               />
             </Sidebar.NavList>
-            <DropdownMenu.Content
-              align="start"
-              sideOffset={8}
-              className="w-64 border-border bg-popover text-foreground"
-            >
+            <DropdownMenu.Content align="start" sideOffset={8} className="w-64">
               <div className="px-2 py-1 text-meta text-muted-foreground">justin@mastra.ai</div>
               <DropdownMenu.Separator />
               <DropdownMenu.Item onSelect={() => openView('gateway')}>
-                <Workflow />
+                <WorkflowIcon />
                 Gateway
               </DropdownMenu.Item>
               <DropdownMenu.Item onSelect={() => openView('environments')}>
-                <Waypoints />
+                <IconAgents />
                 Environments
               </DropdownMenu.Item>
               <DropdownMenu.Item onSelect={() => openView('settings')}>
-                <Settings />
+                <IconSettingsGear5 />
                 Settings
               </DropdownMenu.Item>
               <DropdownMenu.Separator />
               <div className="px-2 py-1 text-meta text-muted-foreground">Mastra</div>
               <DropdownMenu.Item>
-                <Users />
+                <IconUserDuo />
                 Organization settings
               </DropdownMenu.Item>
               <DropdownMenu.Item>
-                <Bell />
+                <IconBell2 />
                 Notifications
               </DropdownMenu.Item>
             </DropdownMenu.Content>
@@ -309,6 +321,30 @@ export const Default: Story = {
       description: {
         story:
           'The standard header keeps contextual controls and collapse together. It does not include global search.',
+      },
+    },
+  },
+};
+
+export const Customizable: Story = {
+  render: () => <SidebarStory customizable />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'With `customizable`, More opens Customize sidebar to show or hide the optional links, and a group ends with More even when nothing is folded. `reorderable` turns this on too. Unset, it follows whether any section has `moreLinks`; with `customizable={false}`, More only appears when it holds folded links.',
+      },
+    },
+  },
+};
+
+export const Reorderable: Story = {
+  render: () => <SidebarStory reorderable />,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'With `reorderable`, More → Customize sidebar rearranges the whole sidebar: drag links by their grip within or between groups, hide any link, add groups, and reset.',
       },
     },
   },
@@ -368,7 +404,7 @@ function ShowMoreStory() {
     <div className="flex h-screen">
       <Sidebar>
         <Sidebar.Nav>
-          <Sidebar.NavHeader icon={<ListTodo />}>Recent threads</Sidebar.NavHeader>
+          <Sidebar.NavHeader icon={<IconTodos />}>Recent threads</Sidebar.NavHeader>
           <Sidebar.NavList>
             {visibleThreads.map(name => (
               <Sidebar.NavLink key={name} link={{ name, url: '#' }} />

@@ -4,7 +4,9 @@
  * This module is the ONE place deployment env is read. It maps today's env
  * vars onto explicit `MastraFactory` config — instances for behaviors (pubsub,
  * storage, vector), plain values for config (publicUrl, origins) — so anyone
- * reading the entry sees exactly which env var feeds which slot.
+ * reading the entry sees exactly which env var feeds which slot. The one
+ * exception is the server cache, which the factory does not take: it goes
+ * straight into the `new Mastra(...)` literal below.
  * Everything else (feature readiness, route/middleware assembly, controller
  * construction) lives in `MastraFactory` (`@mastra/factory`).
  *
@@ -25,17 +27,25 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgVector, PgFactoryStorage } from '@mastra/pg';
 import { PlatformFactorySandbox } from '@mastra/platform-workspace';
 import { E2BFactorySandbox } from '@mastra/e2b';
+import { RedisServerCache } from '@mastra/redis';
 import { RedisStreamsPubSub } from '@mastra/redis-streams';
+import { Redis } from 'ioredis';
 import { getDatabasePath } from '@mastra/code-sdk/utils/project';
 import { DEFAULT_RETENTION } from '@mastra/code-sdk/utils/storage-maintenance';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
-import { createFactorySecretEncryption, LocalFactorySandbox, MastraFactory } from '@mastra/factory';
+import {
+  createFactorySecretEncryption,
+  createWorkflowBoardEngine,
+  LocalFactorySandbox,
+  MastraFactory,
+} from '@mastra/factory';
 import { GithubIntegration } from '@mastra/factory/integrations/github/integration';
 import { GitLabIntegration } from '@mastra/factory/integrations/gitlab/integration';
 import { parseAuthorizedBotsEnv } from '@mastra/factory/integrations/github/webhook';
 import { IncidentioIntegration } from '@mastra/factory/integrations/incidentio/integration';
 import { JiraIntegration } from '@mastra/factory/integrations/jira/integration';
 import { PlatformJiraIntegration } from '@mastra/factory/integrations/platform/jira/integration';
+import { PlatformVantaIntegration } from '@mastra/factory/integrations/platform/vanta/integration';
 import { LinearIntegration } from '@mastra/factory/integrations/linear/integration';
 import { SlackIntegration } from '@mastra/factory/integrations/slack/integration';
 import type { IMastraAuthProvider } from '@mastra/core/server';
@@ -50,6 +60,13 @@ function positiveInt(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) return undefined;
+  return parsed;
+}
+
+function nonNegativeInt(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return undefined;
   return parsed;
 }
 
@@ -128,6 +145,32 @@ if (redisUrl) {
     // Unparseable URL — RedisStreamsPubSub will surface the real error; keep the log generic.
   }
   console.log(`[PubSub] REDIS_URL set — event bus on Redis Streams (${redisTarget}), cross-process leases enabled.`);
+}
+
+// Server cache: each agent run keeps its numbered stream-event log and its
+// ownership record here. With the Redis event bus, every process must share
+// one cache, or replay from an offset, reconnects, and the observe and abort
+// routes only work on the process that started the run. It gets its own
+// connection because RedisStreamsPubSub must not share its client. The error
+// listener keeps a Redis outage from crashing the process; ioredis reconnects
+// on its own and emits an error on every failed attempt, so only the first one
+// of each outage is logged. Without `REDIS_URL` Mastra keeps its in-memory default.
+let cache: RedisServerCache | undefined;
+if (redisUrl) {
+  const cacheClient = new Redis(redisUrl);
+  let cacheClientFailing = false;
+  cacheClient.on('error', (error: NodeJS.ErrnoException) => {
+    if (cacheClientFailing) return;
+    cacheClientFailing = true;
+    // Connection refusals arrive as an AggregateError with an empty message.
+    console.error(`[Cache] Redis server cache connection lost: ${error.message || error.code || error.name}`);
+  });
+  cacheClient.on('ready', () => {
+    if (!cacheClientFailing) return;
+    cacheClientFailing = false;
+    console.log('[Cache] Redis server cache connection restored.');
+  });
+  cache = new RedisServerCache({ client: cacheClient });
 }
 
 // Auth selection, ordered by how explicit the operator's intent is:
@@ -267,6 +310,9 @@ const jira =
 const incidentioApiKey = process.env.INCIDENT_IO_API_KEY?.trim();
 const incidentio = incidentioApiKey ? new IncidentioIntegration({ apiKey: incidentioApiKey }) : undefined;
 
+// Vanta vulnerability intake through Platform-managed (MastraConnect) Vanta connections.
+const vanta = platformCredentialsConfigured ? new PlatformVantaIntegration() : undefined;
+
 // Host env exposed to local sandboxes: an allow-list only, so app secrets
 // (GITHUB_APP_PRIVATE_KEY, WORKOS_API_KEY, DATABASE_URL, …) never leak into
 // commands run against untrusted repo checkouts. PATH is always added by the
@@ -331,6 +377,13 @@ const storage = databaseUrl
     });
 const vector = databaseUrl ? new PgVector({ id: 'mastra-code-vectors', connectionString: databaseUrl }) : undefined;
 
+// Recall embedder for every agent's memory, e.g. mastra/openai/text-embedding-3-small. Unset → local
+// fastembed on this host. Factory reads the provider's key from its usual env var and fails startup without it.
+const embedder = process.env.FACTORY_EMBEDDER?.trim() || undefined;
+if (embedder && !vector) {
+  throw new Error('FACTORY_EMBEDDER needs DATABASE_URL: recall vectors are stored in Postgres.');
+}
+
 const slackAppToken = process.env.SLACK_APP_TOKEN?.trim();
 const slackSigningSecret = process.env.SLACK_APP_SIGNING_SECRET?.trim();
 
@@ -373,6 +426,7 @@ const integrations = [
   ...(linear ? [linear] : []),
   ...(jira ? [jira] : []),
   ...(incidentio ? [incidentio] : []),
+  ...(vanta ? [vanta] : []),
   ...(slack ? [slack] : []),
 ];
 
@@ -411,6 +465,15 @@ const sandbox =
 const browser =
   process.env.FACTORY_BROWSER?.trim() === 'local' ? new AgentBrowser({ headless: true, scope: 'thread' }) : undefined;
 
+// Which engine moves cards between phases. Unset (or `dispatcher`) keeps the
+// default; `workflow` gives each card a durable board run, adopting open cards
+// on boot. Unsetting it again switches back: cards keep their stage, queued
+// runs and waiting approvals; only the board runs' own records are set aside.
+const boardEngineName = process.env.FACTORY_BOARD_ENGINE?.trim() || 'dispatcher';
+if (boardEngineName !== 'dispatcher' && boardEngineName !== 'workflow') {
+  throw new Error(`FACTORY_BOARD_ENGINE must be "dispatcher" or "workflow", got "${boardEngineName}".`);
+}
+
 export const factory = new MastraFactory({
   auth,
   secretEncryption,
@@ -422,10 +485,13 @@ export const factory = new MastraFactory({
   deploymentModelProviders: process.env.FACTORY_DEPLOYMENT_MODEL_PROVIDERS?.split(','),
   sandbox,
   browser,
-  // Per-replica cap on concurrent Factory background dispatches. Unset means
-  // the dispatcher default; invalid and non-positive values are ignored.
+  ...(boardEngineName === 'workflow' ? { boardEngine: createWorkflowBoardEngine } : {}),
+  // Per-replica caps on concurrent Factory background dispatches, and the
+  // reserve for people's replies on top of it. Unset means the dispatcher
+  // default; invalid values are ignored (and a non-positive run cap too).
   dispatcher: {
     maxInFlight: positiveInt(process.env.MASTRACODE_DISPATCH_MAX_IN_FLIGHT),
+    maxInteractiveInFlight: nonNegativeInt(process.env.MASTRACODE_DISPATCH_MAX_INTERACTIVE_IN_FLIGHT),
   },
   // Agent state (threads, messages, memory, OM, recall vectors) lives in the
   // single app Postgres alongside the github/app tables — one shared DB (and
@@ -433,6 +499,7 @@ export const factory = new MastraFactory({
   // local dev) → default storage resolution applies (local libSQL file).
   storage,
   vector,
+  ...(embedder ? { embedder } : {}),
   pubsub,
   platform: {
     // The deployment's own self-hosted App slug, when one is configured. It is
@@ -463,12 +530,15 @@ const preparedArgs = await factory.prepare();
 // carrying the controller (via `agentControllers`), storage, and the assembled
 // `server` config (middleware + apiRoutes + cors). Keep the worker-relevant
 // properties explicit so deploy builds can statically detect the worker topology.
+// `cache` comes from this file, not from `prepare()`; the deployer does not read
+// it, and `undefined` keeps Mastra's in-memory default.
 export const mastra = new Mastra({
   ...preparedArgs,
   storage: preparedArgs.storage,
   pubsub: preparedArgs.pubsub,
   workers: preparedArgs.workers,
   workflows: preparedArgs.workflows,
+  cache,
 });
 
 // Post-construct boot: initialize the controller (which now inherits this

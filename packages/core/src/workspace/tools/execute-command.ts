@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { z } from 'zod/v4';
 import { browserCliHandler } from '../../browser/cli-handler';
 import { createTool } from '../../tools';
@@ -9,6 +10,7 @@ import {
 } from '../sandbox/process-manager/process-handle';
 import type { ProcessHandle } from '../sandbox/process-manager/process-handle';
 import type { CommandResult } from '../sandbox/types';
+import type { WorkspaceSandbox } from '../sandbox/sandbox';
 import type { Workspace } from '../workspace';
 import { coerceNumericString, emitWorkspaceMetadata, requireSandbox } from './helpers';
 import { DEFAULT_TAIL_LINES, noteDroppedOutput, truncateOutput, sandboxToModelOutput } from './output-helpers';
@@ -67,20 +69,223 @@ export const executeCommandWithDescriptionAndBackgroundSchema = z.object({
   ...executeCommandWithBackgroundSchema.shape,
 });
 
+// Leave headroom below Linux's 128 KiB per-argument limit for inline dispatch.
+const MAX_PIPEFAIL_DISPATCH_BYTES = 120 * 1024;
+
 /** A command whose final pipeline stage is `tail`, e.g. `make test 2>&1 | tail -20`. */
 const TRAILING_TAIL_PIPE = /(?:^|[^|])\|\s*tail(?:\s[^|;&]*)?$/;
 
+/** Text spans of the final top-level pipeline's stages; the last stage is `tail`. */
+type PipelineStages = { start: number; end: number }[];
+
+const OPAQUE_COMMANDS = new Set([
+  'if',
+  'then',
+  'elif',
+  'else',
+  'fi',
+  'for',
+  'while',
+  'until',
+  'do',
+  'done',
+  'case',
+  'esac',
+  'select',
+  'function',
+  'time',
+  'coproc',
+  'eval',
+  '.',
+  'source',
+  'alias',
+  'unalias',
+  'trap',
+  'command',
+  'builtin',
+  'enable',
+  'shopt',
+  'local',
+  'declare',
+  'typeset',
+  'readonly',
+]);
+
+/** Recognize only simple commands, list separators, and statically known redirections. */
+function findTailPipelineStages(src: string): PipelineStages | undefined {
+  const redirection = /(\d*)(>>|>\||>&|<&|<>|[<>])/y;
+  if (src.includes('__mastra_pf_')) return undefined;
+  let stageStarts = [0];
+  let commandName: string | undefined;
+  let hasStage = false;
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i]!;
+    if (c === ' ' || c === '\t') {
+      i++;
+      continue;
+    }
+    if (c === '\n' && !hasStage) {
+      i++;
+      continue;
+    }
+    if (c === '|' || c === '&' || c === ';' || c === '\n') {
+      if (!hasStage) return undefined;
+      const next = src[i + 1];
+      if ((c === '&' && next !== '&') || (c === '|' && next === '&') || (c === ';' && next === ';')) {
+        return undefined;
+      }
+      i += (c === '|' || c === '&') && next === c ? 2 : 1;
+      if (c === '|' && next !== '|') stageStarts.push(i);
+      else stageStarts = [i];
+      commandName = undefined;
+      hasStage = false;
+      continue;
+    }
+    if ('#()'.includes(c)) return undefined;
+
+    redirection.lastIndex = i;
+    const redirect = redirection.exec(src);
+    if (redirect) {
+      const [, fd, operator] = redirect;
+      if (!/^[0-7]?$/.test(fd!) || src.startsWith('<<', i + fd!.length)) return undefined;
+      i = redirection.lastIndex;
+      while (src[i] === ' ' || src[i] === '\t') i++;
+      const end = scanSimpleWord(src, i);
+      if (end === undefined || end === i) return undefined;
+      const target = src.slice(i, end);
+      if (operator === '>&' || operator === '<&') {
+        if (!/^[0-7-]$/.test(target)) return undefined;
+      } else if (!/^[\w./-]+$/.test(target) || target.includes('/fd/')) {
+        return undefined;
+      }
+      i = end;
+      hasStage = true;
+      continue;
+    }
+
+    const end = scanSimpleWord(src, i);
+    if (end === undefined || end === i) return undefined;
+    const word = src.slice(i, end);
+    // Bash can allocate a dynamic descriptor with `{name}>file`.
+    if (/^\{\w+\}$/.test(word) && (src[end] === '>' || src[end] === '<')) return undefined;
+    if (!commandName && !/^[A-Za-z_]\w*=/.test(word)) {
+      if (!/^(?::|[\w./-]+)$/.test(word) || OPAQUE_COMMANDS.has(word)) return undefined;
+      commandName = word;
+    } else if (commandName === 'exec' || (commandName === 'set' && word !== '-e' && word !== '+e')) {
+      return undefined;
+    }
+    hasStage = true;
+    i = end;
+  }
+  if (stageStarts.length < 2 || commandName !== 'tail') return undefined;
+  return stageStarts.map((start, index) => ({
+    start,
+    end: index + 1 < stageStarts.length ? stageStarts[index + 1]! - 1 : src.length,
+  }));
+}
+
+/**
+ * Skip ordinary quotes, escapes and simple parameters, but not embedded shell programs. `$_` is not
+ * simple: the stage wrapper runs a command first, so bash would expand it to the wrapper's argument.
+ */
+function scanSimpleWord(src: string, from: number): number | undefined {
+  const parameter = /\$(?:\{(?:[A-Za-z]\w*|_\w+|\d+|[?#!*@$-])\}|[A-Za-z]\w*|_\w+|[0-9?#!*@$-])/y;
+  let doubleQuoted = false;
+  for (let i = from; i < src.length; i++) {
+    const c = src[i]!;
+    if (!doubleQuoted && ' \t\n;&|()<>'.includes(c)) return i;
+    if (c === '"') {
+      doubleQuoted = !doubleQuoted;
+    } else if (c === "'" && !doubleQuoted) {
+      i = src.indexOf("'", i + 1);
+      if (i === -1) return undefined;
+    } else if (c === '\\') {
+      if (i + 1 === src.length || src[i + 1] === '\n') return undefined;
+      i++;
+    } else if (c === '`') {
+      return undefined;
+    } else if (c === '$') {
+      parameter.lastIndex = i;
+      if (!parameter.test(src)) return undefined;
+      i = parameter.lastIndex - 1;
+    }
+  }
+  return doubleQuoted ? undefined : src.length;
+}
+
 /**
  * POSIX shells report a pipeline's status from its last command, so `cmd | tail -N` exits 0 even
- * when `cmd` fails. Enable `pipefail` (where the shell supports it) for pipelines ending in `tail`
- * so the upstream failure is reported. `tail` reads all of its input, so upstream commands are
- * not cut off by SIGPIPE. LocalSandbox on Windows runs commands through cmd.exe, which has no
- * `set -o`.
+ * when `cmd` fails. For pipelines ending in `tail`, report the status of the last failing stage
+ * instead, as `pipefail` does. `tail` reads all of its input, so upstream commands are not cut off
+ * by SIGPIPE.
+ *
+ * On shells with native `pipefail`, run the original pipeline. On older dash, emulate it for
+ * supported final pipelines by collecting upstream statuses on fd 9 and forwarding stdout on fd 8.
+ * Only simple commands and static redirections are eligible. Compound syntax, runtime shell
+ * interpretation, substitutions, and ambiguous or reserved file descriptors run unchanged after the
+ * guard. Unknown launchers use an inline in-shell dispatch only when both branches fit.
+ * Launchers known to lack pipefail need only one copy. If the generated script exceeds the
+ * byte budget, leave the command unchanged after the native guard. Windows cmd.exe is unaffected.
  */
-function reportUpstreamPipelineFailure(command: string, sandboxProvider: string): string {
-  if (sandboxProvider === 'local' && process.platform === 'win32') return command;
-  if (!TRAILING_TAIL_PIPE.test(command.trim())) return command;
-  return `(set -o pipefail) 2>/dev/null && set -o pipefail; ${command}`;
+function reportUpstreamPipelineFailure(command: string, sandbox: WorkspaceSandbox): string {
+  if (sandbox.provider === 'local' && process.platform === 'win32') return command;
+  const trimmed = command.trimEnd();
+  if (!TRAILING_TAIL_PIPE.test(trimmed.trim())) return command;
+  const guard = '(set -o pipefail) 2>/dev/null && set -o pipefail; ';
+  if (sandbox.nativePipefail === true) return 'command set -o pipefail; ' + command;
+  const stages = findTailPipelineStages(trimmed);
+  if (!stages) return guard + command;
+
+  const before = trimmed.slice(0, stages[0]!.start);
+  const after = command.slice(trimmed.length);
+  const emulated = emulatePipefail(stages.map(({ start, end }) => trimmed.slice(start, end)));
+  const separator = /^$|\s$/.test(before) ? '' : ' ';
+  // Share the prefix so list operators, the previous status and source lines stay intact.
+  const script =
+    sandbox.nativePipefail === false
+      ? guard + before + separator + emulated + after
+      : 'if (set -o pipefail) 2>/dev/null; then __mastra_pf_probe=0; set -o pipefail; ' +
+        'else __mastra_pf_probe=$?; (exit "$__mastra_pf_probe") && :; fi; ' +
+        before +
+        separator +
+        'case "$__mastra_pf_probe" in 0) ' +
+        trimmed.slice(before.length) +
+        ' ;; *) ' +
+        emulated +
+        ' ;; esac' +
+        after;
+  return Buffer.byteLength(script) <= MAX_PIPEFAIL_DISPATCH_BYTES ? script : guard + command;
+}
+
+function emulatePipefail(stages: string[]): string {
+  // Restore both the previous `$?` and `errexit` before expanding each stage's words. Protect the
+  // restoration itself from `errexit`; the stage that follows still runs with the caller's setting.
+  const wrappedStages = stages.map((stage, index) => {
+    const wrapped = `( command eval "$__mastra_pf_init" && :; ${stage} ) 8>&- 9>&-`;
+    return index === stages.length - 1 ? wrapped : `{ ${wrapped}; command printf '${index + 1}:%s ' "$?" >&9; }`;
+  });
+  const rightToLeft = stages
+    .slice(1)
+    .map((_, index) => stages.length - index - 1)
+    .join(' ');
+  // Remove exactly one record per stage, without evaluating status data as shell code. Missing,
+  // malformed or extra records report a wrapper failure instead of a successful pipeline.
+  return (
+    `{ __mastra_pf_init="(exit $?)"; ` +
+    `case $- in *e*) __mastra_pf_init="set -e; $__mastra_pf_init";; esac; ` +
+    `if { command exec 8>&1; } 2>/dev/null; then __mastra_pf_stdout=8; else __mastra_pf_stdout=-; fi; ` +
+    `__mastra_pf_status=$(set +e; { ${wrappedStages.join(' | ')}; } 9>&1 >&"$__mastra_pf_stdout"); ` +
+    `( __mastra_pf_exit=$?; __mastra_pf_status=" $__mastra_pf_status"; ` +
+    `for __mastra_pf_n in ${rightToLeft}; do __mastra_pf_key=" $__mastra_pf_n:"; ` +
+    `__mastra_pf_value=\${__mastra_pf_status#*"$__mastra_pf_key"}; ` +
+    `case $__mastra_pf_value in "$__mastra_pf_status") exit 125;; esac; ` +
+    `__mastra_pf_code=\${__mastra_pf_value%% *}; ` +
+    `case $__mastra_pf_code in [0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) ;; *) exit 125;; esac; ` +
+    `__mastra_pf_status=\${__mastra_pf_status%%"$__mastra_pf_key"*}\${__mastra_pf_value#"$__mastra_pf_code"}; ` +
+    `[ "$__mastra_pf_exit" -ne 0 ] || __mastra_pf_exit=$__mastra_pf_code; done; ` +
+    `[ "$__mastra_pf_status" = ' ' ] || exit 125; exit "$__mastra_pf_exit" ); } 8>&-`
+  );
 }
 
 const ABORTED_COMMAND_NOTE =
@@ -111,8 +316,6 @@ function appendTerminalLine(parts: string[], terminalLine: string): string {
   return `${output}${separator}${terminalLine}`;
 }
 
-export const DEFAULT_FOREGROUND_DETACH_MS = 30_000;
-
 /** A wait as `30 seconds` or `5 minutes`. */
 export function formatWait(ms: number) {
   const seconds = Math.max(1, Math.round(ms / 1000));
@@ -130,6 +333,20 @@ export function willNotifyOnExit(handle: ProcessHandle): boolean {
 /** Output lines included in a process-exit notification. */
 const EXIT_NOTIFICATION_TAIL_LINES = 20;
 
+/** The agent, thread and run that started a process, so hosts can route its exit notice back. */
+type BackgroundProcessOwner = ReturnType<typeof processOwner>;
+
+// Empty ids count as missing: the tool builder passes `agentId: ''` when there is
+// no agent id. Direct `execute()` calls pass the thread and resource at the top level.
+function processOwner(context: any) {
+  return {
+    agentId: context?.agent?.agentId || undefined,
+    threadId: context?.agent?.threadId || context?.threadId || undefined,
+    resourceId: context?.agent?.resourceId || context?.resourceId || undefined,
+    runId: context?.runId || undefined,
+  };
+}
+
 /**
  * Watch a process the agent is no longer waiting on: run the configured `onExit`
  * callback and, unless disabled, notify the agent that spawned it, which wakes an
@@ -138,7 +355,12 @@ const EXIT_NOTIFICATION_TAIL_LINES = 20;
  */
 function observeExit(
   handle: ProcessHandle,
-  { command, context, workspace }: { command: string; context: any; workspace: Workspace },
+  {
+    command,
+    context,
+    workspace,
+    owner,
+  }: { command: string; context: any; workspace: Workspace; owner: BackgroundProcessOwner },
 ) {
   const toolCallId = context?.agent?.toolCallId;
   const bgConfig = workspace.getToolsConfig()?.[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]?.backgroundProcesses;
@@ -160,7 +382,9 @@ function observeExit(
             stderrTruncated: result.stderrTruncated,
             stdoutDroppedBytes: result.stdoutDroppedBytes,
             stderrDroppedBytes: result.stderrDroppedBytes,
+            killedByAbort: handle.killedByAbort,
             toolCallId,
+            ...owner,
           });
         } catch (callbackError) {
           workspace.logger?.error('Background process onExit callback threw', {
@@ -255,7 +479,7 @@ type ExitNotificationTarget = {
 
 /** The agent thread that spawned the process, captured now because the exit outlives this call. */
 function exitNotificationTarget(context: any, enabled: boolean | undefined): ExitNotificationTarget | undefined {
-  if (enabled === false) return undefined;
+  if (enabled !== true) return undefined;
   const { agentId, resourceId, threadId, toolCallId } = context?.agent ?? {};
   const mastra = context?.mastra;
   if (!agentId || !resourceId || !threadId || typeof mastra?.getAgentById !== 'function') return undefined;
@@ -288,6 +512,35 @@ async function notifyAgentOfExit(target: ExitNotificationTarget, pid: string, co
   await Promise.all([sent.persisted, sent.accepted].filter(Boolean));
 }
 
+/**
+ * The directory the workspace's file tools resolve relative paths against, when its
+ * filesystem is sandbox-backed and reports one. Only the configured filesystem is
+ * consulted: a dynamic filesystem resolver is not invoked just to learn a default cwd, so
+ * a sandbox-only tool call still resolves nothing it did not resolve before. Every absent
+ * case — no filesystem, no capability — falls back to `undefined`, which keeps the
+ * sandbox's own default cwd exactly as before.
+ */
+async function resolveDefaultCwd(workspace: Workspace): Promise<string | undefined> {
+  try {
+    const root = await workspace.filesystem?.getCommandCwd?.();
+    return root?.startsWith('/') ? root : undefined;
+  } catch {
+    // A filesystem that cannot answer must not fail the command: run it with today's default.
+    return undefined;
+  }
+}
+
+/**
+ * The cwd a command actually runs in. An explicit absolute `cwd` wins, a relative one is
+ * resolved under the default root so it means the same thing as a relative path passed to
+ * the file tools, and an omitted `cwd` becomes the default root.
+ */
+function resolveCommandCwd(cwd: string | undefined, defaultCwd: string | undefined): string | undefined {
+  if (!cwd) return defaultCwd;
+  if (cwd.startsWith('/')) return cwd;
+  return defaultCwd ? path.posix.join(defaultCwd, cwd) : cwd;
+}
+
 /** Shared execute function used by both foreground-only and background-capable tool variants. */
 async function executeCommand(input: Record<string, any>, context: any) {
   let { command } = input;
@@ -295,6 +548,9 @@ async function executeCommand(input: Record<string, any>, context: any) {
   const timeout = input.timeout != null ? (input.timeout as number) * 1000 : undefined;
   const background = input.background as boolean | undefined;
   const { workspace, sandbox } = requireSandbox(context);
+  // Commands and file tools must resolve relative paths against the same directory, or a
+  // file written by a shell command is invisible to the file tools (and to the plan card).
+  const effectiveCwd = resolveCommandCwd(cwd, await resolveDefaultCwd(workspace));
 
   // Lazy browser launch and CDP URL injection for browser CLI commands
   const browser = workspace.browser;
@@ -351,7 +607,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
   const span = startWorkspaceSpan(context, workspace, {
     category: 'sandbox',
     operation: background ? 'spawnProcess' : 'executeCommand',
-    input: { command, cwd, timeout: input.timeout, background },
+    input: { command, cwd: effectiveCwd, timeout: input.timeout, background },
     attributes: { sandboxProvider: sandbox.provider },
   });
 
@@ -369,11 +625,14 @@ async function executeCommand(input: Record<string, any>, context: any) {
     const bgAbortSignal =
       bgConfig?.abortSignal === undefined ? context?.abortSignal : bgConfig.abortSignal || undefined;
 
+    // Lets hosts route exit notices to the run and thread that started the process.
+    const owner = processOwner(context);
+
     // Use `let` so callbacks can reference handle.pid via closure.
     // spawn() resolves before any data events fire (Node event loop guarantees this).
     let handle: Awaited<ReturnType<typeof sandbox.processes.spawn>>;
     handle = await sandbox.processes.spawn(command, {
-      cwd: cwd ?? undefined,
+      cwd: effectiveCwd,
       timeout: timeout ?? undefined,
       abortSignal: bgAbortSignal,
       // A background process collects output rather than being driven over stdin,
@@ -381,14 +640,14 @@ async function executeCommand(input: Record<string, any>, context: any) {
       // reads stdin and never exits.
       stdinMode: 'ignore',
       onStdout: bgConfig?.onStdout
-        ? (data: string) => bgConfig.onStdout!(data, { pid: handle.pid, toolCallId })
+        ? (data: string) => bgConfig.onStdout!(data, { pid: handle.pid, toolCallId, ...owner })
         : undefined,
       onStderr: bgConfig?.onStderr
-        ? (data: string) => bgConfig.onStderr!(data, { pid: handle.pid, toolCallId })
+        ? (data: string) => bgConfig.onStderr!(data, { pid: handle.pid, toolCallId, ...owner })
         : undefined,
     });
 
-    observeExit(handle, { command, context, workspace });
+    observeExit(handle, { command, context, workspace, owner });
 
     span.end({ success: true }, { pid: Number(handle.pid) || undefined });
     const notified = exitNotificationTarget(context, bgConfig?.notifyOnExit)
@@ -429,13 +688,13 @@ async function executeCommand(input: Record<string, any>, context: any) {
         transient: true,
       });
     };
-    const shellCommand = reportUpstreamPipelineFailure(command, sandbox.provider);
-    const detachMs = toolConfig?.foregroundDetachMs ?? DEFAULT_FOREGROUND_DETACH_MS;
+    const shellCommand = reportUpstreamPipelineFailure(command, sandbox);
+    const detachMs = toolConfig?.foregroundDetachMs;
 
     let result: CommandResult;
-    if (sandbox.processes && detachMs !== false) {
+    if (sandbox.processes && detachMs) {
       const outcome = await runUntilDetached(sandbox.processes, shellCommand, {
-        cwd: cwd ?? undefined,
+        cwd: effectiveCwd,
         timeout: timeout ?? undefined,
         abortSignal: context?.abortSignal,
         detachMs,
@@ -447,7 +706,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
 
       if ('detached' in outcome) {
         const handle = outcome.detached;
-        observeExit(handle, { command, context, workspace });
+        observeExit(handle, { command, context, workspace, owner: processOwner(context) });
         span.end({ success: true }, { pid: Number(handle.pid) || undefined });
         const parts = formatCommandOutput(
           noteDroppedOutput(await truncateOutput(handle.stdout, tail, tokenLimit, tokenFrom), stdout.dropped, 'stdout'),
@@ -466,7 +725,7 @@ async function executeCommand(input: Record<string, any>, context: any) {
       result = await sandbox
         .executeCommand(shellCommand, [], {
           timeout: timeout ?? undefined,
-          cwd: cwd ?? undefined,
+          cwd: effectiveCwd,
           abortSignal: context?.abortSignal, // foreground processes use agent's abort signal
           onStdout,
           onStderr,
@@ -550,7 +809,7 @@ Usage:
 - Commands run in a shell, so pipes, redirects, and chaining (&&, ||, ;) all work.
 - Always quote file paths that contain spaces (e.g., cd "/path/with spaces").
 - Use the timeout parameter (in seconds) to limit execution time. Behavior when omitted depends on the sandbox provider.
-- Optionally use cwd to override the working directory. Commands run from the sandbox's configured workingDirectory (or the provider default) if omitted.`;
+- Optionally use cwd to override the working directory. Commands run from the workspace directory if omitted, the same root relative file paths resolve against; a relative cwd is resolved against that directory.`;
 
 /** Foreground-only tool (no background param in schema). */
 export const executeCommandTool = createTool({

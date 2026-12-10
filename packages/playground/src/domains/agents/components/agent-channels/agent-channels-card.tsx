@@ -1,12 +1,12 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
-import { Card, CardContent, CardTitle } from '@mastra/playground-ui/components/Card';
+import { Card, CardContent, CardHeader, CardTitle } from '@mastra/playground-ui/components/Card';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconPlugin1 } from '@mastra/playground-ui/icons/central/IconPlugin1';
 import { useMastraClient } from '@mastra/react';
 import { useChannelPlatforms } from '@mastra/react/hooks/agents';
 import type { ChannelPlatformInfo } from '@mastra/react/hooks/agents';
 import { useQueries } from '@tanstack/react-query';
-import { Plug } from 'lucide-react';
 import { PlatformIcon } from './platform-icons';
 import { useConnectChannelAction } from '@/domains/agents/hooks/use-connect-channel-action';
 import { useReconcilePendingInstallOnFocus } from '@/domains/agents/hooks/use-reconcile-pending-install-on-focus';
@@ -37,8 +37,10 @@ export const AgentChannelsCard = ({ agentId }: { agentId: string }) => {
 
   return (
     <Card elevation="flat" data-testid="agent-channels-card">
-      <CardContent className="flex flex-col gap-1">
+      <CardHeader>
         <CardTitle>{hasConnection ? 'Finish connecting your channels' : 'Connect your channels'}</CardTitle>
+      </CardHeader>
+      <CardContent>
         <ul className="divide-y divide-border">
           {actions.map(({ platform, isPending }) => (
             <ChannelAction key={platform.id} platform={platform} agentId={agentId} isPending={isPending} />
@@ -62,9 +64,9 @@ function ChannelAction({
   useReconcilePendingInstallOnFocus({ platform: platform.id, agentId, hasPendingInstall: isPending });
 
   return (
-    <li className="flex items-center gap-3 py-2.5">
+    <li className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
       <PlatformIcon platform={platform.id} className="h-5 w-5 shrink-0" />
-      <Txt as="span" variant="body" tone="ink" className="min-w-0 flex-1 truncate">
+      <Txt as="span" variant="body" tone="ink" truncate className="min-w-0 flex-1">
         {platform.name}
       </Txt>
       {isPending ? (
@@ -72,8 +74,14 @@ function ChannelAction({
           Pending
         </Badge>
       ) : null}
-      <Button icon={<Plug />} size="sm" variant="default" onClick={() => connect(agentId)} disabled={isConnecting}>
-        {isConnecting ? 'Connecting...' : 'Connect'}
+      <Button
+        icon={<IconPlugin1 />}
+        size="sm"
+        variant="default"
+        onClick={() => connect(agentId)}
+        loading={isConnecting}
+      >
+        Connect
       </Button>
     </li>
   );

@@ -1,23 +1,4 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import {
-  BarChart3,
-  Bot,
-  Box,
-  Calculator,
-  Calendar,
-  CreditCard,
-  Folder,
-  GitBranch,
-  LifeBuoy,
-  ListTree,
-  MessageSquare,
-  Rocket,
-  Settings,
-  Shield,
-  Smile,
-  User,
-  Wrench,
-} from 'lucide-react';
 import * as React from 'react';
 
 import { Badge } from '../Badge';
@@ -32,13 +13,32 @@ import {
   CommandGroup,
   CommandInput,
   CommandItem,
+  CommandItemText,
+  CommandKeyHints,
   CommandList,
   CommandSeparator,
   CommandShortcut,
 } from './command';
+import { IconBox } from '@/ds/icons/central/IconBox';
+import { IconBranch } from '@/ds/icons/central/IconBranch';
+import { IconCalculator } from '@/ds/icons/central/IconCalculator';
+import { IconCalendar1 } from '@/ds/icons/central/IconCalendar1';
+import { IconChart6 } from '@/ds/icons/central/IconChart6';
+import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
+import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
+import { IconCreditCard1 } from '@/ds/icons/central/IconCreditCard1';
+import { IconEmojiSmile } from '@/ds/icons/central/IconEmojiSmile';
+import { IconFolder1 } from '@/ds/icons/central/IconFolder1';
+import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
+import { IconRescueRing } from '@/ds/icons/central/IconRescueRing';
+import { IconRobot } from '@/ds/icons/central/IconRobot';
+import { IconRocket } from '@/ds/icons/central/IconRocket';
+import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
+import { IconShield } from '@/ds/icons/central/IconShield';
+import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof Command> = {
-  title: 'Composite/Command',
+  title: 'Design System/Composite/Command',
   component: Command,
   parameters: {
     layout: 'centered',
@@ -48,7 +48,8 @@ const meta: Meta<typeof Command> = {
 export default meta;
 type Story = StoryObj<typeof Command>;
 
-const iconClassName = 'shrink-0 text-muted-foreground';
+// No ink: an item gives its icon the control's icon ink, muted at rest and full when highlighted.
+const iconClassName = 'shrink-0';
 
 const InlineResult = ({
   icon,
@@ -61,51 +62,48 @@ const InlineResult = ({
   subtitle: string;
   value: string;
 }) => (
-  <CommandItem value={value} className="group h-auto items-start gap-3 px-2.5 py-2">
-    <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md bg-card text-muted-foreground group-data-[selected=true]:text-foreground [&>svg]:size-4">
+  <CommandItem value={value} className="group">
+    <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-card text-muted-foreground group-data-[selected=true]:text-foreground [&>svg]:size-4">
       {icon}
     </span>
-    <span className="flex min-w-0 flex-col gap-0.5">
-      <span className="truncate text-column text-foreground">{title}</span>
-      <span className="truncate text-meta text-muted-foreground">{subtitle}</span>
-    </span>
+    <CommandItemText title={title} description={subtitle} />
   </CommandItem>
 );
 
 export const Default: Story = {
   render: () => (
-    <Command className="w-100 rounded-lg shadow-raised">
+    <Command className="w-100">
       <CommandInput placeholder="Type a command or search" />
       <CommandList>
         <CommandEmpty>No results found.</CommandEmpty>
         <CommandGroup heading="Suggestions">
           <CommandItem>
-            <Calendar className={iconClassName} />
+            <IconCalendar1 className={iconClassName} />
             <span>Calendar</span>
           </CommandItem>
           <CommandItem>
-            <Smile className={iconClassName} />
+            <IconEmojiSmile className={iconClassName} />
             <span>Search Emoji</span>
           </CommandItem>
           <CommandItem>
-            <Calculator className={iconClassName} />
+            <IconCalculator className={iconClassName} />
             <span>Calculator</span>
           </CommandItem>
         </CommandGroup>
         <CommandSeparator />
         <CommandGroup heading="Settings">
           <CommandItem>
-            <User className={iconClassName} />
+            <IconUser className={iconClassName} />
             <span>Profile</span>
             <CommandShortcut>⌘P</CommandShortcut>
           </CommandItem>
           <CommandItem>
-            <CreditCard className={iconClassName} />
+            <IconCreditCard1 className={iconClassName} />
             <span>Billing</span>
             <CommandShortcut>⌘B</CommandShortcut>
           </CommandItem>
           <CommandItem>
-            <Settings className={iconClassName} />
+            <IconSettingsGear5 className={iconClassName} />
             <span>Settings</span>
             <CommandShortcut>⌘S</CommandShortcut>
           </CommandItem>
@@ -118,33 +116,25 @@ export const Default: Story = {
 export const InlineVercelStyle: Story = {
   render: () => (
     <div className="w-sm overflow-hidden rounded-xl bg-card shadow-raised">
-      <Command className="rounded-none bg-background">
-        <CommandInput
-          placeholder="Find"
-          rightSlot={<Kbd className="min-w-0 rounded bg-muted px-1.5 py-0 text-meta text-muted-foreground">Esc</Kbd>}
-        />
-        <CommandList
-          scrollArea
-          scrollAreaClassName="max-h-[22rem]"
-          scrollAreaViewportClassName="rounded-[inherit]"
-          className="p-1.5"
-        >
+      <Command>
+        <CommandInput placeholder="Find" rightSlot={<Kbd size="sm">Esc</Kbd>} />
+        <CommandList inset scrollArea scrollAreaClassName="max-h-[22rem]">
           <CommandEmpty>No results found.</CommandEmpty>
           <CommandGroup heading="Projects">
             <InlineResult
-              icon={<Settings className="size-3.5" />}
+              icon={<IconSettingsGear5 className="size-3.5" />}
               title="Settings"
               subtitle="Mastra"
               value="settings mastra account billing"
             />
             <InlineResult
-              icon={<Rocket className="size-3.5" />}
+              icon={<IconRocket className="size-3.5" />}
               title="mastra-cloud-admin"
               subtitle="Project"
               value="mastra cloud admin project"
             />
             <InlineResult
-              icon={<GitBranch className="size-3.5" />}
+              icon={<IconBranch className="size-3.5" />}
               title="codex/eu-residency-ux-plan"
               subtitle="platform-admin-portal"
               value="codex eu residency ux plan platform admin portal"
@@ -153,19 +143,19 @@ export const InlineVercelStyle: Story = {
           <CommandSeparator />
           <CommandGroup heading="Commands">
             <InlineResult
-              icon={<Shield className="size-3.5" />}
+              icon={<IconShield className="size-3.5" />}
               title="Deployments"
               subtitle="mastra-docs-1.x"
               value="deployments mastra docs"
             />
             <InlineResult
-              icon={<Settings className="size-3.5" />}
+              icon={<IconSettingsGear5 className="size-3.5" />}
               title="On-Demand Concurrent Builds"
               subtitle="Mastra / Build and Deployment / Settings"
               value="on demand concurrent builds mastra build deployment settings"
             />
             <InlineResult
-              icon={<Bot className="size-3.5" />}
+              icon={<IconRobot className="size-3.5" />}
               title="Navigation Assistant"
               subtitle="Search projects, routes, and commands"
               value="navigation assistant search projects routes commands"
@@ -195,11 +185,7 @@ export const WithDialog: Story = {
     return (
       <>
         <p className="mb-4 text-body text-muted-foreground">
-          Press{' '}
-          <kbd className="pointer-events-none inline-flex h-5 items-center gap-1 rounded border border-border bg-muted px-1.5 font-mono text-meta text-foreground select-none">
-            <span className="text-caption">⌘</span>K
-          </kbd>{' '}
-          or click the button below
+          Press <Kbd size="sm">⌘K</Kbd> or click the button below
         </p>
         <Button onClick={() => setOpen(true)}>Open command palette</Button>
         <CommandDialog open={open} onOpenChange={setOpen}>
@@ -208,32 +194,32 @@ export const WithDialog: Story = {
             <CommandEmpty>No results found.</CommandEmpty>
             <CommandGroup heading="Suggestions">
               <CommandItem onSelect={() => setOpen(false)}>
-                <Calendar className={iconClassName} />
+                <IconCalendar1 className={iconClassName} />
                 <span>Calendar</span>
               </CommandItem>
               <CommandItem onSelect={() => setOpen(false)}>
-                <Smile className={iconClassName} />
+                <IconEmojiSmile className={iconClassName} />
                 <span>Search Emoji</span>
               </CommandItem>
               <CommandItem onSelect={() => setOpen(false)}>
-                <Calculator className={iconClassName} />
+                <IconCalculator className={iconClassName} />
                 <span>Calculator</span>
               </CommandItem>
             </CommandGroup>
             <CommandSeparator />
             <CommandGroup heading="Settings">
               <CommandItem onSelect={() => setOpen(false)}>
-                <User className={iconClassName} />
+                <IconUser className={iconClassName} />
                 <span>Profile</span>
                 <CommandShortcut>⌘P</CommandShortcut>
               </CommandItem>
               <CommandItem onSelect={() => setOpen(false)}>
-                <CreditCard className={iconClassName} />
+                <IconCreditCard1 className={iconClassName} />
                 <span>Billing</span>
                 <CommandShortcut>⌘B</CommandShortcut>
               </CommandItem>
               <CommandItem onSelect={() => setOpen(false)}>
-                <Settings className={iconClassName} />
+                <IconSettingsGear5 className={iconClassName} />
                 <span>Settings</span>
                 <CommandShortcut>⌘S</CommandShortcut>
               </CommandItem>
@@ -247,7 +233,7 @@ export const WithDialog: Story = {
 
 export const Empty: Story = {
   render: () => (
-    <Command className="w-100 rounded-lg shadow-raised">
+    <Command className="w-100">
       <CommandInput placeholder="Search" />
       <CommandList>
         <CommandEmpty>No results found.</CommandEmpty>
@@ -258,7 +244,7 @@ export const Empty: Story = {
 
 export const WithShortcuts: Story = {
   render: () => (
-    <Command className="w-100 rounded-lg shadow-raised">
+    <Command className="w-100">
       <CommandInput placeholder="Type a command" />
       <CommandList>
         <CommandEmpty>No results found.</CommandEmpty>
@@ -317,7 +303,7 @@ export const SearchOnly: Story = {
     const filteredItems = items.filter(item => item.toLowerCase().includes(search.toLowerCase()));
 
     return (
-      <Command className="w-100 rounded-lg shadow-raised">
+      <Command className="w-100">
         <CommandInput placeholder="Search fruits" value={search} onValueChange={setSearch} />
         <CommandList>
           <CommandEmpty>No fruits found.</CommandEmpty>
@@ -346,13 +332,13 @@ export const InDialogWithDisabledRows: Story = {
           </DialogHeader>
           <Command loop label="Integrations">
             <CommandInput placeholder="Search integrations" />
-            <CommandList className="p-2">
+            <CommandList inset>
               <CommandGroup heading="Available">
                 {['Slack', 'GitHub', 'Linear'].map(name => (
                   <CommandItem key={name} onSelect={() => setPicked(name)}>
-                    <Calendar className={iconClassName} />
+                    <IconCalendar1 className={iconClassName} />
                     <span className="flex-1">{name}</span>
-                    <Badge size="sm" variant="purple" icon={<Wrench />}>
+                    <Badge size="sm" variant="purple" icon={<IconMaintenance />}>
                       Tools
                     </Badge>
                   </CommandItem>
@@ -361,16 +347,18 @@ export const InDialogWithDisabledRows: Story = {
               <CommandGroup heading="Coming soon">
                 {['HubSpot', 'Discord'].map(name => (
                   <CommandItem key={name} disabled onSelect={() => setPicked(name)}>
-                    <MessageSquare className={iconClassName} />
+                    <IconChatBubble7 className={iconClassName} />
                     <span className="flex-1">{name}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>
             </CommandList>
           </Command>
-          <Txt as="p" variant="caption" tone="muted" className="px-4 pb-4">
-            Picked: {picked}
-          </Txt>
+          <div className="px-4 pb-4">
+            <Txt as="p" variant="caption" tone="muted">
+              Picked: {picked}
+            </Txt>
+          </div>
         </DialogContent>
       </Dialog>
     );
@@ -379,7 +367,7 @@ export const InDialogWithDisabledRows: Story = {
 
 const InsetFooter = () => (
   <>
-    <Button variant="ghost" size="sm" icon={<MessageSquare />}>
+    <Button variant="ghost" size="sm" icon={<IconChatBubble7 />}>
       Send feedback
     </Button>
     <span className="flex items-center gap-1.5">
@@ -396,44 +384,44 @@ const InsetResults = ({ search }: { search: string }) => (
     <CommandEmpty>No pages, projects, or commands match.</CommandEmpty>
     <CommandGroup heading="Observability">
       <CommandItem>
-        <BarChart3 />
+        <IconChart6 />
         Metrics
       </CommandItem>
       <CommandItem>
-        <ListTree />
+        <IconCodeTree />
         Traces
       </CommandItem>
     </CommandGroup>
     <CommandGroup heading="Infrastructure">
       <CommandItem>
-        <Box />
+        <IconBox />
         Deploys
       </CommandItem>
       <CommandItem>
-        <Settings />
+        <IconSettingsGear5 />
         Settings
       </CommandItem>
     </CommandGroup>
     <CommandGroup heading="Projects">
       <CommandItem>
-        <Folder />
+        <IconFolder1 />
         Support agent
         <CommandShortcut>Current</CommandShortcut>
       </CommandItem>
       <CommandItem>
-        <Folder />
+        <IconFolder1 />
         Research workflow
       </CommandItem>
     </CommandGroup>
     <CommandGroup heading="Help" forceMount={search.length > 0}>
       {search && (
         <CommandItem forceMount value={`ask ai ${search}`}>
-          <Bot />
+          <IconRobot />
           Ask AI: “{search}”<CommandShortcut>⌘ ↵</CommandShortcut>
         </CommandItem>
       )}
       <CommandItem forceMount={search.length > 0} value="help contact support">
-        <LifeBuoy />
+        <IconRescueRing />
         Contact support
       </CommandItem>
     </CommandGroup>
@@ -475,4 +463,45 @@ export const InsetFiltered: Story = {
 
 export const InsetNoResults: Story = {
   render: () => <InsetStory initialSearch="how do I add memory" />,
+};
+
+/** Results rank by match: type `ship` and Shipyard leads, though Mothership comes first in the source. */
+export const RankedSearch: Story = {
+  render: function RankedSearchStory() {
+    const [open, setOpen] = React.useState(true);
+    const projects = [
+      { id: 'p1', name: 'Mothership', repository: 'acme/mothership' },
+      { id: 'p2', name: 'Shipyard', repository: 'acme/shipyard' },
+      { id: 'p3', name: 'Relationship CRM', repository: 'acme/crm' },
+    ];
+
+    return (
+      <>
+        <Button onClick={() => setOpen(true)}>Open search</Button>
+        <CommandDialog
+          open={open}
+          onOpenChange={setOpen}
+          variant="inset"
+          size="lg"
+          showOverlay
+          footer={<CommandKeyHints />}
+          commandLabel="Search projects"
+        >
+          <CommandInput placeholder="Try “ship”" />
+          <CommandList scrollArea scrollAreaViewportClassName="max-h-dropdown">
+            <CommandEmpty>No projects match.</CommandEmpty>
+            <CommandGroup heading="Projects">
+              {projects.map(project => (
+                <CommandItem key={project.id} value={`${project.name} ${project.id}`} keywords={['project']}>
+                  <IconFolder1 className={iconClassName} />
+                  <CommandItemText title={project.name} description={project.repository} />
+                  {project.id === 'p1' && <CommandShortcut>Current</CommandShortcut>}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </CommandDialog>
+      </>
+    );
+  },
 };

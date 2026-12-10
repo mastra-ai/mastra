@@ -4,8 +4,9 @@ import { Form } from '@mastra/playground-ui/components/Form';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconArrowBoxRight } from '@mastra/playground-ui/icons/central/IconArrowBoxRight';
+import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
 import { useSSOLogin, useAuthCapabilities, useCredentialsLogin, useCredentialsSignUp } from '@mastra/react/hooks/auth';
-import { Lock, LogIn } from 'lucide-react';
 import { useState } from 'react';
 import { LoginLayout } from './login-layout';
 import { withStudioBasePath } from '@/lib/studio-base-path';
@@ -108,8 +109,8 @@ export function LoginPage({ redirectUri, onSuccess, initialMode = 'signin', erro
   };
 
   const description = login.description ? (
-    <div className="flex items-start gap-2.5 rounded-md border border-border bg-sidebar p-3">
-      <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+    <div className="flex items-start gap-3 rounded-md bg-nested p-3">
+      <IconLock tone="muted" className="mt-0.5 size-icon-md shrink-0" />
       <Txt tone="muted">{login.description}</Txt>
     </div>
   ) : null;
@@ -182,8 +183,8 @@ export function LoginPage({ redirectUri, onSuccess, initialMode = 'signin', erro
             </div>
           ) : null}
 
-          <Button icon={<LogIn />} type="submit" disabled={isPending} className="w-full" size="lg">
-            {isPending ? (isSignIn ? 'Signing in...' : 'Creating account...') : isSignIn ? 'Sign in' : 'Create account'}
+          <Button icon={<IconArrowBoxRight />} type="submit" loading={isPending} className="w-full" size="lg">
+            {isSignIn ? 'Sign in' : 'Create account'}
           </Button>
 
           {signUpEnabled && (
@@ -202,22 +203,18 @@ export function LoginPage({ redirectUri, onSuccess, initialMode = 'signin', erro
       )}
 
       {hasSSO && hasCredentials && (
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <div className="w-full border-t border-border" />
-          </div>
-          <div className="relative flex justify-center">
-            <Txt as="span" variant="body" tone="muted" className="bg-sidebar px-2">
-              or continue with
-            </Txt>
-          </div>
+        <div className="flex items-center gap-2">
+          <div className="flex-1 border-t border-border" />
+          <Txt as="span" variant="body" tone="muted">
+            or continue with
+          </Txt>
+          <div className="flex-1 border-t border-border" />
         </div>
       )}
 
       {hasSSO && sso && (
-        <Button onClick={handleSSOLogin} disabled={isSSOPending} className="w-full" size="lg">
-          {sso.icon && <span className="mr-2">{sso.icon}</span>}
-          {isSSOPending ? 'Redirecting...' : sso.text || 'Sign in'}
+        <Button icon={sso.icon} onClick={handleSSOLogin} className="w-full" size="lg" loading={isSSOPending}>
+          {sso.text || 'Sign in'}
         </Button>
       )}
     </LoginLayout>

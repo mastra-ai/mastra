@@ -11,6 +11,8 @@ import type {
   WireDisplayState,
 } from '@mastra/core/agent-controller';
 import { toPersistedErrorIdentity } from '@mastra/core/error';
+import type { Mastra } from '@mastra/core/mastra';
+import type { MastraMemory } from '@mastra/core/memory';
 import type { RequestContext } from '@mastra/core/request-context';
 import { validateStorageMetadataFilter } from '@mastra/core/storage';
 // Type-only import: erased at runtime, so this cannot crash against an older
@@ -22,9 +24,23 @@ import { z } from 'zod/v4';
 import { MASTRA_USER_KEY } from '../constants';
 import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
+import {
+  agentObjectiveResponseSchema,
+  setAgentObjectiveBodySchema,
+  updateAgentObjectiveBodySchema,
+} from '../schemas/agents';
 import { filterSchema, includeSchema, messageOrderBySchema } from '../schemas/memory';
 import { createRoute } from '../server-adapter/routes/route-builder';
+import { shareStreamChunk } from '../server-adapter/serialize';
 import { handleError } from './error';
+import {
+  authorizeMemoryThreadAccess,
+  authorizeThreadBranchTree,
+  createMemoryThreadIfAbsent,
+  filterThreadsByBranchAccess,
+  inspectVisibleMemoryThread,
+} from './thread-branching';
+import { createThreadBranchError } from './thread-branching-compat';
 import { enforceThreadAccess } from './utils';
 
 /**
@@ -63,12 +79,19 @@ const RESERVED_THREAD_METADATA_KEYS = {
   tokenUsage: true,
   ownerId: true,
   createdBy: true,
+  toolGrants: true,
   thinkingLevel: true,
   notifications: true,
+  permissionRules: true,
 } satisfies Record<ReservedThreadMetadataKey, true>;
 
 function isReservedThreadMetadataKey(key: string): boolean {
-  return Object.hasOwn(RESERVED_THREAD_METADATA_KEYS, key) || key.startsWith('modeModelId_');
+  return (
+    key === '__mastra_thread_branch' ||
+    Object.hasOwn(RESERVED_THREAD_METADATA_KEYS, key) ||
+    key.startsWith('modeModelId_') ||
+    key.startsWith('sessionPreferences')
+  );
 }
 
 function storageTagFilter(tags: Record<string, string>) {
@@ -114,6 +137,43 @@ async function resolveSessionResourceId(controller: AgentController<any>, sessio
   if (live) return live.identity.getResourceId();
   const thread = await controller.queryThreadById({ threadId: sessionId });
   return thread?.resourceId ?? sessionId;
+}
+
+/**
+ * Authorizes the current thread of a live session for the caller.
+ *
+ * Session routes act on whatever thread the session is bound to, so the
+ * per-thread branch/ownership check has to run against that thread rather
+ * than a request parameter. `Session` exposes the thread id and resource; the
+ * callers of this helper have already resolved and authorized execute access
+ * through `getSession`/`getExistingSession`.
+ */
+async function authorizeActiveControllerSession({
+  mastra,
+  controller,
+  session,
+  requestContext,
+  permission = MastraFGAPermissions.MEMORY_WRITE,
+}: {
+  mastra: any;
+  controller: AgentController<any>;
+  session: Session<any>;
+  requestContext: RequestContext;
+  permission?: Parameters<typeof enforceThreadAccess>[0]['permission'];
+}): Promise<void> {
+  const threadId = session.thread.getId();
+  if (!threadId) {
+    throw new HTTPException(404, { message: 'Thread not found' });
+  }
+  await authorizeControllerThreadAccess({
+    mastra,
+    controller,
+    session,
+    requestContext,
+    threadId,
+    resourceId: session.identity.getResourceId() ?? threadId,
+    permission,
+  });
 }
 
 /**
@@ -167,6 +227,134 @@ async function getExistingSession(
   // in-memory session was lost after a restart, recover it from its stored
   // thread through the execute-authorized path.
   return getSession(controller, sessionId, requestContext);
+}
+
+async function authorizeControllerThreadAccess({
+  mastra,
+  controller,
+  session,
+  requestContext,
+  threadId,
+  resourceId,
+  permission = MastraFGAPermissions.MEMORY_READ,
+  allowCreate = false,
+}: {
+  mastra: any;
+  controller: AgentController<any>;
+  session?: Session<any>;
+  requestContext: RequestContext;
+  threadId: string;
+  resourceId: string;
+  permission?: Parameters<typeof enforceThreadAccess>[0]['permission'];
+  allowCreate?: boolean;
+}): Promise<MastraMemory | undefined> {
+  const memoryResolvers = controller as AgentController<any> & {
+    resolveSessionMemory?: (
+      session: Session<any>,
+      requestContext?: RequestContext,
+    ) => Promise<MastraMemory | undefined>;
+    resolveMemoryForRequestContext?: (requestContext: RequestContext) => Promise<MastraMemory | undefined>;
+  };
+  const memory = session
+    ? await memoryResolvers.resolveSessionMemory?.call(controller, session, requestContext)
+    : await memoryResolvers.resolveMemoryForRequestContext?.call(controller, requestContext);
+  if (!memory) {
+    const storageController = controller as AgentController<any> & {
+      queryThreadById?: (input: { threadId: string }) => Promise<any>;
+      queryThreads?: (input: { resourceId?: string; includeForkedSubagents?: boolean }) => Promise<any[]>;
+    };
+    const thread = storageController.queryThreadById
+      ? await storageController.queryThreadById.call(controller, { threadId })
+      : null;
+    const threads = storageController.queryThreads
+      ? await storageController.queryThreads.call(controller, { resourceId, includeForkedSubagents: true })
+      : thread
+        ? [thread]
+        : [];
+    const threadMetadata = thread?.metadata as Record<string, unknown> | undefined;
+    const hasBranchMetadata = Boolean(threadMetadata && Object.hasOwn(threadMetadata, '__mastra_thread_branch'));
+    const branchMetadata = threadMetadata?.__mastra_thread_branch;
+    if (
+      hasBranchMetadata &&
+      branchMetadata &&
+      typeof branchMetadata === 'object' &&
+      (branchMetadata as { state?: unknown }).state === 'pending'
+    ) {
+      throw createThreadBranchError('BRANCH_NOT_FOUND', 'The requested thread branch is unavailable.');
+    }
+    const isBranchParticipant =
+      hasBranchMetadata ||
+      threads.some(candidate => {
+        const metadata = (candidate.metadata as Record<string, unknown> | undefined)?.__mastra_thread_branch;
+        return (
+          metadata &&
+          typeof metadata === 'object' &&
+          ((candidate.id === threadId && (metadata as { state?: unknown }).state === 'ready') ||
+            ((metadata as { parentThreadId?: unknown; state?: unknown }).parentThreadId === threadId &&
+              (metadata as { state?: unknown }).state === 'ready'))
+        );
+      });
+    if (isBranchParticipant) {
+      throw createThreadBranchError(
+        'BRANCHING_UNSUPPORTED',
+        'Thread branching is not supported by the configured memory.',
+      );
+    }
+    if (!thread && !allowCreate) {
+      throw new HTTPException(404, { message: `thread ${threadId} not found` });
+    }
+    try {
+      await enforceThreadAccess({
+        mastra,
+        requestContext,
+        threadId,
+        thread: thread ?? undefined,
+        effectiveResourceId: resourceId,
+        permission,
+      });
+    } catch (error) {
+      if (error instanceof HTTPException && error.status === 403) {
+        throw new HTTPException(404, { message: 'Thread not found' });
+      }
+      throw error;
+    }
+    return undefined;
+  }
+
+  const branchState = await inspectVisibleMemoryThread(memory, threadId, { allowCreate });
+  const thread = branchState.state === 'absent' ? null : await memory.getThreadById({ threadId });
+  if (!thread) {
+    if (!allowCreate) {
+      throw new HTTPException(404, { message: `thread ${threadId} not found` });
+    }
+    await enforceThreadAccess({
+      mastra,
+      requestContext,
+      threadId,
+      effectiveResourceId: resourceId,
+      permission,
+    });
+    return memory;
+  }
+
+  try {
+    const authorize =
+      permission === MastraFGAPermissions.MEMORY_READ ? authorizeMemoryThreadAccess : authorizeThreadBranchTree;
+    await authorize({
+      mastra,
+      requestContext,
+      memory,
+      thread,
+      effectiveResourceId: resourceId,
+      permission,
+    });
+  } catch (error) {
+    if (error instanceof HTTPException && error.status === 403) {
+      throw new HTTPException(404, { message: 'Thread not found' });
+    }
+    throw error;
+  }
+  return memory;
 }
 
 /**
@@ -538,7 +726,18 @@ const toolCategoryEnum = z.enum(['read', 'edit', 'execute', 'mcp', 'other']);
 const permissionRulesResponseSchema = z.object({
   categories: z.record(z.string(), permissionPolicyEnum).optional(),
   tools: z.record(z.string(), permissionPolicyEnum).optional(),
+  grants: z
+    .object({
+      categories: z.array(toolCategoryEnum),
+      tools: z.array(z.string()),
+    })
+    .optional()
+    .describe(
+      'Categories the user chose "Always allow" for on the current thread, and tools the host allows for the whole session.',
+    ),
 });
+const categoryGrantPathParams = sessionPathParams.extend({ category: toolCategoryEnum });
+const revokeCategoryGrantResponseSchema = z.object({ ok: z.literal(true), revoked: z.boolean() });
 const setCategoryPermissionBodySchema = z.object({
   category: toolCategoryEnum,
   policy: permissionPolicyEnum,
@@ -591,6 +790,9 @@ export const CREATE_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
   requiresPermission: 'agent-controller:execute',
   handler: async ({ mastra, controllerId, resourceId, sessionId, tags, threadId, requestContext }) => {
     try {
+      if (tags && Object.keys(tags).some(isReservedThreadMetadataKey)) {
+        throw new HTTPException(400, { message: 'Session tags contain reserved metadata.' });
+      }
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       await controller.init();
       const id = (sessionId ?? resourceId)!;
@@ -615,20 +817,135 @@ export const CREATE_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
 });
 
 /**
- * `display_state_changed` Maps JSON-serialize to `{}`. Snapshot the display state
- * before converting its Maps so queued wire events retain point-in-time state.
+ * Copy a display-state value as `JSON.stringify` would read it now: `toJSON` is
+ * resolved and every object and array is copied, so the reducer's in-place
+ * updates (tool status and results, input buffers, file operations, subagent
+ * progress) cannot reach a queued frame. Primitives are immutable and shared, so
+ * message text and large tool results are not duplicated per snapshot the way
+ * `structuredClone` duplicates them. `copies` preserves shared and circular
+ * references.
+ */
+function snapshotForWire(value: unknown, key: string, copies: Map<object, unknown>): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (copies.has(value)) return copies.get(value);
+  if (ArrayBuffer.isView(value)) {
+    const copy = structuredClone(value);
+    copies.set(value, copy);
+    return copy;
+  }
+  const toJSON = (value as { toJSON?: unknown }).toJSON;
+  let source: unknown = typeof toJSON === 'function' ? toJSON.call(value, key) : value;
+  // `JSON.stringify` writes a boxed number, string or boolean as its primitive.
+  if (source instanceof Number || source instanceof String || source instanceof Boolean) source = source.valueOf();
+  if (source === null || typeof source !== 'object') {
+    copies.set(value, source);
+    return source;
+  }
+  if (Array.isArray(source)) {
+    const copy: unknown[] = new Array(source.length);
+    copies.set(value, copy);
+    for (let index = 0; index < source.length; index++) {
+      copy[index] = snapshotForWire(source[index], String(index), copies);
+    }
+    return copy;
+  }
+  const copy: Record<string, unknown> = {};
+  copies.set(value, copy);
+  for (const field of Object.keys(source)) {
+    const fieldCopy = snapshotForWire((source as Record<string, unknown>)[field], field, copies);
+    if (field === '__proto__') {
+      // Parsed JSON can hold an own `__proto__` key; assigning it would set the
+      // copy's prototype and drop the key from the wire.
+      Object.defineProperty(copy, field, { value: fieldCopy, enumerable: true, writable: true, configurable: true });
+    } else {
+      copy[field] = fieldCopy;
+    }
+  }
+  return copy;
+}
+
+/**
+ * `display_state_changed` Maps JSON-serialize to `{}`, so convert them to
+ * records, and snapshot the live display state so queued wire events retain
+ * point-in-time state.
  */
 function toWireDisplayState(displayState: AgentControllerDisplayState): WireDisplayState {
-  const snapshot = structuredClone(displayState);
-  return {
-    ...snapshot,
-    activeTools: Object.fromEntries(snapshot.activeTools),
-    toolInputBuffers: Object.fromEntries(snapshot.toolInputBuffers),
-    pendingSuspensions: Object.fromEntries(snapshot.pendingSuspensions),
-    pendingApprovals: Object.fromEntries(snapshot.pendingApprovals),
-    activeSubagents: Object.fromEntries(snapshot.activeSubagents),
-    modifiedFiles: Object.fromEntries(snapshot.modifiedFiles),
-  };
+  const copies = new Map<object, unknown>();
+  const wire: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(displayState)) {
+    wire[field] =
+      value instanceof Map
+        ? Object.fromEntries(Array.from(value, ([id, entry]) => [id, snapshotForWire(entry, String(id), copies)]))
+        : snapshotForWire(value, field, copies);
+  }
+  return wire as WireDisplayState;
+}
+
+/**
+ * The frame of the display-state event being dispatched. Every stream of a
+ * session receives the same event object in one synchronous dispatch, so they
+ * share one snapshot, and its JSON, rather than each building its own.
+ */
+let dispatchedDisplayFrame: { event: AgentControllerEvent; frame: JsonReadyAgentControllerEvent } | undefined;
+
+function toWireDisplayEvent(
+  event: Extract<AgentControllerEvent, { displayState: AgentControllerDisplayState }>,
+): JsonReadyAgentControllerEvent {
+  if (dispatchedDisplayFrame?.event === event) {
+    // A second stream of the session: from here on the frame is fanned out, so
+    // serialize it once. A lone stream never pays for the shared-JSON entry.
+    return shareStreamChunk(dispatchedDisplayFrame.frame);
+  }
+  const frame = { ...event, displayState: toWireDisplayState(event.displayState) };
+  dispatchedDisplayFrame = { event, frame };
+  // The live state may change after this dispatch, so a later emit of the same
+  // event object must snapshot again.
+  queueMicrotask(() => {
+    if (dispatchedDisplayFrame?.event === event) dispatchedDisplayFrame = undefined;
+  });
+  return frame;
+}
+
+/**
+ * A stream whose client is this far behind is closed. The client reconnects
+ * and starts again from current state, instead of the server holding an
+ * ever-growing backlog for it.
+ */
+const SSE_MAX_PENDING_FRAMES = 5_000;
+const SSE_MAX_PENDING_AGE_MS = 60_000;
+
+type PendingFrame = { frame: unknown; queuedAt: number; turn?: number };
+
+/**
+ * Counts event-loop turns, advancing only while snapshots are being queued. A
+ * client that keeps up takes everything one synchronous dispatch queued before
+ * the event loop moves on, so only a snapshot still waiting in a later turn
+ * means the client is behind. Its bytes stay exactly what they were.
+ */
+let loopTurn = 0;
+let loopTurnScheduled = false;
+function currentLoopTurn(): number {
+  if (!loopTurnScheduled) {
+    loopTurnScheduled = true;
+    const next = () => {
+      loopTurnScheduled = false;
+      loopTurn++;
+    };
+    if (typeof setImmediate === 'function') setImmediate(next);
+    else setTimeout(next, 0);
+  }
+  return loopTurn;
+}
+
+function isDisplayStateFrame(frame: unknown): boolean {
+  return typeof frame === 'object' && frame !== null && (frame as { type?: unknown }).type === 'display_state_changed';
+}
+
+/** Metrics are best-effort: a failing sink must never break a client's stream. */
+function emitStreamMetric(mastra: Mastra, name: string, value: number, labels: Record<string, string>): void {
+  try {
+    mastra.metrics?.emit(name, value, labels);
+  } catch {}
 }
 
 function carriesError(event: AgentControllerEvent): event is ErrorCarryingAgentControllerEvent & { error: Error } {
@@ -643,7 +960,7 @@ function carriesError(event: AgentControllerEvent): event is ErrorCarryingAgentC
  */
 function toWireEvent(event: AgentControllerEvent): JsonReadyAgentControllerEvent {
   if ('displayState' in event) {
-    return { ...event, displayState: toWireDisplayState(event.displayState) };
+    return toWireDisplayEvent(event);
   }
   if (carriesError(event)) {
     return { ...event, error: toPersistedErrorIdentity(event.error) };
@@ -678,85 +995,160 @@ export const STREAM_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
       let cleanedUp = false;
       let heartbeat: ReturnType<typeof setTimeout> | undefined;
       let unsubscribe: (() => void) | undefined;
+      let stream!: ReadableStreamDefaultController;
+      // Frames wait here, not in the ReadableStream, so the backlog of a client
+      // that reads slower than the session emits can be bounded.
+      const pending: PendingFrame[] = [];
+      // Waiting snapshots, oldest first, all from the turn of the newest one.
+      let snapshots: PendingFrame[] = [];
+      let droppedSnapshots = 0;
+      // The adapter asked for a frame and none was waiting.
+      let wanted = false;
       const clearHeartbeat = () => {
         if (heartbeat) {
           clearTimeout(heartbeat);
           heartbeat = undefined;
         }
       };
-      const cleanup = (controller?: ReadableStreamDefaultController) => {
+      const cleanup = (closeStream = false) => {
         if (cleanedUp) return;
         cleanedUp = true;
         clearHeartbeat();
         unsubscribe?.();
-        if (controller) {
+        pending.length = 0;
+        snapshots = [];
+        if (droppedSnapshots > 0) {
+          emitStreamMetric(mastra, 'mastra_agent_controller_sse_snapshots_dropped_total', droppedSnapshots, {
+            controllerId,
+          });
+        }
+        if (closeStream) {
           try {
-            controller.close();
+            stream.close();
           } catch {}
         }
+      };
+      const closeBehind = (reason: 'max_pending' | 'max_wait') => {
+        mastra.getLogger()?.warn('Closing agent controller stream: the client is too far behind', {
+          controllerId,
+          sessionId,
+          reason,
+          pendingFrames: pending.length,
+          oldestPendingMs: Date.now() - pending[0]!.queuedAt,
+          droppedSnapshots,
+        });
+        emitStreamMetric(mastra, 'mastra_agent_controller_sse_slow_client_closes_total', 1, { controllerId, reason });
+        cleanup(true);
+      };
+      const checkBacklog = () => {
+        if (pending.length > SSE_MAX_PENDING_FRAMES) closeBehind('max_pending');
+        else if (pending.length > 0 && Date.now() - pending[0]!.queuedAt > SSE_MAX_PENDING_AGE_MS) {
+          closeBehind('max_wait');
+        }
+      };
+      const push = (frame: unknown) => {
+        if (cleanedUp) return;
+        if (wanted) {
+          wanted = false;
+          try {
+            stream.enqueue(frame);
+          } catch {
+            cleanup();
+          }
+          return;
+        }
+        const entry: PendingFrame = { frame, queuedAt: Date.now() };
+        if (isDisplayStateFrame(frame)) {
+          // A newer snapshot carries everything an older one does, so a
+          // snapshot still waiting from an earlier turn is removed. Other
+          // events are never dropped and keep their order. Every event is
+          // followed by a snapshot, so an older one sits near the end.
+          const turn = currentLoopTurn();
+          snapshots = snapshots.filter(older => {
+            if (older.turn === turn) return true;
+            const index = pending.lastIndexOf(older);
+            if (index !== -1) pending.splice(index, 1);
+            droppedSnapshots++;
+            return false;
+          });
+          entry.turn = turn;
+          snapshots.push(entry);
+        }
+        pending.push(entry);
+        checkBacklog();
+      };
+      const takeNext = (): PendingFrame | undefined => {
+        const entry = pending.shift();
+        if (entry && snapshots[0] === entry) snapshots.shift();
+        return entry;
       };
 
       // The stream yields raw event objects plus `:`-prefixed SSE comments
       // (heartbeats); the server adapter frames events and passes comments
-      // through verbatim.
-      return new ReadableStream<unknown>({
-        start(controller) {
-          const scheduleHeartbeat = () => {
-            if (cleanedUp) return;
-            clearHeartbeat();
-            heartbeat = setTimeout(() => {
-              heartbeat = undefined;
+      // through verbatim. With no internal buffer, the adapter gets a frame
+      // only once it has written the previous one.
+      return new ReadableStream<unknown>(
+        {
+          start(controller) {
+            stream = controller;
+            const scheduleHeartbeat = () => {
               if (cleanedUp) return;
+              clearHeartbeat();
+              heartbeat = setTimeout(() => {
+                heartbeat = undefined;
+                if (cleanedUp) return;
+                // A waiting frame keeps the connection busy already; a client
+                // that stopped reading is closed once its oldest frame is too old.
+                if (pending.length > 0) checkBacklog();
+                else push(': heartbeat\n\n');
+                scheduleHeartbeat();
+              }, 25_000);
+            };
+
+            // Live events are not replayed, so seed a late subscriber with the
+            // session's current state: the display state snapshot by default, or
+            // the equivalent events for a client that opted out of snapshots.
+            // This runs before subscribe() so it precedes the buffered workspace
+            // events subscribe() replays; both are synchronous, so no event slips
+            // between.
+            if (displayState === false) {
+              for (const event of session.initialStateEvents()) push(toWireEvent(event));
+            } else {
+              push(toWireEvent({ type: 'display_state_changed', displayState: session.displayState.get() }));
+            }
+
+            unsubscribe = session.subscribe(event => {
+              if (cleanedUp || (displayState === false && event.type === 'display_state_changed')) return;
               try {
-                controller.enqueue(': heartbeat\n\n');
+                // Queue the raw event object. The server adapter is responsible
+                // for SSE framing (`data: <json>\n\n`); queuing a pre-framed
+                // string here would double-encode it.
+                push(toWireEvent(event));
+                scheduleHeartbeat();
               } catch {
                 cleanup();
-                return;
               }
-              scheduleHeartbeat();
-            }, 25_000);
-          };
+            });
 
-          // Live events are not replayed, so seed a late subscriber with the
-          // current display state (including the message in flight). This runs
-          // before subscribe() so it precedes the buffered workspace events
-          // subscribe() replays; both are synchronous, so no event slips between.
-          if (displayState !== false) {
-            try {
-              controller.enqueue(
-                toWireEvent({ type: 'display_state_changed', displayState: session.displayState.get() }),
-              );
-            } catch {
-              cleanup(controller);
+            const abortCleanup = () => cleanup(true);
+            if (abortSignal?.aborted) {
+              abortCleanup();
               return;
             }
-          }
-
-          unsubscribe = session.subscribe(event => {
-            if (cleanedUp || (displayState === false && event.type === 'display_state_changed')) return;
-            try {
-              // Enqueue the raw event object. The server adapter is responsible
-              // for SSE framing (`data: <json>\n\n`); enqueuing a pre-framed
-              // string here would double-encode it.
-              controller.enqueue(toWireEvent(event));
-              scheduleHeartbeat();
-            } catch {
-              cleanup();
-            }
-          });
-
-          const abortCleanup = () => cleanup(controller);
-          if (abortSignal?.aborted) {
-            abortCleanup();
-            return;
-          }
-          abortSignal?.addEventListener('abort', abortCleanup, { once: true });
-          scheduleHeartbeat();
+            abortSignal?.addEventListener('abort', abortCleanup, { once: true });
+            scheduleHeartbeat();
+          },
+          pull(controller) {
+            const next = takeNext();
+            if (next) controller.enqueue(next.frame);
+            else wanted = !cleanedUp;
+          },
+          cancel() {
+            cleanup();
+          },
         },
-        cancel() {
-          cleanup();
-        },
-      });
+        { highWaterMark: 0 },
+      );
     } catch (error) {
       return handleError(error, 'error streaming controller session');
     }
@@ -818,7 +1210,10 @@ export const ABORT_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
-      session.abort();
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
+      // Reply once the denial of any parked tool call is stored, so a client that
+      // refetches the thread right after the ack sees it.
+      await session.abort();
       return { ok: true };
     } catch (error) {
       return handleError(error, 'error aborting controller session');
@@ -843,6 +1238,7 @@ export const AGENT_CONTROLLER_TOOL_APPROVAL_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       // Resolve the parked approval gate so the session's own run loop drives the
       // continuation and emits its events to subscribers (the open SSE stream).
       // Calling approveToolCall/declineToolCall directly would bypass the gate,
@@ -902,11 +1298,17 @@ export const AGENT_CONTROLLER_TOOL_SUSPENSION_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       // A resumed tool drives the run to its next terminal or suspension boundary.
       // Awaiting it holds this request open until the continuation finishes, which
       // can trip the request timeout and leave CORS mutating an already-sent response.
       // Claim the parked suspension before acking so a concurrent duplicate answer
       // (e.g. while an approved submit_plan awaits its mode switch) is rejected.
+      // A run parked by a process that has since gone away is only in storage.
+      // Older @mastra/core peers lack it; they only claim in-memory suspensions.
+      if (typeof session.restoreStoredToolSuspension === 'function') {
+        await session.restoreStoredToolSuspension(toolCallId, runId);
+      }
       const claim = session.claimToolSuspension(toolCallId, runId);
       if (!claim.accepted) return { ok: false, reason: claim.reason };
       ackBackgroundSessionWork({
@@ -941,6 +1343,7 @@ export const STEER_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       const author = getRequestMessageAuthor(requestContext);
       ackBackgroundSessionWork({
         work: session.steer({ content: message, files, requestContext, ...(author ? { author } : {}) }),
@@ -972,6 +1375,7 @@ export const SWITCH_AGENT_CONTROLLER_MODE_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       await session.mode.switch({ modeId });
       return { ok: true };
     } catch (error) {
@@ -998,6 +1402,7 @@ export const SWITCH_AGENT_CONTROLLER_MODEL_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       await session.model.switch(modelId, { thinkingLevel });
       return { ok: true };
     } catch (error) {
@@ -1096,10 +1501,22 @@ export const GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE = createRoute({
       const ds = session.displayState.get();
       const threadId = requestedThreadId ?? session.thread.getId() ?? undefined;
       const storage = mastra.getStorage();
-      if (requestedThreadId) {
-        const memory = await storage?.getStore('memory');
-        const thread = await memory?.getThreadById({ threadId: requestedThreadId, resourceId });
-        if (!thread) throw new HTTPException(404, { message: `thread "${requestedThreadId}" not found` });
+      if (threadId) {
+        try {
+          await authorizeControllerThreadAccess({
+            mastra,
+            controller,
+            session,
+            requestContext,
+            threadId,
+            resourceId,
+          });
+        } catch (error) {
+          if (error instanceof HTTPException && error.status === 404) {
+            throw new HTTPException(404, { message: `thread "${threadId}" not found` });
+          }
+          throw error;
+        }
       }
       const threadState = threadId ? await storage?.getStore('threadState') : undefined;
       const storedTasks = threadId ? await threadState?.getState<unknown>({ threadId, type: 'task' }) : undefined;
@@ -1194,10 +1611,28 @@ export const LIST_AGENT_CONTROLLER_ACTIVE_RUNS_ROUTE = createRoute({
   tags: ['AgentController'],
   requiresAuth: true,
   requiresPermission: 'agent-controller:read',
-  handler: async ({ mastra, controllerId }) => {
+  handler: async ({ mastra, controllerId, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      return { runs: controller.listActiveThreadRuns() };
+      const runs = [];
+      for (const run of controller.listActiveThreadRuns()) {
+        try {
+          await authorizeControllerThreadAccess({
+            mastra,
+            controller,
+            requestContext,
+            threadId: run.threadId,
+            resourceId: run.resourceId ?? '',
+          });
+          runs.push(run);
+        } catch (error) {
+          const id = error && typeof error === 'object' ? (error as { id?: unknown }).id : undefined;
+          if ((!(error instanceof HTTPException) || error.status !== 404) && id !== 'BRANCH_NOT_FOUND') {
+            throw error;
+          }
+        }
+      }
+      return { runs };
     } catch (error) {
       return handleError(error, 'error listing active controller runs');
     }
@@ -1217,7 +1652,7 @@ export const LIST_AGENT_CONTROLLER_THREADS_ROUTE = createRoute({
   tags: ['AgentController'],
   requiresAuth: true,
   requiresPermission: 'agent-controller:read',
-  handler: async ({ mastra, controllerId, sessionId, limit, tags }) => {
+  handler: async ({ mastra, controllerId, sessionId, limit, tags, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const resourceId = await resolveSessionResourceId(controller, sessionId);
@@ -1227,10 +1662,39 @@ export const LIST_AGENT_CONTROLLER_THREADS_ROUTE = createRoute({
       // (5–17s stall, cost per provisioned sandbox) as a side effect — reads
       // shouldn't pay that. Session creation happens on the write path.
       // `queryThreads` lazily initializes storage (not workspace) on its own.
+      const storageTags = storageTagFilter(Object.fromEntries(tagEntries));
+      const max = Number(limit);
+      const capped = Number.isFinite(max) && max > 0;
+      const normalizedLimit = capped ? Math.floor(max) : undefined;
+      // Only page in storage when it applies every tag; otherwise the tag filter
+      // below runs in memory and needs the whole resource.
       const threads = await controller.queryThreads({
         resourceId,
-        metadata: storageTagFilter(Object.fromEntries(tagEntries)),
+        metadata: storageTags,
+        limit: normalizedLimit !== undefined && (tagEntries.length === 0 || storageTags) ? normalizedLimit : undefined,
+        matchesScope:
+          tagEntries.length === 0
+            ? undefined
+            : thread => {
+                const values = (thread.metadata as Record<string, unknown> | undefined) ?? {};
+                return tagEntries.every(([key, value]) => values[key] === value);
+              },
       });
+      // Resolve memory once for the whole page: authorizing each thread through
+      // the controller would re-query the resource for every row.
+      const memoryResolvers = controller as AgentController<any> & {
+        resolveMemoryForRequestContext?: (requestContext: RequestContext) => Promise<MastraMemory | undefined>;
+      };
+      const listMemory = await memoryResolvers.resolveMemoryForRequestContext?.call(controller, requestContext);
+      const accessibleThreads = listMemory
+        ? await filterThreadsByBranchAccess({
+            mastra,
+            requestContext,
+            memory: listMemory,
+            threads,
+            effectiveResourceId: resourceId,
+          })
+        : threads;
       // A thread's metadata mixes the session scoping tags (stamped at creation,
       // e.g. `projectPath`) with internal session bookkeeping that
       // `Session.loadMetadata()` reads back (selected model/mode, observer/
@@ -1253,15 +1717,14 @@ export const LIST_AGENT_CONTROLLER_THREADS_ROUTE = createRoute({
       // are ignored as filter tags so callers can't match on session bookkeeping.
       const scoped =
         tagEntries.length > 0
-          ? threads.filter(t => {
+          ? accessibleThreads.filter(t => {
               const metadata = (t.metadata as Record<string, unknown> | undefined) ?? {};
               return tagEntries.every(([key, value]) => metadata[key] === value);
             })
-          : threads;
+          : accessibleThreads;
       const toTime = (t: { updatedAt?: Date; createdAt?: Date }) => (t.updatedAt ?? t.createdAt)?.getTime() ?? 0;
       const sorted = [...scoped].sort((a, b) => toTime(b) - toTime(a));
-      const max = Number(limit);
-      const limited = Number.isFinite(max) && max > 0 ? sorted.slice(0, max) : sorted;
+      const limited = normalizedLimit !== undefined ? sorted.slice(0, normalizedLimit) : sorted;
       // Thread run state comes from the controller-wide active-run registry,
       // which unions per-agent active thread runs across all backing agents.
       // Keyed by resourceId + threadId so it covers runs started by any session
@@ -1331,6 +1794,7 @@ export const SEND_AGENT_CONTROLLER_NOTIFICATION_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       const result = await session.sendNotificationSignal(
         {
           source,
@@ -1477,6 +1941,36 @@ export const CLONE_AGENT_CONTROLLER_THREAD_ROUTE = createRoute({
   },
 });
 
+/** Page size the direct store read falls back to when the caller sends no `perPage`. */
+const DEFAULT_THREAD_MESSAGES_PER_PAGE = 40;
+
+/**
+ * Reads a page of thread messages through memory, so a branch thread includes the
+ * history it inherits, and returns it as the direct store read does.
+ *
+ * `recall` sorts its result oldest-first whatever `orderBy` asked for, replaces a missing
+ * `perPage` with the memory's history window, and hides system-reminder signals after the
+ * store has paginated. That would make `total` and `hasMore` disagree with the page, and
+ * clients that treat a short page as the start of history would stop loading.
+ */
+async function recallThreadMessagesPage(memory: MastraMemory, query: Parameters<MastraMemory['recall']>[0]) {
+  const orderBy = query.orderBy ?? { field: 'createdAt' as const, direction: 'DESC' as const };
+  const result = await memory.recall({
+    ...query,
+    perPage: query.perPage ?? DEFAULT_THREAD_MESSAGES_PER_PAGE,
+    orderBy,
+    hideSignals: false,
+  });
+  if (orderBy.direction !== 'DESC') return result;
+  // `recall`'s ascending sort is stable and keeps messages that share a `createdAt` in the
+  // order the store returned them. A stable descending sort keeps that order too, where a
+  // reverse would flip each tie group against the store's own tie-break.
+  const messages = [...result.messages].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+  return { ...result, messages };
+}
+
 export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
   method: 'GET',
   path: '/agent-controller/:controllerId/sessions/:sessionId/threads/:threadId/messages',
@@ -1513,29 +2007,23 @@ export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
 
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const resourceId = await resolveSessionResourceId(controller, sessionId);
-      const thread = await controller.queryThreadById({ threadId });
-      if (!thread || (thread.resourceId && thread.resourceId !== resourceId)) {
-        throw new HTTPException(404, { message: 'Thread not found' });
-      }
-      await enforceThreadAccess({
+      const memory = await authorizeControllerThreadAccess({
         mastra,
+        controller,
         requestContext,
         threadId,
-        thread,
-        effectiveResourceId: resourceId,
+        resourceId,
       });
 
-      // Read-only route: delegate storage retrieval to the controller without
-      // constructing a Session, which would initialize the workspace/sandbox.
       const isLegacyLimitQuery = limit !== undefined;
-      const result = await controller.queryThreadMessages(
+      const query =
         limit !== undefined
           ? {
               threadId,
               resourceId,
               perPage: limit,
               page: page ?? 0,
-              orderBy: { field: 'createdAt', direction: 'DESC' as const },
+              orderBy: { field: 'createdAt' as const, direction: 'DESC' as const },
             }
           : {
               threadId,
@@ -1545,8 +2033,10 @@ export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
               ...(orderBy !== undefined ? { orderBy } : {}),
               ...(include !== undefined ? { include } : {}),
               ...(filter !== undefined ? { filter } : {}),
-            },
-      );
+            };
+      const result = memory
+        ? await recallThreadMessagesPage(memory, query)
+        : await controller.queryThreadMessages(query);
       const messages = isLegacyLimitQuery ? result.messages.reverse() : result.messages;
 
       return {
@@ -1589,6 +2079,7 @@ export const FOLLOW_UP_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       ackBackgroundSessionWork({
         work: session.followUp({ content: message, files, requestContext }),
         session,
@@ -1687,6 +2178,13 @@ export const GET_AGENT_CONTROLLER_OM_RECORD_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getExistingSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({
+        mastra,
+        controller,
+        session,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
       const record = await controller.getObservationalMemoryRecord(session);
       return { record: record ?? undefined };
     } catch (error) {
@@ -1716,6 +2214,7 @@ export const SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       await controller.setResourceId(session, { resourceId: newResourceId });
       return { ok: true };
     } catch (error) {
@@ -1740,6 +2239,13 @@ export const GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getExistingSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({
+        mastra,
+        controller,
+        session,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
       const resourceIds = await controller.getKnownResourceIds(session);
       return { resourceIds };
     } catch (error) {
@@ -1752,28 +2258,9 @@ export const GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE = createRoute({
 // Goals
 // ---------------------------------------------------------------------------
 
-const setGoalBodySchema = z.object({
-  objective: z.string(),
-  judgeModelId: z.string().optional(),
-  maxRuns: z.number().optional(),
-});
-const updateGoalBodySchema = z.object({
-  judgeModelId: z.string().optional(),
-  maxRuns: z.number().optional(),
-  status: z.enum(['active', 'paused', 'done']).optional(),
-});
-const goalRecordSchema = z.object({
-  id: z.string().optional(),
-  objective: z.string(),
-  status: z.enum(['active', 'paused', 'done']),
-  runsUsed: z.number(),
-  maxRuns: z.number().optional(),
-  judgeModelId: z.string().optional(),
-  startedAt: z.number(),
-  updatedAt: z.number(),
-  pausedReason: z.string().optional(),
-});
-const goalResponseSchema = z.object({ goal: goalRecordSchema.optional() });
+const setGoalBodySchema = setAgentObjectiveBodySchema;
+const updateGoalBodySchema = updateAgentObjectiveBodySchema;
+const goalResponseSchema = agentObjectiveResponseSchema;
 
 function getAgentForSession(controller: AgentController<any>, session: Session<any>): Agent {
   return controller.getCurrentAgent(session);
@@ -1795,6 +2282,13 @@ export const GET_AGENT_CONTROLLER_GOAL_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getExistingSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({
+        mastra,
+        controller,
+        session,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
       const threadId = session.thread.getId();
       if (!threadId) return { goal: undefined };
       const agent = getAgentForSession(controller, session);
@@ -1824,6 +2318,7 @@ export const SET_AGENT_CONTROLLER_GOAL_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       const threadId = session.thread.getId();
       if (!threadId) throw new HTTPException(400, { message: 'session has no active thread' });
       const agent = getAgentForSession(controller, session);
@@ -1857,6 +2352,7 @@ export const UPDATE_AGENT_CONTROLLER_GOAL_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       const threadId = session.thread.getId();
       if (!threadId) throw new HTTPException(400, { message: 'session has no active thread' });
       const agent = getAgentForSession(controller, session);
@@ -1889,6 +2385,7 @@ export const CLEAR_AGENT_CONTROLLER_GOAL_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       const threadId = session.thread.getId();
       if (!threadId) throw new HTTPException(400, { message: 'session has no active thread' });
       const agent = getAgentForSession(controller, session);
@@ -1912,7 +2409,8 @@ export const GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE = createRoute({
   pathParamSchema: sessionPathParams,
   responseSchema: permissionRulesResponseSchema,
   summary: 'Get permission rules',
-  description: 'Returns the current permission rules (per-category and per-tool policies) for the session.',
+  description:
+    'Returns the current permission rules (per-category and per-tool policies) for the session, plus the "Always allow" grants that apply to its current thread.',
   tags: ['AgentController', 'Permissions'],
   requiresAuth: true,
   requiresPermission: 'agent-controller:read',
@@ -1920,10 +2418,18 @@ export const GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getExistingSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({
+        mastra,
+        controller,
+        session,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
       const rules = session.permissions.getRules();
       return {
         categories: rules.categories as Record<string, 'allow' | 'ask' | 'deny'> | undefined,
         tools: rules.tools as Record<string, 'allow' | 'ask' | 'deny'> | undefined,
+        grants: session.getGrants(),
       };
     } catch (error) {
       return handleError(error, 'error getting controller permissions');
@@ -1948,6 +2454,7 @@ export const SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       await session.permissions.setForCategory({ category, policy });
       return { ok: true };
     } catch (error) {
@@ -1974,10 +2481,37 @@ export const SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE = createRoute({
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
       await session.permissions.setForTool({ toolName, policy });
       return { ok: true };
     } catch (error) {
       return handleError(error, 'error setting controller tool permission');
+    }
+  },
+});
+
+export const REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE = createRoute({
+  method: 'DELETE',
+  path: '/agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category',
+  queryParamSchema: sessionQuerySchema,
+  responseType: 'json' as const,
+  pathParamSchema: categoryGrantPathParams,
+  responseSchema: revokeCategoryGrantResponseSchema,
+  summary: 'Revoke an "Always allow" category grant',
+  description:
+    'Removes an "Always allow" grant for a tool category from the session\'s current thread, so tools in that category follow their permission rule again. `revoked` is false when the thread had no such grant.',
+  tags: ['AgentController', 'Permissions'],
+  requiresAuth: true,
+  requiresPermission: 'agent-controller:execute',
+  handler: async ({ mastra, controllerId, sessionId, category, requestContext }) => {
+    try {
+      const controller = getAgentControllerOrThrow(mastra, controllerId);
+      const session = await getSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
+      const revoked = await session.revokeCategoryGrant(category);
+      return { ok: true as const, revoked };
+    } catch (error) {
+      return handleError(error, 'error revoking controller category grant');
     }
   },
 });

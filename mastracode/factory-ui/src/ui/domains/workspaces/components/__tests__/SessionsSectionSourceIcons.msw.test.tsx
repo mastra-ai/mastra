@@ -1,5 +1,5 @@
 import { screen } from '@testing-library/react';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -7,7 +7,7 @@ import { builtinBoardCatalog } from '../../../../../../e2e/ui/board-catalog';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
 import type { BoardCatalogResponse } from '../../../../../api/types';
-import { ChatSessionContext } from '../../../chat/context/ChatSessionContext';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
 import type { FactoryUserSession } from '../../services/user-sessions';
 import { SessionsSection } from '../SessionsSection';
 import { stubSessionsFactory, testChatSession } from './fixtures/sessionsSection';
@@ -62,6 +62,19 @@ function workItem(id: string, sessionId: string, branch: string, externalSource:
   };
 }
 
+const cards = [
+  workItem('issue-item', 'issue-run', 'factory/issue-3', {
+    integrationId: 'github',
+    type: 'issue',
+    externalId: '3',
+  }),
+  workItem('linear-item', 'linear-run', 'factory/issue-4', {
+    integrationId: 'linear',
+    type: 'issue',
+    externalId: 'ENG-4',
+  }),
+];
+
 beforeEach(() => {
   stubSessionsFactory(factoryId, [projectRepositoryId]);
   server.use(
@@ -70,20 +83,7 @@ beforeEach(() => {
     ),
     http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/sessions`, () => HttpResponse.json({ sessions })),
     http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/work-items`, () =>
-      HttpResponse.json({
-        workItems: [
-          workItem('issue-item', 'issue-run', 'factory/issue-3', {
-            integrationId: 'github',
-            type: 'issue',
-            externalId: '3',
-          }),
-          workItem('linear-item', 'linear-run', 'factory/issue-4', {
-            integrationId: 'linear',
-            type: 'issue',
-            externalId: 'ENG-4',
-          }),
-        ],
-      }),
+      HttpResponse.json({ workItems: cards }),
     ),
   );
 });
@@ -108,9 +108,52 @@ describe('Sessions sidebar source icons', () => {
     renderSection();
 
     expect(await iconFor('Plan the migration')).toBe('user');
-    expect(await iconFor('Work: Fix flaky login')).toBe('github-issue');
-    expect(await iconFor('Work: Add audit log')).toBe('linear-issue');
+    expect(await iconFor('Fix flaky login')).toBe('github-issue');
+    expect(await iconFor('Add audit log')).toBe('linear-issue');
     expect(await iconFor('Review PR 12')).toBe('github-pr');
     expect(await iconFor('Answer deploy question')).toBe('slack-thread');
+  });
+
+  it('marks them from the cards holding a session, without waiting for the board', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/work-items`, async ({ request }) => {
+        // The board never answers: only the list of the cards holding a session does.
+        if (new URL(request.url).searchParams.get('scope') !== 'sessions') await delay('infinite');
+        return HttpResponse.json({ workItems: cards });
+      }),
+    );
+
+    renderSection();
+
+    expect(await iconFor('Fix flaky login')).toBe('github-issue');
+    expect(await iconFor('Add audit log')).toBe('linear-issue');
+    expect(await iconFor('Plan the migration')).toBe('user');
+  });
+
+  it("leads a person's session with their avatar, so it shows whose it is", async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${factoryId}/sessions`, () =>
+        HttpResponse.json({
+          sessions: [
+            {
+              ...session('teammate-chat', 'Tune the cache', 'user/cache'),
+              userId: 'user-2',
+              owner: { id: 'user-2', name: 'Joe Bloggs', avatarUrl: 'https://example.com/joe.png' },
+            },
+            session('issue-run', 'Fix flaky login', 'factory/issue-3'),
+          ],
+        }),
+      ),
+    );
+
+    renderSection();
+
+    const teammateRow = await screen.findByRole('link', { name: 'Tune the cache' });
+    const avatar = teammateRow.querySelector('[data-source="user"]');
+    expect(avatar?.getAttribute('title')).toBe('Joe Bloggs');
+    expect(avatar?.querySelector('img')?.getAttribute('src')).toBe('https://example.com/joe.png');
+    // A card's session keeps the icon of where its work came from.
+    const cardRow = await screen.findByRole('link', { name: 'Fix flaky login' });
+    expect(cardRow.querySelector('[title="Joe Bloggs"]')).toBeNull();
   });
 });

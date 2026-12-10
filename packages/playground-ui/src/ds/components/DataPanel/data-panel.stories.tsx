@@ -1,13 +1,16 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { CalendarClockIcon, TimerIcon, BotIcon } from 'lucide-react';
 import { useState } from 'react';
+import { Badge } from '../Badge';
 import { Button } from '../Button';
 import { TooltipProvider } from '../Tooltip';
 import { DataPanel } from './data-panel';
 import type { DataPanelProps } from './data-panel-root';
+import { IconCalendarClock4 } from '@/ds/icons/central/IconCalendarClock4';
+import { IconRobot } from '@/ds/icons/central/IconRobot';
+import { IconStopwatch } from '@/ds/icons/central/IconStopwatch';
 
 const meta: Meta<typeof DataPanel> = {
-  title: 'Composite/DataPanel',
+  title: 'Design System/Composite/DataPanel',
   component: DataPanel,
   decorators: [
     Story => (
@@ -85,13 +88,13 @@ export const WithMetadata: Story = {
             Trace <b>abc123</b>
           </DataPanel.Heading>
           <DataPanel.Metadata>
-            <DataPanel.Meta as="a" href="#" icon={<BotIcon />} tooltip="Agent">
+            <DataPanel.Meta as="a" href="#" icon={<IconRobot />} tooltip="Agent">
               weather-agent
             </DataPanel.Meta>
-            <DataPanel.Meta icon={<CalendarClockIcon />} tooltip="Started at 2024-01-01 10:00:00">
+            <DataPanel.Meta icon={<IconCalendarClock4 />} tooltip="Started at 2024-01-01 10:00:00">
               2 min ago
             </DataPanel.Meta>
-            <DataPanel.Meta icon={<TimerIcon />} tooltip="Duration 1,234ms">
+            <DataPanel.Meta icon={<IconStopwatch />} tooltip="Duration 1,234ms">
               1.2s
             </DataPanel.Meta>
           </DataPanel.Metadata>
@@ -123,10 +126,10 @@ export const Inline: Story = {
               Span <b>abc123</b>
             </DataPanel.Heading>
             <DataPanel.Metadata>
-              <DataPanel.Meta icon={<BotIcon />} tooltip="Agent">
+              <DataPanel.Meta icon={<IconRobot />} tooltip="Agent">
                 weather-agent
               </DataPanel.Meta>
-              <DataPanel.Meta icon={<TimerIcon />} tooltip="Duration 1,234ms">
+              <DataPanel.Meta icon={<IconStopwatch />} tooltip="Duration 1,234ms">
                 1.2s
               </DataPanel.Meta>
             </DataPanel.Metadata>
@@ -142,6 +145,48 @@ export const Inline: Story = {
               Inline content line {i + 1}
             </p>
           ))}
+        </DataPanel.Content>
+      </DataPanel>
+    </div>
+  ),
+};
+
+/**
+ * A header kept on one row (`wrap={false}`) and ruled even inside a wrapper (`divided`), a pill meta set flush,
+ * a destructive section heading, and a body laid out as blocks in line with the heading (`blocks`).
+ */
+export const HeaderAndBodyOptions: Story = {
+  render: () => (
+    <div className="grid h-150 grid-cols-1 gap-4 p-4 md:grid-cols-2">
+      <DataPanel variant="inline" title="Tool weather-lookup">
+        <div>
+          <DataPanel.Header wrap={false} divided>
+            <DataPanel.HeaderContent>
+              <DataPanel.Heading>weather-lookup</DataPanel.Heading>
+              <DataPanel.Metadata>
+                <DataPanel.Meta tooltip="Status" flush>
+                  <Badge variant="success">Available</Badge>
+                </DataPanel.Meta>
+              </DataPanel.Metadata>
+            </DataPanel.HeaderContent>
+            <DataPanel.HeaderActions>
+              <DataPanel.CloseButton icon="x" onClick={() => {}} />
+            </DataPanel.HeaderActions>
+          </DataPanel.Header>
+        </div>
+        <DataPanel.Content blocks>
+          <DataPanel.SectionHeading>Input</DataPanel.SectionHeading>
+          <DataPanel.SectionHeading tone="destructive">Failed calls</DataPanel.SectionHeading>
+        </DataPanel.Content>
+      </DataPanel>
+      <DataPanel variant="inline" title="Spans">
+        <DataPanel.Header>
+          <DataPanel.Heading>Spans</DataPanel.Heading>
+        </DataPanel.Header>
+        <DataPanel.Content flush>
+          <p className="border-b border-border px-3 py-2 text-caption text-muted-foreground">
+            A flush body runs to the panel&apos;s edges.
+          </p>
         </DataPanel.Content>
       </DataPanel>
     </div>

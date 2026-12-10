@@ -1,26 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import {
-  Brain,
-  CalendarClock,
-  Home,
-  Bot,
-  Workflow,
-  Settings,
-  Database,
-  FileText,
-  History,
-  Users,
-  Bell,
-  LifeBuoy,
-  BookOpen,
-  Radio,
-  Search,
-  Sparkles,
-  Wrench,
-} from 'lucide-react';
 import { useState, forwardRef } from 'react';
 import { getIsLinkActive, Sidebar, SidebarProvider, useSidebar } from '.';
 import type { SidebarProviderProps, SidebarSection } from '.';
+import { Avatar } from '@/ds/components/Avatar';
+import { Badge } from '@/ds/components/Badge';
 import {
   Dialog,
   DialogBody,
@@ -48,9 +31,24 @@ import {
   WorkflowIcon,
   WorkspacesIcon,
 } from '@/ds/icons';
+import { IconBell2 } from '@/ds/icons/central/IconBell2';
+import { IconBook } from '@/ds/icons/central/IconBook';
+import { IconBrain } from '@/ds/icons/central/IconBrain';
+import { IconCalendarClock4 } from '@/ds/icons/central/IconCalendarClock4';
+import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
+import { IconFileText } from '@/ds/icons/central/IconFileText';
+import { IconHistory } from '@/ds/icons/central/IconHistory';
+import { IconHome } from '@/ds/icons/central/IconHome';
+import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
+import { IconRescueRing } from '@/ds/icons/central/IconRescueRing';
+import { IconRobot } from '@/ds/icons/central/IconRobot';
+import { IconServer1 } from '@/ds/icons/central/IconServer1';
+import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
+import { IconSignalTower } from '@/ds/icons/central/IconSignalTower';
+import { IconSparklesTwo } from '@/ds/icons/central/IconSparklesTwo';
+import { IconUserDuo } from '@/ds/icons/central/IconUserDuo';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import type { LinkComponentProps } from '@/ds/types/link-component';
-import { cn } from '@/lib/utils';
 
 const StoryLink = forwardRef<HTMLAnchorElement, LinkComponentProps>(({ href, children, ...props }, ref) => (
   <a ref={ref} href={href} {...props}>
@@ -68,7 +66,7 @@ const HelperCopy = () => (
 );
 
 const DefaultFrame = ({ children }: { children: React.ReactNode }) => (
-  <div className="flex h-125 w-210 rounded-lg border border-border bg-sidebar">
+  <div className="flex h-125 w-210 overflow-hidden rounded-lg border border-border bg-background">
     {children}
     <div className="min-w-0 flex-1 p-6">
       <HelperCopy />
@@ -85,10 +83,10 @@ const StudioFrame = ({ children }: { children: React.ReactNode }) => (
           <p className="truncate text-heading text-foreground">Traces</p>
           <p className="truncate text-meta text-muted-foreground">Observability / Traces</p>
         </div>
-        <span className="rounded-md border border-border bg-card px-2.5 py-1 text-meta text-foreground">Live</span>
+        <Badge size="sm">Live</Badge>
       </header>
       <section className="min-h-0 flex-1 overflow-y-auto rounded-studio-frame bg-card shadow-raised [--studio-frame-inset:0.5rem] [--studio-frame-radius:1.5rem]">
-        <div className="grid min-h-full grid-rows-[auto_minmax(0,1fr)] gap-4 p-5">
+        <div className="grid min-h-full grid-rows-[auto_minmax(0,1fr)] gap-4 p-4">
           <div className="grid grid-cols-3 gap-3">
             {[
               ['Trace volume', '1,284'],
@@ -211,64 +209,22 @@ const StudioSidebarBody = () => {
 
   return (
     <Sidebar>
-      <div className="mb-2 pt-2">
-        {state === 'collapsed' ? (
-          <div className="flex flex-col items-center gap-2">
-            <div className="relative grid size-9 place-items-center">
-              <LogoWithoutText
-                className={cn(
-                  'size-[1.5rem] shrink-0 transition-opacity duration-150',
-                  !isMobile && 'group-hover/sidebar:opacity-0',
-                )}
-              />
-              {!isMobile && (
-                <div className="absolute inset-0 opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100">
-                  <Sidebar.Trigger />
-                </div>
-              )}
-            </div>
-            <span className="size-6 rounded-full border border-border bg-muted" aria-label="Signed in" />
-          </div>
-        ) : (
-          <span className="flex items-center justify-between pr-2 pl-3">
-            <span className="flex min-w-0 flex-1 items-center gap-2">
-              <LogoWithoutText className="size-[1.5rem] shrink-0" />
-              <span className="truncate font-display text-subheading tracking-tight whitespace-nowrap">
-                Mastra Studio
-              </span>
-              {!isMobile && <Sidebar.Trigger />}
-            </span>
-            <span className="size-7 rounded-full border border-border bg-muted" aria-label="Signed in" />
-          </span>
-        )}
-      </div>
-
-      <div className="mb-2">
-        <Sidebar.NavList>
-          <Sidebar.NavLink asChild state={state} link={{ name: 'Search', url: '#', icon: <Search /> }}>
-            <button
-              type="button"
-              aria-label="Search and navigate"
-              className={`${raisedSurfaceStyle} state-layer text-foreground hover:text-foreground [&_svg]:text-muted-foreground [&:hover_svg]:text-foreground`}
-            >
-              <Search />
-              <Sidebar.NavLabel state={state}>Search</Sidebar.NavLabel>
-              {state !== 'collapsed' && (
-                <kbd
-                  aria-hidden="true"
-                  className="ml-auto rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-meta leading-none text-muted-foreground"
-                >
-                  ⌘K
-                </kbd>
-              )}
-            </button>
-          </Sidebar.NavLink>
-        </Sidebar.NavList>
-      </div>
+      {/* As Studio composes it: the brand, search and the collapse trigger; collapsed, the logo and the account. */}
+      <Sidebar.Header
+        collapsedLogo={<LogoWithoutText className="size-6" />}
+        actions={<Avatar name="Ada Lovelace" size="sm" />}
+      >
+        <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Mastra Studio" />
+        {!isMobile && <Sidebar.SearchTrigger aria-label="Search and navigate" shortcut="⌘K" />}
+        <Sidebar.Trigger />
+      </Sidebar.Header>
 
       <div className="mb-1">
         <Sidebar.NavList>
-          <Sidebar.NavLink state={state} link={{ name: 'Agent Builder', url: '/agent-builder', icon: <Wrench /> }} />
+          <Sidebar.NavLink
+            state={state}
+            link={{ name: 'Agent Builder', url: '/agent-builder', icon: <IconMaintenance /> }}
+          />
         </Sidebar.NavList>
       </div>
 
@@ -279,17 +235,17 @@ const StudioSidebarBody = () => {
         />
       </Sidebar.Nav>
 
-      <Sidebar.Footer className="pb-3">
+      <Sidebar.Footer>
         <Sidebar.NavList>
           <Sidebar.NavLink state={state} link={{ name: 'Settings', url: '/settings', icon: <SettingsIcon /> }} />
-          <Sidebar.NavLink state={state} link={{ name: 'Resources', url: '/resources', icon: <BookOpen /> }} />
+          <Sidebar.NavLink state={state} link={{ name: 'Resources', url: '/resources', icon: <IconBook /> }} />
         </Sidebar.NavList>
         {state !== 'collapsed' && (
           <>
             <hr className="mx-6 my-2 h-px border-0 bg-border" />
-            <span className="ml-3 inline-flex h-5 items-center rounded-full bg-fill px-2.5 font-body text-meta leading-none text-muted-foreground">
+            <Badge size="sm" className="ml-3">
               v0.0.0
-            </span>
+            </Badge>
           </>
         )}
       </Sidebar.Footer>
@@ -298,7 +254,7 @@ const StudioSidebarBody = () => {
 };
 
 const meta: Meta<typeof Sidebar> = {
-  title: 'Layout/SidebarParts',
+  title: 'Design System/Layout/SidebarParts',
   component: Sidebar,
   decorators: [withProvider()],
   parameters: {
@@ -312,13 +268,13 @@ type Story = StoryObj<typeof Sidebar>;
 export const Default: Story = {
   render: () => (
     <DefaultFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar variant="divided">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavList>
-              <Sidebar.NavLink link={{ name: 'Home', url: '/', icon: <Home /> }} isActive />
-              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <Bot /> }} />
-              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <Workflow /> }} />
+              <Sidebar.NavLink link={{ name: 'Home', url: '/', icon: <IconHome /> }} isActive />
+              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <IconRobot /> }} />
+              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <WorkflowIcon /> }} />
             </Sidebar.NavList>
           </Sidebar.NavSection>
         </Sidebar.Nav>
@@ -330,17 +286,51 @@ export const Default: Story = {
   ),
 };
 
+export const RowActions: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          '`Sidebar.NavAction revealOnHover` shows a row’s action only while that row is hovered or focused, or while its menu is open. Touch screens always show it.',
+      },
+    },
+  },
+  render: () => (
+    <DefaultFrame>
+      <Sidebar variant="divided">
+        <Sidebar.Nav>
+          <Sidebar.NavSection>
+            <Sidebar.NavList>
+              {['Fix flaky login', 'Ship the billing page', 'Audit tool calls'].map(name => (
+                <Sidebar.NavLink
+                  key={name}
+                  link={{ name, url: '#' }}
+                  action={
+                    <Sidebar.NavAction revealOnHover aria-label={`Actions for ${name}`}>
+                      <IconDotGrid1x3Horizontal />
+                    </Sidebar.NavAction>
+                  }
+                />
+              ))}
+            </Sidebar.NavList>
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </DefaultFrame>
+  ),
+};
+
 export const WithSections: Story = {
   render: () => (
     <DefaultFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar variant="divided">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavHeader>Main</Sidebar.NavHeader>
             <Sidebar.NavList>
-              <Sidebar.NavLink link={{ name: 'Dashboard', url: '/', icon: <Home /> }} isActive />
-              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <Bot /> }} />
-              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <Workflow /> }} />
+              <Sidebar.NavLink link={{ name: 'Dashboard', url: '/', icon: <IconHome /> }} isActive />
+              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <IconRobot /> }} />
+              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <WorkflowIcon /> }} />
             </Sidebar.NavList>
           </Sidebar.NavSection>
 
@@ -349,8 +339,8 @@ export const WithSections: Story = {
           <Sidebar.NavSection>
             <Sidebar.NavHeader>Data</Sidebar.NavHeader>
             <Sidebar.NavList>
-              <Sidebar.NavLink link={{ name: 'Storage', url: '/storage', icon: <Database /> }} />
-              <Sidebar.NavLink link={{ name: 'Logs', url: '/logs', icon: <FileText /> }} />
+              <Sidebar.NavLink link={{ name: 'Storage', url: '/storage', icon: <IconServer1 /> }} />
+              <Sidebar.NavLink link={{ name: 'Logs', url: '/logs', icon: <IconFileText /> }} />
             </Sidebar.NavList>
           </Sidebar.NavSection>
         </Sidebar.Nav>
@@ -373,7 +363,7 @@ export const WithNestedItems: Story = {
   },
   render: () => (
     <DefaultFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar variant="divided">
         <Sidebar.Nav>
           <Sidebar.Sections
             sections={[
@@ -384,20 +374,20 @@ export const WithNestedItems: Story = {
                   {
                     name: 'Agents',
                     url: '/agents',
-                    icon: <Bot />,
+                    icon: <IconRobot />,
                     children: [
-                      { name: 'Templates', url: '/agents/templates', icon: <Sparkles /> },
-                      { name: 'Memory', url: '/agents/memory', icon: <Brain /> },
-                      { name: 'Channels', url: '/agents/channels', icon: <Radio /> },
+                      { name: 'Templates', url: '/agents/templates', icon: <IconSparklesTwo /> },
+                      { name: 'Memory', url: '/agents/memory', icon: <IconBrain /> },
+                      { name: 'Channels', url: '/agents/channels', icon: <IconSignalTower /> },
                     ],
                   },
                   {
                     name: 'Workflows',
                     url: '/workflows',
-                    icon: <Workflow />,
+                    icon: <WorkflowIcon />,
                     children: [
-                      { name: 'Runs', url: '/workflows/runs', icon: <History /> },
-                      { name: 'Schedules', url: '/workflows/schedules', icon: <CalendarClock /> },
+                      { name: 'Runs', url: '/workflows/runs', icon: <IconHistory /> },
+                      { name: 'Schedules', url: '/workflows/schedules', icon: <IconCalendarClock4 /> },
                     ],
                   },
                 ],
@@ -406,7 +396,7 @@ export const WithNestedItems: Story = {
                 key: 'settings',
                 title: 'Admin',
                 separator: true,
-                links: [{ name: 'Settings', url: '/settings', icon: <Settings /> }],
+                links: [{ name: 'Settings', url: '/settings', icon: <IconSettingsGear5 /> }],
               },
             ]}
             isActive={(link, siblings) => getIsLinkActive(link, '/agents/templates', siblings)}
@@ -423,22 +413,22 @@ export const WithNestedItems: Story = {
 export const WithFooter: Story = {
   render: () => (
     <DefaultFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar variant="divided">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavList>
-              <Sidebar.NavLink link={{ name: 'Home', url: '/', icon: <Home /> }} isActive />
-              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <Bot /> }} />
-              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <Workflow /> }} />
+              <Sidebar.NavLink link={{ name: 'Home', url: '/', icon: <IconHome /> }} isActive />
+              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <IconRobot /> }} />
+              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <WorkflowIcon /> }} />
             </Sidebar.NavList>
           </Sidebar.NavSection>
         </Sidebar.Nav>
 
         <Sidebar.Footer>
           <Sidebar.NavList>
-            <Sidebar.NavLink link={{ name: 'Team', url: '/team', icon: <Users /> }} />
-            <Sidebar.NavLink link={{ name: 'Notifications', url: '/notifications', icon: <Bell /> }} />
-            <Sidebar.NavLink link={{ name: 'Settings', url: '/settings', icon: <Settings /> }} />
+            <Sidebar.NavLink link={{ name: 'Team', url: '/team', icon: <IconUserDuo /> }} />
+            <Sidebar.NavLink link={{ name: 'Notifications', url: '/notifications', icon: <IconBell2 /> }} />
+            <Sidebar.NavLink link={{ name: 'Settings', url: '/settings', icon: <IconSettingsGear5 /> }} />
           </Sidebar.NavList>
           <Sidebar.Trigger />
         </Sidebar.Footer>
@@ -466,14 +456,14 @@ export const FullSidebar: Story = {
 };
 
 const SidebarBody = () => (
-  <Sidebar className="border-r border-border bg-background">
+  <Sidebar variant="divided">
     <Sidebar.Nav>
       <Sidebar.NavSection>
         <Sidebar.NavHeader>Workspace</Sidebar.NavHeader>
         <Sidebar.NavList>
-          <Sidebar.NavLink link={{ name: 'Overview', url: '/', icon: <Home /> }} isActive />
-          <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <Bot /> }} />
-          <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <Workflow /> }} />
+          <Sidebar.NavLink link={{ name: 'Overview', url: '/', icon: <IconHome /> }} isActive />
+          <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <IconRobot /> }} />
+          <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <WorkflowIcon /> }} />
         </Sidebar.NavList>
       </Sidebar.NavSection>
     </Sidebar.Nav>
@@ -548,20 +538,20 @@ export const Floating: Story = {
     docs: {
       description: {
         story:
-          'Floating variant via pure composition: parent gets `m-3` and `gap-3`, the `Sidebar` gets `rounded-2xl shadow-raised`. Works with resize, collapse, and mobile drawer exactly like the default variant.',
+          'The `raised` variant draws the sidebar as a card beside the content. Works with resize, collapse, and mobile drawer exactly like the default variant.',
       },
     },
   },
   render: () => (
     <DefaultFrame>
-      <Sidebar className="m-1 rounded-2xl bg-card shadow-raised">
+      <Sidebar variant="raised">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavHeader>Workspace</Sidebar.NavHeader>
             <Sidebar.NavList>
-              <Sidebar.NavLink link={{ name: 'Overview', url: '/', icon: <Home /> }} isActive />
-              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <Bot /> }} />
-              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <Workflow /> }} />
+              <Sidebar.NavLink link={{ name: 'Overview', url: '/', icon: <IconHome /> }} isActive />
+              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <IconRobot /> }} />
+              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <WorkflowIcon /> }} />
             </Sidebar.NavList>
           </Sidebar.NavSection>
         </Sidebar.Nav>
@@ -578,20 +568,20 @@ const ParityFrame = ({ children }: { children: React.ReactNode }) => (
 );
 
 const ParityBody = () => (
-  <Sidebar className="rounded-md border border-border bg-background">
+  <Sidebar variant="divided">
     <Sidebar.Nav>
       <Sidebar.NavSection>
         <Sidebar.NavHeader>Workspace</Sidebar.NavHeader>
         <Sidebar.NavList>
-          <Sidebar.NavLink link={{ name: 'Overview', url: '/', icon: <Home /> }} isActive />
-          <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <Bot /> }} />
-          <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <Workflow /> }} />
+          <Sidebar.NavLink link={{ name: 'Overview', url: '/', icon: <IconHome /> }} isActive />
+          <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <IconRobot /> }} />
+          <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <WorkflowIcon /> }} />
         </Sidebar.NavList>
       </Sidebar.NavSection>
     </Sidebar.Nav>
     <Sidebar.Footer>
       <Sidebar.NavList>
-        <Sidebar.NavLink link={{ name: 'Settings', url: '/settings', icon: <Settings /> }} />
+        <Sidebar.NavLink link={{ name: 'Settings', url: '/settings', icon: <IconSettingsGear5 /> }} />
       </Sidebar.NavList>
       <Sidebar.Trigger />
     </Sidebar.Footer>
@@ -635,16 +625,19 @@ export const AsChild: Story = {
       const [supportOpen, setSupportOpen] = useState(false);
 
       return (
-        <Sidebar className="border-r border-border bg-background">
+        <Sidebar variant="divided">
           <Sidebar.Nav>
             <Sidebar.NavSection>
               <Sidebar.NavHeader>Navigation</Sidebar.NavHeader>
               <Sidebar.NavList>
-                <Sidebar.NavLink link={{ name: 'Home', url: '/', icon: <Home /> }} isActive={activeKey === 'home'} />
+                <Sidebar.NavLink
+                  link={{ name: 'Home', url: '/', icon: <IconHome /> }}
+                  isActive={activeKey === 'home'}
+                />
 
                 <Sidebar.NavLink asChild isActive={activeKey === 'agents'}>
                   <button type="button" onClick={() => setActiveKey('agents')}>
-                    <Bot />
+                    <IconRobot />
                     <Sidebar.NavLabel>Agents (button)</Sidebar.NavLabel>
                   </button>
                 </Sidebar.NavLink>
@@ -654,7 +647,7 @@ export const AsChild: Story = {
                     render={
                       <Sidebar.NavLink asChild>
                         <button type="button">
-                          <LifeBuoy />
+                          <IconRescueRing />
                           <Sidebar.NavLabel>Contact support</Sidebar.NavLabel>
                         </button>
                       </Sidebar.NavLink>
@@ -671,7 +664,7 @@ export const AsChild: Story = {
 
                 <Sidebar.NavLink asChild>
                   <a href="https://mastra.ai/docs" target="_blank" rel="noreferrer">
-                    <BookOpen />
+                    <IconBook />
                     <Sidebar.NavLabel>Docs (custom anchor)</Sidebar.NavLabel>
                   </a>
                 </Sidebar.NavLink>
@@ -708,14 +701,14 @@ export const Mobile: Story = {
   },
   render: () => (
     <MobileFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar mobileMode="drawer" variant="divided">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavHeader>Workspace</Sidebar.NavHeader>
             <Sidebar.NavList>
-              <Sidebar.NavLink link={{ name: 'Overview', url: '/', icon: <Home /> }} isActive />
-              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <Bot /> }} />
-              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <Workflow /> }} />
+              <Sidebar.NavLink link={{ name: 'Overview', url: '/', icon: <IconHome /> }} isActive />
+              <Sidebar.NavLink link={{ name: 'Agents', url: '/agents', icon: <IconRobot /> }} />
+              <Sidebar.NavLink link={{ name: 'Workflows', url: '/workflows', icon: <WorkflowIcon /> }} />
             </Sidebar.NavList>
           </Sidebar.NavSection>
         </Sidebar.Nav>

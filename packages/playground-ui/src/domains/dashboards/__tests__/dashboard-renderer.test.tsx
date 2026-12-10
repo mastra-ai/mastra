@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import type { DashboardDefinition, DashboardQuery, DashboardWidget } from '@mastra/client-js';
+import type { QueryClient } from '@tanstack/react-query';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
@@ -13,13 +15,7 @@ import {
   distinctIdsTotalsFixture,
   traceAggregateCapabilities,
 } from '../../metrics/components/__tests__/fixtures/trace-aggregate';
-import {
-  openViewMenu,
-  pickView,
-  seedMetrics,
-  serveCapabilities,
-  serveTraceAggregate,
-} from '../../metrics/components/__tests__/metrics-msw';
+import { seedMetrics, serveCapabilities, serveTraceAggregate } from '../../metrics/components/__tests__/metrics-msw';
 import type { TraceAggregateRequest } from '../../metrics/components/__tests__/metrics-msw';
 import { ChartCard } from '../../metrics/components/chart-card';
 import { MetricsProvider, useMetrics } from '../../metrics/hooks/use-metrics';
@@ -38,16 +34,28 @@ import type {
   DashboardAlertTarget,
   DashboardExpand,
 } from '../widget-kind';
-import { metricsWidget, modelsWidget as models } from './equality-harness';
+import { metricsWidget, modelsWidget as models, pickIn } from './equality-harness';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { kpisWidget, scoresWidget } from './fixtures/metrics-widgets';
+import { MetricsCard, onCardHover } from '@/ds/components/MetricsCard';
+import { IconPin } from '@/ds/icons/central/IconPin';
+import { IconUnpin } from '@/ds/icons/central/IconUnpin';
 import { server } from '@/test/msw-server';
-import { renderWithProviders, TEST_BASE_URL, waitForMutationsIdle } from '@/test/render';
+import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
 const agentRunsWidget = metricsWidget('agent-runs');
 const distinctIdsWidget = metricsWidget('distinct-ids');
 const modelsWidget = models();
 
 const LOAD_ERROR = "Couldn't load this data. Try again in a moment.";
+
+/**
+ * The widget shows its error once one request fails, while its other requests may still be in the
+ * client's own retries and backoff. Wait for all of them, however many retries the client makes and
+ * however long they take, so Retry sends every failed request again.
+ */
+const waitForRetriesSettled = (queryClient: QueryClient) =>
+  waitFor(() => expect(queryClient.isFetching()).toBe(0), { timeout: 5000 });
 
 /** A kind defined entirely outside the renderer: one line of text per view. */
 const noteKind = defineWidgetKind({
@@ -77,7 +85,7 @@ const unfilteredFailsKind = defineWidgetKind({
   },
 });
 
-/** A kind built on the shared controls: its view menu and its action button. */
+/** A kind built on the shared controls: its view tabs and its action button. */
 const controlsKind = defineWidgetKind({
   kind: 'controls',
   optionsSchema: z.object({}),
@@ -102,6 +110,28 @@ const note = (id: string, text: string, extra: Partial<DashboardWidget> = {}): D
   ...extra,
 });
 
+/** A host's pin state, as the MCP app's host keeps it: the widget's id says whether it's pinned. */
+type PinningProps = {
+  onPin: (widget: DashboardWidget, isPinned: boolean) => void;
+  isPinned: (widgetId: string) => boolean;
+};
+
+/** Pin buttons from a host's pin state, as a host composes them with `MetricsCard.Action`: waiting for hover, unless pinned. */
+const pinning =
+  ({ onPin, isPinned }: PinningProps) =>
+  (widget: DashboardWidget) => {
+    const pinned = isPinned(widget.id);
+    return (
+      <MetricsCard.Action
+        label={`${pinned ? 'Unpin' : 'Pin'} ${widget.title?.trim() || 'widget'}`}
+        onClick={() => onPin(widget, !pinned)}
+        className={pinned ? undefined : onCardHover}
+      >
+        {pinned ? <IconUnpin /> : <IconPin />}
+      </MetricsCard.Action>
+    );
+  };
+
 function renderDashboard(
   definition: DashboardDefinition,
   {
@@ -120,10 +150,7 @@ function renderDashboard(
     expand?: DashboardExpand;
     dragHandle?: DashboardRendererProps['dragHandle'];
     alert?: DashboardAlert;
-    pin?: {
-      onPin: NonNullable<DashboardRendererProps['onPin']>;
-      isPinned: NonNullable<DashboardRendererProps['isPinned']>;
-    };
+    pin?: PinningProps;
     scope?: { metrics: MetricsScope; dashboard: DashboardScope };
     environment?: string;
     filterTokens?: { fieldId: string; value: string }[];
@@ -143,6 +170,7 @@ function renderDashboard(
   return renderWithProviders(
     wrap(
       <DashboardRenderer
+        renderWidget={widget => <DashboardHostWidget {...widget} />}
         definition={definition}
         kinds={kinds}
         scope={scope?.dashboard ?? 'project'}
@@ -150,11 +178,32 @@ function renderDashboard(
         expand={expand}
         dragHandle={dragHandle}
         alert={alert}
-        {...pin}
+        widgetActions={pin && pinning(pin)}
       />,
     ),
   );
 }
+
+/** Points at `element` and focuses it, as opening its tooltip takes. */
+const hover = (element: HTMLElement) => {
+  fireEvent.pointerEnter(element);
+  fireEvent.mouseEnter(element);
+  fireEvent.pointerMove(element);
+  fireEvent.mouseMove(element);
+  element.focus();
+};
+
+/** The tabs under a card's title, folded or not: jsdom lays nothing out, so all but the open one fold into "+N". */
+/** Opens a view from a card's tabs once they show. */
+const pickTab = async (root: HTMLElement, view: string) => {
+  await within(root).findAllByRole('tab', { hidden: true });
+  pickIn(root, view);
+};
+
+const tabNames = (root: HTMLElement = document.body) =>
+  within(root)
+    .queryAllByRole('tab', { hidden: true })
+    .map(t => t.textContent);
 
 const cell = (container: HTMLElement, id: string) => {
   const found = container.querySelector<HTMLElement>(`[data-widget-id="${id}"]`);
@@ -228,6 +277,25 @@ describe('DashboardRenderer', () => {
       expect(screen.getByTestId('note-b')).toBeDefined();
     });
 
+    it("keeps the host's own render error to its own widget", () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { container } = renderWithProviders(
+        <MetricsProvider preset="24h" filterTokens={[]} onPresetChange={() => {}} onFilterTokensChange={() => {}}>
+          <DashboardRenderer
+            renderWidget={widget => {
+              if (widget.prepared.widget.id === 'a') throw new Error('Host failed.');
+              return <DashboardHostWidget {...widget} />;
+            }}
+            definition={definition(note('a', 'x'), note('b', 'Still here'))}
+            kinds={[noteKind]}
+            scope="project"
+          />
+        </MetricsProvider>,
+      );
+      expect(within(cell(container, 'a')).getByText('Host failed.')).toBeDefined();
+      expect(screen.getByTestId('note-b').textContent).toBe('Still here');
+    });
+
     it('keeps a failing request to its own widget', async () => {
       server.use(
         http.post(`${TEST_BASE_URL}/api/observability/metrics/aggregate`, () =>
@@ -250,9 +318,8 @@ describe('DashboardRenderer', () => {
       });
       const { container, queryClient } = renderDashboard(definition(distinctIdsWidget));
       const widget = cell(container, 'distinct-ids');
-      // The client retries an aggregate itself before the widget sees the error.
       expect(await within(widget).findByText(LOAD_ERROR, undefined, { timeout: 5000 })).toBeDefined();
-      await waitForMutationsIdle(queryClient);
+      await waitForRetriesSettled(queryClient);
       failing = false;
       fireEvent.click(within(widget).getByRole('button', { name: 'Retry' }));
       expect(await within(widget).findAllByText('Resources', undefined, { timeout: 5000 })).not.toHaveLength(0);
@@ -274,12 +341,55 @@ describe('DashboardRenderer', () => {
       const { container, queryClient } = renderDashboard(definition(modelsWidget));
       const widget = cell(container, 'models');
       expect(await within(widget).findByText(LOAD_ERROR, undefined, { timeout: 5000 })).toBeDefined();
-      // The table's other request may still be retrying; Retry once both have failed.
-      await waitForMutationsIdle(queryClient);
+      await waitForRetriesSettled(queryClient);
       failing = false;
       fireEvent.click(within(widget).getByRole('button', { name: 'Retry' }));
       // The header row, then one per model.
-      await waitFor(() => expect(within(widget).getAllByRole('row')).toHaveLength(3));
+      await waitFor(() => expect(within(widget).getAllByRole('row')).toHaveLength(3), { timeout: 5000 });
+    }, 15_000);
+
+    it("shows the host's way back in when the session expired", async () => {
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/breakdown`, () =>
+          HttpResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+        ),
+      );
+      const { container } = renderDashboard(definition(modelsWidget));
+      const widget = cell(container, 'models');
+      expect(await within(widget).findByText('Session Expired', undefined, { timeout: 5000 })).toBeDefined();
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
+    it("shows the host's way back in when a metrics-only chart's session expired", async () => {
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/:operation`, () =>
+          HttpResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+        ),
+      );
+      const { container } = renderDashboard(definition(agentRunsWidget));
+      const widget = cell(container, agentRunsWidget.id);
+      expect(await within(widget).findByText('Session Expired', undefined, { timeout: 5000 })).toBeDefined();
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
+    });
+
+    it('loads a metrics-only chart again when Retry succeeds', async () => {
+      let failing = true;
+      server.use(
+        http.post(`${TEST_BASE_URL}/api/observability/metrics/:operation`, () =>
+          failing ? HttpResponse.json({ error: 'Failed to query metrics' }, { status: 500 }) : undefined,
+        ),
+      );
+      const { container } = renderDashboard(definition(agentRunsWidget));
+      const widget = cell(container, agentRunsWidget.id);
+      const retry = await within(widget).findByRole('button', { name: 'Retry' }, { timeout: 5000 });
+
+      failing = false;
+      fireEvent.click(retry);
+
+      await waitFor(() =>
+        expect(within(widget).queryByText("Couldn't load this data. Try again in a moment.")).toBeNull(),
+      );
+      expect(within(widget).queryByRole('button', { name: 'Retry' })).toBeNull();
     });
 
     it('renders a widget that threw again once the page filters change', () => {
@@ -291,6 +401,7 @@ describe('DashboardRenderer', () => {
           onFilterTokensChange={() => {}}
         >
           <DashboardRenderer
+            renderWidget={widget => <DashboardHostWidget {...widget} />}
             definition={definition({
               ...note('a', ''),
               kind: 'unfilteredFails',
@@ -368,11 +479,12 @@ describe('DashboardRenderer', () => {
         ),
         { kinds: [controlsKind] },
       );
-      expect(await openViewMenu('Agents')).toEqual(['Agents', 'View 2']);
+      await screen.findByRole('tab', { name: 'Agents' });
+      expect(tabNames()).toEqual(['Agents', 'View 2']);
     });
 
-    it('titles a single view with the widget title, and several with the open view, switched from the menu', async () => {
-      renderDashboard(
+    it('titles the card with the widget title, with several views as tabs under it', async () => {
+      const { container } = renderDashboard(
         definition(
           controls({ id: 'one', title: 'Runs' }),
           controls({
@@ -386,11 +498,14 @@ describe('DashboardRenderer', () => {
         ),
         { kinds: [controlsKind] },
       );
-      expect(screen.getByText('Runs', { selector: 'h2, h3, span, div' })).toBeDefined();
-      expect(screen.queryByRole('button', { name: 'Runs' })).toBeNull();
-      await pickView('Agents', 'Tools');
-      expect(screen.getByRole('button', { name: 'Tools' })).toBeDefined();
-      expect(screen.getByText('Tools', { selector: 'p' })).toBeDefined();
+      expect(tabNames(cell(container, 'one'))).toEqual([]);
+      expect(within(cell(container, 'two')).getByText('Latency')).toBeDefined();
+      expect(tabNames(cell(container, 'two'))).toEqual(['Agents', 'Tools']);
+      await pickTab(cell(container, 'two'), 'Tools');
+      expect(await screen.findByText('Tools', { selector: 'p' })).toBeDefined();
+      expect(within(cell(container, 'two')).getByRole('tab', { name: 'Tools' }).getAttribute('aria-selected')).toBe(
+        'true',
+      );
     });
 
     it('offers errors in Logs only when the target keeps to errors', () => {
@@ -430,31 +545,44 @@ describe('DashboardRenderer', () => {
       LinkComponent: RouterLink,
     };
 
-    it("links the card's title to the host's page in place of its views menu", async () => {
+    it("gives the card an expand action linking to the host's page, with its plain title and no view tabs", async () => {
       const { container } = renderDashboard(definition(metricsWidget('token-usage')), { expand });
       const card = cell(container, 'token-usage');
-      const link = await within(card).findByRole('link', { name: 'Token usage' });
+      const link = await within(card).findByRole('link', { name: 'Expand Token usage' });
       expect(link.getAttribute('href')).toBe('/app/query?metric=token-usage');
-      expect(within(card).queryByRole('button', { name: 'Token usage' })).toBeNull();
+      expect(within(card).getByRole('heading', { name: 'Token usage' }).contains(link)).toBe(false);
+      expect(tabNames(card)).toEqual([]);
     });
 
-    it('names the link after the first view when the widget title is blank', async () => {
+    it('names the card and its action after the first view when the widget title is blank', async () => {
       const { container } = renderDashboard(definition({ ...metricsWidget('token-usage'), title: '  ' }), {
         expand,
       });
-      expect(await within(cell(container, 'token-usage')).findByRole('link', { name: 'Token usage' })).toBeDefined();
+      const card = cell(container, 'token-usage');
+      expect(await within(card).findByRole('link', { name: 'Expand Token usage' })).toBeDefined();
+      expect(within(card).getByRole('heading', { name: 'Token usage' })).toBeDefined();
     });
 
-    it('links a scores card the same way', async () => {
+    it('keeps its tooltip to the action, beside the title it names', async () => {
+      const { container } = renderDashboard(definition(metricsWidget('token-usage')), { expand });
+      hover(await within(cell(container, 'token-usage')).findByRole('link', { name: 'Expand Token usage' }));
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Expand');
+    });
+
+    it('gives a scores card the same action', async () => {
       const { container } = renderDashboard(definition(scoresWidget), { expand });
-      const link = await within(cell(container, 'scores')).findByRole('link', { name: 'Scores' }, { timeout: 5000 });
+      const link = await within(cell(container, 'scores')).findByRole(
+        'link',
+        { name: 'Expand Scores' },
+        { timeout: 5000 },
+      );
       expect(link.getAttribute('href')).toBe('/app/query?metric=scores');
     });
 
-    it('keeps the views menu on a card the host has nowhere to send', async () => {
+    it('keeps the view tabs on a card the host has nowhere to send', async () => {
       const { container } = renderDashboard(definition(agentRunsWidget), { expand });
       const card = cell(container, 'agent-runs');
-      expect(await within(card).findByRole('button', { name: 'Agent runs' })).toBeDefined();
+      expect(await within(card).findByRole('tab', { name: 'Agent runs' })).toBeDefined();
       expect(within(card).queryByRole('link')).toBeNull();
     });
   });
@@ -472,7 +600,6 @@ describe('DashboardRenderer', () => {
       ['a timeseries card', metricsWidget('agent-runs')],
       ['a table card', models()],
       ['a scores card', scoresWidget],
-      ['a KPI group', kpisWidget],
     ])("puts the handle in view before the title of %s, and dragging it starts the host's drag", async (_, widget) => {
       const { container } = renderDashboard(definition(widget), { dragHandle });
       const card = cell(container, widget.id);
@@ -484,11 +611,23 @@ describe('DashboardRenderer', () => {
       expect(onDragStart).toHaveBeenCalledTimes(1);
     });
 
-    it('puts the handle before a linked title', async () => {
+    it("keeps a KPI group's handle, which floats over its border, for hover except on touch screens, and dragging it starts the host's drag", async () => {
+      const { container } = renderDashboard(definition(kpisWidget), { dragHandle });
+      const card = cell(container, kpisWidget.id);
+      const handle = await within(card).findByRole('button', { name: `Move ${kpisWidget.id}` }, { timeout: 5000 });
+      expect(handle.getAttribute('draggable')).toBe('true');
+      expect(handle.closest('.opacity-0.group-hover\\/metrics-card\\:opacity-100')).not.toBeNull();
+      // Touch screens can't hover, so the handle stays shown and tappable there.
+      expect(handle.closest('.pointer-coarse\\:opacity-100.pointer-coarse\\:pointer-events-auto')).not.toBeNull();
+      fireEvent.dragStart(handle);
+      expect(onDragStart).toHaveBeenCalledTimes(1);
+    });
+
+    it('puts the handle before the title of a card that expands', async () => {
       const expand: DashboardExpand = { href: () => '/query', LinkComponent: props => <a {...props} /> };
       const { container } = renderDashboard(definition(metricsWidget('token-usage')), { expand, dragHandle });
       const card = cell(container, 'token-usage');
-      await within(card).findByRole('link', { name: 'Token usage' });
+      await within(card).findByRole('link', { name: 'Expand Token usage' });
       expect(firstControl(card)).toBe(within(card).getByRole('button', { name: 'Move token-usage' }));
     });
 
@@ -519,26 +658,29 @@ describe('DashboardRenderer', () => {
 
     it('shows no handle without them', async () => {
       const { container } = renderDashboard(definition(metricsWidget('agent-runs'), kpisWidget));
-      expect(await within(cell(container, 'agent-runs')).findByRole('button', { name: 'Agent runs' })).toBeDefined();
+      expect(await within(cell(container, 'agent-runs')).findByRole('tab', { name: 'Agent runs' })).toBeDefined();
       expect(screen.queryByRole('button', { name: /^Move / })).toBeNull();
     });
   });
 
   describe('when the host can pin widgets', () => {
     /** A host that owns which widgets are pinned and passes that back down, as the MCP app's host does. */
-    function PinningHost({ widgets, onPin }: { widgets: DashboardWidget[]; onPin: DashboardRendererProps['onPin'] }) {
+    function PinningHost({ widgets, onPin }: { widgets: DashboardWidget[]; onPin: PinningProps['onPin'] }) {
       const [pinned, setPinned] = useState<string[]>([]);
       return (
         <MetricsProvider preset="24h" filterTokens={[]} onPresetChange={() => {}} onFilterTokensChange={() => {}}>
           <DashboardRenderer
+            renderWidget={widget => <DashboardHostWidget {...widget} />}
             definition={definition(...widgets)}
             kinds={[noteKind, brokenKind]}
             scope="project"
-            isPinned={id => pinned.includes(id)}
-            onPin={(widget, next) => {
-              onPin?.(widget, next);
-              setPinned(ids => (next ? [...ids, widget.id] : ids.filter(id => id !== widget.id)));
-            }}
+            widgetActions={pinning({
+              isPinned: id => pinned.includes(id),
+              onPin: (widget, next) => {
+                onPin(widget, next);
+                setPinned(ids => (next ? [...ids, widget.id] : ids.filter(id => id !== widget.id)));
+              },
+            })}
           />
         </MetricsProvider>
       );
@@ -546,8 +688,23 @@ describe('DashboardRenderer', () => {
 
     /** The pin button's name: the widget's title, or "widget" for an untitled one like the KPI group. */
     const pinLabel = (verb: 'Pin' | 'Unpin', widget: DashboardWidget) => `${verb} ${widget.title?.trim() || 'widget'}`;
-    /** Whether the button only shows while the card is hovered. */
+    /** Whether the button only shows while the card is hovered or focused. */
     const waitsForHover = (button: HTMLElement) => button.closest('.opacity-0') !== null;
+    /**
+     * Whether the button, and every hidden element around it, shows and takes taps on touch screens, which
+     * can't hover.
+     */
+    const reachableOnTouch = (button: HTMLElement) => {
+      for (let el: HTMLElement | null = button; el; el = el.parentElement) {
+        if (el.classList.contains('opacity-0') && !el.classList.contains('pointer-coarse:opacity-100')) return false;
+        if (
+          el.classList.contains('pointer-events-none') &&
+          !el.classList.contains('pointer-coarse:pointer-events-auto')
+        )
+          return false;
+      }
+      return true;
+    };
 
     it.each([
       ['a timeseries card', metricsWidget('agent-runs')],
@@ -590,26 +747,51 @@ describe('DashboardRenderer', () => {
       ['a timeseries card', metricsWidget('agent-runs')],
       ['a table card', models()],
       ['a scores card', scoresWidget],
-      ['a KPI group', kpisWidget],
     ])('keeps the unpin button of a pinned %s in view, and the pin of an unpinned one for hover', async (_, widget) => {
       const { container } = renderWithProviders(<PinningHost widgets={[widget]} onPin={() => {}} />);
       const card = cell(container, widget.id);
       const pin = await within(card).findByRole('button', { name: pinLabel('Pin', widget) }, { timeout: 5000 });
       expect(waitsForHover(pin)).toBe(true);
+      // Touch screens can't hover, so there the pin shows and takes taps.
+      expect(reachableOnTouch(pin)).toBe(true);
 
       fireEvent.click(pin);
       expect(waitsForHover(within(card).getByRole('button', { name: pinLabel('Unpin', widget) }))).toBe(false);
     });
 
-    it('lets clicks through the hidden controls of a KPI group, which float over the gap above its first figure', async () => {
+    it('keeps the controls of a KPI group, which float over its border, for hover, and reachable on touch', async () => {
       const { container } = renderWithProviders(<PinningHost widgets={[kpisWidget]} onPin={() => {}} />);
       const card = cell(container, kpisWidget.id);
       const pin = await within(card).findByRole('button', { name: pinLabel('Pin', kpisWidget) }, { timeout: 5000 });
+      expect(waitsForHover(pin)).toBe(true);
       expect(pin.closest('.pointer-events-none')).not.toBeNull();
+      expect(reachableOnTouch(pin)).toBe(true);
 
       fireEvent.click(pin);
       const unpin = within(card).getByRole('button', { name: pinLabel('Unpin', kpisWidget) });
-      expect(unpin.closest('.pointer-events-none')).toBeNull();
+      expect(waitsForHover(unpin)).toBe(true);
+      expect(reachableOnTouch(unpin)).toBe(true);
+    });
+
+    it.each([
+      ['a table card', models()],
+      ['a KPI group', kpisWidget],
+    ])('keeps the hover-only pin of %s in the tab order', async (_, widget) => {
+      const user = userEvent.setup();
+      const { container } = renderWithProviders(<PinningHost widgets={[widget]} onPin={() => {}} />);
+      const pin = await within(cell(container, widget.id)).findByRole(
+        'button',
+        { name: pinLabel('Pin', widget) },
+        { timeout: 5000 },
+      );
+      expect(waitsForHover(pin)).toBe(true);
+      expect(pin.classList.contains('hidden')).toBe(false);
+
+      // Tab through the card's controls (the KPI figures' change badges come first) until the pin.
+      for (let i = 0; i < 20 && document.activeElement !== pin; i++) await user.tab();
+      expect(document.activeElement).toBe(pin);
+      // Focus inside the card is what reveals it.
+      expect(pin.className).toContain('group-focus-within/metrics-card:opacity-100');
     });
 
     it("shows the host's pinned widgets without a click", async () => {
@@ -643,7 +825,7 @@ describe('DashboardRenderer', () => {
 
     it('shows no pin buttons for a host that does not pin', async () => {
       const { container } = renderDashboard(definition(metricsWidget('agent-runs'), kpisWidget));
-      expect(await within(cell(container, 'agent-runs')).findByRole('button', { name: 'Agent runs' })).toBeDefined();
+      expect(await within(cell(container, 'agent-runs')).findByRole('tab', { name: 'Agent runs' })).toBeDefined();
       expect(screen.queryByRole('button', { name: /pin/i })).toBeNull();
     });
   });
@@ -662,7 +844,8 @@ describe('DashboardRenderer', () => {
 
     it.each([
       ['a timeseries card', metricsWidget('agent-runs'), 'Create alert from Agent runs'],
-      ['a table card', models(), `Create alert from ${models().views[0].label}`],
+      // One view: its tab, and so its label, isn't shown, so the card's title names it.
+      ['a table card', models(), `Create alert from ${models().title}`],
       ['a scores card', scoresWidget, `Create alert from ${scoresWidget.views[0].label ?? scoresWidget.title}`],
       ['a KPI group', kpisWidget, 'Create alert'],
     ])("links %s to the host's alert editor for its open view", async (_, widget, name) => {
@@ -674,11 +857,54 @@ describe('DashboardRenderer', () => {
       expect(lastTarget(spy).view).toMatchObject({ queries: widget.views[0].queries });
     });
 
-    it('follows the view picked from the menu', async () => {
+    it('names a card that expands elsewhere after its title, its view tabs being dropped', async () => {
+      const { alert } = hosting();
+      const expand: DashboardExpand = { href: () => '/query', LinkComponent: props => <a {...props} /> };
+      const widget = { ...metricsWidget('token-usage'), title: 'Spend' };
+      const { container } = renderDashboard(definition(widget), { alert, expand });
+      const card = cell(container, widget.id);
+      expect(await within(card).findByRole('link', { name: 'Create alert from Spend' })).toBeDefined();
+      expect(tabNames(card)).toEqual([]);
+    });
+
+    it('names the alert after an unlabelled open tab as the tab shows it', async () => {
+      const { alert } = hosting();
+      const { label: _label, ...unlabelled } = agentRunsWidget.views[0];
+      const widget = { ...agentRunsWidget, views: [unlabelled, ...agentRunsWidget.views.slice(1)] };
+      const { container } = renderDashboard(definition(widget), { alert });
+      const card = cell(container, widget.id);
+      expect(await within(card).findByRole('link', { name: 'Create alert from View 1' })).toBeDefined();
+      expect(within(card).getByRole('tab', { name: 'View 1', hidden: true })).toBeDefined();
+    });
+
+    it("names the alert after the open tab's full label, not the words the tabs keep", async () => {
+      const { alert } = hosting();
+      const [runs, failures] = agentRunsWidget.views;
+      const widget = {
+        ...agentRunsWidget,
+        views: [
+          { ...runs, label: 'Agent runs' },
+          { ...failures, label: 'Agent failures' },
+        ],
+      };
+      const { container } = renderDashboard(definition(widget), { alert });
+      const card = cell(container, widget.id);
+      expect(await within(card).findByRole('link', { name: 'Create alert from Agent runs' })).toBeDefined();
+      expect(within(card).getByRole('tab', { name: 'Runs', hidden: true })).toBeDefined();
+    });
+
+    it("keeps its tooltip to the action, the card's heading naming what it alerts on", async () => {
+      const { alert } = hosting();
+      const { container } = renderDashboard(definition(agentRunsWidget), { alert });
+      hover(await within(cell(container, 'agent-runs')).findByRole('link', { name: 'Create alert from Agent runs' }));
+      expect((await screen.findByRole('tooltip')).textContent).toBe('Create alert');
+    });
+
+    it('follows the view picked from the tabs', async () => {
       const { alert, spy } = hosting();
       const widget = metricsWidget('agent-runs');
       const { container } = renderDashboard(definition(widget), { alert });
-      await pickView('Agent runs', 'Failure rate');
+      await pickTab(cell(container, 'agent-runs'), 'Failure rate');
       expect(
         await within(cell(container, 'agent-runs')).findByRole('link', { name: 'Create alert from Failure rate' }),
       ).toBeDefined();
@@ -711,7 +937,7 @@ describe('DashboardRenderer', () => {
     it("shows no button on a card the host can't alert on", async () => {
       const { alert } = hosting(() => undefined);
       const { container } = renderDashboard(definition(metricsWidget('agent-runs')), { alert });
-      expect(await within(cell(container, 'agent-runs')).findByRole('button', { name: 'Agent runs' })).toBeDefined();
+      expect(await within(cell(container, 'agent-runs')).findByRole('tab', { name: 'Agent runs' })).toBeDefined();
       expect(screen.queryByRole('button', { name: alertLabel })).toBeNull();
       expect(screen.queryByRole('link', { name: alertLabel })).toBeNull();
     });
@@ -853,7 +1079,7 @@ describe('DashboardRenderer', () => {
 
     it('shows no alert buttons for a host that passes none', async () => {
       const { container } = renderDashboard(definition(metricsWidget('agent-runs'), kpisWidget));
-      expect(await within(cell(container, 'agent-runs')).findByRole('button', { name: 'Agent runs' })).toBeDefined();
+      expect(await within(cell(container, 'agent-runs')).findByRole('tab', { name: 'Agent runs' })).toBeDefined();
       expect(screen.queryByRole('link', { name: alertLabel })).toBeNull();
       expect(screen.queryByRole('button', { name: alertLabel })).toBeNull();
     });
@@ -892,7 +1118,7 @@ describe('DashboardRenderer', () => {
         const { container } = renderDashboard(definition(agentRunsWidget), { alert });
         await openMenu(cell(container, 'agent-runs'));
         expect(labels(lastTarget(spy))).toEqual(['Completed', 'Failed']);
-        await pickView('Agent runs', 'Failure rate');
+        await pickTab(cell(container, 'agent-runs'), 'Failure rate');
         await waitFor(() =>
           expect(labels(lastTarget(spy))).toEqual([
             'Failed runs: runs (error, failed)',
@@ -1012,6 +1238,13 @@ describe('DashboardRenderer', () => {
         const link = await within(cell(container, 'kpis')).findByRole('link', { name: 'Create alert from Threads' });
         expect(link.getAttribute('href')).toBe('/app/alerts/threads');
         expect(screen.queryByRole('menu')).toBeNull();
+      });
+
+      it('says which source the link to the only one the host can alert on opens, in its tooltip too', async () => {
+        const { alert } = perSource((_, i) => (i === 4 ? { href: '/alerts/threads' } : { disabled: 'No.' }));
+        const { container } = renderDashboard(definition(kpisWidget), { alert });
+        hover(await within(cell(container, 'kpis')).findByRole('link', { name: 'Create alert from Threads' }));
+        expect((await screen.findByRole('tooltip')).textContent).toBe('Create alert from Threads');
       });
 
       it("links a single source's card as a plain button, named for the card", async () => {

@@ -18,6 +18,8 @@ import {
   MCP_SSE_TRANSPORT_ROUTE,
   MCP_SSE_MESSAGES_ROUTE,
 } from '../../handlers/mcp';
+import { BUILTIN_MCP_DESCRIPTOR_ROUTE } from '../../mcp/descriptor';
+import { BUILTIN_MCP_HTTP_ROUTE, BUILTIN_MCP_SERVER_CARD_ROUTE } from '../../mcp/route';
 
 /**
  * MCP Routes
@@ -26,6 +28,13 @@ import {
  * Transport routes handle the MCP protocol communication (HTTP and SSE).
  */
 export const MCP_ROUTES = [
+  // Built-in Mastra MCP server (path configurable via server.mcp.path). The card comes first so routers that
+  // match in registration order serve it even when the mounted path sits under a parameterized route.
+  BUILTIN_MCP_SERVER_CARD_ROUTE,
+  BUILTIN_MCP_HTTP_ROUTE,
+  // Describes the built-in server for Studio
+  BUILTIN_MCP_DESCRIPTOR_ROUTE,
+
   // ============================================================================
   // MCP Server Registry Routes
   // ============================================================================

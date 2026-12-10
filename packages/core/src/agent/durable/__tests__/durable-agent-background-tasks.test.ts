@@ -17,7 +17,10 @@ import { MockStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
+import { createEventedAgent } from '../create-evented-agent';
+import { DurableAgent } from '../durable-agent';
 import { globalRunRegistry } from '../run-registry';
+import type { DurableAgentStreamOptions } from '../types';
 
 // ============================================================================
 // Helpers
@@ -212,7 +215,10 @@ describe('DurableAgent background tasks via stream()', () => {
       onChunk: chunk => chunks.push(chunk),
     });
 
-    await new Promise(r => setTimeout(r, 500));
+    await vi.waitFor(() => expect(chunks.find(c => c.type === 'background-task-started')).toBeDefined(), {
+      timeout: 10_000,
+      interval: 10,
+    });
 
     const bgStarted = chunks.find(c => c.type === 'background-task-started');
     expect(bgStarted).toBeDefined();
@@ -252,7 +258,10 @@ describe('DurableAgent background tasks via stream()', () => {
       onChunk: chunk => chunks.push(chunk),
     });
 
-    await new Promise(r => setTimeout(r, 500));
+    await vi.waitFor(() => expect(chunks.find(c => c.type === 'tool-result')).toBeDefined(), {
+      timeout: 10_000,
+      interval: 10,
+    });
 
     const bgStarted = chunks.find(c => c.type === 'background-task-started');
     expect(bgStarted).toBeUndefined();
@@ -303,13 +312,22 @@ describe('DurableAgent background tasks via stream()', () => {
       onChunk: chunk => chunks.push(chunk),
     });
 
-    await new Promise(r => setTimeout(r, 1500));
+    const resultParts = () =>
+      ((globalRunRegistry.get(runId, localMastra) as any)?.messageList?.get.all.db() ?? []).flatMap((m: any) =>
+        (m.content?.parts ?? (Array.isArray(m.content) ? m.content : [])).filter(
+          (p: any) => p.type === 'tool-invocation' && p.toolInvocation?.state === 'result',
+        ),
+      );
+    await vi.waitFor(() => expect(resultParts()[0]?.toolInvocation.result).toEqual({ summary: 'Research on AI' }), {
+      timeout: 10_000,
+      interval: 10,
+    });
 
     const bgStarted = chunks.find(c => c.type === 'background-task-started');
     expect(bgStarted).toBeDefined();
     expect(bgStarted.payload.toolName).toBe('research');
 
-    const entry = globalRunRegistry.get(runId);
+    const entry = globalRunRegistry.get(runId, localMastra);
     expect(entry).toBeDefined();
     const messageList = (entry as any).messageList;
     expect(messageList).toBeDefined();
@@ -326,6 +344,110 @@ describe('DurableAgent background tasks via stream()', () => {
     expect(firstResult.toolName).toBe('research');
     expect(firstResult.result).toEqual({ summary: 'Research on AI' });
 
+    cleanup();
+  });
+
+  it('preserves a completed background result when another tool in the same step finishes later', async () => {
+    let completeBackground!: () => void;
+    const backgroundCompleted = new Promise<void>(resolve => {
+      completeBackground = resolve;
+    });
+    const researchTool = createTool({
+      id: 'research',
+      description: 'Research a topic',
+      inputSchema: z.object({ topic: z.string() }),
+      background: { enabled: true },
+      execute: async () => {
+        completeBackground();
+        return { summary: 'Research complete' };
+      },
+    });
+    let sawTerminalResultBeforeMapping = false;
+    const reviewTool = createTool({
+      id: 'review',
+      description: 'Review a topic',
+      inputSchema: z.object({ topic: z.string() }),
+      execute: async () => {
+        await backgroundCompleted;
+        await vi.waitFor(() => {
+          const parts = [...globalRunRegistry.values()].flatMap(
+            entry => entry.messageList?.get.all.db().flatMap(message => message.content?.parts ?? []) ?? [],
+          );
+          expect(
+            parts.find(part => part.type === 'tool-invocation' && part.toolInvocation?.toolCallId === 'bg-call')
+              ?.toolInvocation?.result,
+          ).toEqual({ summary: 'Research complete' });
+        });
+        sawTerminalResultBeforeMapping = true;
+        return { reviewed: true };
+      },
+    });
+    const { model } = makeScriptedModel([
+      () =>
+        convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: 'id-0', modelId: 'mock', timestamp: new Date(0) },
+          {
+            type: 'tool-call',
+            toolCallId: 'bg-call',
+            toolName: 'research',
+            input: '{"topic":"AI"}',
+            providerExecuted: false,
+          },
+          {
+            type: 'tool-call',
+            toolCallId: 'sync-call',
+            toolName: 'review',
+            input: '{"topic":"AI"}',
+            providerExecuted: false,
+          },
+          { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 } },
+        ]),
+      textResponse('Done'),
+    ]);
+    const agent = new Agent({
+      id: 'bg-mapping-race-agent',
+      name: 'BG mapping race agent',
+      instructions: 'Review research',
+      model: model as LanguageModelV2,
+      tools: { research: researchTool, review: reviewTool },
+      backgroundTasks: { tools: { research: true } },
+    });
+    const durableAgent = createDurableAgent({ agent, pubsub });
+    const localMastra = new Mastra({
+      logger: false,
+      storage,
+      backgroundTasks: { enabled: true },
+      agents: { 'bg-mapping-race-agent': durableAgent as any },
+    });
+    await localMastra.startWorkers();
+
+    const { runId, cleanup } = await durableAgent.stream('Review the research');
+    await vi.waitFor(() => {
+      const parts =
+        globalRunRegistry
+          .get(runId, localMastra)
+          ?.messageList?.get.all.db()
+          .flatMap(message => message.content?.parts ?? []) ?? [];
+      expect(
+        parts.some(
+          part =>
+            part.type === 'tool-invocation' &&
+            part.toolInvocation?.toolCallId === 'sync-call' &&
+            part.toolInvocation?.state === 'result',
+        ),
+      ).toBe(true);
+    });
+    expect(sawTerminalResultBeforeMapping).toBe(true);
+    const parts =
+      globalRunRegistry
+        .get(runId, localMastra)
+        ?.messageList?.get.all.db()
+        .flatMap(message => message.content?.parts ?? []) ?? [];
+    expect(
+      parts.find(part => part.type === 'tool-invocation' && part.toolInvocation?.toolCallId === 'bg-call')
+        ?.toolInvocation?.result,
+    ).toEqual({ summary: 'Research complete' });
     cleanup();
   });
 
@@ -424,7 +546,14 @@ describe('DurableAgent background tasks via stream()', () => {
       onChunk: chunk => chunks.push(chunk),
     });
 
-    await new Promise(r => setTimeout(r, 1500));
+    await vi.waitFor(
+      async () => {
+        const started = chunks.find(c => c.type === 'background-task-started');
+        expect(started).toBeDefined();
+        expect((await localMastra.backgroundTaskManager!.getTask(started.payload.taskId))?.status).toBe('completed');
+      },
+      { timeout: 10_000, interval: 10 },
+    );
 
     const bgStarted = chunks.find(c => c.type === 'background-task-started');
     expect(bgStarted).toBeDefined();
@@ -494,7 +623,14 @@ describe('DurableAgent background tasks via stream()', () => {
     });
 
     // Wait for the bg task to dispatch and the tool to call suspend.
-    await new Promise(r => setTimeout(r, 1500));
+    await vi.waitFor(
+      async () => {
+        const started = chunks.find(c => c.type === 'background-task-started');
+        expect(started).toBeDefined();
+        expect((await localMastra.backgroundTaskManager!.getTask(started.payload.taskId))?.status).toBe('suspended');
+      },
+      { timeout: 10_000, interval: 10 },
+    );
 
     const bgStarted = chunks.find(c => c.type === 'background-task-started');
     expect(bgStarted).toBeDefined();
@@ -508,7 +644,10 @@ describe('DurableAgent background tasks via stream()', () => {
 
     await manager.resume(taskId, { approved: true, notes: 'looks good' });
 
-    await new Promise(r => setTimeout(r, 1500));
+    await vi.waitFor(async () => expect((await manager.getTask(taskId))?.status).toBe('completed'), {
+      timeout: 10_000,
+      interval: 10,
+    });
 
     const completed = await manager.getTask(taskId);
     expect(completed?.status).toBe('completed');
@@ -519,6 +658,236 @@ describe('DurableAgent background tasks via stream()', () => {
 
     cleanup();
   }, 15_000);
+
+  it.each([
+    { name: 'durable agent', create: createDurableAgent },
+    { name: 'evented agent', create: createEventedAgent },
+  ])(
+    '$name: a background tool that suspends shows its prompt once the task is stored as suspended',
+    async ({ create }) => {
+      const researchTool = createTool({
+        id: 'research',
+        description: 'Research a topic. Suspends until an analyst approves.',
+        inputSchema: z.object({ topic: z.string() }),
+        execute: async ({ topic }, options) => {
+          const ctx = (options as { agent?: { suspend?: (data?: unknown) => Promise<void>; resumeData?: unknown } })
+            ?.agent;
+          await ctx?.suspend?.({ awaiting: ctx.resumeData ? 'second-approval' : 'analyst-approval', topic });
+          return { summary: '' };
+        },
+        background: { enabled: true },
+      });
+      const baseAgent = new Agent({
+        id: 'bg-suspend-prompt',
+        name: 'BG Suspend Prompt',
+        instructions: 'Research when asked',
+        model: createToolCallThenTextModel('research', { topic: 'solana' }, 'Done') as LanguageModelV2,
+        tools: { research: researchTool },
+        backgroundTasks: { tools: { research: true } },
+      });
+      // Its own bus and store: the run is left suspended, which must not reach later tests.
+      const localPubsub = new EventEmitterPubSub();
+      const localStorage = new MockStore();
+      // Hold the write that stores the task as suspended.
+      const bgStore = (await localStorage.getStore('backgroundTasks'))!;
+      const updateTask = bgStore.updateTask.bind(bgStore);
+      let releaseSave!: () => void;
+      let saveReleased!: Promise<void>;
+      let saveHeld = false;
+      const holdNextSave = () => {
+        saveHeld = false;
+        saveReleased = new Promise<void>(resolve => (releaseSave = resolve));
+      };
+      holdNextSave();
+      vi.spyOn(bgStore, 'updateTask').mockImplementation(async (taskId, update, options) => {
+        if (update.status === 'suspended') {
+          saveHeld = true;
+          await saveReleased;
+        }
+        return updateTask(taskId, update, options);
+      });
+      const prompts: unknown[] = [];
+      const publish = localPubsub.publish.bind(localPubsub);
+      vi.spyOn(localPubsub, 'publish').mockImplementation(async (topic, event: any) => {
+        if (topic.startsWith('agent.stream.') && event?.data?.type === 'tool-call-suspended') {
+          prompts.push(event.data.payload?.suspendPayload?.awaiting);
+        }
+        return publish(topic, event);
+      });
+
+      const agent = create({ agent: baseAgent, pubsub: localPubsub });
+      const localMastra = new Mastra({
+        logger: false,
+        storage: localStorage,
+        pubsub: localPubsub,
+        backgroundTasks: { enabled: true },
+        agents: { 'bg-suspend-prompt': agent as any },
+      });
+      await localMastra.startWorkers();
+      const manager = localMastra.backgroundTaskManager!;
+
+      // The clock reads an hour ahead until the task is stored, as if it moved back before the save:
+      // the stored suspension then looks older than its prompt, which must still go out.
+      const realNow = Date.now.bind(Date);
+      const clockAhead = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 3_600_000);
+
+      const chunks: any[] = [];
+      const { cleanup } = await agent.stream('Research solana', { onChunk: chunk => chunks.push(chunk) });
+
+      try {
+        await vi.waitFor(() => expect(saveHeld).toBe(true), { timeout: 10_000, interval: 10 });
+        clockAhead.mockRestore();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(prompts).toEqual([]);
+
+        releaseSave();
+        await vi.waitFor(() => expect(chunks.some(c => c.type === 'tool-call-suspended')).toBe(true), {
+          timeout: 10_000,
+          interval: 10,
+        });
+        expect(prompts).toEqual(['analyst-approval']);
+        const taskId = chunks.find(c => c.type === 'background-task-started')?.payload.taskId;
+        expect((await manager.getTask(taskId))?.status).toBe('suspended');
+
+        // Answered, the tool suspends again: its prompt waits for its own save.
+        holdNextSave();
+        await manager.resume(taskId, { approved: true });
+        await vi.waitFor(() => expect(saveHeld).toBe(true), { timeout: 10_000, interval: 10 });
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(prompts).toEqual(['analyst-approval']);
+
+        releaseSave();
+        await vi.waitFor(() => expect(prompts).toEqual(['analyst-approval', 'second-approval']), {
+          timeout: 10_000,
+          interval: 10,
+        });
+        expect((await manager.getTask(taskId))?.status).toBe('suspended');
+      } finally {
+        releaseSave();
+        cleanup();
+        await localMastra.backgroundTaskManager?.shutdown();
+        await localMastra.stopWorkers?.();
+        await localPubsub.close();
+      }
+    },
+    15_000,
+  );
+
+  it.each([
+    { name: 'durable agent', create: createDurableAgent },
+    { name: 'evented agent', create: createEventedAgent },
+  ])(
+    '$name: a late suspend hook does not publish the prompt of a later suspension with the same payload',
+    async ({ create }) => {
+      const researchTool = createTool({
+        id: 'research',
+        description: 'Research a topic. Suspends until an analyst approves.',
+        inputSchema: z.object({ topic: z.string() }),
+        execute: async ({ topic }, options) => {
+          const ctx = (options as { agent?: { suspend?: (data?: unknown) => Promise<void>; resumeData?: unknown } })
+            ?.agent;
+          await ctx?.suspend?.({ awaiting: 'analyst-approval', topic });
+          return { summary: '' };
+        },
+        background: { enabled: true },
+      });
+      const baseAgent = new Agent({
+        id: 'bg-suspend-same-payload',
+        name: 'BG Suspend Prompt',
+        instructions: 'Research when asked',
+        model: createToolCallThenTextModel('research', { topic: 'solana' }, 'Done') as LanguageModelV2,
+        tools: { research: researchTool },
+        backgroundTasks: { tools: { research: true } },
+      });
+      // Its own bus and store: the run is left suspended, which must not reach later tests.
+      const localPubsub = new EventEmitterPubSub();
+      const localStorage = new MockStore();
+      // Hold the write that stores the task as suspended.
+      const bgStore = (await localStorage.getStore('backgroundTasks'))!;
+      const updateTask = bgStore.updateTask.bind(bgStore);
+      let releaseSave!: () => void;
+      let saveReleased!: Promise<void>;
+      let saveHeld = false;
+      const holdNextSave = () => {
+        saveHeld = false;
+        saveReleased = new Promise<void>(resolve => (releaseSave = resolve));
+      };
+      holdNextSave();
+      vi.spyOn(bgStore, 'updateTask').mockImplementation(async (taskId, update, options) => {
+        if (update.status === 'suspended') {
+          saveHeld = true;
+          await saveReleased;
+        }
+        return updateTask(taskId, update, options);
+      });
+      const prompts: unknown[] = [];
+      const publish = localPubsub.publish.bind(localPubsub);
+      vi.spyOn(localPubsub, 'publish').mockImplementation(async (topic, event: any) => {
+        if (topic.startsWith('agent.stream.') && event?.data?.type === 'tool-call-suspended') {
+          prompts.push(event.data.payload?.suspendPayload?.awaiting);
+        }
+        return publish(topic, event);
+      });
+
+      const agent = create({ agent: baseAgent, pubsub: localPubsub });
+      const localMastra = new Mastra({
+        logger: false,
+        storage: localStorage,
+        pubsub: localPubsub,
+        backgroundTasks: { enabled: true },
+        agents: { 'bg-suspend-same-payload': agent as any },
+      });
+      await localMastra.startWorkers();
+      const manager = localMastra.backgroundTaskManager!;
+
+      // The first suspension's hook runs late: after it is answered and the tool suspends again.
+      const runHooks = manager.runLocalSuspendHooks.bind(manager);
+      let firstHookReached = false;
+      let releaseFirstHook!: () => void;
+      const firstHookReleased = new Promise<void>(resolve => (releaseFirstHook = resolve));
+      manager.runLocalSuspendHooks = async (task, suspendRequest) => {
+        if (!firstHookReached) {
+          firstHookReached = true;
+          await firstHookReleased;
+        }
+        return runHooks(task, suspendRequest);
+      };
+
+      const chunks: any[] = [];
+      const { cleanup } = await agent.stream('Research solana', { onChunk: chunk => chunks.push(chunk) });
+
+      try {
+        await vi.waitFor(() => expect(saveHeld).toBe(true), { timeout: 10_000, interval: 10 });
+        releaseSave();
+        await vi.waitFor(() => expect(firstHookReached).toBe(true), { timeout: 10_000, interval: 10 });
+        const taskId = chunks.find(c => c.type === 'background-task-started')?.payload.taskId;
+
+        holdNextSave();
+        await manager.resume(taskId, { approved: true });
+        await vi.waitFor(() => expect(saveHeld).toBe(true), { timeout: 10_000, interval: 10 });
+
+        // The late hook publishes its own prompt, not the second one, whose save is still held.
+        releaseFirstHook();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        expect(prompts).toEqual(['analyst-approval']);
+
+        releaseSave();
+        await vi.waitFor(() => expect(prompts).toEqual(['analyst-approval', 'analyst-approval']), {
+          timeout: 10_000,
+          interval: 10,
+        });
+        expect((await manager.getTask(taskId))?.status).toBe('suspended');
+      } finally {
+        releaseFirstHook();
+        releaseSave();
+        cleanup();
+        await localMastra.backgroundTaskManager?.shutdown();
+        await localMastra.stopWorkers?.();
+        await localPubsub.close();
+      }
+    },
+    15_000,
+  );
 
   it('bg check step allows loop continuation when bg task completes', async () => {
     let callCount = 0;
@@ -747,6 +1116,58 @@ describe('DurableAgent.streamUntilIdle', () => {
     expect(chunks.filter(c => c.type === 'finish')).toHaveLength(2);
     expect(getCallCount()).toBe(2);
     if (runId) expect(outer.runId).toBe(runId);
+
+    outer.cleanup();
+  });
+
+  it('routes untilIdle turns through a subclass stream() override', async () => {
+    const memory = new MockMemory();
+    const { model } = makeScriptedModel([textResponse('first response'), textResponse('continuation response')]);
+    const baseAgent = new Agent({ id: 'da-sub', name: 'da-sub', instructions: 'test', model, memory });
+
+    class CountingDurableAgent extends DurableAgent {
+      streamCalls = 0;
+      override async stream(messages: Parameters<DurableAgent['stream']>[0], options?: DurableAgentStreamOptions) {
+        this.streamCalls++;
+        return super.stream(messages, options);
+      }
+    }
+    const durableAgent = new CountingDurableAgent({ agent: baseAgent });
+    mastra.addAgent(durableAgent as any, 'da-sub');
+
+    const publishEvent = (type: string, taskId: string) =>
+      (mastra.backgroundTaskManager as any).publishLifecycleEvent(type, {
+        id: taskId,
+        toolName: 'dummy',
+        toolCallId: taskId,
+        runId: 'run-1',
+        agentId: 'da-sub',
+        threadId: 'thread-sub',
+        resourceId: 'user-1',
+        status: type.split('.')[1],
+        result: {},
+        retryCount: 0,
+        maxRetries: 0,
+        timeoutMs: 1000,
+        createdAt: new Date(),
+        args: {},
+      });
+
+    const outer = await durableAgent.stream('hi', {
+      memory: { thread: 'thread-sub', resource: 'user-1' },
+      untilIdle: true,
+    });
+    await publishEvent('task.running', 'task-1');
+    await new Promise(r => setTimeout(r, 50));
+    await publishEvent('task.completed', 'task-1');
+
+    const chunks = await drain(outer.fullStream as ReadableStream<any>);
+    expect(chunks.filter(c => c.type === 'text-delta').map(c => c.payload.text)).toEqual([
+      'first response',
+      'continuation response',
+    ]);
+    // The outer call, the initial turn, and the continuation all run through the override.
+    expect(durableAgent.streamCalls).toBe(3);
 
     outer.cleanup();
   });

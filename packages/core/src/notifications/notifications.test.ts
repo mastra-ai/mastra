@@ -777,6 +777,79 @@ describe('notification inbox', () => {
     });
   });
 
+  it('delivers a deferred persist-only notification without waking the idle thread', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const now = new Date('2026-05-30T12:00:00Z');
+    const sent: any[] = [];
+    const sendSignal = vi.fn((signal, target) => {
+      sent.push({ signal, target });
+      return { accepted: Promise.resolve({ action: 'persist' }), signal };
+    });
+    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    await storage.createNotification({
+      id: 'n1',
+      agentId: 'agent-1',
+      resourceId: 'resource-1',
+      threadId: 'thread-1',
+      source: 'factory',
+      kind: 'rule-message',
+      priority: 'high',
+      summary: 'New commits on pull request #17.',
+      deliverAt: now,
+      metadata: { __mastraNotificationRouting: { idleBehavior: 'persist' } },
+    });
+
+    const result = await dispatchDueNotifications({ mastra, storage, now });
+
+    expect(result.failed).toEqual([]);
+    expect(sent[0]?.target).toEqual({
+      resourceId: 'resource-1',
+      threadId: 'thread-1',
+      ifIdle: { behavior: 'persist' },
+    });
+  });
+
+  it('summarizes a batch asleep only when every record asked to persist', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const now = new Date('2026-05-30T12:00:00Z');
+    const record = (id: string, threadId: string, persist: boolean) =>
+      storage.createNotification({
+        id,
+        agentId: 'agent-1',
+        resourceId: 'resource-1',
+        threadId,
+        source: 'factory',
+        kind: 'rule-message',
+        priority: 'high',
+        summary: `${id} summary`,
+        summaryAt: now,
+        ...(persist ? { metadata: { __mastraNotificationRouting: { idleBehavior: 'persist' as const } } } : {}),
+      });
+    await record('p1', 'thread-sleeping', true);
+    await record('p2', 'thread-sleeping', true);
+    await record('m1', 'thread-waking', true);
+    await record('m2', 'thread-waking', false);
+    const sent: any[] = [];
+    const sendSignal = vi.fn((signal, target) => {
+      sent.push({ signal, target });
+      return { accepted: Promise.resolve({ action: 'persist' }), signal };
+    });
+    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+
+    const result = await dispatchDueNotifications({ mastra, storage, now });
+
+    expect(result.failed).toEqual([]);
+    const targetFor = (threadId: string) => sent.find(entry => entry.target.threadId === threadId)?.target;
+    // Every record of the batch persisted: the summary keeps the thread asleep too.
+    expect(targetFor('thread-sleeping')).toEqual({
+      resourceId: 'resource-1',
+      threadId: 'thread-sleeping',
+      ifIdle: { behavior: 'persist' },
+    });
+    // One record wanted a wake: the mixed summary still wakes.
+    expect(targetFor('thread-waking')).toEqual({ resourceId: 'resource-1', threadId: 'thread-waking' });
+  });
+
   it('resolves stream options for deferred summary deliveries with non-low priorities', async () => {
     const storage = new InMemoryNotificationsStorage();
     const now = new Date('2026-05-30T12:00:00Z');
@@ -1174,6 +1247,68 @@ describe('notification inbox', () => {
       summaryAt: undefined,
       summarySignalId: result.signals[0]?.id,
     });
+  });
+
+  it('leaves a due notification pending without counting an attempt when its signal is blocked', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const now = new Date('2026-05-30T12:00:00Z');
+    const sendSignal = vi.fn((signal, _target) => ({
+      accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+      signal,
+    }));
+    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    await storage.createNotification({
+      id: 'n1',
+      agentId: 'agent-1',
+      resourceId: 'resource-1',
+      threadId: 'thread-1',
+      source: 'github',
+      kind: 'mention',
+      summary: 'blocked',
+      deliverAt: now,
+    });
+
+    const result = await dispatchDueNotifications({ mastra, storage, now });
+
+    expect(sendSignal).toHaveBeenCalledTimes(1);
+    expect(result.delivered).toEqual([]);
+    expect(result.failed).toEqual([]);
+    const stored = await storage.getNotification({ threadId: 'thread-1', id: 'n1' });
+    expect(stored).toMatchObject({ status: 'pending', lastDeliveryAttemptAt: now });
+    expect(stored?.deliveredSignalId).toBeUndefined();
+    expect(stored?.deliveryAttempts ?? 0).toBe(0);
+    await expect(storage.listDueNotifications({ now })).resolves.toMatchObject([{ id: 'n1' }]);
+  });
+
+  it('keeps a due summary due without counting an attempt when its signal is blocked', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const now = new Date('2026-05-30T12:00:00Z');
+    const sendSignal = vi.fn((signal, _target) => ({
+      accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+      signal,
+    }));
+    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    await storage.createNotification({
+      id: 'n1',
+      agentId: 'agent-1',
+      resourceId: 'resource-1',
+      threadId: 'thread-1',
+      source: 'github',
+      kind: 'mention',
+      summary: 'blocked summary',
+      summaryAt: now,
+    });
+
+    const result = await dispatchDueNotifications({ mastra, storage, now });
+
+    expect(sendSignal).toHaveBeenCalledTimes(1);
+    expect(result.delivered).toEqual([]);
+    expect(result.failed).toEqual([]);
+    const stored = await storage.getNotification({ threadId: 'thread-1', id: 'n1' });
+    expect(stored).toMatchObject({ status: 'pending', summaryAt: now, lastDeliveryAttemptAt: now });
+    expect(stored?.summarySignalId).toBeUndefined();
+    expect(stored?.deliveryAttempts ?? 0).toBe(0);
+    await expect(storage.listDueNotifications({ now })).resolves.toMatchObject([{ id: 'n1' }]);
   });
 
   it('keeps the persist behavior for all-low-priority summaries and passes only the policy request context', async () => {

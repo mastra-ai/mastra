@@ -2,7 +2,7 @@ import { Skeleton } from '@/ds/components/Skeleton';
 
 function DistributionSkeleton() {
   return (
-    <div className="space-y-3 rounded-lg border border-border bg-background p-4">
+    <div className="space-y-3 rounded-lg bg-nested p-4">
       <Skeleton className="h-3 w-20" />
       <Skeleton className="h-2 w-full" />
       <Skeleton className="h-3 w-4/5" />
@@ -27,7 +27,7 @@ function AnalysisSkeletons() {
 
 export function SignalsFrameLoadingSkeleton() {
   return (
-    <section aria-label="Loading snapshot flow" className="space-y-5" role="status">
+    <section aria-label="Loading snapshot flow" className="space-y-6" role="status">
       <span className="sr-only">Loading snapshot flow</span>
       <AnalysisSkeletons />
     </section>
@@ -38,7 +38,7 @@ export function SignalsLoadingSkeleton() {
   return (
     <div
       aria-label="Loading trace intelligence"
-      className="space-y-5 p-4 lg:p-6"
+      className="space-y-6 p-4 lg:p-6"
       data-testid="signals-loading-skeleton"
       role="status"
     >

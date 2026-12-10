@@ -1,25 +1,25 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import {
-  Cloud,
-  CreditCard,
-  LifeBuoy,
-  LogOut,
-  Mail,
-  MessageSquare,
-  Plus,
-  Settings,
-  Trash2,
-  User,
-  UserPlus,
-  Users,
-} from 'lucide-react';
 import { useState } from 'react';
 import { ContextMenu } from './context-menu';
+import { Card } from '@/ds/components/Card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogBody } from '@/ds/components/Dialog';
+import { Txt } from '@/ds/components/Txt';
+import { IconArrowBoxLeft } from '@/ds/icons/central/IconArrowBoxLeft';
+import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
+import { IconCloud } from '@/ds/icons/central/IconCloud';
+import { IconCreditCard1 } from '@/ds/icons/central/IconCreditCard1';
+import { IconEmail2 } from '@/ds/icons/central/IconEmail2';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
+import { IconRescueRing } from '@/ds/icons/central/IconRescueRing';
+import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
+import { IconUser } from '@/ds/icons/central/IconUser';
+import { IconUserAdd } from '@/ds/icons/central/IconUserAdd';
+import { IconUserDuo } from '@/ds/icons/central/IconUserDuo';
+import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof ContextMenu> = {
-  title: 'Elements/ContextMenu',
+  title: 'Design System/Elements/ContextMenu',
   component: ContextMenu,
   parameters: {
     layout: 'centered',
@@ -35,13 +35,23 @@ const meta: Meta<typeof ContextMenu> = {
 export default meta;
 type Story = StoryObj<typeof ContextMenu>;
 
-const triggerClass =
-  'flex items-center justify-center w-80 h-60 rounded-md border border-dashed border-border text-muted-foreground select-none text-body-sm';
+/** The region the stories open their menus on: a card to right-click. */
+function TriggerArea({ className }: { className?: string }) {
+  return (
+    <ContextMenu.Trigger render={<Card elevation="flat" />} className={cn('h-60 w-80 select-none', className)}>
+      <div className="flex h-full items-center justify-center">
+        <Txt variant="body-sm" tone="muted">
+          Right click here
+        </Txt>
+      </div>
+    </ContextMenu.Trigger>
+  );
+}
 
 export const Default: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content>
         <ContextMenu.Item>Profile</ContextMenu.Item>
         <ContextMenu.Item>Settings</ContextMenu.Item>
@@ -57,7 +67,7 @@ export const Default: Story = {
 export const WithManyItems: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content className="w-56">
         <ContextMenu.Label>Many items</ContextMenu.Label>
         {Array.from({ length: 30 }, (_, i) => (
@@ -71,22 +81,22 @@ export const WithManyItems: Story = {
 export const WithIconsAndShortcuts: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content className="w-56">
         <ContextMenu.Group>
           <ContextMenu.Label>My Account</ContextMenu.Label>
           <ContextMenu.Item>
-            <User />
+            <IconUser />
             <span>Profile</span>
             <ContextMenu.Shortcut>Ctrl+P</ContextMenu.Shortcut>
           </ContextMenu.Item>
           <ContextMenu.Item>
-            <CreditCard />
+            <IconCreditCard1 />
             <span>Billing</span>
             <ContextMenu.Shortcut>Ctrl+B</ContextMenu.Shortcut>
           </ContextMenu.Item>
           <ContextMenu.Item>
-            <Settings />
+            <IconSettingsGear5 />
             <span>Settings</span>
             <ContextMenu.Shortcut>Ctrl+S</ContextMenu.Shortcut>
           </ContextMenu.Item>
@@ -95,17 +105,17 @@ export const WithIconsAndShortcuts: Story = {
         <ContextMenu.Group>
           <ContextMenu.Label>Team</ContextMenu.Label>
           <ContextMenu.Item>
-            <Users />
+            <IconUserDuo />
             <span>Team</span>
           </ContextMenu.Item>
           <ContextMenu.Item>
-            <UserPlus />
+            <IconUserAdd />
             <span>Invite users</span>
           </ContextMenu.Item>
         </ContextMenu.Group>
         <ContextMenu.Separator />
         <ContextMenu.Item>
-          <LogOut />
+          <IconArrowBoxLeft />
           <span>Log out</span>
           <ContextMenu.Shortcut>Ctrl+Q</ContextMenu.Shortcut>
         </ContextMenu.Item>
@@ -122,7 +132,7 @@ export const WithCheckboxItems: Story = {
 
     return (
       <ContextMenu>
-        <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+        <TriggerArea />
         <ContextMenu.Content className="w-56">
           <ContextMenu.Label>Appearance</ContextMenu.Label>
           <ContextMenu.Separator />
@@ -147,7 +157,7 @@ export const WithRadioItems: Story = {
 
     return (
       <ContextMenu>
-        <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+        <TriggerArea />
         <ContextMenu.Content className="w-56">
           <ContextMenu.Label>Panel Position</ContextMenu.Label>
           <ContextMenu.Separator />
@@ -165,41 +175,41 @@ export const WithRadioItems: Story = {
 export const WithSubMenu: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content className="w-56">
         <ContextMenu.Item>
-          <Mail />
+          <IconEmail2 />
           <span>Email</span>
         </ContextMenu.Item>
         <ContextMenu.Item>
-          <MessageSquare />
+          <IconChatBubble7 />
           <span>Message</span>
         </ContextMenu.Item>
         <ContextMenu.Separator />
         <ContextMenu.Sub>
           <ContextMenu.SubTrigger>
-            <UserPlus />
+            <IconUserAdd />
             <span>Invite users</span>
           </ContextMenu.SubTrigger>
           <ContextMenu.SubContent>
             <ContextMenu.Item>
-              <Mail />
+              <IconEmail2 />
               <span>Email</span>
             </ContextMenu.Item>
             <ContextMenu.Item>
-              <MessageSquare />
+              <IconChatBubble7 />
               <span>Message</span>
             </ContextMenu.Item>
             <ContextMenu.Separator />
             <ContextMenu.Item>
-              <Plus />
+              <IconPlusMedium />
               <span>More...</span>
             </ContextMenu.Item>
           </ContextMenu.SubContent>
         </ContextMenu.Sub>
         <ContextMenu.Separator />
         <ContextMenu.Item>
-          <LifeBuoy />
+          <IconRescueRing />
           <span>Support</span>
         </ContextMenu.Item>
       </ContextMenu.Content>
@@ -210,19 +220,19 @@ export const WithSubMenu: Story = {
 export const States: Story = {
   render: () => (
     <ContextMenu>
-      <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+      <TriggerArea />
       <ContextMenu.Content className="w-56">
         <ContextMenu.Item>
-          <User />
+          <IconUser />
           <span>Default item</span>
         </ContextMenu.Item>
         <ContextMenu.Item disabled>
-          <Cloud />
+          <IconCloud />
           <span>Disabled item</span>
         </ContextMenu.Item>
         <ContextMenu.Separator />
         <ContextMenu.Item variant="destructive">
-          <Trash2 />
+          <TrashIcon />
           <span>Destructive item</span>
         </ContextMenu.Item>
       </ContextMenu.Content>
@@ -237,17 +247,17 @@ export const KitchenSink: Story = {
     const [radio, setRadio] = useState('medium');
     return (
       <ContextMenu>
-        <ContextMenu.Trigger className={triggerClass}>Right click here</ContextMenu.Trigger>
+        <TriggerArea />
         <ContextMenu.Content className="w-56">
           <ContextMenu.Label>Account</ContextMenu.Label>
           <ContextMenu.Item>Plain item</ContextMenu.Item>
           <ContextMenu.Item>
-            <User />
+            <IconUser />
             <span>With icon</span>
             <ContextMenu.Shortcut>⇧⌘P</ContextMenu.Shortcut>
           </ContextMenu.Item>
           <ContextMenu.Item disabled>
-            <CreditCard />
+            <IconCreditCard1 />
             <span>Disabled</span>
           </ContextMenu.Item>
           <ContextMenu.Separator />
@@ -261,23 +271,23 @@ export const KitchenSink: Story = {
           <ContextMenu.Separator />
           <ContextMenu.Sub>
             <ContextMenu.SubTrigger>
-              <UserPlus />
+              <IconUserAdd />
               <span>Sub menu</span>
             </ContextMenu.SubTrigger>
             <ContextMenu.SubContent>
               <ContextMenu.Item>
-                <Mail />
+                <IconEmail2 />
                 <span>Email</span>
               </ContextMenu.Item>
               <ContextMenu.Item>
-                <MessageSquare />
+                <IconChatBubble7 />
                 <span>Message</span>
               </ContextMenu.Item>
             </ContextMenu.SubContent>
           </ContextMenu.Sub>
           <ContextMenu.Separator />
           <ContextMenu.Item variant="destructive">
-            <Trash2 />
+            <TrashIcon />
             <span>Destructive</span>
           </ContextMenu.Item>
         </ContextMenu.Content>
@@ -296,7 +306,7 @@ export const InsideDialog: Story = {
         </DialogHeader>
         <DialogBody>
           <ContextMenu>
-            <ContextMenu.Trigger className={cn(triggerClass, 'w-full')}>Right click here</ContextMenu.Trigger>
+            <TriggerArea className="w-full" />
             <ContextMenu.Content>
               <ContextMenu.Item>Plain item</ContextMenu.Item>
               <ContextMenu.Item>Second item</ContextMenu.Item>

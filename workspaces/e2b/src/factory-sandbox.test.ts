@@ -105,6 +105,22 @@ describe('E2BFactorySandbox', () => {
     expect((await schema['~standard'].validate({ memoryMb: 16384 })).issues).toBeDefined();
   });
 
+  it('offers one vCPU or an even count up to 64 and rejects an odd count above one', async () => {
+    const sandbox = new E2BFactorySandbox({ apiKey: 'e2b_test' });
+    const cpu = describeFactorySandbox(sandbox).settingsSchema.properties?.cpuCount as { oneOf: { const: number }[] };
+    const counts = cpu.oneOf.map(member => member.const);
+    expect(counts.slice(0, 4)).toEqual([1, 2, 4, 6]);
+    expect(counts.at(-1)).toBe(64);
+    expect(counts.filter(count => count > 1 && count % 2 === 1)).toEqual([]);
+    const schema = normalizeFactorySandboxSettings(sandbox);
+    for (const cpuCount of [1, 2, 4, 64]) {
+      expect((await schema['~standard'].validate({ cpuCount })).issues).toBeUndefined();
+    }
+    for (const cpuCount of [0, 3, 5, 63, 66]) {
+      expect((await schema['~standard'].validate({ cpuCount })).issues).toBeDefined();
+    }
+  });
+
   it('resolves the same sha-tagged ref as createRepoTemplate(ctx), with settings over defaults', async () => {
     const ctx = context();
     const callback = createRepoTemplate(ctx)!;
@@ -122,6 +138,37 @@ describe('E2BFactorySandbox', () => {
     const tuned = new E2BFactorySandbox({ defaults: { cpuCount: 4, memoryMb: 4096 } }).template(ctx, { cpuCount: 2 })!;
     expect((await tuned.resolveSpec()).ref).toBe(expected);
     expect((await createRepoTemplate({ ...ctx, cpuCount: 2, memoryMB: 4096 })!.resolveSpec()).ref).toBe(expected);
+  });
+
+  it('advertises the CPU default it will use when the configured default is not offered', () => {
+    const cpu = describeFactorySandbox(new E2BFactorySandbox({ apiKey: 'e2b_test', defaults: { cpuCount: 3 } }))
+      .settingsSchema.properties?.cpuCount as { default: number };
+    expect(cpu.default).toBe(2);
+  });
+
+  it('advertises the built-in CPU default when the configured default is undefined', () => {
+    const cpu = describeFactorySandbox(new E2BFactorySandbox({ apiKey: 'e2b_test', defaults: { cpuCount: undefined } }))
+      .settingsSchema.properties?.cpuCount as { default: number };
+    expect(cpu.default).toBe(2);
+  });
+
+  it.each([
+    [3, 2],
+    [7, 2],
+    [65, 2],
+  ])('builds a saved CPU count of %i, which is not offered, with the default %i', async (saved, used) => {
+    const ctx = context();
+    const expected = repoTemplateRef({ cloneUrl: CLONE_URL, setupCommand: SETUP, sha: SHA, cpuCount: used });
+    const fromSetting = new E2BFactorySandbox().template(ctx, { cpuCount: saved })!;
+    expect((await fromSetting.resolveSpec()).ref).toBe(expected);
+  });
+
+  it('builds a saved CPU count that is not offered with the configured default, as once Factory drops it', async () => {
+    const sandbox = new E2BFactorySandbox({ defaults: { cpuCount: 4 } });
+    const saved = await sandbox.template(context(), { cpuCount: 7 })!.resolveSpec();
+    const dropped = await sandbox.template(context(), {})!.resolveSpec();
+    expect(saved.ref).toBe(dropped.ref);
+    expect(dropped.ref).toBe(repoTemplateRef({ cloneUrl: CLONE_URL, setupCommand: SETUP, sha: SHA, cpuCount: 4 }));
   });
 
   it('creates an E2BSandbox keyed by the session with the sandbox id and template', () => {
@@ -160,6 +207,47 @@ describe('E2BFactorySandbox', () => {
       (sandbox.create({ ...context(), factoryId }, {}) as any)._constructorOptions.env;
     expect(envOf('fac-platform')).toEqual({ TOKEN: 't' });
     expect(envOf('fac-mastra')).toEqual({});
+  });
+
+  it("lets the context ask for reattach 'required' over the host option", () => {
+    // Factory's read-only attach relies on this: without it a gone VM would be replaced.
+    const reattachOf = (sandbox: E2BFactorySandbox, ctx: FactorySandboxContext) =>
+      (sandbox.create(ctx, {}) as any)._constructorOptions.reattach;
+    // A host default of 'best-effort' must not let a read-only attach replace a gone VM.
+    expect(reattachOf(new E2BFactorySandbox({ reattach: 'best-effort' }), { ...context(), reattach: 'required' })).toBe(
+      'required',
+    );
+    expect(reattachOf(new E2BFactorySandbox({ reattach: 'required' }), context())).toBe('required');
+    expect(reattachOf(new E2BFactorySandbox({}), context())).toBeUndefined();
+  });
+
+  describe('Factory build env from the context', () => {
+    const withBuild = (buildEnv: Record<string, string>, buildEnvRevision?: string): FactorySandboxContext => ({
+      ...context(),
+      buildEnv,
+      ...(buildEnvRevision ? { buildEnvRevision } : {}),
+    });
+
+    it('names the template by the revision and keeps values out of the name and runtime env', async () => {
+      const sandbox = new E2BFactorySandbox({ env: { HOST: 'h' } });
+      const refOf = async (ctx: FactorySandboxContext) => (await sandbox.template(ctx, {})!.resolveSpec()).ref;
+      const plain = await refOf(context());
+      const a = await refOf(withBuild({ NPM_TOKEN: 'sentinel-one' }, 'rev-a'));
+      expect(await refOf(withBuild({ NPM_TOKEN: 'sentinel-two' }, 'rev-a'))).toBe(a);
+      expect(await refOf(withBuild({ NPM_TOKEN: 'sentinel-one' }, 'rev-b'))).not.toBe(a);
+      expect(a).not.toBe(plain);
+      expect(a).toBe(
+        repoTemplateRef({ cloneUrl: CLONE_URL, setupCommand: SETUP, sha: SHA, buildEnvRevision: 'rev-a' }),
+      );
+      // Without a revision the value alone must not rename the template.
+      expect(await refOf(withBuild({ NPM_TOKEN: 'sentinel-one' }))).toBe(plain);
+
+      const spec = await sandbox.template(withBuild({ NPM_TOKEN: 'sentinel-one' }, 'rev-a'), {})!.resolveSpec();
+      expect(await Template.toJSON(spec.template as never, false)).toContain('sentinel-one');
+      const runtimeEnv = (sandbox.create(withBuild({ NPM_TOKEN: 'sentinel-one' }, 'rev-a'), {}) as any)
+        ._constructorOptions.env;
+      expect(runtimeEnv).toEqual({ HOST: 'h' });
+    });
   });
 
   describe('builds', () => {
@@ -215,20 +303,65 @@ describe('E2BFactorySandbox', () => {
         status: sdkStatus,
         logEntries: [logEntry('info', 'cloning'), logEntry('error', 'boom')],
         logs: ['cloning', 'boom'],
-        ...(sdkStatus === 'error' ? { reason: { message: 'setup failed', logEntries: [] } } : {}),
+        ...(sdkStatus === 'error' ? { reason: { message: 'setup failed', step: '8', logEntries: [] } } : {}),
       });
-      const build = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1');
+      const build = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1', { logsOffset: 0 });
       expect(sdk.getBuildStatus).toHaveBeenCalledWith(
         { templateId: 'tpl_1', buildId: 'bld_1' },
-        { apiKey: 'e2b_test' },
+        { apiKey: 'e2b_test', logsOffset: 0 },
       );
       expect(build).toEqual({
         buildId: 'tpl_1:bld_1',
         templateId: 'tpl_1',
         status,
         logs: ['[info] cloning', '[error] boom'],
-        ...(sdkStatus === 'error' ? { error: 'setup failed' } : {}),
+        ...(sdkStatus === 'error' ? { error: 'setup failed', failedStep: '8' } : {}),
       });
+    });
+
+    it('get reads no log without logsOffset, and reads it from the offset when asked', async () => {
+      sdk.getBuildStatus.mockResolvedValue({
+        buildID: 'bld_1',
+        templateID: 'tpl_1',
+        status: 'error',
+        logEntries: [logEntry('error', 'boom')],
+        logs: ['boom'],
+        reason: { message: 'setup failed', logEntries: [] },
+      });
+
+      const plain = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1');
+      expect(plain).toEqual({ buildId: 'tpl_1:bld_1', templateId: 'tpl_1', status: 'failed', error: 'setup failed' });
+      expect(sdk.getBuildStatus).toHaveBeenLastCalledWith(
+        { templateId: 'tpl_1', buildId: 'bld_1' },
+        { apiKey: 'e2b_test' },
+      );
+
+      const withLog = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1', { logsOffset: 7 });
+      expect(withLog.logs).toEqual(['[error] boom']);
+      expect(sdk.getBuildStatus).toHaveBeenLastCalledWith(
+        { templateId: 'tpl_1', buildId: 'bld_1' },
+        { apiKey: 'e2b_test', logsOffset: 7 },
+      );
+    });
+
+    it('get returns one page of the log per read, like E2B', async () => {
+      const page = Array.from({ length: 100 }, (_, i) => logEntry('info', `line ${i}`));
+      sdk.getBuildStatus.mockResolvedValueOnce({
+        buildID: 'b',
+        templateID: 'tpl_1',
+        status: 'building',
+        logEntries: page,
+        logs: [],
+      });
+
+      const build = await sandbox.builds.get(context(), {}, 'tpl_1:b', { logsOffset: 10 });
+
+      expect(build.logs).toHaveLength(100);
+      expect(sdk.getBuildStatus).toHaveBeenCalledTimes(1);
+      expect(sdk.getBuildStatus).toHaveBeenCalledWith(
+        { templateId: 'tpl_1', buildId: 'b' },
+        { apiKey: 'e2b_test', logsOffset: 10 },
+      );
     });
 
     it('get splits a composite id on the last colon so a ref with a tag survives', async () => {
@@ -239,8 +372,11 @@ describe('E2BFactorySandbox', () => {
         logEntries: [],
         logs: [],
       });
-      const build = await sandbox.builds.get(context(), {}, `${ref}:bld_9`);
-      expect(sdk.getBuildStatus).toHaveBeenCalledWith({ templateId: ref, buildId: 'bld_9' }, { apiKey: 'e2b_test' });
+      const build = await sandbox.builds.get(context(), {}, `${ref}:bld_9`, { logsOffset: 0 });
+      expect(sdk.getBuildStatus).toHaveBeenCalledWith(
+        { templateId: ref, buildId: 'bld_9' },
+        { apiKey: 'e2b_test', logsOffset: 0 },
+      );
       expect(build.logs).toBeUndefined();
       await expect(sandbox.builds.get(context(), {}, 'no-colon')).rejects.toThrow(/Invalid E2B build id/);
     });
@@ -292,6 +428,24 @@ describe('E2BFactorySandbox', () => {
 
       sdk.templatesGet.mockResolvedValue({ error: { code: 401, message: 'nope' } });
       await expect(sandbox.builds.list!(context(), {})).rejects.toThrow(/E2B template listing failed/);
+    });
+
+    it('list looks up the template named by the build env revision', async () => {
+      const revisioned = repoTemplateRef({
+        cloneUrl: CLONE_URL,
+        setupCommand: SETUP,
+        sha: SHA,
+        buildEnvRevision: 'rev-a',
+      });
+      const name = revisioned.slice(0, revisioned.lastIndexOf(':'));
+      sdk.templatesGet.mockImplementation(async (path: string) =>
+        path === '/templates'
+          ? { data: [{ templateID: 'tpl_rev', names: [name], aliases: [] }] }
+          : { data: { templateID: 'tpl_rev', builds: [{ buildID: 'bld_1', status: 'ready', createdAt: 'x' }] } },
+      );
+      const ctx = { ...context(), buildEnv: { NPM_TOKEN: 'v' }, buildEnvRevision: 'rev-a' };
+      expect((await sandbox.builds.list!(ctx, {})).map(b => b.buildId)).toEqual(['tpl_rev:bld_1']);
+      expect(await sandbox.builds.list!(context(), {})).toEqual([]);
     });
   });
 });

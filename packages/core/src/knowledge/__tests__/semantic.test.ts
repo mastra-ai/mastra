@@ -1,153 +1,14 @@
-import { APICallError } from '@internal/ai-sdk-v5';
 import { estimateTokenCount } from 'tokenx';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { setRunAgentScopes } from '../../agent/scopes';
-import { RequestContext } from '../../request-context';
 import type { KnowledgeStorage } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
-import { MastraVector } from '../../vector';
-import type {
-  CreateIndexParams,
-  DeleteIndexParams,
-  DeleteVectorParams,
-  DeleteVectorsParams,
-  DescribeIndexParams,
-  IndexStats,
-  MastraEmbeddingModel,
-  QueryResult,
-  QueryVectorParams,
-  UpdateVectorParams,
-  UpsertVectorParams,
-} from '../../vector';
+import type { MastraEmbeddingModel } from '../../vector';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
 import { KnowledgeSemanticIndex } from '../semantic';
-
-/** A real exact-cosine vector store held in memory; records every topK it is asked for. */
-class MemoryVector extends MastraVector {
-  indexes = new Map<string, { dimension: number; rows: Map<string, number[]> }>();
-  topKs: number[] = [];
-
-  constructor() {
-    super({ id: 'memory-vector' });
-  }
-  async query({ indexName, queryVector, topK = 10 }: QueryVectorParams): Promise<QueryResult[]> {
-    this.topKs.push(topK);
-    const rows = this.indexes.get(indexName)?.rows ?? new Map();
-    const norm = (v: number[]) => Math.sqrt(v.reduce((a, x) => a + x * x, 0)) || 1;
-    const q = queryVector!;
-    return [...rows]
-      .map(([id, v]) => ({ id, score: v.reduce((a, x, i) => a + x * q[i]!, 0) / (norm(v) * norm(q)) }))
-      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id))
-      .slice(0, topK);
-  }
-  /** Upserts left to fail, like a cold scale-to-zero database timing out the connection; -1 fails them all. */
-  failUpserts = 0;
-  upserts = 0;
-  async upsert({ indexName, ids, vectors }: UpsertVectorParams): Promise<string[]> {
-    this.upserts++;
-    if (this.failUpserts !== 0) {
-      if (this.failUpserts > 0) this.failUpserts--;
-      throw new Error('Connection terminated due to connection timeout');
-    }
-    const index = this.indexes.get(indexName)!;
-    ids!.forEach((id, i) => index.rows.set(id, vectors[i]!));
-    return ids!;
-  }
-  async createIndex({ indexName, dimension }: CreateIndexParams): Promise<void> {
-    this.indexes.set(indexName, { dimension, rows: new Map() });
-  }
-  async listIndexes(): Promise<string[]> {
-    return [...this.indexes.keys()];
-  }
-  async describeIndex({ indexName }: DescribeIndexParams): Promise<IndexStats> {
-    const index = this.indexes.get(indexName)!;
-    return { dimension: index.dimension, count: index.rows.size, metric: 'cosine' };
-  }
-  async deleteIndex({ indexName }: DeleteIndexParams): Promise<void> {
-    this.indexes.delete(indexName);
-  }
-  async updateVector(_: UpdateVectorParams): Promise<void> {
-    throw new Error('not used');
-  }
-  async deleteVector({ indexName, id }: DeleteVectorParams): Promise<void> {
-    this.indexes.get(indexName)?.rows.delete(id);
-  }
-  /** Set to make deleteVectors throw, like Astra, which can't delete by id list. */
-  failDeletes = false;
-  async deleteVectors({ indexName, ids }: DeleteVectorsParams): Promise<void> {
-    if (this.failDeletes) throw new Error('deleteVectors is not supported');
-    for (const id of ids ?? []) this.indexes.get(indexName)?.rows.delete(id);
-  }
-  ids(): string[] {
-    return [...this.indexes.values()].flatMap(index => [...index.rows.keys()]);
-  }
-}
-
-/** Words map onto concept axes, so "reimbursement" lands near "refund" with no shared word. */
-const CONCEPTS: Record<string, number> = {
-  refund: 0,
-  refunds: 0,
-  reimbursement: 0,
-  money: 0,
-  back: 0,
-  shipping: 1,
-  delivery: 1,
-  courier: 1,
-  holiday: 2,
-  vacation: 2,
-  leave: 2,
-};
-type EmbedderState = {
-  fail: boolean;
-  calls: number;
-  transient?: number;
-  options?: Record<string, unknown>[];
-  /** Refuses any input over this many estimated tokens, like a real embedder's input limit. */
-  maxTokens?: number;
-};
-function conceptEmbedder(state: EmbedderState): MastraEmbeddingModel<string> {
-  return {
-    specificationVersion: 'v2',
-    provider: 'test',
-    modelId: 'concepts',
-    maxEmbeddingsPerCall: 1,
-    supportsParallelCalls: true,
-    doEmbed: async ({ values, ...options }: { values: string[] } & Record<string, unknown>) => {
-      state.calls++;
-      state.options?.push(options);
-      if (state.fail) throw new Error('embedder down');
-      if (state.maxTokens && values.some(text => estimateTokenCount(text) > state.maxTokens!)) {
-        throw new APICallError({
-          message: 'input too long',
-          url: 'x',
-          requestBodyValues: {},
-          statusCode: 400,
-          isRetryable: false,
-        });
-      }
-      if (state.transient && state.transient-- > 0) {
-        throw new APICallError({
-          message: 'rate limited',
-          url: 'x',
-          requestBodyValues: {},
-          statusCode: 429,
-          isRetryable: true,
-        });
-      }
-      return {
-        embeddings: values.map(text => {
-          const v = [0.01, 0.01, 0.01, 0.01];
-          for (const word of text.toLowerCase().match(/[a-z]+/g) ?? []) {
-            const axis = CONCEPTS[word];
-            v[axis ?? 3]! += axis === undefined ? 0.05 : 1;
-          }
-          return v;
-        }),
-      };
-    },
-  } as unknown as MastraEmbeddingModel<string>;
-}
+import { agentRunContext } from './agent-run-context';
+import type { EmbedderState } from './semantic-fixtures';
+import { conceptEmbedder, MemoryVector } from './semantic-fixtures';
 
 type Result = Record<string, any>;
 const RETRY_DELAYS = KnowledgeSemanticIndex.retryDelaysMs;
@@ -158,16 +19,12 @@ describe('Knowledge semantic search', () => {
   let embedder: EmbedderState;
   let warnings: string[];
   let knowledge: Knowledge;
+  let composite: InMemoryStore;
 
   const as = (held: string[]) => {
     const tools = knowledge.createTools();
     return async (tool: string, input: Record<string, unknown>): Promise<Result> => {
-      const requestContext = new RequestContext();
-      setRunAgentScopes(requestContext, held);
-      return (await tools[tool]!.execute!(
-        input as never,
-        { requestContext, agent: { agentId: 'a' } } as never,
-      )) as Result;
+      return (await tools[tool]!.execute!(input as never, agentRunContext('a', held) as never)) as Result;
     };
   };
   const acme = () => as(['org:acme', 'resource:u-acme']);
@@ -177,6 +34,7 @@ describe('Knowledge semantic search', () => {
 
   beforeEach(async () => {
     const storage = new InMemoryStore();
+    composite = storage;
     store = (await storage.getStore('knowledge'))!;
     vector = new MemoryVector();
     embedder = { fail: false, calls: 0 };
@@ -237,6 +95,37 @@ describe('Knowledge semantic search', () => {
     expect(vector.topKs).toEqual([4, 16, 64]);
     // And the other tenant still sees its own.
     expect(titles(await globex()('knowledge_search', { query: 'reimbursement', limit: 3 }))).toHaveLength(3);
+  });
+
+  it('gives authorized semantic page hits a body snippet only when the body holds a query word (r397)', async () => {
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Finance handbook',
+      body: `Office hours are 9 to 5. Any reimbursement over $500 needs a manager's sign-off. Parking is free.`,
+    });
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Refund policy',
+      body: 'Refunds within 30 days.',
+    });
+    await globex()('knowledge_page', {
+      op: 'write',
+      scope: 'org:globex',
+      name: 'Globex money',
+      body: 'GLOBEX-SECRET reimbursement terms: refund refund money back.',
+    });
+
+    const result = await acme()('knowledge_search', { query: 'reimbursement' });
+    const byName = Object.fromEntries(result.results.map((hit: Result) => [hit.page.name, hit.page]));
+    expect(byName['Finance handbook'].snippet).toContain("reimbursement over $500 needs a manager's sign-off");
+    // A semantic-only hit whose body has no query word gets no snippet.
+    expect(byName['Refund policy']).toBeDefined();
+    expect(byName['Refund policy'].snippet).toBeUndefined();
+    // The other tenant's page is a semantic candidate but never reaches the result, nor does its body.
+    expect(byName['Globex money']).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('GLOBEX-SECRET');
   });
 
   it('notes are indexed, and only surface where the note itself is readable', async () => {
@@ -325,6 +214,40 @@ describe('Knowledge semantic search', () => {
     await acme()('knowledge_page', { op: 'write', page: created.page.id, body: 'Refunds within 60 days.' });
     expect(vector.ids()).toEqual([`page:${created.page.id}`]);
     expect(titles(await acme()('knowledge_search', { query: 'reimbursement' }))).toEqual(['Refund policy']);
+  });
+
+  it('an embedder of another size warns that semantic search is off until reembed, and keyword results still answer', async () => {
+    await acme()('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Refund policy',
+      body: 'Refunds within 30 days.',
+    });
+    expect(vector.ids()).toHaveLength(1);
+
+    // Same store and index, new embedder that returns 8 numbers, not 4.
+    const four = conceptEmbedder(embedder);
+    const eight = {
+      ...four,
+      doEmbed: async (options: { values: string[] }) => {
+        const { embeddings } = await (four as any).doEmbed(options);
+        return { embeddings: embeddings.map((v: number[]) => [...v, ...v]) };
+      },
+    } as unknown as MastraEmbeddingModel<string>;
+    knowledge = new Knowledge({
+      storage: composite,
+      scopes: knowledgeMemoryScopes(),
+      tools: true,
+      vector,
+      embedder: eight,
+    });
+    (knowledge as any).logger = { warn: (m: string) => warnings.push(m), debug() {}, info() {}, error() {} };
+
+    expect(titles(await acme()('knowledge_search', { query: 'refund' }))).toEqual(['Refund policy']);
+    const warning = warnings.find(w => w.includes('returning keyword results only'));
+    expect(warning).toContain('8');
+    expect(warning).toContain('4');
+    expect(warning).toContain('reembed()');
   });
 
   it('a failed vector removal warns that old vectors may remain, and search skips the removed page', async () => {

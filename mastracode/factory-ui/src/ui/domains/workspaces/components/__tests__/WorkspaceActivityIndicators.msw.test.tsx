@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
+import { RouterSessionHost } from '../../../chat/context/RouterSessionHost';
 import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
@@ -14,9 +15,7 @@ import {
   factoryId,
   projectRepositoryId,
   reviewName,
-  reviewRowName,
   workName,
-  workRowName,
   workSessionId,
 } from './fixtures/sessionHoverDetails';
 
@@ -56,16 +55,18 @@ function renderSection() {
 function renderAt(path: string, entry: string) {
   return renderWithProviders(
     <MemoryRouter initialEntries={[entry]}>
-      <Routes>
-        <Route
-          path={path}
-          element={
-            <ChatSessionConfigProvider>
-              <SessionsSection />
-            </ChatSessionConfigProvider>
-          }
-        />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route
+            path={path}
+            element={
+              <ChatSessionConfigProvider>
+                <SessionsSection />
+              </ChatSessionConfigProvider>
+            }
+          />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>,
   );
 }
@@ -89,7 +90,7 @@ describe('Workspace activity indicators', () => {
     renderSection();
 
     // The row must exist before the absence of its belt means anything.
-    const row = (await screen.findByRole('link', { name: workRowName })).closest('li');
+    const row = (await screen.findByRole('link', { name: workName })).closest('li');
     assert(row);
     expect(within(row).queryByRole('status', { name: `Agent working in ${workName}` })).not.toBeInTheDocument();
   });
@@ -107,7 +108,7 @@ describe('Workspace activity indicators', () => {
 
     renderSection();
 
-    expect(await screen.findByRole('link', { name: reviewRowName })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: reviewName })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'factory/pr-99-authentication-refresh' })).not.toBeInTheDocument();
   });
 });

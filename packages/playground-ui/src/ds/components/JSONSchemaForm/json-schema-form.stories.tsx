@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { PlusIcon } from 'lucide-react';
 import { useState } from 'react';
+import { Card, CardContent } from '../Card';
 import { TooltipProvider } from '../Tooltip';
 import type { SchemaField } from './types';
 import { createField } from './types';
@@ -8,7 +8,7 @@ import { JSONSchemaForm } from './index';
 import type { JsonSchema } from '@/lib/json-schema';
 
 const meta: Meta<typeof JSONSchemaForm.Root> = {
-  title: 'Forms/JSONSchemaForm',
+  title: 'Design System/Forms/JSONSchemaForm',
   component: JSONSchemaForm.Root,
   decorators: [
     Story => (
@@ -72,10 +72,7 @@ function RecursiveFieldRenderer({
             />
           )}
         </JSONSchemaForm.FieldList>
-        <JSONSchemaForm.AddField className="mt-2">
-          <PlusIcon />
-          Add nested property
-        </JSONSchemaForm.AddField>
+        <JSONSchemaForm.AddField className="mt-2">Add nested property</JSONSchemaForm.AddField>
       </JSONSchemaForm.NestedFields>
     </JSONSchemaForm.Field>
   );
@@ -93,10 +90,7 @@ export const Default: Story = {
               <RecursiveFieldRenderer key={field.id} field={field} parentPath={parentPath} depth={depth} />
             )}
           </JSONSchemaForm.FieldList>
-          <JSONSchemaForm.AddField className="mt-4">
-            <PlusIcon className="mr-2 size-4" />
-            Add property
-          </JSONSchemaForm.AddField>
+          <JSONSchemaForm.AddField className="mt-4">Add property</JSONSchemaForm.AddField>
         </JSONSchemaForm.Root>
         <JSONSchemaPreview schema={schema} />
       </div>
@@ -138,10 +132,7 @@ export const WithDefaultValues: Story = {
               </JSONSchemaForm.Field>
             )}
           </JSONSchemaForm.FieldList>
-          <JSONSchemaForm.AddField className="mt-4">
-            <PlusIcon />
-            Add property
-          </JSONSchemaForm.AddField>
+          <JSONSchemaForm.AddField className="mt-4">Add property</JSONSchemaForm.AddField>
         </JSONSchemaForm.Root>
         <JSONSchemaPreview schema={schema} />
       </div>
@@ -158,17 +149,13 @@ export const CompactLayout: Story = {
         <JSONSchemaForm.Root onChange={setSchema}>
           <JSONSchemaForm.FieldList>
             {(field, _index, { parentPath, depth }) => (
-              <JSONSchemaForm.Field
-                key={field.id}
-                field={field}
-                parentPath={parentPath}
-                depth={depth}
-                className="mb-2 flex items-center gap-2"
-              >
-                <JSONSchemaForm.FieldName label="Name" labelIsHidden placeholder="Name" className="flex-1" />
-                <JSONSchemaForm.FieldType label="Type" placeholder="Type" className="w-24" />
-                <JSONSchemaForm.FieldOptional label="" className="shrink-0" />
-                <JSONSchemaForm.FieldRemove />
+              <JSONSchemaForm.Field key={field.id} field={field} parentPath={parentPath} depth={depth} className="mb-2">
+                <div className="flex items-center gap-2">
+                  <JSONSchemaForm.FieldName label="Name" labelIsHidden placeholder="Name" className="flex-1" />
+                  <JSONSchemaForm.FieldType label="Type" placeholder="Type" className="w-24" />
+                  <JSONSchemaForm.FieldOptional label="" className="shrink-0" />
+                  <JSONSchemaForm.FieldRemove />
+                </div>
               </JSONSchemaForm.Field>
             )}
           </JSONSchemaForm.FieldList>
@@ -209,10 +196,7 @@ export const NestedObjects: Story = {
               <RecursiveFieldRenderer key={field.id} field={field} parentPath={parentPath} depth={depth} />
             )}
           </JSONSchemaForm.FieldList>
-          <JSONSchemaForm.AddField className="mt-4">
-            <PlusIcon />
-            Add property
-          </JSONSchemaForm.AddField>
+          <JSONSchemaForm.AddField className="mt-4">Add property</JSONSchemaForm.AddField>
         </JSONSchemaForm.Root>
         <JSONSchemaPreview schema={schema} />
       </div>
@@ -220,43 +204,37 @@ export const NestedObjects: Story = {
   },
 };
 
-export const CustomStyling: Story = {
+/** Each property in its own `Card`: the card brings the surface, padding and spacing between its blocks. */
+export const InCards: Story = {
   render: () => {
     const [schema, setSchema] = useState<JsonSchema | null>(null);
 
     return (
       <div className="w-125">
-        <JSONSchemaForm.Root onChange={setSchema} className="space-y-4">
-          <JSONSchemaForm.FieldList className="space-y-4">
+        <JSONSchemaForm.Root onChange={setSchema}>
+          <JSONSchemaForm.FieldList>
             {(field, _index, { parentPath, depth }) => (
-              <JSONSchemaForm.Field
-                key={field.id}
-                field={field}
-                parentPath={parentPath}
-                depth={depth}
-                className="rounded-lg border border-border bg-sidebar p-4"
-              >
-                <div className="mb-3 grid grid-cols-2 gap-3">
-                  <JSONSchemaForm.FieldName label="Property Name" placeholder="Enter name" />
-                  <JSONSchemaForm.FieldType label="Data Type" placeholder="Select type" />
-                </div>
-                <JSONSchemaForm.FieldDescription
-                  label="Description"
-                  placeholder="Describe this field"
-                  className="mb-3"
-                />
-                <div className="flex items-center justify-between">
-                  <div className="flex gap-6">
-                    <JSONSchemaForm.FieldOptional label="Optional field" labelClassName="text-muted-foreground" />
-                    <JSONSchemaForm.FieldNullable label="Allow null" labelClassName="text-muted-foreground" />
-                  </div>
-                  <JSONSchemaForm.FieldRemove tooltip="Remove this field" />
-                </div>
+              <JSONSchemaForm.Field key={field.id} field={field} parentPath={parentPath} depth={depth} className="mb-4">
+                <Card>
+                  <CardContent>
+                    <div className="grid grid-cols-2 gap-2">
+                      <JSONSchemaForm.FieldName label="Property Name" placeholder="Enter name" />
+                      <JSONSchemaForm.FieldType label="Data Type" placeholder="Select type" />
+                    </div>
+                    <JSONSchemaForm.FieldDescription label="Description" placeholder="Describe this field" />
+                    <div className="flex items-center justify-between">
+                      <div className="flex gap-6">
+                        <JSONSchemaForm.FieldOptional label="Optional field" />
+                        <JSONSchemaForm.FieldNullable label="Allow null" />
+                      </div>
+                      <JSONSchemaForm.FieldRemove tooltip="Remove this field" />
+                    </div>
+                  </CardContent>
+                </Card>
               </JSONSchemaForm.Field>
             )}
           </JSONSchemaForm.FieldList>
           <JSONSchemaForm.AddField variant="primary" size="lg" className="w-full">
-            <PlusIcon className="mr-2 size-4" />
             Add New Property
           </JSONSchemaForm.AddField>
         </JSONSchemaForm.Root>

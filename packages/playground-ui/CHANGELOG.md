@@ -1,5 +1,11625 @@
 # @mastra/playground-ui
 
+## 74.0.0
+
+### Minor Changes
+
+- Added `GatewayCreditsProvider`, `GatewayCreditsNotice`, `AddGatewayCreditsAction` and `GatewayCreditsRunError` to `@mastra/playground-ui/domains/llm`: one Mastra Gateway out-of-credits notice and "Add credits" action for every host. A host passes the credits its server read from the gateway, with `addCreditsUrl` to link to a page or `onAddCredits` to open its own Add credits flow in place. `withGatewayCreditsNotice(providers, credits)` puts the same notice on the Mastra Gateway in a model picker's providers, and the Factory session's model picker now shows it. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+  **Migration** (a host that passed `SessionHost.slots.gatewayCreditsAction`)
+
+  The slot is removed, and `AddGatewayCreditsAction` now reads its credits from `GatewayCreditsProvider` instead of a `credits` prop. Wrap the session in the provider instead. Pass `addCreditsUrl` to link to a page, or `onAddCredits` to open your own Add credits flow in place.
+
+  ```tsx
+  // Before
+  const host = { ...route, data, slots: { gatewayCreditsAction: <AddGatewayCreditsAction credits={credits} /> } };
+
+  // After
+  import { GatewayCreditsProvider } from '@mastra/playground-ui/domains/llm';
+
+  <SessionHostContext.Provider value={host}>
+    <GatewayCreditsProvider credits={credits && { ...credits, onAddCredits: openAddCreditsDialog }}>
+      {children}
+    </GatewayCreditsProvider>
+  </SessionHostContext.Provider>;
+  ```
+
+- Studio now shows when the Mastra Gateway has no credits left. The model picker warns "No Gateway credits left" with an "Add credits" link, and a chat run the gateway refuses for credits shows "Out of Mastra Gateway credits" with the same link instead of the provider's raw error. Keys that route through your own provider keys are never shown as out of credits. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+- Added `ToolApprovalCard`, a card for a tool call waiting on a person, and `toolApproval` on `AgentChatFeatures` so a chat host can choose it. The host can rename the decisions (for example Allow and Deny) and offer **Always allow** for the tools it can keep allowed. Chats that don't set `toolApproval` keep the inline Approve and Decline. ([#32904](https://github.com/mastra-ai/mastra/pull/32904))
+
+  ```tsx
+  <AgentChatFeaturesProvider
+    value={{
+      toolApproval: {
+        variant: 'card',
+        labels: { approve: 'Allow', decline: 'Deny' },
+        alwaysAllow: { canAlwaysAllow: name => askTools.has(name), alwaysAllow: name => saveAsAllowed(name) },
+      },
+    }}
+  >
+    <AgentChat agentId="support" threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  ```
+
+### Patch Changes
+
+- Fixed icons and logos in `Avatar.Group` being pushed off-center. They are centered in their circles again; only initials shift into the visible part of overlapping avatars. ([#32838](https://github.com/mastra-ai/mastra/pull/32838))
+
+- Added a **Tools** section to a working phase's settings in the Factory board editor. Turn on **Opens change requests** in a phase, and sessions open pull requests and merge requests only for cards in a phase that has it on (a card that already has a change request, a pull request's own card and a change request in another repository aren't restricted). Under **Exit tool**, **Approved →** picks the outcome an approved call reports or leaves it to the call or the agent (**Call or agent names it**), and **Refused →** picks the outcome a refused call reports or keeps the card in the phase so the agent revises. ([#32714](https://github.com/mastra-ai/mastra/pull/32714))
+
+- Removed the toggles for Factory's retired review tools from the board phase editor. Review phases now end with outcomes, and saving a board keeps the tools its phases grant. ([#32693](https://github.com/mastra-ai/mastra/pull/32693))
+
+- Fixed search boxes on list pages flickering while you type. After each pause, the box briefly showed the previous search, so the last letters (or the whole word) vanished and came back. The box now keeps your text on screen until the search is applied. ([#32845](https://github.com/mastra-ai/mastra/pull/32845))
+
+- In the managed agents thread list, hovering a thread's avatars names every agent in it, such as "Ada, Kit". The row's other marks (Private, From Slack, Scheduled run, Shared by) now name themselves in the same tooltip instead of the browser's. ([#32875](https://github.com/mastra-ai/mastra/pull/32875))
+
+- The Factory board views now work out each board's triage, build, review and closing phases from its phases, since the board catalog no longer sends `flow`. ([#32711](https://github.com/mastra-ai/mastra/pull/32711))
+
+- `EnvironmentBuildLog` takes an optional `focusRepo` that scrolls to that repository's failed or setup step, reading more of the log until it appears. `EnvironmentBuildHistory` takes `openLatest` to open the newest build whatever its status, and `RepositoryList` items take `lastBuildErrorLink` to show a link under a repository's build error. `EnvironmentBuildHistory`'s `renderDetail` is optional again: without it, an opened build shows the error and log lines it already carries. ([#32752](https://github.com/mastra-ai/mastra/pull/32752))
+
+- Added `EnvironmentBuildLog`, a build log viewer built on `LogView`: times count up from the build's start (hover for the full time), per-level toggles that start without DEBUG and are remembered in the browser, step numbers like `8/15` with a lightning icon on steps loaded from cache, copy, and loading more lines as you scroll. A failed build opens at its failed step. Repository steps read as a status, the step number, the repository as a badge (full name on hover) and what the step did (`Cloned into /home/user/widgets`, `Setup pnpm i`), and a failed setup's output ends with its exit code. The workspace setup command reads as `Setup <command>` behind a folder icon. A running step shows a spinner and how long it has taken, lines a step wrote to stderr are marked, and E2B's build phases show by icon. `EnvironmentBuild` gains `failedStep`. `EnvironmentBuildHistory` now takes a `renderDetail(build)` for each expanded row and an optional `label`, shows how long ago each build ran, and keeps a build open when it finishes while you read it. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+  `LogView.List` gains `timeSince` to show times as seconds since a moment, and log lines gain an optional `content` to render instead of the plain message.
+
+  ```tsx
+  import { EnvironmentBuildHistory, EnvironmentBuildLog } from '@mastra/playground-ui/components/EnvironmentBuild';
+
+  <EnvironmentBuildHistory
+    builds={builds}
+    error={historyError}
+    renderDetail={build => (
+      <EnvironmentBuildLog
+        build={build}
+        lines={lines}
+        live={live}
+        caughtUp={caughtUp}
+        error={error}
+        onLoadMore={loadMore}
+      />
+    )}
+  />;
+  ```
+
+- Workspace setup steps in `EnvironmentBuildLog` now show how they went, like repository steps: a spinner while running, a check once done, an X when the build failed in that step, and the cached mark when cached. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`a962ac1`](https://github.com/mastra-ai/mastra/commit/a962ac14fe245a559f6e9fb38428266641a6457a), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5d7f086`](https://github.com/mastra-ai/mastra/commit/5d7f086ceaece3a21278a6017c0199b037ba3eea), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`a5dec98`](https://github.com/mastra-ai/mastra/commit/a5dec9819db8ed6fa35256c90a038c9828cd3737), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0
+  - @mastra/client-js@1.65.0
+  - @mastra/memory@1.44.0
+  - @mastra/react@1.18.1
+  - @mastra/ai-sdk@1.12.3
+
+## 74.0.0-alpha.1
+
+### Minor Changes
+
+- Added `ToolApprovalCard`, a card for a tool call waiting on a person, and `toolApproval` on `AgentChatFeatures` so a chat host can choose it. The host can rename the decisions (for example Allow and Deny) and offer **Always allow** for the tools it can keep allowed. Chats that don't set `toolApproval` keep the inline Approve and Decline. ([#32904](https://github.com/mastra-ai/mastra/pull/32904))
+
+  ```tsx
+  <AgentChatFeaturesProvider
+    value={{
+      toolApproval: {
+        variant: 'card',
+        labels: { approve: 'Allow', decline: 'Deny' },
+        alwaysAllow: { canAlwaysAllow: name => askTools.has(name), alwaysAllow: name => saveAsAllowed(name) },
+      },
+    }}
+  >
+    <AgentChat agentId="support" threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  ```
+
+### Patch Changes
+
+- Workspace setup steps in `EnvironmentBuildLog` now show how they went, like repository steps: a spinner while running, a check once done, an X when the build failed in that step, and the cached mark when cached. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
+## 74.0.0-alpha.0
+
+### Minor Changes
+
+- Added `GatewayCreditsProvider`, `GatewayCreditsNotice`, `AddGatewayCreditsAction` and `GatewayCreditsRunError` to `@mastra/playground-ui/domains/llm`: one Mastra Gateway out-of-credits notice and "Add credits" action for every host. A host passes the credits its server read from the gateway, with `addCreditsUrl` to link to a page or `onAddCredits` to open its own Add credits flow in place. `withGatewayCreditsNotice(providers, credits)` puts the same notice on the Mastra Gateway in a model picker's providers, and the Factory session's model picker now shows it. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+  **Migration** (a host that passed `SessionHost.slots.gatewayCreditsAction`)
+
+  The slot is removed, and `AddGatewayCreditsAction` now reads its credits from `GatewayCreditsProvider` instead of a `credits` prop. Wrap the session in the provider instead. Pass `addCreditsUrl` to link to a page, or `onAddCredits` to open your own Add credits flow in place.
+
+  ```tsx
+  // Before
+  const host = { ...route, data, slots: { gatewayCreditsAction: <AddGatewayCreditsAction credits={credits} /> } };
+
+  // After
+  import { GatewayCreditsProvider } from '@mastra/playground-ui/domains/llm';
+
+  <SessionHostContext.Provider value={host}>
+    <GatewayCreditsProvider credits={credits && { ...credits, onAddCredits: openAddCreditsDialog }}>
+      {children}
+    </GatewayCreditsProvider>
+  </SessionHostContext.Provider>;
+  ```
+
+- Studio now shows when the Mastra Gateway has no credits left. The model picker warns "No Gateway credits left" with an "Add credits" link, and a chat run the gateway refuses for credits shows "Out of Mastra Gateway credits" with the same link instead of the provider's raw error. Keys that route through your own provider keys are never shown as out of credits. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+### Patch Changes
+
+- Fixed icons and logos in `Avatar.Group` being pushed off-center. They are centered in their circles again; only initials shift into the visible part of overlapping avatars. ([#32838](https://github.com/mastra-ai/mastra/pull/32838))
+
+- Added a **Tools** section to a working phase's settings in the Factory board editor. Turn on **Opens change requests** in a phase, and sessions open pull requests and merge requests only for cards in a phase that has it on (a card that already has a change request, a pull request's own card and a change request in another repository aren't restricted). Under **Exit tool**, **Approved →** picks the outcome an approved call reports or leaves it to the call or the agent (**Call or agent names it**), and **Refused →** picks the outcome a refused call reports or keeps the card in the phase so the agent revises. ([#32714](https://github.com/mastra-ai/mastra/pull/32714))
+
+- Removed the toggles for Factory's retired review tools from the board phase editor. Review phases now end with outcomes, and saving a board keeps the tools its phases grant. ([#32693](https://github.com/mastra-ai/mastra/pull/32693))
+
+- Fixed search boxes on list pages flickering while you type. After each pause, the box briefly showed the previous search, so the last letters (or the whole word) vanished and came back. The box now keeps your text on screen until the search is applied. ([#32845](https://github.com/mastra-ai/mastra/pull/32845))
+
+- In the managed agents thread list, hovering a thread's avatars names every agent in it, such as "Ada, Kit". The row's other marks (Private, From Slack, Scheduled run, Shared by) now name themselves in the same tooltip instead of the browser's. ([#32875](https://github.com/mastra-ai/mastra/pull/32875))
+
+- The Factory board views now work out each board's triage, build, review and closing phases from its phases, since the board catalog no longer sends `flow`. ([#32711](https://github.com/mastra-ai/mastra/pull/32711))
+
+- `EnvironmentBuildLog` takes an optional `focusRepo` that scrolls to that repository's failed or setup step, reading more of the log until it appears. `EnvironmentBuildHistory` takes `openLatest` to open the newest build whatever its status, and `RepositoryList` items take `lastBuildErrorLink` to show a link under a repository's build error. `EnvironmentBuildHistory`'s `renderDetail` is optional again: without it, an opened build shows the error and log lines it already carries. ([#32752](https://github.com/mastra-ai/mastra/pull/32752))
+
+- Added `EnvironmentBuildLog`, a build log viewer built on `LogView`: times count up from the build's start (hover for the full time), per-level toggles that start without DEBUG and are remembered in the browser, step numbers like `8/15` with a lightning icon on steps loaded from cache, copy, and loading more lines as you scroll. A failed build opens at its failed step. Repository steps read as a status, the step number, the repository as a badge (full name on hover) and what the step did (`Cloned into /home/user/widgets`, `Setup pnpm i`), and a failed setup's output ends with its exit code. The workspace setup command reads as `Setup <command>` behind a folder icon. A running step shows a spinner and how long it has taken, lines a step wrote to stderr are marked, and E2B's build phases show by icon. `EnvironmentBuild` gains `failedStep`. `EnvironmentBuildHistory` now takes a `renderDetail(build)` for each expanded row and an optional `label`, shows how long ago each build ran, and keeps a build open when it finishes while you read it. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+  `LogView.List` gains `timeSince` to show times as seconds since a moment, and log lines gain an optional `content` to render instead of the plain message.
+
+  ```tsx
+  import { EnvironmentBuildHistory, EnvironmentBuildLog } from '@mastra/playground-ui/components/EnvironmentBuild';
+
+  <EnvironmentBuildHistory
+    builds={builds}
+    error={historyError}
+    renderDetail={build => (
+      <EnvironmentBuildLog
+        build={build}
+        lines={lines}
+        live={live}
+        caughtUp={caughtUp}
+        error={error}
+        onLoadMore={loadMore}
+      />
+    )}
+  />;
+  ```
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`a962ac1`](https://github.com/mastra-ai/mastra/commit/a962ac14fe245a559f6e9fb38428266641a6457a), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5d7f086`](https://github.com/mastra-ai/mastra/commit/5d7f086ceaece3a21278a6017c0199b037ba3eea), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`a5dec98`](https://github.com/mastra-ai/mastra/commit/a5dec9819db8ed6fa35256c90a038c9828cd3737), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0-alpha.0
+  - @mastra/client-js@1.65.0-alpha.0
+  - @mastra/memory@1.44.0-alpha.0
+  - @mastra/react@1.18.1-alpha.0
+  - @mastra/ai-sdk@1.12.3
+
+## 73.0.0
+
+### Minor Changes
+
+- Added `useChatModelFallback` so every host of the Factory chat shows the model a run actually fell back to and clears it after a saved reselect. Call it in the provider that builds the chat models value, inside `ChatRuntimeContext`, and pass both results into `ChatModelsContext`: ([#32360](https://github.com/mastra-ai/mastra/pull/32360))
+
+  ```tsx
+  import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+  import { useChatModelFallback } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelFallback';
+
+  const { fallbackModelId, select } = useChatModelFallback({
+    selectedPack,
+    activeModelId,
+    pending: pendingSelection !== undefined,
+    select: saveSessionModel,
+  });
+
+  return (
+    <ChatModelsContext.Provider value={{ ...models, activeModelId, selectedPack, fallbackModelId, select }}>
+      {children}
+    </ChatModelsContext.Provider>
+  );
+  ```
+
+  The picker then shows the fallback model, with a swap icon, only while that fallback belongs to the selected pack and no change is pending. `select` saves through your callback and then discards the fallback when the chat runtime provides `clearModelFallback`.
+
+- Removed the "Skips outside authors' pull requests (older rule)" note and its "Let outside authors match" button from Factory board rules. That protection is now an ordinary, editable condition on each rule. The warning on a rule that acts on pull request events now offers "Add: Only people with write access". ([#32142](https://github.com/mastra-ai/mastra/pull/32142))
+
+  If you render these Factory rule components yourself, drop the props that went with the old note:
+
+  - `RuleEditorViewProps.onUngate` and the `canEdit` prop of `RuleNotes`
+  - `FlowRuleLine.skipsOutsiders`
+  - the `'outsiders'` value of `RuleNoteInfo.kind`
+
+- Added the `playground-ui/button-loading` lint rule to the oxlint plugin and its `recommended` preset. It reports a `Spinner` or spinning icon inside a button and points to the button's `loading` prop. ([#32482](https://github.com/mastra-ai/mastra/pull/32482))
+
+  ```tsx
+  // Reported
+  <Button icon={save.isPending ? <Spinner /> : <IconCheck />} disabled={save.isPending}>Save</Button>
+
+  // Use instead
+  <Button icon={<IconCheck />} loading={save.isPending}>Save</Button>
+  ```
+
+  `playground-ui/button-icon-prop` no longer tells you to move a loader to `icon`. `LogView.Refresh` now uses `loading` instead of spinning its own icon.
+
+- The chat's "Save to dataset" and "Save full conversation to dataset" actions no longer fetch. `DatasetSaveProvider` takes what your app loads and does instead of `enabled`, `threadId` and `agentId`: render it only where saving is offered. ([#32307](https://github.com/mastra-ai/mastra/pull/32307))
+
+  - `renderPicker(pick)`: the dataset field of one save dialog, for its pick (`datasetId`, `onDatasetIdChange`): `SaveAsDatasetItemDialog.DatasetPicker` over the datasets you loaded, or `DatasetPickerSkeleton` / `DatasetPickerError` (with `onRetry`) meanwhile. Each dialog keeps its own pick and starts without one, so canceling one save leaves no destination picked in another.
+  - `isListedDataset(datasetId)`: whether your list still has the dataset. Saving waits for a listed pick.
+  - `onSaveItem(datasetId, { input, groundTruth })`: adds the item. The dialog shows the progress, closes once it resolves and toasts a rejection.
+  - `onLoadConversation()`: returns the thread's messages for "Save full conversation to dataset". Leave it out to hide that button.
+
+  ```tsx
+  const datasets = useAllDatasets();
+
+  function DatasetField({ datasetId, onDatasetIdChange }: DatasetSavePick) {
+    const datasets = useAllDatasets();
+    if (datasets.isPending) return <SaveAsDatasetItemDialog.DatasetPickerSkeleton />;
+    if (!datasets.data) return <SaveAsDatasetItemDialog.DatasetPickerError onRetry={() => void datasets.refetch()} />;
+    return (
+      <SaveAsDatasetItemDialog.DatasetPicker
+        datasets={datasets.data}
+        value={datasetId}
+        onValueChange={onDatasetIdChange}
+      />
+    );
+  }
+
+  <DatasetSaveProvider
+    renderPicker={pick => <DatasetField {...pick} />}
+    isListedDataset={datasetId => Boolean(datasets.data?.some(dataset => dataset.id === datasetId))}
+    onSaveItem={async (datasetId, item) => {
+      await addItem.mutateAsync({ datasetId, ...item, requestContext });
+    }}
+    onLoadConversation={async () => (await client.listThreadMessages(threadId, { agentId })).messages}
+  >
+    <Thread />
+  </DatasetSaveProvider>;
+  ```
+
+- Refreshed the status, badge and product colors. Notices keep a soft tint of their tone with neutral text, so the icon carries the color; badges, field errors and product avatars use clearer, more saturated hues in both light and dark mode. ([#32503](https://github.com/mastra-ai/mastra/pull/32503))
+
+  The colors come from the existing color ramps, retuned to match: the orange, cyan, purple and pink ramps shift hue slightly, and a few amber, blue, green and red steps move. Anything that uses those ramp steps directly, such as chart colors and code highlighting, follows the same change.
+
+- `DashboardRenderer` no longer fetches its widgets' data. It now requires a `renderWidget` prop: your app draws each widget with `StatelessWidget` and sends the widget's requests itself, with `useDashboardResults` from `@mastra/react/hooks/dashboards`. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  - `useDashboardRequests`, `useDashboardResults`, `toDashboardResult`, `sendRequest`, `requestKey` and `emptyAnswer` moved to `@mastra/react/hooks/dashboards`.
+  - `useDashboardEnvironment` takes the aggregate gates instead of loading the server's capabilities. Build them with `dashboardGates(capabilities, filters)`, pass `LOADING_DASHBOARD_GATES` while the capabilities load, and pass nothing for a widget without trace or span aggregates (`needsAggregates(plannedQueries(prepared, state))` tells them apart).
+  - `ViewGate` takes the page as `env`, from `useDashboardEnvironment`.
+
+  ```tsx
+  // Before
+  <DashboardRenderer definition={definition} scope="project" onDrilldown={openDrilldown} />;
+
+  // After
+  import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+  import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+  import { useDashboardResults } from '@mastra/react/hooks/dashboards';
+
+  function Widget({ env, ...props }) {
+    const first = planWidget(props.prepared, env, props.state);
+    const discovered = useDashboardResults(first.status === 'ready' ? first.discover : []);
+    const plan = planWidget(props.prepared, env, props.state, discovered.results);
+    const sent = useDashboardResults(plan.status === 'ready' ? plan.requests : []);
+    return (
+      <StatelessWidget
+        {...props}
+        env={env}
+        sessionExpired={<SessionExpired />}
+        discovered={discovered.results}
+        results={sent.results}
+        onRetry={() => {
+          discovered.retry();
+          sent.retry();
+        }}
+      />
+    );
+  }
+
+  type HeldWidgetProps = DashboardWidgetSlotProps & { state: WidgetState; onStateChange: (next: WidgetState) => void };
+
+  // Trace and span aggregates wait on the server's capabilities; a metrics-only widget doesn't load them.
+  function AggregateWidget(props: HeldWidgetProps) {
+    const capabilities = useObservabilityCapabilities();
+    const filters = useMetricsFilters();
+    const gates = capabilities.isLoading ? LOADING_DASHBOARD_GATES : dashboardGates(capabilities.data, filters);
+    return <Widget {...props} env={useDashboardEnvironment(gates)} />;
+  }
+
+  function MetricsWidget(props: HeldWidgetProps) {
+    return <Widget {...props} env={useDashboardEnvironment()} />;
+  }
+
+  function HostWidget(props: DashboardWidgetSlotProps) {
+    const [state, setState] = useState<WidgetState>({});
+    const held = { ...props, state, onStateChange: setState };
+    if (needsAggregates(plannedQueries(props.prepared, state))) return <AggregateWidget {...held} />;
+    return <MetricsWidget {...held} />;
+  }
+
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    onDrilldown={openDrilldown}
+    renderWidget={widget => <HostWidget {...widget} />}
+  />;
+  ```
+
+- The datasets and experiments components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records and passes them in. The component that calls the data hook picks what shows: the part's `…Skeleton` while it loads, its `…Error` when it failed, then the part with the records. Actions (create, save, delete, import, tag, request review) are callbacks that return a promise: the component shows its own pending and failure state. ([#32307](https://github.com/mastra-ai/mastra/pull/32307))
+
+  **Datasets**
+
+  - `DatasetsList` is a compound: `DatasetsList` (takes `datasets`, `sort`, `onSortChange`), `Header`, `Rows` (takes a `summary` slot: `ExperimentsSummary`, `ExperimentsSummarySkeleton` or `ExperimentsSummaryError`), and the footer you pick (`NoMatch`, `NextPage`, `LoadingMore`). Narrow the rows with `filterDatasets` and `filterByExperiments`. `DatasetsPageLayout` places the page's slots and `DatasetsPageError` explains a failed load (with "Try again" when you pass `onRetry`). Wait for every experiment before filtering or counting by experiments, so a dataset whose experiments are on a later page never shows as without experiments. `DatasetsToolbar` takes `filters`, `onFiltersChange`, `tagOptions` and `targetFields`. `CreateDatasetDialog` takes `onCreate`.
+  - The dataset page is `DatasetPageLayout` (`title`, `breadcrumbs`, `headerActions`, `itemPanel`), `DatasetPageError`, `DatasetHeaderActions` and the `DatasetBreadcrumbs` compound. `DatasetItemsView` and `DatasetItemsList` are replaced by the `DatasetItems` compound inside `DatasetItemsLayout` (`List`, `SelectionMenu`, `Toolbar`, `Search`, `OldVersionNotice`, `NewItemMenu`, `Empty`, `ListSkeleton`, `Error`, `NoMatch`, `NextPage`, `LoadingMore`, `LoadMoreError`). When the next page fails, keep the loaded rows and render `DatasetItems.LoadMoreError` (with `onRetry`) under them instead of `Error`. The selection menu's actions (export, create a dataset, copy, delete) act on every checked item, including those the search hides.
+  - `DatasetItemPanel` is a compound (`Item`, `Loading`, `Error`, `NotFound`): render `Error` (with `onRetry`) when the request failed and `NotFound` only when the item is missing. `EditModeContent` is replaced by `DatasetItemEditForm` (`item`, `onSave`, `onDone`). `EditDatasetForm` takes `dataset`, `onSave` and its `Scorers` / `Schemas` parts, each with a skeleton and an error part (`ScorersError`, `SchemasError`, with `onRetry`). `SchemaConfigSection` calls `onChange` with an updater (`schemas => next`), so a workflow schema that loads after the user edited the schemas merges into those edits; it only imports the workflow picked last, and nothing once the user picks another source. The versions and item versions pages have their own layouts.
+  - `DatasetCombobox`, `DatasetVersions`, `DatasetCompareVersionToolbar`, `DatasetCompareVersionsList`, `ScorerSelector`, `DatasetTagsEditor` and `AddItemsToDatasetDialog` take their records, with a `…Skeleton` for the host to render meanwhile and an `…Error` when the load failed (`DatasetCompareVersionToolbarError`, `ScorerSelectorError` and `AddItemsToDatasetDialogError` take `onRetry`). Load every version page for them with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`.
+  - The dialogs take promise actions: `CreateDatasetDialog`, `DeleteDatasetDialog`, `DatasetSchemaDialog`, CSV and JSON import, `AddDatasetItemDialog` (takes the `target` and a `picker` slot) and `SaveAsDatasetItemDialog` (takes a `picker` slot and the `datasetId` to save into, and waits for one before saving). Both offer `DatasetPicker`, `DatasetPickerSkeleton` and `DatasetPickerError` (with `onRetry`, and "Create dataset" when you offer it) for their picker slot, and `DatasetPickerIncomplete` (with `onRetry`) to render under the picker when only some of the datasets loaded. `DatasetPickerIncomplete` and `DatasetPickerLoadError` are also exported on their own, for your own dataset fields. The save-as `DatasetPicker` is controlled (`value`, `onValueChange`, `onCreateDataset`); pass the create dialog as the dialog's `children` instead of `renderCreateDatasetDialog`. Pass the picked dataset as `datasetId` only while your list has it, so a dataset that left the list never receives the item.
+  - The copy dialogs take one action that reports its progress: `DuplicateDatasetDialog` takes `onDuplicate` (instead of `onListItems`, `onCreateDataset` and `onAddItem`), `CreateDatasetFromItemsDialog` takes `onCreate` and `itemCount`, and `AddItemsToDatasetDialog` takes `onAdd`, `itemCount` and a `targetNotice` slot (e.g. `DatasetPickerIncomplete`) for when only some of the datasets loaded. Build each action from your dataset mutations and `copyOfItem`, which keeps the item's expected trajectory, tool mocks and request context in every copy.
+  - `DatasetItemFields` (`Input`, `GroundTruth`, `Trajectory`, `ToolMocks`, `RequestContext`, `Metadata`) are the JSON fields the add, save-as and edit forms share, with the `parse…Field` helpers and `parseFieldErrors` for the API's schema errors. All three forms now show those errors under the field they are about; `SaveAsDatasetItemDialog` used to only toast them. They clear as soon as the item changes, including when `AddDatasetItemDialog` switches the request context or the expected trajectory on or off, or edits its steps.
+  - The JSON import dialog starts over each time it opens, including when the host closes it.
+
+  ```tsx
+  // Before
+  <DatasetsList datasets={datasets} isLoading={isLoading} search={search} experiments={experiments} />;
+
+  // After
+  if (datasets.isPending) return <DatasetsList.Skeleton />;
+  if (datasets.error && !datasets.data) return <DatasetsPageError error={datasets.error} />;
+
+  <DatasetsList datasets={filterDatasets(datasets.data, filters)} sort={sort} onSortChange={onSortChange}>
+    <DatasetsList.Header />
+    <DatasetsList.Rows summary={dataset => <ExperimentsCell dataset={dataset} />} />
+    {datasets.isFetchingNextPage && <DatasetsList.LoadingMore />}
+  </DatasetsList>;
+  ```
+
+  **Data hooks**
+
+  The datasets domain no longer exports data hooks. Call them from `@mastra/react` and pass what they load to the components.
+
+  - `useDatasets`, `useInfiniteDatasets`, `useDataset`, `useDatasetItems`, `useDatasetItem`, `useDatasetMutations` and the `DatasetsOrderBy`, `DatasetItemsOrderBy` and `DatasetTargetFilter` types are no longer re-exported from `@mastra/playground-ui/domains/datasets`. Import them from `@mastra/react/hooks/datasets`.
+  - `useTargetFilterFields(targetType)` is replaced by `targetFilterFields(targetType, { agents, workflows, scorers, processors })`, which builds the same `Target type` and `Target` filter fields from the entities you loaded. Only load the type that is picked.
+  - `targetAgentIds(dataset)` and `agentToolNames(agentIds, agents)` give the tool names to offer as mocks when adding an item to a dataset that targets agents.
+
+  ```tsx
+  // Before
+  import { useDatasets, useTargetFilterFields } from '@mastra/playground-ui/domains/datasets';
+  const targetFields = useTargetFilterFields(filters.targetType);
+
+  // After
+  import { useDatasets } from '@mastra/react/hooks/datasets';
+  import { useAgents } from '@mastra/react/hooks/agents';
+  import { targetFilterFields } from '@mastra/playground-ui/domains/datasets';
+
+  const { data: agents } = useAgents({ queryOptions: { enabled: filters.targetType === 'agent' } });
+  const targetFields = targetFilterFields(filters.targetType, { agents });
+  ```
+
+  **Experiments**
+
+  - `ExperimentsList` is a compound: `ExperimentsList` (takes `experiments`, `showUsage`, `sort`, `onSortChange`, `selection`), `Header`, `Rows`, and the footer you pick (`NoMatch`, `NextPage`, `LoadingMore`). Narrow and order the experiments with `filterExperiments` and `newestFirst`. `Rows` takes `datasetNames`, `targetRegistries`, `onDeleteExperiment`, and `usage` and `review` cell slots: `Usage`, `UsageSkeleton`, `UsageError`, `Review`, `ReviewSkeleton`, `ReviewError`. The `isLoading`, `search`, `statusFilter`, `datasetFilter`, `datasets`, `metricsByExperiment`, `reviewByExperiment` and paging props are gone. `ExperimentsPageLayout` and `ExperimentsPageError` frame the page.
+  - `ExperimentsComparison` is a compound: the root takes `experimentIds`, `experimentsById`, `rows` (from `buildComparisonRows`), `itemPanel` and `tracePanel`; then `Titles`, `Summary` (or `SummarySkeleton`) and `Rows`, whose `side` slot renders `SideCell` (or `SideCellSkeleton`). Render `Skeleton`, `Error` or `Empty` in its place while the comparison loads, fails or is empty. `ComparisonSideCell` takes no `isLoading`. `ComparisonItemPanel` is removed: render a `DatasetItemPanel` in `itemPanel`.
+  - `ExperimentKpis` is a compound: place `Cost`, `RunDuration`, `Tokens` and `AvgScore` cards, or their `…Skeleton`, as each record arrives.
+  - `ExperimentPageLayout` takes `breadcrumbs`, `headerActions` and `children`. `ExperimentBreadcrumbs` takes a loaded `experiment`; render `ExperimentBreadcrumbsSkeleton` otherwise. `ExperimentPageError` and `ExperimentNotFound` explain a failed or missing experiment.
+  - `ExperimentResultsList` is a compound over the columns you compose: build them with `itemIdColumn`, `statusColumn`, `inputColumn`, `outputAndErrorColumns`, `tagsColumn`, `scoresColumn`, `durationColumn`, `costColumn`, `tokensColumn` and `scorerColumns` (each column is `{ key, width, header, cell }`), then render `Header`, `Rows` (`onResultClick`, `featuredResultId`) or `Empty`, and your paging footer (`NextPage`, `LoadingMore`). Render `Error` (with `onRetry`) in the list's place when the first page fails, so a failed load never reads as a run without results. The cost and tokens columns draw `CostCell`/`TokensCell`, or `UsageCellSkeleton` while the usage loads. The `columns: {name,label,size}[]` config, `scoresByItemId`/`scorerIds` and `ExperimentResultsSection` are gone. `ExperimentResultsBulkActions` takes `onRequestReview` and `onAddTag` as promises instead of `isRequestingReview` / `isTagging`, and toasts a rejection.
+  - `ExperimentResultPanel` is a compound each host composes: `Header` with `RequestReview`, `MarkReviewed` and `Actions` (`ExperimentLink`, `TraceButton`, `Nav`), then `Content` (or `FeedbackTabs` around it) with `Metrics` (`Usage` or `UsageSkeleton`, `Details`, `Tags`, `Scores`) and `Payloads`. `ExperimentResultDetail` keeps the score and trace stack and hands its controls (`featuredScoreId`, `onScoreClick`, `showTrace`) to the panel you render as its children. `ExperimentItemPanel` is removed: compose the panel from `useExperimentItemPanel()`. `ExperimentItemPanelProvider` takes no `isLoadingResults` or `hasNextPage`: render the panel's `fallback` instead. A scorer that scored a result twice now shows one row per score: `ItemMetricScore` takes the score's `id`, and `itemMetrics` keys the row by it.
+
+  ```tsx
+  // Before
+  <ExperimentsList experiments={experiments} isLoading={isLoading} search={search} metricsByExperiment={metrics} />;
+
+  // After
+  if (experiments.isPending) return <ExperimentsList.Skeleton showUsage={supportsMetrics} />;
+
+  const shown = filterExperiments(newestFirst(experiments.data), filters, datasetNames);
+  <ExperimentsList experiments={shown} showUsage={supportsMetrics} selection={selection}>
+    <ExperimentsList.Header />
+    <ExperimentsList.Rows
+      datasetNames={datasetNames}
+      usage={experiment => <UsageCells experiment={experiment} />} // `Usage`, `UsageSkeleton` or `UsageError`
+    />
+    {shown.length === 0 && !experiments.hasNextPage && <ExperimentsList.NoMatch />}
+  </ExperimentsList>;
+  ```
+
+  **Expired sessions**
+
+  `DatasetsPageError`, `DatasetPageError`, `DatasetItems.Error`, `ExperimentsPageError`, `ExperimentPageError` and `LoadError` take a `sessionExpired` slot, shown when the request failed with a 401. Pass your way to log in again, e.g. `<SessionExpired />`. Without it, they show the server's reason.
+
+  ```tsx
+  <DatasetsPageError error={datasets.error} sessionExpired={<SessionExpired variant="fill" />} />
+  ```
+
+  **Module paths**
+
+  Each datasets and experiments component now has a module of its own. Imports from `@mastra/playground-ui` are unchanged. If you import a file directly (`@mastra/playground-ui/domains/…`), import from the package instead: `ScorerLabel` left `comparison/comparison-metric-list`, `ComparisonSideTitle` and `ComparisonSideSummary` left `comparison/comparison-side-header`, and the `DatasetItemsSortKey`, `DatasetItemsColumn` and `ExperimentReviewSummary` types left `items/dataset-items-list` and `experiment-row-cells`.
+
+- Removed the data hooks and requests that domain entries passed on from `@mastra/react`. Import them from `@mastra/react` instead: ([#32657](https://github.com/mastra-ai/mastra/pull/32657))
+
+  - `@mastra/playground-ui/domains/memory`: `useMemoryStatus`, `useMemoryThreadMessages`, `useObservationalMemory` and their query keys, from `@mastra/react/hooks/memory`
+  - `@mastra/playground-ui/domains/workflows`: `useWorkflow`, `useWorkflows`, `useWorkflowRun`, `useWorkflowRuns`, `useWorkflowsRunCounts`, `useDeleteWorkflowRun`, `workflowRunQueryKey` and the run list helpers, from `@mastra/react/hooks/workflows`
+  - `@mastra/playground-ui/domains/workspace`: `useWorkspaceDirectory`, `useWorkspaceFileContent`, `useWorkspaceSearch`, from `@mastra/react/hooks/workspace`
+  - `@mastra/playground-ui/domains/auth/services/sso-login`: `makeSSOLoginRequest` and `SSOLoginResponse`, from `@mastra/react/hooks/auth`
+
+  Also removed `fetchAuditEvents` and `MAX_AUDIT_PAGE_SIZE` from `@mastra/playground-ui/domains/factory/card`. To page through a project's audit trail, call `client.getFactory(projectId).auditEvents({ before, limit, actorIds }, { signal })` from `@mastra/client-js`. For its latest events, use `useRecentAuditEvents` from `@mastra/react/hooks/factory`. Neither filters by namespace, action or actor yet: `actorIds` only adds those people's profiles to the page's `actors`.
+
+  ```ts
+  // Before
+  import { useWorkspaceDirectory } from '@mastra/playground-ui/domains/workspace';
+
+  // After
+  import { useWorkspaceDirectory } from '@mastra/react/hooks/workspace';
+  ```
+
+- Added `VideoPlayer` to the design system: a video with play and pause, a scrubber, elapsed and total time, a playback speed button, mute and full screen. It shows a spinner while the video loads or buffers, and an error with a Retry button when it can't load. Focused, it takes Space or K to play and pause, the arrow keys to seek five seconds, M to mute and F for full screen. ([#32525](https://github.com/mastra-ai/mastra/pull/32525))
+
+  ```tsx
+  import { VideoPlayer } from '@mastra/playground-ui/components/VideoPlayer';
+
+  <VideoPlayer src={recordingUrl} aria-label="Session recording" crossOrigin="use-credentials" />;
+  ```
+
+  Pass `VideoPlayer.Marker` children to mark moments on the timeline, such as clicks or errors in a session recording. Hovering a marker shows its label and time, clicking it seeks there, and Shift with the arrow keys jumps between markers.
+
+  ```tsx
+  <VideoPlayer src={recordingUrl} aria-label="Session recording">
+    <VideoPlayer.Marker time={42}>Clicked Deploy</VideoPlayer.Marker>
+    <VideoPlayer.Marker time={95} tone="destructive">
+      Console error
+    </VideoPlayer.Marker>
+  </VideoPlayer>
+  ```
+
+  Also added `formatTimecode` to `@mastra/playground-ui/utils/duration`, which formats a media position as `1:05`, or `1:02:05` from an hour up.
+
+- Added `IconPicker` and `IconTile` so a host can let users give an entity an icon and a color, store it as two slugs (`{ name, color }`), and render any stored value safely, including one this version does not know. ([#32536](https://github.com/mastra-ai/mastra/pull/32536))
+
+  ```tsx
+  import {
+    IconPicker,
+    IconPickerContent,
+    IconPickerGrid,
+    IconPickerHeader,
+    IconPickerColors,
+    IconPickerSearch,
+    IconPickerTrigger,
+    IconTile,
+    parseIconAppearance,
+  } from '@mastra/playground-ui/components/IconPicker';
+
+  const icon = parseIconAppearance(board.icon); // unknown name → undefined, unknown color → neutral
+
+  <IconTile appearance={icon} fallback={<IconKanbanView />} />;
+
+  <IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })} fallback={<IconKanbanView />}>
+    <IconPickerTrigger label="Board icon" />
+    <IconPickerContent>
+      <IconPickerHeader>
+        <IconPickerSearch />
+        <IconPickerColors />
+      </IconPickerHeader>
+      <IconPickerGrid />
+    </IconPickerContent>
+  </IconPicker>;
+  ```
+
+- Made design system components look the same wherever they are placed, without per-call styling. ([#32477](https://github.com/mastra-ai/mastra/pull/32477))
+
+  **Text size**
+
+  - Text placed straight in a `Card` or a table `Cell` now renders at 13px instead of the browser's 16px. This covers numbers, `DiffStat`, `TokenBudget`, and the label of a bare trigger.
+  - `KeyValueList` labels and values are now 13px, the same as `DataKeysAndValues`.
+  - A bare `CollapsibleTrigger` lays its label and chevron out on one line.
+  - A bare `HoverCardTrigger` now has a dotted underline and a help cursor, so it no longer needs styling at each call. A trigger passed through `render` keeps its own look.
+
+  **Layout**
+
+  - `GrainFill` now fills its nearest positioned parent, so `className="absolute inset-0"` is no longer needed.
+  - `Breadcrumb` has a new `flush` prop that lines the first crumb's label up with the content around it:
+
+  ```tsx
+  <Breadcrumb label="Location" flush>
+    <Crumb as="a" to="/acme">
+      Acme
+    </Crumb>
+  </Breadcrumb>
+  ```
+
+  - `InputGroup`, `SearchInput` and `InputNumber` keep their 30px height when stacked in a column, matching `Input`. They used to shrink to 28px.
+  - `MetricsKpiCard` now uses the same 12px padding as other cards.
+  - `Dialog` header, body and footer now use 16px side padding, which lines the title up with the close button.
+  - The `ThinkingLevelPicker` trigger is a 28px square icon button instead of stretching to fill its container.
+  - `EmptyState` accepts a `Spinner` or loader in `statusSlot` without an invalid-HTML warning.
+
+  **Vertical rhythm**
+
+  - `KeyValueList`, `DataKeysAndValues` and `RadioGroup` rows are now all 28px apart, so lists in the same card line up. `KeyValueList` rows used to be 36px apart and `DataKeysAndValues` rows 30px. Link chips in a `KeyValueList` value are now 24px tall so they fit the row.
+  - `TabContent` now starts 12px below the tab list and adds no space after its content. It used to add 8px above and below, so call sites added their own top padding.
+  - `Steps` are tighter: 24px between steps instead of 32px, and 8px between a step's title and its content instead of 12px.
+  - A title now sits 4px above its description in every component: `CardHeader`, `EmptyState`, `Steps` and `PageHeader` used 6 to 8px, while `Field` already used 4px. A `MetricsKpiCard` label sits 4px above its value, like `Stat`.
+  - A `Steps` description now uses the same 12px caption as `CardDescription` and `FieldDescription`.
+  - `CardContent` now stacks its children 16px apart (8px with `density="compact"`), so cards no longer need a `flex flex-col gap-4` wrapper. Set `gap-*` on `CardContent` for a different spacing.
+
+  **New `Item` component**
+
+  `Item` shows one thing in a card or a list (a member, a run, a plan): a name over a one-line note, with media on the left and status or actions on the right. The name and note are 2px apart. `ItemIcon` is a 32px icon square, the same size as `Avatar size="md"`. `ItemGroup` stacks items 12px apart.
+
+  ```tsx
+  <ItemGroup>
+    <Item
+      media={
+        <ItemIcon>
+          <IconRobot />
+        </ItemIcon>
+      }
+      title="support-agent"
+      description="Answered ticket #4821"
+    >
+      <Status presentation={done} />
+    </Item>
+  </ItemGroup>
+  ```
+
+  **New parts and props**
+
+  These replace patterns that call sites used to rebuild by hand with `className`:
+
+  - `CardAction` places a control or a reading at the end of the card title's line. `CardMedia` is a full-bleed band, such as an image or a `GrainFill`, that takes the card's corners. `CardHeader variant="bar"` is a one-row header closed by a hairline.
+  - The new `Stat` component (`Stat.Label`, `Stat.Value`, `Stat.Caption`) shows a reading. Its value uses the same size and tabular digits as `MetricsKpiCard.Value`. Put it in a `CardInset` to give it a tile.
+  - `Slider` takes a `label` and reads its current value out beside it, like `Meter`.
+  - `KeyValueList` items take `mono: true` for identifiers.
+  - `Skeleton` takes a `shape`: `line` (default), `box` or `circle`.
+  - `DialogSection` is a fixed row between a dialog's header, body or footer, such as a search field or a form error, on the dialog's inset.
+
+  ```tsx
+  <Card>
+    <CardHeader>
+      <CardTitle>Recent runs</CardTitle>
+      <CardAction>
+        <Button variant="ghost" size="sm">
+          View all
+        </Button>
+      </CardAction>
+    </CardHeader>
+    <CardContent>
+      <CardInset>
+        <Stat>
+          <Stat.Label>Success rate</Stat.Label>
+          <Stat.Value>98.2%</Stat.Value>
+        </Stat>
+      </CardInset>
+    </CardContent>
+  </Card>
+  ```
+
+  **Surfaces and code**
+
+  - `CodeBlock` and `CodeDiff` now use the same 10px corner as other boxes inside a card.
+  - `CodeDiff` now uses the same syntax colors as `CodeBlock` in both themes.
+  - In `Avatar.Group`, initials are centered in the visible part of each overlapped avatar instead of losing their first letter.
+
+- Factory board components no longer fetch. A host reads the board with `useBoardContent` from `@mastra/react` and passes values, promise callbacks and slots to `BoardContent`. ([#32439](https://github.com/mastra-ai/mastra/pull/32439))
+
+  Before:
+
+  ```tsx
+  import { BoardContent, prefetchBoardContent, useNewBoard } from '@mastra/playground-ui/domains/factory';
+
+  <BoardContent factoryProjectId={id} kind={board.id} definition={board} host={host} />;
+  prefetchBoardContent(queryClient, factory, { board, searchParams });
+  ```
+
+  After:
+
+  ```tsx
+  import {
+    BoardContent,
+    BoardPhaseSetupPanel,
+    boardPhasesRequestFromSearch,
+    useBoardRequest,
+  } from '@mastra/playground-ui/domains/factory';
+  import { prefetchBoardContent, useBoardContent, useNewBoard, usePhaseSetup } from '@mastra/react/hooks/factory';
+
+  const request = useBoardRequest({ factoryProjectId: id, definition: board, viewer: host.viewer });
+  const { phases, chrome, data, actions } = useBoardContent(id, board.id, request, host.viewer?.userId);
+  const setup = usePhaseSetup(id, board.id);
+  const phaseSetup = (phase: InstalledPhaseInfo) => {
+    const values = setup.forPhase(phase);
+    if (setup.intakeRoutes.isPending)
+      return <BoardPhaseSetupPanel.Skeleton definition={board} phase={phase} values={values} />;
+    if (setup.intakeRoutes.isError)
+      return <BoardPhaseSetupPanel.Error definition={board} phase={phase} values={values} />;
+    return (
+      <BoardPhaseSetupPanel
+        definition={board}
+        phase={phase}
+        values={values}
+        intakeRoutes={setup.intakeRoutes.data.intakeRoutes}
+      />
+    );
+  };
+  if (phases.isError) return <BoardContent.Error error={phases.error} onRetry={() => void phases.refetch()} />;
+  if (!data) {
+    return (
+      <BoardContent.Skeleton
+        factoryProjectId={id}
+        definition={board}
+        request={request}
+        host={host}
+        data={chrome}
+        phaseSetup={phaseSetup}
+      />
+    );
+  }
+  return (
+    <BoardContent
+      factoryProjectId={id}
+      definition={board}
+      request={request}
+      host={host}
+      data={data}
+      actions={actions}
+      phaseSetup={phaseSetup}
+    />
+  );
+
+  prefetchBoardContent(queryClient, factory, { board, view: boardPhasesRequestFromSearch(board, searchParams) });
+  ```
+
+  **`@mastra/react/hooks/factory`**
+
+  - New hooks:
+    - `useBoardContent` returns the board's `phases` query, the `chrome` the skeleton shows, the `data` and the `actions`;
+    - `usePhaseSetup(factoryProjectId, board)` returns the project's `intakeRoutes` query and `forPhase(phase)`, the values `BoardPhaseSetupPanel` shows. Its auto-start switch saves the board at once.
+  - Moved from playground-ui: `prefetchBoardContent`, `boardDecisionsQueryOptions`, `useBoardDecisions`, `useItemDecisions`, `useAttentionReasons`, `boardActivityQueryOptions`, `useBoardActivity`, `useNewBoard`.
+  - `useNewBoard`'s `access` is now the intake routes query result: read `access.data?.canEdit`.
+  - `prefetchBoardContent` takes `view` instead of `searchParams`.
+  - The board's reads (catalog, stored board, intake routes, board view, filter options, run state, session activity, card and session reads, decisions) no longer pass the abort signal, and each has a `staleTime`. A read a route loader started finishes even when a loading state unmounts, and the page reuses it instead of sending it again.
+
+  **`@mastra/playground-ui`**
+
+  - `BoardContent`:
+    - takes `request`, `data`, `actions` and `phaseSetup`, plus an optional `intakePlaceholder` slot;
+    - no longer takes `kind`;
+    - gains `BoardContent.Skeleton`, which shows the real toolbar and phase setups while the cards load and stays mounted when they land, and `BoardContent.Error`.
+  - `BoardHost.intake` is `{ fed, unrouted }`. Show pending or failed intake through `intakePlaceholder`.
+  - `useBoardComposer(definition, { createItem, updateItem, transition })` replaces `useBoardComposer(factoryProjectId, definition)`.
+  - `useCardMoves({ boards, kind, items, transition, onFailure? })` replaces `useBoardItems({ factoryProjectId, kind, items })`.
+  - `BoardPhaseSetup` takes `arriving` (a count) and `agents` instead of `factoryId` and `phases`.
+  - New `BoardPhaseSetupPanel` (with `.Skeleton` and `.Error`) composes a phase's setup card from `usePhaseSetup` values. Pass it as `BoardContent`'s `phaseSetup` slot.
+  - `BoardPhaseSetupCard` takes `rules` and `starts` slots, for a host composing its own card.
+  - `StartsToggle` drops `pending` and `failed`. Its `onChange` returns a promise, and the toggle shows saving and failure itself.
+  - `LoadMoreSentinel.onLoadMore` returns a promise and shows the page loading until it settles. It keeps loading page after page while the end of the list stays in view.
+  - `RunQueueIndicator` takes `boards`, and its `queue` prop is required.
+  - `WorkItemCard` and `WorkItemMenuItems` take `boards`; `WorkItemCardRows` and `WorkItemListRow` take `board`.
+  - `BoardColumnHeader` takes a `badge` slot.
+  - `BoardListGroup`'s `count` is a `ReactNode`, with a new `countLabel`.
+  - `BoardStageCards` takes a `placeholder` slot instead of loading and failure props.
+  - New exports: `BoardStageCardsError`, `BoardToolbarSkeleton`, `BoardColumnTaskBadge`, `PhaseArrivalRules`, `phaseArrivals`, `useBoardRequest`, `boardPhasesRequestFromSearch`.
+  - Removed:
+    - `AutoStartSwitch`: use `BoardPhaseSetupPanel` with `usePhaseSetup`;
+    - `BoardPhaseSetupHoverCard`;
+    - `usePhaseArrivals`: use `phaseArrivals`;
+    - `useBoardItems`: use `useCardMoves`;
+    - `boardLoadingStages`.
+
+- Added a shared start for a Factory card's draft, so a host no longer writes its own `CardDraftStart`. `useCardDraftStart(item, { ready, createSession, bindSession? })` from `@mastra/playground-ui/domains/factory/card-session` shows the first prompt at once, calls the host's `createSession`, records the session on the card with the card's branch, and opens the session's thread in place with the prompt handed off to it. A failed start takes the prompt back off the transcript and throws why; the draft keeps owning a session its failed start created. Someone who left the draft while its session started stays where they went. ([#32450](https://github.com/mastra-ai/mastra/pull/32450))
+
+  `useBindCardSession(factoryProjectId)` from `@mastra/react/hooks/factory` records a session on a card as its chat session. Pass it as `bindSession`. Hosts whose `createSession` already records the session on the card omit the value.
+
+  Before:
+
+  ```tsx
+  const bind = useUpdateWorkItemMutation(factoryProjectId);
+  const start: CardDraftStart = {
+    ready: !opening && !bind.isPending,
+    start: async ({ prompt, files }) => {
+      const session = await createSession();
+      await bind.mutateAsync({
+        id: item.id,
+        patch: {
+          sessions: {
+            chat: { sessionId: session.threadId, threadId: session.threadId, branch: itemSessionSpec(item).branch },
+          },
+        },
+      });
+      stashHandoffFiles(session.threadId, files);
+      navigate(threadHref(session.threadId), {
+        replace: true,
+        state: startPromptHandoff(session.threadId, prompt, { modelSelection }),
+      });
+    },
+    ownsSession: sessionId => sessionId === draftId,
+  };
+  ```
+
+  After:
+
+  ```tsx
+  const start = useCardDraftStart(item, {
+    ready: !opening,
+    createSession: async () => {
+      const session = await createSession();
+      return { sessionId: session.threadId, threadId: session.threadId };
+    },
+    bindSession: useBindCardSession(factoryProjectId),
+  });
+
+  <CardDraftView item={item} board={board} start={start} controls={controls} emptyThreadState={<EmptyThreadState />} />;
+  ```
+
+  `createSession(item, created)` gets a `created(session)` callback: call it once the session has an id, before anything that could record it on the card, so a start that fails after that still owns the session. The new types are `CardDraftStartOptions`, `CardDraftSession` and `CardSessionBinding`.
+
+- The Factory card panel now takes values, callbacks and slots instead of query hooks. No card panel component reads from the server or takes a loading or failure flag: the host reads the data, passes the values in, and picks each part's `Skeleton` or error part. A card's moves and decisions come in as `controls`, read with `useCardControls` from `@mastra/react/hooks/factory`. A card's session page reads everything at once with `useCardSessionPanel` from `@mastra/react/hooks/factory`, and `CardSessionFrame` picks the parts from it. ([#32446](https://github.com/mastra-ai/mastra/pull/32446))
+
+  **`CardPanelHost`**
+
+  `useLiveSessions`, `useSourceDescription`, `workspaceSkeleton` and `sessionSubscriptions` are removed, and so is the `CardSourceDescriptionQuery` type. The host keeps `LinkComponent`, `relatedCardHref` and `cardRunState`.
+
+  Before:
+
+  ```tsx
+  const host: CardPanelHost = {
+    LinkComponent,
+    relatedCardHref,
+    useLiveSessions: sessionIds => useLiveSessionsQuery(sessionIds),
+    useSourceDescription: (item, repository) => useSourceDescriptionQuery(item, repository),
+    workspaceSkeleton: <WorkspaceSectionSkeleton />,
+    sessionSubscriptions,
+  };
+  ```
+
+  After:
+
+  ```tsx
+  const host: CardPanelHost = { LinkComponent, relatedCardHref, cardRunState };
+  // Live sessions go to `CardPanelOverview`/`SessionPanelOverview` as `liveSessions`, the source's body as
+  // `description`, the workspace skeleton to `CardPanelOverviewSkeleton`'s `workspace`.
+  ```
+
+  **`SessionCardState` and `NO_SESSION_CARD`**
+
+  They no longer carry `loading`, `failed`, `boardsLoading` and `boardsFailed`. `useSessionCard` from `@mastra/react/hooks/factory` still returns them, for the host to pick parts with.
+
+  Before: `{ item, sessionItems, board, boards, loading, failed, boardsLoading, boardsFailed }`
+
+  After: `{ item, sessionItems, board, boards }`
+
+  **`CardSessionFrame`**
+
+  It takes the card session's values as `panel`, from `useCardSessionPanel` in `@mastra/react/hooks/factory`, and picks the header and side panel parts itself: the stage bar or a note next to the stage, the panel heading or its skeleton, the panel body or its skeleton, and each section's error. The host passes only host values and slots:
+
+  - `panel`: the values from `useCardSessionPanel`.
+  - `workspacePath?`: the open session's workspace. The side panel shows only for a thread that has one.
+  - `stageNote?`: why the stage can't be moved besides the board, for example "Couldn't load the factory". "Board not installed", then "Couldn't load the board", come first.
+  - `liveSessions?`: the sessions out of `relatedSessionIds(item, sessionItems)` the viewer can still open. Hosts that can't tell omit the value, and related cards link to their boards.
+  - `description?: (item, { repository, failed }) => ReactNode`: the card's body, for example read from its source. Without it the panel shows the card's own description.
+  - `draftOverview?: (item, { boards, boardsError }) => ReactNode`: a draft panel body with more of the card, for example its repository. Without it the panel shows `CardDraftOverview`.
+  - `contextMenu?`, `sessionMenu?` and `renderViewer?`, as before.
+
+  Removed: `draft`, `draftOverview` as a node, `sessionCard`, `projectFailed`, `viewerId`, `session`, and the `CardSessionFrameOptions` type. `useCardSessionFrame` and `useCardDraftFrame` are no longer exported.
+
+  Before:
+
+  ```tsx
+  <CardSessionFrame
+    draft={workItemId ? { item: draft.item, board: draft.board } : undefined}
+    sessionCard={sessionCard}
+    workspacePath={workspacePath}
+    projectFailed={project.isLoadingError}
+    viewerId={viewerId}
+    session={{ title, loading, userThread }}
+  />
+  ```
+
+  After:
+
+  ```tsx
+  const panel = useCardSessionPanel(factoryProjectId, { workItemId, sessionId, threadId, viewerId });
+
+  <CardSessionFrame panel={panel} workspacePath={workspacePath} />;
+  ```
+
+  A host that reads the session's own record or its repository passes them to `useCardSessionPanel` as `session` and `subscriptions`. Hosts without these routes omit the value.
+
+  **`CardDraftView`**
+
+  `viewerId` is replaced by `controls?: CardControls`. Without it, the draft offers no actions.
+
+  Before: `<CardDraftView item={item} board={board} start={start} viewerId={viewerId} />`
+
+  After: `<CardDraftView item={item} board={board} start={start} controls={useCardControls(factoryProjectId, viewerId, { runQueue: true })} />`
+
+  **`CardPanelStageBar`, `CardDraftEmptyState` and `CardDraftActions`**
+
+  They take `controls: CardControls` instead of `factoryProjectId` and `currentUserId`, and no longer read the boards, decisions, session activity or run queue. `CardPanelStageBar`'s `repository` and `subscriptions` are now optional. `CardDraftEmptyState` takes `controls: CardControls | undefined` and leaves the actions out without it.
+
+  Before: `<CardPanelStageBar item={item} sessionItems={items} board={board} factoryProjectId={id} currentUserId={viewerId} repository={slug} subscriptions={subscriptions} />`
+
+  After: `<CardPanelStageBar item={item} sessionItems={items} board={board} controls={controls} repository={slug} subscriptions={subscriptions} />`
+
+  **`SessionCardStageBar`** is removed. Pass `panel` to `CardSessionFrame`, or render `CardPanelStageBar`.
+
+  **`SessionSubscriptions`, `SessionRepositoryState`, `ThreadSubscriptionsState` and `useSessionSubscriptions`** are removed from `@mastra/playground-ui`. Read them with `useSessionSubscriptions` from `@mastra/react/hooks/factory` (types `SessionSubscriptionsRead`, `SessionRepositoryRead`, `ThreadSubscriptions`) and pass the values on.
+
+  **`CardPanelOverview`**
+
+  `boardsFailed`, `repositoryFailed` and `pullRequestsFailed` are removed. It takes the card's body as `description`, the related cards' live sessions as `liveSessions`, and the errors as `pullRequestsError` and `boardsError`.
+
+  Before:
+
+  ```tsx
+  <CardPanelOverview
+    item={item}
+    sessionItems={items}
+    boards={boards}
+    boardsFailed={boardsFailed}
+    repository={repository}
+    repositoryFailed={repositoryFailed}
+    subscriptions={subscriptions}
+    pullRequestsFailed={pullRequestsFailed}
+    workspace={workspace}
+  />
+  ```
+
+  After:
+
+  ```tsx
+  <CardPanelOverview
+    item={item}
+    sessionItems={items}
+    boards={boards}
+    repository={repository}
+    subscriptions={subscriptions}
+    description={<CardPanelDescription item={item} source={body} />}
+    liveSessions={liveSessions} // the sessions out of relatedSessionIds(item, items) the viewer can still open
+    pullRequestsError={pullRequestsFailed ? requests => <CardPanelPullRequestsError {...requests} /> : undefined}
+    boardsError={boardsFailed ? <CardPanelBoardsError /> : undefined}
+    workspace={workspace}
+  />
+  ```
+
+  **`CardPanelOverviewSkeleton`**
+
+  `workspace` takes the skeleton to draw instead of a boolean.
+
+  Before: `<CardPanelOverviewSkeleton workspace />`
+
+  After: `<CardPanelOverviewSkeleton workspace={<WorkspaceSectionSkeleton />} />`
+
+  **`CardPanelDescription`**
+
+  It takes the source's body instead of reading it, so `repository` and `repositoryFailed` are replaced by `source` and `note`. It has `CardPanelDescription.Skeleton` and `CardPanelDescription.Error`.
+
+  Before: `<CardPanelDescription item={item} repository={repository} repositoryFailed={failed} />`
+
+  After: `query.isLoading ? <CardPanelDescription.Skeleton /> : <CardPanelDescription item={item} source={query.data?.description} note={failed ? <CardPanelDescription.Error /> : undefined} />`
+
+  **`RelatedCards`** takes `liveSessions`. `relatedSessionIds(item, sessionItems)` names the sessions to check.
+
+  **`CardDescription`**
+
+  `loading` and `failed` are removed. Draw `SourceDescriptionLoading` while the body loads, and pass `note={<CardDescriptionError />}` when it couldn't be read.
+
+  Before: `<CardDescription source={body} own={own} loading={loading} failed={failed} />`
+
+  After: `loading ? <SourceDescriptionLoading /> : <CardDescription source={body} own={own} note={failed ? <CardDescriptionError /> : undefined} />`
+
+  **`PanelSubject`**
+
+  `loading` is removed. Draw `PanelSubject.Skeleton` (also exported as `PanelSubjectSkeleton`) while the title loads.
+
+  Before: `<PanelSubject lead={lead} icon={icon} loading />`
+
+  After: `<PanelSubject.Skeleton lead={lead} icon={icon} />`
+
+  **`SessionPanelSubject` and `SessionPanelSubjectFallback`**
+
+  `SessionPanelSubjectFallback` loses `loading`, and `SessionPanelSubject` no longer draws a skeleton for a loading card. Draw `SessionPanelSubject.Skeleton` instead.
+
+  Before: `<SessionPanelSubject lead={lead} fallback={{ title, loading, userThread }} />`
+
+  After: `loading ? <SessionPanelSubject.Skeleton lead={lead} userThread={userThread} /> : <SessionPanelSubject lead={lead} fallback={{ title, userThread }} />`
+
+  **`SessionPanelOverview`**
+
+  It takes the values it showed from the host, and no longer picks its own skeleton.
+
+  Before: `<SessionPanelOverview workspace={workspace} />`
+
+  After:
+
+  ```tsx
+  loading ? (
+    <SessionPanelOverview.Skeleton workspace={<WorkspaceSectionSkeleton />} />
+  ) : (
+    <SessionPanelOverview
+      workspace={workspace}
+      repository={session.repository}
+      subscriptions={links.subscriptions}
+      description={<CardPanelDescription item={item} source={body} />}
+      liveSessions={liveSessions}
+      cardError={card.failed ? <SessionPanelOverview.CardError /> : undefined}
+      pullRequestsError={pullRequestsFailed ? requests => <CardPanelPullRequestsError {...requests} /> : undefined}
+      boardsError={card.boardsFailed ? <CardPanelBoardsError /> : undefined}
+    />
+  );
+  ```
+
+  **`CardDraftOverview`**
+
+  `boards` and `repository` no longer take an `Error`. It takes `description` and `boardsError`.
+
+  Before: `<CardDraftOverview item={item} boards={catalog.data ?? catalog.error} repository={failure ?? repository} />`
+
+  After: `<CardDraftOverview item={item} boards={catalog.data} repository={repository} description={<CardPanelDescription item={item} source={body} />} boardsError={catalog.error ? <CardPanelBoardsError /> : undefined} />`
+
+  **New:** `CardControls`, `CardControlsData` and `CardControlsActions`, the parts `CardPanelPullRequestsError`, `CardPanelBoardsError`, `SessionPanelCardError`, `CardDescriptionError` and `PanelSubjectSkeleton`, the types `CardSessionFrameProps`, `CardDescriptionRepository`, `CardDraftBoards`, `CardPanelOverviewProps`, `SessionPanelOverviewProps`, `CardPanelPullRequests` and `CardPanelPullRequestsErrorSlot`, and `relatedSessionIds`.
+
+- The shared Factory session now behaves the same on hosts other than standalone Factory: ([#32537](https://github.com/mastra-ai/mastra/pull/32537))
+
+  - **Model and thinking pickers on managed agents.** `ManagedAgentSessionProvider` lists the person's model packs and starts a session on their default pack. A send uses the level the session picked, else the level of the first model in its pack, else the person's default thinking level. The host reads those defaults with `usePersonalModelDefaults` from `@mastra/react/hooks/factory` and passes them as the new optional `personalDefaults` prop; a host that passes none keeps today's session, with no packs and the built-in thinking default. A new session can switch model, pack or thinking level before its first message; the first message and the new thread both carry that pick. A handoff into a new thread starts it on the model the card picked.
+  - **Packs on managed agents.** A managed agent's send carries one model, so the picker says that only the first model in each pack runs there. If the person's model defaults can't be read, including on a later read after they loaded once, the picker and composer show the failure, and a send that depends on them stops instead of running on a guessed or stale model. A thread that picked its own model and thinking level still sends.
+
+  ```tsx
+  import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
+
+  <ManagedAgentSessionProvider personalDefaults={usePersonalModelDefaults()} {...sessionProps} />;
+  ```
+
+  - **Tab title.** `SessionHost` takes an `appTitle` that ends the tab title (`"Notes | Mastra Platform"`), and leaving the session gives the page its previous title back.
+  - **Keyboard shortcuts.** `?` opens the shortcuts dialog wherever `OverlaysProvider` is mounted. Pass `globalSearch` to list the search shortcut, only on hosts that mount global search.
+  - **Session state.** `/settings` no longer prints `Factory: (none)` for a session that has no factory.
+  - **Tailwind 4.3 or later.** The `tailwindcss` peer is now `^4.3.0`. Components use the `scrollbar-thumb-*` and `scrollbar-track-*` utilities that Tailwind added in 4.3.0, and a host on an older Tailwind silently drops those styles.
+  - **Long agent details wrap again.** Provider names, subagents, tools and workflows in the agent list used `overflow-wrap-anywhere`, which isn't a Tailwind class and produced no CSS. They now use `wrap-anywhere`, so long names break instead of overflowing.
+  - **Styling docs.** The README now says when to use `style.css`: only in an app that doesn't run Tailwind. An app with its own Tailwind v4 build imports `components.css` and `sources.css` instead, because loading both duplicates utilities and lets base classes override responsive variants.
+
+- The Factory model components no longer fetch data, and none of them takes a loading, pending or error prop. Your app loads the providers, custom endpoints, gateway credits and model packs and passes them in. The component that calls the data hook picks what shows: the part's `.Skeleton` while it loads, its `.Error` when it failed, then the part with the data. Writes (sign in, save or remove a key, connect Mastra Gateway, save a custom endpoint, save model packs, change the routing) are callbacks that return a promise: the component shows its own pending and failure state. ([#32441](https://github.com/mastra-ai/mastra/pull/32441))
+
+  **Providers**
+
+  - `ProviderList` takes `providers`, `access` and `actions`. `useProviderList()` from `@mastra/react/hooks/factory` returns the providers, `orgKeyAdmin` and the `actions`. Build `access` with `credentialAccess(scope, { authEnabled, orgKeyAdmin })`. Render `ProviderList.Skeleton` while the providers load and `ProviderList.Error` (with `onRetry`) when they fail. `credentialScope` and `auth` are gone.
+  - `gatewayIncluded` is gone. Leave Mastra Gateway out of `providers` and pass `<IncludedGatewayRow />` in the new `includedRows` slot instead. Mastra Gateway's credits warning and billing line are now slots too: `gatewayNotice` (e.g. `<MastraGatewayCreditsNotice credits={credits} />`) and `gatewayBilling` (e.g. `<MastraGatewayBilling credits={credits} />`). Without them the list shows neither the warning nor the balance.
+  - `useCredentialAccess` is replaced by `credentialAccess`, a plain function. `ProviderAuthState` is gone, and `CredentialAccess` has no `actionsDisabled` (use `readOnly`).
+  - `ProviderListWithCustomEndpoints` takes `customProviders` and `customProviderActions`, as well as everything `ProviderList` takes. `useProviderListWithCustomEndpoints()` returns all of them.
+  - `ConnectedProviderRow`, `AddProviderDrawer`, `CustomProviderRow`, `CustomProviderDialog` and `CustomProviderForm` take an `actions` object. `AddApiKeyDialog` takes `onSave` and `orgKeyAdmin`. `CustomProviderForm` reports `onSavingChange(saving)`, so a dialog holding it can refuse to close mid-save. `MastraGatewayCreditsNotice` takes `credits`. `MastraGatewayBilling` takes an optional `credits`.
+
+  ```tsx
+  // Before
+  <ProviderList
+    credentialScope="user"
+    auth={{ authEnabled: true, pending: false }}
+    gatewayIncluded
+    customEndpoints={customEndpoints}
+  />;
+
+  // After
+  import { useProviderList } from '@mastra/react/hooks/factory';
+  import { IncludedGatewayRow, ProviderList, credentialAccess } from '@mastra/playground-ui/domains/factory';
+
+  const list = useProviderList();
+
+  if (list.isPending) return <ProviderList.Skeleton />;
+  if (!list.data) return <ProviderList.Error error={list.error} onRetry={list.retry} />;
+
+  <ProviderList
+    providers={list.data.providers.filter(provider => !provider.connectWithMastraAccount)}
+    access={credentialAccess('user', { authEnabled: true, orgKeyAdmin: list.data.orgKeyAdmin })}
+    actions={list.actions}
+    includedRows={<IncludedGatewayRow />}
+    customEndpoints={customEndpoints}
+  />;
+  ```
+
+  **Model packs and routing**
+
+  - `ModelPackList` no longer takes `saving` or `error`. It shows its own saving state while `onSave` runs, and the message of the error `onSave` rejects with. To word a failure differently, reject with your own `Error`.
+  - `ModelRoutingView` takes the saved `scope` and `onChangeScope(scope) => Promise`, plus a `confirmChange` slot to ask before saving. `loading`, `pending`, `error`, `onPickScope`, `providersSkeleton` and `children` are gone. Render `ModelRoutingView.Skeleton` (with a `providers` slot) while the routing loads, and `ModelRoutingView.Error` when it failed. `ModelRoutingSwitch` no longer takes `pending`.
+  - In the settings host, `models.routing` is now a `ReactNode` slot instead of the view's props object: wrap what you passed in `<ModelRoutingView scope="user" personal={…} factory={…} />`.
+
+  ```tsx
+  // Before
+  <FactorySettingsModels routing={{ personal, factory }} voice={voice} />;
+
+  // After
+  <FactorySettingsModels
+    routing={<ModelRoutingView scope="user" personal={personal} factory={factory} />}
+    voice={voice}
+  />;
+  ```
+
+  ```tsx
+  // Before
+  <ModelPackList
+    packSet={packSet}
+    models={models}
+    readOnly={false}
+    saving={save.isPending}
+    error={save.error?.message}
+    onSave={next => save.mutateAsync(next)}
+  />;
+
+  // After
+  <ModelPackList packSet={packSet} models={models} readOnly={false} onSave={save.mutateAsync} />;
+  ```
+
+  **Data hooks (`@mastra/react`)**
+
+  - New `queryOptions` factories: `customProvidersQueryOptions(web)` and `mastraGatewayCreditsQueryOptions(web)`, beside `providersQueryOptions(web)`. These reads no longer pass the query's abort signal, so a route loader's prefetch is never cancelled under the page that reuses it.
+  - `prefetchProviderSettings(queryClient, web)` prefetches the providers and the custom endpoints together.
+  - `useProviderList()` and `useProviderListWithCustomEndpoints()` return what a provider list shows and does: `isPending`, `error`, `retry` (reads again what failed), `data` (`providers`, `orgKeyAdmin`, and `customProviders` for the second) and the write `actions`.
+  - `useProviderCredentialActions()` and `useCustomProviderActions()` return the writes as promise actions for the components above. Their types are exported as `ProviderCredentialActions` and `CustomProviderActions`, and the list hooks' as `ProviderListState` and `ProviderListWithCustomEndpointsState`.
+  - `useCustomProviderSavePending` is removed. Track a custom endpoint save with `CustomProviderForm`'s `onSavingChange`.
+
+- The Factory session host now takes values and callbacks instead of query hooks. `SessionHostData` carries the records the session shows (`project`, `viewer`, `userSession`, `parkedSessionIds`, `voice`) and the writes it makes (`takeSessionOwnership`, `readPlanFile`, `onWorkspaceRunCompleted`, `onWorkspaceFilesChanged`). The host reads them through its own query cache. A record is absent until the host has it, and the session view never waits on one. Components that read or wrote host data are now pure: ([#32443](https://github.com/mastra-ai/mastra/pull/32443))
+
+  - `SubmitPlanCard` takes the plan file as `file`. `SubmitPlanCardSkeleton` shows while the host reads it.
+  - `AddGatewayCreditsAction` takes `credits`.
+  - `TakeOwnershipDialog` calls `takeSessionOwnership`.
+  - `WorkspaceSection` takes `branchPlaceholder` (for example `<WorkspaceBranchSkeleton />`) instead of `loading`.
+
+  The host provides the components that need its own reads through `SessionHost.slots` (`SubmitPlan`, `gatewayCreditsAction`). It names the open session's workspace with `SessionHost.workspacePath`.
+
+  Before:
+
+  ```tsx
+  const data: SessionHostData = {
+    useProject: () => useProjectQuery(factoryProjectId),
+    useViewer: () => useViewerQuery(),
+    useUserSession: id => useUserSessionQuery(id),
+    useSessionList: () => useSessionListQuery(),
+    useTakeSessionOwnership: () => useTakeOwnershipMutation(),
+    pullRequestSubscriptions: { use: useSubscriptionsQuery, invalidate },
+    // ...writes
+  };
+  ```
+
+  After:
+
+  ```tsx
+  import { usePlanFileReader, useSessionVoice, useWorkspaceRefresh } from '@mastra/react/hooks/factory';
+
+  const { data: project } = useProjectQuery(factoryProjectId);
+  const { data: viewer } = useViewerQuery();
+  const voice = useSessionVoice(factoryProjectId);
+  const readPlanFile = usePlanFileReader(workspacePath);
+  const { onWorkspaceRunCompleted, onWorkspaceFilesChanged } = useWorkspaceRefresh();
+
+  const data = useMemo<SessionHostData>(
+    () => ({ ...writes, project, viewer, voice, readPlanFile, onWorkspaceRunCompleted, onWorkspaceFilesChanged }),
+    [writes, project, viewer, voice, readPlanFile, onWorkspaceRunCompleted, onWorkspaceFilesChanged],
+  );
+  const host = { ...route, data, workspacePath, slots: { SubmitPlan: HostSubmitPlanCard } };
+  ```
+
+  The following are removed: `useThreadSubscriptions`, `useHostSessionRepository`, `useChatModelScope`, `useThreadWorkspacePath`, `useInvalidateWorkspaceChangesOnRunCompletion`, `useRefreshWorkspaceFilesOnToolCalls`, `newChatCatalogTarget`, `SessionList` and `SessionTakeOwnership`. The workspace refresh is now two detectors, `useOnWorkspaceRunCompleted` and `useOnWorkspaceFilesChanged`, that call the host's callbacks. `newChatCatalogTarget` and `useChatModelCatalogRead` now live in `@mastra/react/hooks/factory`.
+
+  **Platform migration** (a host that fills `SessionHostContext` for a managed agent session)
+
+  - Delete the fake `useProject`, `useProjects`, `useProjectSettings`, `useViewer`, `useUserSession`, `useSessionList`, `useSessionRepository`, `pullRequestSubscriptions`, `useTakeSessionOwnership` and `useSessionCard` members.
+  - Pass `viewer` as a value, keeping today's: `{ authEnabled: true, user }` with the user from `useAuth`.
+  - Leave out `project`, `userSession`, `parkedSessionIds`, `takeSessionOwnership`, `readPlanFile`, the workspace callbacks, `workspacePath` and `slots.SubmitPlan`. A managed agent session has none of them.
+  - Keep the "Add credits" action on a gateway out-of-credits error by passing `slots.gatewayCreditsAction`: a component that reads `useMastraGatewayCreditsQuery()` from `@mastra/react/hooks/factory` and renders `<AddGatewayCreditsAction credits={credits} />` once it has them. Without the slot, the error shows no action.
+  - Optionally, add voice with `useSessionVoice` from `@mastra/react/hooks/factory`.
+
+- Added an `icon` slot to `ComboboxChip` and a `maxLines` limit to `ComboboxChips`. ([#32402](https://github.com/mastra-ai/mastra/pull/32402))
+
+  - `icon` shows a logo or avatar before the chip label. Chips without one look the same as before.
+  - `maxLines` (3 by default) folds the chips past that many lines into a "+N more" chip that opens the list. Pass `Infinity` to show every chip. In a very narrow field it shortens to "+N", and the chips field is at least 100px wide, so a narrower column overflows instead of squeezing it.
+
+  ```tsx
+  <ComboboxChips maxLines={2}>
+    <ComboboxChip icon={<ProviderLogo providerId="openai" />}>gpt-5.5</ComboboxChip>
+  </ComboboxChips>
+  ```
+
+- Code Mode tool calls now show each nested tool call as a row with its input, output, status and duration. Studio and Factory update the rows while the program runs; Mastra Code shows them when the call ends. ([#32457](https://github.com/mastra-ai/mastra/pull/32457))
+
+  Any suspended tool that declares a resume schema can now be answered from a form built from that schema, including a tool suspended inside a Code Mode program.
+
+- Added a `Hypnogram` chart to the design system, and redrew the Factory card's Moves graph with it. ([#32552](https://github.com/mastra-ai/mastra/pull/32552))
+
+  **Hypnogram**
+
+  A sleep-chart style timeline: one row per lane, blocks in soft tinted containers, and moves drawn as bands that blend from one lane's colour to the next. Blocks can be solid or hatched, end as a point, carry a live pulse or open marker, and show a break when the host drew them shorter than their real length. Hovering lights up the whole lane and can show a tooltip that follows the cursor. It is built from small parts you compose yourself.
+
+  ```tsx
+  import {
+    Hypnogram,
+    HypnogramLaneLabels,
+    HypnogramPlot,
+    HypnogramAxis,
+    HypnogramLegend,
+    HypnogramLegendItem,
+  } from '@mastra/playground-ui/components/Hypnogram';
+
+  <Hypnogram lanes={lanes} segments={segments} active={active}>
+    <HypnogramLaneLabels>{lane => lane.label}</HypnogramLaneLabels>
+    <HypnogramPlot onScrub={setActive} tooltip={at => formatTime(at)} />
+    <HypnogramAxis ticks={ticks} />
+    <HypnogramLegend>
+      <HypnogramLegendItem fill="hatched">Parked</HypnogramLegendItem>
+    </HypnogramLegend>
+  </Hypnogram>;
+  ```
+
+  **Factory Moves graph**
+
+  - Each phase keeps its own colour, and every move joins the previous block to the next one.
+  - Time spent in a phase where no agent runs is hatched, with a legend explaining it.
+  - A card that finished in Done or Canceled ends on a dot instead of a bar that keeps growing.
+  - A very long wait (for example, days in the backlog) is shortened and marked with a break, so the rest of the history stays readable.
+  - Hovering shows the exact time under the cursor in a tooltip.
+  - The time axis shows clock times, weekdays or dates depending on how long the history is.
+
+- `AgentCMSBlocks` is now a compound component that never loads shared prompts itself. Your app places its parts in an `AgentCMSBlocksLayout`, draws each block, and loads what a shared prompt or the prompt picker needs in components of its own. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  **Why:** each shared prompt loads on its own, any app can host the blocks, and nothing is passed down through several components.
+
+  - `AgentCMSBlocks` takes `items`, `onChange`, `schema` and `readOnly`, and its parts read them. Read-only blocks offer nothing that changes them, so compose the same parts either way.
+  - `AgentCMSBlocks.List` holds the blocks and reorders them by dragging. Draw a text block with `AgentCMSBlocks.Text`. Pass `onCreatePromptBlock` to offer **Save as prompt block**; the dialog stays open with the error when creating fails.
+  - Draw a shared prompt with `AgentCMSBlocks.Ref` once it has loaded, or with `RefSkeleton`, `RefError` or `RefMissing` while it loads, fails or isn't found. A shared prompt that no longer exists can now be removed from the instructions.
+  - `AgentCMSBlocks.AddMenu` adds a block at the end, and shows nothing when the blocks are read-only. Pass your picker as `picker` to offer **Shared prompt**: render `AgentCMSBlocks.Picker`, `PickerSkeleton` or `PickerError` in it. The picker opens on the first page with no search every time, even after a page failed to load.
+  - `AgentCMSRefBlock` and `PromptBlockPickerDialog` are now `AgentCMSBlocks.Ref` and `AgentCMSBlocks.Picker`. Removed `AgentCMSBlock` and `canSaveAsPromptBlock`.
+
+  ```tsx
+  // Before
+  <AgentCMSBlocks items={items} onChange={setItems} canSaveAsPromptBlock />;
+
+  // After
+  import { AgentCMSBlocks, AgentCMSBlocksLayout } from '@mastra/playground-ui/domains/instruction-blocks';
+  import { useStoredPromptBlock, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  function SharedPrompt({ block }) {
+    const { data: promptBlock, isPending } = useStoredPromptBlock({ blockId: block.promptBlockId });
+    const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId: block.promptBlockId });
+
+    if (isPending) return <AgentCMSBlocks.RefSkeleton block={block} />;
+    if (!promptBlock) return <AgentCMSBlocks.RefMissing block={block} />;
+
+    return (
+      <AgentCMSBlocks.Ref
+        block={block}
+        promptBlock={promptBlock}
+        onSaveContent={content => updateStoredPromptBlock.mutate({ content })}
+      />
+    );
+  }
+
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+
+  <AgentCMSBlocks items={items} onChange={setItems}>
+    <AgentCMSBlocksLayout
+      list={
+        <AgentCMSBlocks.List>
+          {items.map(block =>
+            block.type === 'prompt_block_ref' ? (
+              <SharedPrompt key={block.id} block={block} />
+            ) : (
+              <AgentCMSBlocks.Text
+                key={block.id}
+                block={block}
+                onCreatePromptBlock={createStoredPromptBlock.mutateAsync}
+              />
+            ),
+          )}
+        </AgentCMSBlocks.List>
+      }
+      addMenu={<AgentCMSBlocks.AddMenu />}
+    />
+  </AgentCMSBlocks>;
+  ```
+
+- `KNOWLEDGE_TOOLS`, `knowledgeCard` and the `KnowledgeCard` type are no longer exported from `@mastra/playground-ui/domains/chat/tools/badges/knowledge-tool-badge`. That module now exports only `KnowledgeToolBadge` and its `KnowledgeToolBadgeProps` type. Import the other three from `@mastra/playground-ui/domains/chat/knowledge`, which already exported them. ([#32644](https://github.com/mastra-ai/mastra/pull/32644))
+
+  ```ts
+  // Before
+  import { KNOWLEDGE_TOOLS, knowledgeCard } from '@mastra/playground-ui/domains/chat/tools/badges/knowledge-tool-badge';
+
+  // After
+  import { KNOWLEDGE_TOOLS, knowledgeCard } from '@mastra/playground-ui/domains/chat/knowledge';
+  ```
+
+- Added an in-graph timeline card to the Knowledge graph. When you select a timeline page, it opens in place as a card that lists 5 items, with Newer and Older buttons to page through the rest. Each item's links leave from a dot just outside the card at the middle of its row, on the side nearest the page at the other end, and end on a dot of the same colour beside that page. Each row shows its incoming count in orange and its outgoing count in green. Hover a row, or tap it on a touch screen, to bring its lines and their pages forward; a second tap opens the item. A link to an item on another timeline ends on a small tag named for that item. The graph pans just enough to show the whole card. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  Added `useKnowledgeItemLinks({ knowledgeKey, pageId, itemIds })` to `@mastra/react` to read the links of the items a timeline card shows.
+
+- The traces, spans and observability domains no longer define or re-export data hooks. Load their data with the hooks from `@mastra/react/hooks/traces` and `@mastra/react/hooks/observability`, and pass the results to the components. ([#32381](https://github.com/mastra-ai/mastra/pull/32381))
+
+  **Why:** a domain component or hook in `@mastra/playground-ui` should only render what it is given. Keeping every request in `@mastra/react` lets Studio, Platform and the MCP apps load the same records their own way.
+
+  **Request hooks replace the query hooks**
+
+  Each `use…Query` hook is replaced by a `use…Request` hook. It returns the arguments of the `@mastra/react` hook that loads the record.
+
+  | Removed                           | Use instead                                                       |
+  | --------------------------------- | ----------------------------------------------------------------- |
+  | `useTracesListQuery`              | `useTracesListSource(useTracesListRequest(…))`                    |
+  | `useTracesHistogramQuery`         | `useTracesHistogram(useTracesHistogramRequest(…))`                |
+  | `useTracesDiscoveryQuery`         | `useTraceMetadataFilterFields(useTracesDiscoveryRequest(…))`      |
+  | `useTracesFilterSuggestionsQuery` | `useTraceFilterSuggestions(useTracesFilterSuggestionsRequest(…))` |
+  | `useSpansHistogramQuery`          | `useSpansHistogram(useSpansHistogramRequest(…))`                  |
+  | `useTracesUsageQuery`             | `useTraceUsage` from `@mastra/react/hooks/traces`                 |
+  | `useColumnsMenuSupport`           | `useTraceColumnsSupport` from `@mastra/react/hooks/traces`        |
+
+  `useTracesListSource`, `useSpansListSource`, `useTracesCapabilities`, `useOpenTraceUsage`, `useThreadTraceSpans`, `useTraceAsItemData` and `useObservabilityViews` moved to `@mastra/react`. So did the list polling helpers: `mergeHeadRows`, `useListHeadPoll`, `useListAnchor`, `observabilityListQueryOptions` and the `OBSERVABILITY_LIST_*` constants. The re-exports of `useTraces`, `useTraceQuery`, `useTraceSpans`, `useSpanDetail`, `useBranch` and the other `@mastra/react/hooks/traces` hooks are removed. `useDownloadTraceJson` and `useLiveToolCalls` are no longer exported.
+
+  ```tsx
+  // Before
+  import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
+
+  const list = useTracesListQuery({ filters, sort, columns, capabilities });
+
+  // After
+  import { useTracesListSource } from '@mastra/react/hooks/traces';
+  import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
+
+  const list = useTracesListSource(useTracesListRequest({ filters, sort, columns, capabilities }));
+  ```
+
+  **`TracesExplorer` takes `traces`**
+
+  `TracesExplorer` takes the loaded traces as `traces` (the `data` of `useTracesListSource`) instead of `rows`.
+
+  ```tsx
+  // Before
+  <TracesExplorer rows={rows} {...props} />
+
+  // After
+  <TracesExplorer traces={list.data} {...props} />
+  ```
+
+  **Spans filter fields**
+
+  `useSpansFilterBarFields` takes the filter values as `suggestions`, loaded by `useSpanFilterSuggestions` from `@mastra/react/hooks/traces`.
+
+  **Saved views**
+
+  `SavedViewsProvider` no longer takes `source` or `queryKeyScope`. Load the page's views with `useSavedViewRecords` and pass them to `useObservabilitySavedViews` as `store`. `SavedViewsSource`, `SavedViewRecord` and `SavedViewNameTakenError` are now exported from `@mastra/react/hooks/observability`.
+
+  ```tsx
+  // Before
+  <SavedViewsProvider source={source} queryKeyScope={['project', projectId]} canEdit={canEdit}>
+    {page}
+  </SavedViewsProvider>;
+
+  const views = useObservabilitySavedViews({ page: 'traces', searchParams, setSearchParams, columns });
+
+  // After
+  import { useSavedViewRecords } from '@mastra/react/hooks/observability';
+
+  <SavedViewsProvider canEdit={canEdit}>{page}</SavedViewsProvider>;
+
+  const store = useSavedViewRecords({ source, page: 'traces', queryKeyScope: ['project', projectId] });
+  const views = useObservabilitySavedViews({ page: 'traces', store, searchParams, setSearchParams, columns });
+  ```
+
+- Added the `playground-ui/disclosure-chevron` lint rule to the oxlint plugin and its `recommended` preset. It reports a chevron rotated or swapped by hand as its trigger opens, and points to `DisclosureChevron`. ([#32484](https://github.com/mastra-ai/mastra/pull/32484))
+
+  ```tsx
+  // Reported
+  <IconChevronDownMedium className={cn('transition-transform', open && 'rotate-180')} />
+  {expanded ? <IconChevronDownMedium /> : <IconChevronRightMedium />}
+
+  // Use instead
+  <DisclosureChevron />
+  <DisclosureChevron direction="right" />
+  ```
+
+  The trace timeline, build history and tripwire details now use `DisclosureChevron`.
+
+- Added several subscriptions per provider to the Factory model settings. A connected Claude Pro/Max, ChatGPT, GitHub Copilot or SuperGrok provider offers **Add another account** until 10 are connected. From two accounts on, each has its own row, named by its email or by **Rename**, with **Remove account**, and **Sign in again** once its sign-in has expired. A renamed account shows its email under the name. ([#31645](https://github.com/mastra-ai/mastra/pull/31645))
+
+  A provider with a single subscription shows its name and email under the provider, and offers **Rename account** in its menu. The rename dialog says which account it is: "Signed in as work@example.com."
+
+  Signing in to an account already connected shows "work@example.com is already signed in. Its sign-in was renewed, and no account was added." The session transcript shows a notice when a request moves to another subscription.
+
+- The logs, scores, threads and capabilities components no longer fetch data, and none of them takes a loading flag. Your app calls the data hooks from `@mastra/react` and passes what they load in. The component that calls the hook picks what shows: the part's `Skeleton` while it loads, then the part with the records. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  **Logs**
+
+  - `LogsListView` takes no `isLoading`, `isFetchingNextPage`, `hasNextPage` or `setEndOfListElement`. Render `LogsListView.Skeleton` while the first page loads. Pass the paging footer as `footer`: `LogsListView.LoadingMore` while the next page loads, `LogsListView.NextPage` otherwise. Both take `setEndOfListElement` from `useLogs`.
+  - `LogView.List` takes no `isLoading` or `isFetchingNextPage`. Render `LogView.Skeleton` while the first lines load. `onFetchNextPage` returns a promise, as an infinite query's `fetchNextPage` does: the list shows its loading line until the promise settles and asks for no other page meanwhile.
+  - `LogsToolbar` takes `disabled` instead of `isLoading`.
+  - `useLogs` is no longer re-exported from `@mastra/playground-ui/domains/logs`. Import it from `@mastra/react/hooks/logs`.
+
+  ```tsx
+  // Before
+  <LogsListView
+    logs={logs}
+    isLoading={isLoading}
+    isFetchingNextPage={isFetchingNextPage}
+    hasNextPage={hasNextPage}
+    setEndOfListElement={setEndOfListElement}
+    logIdMap={logIdMap}
+    onLogClick={onLogClick}
+  />;
+
+  // After
+  import { useLogs } from '@mastra/react/hooks/logs';
+
+  const logs = useLogs({ filters, orderBy });
+  if (logs.isLoading) return <LogsListView.Skeleton />;
+
+  <LogsListView
+    logs={logs.data ?? []}
+    logIdMap={logIdMap}
+    onLogClick={onLogClick}
+    footer={
+      logs.isFetchingNextPage ? (
+        <LogsListView.LoadingMore setEndOfListElement={logs.setEndOfListElement} />
+      ) : (
+        <LogsListView.NextPage setEndOfListElement={logs.setEndOfListElement} />
+      )
+    }
+  />;
+  ```
+
+  ```tsx
+  // Before
+  <LogView.List
+    logs={lines}
+    logIdMap={logIdMap}
+    isLoading={logs.isLoading}
+    hasNextPage={logs.hasNextPage}
+    isFetchingNextPage={logs.isFetchingNextPage}
+    onFetchNextPage={logs.fetchNextPage}
+  />;
+
+  // After
+  if (logs.isLoading) return <LogView.Skeleton />;
+
+  <LogView.List logs={lines} logIdMap={logIdMap} hasNextPage={logs.hasNextPage} onFetchNextPage={logs.fetchNextPage} />;
+  ```
+
+  **Scores**
+
+  - `TraceScoresTab` and `TraceScoresList`, which loaded a span's scores themselves, are removed. Load a page with `useTraceSpanScores` and render `TraceScoresTabView` or `TraceScoresListView`. They take the loaded `scores`, `onScoreSelect` and `onPageChange` (you keep the page index), and no `isLoading`. Render their `Skeleton` while the scores load and their `Empty` part when there are none.
+  - `SpanScoring` requires `scorers` and takes no `isLoadingScorers`. Render `TracePanel.ScorerPickerSkeleton` while the scorers load and `TracePanel.ScorerPickerError` when they failed.
+  - `useScorers`, `useScorer`, `useScoresByScorerId`, `getScoresRefetchInterval`, `useTraceSpanScores`, `getTraceSpanScoresRefetchInterval` and `useTriggerScorer` are no longer re-exported from `@mastra/playground-ui/domains/scores`. Import them from `@mastra/react/hooks/scores`.
+
+  ```tsx
+  // Before
+  <TraceScoresList traceId={traceId} spanId={spanId} onScoreSelect={openScore} />;
+
+  // After
+  import { useTraceSpanScores } from '@mastra/react/hooks/scores';
+
+  const [page, setPage] = useState(0);
+  const scores = useTraceSpanScores({ traceId, spanId, page });
+  if (scores.isLoading) return <TraceScoresListView.Skeleton />;
+  if (!scores.data) return <TraceScoresListView.Empty />;
+  return <TraceScoresListView scores={scores.data} onScoreSelect={openScore} onPageChange={setPage} />;
+  ```
+
+  **Threads**
+
+  - `useThreadsListSource`, `threadRowId` and `UseThreadsListSourceArgs` moved to `@mastra/react/hooks/traces`.
+  - `useThreadsFilterBarFields` takes the store's `capabilities` and the `entityNames` and `environments` to suggest, instead of loading them.
+
+  ```tsx
+  // Before
+  import { useThreadsFilterBarFields, useThreadsListSource } from '@mastra/playground-ui/domains/threads/hooks';
+
+  const fields = useThreadsFilterBarFields();
+
+  // After
+  import { useThreadsFilterBarFields } from '@mastra/playground-ui/domains/threads/hooks';
+  import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+  import { useEntityNames, useEnvironments, useThreadsListSource } from '@mastra/react/hooks/traces';
+
+  const { data: capabilities } = useObservabilityCapabilities();
+  const { data: entityNames } = useEntityNames();
+  const { data: environments } = useEnvironments();
+  const fields = useThreadsFilterBarFields({ capabilities, entityNames, environments });
+  ```
+
+  **Capabilities**
+
+  `@mastra/playground-ui/domains/capabilities` is removed. Import `useObservabilityCapabilities`, `useTraceQueryAvailable`, `useFeedbackAvailable` and the other capability hooks from `@mastra/react/hooks/capabilities`.
+
+  ```tsx
+  // Before
+  import { useTraceQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
+
+  // After
+  import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
+  ```
+
+- Added the `playground-ui/no-ds-class-override` lint rule. A design system component now takes its look only from its props: at a call site, its `className` may only place it (size, flex or grid placement, margins, position, visibility). New props cover what call sites used to override with classes. ([#32477](https://github.com/mastra-ai/mastra/pull/32477))
+
+  **Why**
+
+  The same component looked different on every page because call sites restyled it with `className`. Holding the look in props keeps every screen consistent and lets the design system change a look in one place.
+
+  **What the rule reports**
+
+  - A colour, type, padding, border, radius, shadow or child-layout class on a design system component.
+  - A parent that restyles what it holds, such as `[&_svg]:text-muted-foreground` or `[&_li]:my-0`. A parent may still lay out its children (`*:min-w-0`, `[&>svg]:size-4`).
+  - `!` on any element, since it beats the component instead of asking it for another look.
+
+  The rule reads class strings in literals, `cn()` calls, ternaries, clsx objects and constants declared in the same file.
+
+  ```tsx
+  // Before
+  <Txt className="truncate text-muted-foreground tabular-nums">{count}</Txt>
+  <MetricsCard className="min-h-0! min-w-0!">…</MetricsCard>
+
+  // After
+  <Txt tone="muted" truncate numeric>{count}</Txt>
+  <MetricsCard fill>…</MetricsCard>
+  ```
+
+  **Lint rules in `recommended`**
+
+  `recommended` now includes `no-ds-class-override` and `spacing-scale`. Apps that spread it into their config will see these errors. Turn either rule off per glob in `overrides` while you move code over.
+
+  `spacing-scale` now also checks written-out lengths. It adds up `px`, `rem` and `--spacing()` steps inside `calc()`, so `p-[12px]` is reported as `p-3`. A length taken from a token, a device inset or a percentage is left alone.
+
+  **New props for text**
+
+  - `Txt`: `truncate`, `lines` (1 to 6), `numeric`, `align`, `wrap` (`pretty`, `balance`, `pre`, `anywhere`, `nowrap`), and `quiet` (`self` or `group`) for text that is muted at rest and full ink on hover.
+  - `Txt` `tone` now also takes `destructive`, `warning`, `success` and `info`.
+  - `TextAndIcon` takes `variant` and `tone`. `Metadata` takes `numeric`, `tone` and `align`. `Code` and `InlineCode` take `size` and `tone`. `MarkdownRenderer` takes `size` and `tone`.
+
+  **New props for icons and loaders**
+
+  - Icons take `tone`, `spin` and `filled`. The `button-loading` rule counts an icon with `spin` as a loader inside a button. `Icon` takes `tone` and a `fill` size.
+  - `Spinner` and `DisclosureChevron` take `tone`.
+  - `Skeleton` takes a `tone` and the `card` and `pill` shapes. `SkeletonText` `line` takes a text role, such as `title` or `caption`; a class string still works.
+  - `PendingIndicator` takes `delayed`.
+
+  **New props for controls**
+
+  - `Button`: `numeric` for a count in the label, `wrap` for a long label, `align`, and `grip` for a drag handle. A button whose label sits inside an element now keeps that label as its name, instead of its tooltip.
+  - `Badge`: `shape`, `dotColor`, `numeric`, `wrap` and `interactive`.
+  - `Input`: `textVariant`, `align`, `font`, and `variant="inline"` for a value edited where it is shown. `Textarea`: `autoGrow` and `align`.
+  - `DropdownMenu`: `multiline`, and the new `DropdownMenu.Search` and `DropdownMenu.Empty` parts for a filterable menu.
+  - `DateTimePicker`'s `DefaultTrigger` takes `preset`, `id` and the field's `aria-*` props, so a form field can use it as its trigger.
+  - `Checkbox`: `size`. `RadioGroup`: `orientation`. `Field`: `fill`, and `variant="option"` for one choice in a filter list.
+  - `Tooltip`: `term` and `focusable`. `Tabs`: `layout`. `TabList`: `instant` and `floating`.
+  - `ComposerToneLabel` now lines up a mode's icon and name by itself, so it needs no layout classes.
+
+  **New props for surfaces and lists**
+
+  - `Card`: `clip`, `fill`, `stretched`, `truncate`, `bleed` and `flush`.
+  - `MetricsCard`: `fill` drops its minimum size, so it fills a grid cell. `stale` dims it while it updates. `KpiCard` draws its value in the same style as `Stat`, with tabular digits.
+  - `Popover`: `padding`, `fill` and `animateSize`. `HoverCard`: `padding`. `ScrollArea`: `frame`, `fill` and `containOverscroll`.
+  - `Message`, `MessageScroller` and `CodeBlock`: `flush`. `MessageScroller` also takes `renderOffscreen`.
+  - `Collapsible`: `inset`, `gap`, `divided`, `nested` and `subgrid`. `Drawer`: `safeArea` and `divided`. `Dialog`: `align`.
+  - `Notice`: `floating`. `ActionRow`: `docked`, `floating` and `align`. `EmptyState`: `framed`. `Header`: `clip` and `layout`. `ChatShell`: `appear`, `headroom` and `composer`.
+  - `Code`: `overflow` and `inset`. `CodeDiff` list: `framed`. `Command` list: `inset`. `ChartTooltip`: `variant`.
+  - `DataList` cells: `align`, `tone`, `numeric` and `interactive`. Rows: `pending`, `highlighted` and `tracks`.
+  - `KeyValueList`: `columns`. `DataKeysAndValues` value: `align`.
+  - `DataPanel`: `flush` and `blocks` on its content, `divided` and `wrap` on its header, `flush` on its metadata, `tone` on a section heading.
+  - `Table` `Cell`: `wrap`. `ThreadList`: `multiline`. `Columns`: `count`. `Steps` step: `number`. `Sidebar` `NavLink`: `revealOnHover`.
+  - `Entity`: `surface` (`raised` or `nested`), `align`, `interactive` and `truncate`.
+  - `Tree`: `variant` on the root, `tone` on an icon, `font` on a label.
+  - `Activity`: `prominent`, `appear`, `clip` and `rows`; `ActivityTrailing` takes `gap` (`text` spaces a status and a duration 8px apart). `HypnogramLegendItem`: `tone`. `Plan`: `align`. `BillingIllustration`: `fade`.
+
+- The Metrics cards no longer fetch data. Your app calls the metrics hooks from `@mastra/react/hooks/metrics` and passes what they load in. Each card is now a frame (title, menu, actions and total) that you render in every state of the request, with its body inside: `XxxCardBodySkeleton` while it loads, `ChartCardError` when it failed, `XxxCardBody` with the data. The frame stays on screen between those states, so an open menu stays open while the card loads. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  **Cards**
+
+  | Card              | Hook from `@mastra/react/hooks/metrics`          | Total, from `domains/metrics/lib/card-totals` |
+  | ----------------- | ------------------------------------------------ | --------------------------------------------- |
+  | `TokenUsageCard`  | `useMetricsActivity`                             | `tokenUsageTotal`                             |
+  | `AgentRunsCard`   | `useMetricsActivity`                             | `agentRunsTotal`                              |
+  | `FailureRateCard` | `useMetricsActivity`                             | `failureRateTotal`                            |
+  | `LatencyCard`     | `useMetricsLatency`                              | `latencyTotal`                                |
+  | `TraceVolumeCard` | `useTraceVolumeMetrics`                          | `traceVolumeTotal`                            |
+  | `UsageCard`       | `useTokenUsageByAgentMetrics` or `useTokenSpend` | `usageTotal`                                  |
+  | `ScoresCard`      | `useMetricsScores`                               | none                                          |
+  - While the request loads, pass `total={<ChartCardTotalSkeleton />}`. When it failed, pass no total.
+  - `AgentRunsCard` no longer switches to the failure rate itself. Hold the view, and render `FailureRateCard` with `titleMenu` set to `AGENT_RUNS_VIEWS` when the user picks it.
+  - Wrap the card in `CardUpdating` with the query's `isPlaceholderData`: the card dims while a new range loads over the old one.
+
+  ```tsx
+  // Before
+  <TokenUsageCard onViewTraces={openTraces} onTimeRangeClick={openRange} />;
+
+  // After
+  import { useMetricsActivity } from '@mastra/react/hooks/metrics';
+  import { CardUpdating } from '@mastra/playground-ui/domains/metrics/components/card-updating';
+  import { ChartCardTotalSkeleton } from '@mastra/playground-ui/domains/metrics/components/chart-card';
+  import { ChartCardError } from '@mastra/playground-ui/domains/metrics/components/chart-card-error';
+  import {
+    TokenUsageCard,
+    TokenUsageCardBody,
+    TokenUsageCardBodySkeleton,
+    type TokenUsageView,
+  } from '@mastra/playground-ui/domains/metrics/components/token-usage-card';
+  import { useMetricsFilters } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics-filters';
+  import { tokenUsageTotal } from '@mastra/playground-ui/domains/metrics/lib/card-totals';
+
+  function TokenUsage() {
+    const [view, setView] = useState<TokenUsageView>('tokens');
+    const activity = useMetricsActivity(useMetricsFilters());
+    return (
+      <CardUpdating updating={activity.isPlaceholderData}>
+        <TokenUsageState activity={activity} view={view} onViewChange={setView} onViewTraces={openTraces} />
+      </CardUpdating>
+    );
+  }
+
+  function TokenUsageState({ activity, ...card }) {
+    if (activity.isPending) {
+      return (
+        <TokenUsageCard {...card} total={<ChartCardTotalSkeleton />}>
+          <TokenUsageCardBodySkeleton view={card.view} />
+        </TokenUsageCard>
+      );
+    }
+    if (activity.isError) {
+      return (
+        <TokenUsageCard {...card}>
+          <ChartCardError />
+        </TokenUsageCard>
+      );
+    }
+    return (
+      <TokenUsageCard {...card} total={tokenUsageTotal(activity.data, card.view)}>
+        <TokenUsageCardBody activity={activity.data} view={card.view} onTimeRangeClick={openRange} />
+      </TokenUsageCard>
+    );
+  }
+  ```
+
+  **Breakdown and distinct ids**
+
+  - `BreakdownCard` is removed. Render `BreakdownFrame` (title and tab menu) with `BreakdownTable`, `BreakdownTableSkeleton`, `ChartCardError` or `BreakdownUnsupportedFilter` inside. Load the open tab with `useMetricsBreakdownSpans`, `useMetricsBreakdownTraces` or `useMetricsBreakdownModels`, built from `breakdownSpansRequests`, `breakdownTracesRequests` and `breakdownModelsRequests`. Keep the table's sort and page with `useBreakdownTableState`.
+  - `DistinctIdsCard` takes the loaded `totals` and `series`. Load them with `useMetricsDistinctIds(distinctIdsRequests(scope))`, where `scope` comes from `traceAggregateGate(capabilities, filters)`. Render `DistinctIdsCardSkeleton` while the totals load and `DistinctIdsCardError` when they failed.
+
+  **Hooks and helpers**
+
+  - `useMetricsActivity`, `useMetricsLatency`, `useMetricsScores`, `useTokenSpend`, `useMetricsUsageTotals` and `AggregateLimiterProvider` moved to `@mastra/react/hooks/metrics`. The other `@mastra/react` metrics hooks are no longer re-exported from `@mastra/playground-ui/domains/metrics/hooks`.
+  - `useMetricsLayout` is replaced by `metricsLayout(capabilities)`, and the trace retention for the date picker by `traceRetentionMinDate(capabilities)`. Both live in `domains/metrics/lib/aggregate-gates`, and you load the capabilities with `useObservabilityCapabilities` from `@mastra/react/hooks/capabilities`.
+  - `MetricsTimeRangeChip` takes the earliest day a custom range may start on as `minDate`.
+
+  ```tsx
+  // Before
+  <MetricsTimeRangeChip />;
+
+  // After
+  const { data: capabilities } = useObservabilityCapabilities();
+  <MetricsTimeRangeChip minDate={traceRetentionMinDate(capabilities)} />;
+  ```
+
+- Added a slot for your own controls next to each column header in dashboard tables, for example a column settings button in a widget editor's table preview. Nothing changes when you don't use it. ([#32712](https://github.com/mastra-ai/mastra/pull/32712))
+
+  **Table widgets:** pass `columnActions` to `StatelessWidget` (or a widget kind's component). It is called with each column's id; return `undefined` to leave a column without a control. Other widget kinds ignore it.
+
+  ```tsx
+  <StatelessWidget
+    {...widgetProps}
+    columnActions={columnId => (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={`${labels[columnId]} settings`}
+        onClick={() => openSettings(columnId)}
+      >
+        <IconSettingsSliderHor />
+      </Button>
+    )}
+  />
+  ```
+
+  **MetricsTable:** each column takes `headerActions`. The control sits after the header label, or before it in an `end`-aligned column so the label stays lined up with the numbers below. Clicking it never sorts the column, and a small icon button keeps the header row's height. Give the control an accessible name that names its column.
+
+- The traces, spans, threads and observability components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records and passes them in. The component that calls the data hook picks what shows: the part's `…Skeleton` while it loads, its `…Error` when it failed, then the part with the records. This lets any app feed these components from its own transport. ([#32272](https://github.com/mastra-ai/mastra/pull/32272))
+
+  The data hooks in each domain's `hooks` folder return `isLoading` and `error` next to `data`. A missing `data` no longer means "still loading": `useTracesHistogramQuery`, `useSpansHistogramQuery`, `useTracesDiscoveryQuery`, `useColumnsMenuSupport` and the new `useTracesCapabilities` return `{ data, isLoading }`, and `useTracesListQuery` adds `isLoading`. `useTracesCapabilities` keeps the capabilities the server reported when a refresh fails. When the server refuses the request (a 4xx, such as a server older than the endpoint), it falls back to `LEGACY_OBSERVABILITY_CAPABILITIES`, so its traces still list. Any other failure falls back to `ASSUMED_OBSERVABILITY_CAPABILITIES`. While a new filter loads over the same window, `useTracesHistogramQuery` and `useSpansHistogramQuery` keep the previous counts and report `isUpdating`: wrap the chart in `TracesExplorer.HistogramUpdating` (or `SpansExplorer.HistogramUpdating`) to dim it. A new window reports `isLoading` until its own counts arrive, instead of drawing the previous counts on its axis.
+
+  **Lists and explorers**
+
+  - `TracesExplorer` takes the capabilities response itself as `capabilities` (render `TracesPageSkeleton` until it arrives), `rows` instead of `traces`, and `metricsSupport={{ supported }}`. `TracesExplorer.Body` takes a `fallback` (such as `TracesExplorer.ListError`) and the list slot as children. `TracesExplorer.List` is composed from parts that read the explorer's state: `ListHeader` (sort and column filters), `ListEmpty`, `ListRows` (takes `usage` and `errorDetails`), then your paging footer as a child. `TracesExplorer.Histogram` takes `data` only. New parts: `Skeleton`, `ListSkeleton`, `ListError` (with an optional `onRetry`), `LoadMore`, `LoadingMore`, `HistogramSkeleton`, `HistogramError` and `HistogramUpdating`.
+  - `TracesExplorer.Panel` is a compound you build from `PanelFrame`, `PanelNavigation`, `OpenFullThreadButton`, `DatasetButton` and `ScoreDrawer`. `useTracesExplorerPanel()` returns the thread drawer and dataset dialog state for your own parts.
+  - `SpansExplorerBody` is replaced by the `SpansExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, `Histogram`, and `List` composed from `ListHeader`, `ListEmpty` and `ListRows`, plus their skeleton and error parts). `SpansFilterBar` takes `fields` from `useSpansFilterBarFields`, and `timeRangeDisabled` to hold the time range while the first page loads.
+  - `ThreadsExplorerBody` is replaced by the `ThreadsExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, and `List` composed from `ListHeader`, `ListEmpty` and `ListRows`, plus `ListSkeleton`, `ListError`, `LoadMore` and `LoadingMore`). Load the threads with `useThreadsListSource` for `useThreadsListRequest(…).query`, and show the open thread in your own drawer. `ThreadsFilterBar` takes `fields` from `useThreadsFilterBarFields`, and `timeRangeDisabled` instead of `disabled`.
+  - `ColumnsMenu` takes `support` from `useColumnsMenuSupport`; render `ColumnsMenuSkeleton` until it resolves. `TraceColumnsMenu` is a compound over the whole selection (`value`, `onChange`) built from `Standard`, `Usage`, `Custom`, `Metadata`, `Reset` and a `MetadataDialog` slot, instead of six callbacks.
+  - When the next page fails, keep the loaded rows: render `TracesExplorer.LoadMoreError` (or `SpansExplorer.LoadMoreError`, `ThreadsExplorer.LoadMoreError`, `TracesList.LoadMoreError`) under them, with `onRetry` asking for the page again, instead of `ListError`. `useTracesListQuery` returns `isFetchNextPageError` to tell the two apart.
+  - `TracesListView` is replaced by the `TracesList` compound. A column is defined once as `{ key, width, header, cell }`, and the header and the rows both read the same list: build it with `traceListColumns(preferences)`, `spanListColumns` or `threadListColumns`, and add or replace columns in the array. The root takes `rows`, `columns` and `listId`; `TracesList.Header` takes the sort and the custom-column filter; `TracesList.Rows` takes `onRowClick`, `isFeatured`, `usage` and `errorDetails`; `TracesList.Empty` takes its `message`; `Skeleton` (with an optional `header`, e.g. the explorer's sortable one), `LoadMore` and `LoadingMore` complete it. The `outcomeColumn`, `resource`, `isBranchesMode`, `featuredSpanId` and `recentlyAddedKeys` props are gone, as are `buildTraceListColumns` and `buildTraceListColumnKeys`.
+
+  ```tsx
+  // Before
+  <TracesExplorer capabilities={{ data, isLoading }} traces={traces} discovery={discovery} {...state}>
+    <TracesExplorer.Body toolbar={toolbar} chart={<TracesExplorer.Histogram data={histogram} />}>
+      <TracesExplorer.List usage={usage} />
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+
+  // After: the page calls the data hooks and picks each state
+  const capabilities = useTracesCapabilities();
+  const list = useTracesListQuery({ filters, sort, columns, capabilities: capabilities.data });
+  if (capabilities.isLoading) return <TracesPageSkeleton />;
+
+  const tracesList = (
+    <TracesExplorer.List>
+      <TracesExplorer.ListHeader />
+      <TracesExplorer.ListEmpty />
+      <TracesExplorer.ListRows usage={usage} />
+      {footer}
+    </TracesExplorer.List>
+  );
+
+  <TracesExplorer capabilities={capabilities.data} rows={list.rows} {...state}>
+    <TracesExplorer.Body
+      toolbar={toolbar}
+      chart={<TracesChart />}
+      fallback={list.error && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />}
+    >
+      {list.isLoading ? <TracesExplorer.ListSkeleton /> : tracesList}
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+
+  // The chart calls its own data hook, so it picks its own state
+  function TracesChart() {
+    const { data, isLoading, isUpdating, error } = useTracesHistogramQuery({ filters, capabilities });
+    if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+    if (error) return <TracesExplorer.HistogramError />;
+    if (!data) return null;
+    const chart = <TracesExplorer.Histogram data={data} />;
+    if (isUpdating) return <TracesExplorer.HistogramUpdating>{chart}</TracesExplorer.HistogramUpdating>;
+    return chart;
+  }
+  ```
+
+  **Trace, span and thread details**
+
+  - `TracePanel` takes no `isLoading`. Render `SummarySkeleton`, `SideSkeleton`, `SpansSkeleton` (or the new `SpansError`) and `MessagesSkeleton` (or `MessagesError`) in its slots instead. `TracePanel.DownloadButton` takes `onDownload`, which returns a promise. `TracePanel.ScoreDialog` frames a `TracePanel.ScorerPicker` (or `ScorerPickerSkeleton`, or `ScorerPickerError`).
+  - `TracePanel.Side` takes its views as children: `<TracePanel.SideView value="messages">` (or `feedback`, `scores`, with an optional `count`) around the view's content, in the order the tabs should show. The `messages`, `feedback`, `feedbackCount`, `scores` and `scoresCount` props are gone.
+  - `SpanDataPanel` takes a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`. Render the same part in each state (`<TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />}>` while loading) so the column and its open tab stay mounted.
+  - `SpanDataPanel` takes its tabs as children: `<SpanDataPanel.Tab value="details">` (or `input`, `output`, `feedback`, with an optional `count`) around the tab's content, in the order they should show. The `details`, `input`, `output`, `feedback` and `feedbackCount` props are gone. `TracePanel.SpanDetail` and `ThreadTrace.SpanDetail` are a `SpanDataPanel` on the selected span, with its name and close button, and take the same tabs as children plus `span`, `fallback` and `className`. `SpanDataPanelView` is removed: compose the parts instead.
+
+  ```tsx
+  <TracePanel.SpanDetail span={record} fallback={<SpanRecordState />}>
+    <SpanDataPanel.Tab value="details">
+      <SpanDataPanel.Details />
+    </SpanDataPanel.Tab>
+    <SpanDataPanel.Tab value="output">
+      <SpanDataPanel.Output traceSpans={trace.spans} />
+    </SpanDataPanel.Tab>
+    <SpanDataPanel.Tab value="feedback" count={feedback.pagination.total}>
+      <SpanFeedback />
+    </SpanDataPanel.Tab>
+  </TracePanel.SpanDetail>
+  ```
+
+  - `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton`, `TurnMessagesError` and `OlderTurnsError` (put it before the rows when an older page failed; its "Try again" calls `onRetry`). `ThreadTrace.SpanDetail` takes a `fallback`.
+  - `TracePanel.Spans`, `ThreadTrace.Spans` and `useExpandedSpanIds` keep the rows the reader collapsed when the spans refresh or more arrive; spans that arrive later start open. A new search in `TracePanel.Spans` opens every row again, so a match is never hidden under a collapsed one.
+  - `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.
+  - `FeedbackThread` is a compound. The root lays out its parts, and `FeedbackThread.Composer` holds the draft and takes `onSubmit` (a promise; text typed while a comment sends is kept). Under the composer, put `FeedbackThread.ListSkeleton` while the page loads, `FeedbackThread.ListError` (with `onRetry`) when it failed, then `FeedbackThread.Items` (`items`, `onDelete`, `onMarkReviewed`) and a `TablePagination` from `@mastra/playground-ui/components/Table` (`page`, `hasMore`, `onPageChange`). Each row tracks its own review and deletion, and says on the row when marking it reviewed failed. The composer and its draft stay mounted whichever list part shows, so key the thread by the trace or span it is about. `FeedbackThread.List`, `FeedbackThreadSkeleton` and `FeedbackThreadError` are removed.
+
+  **Observability pages**
+
+  - `ObservabilityPageLayout` takes `breadcrumbs` as a node and a `viewSwitch` slot: a `TracesSpansSwitch`, a `TracesSpansSwitchSkeleton`, or nothing.
+  - `ObservabilityCapabilityGate` takes no `isLoading`. Render `ObservabilityCapabilityGateSkeleton` while the capabilities load, and the new `ObservabilityCapabilityGateError` (with `onRetry`) when the request fails. Read that failure (`error`, `refetch`) from `useObservabilityCapabilities`: `useTracesCapabilities` never reports it, since it falls back to legacy capabilities.
+  - `ObservabilityHistogram` takes the loaded `buckets`, with `ObservabilityHistogramSkeleton` and `ObservabilityHistogramError`. `ObservabilityListBody` takes a `fallback`.
+  - `ObservabilitySavedViews` takes `views` from `useObservabilitySavedViews`. `TraceDatasetItemDialog` takes no `isLoading`: open it once its trace has loaded.
+
+  **Removed**
+
+  `TraceSpanPanel`, `TraceSpanPanelView`, `TraceAsItemDialog` and `useOpenTraceQuery` are removed (use `useOpenTraceUsage` for the open trace's usage). Studio's own compositions, which loaded data through the Mastra client, now live in Studio: `TraceThreadPanel`, `ThreadViewByTrace`, `TraceFeedbackTab`, `SpanFeedbackTab`, `SpanDetailPanel` and the live tool-call parts. Compose the parts above with your own data instead.
+
+- Added shared-history conversation branching to Studio. Each message now carries a "Branch from here" action that forks the conversation at that point into a new thread sharing history up to the fork; both the source and branch views render an inline marker at the fork point with links between parent and branch, and the memory sidebar lists a thread's branches with links to each (the first 100, with a note when there are more). ([#24498](https://github.com/mastra-ai/mastra/pull/24498))
+
+  `@mastra/react` exports `useThreadBranches`, `useBranchThread` and the `ThreadBranchesInfo` type for listing a thread's branches and fetching a branch's message history, and `@mastra/playground-ui` exports the branch action and fork marker components plus `messageFooter`/`afterMessage` slots on the chat thread for rendering per-message controls.
+
+- Added `KpiCard`, one card for every headline figure: a muted label with an optional icon, the value, and an optional change badge whose tooltip names the comparison and the previous value. Loading, no data and error keep the card's size, so a row of cards no longer shifts as figures arrive. `MetricsCardGroup` now lays out six cards as three and three instead of five and one. ([#32545](https://github.com/mastra-ai/mastra/pull/32545))
+
+  ```tsx
+  import { KpiCard, KpiCardChange } from '@mastra/playground-ui/components/KpiCard';
+
+  <KpiCard
+    label="Agent runs"
+    icon={<IconRobot />}
+    value="12.4K"
+    change={<KpiCardChange changePct={18.2} previous="10.5K" comparison="vs previous 7d" />}
+  />
+  <KpiCard label="Requests" icon={<IconSignalTower />} isLoading />
+  ```
+
+  The cards no longer show a bottom line ("estimated", "vs 10.5K"): the previous value is in the change badge's tooltip. The KPI widget's `detail` option is still accepted but no longer shown.
+
+  | Removed                                                         | Use instead                                                      |
+  | --------------------------------------------------------------- | ---------------------------------------------------------------- |
+  | `MetricsKpiCard` and its parts, `MetricsCard.Kpi`               | `KpiCard`                                                        |
+  | `MetricsKpiCard.Change` (`prevValue`)                           | `KpiCardChange` (`previous`), passed as `<KpiCard change={…} />` |
+  | `MetricsKpiCard.Loading`, `KpiCardSkeleton`                     | `<KpiCard isLoading />`                                          |
+  | `MetricsKpiCard.NoData`, `MetricsKpiCard.Error`, `KpiCardError` | `<KpiCard />` (no `value`), `<KpiCard error />`                  |
+  | `KpiCard` from `@mastra/playground-ui/domains/metrics`          | `KpiCard` from `@mastra/playground-ui/components/KpiCard`        |
+  | `MetricsFlexGrid`                                               | `MetricsCardGroup`                                               |
+  | `ExperimentKpis.RunDuration`'s `avgItemDurationMs`              | (removed)                                                        |
+
+- `@mastra/playground-ui/oxlint` now exports `recommended` as a whole oxlint config with every design-system rule on, so apps no longer hand-pick rules and drift apart. It loads the plugin itself and turns the rules off in tests. In stories, the typography, copy, page width and icon size rules are off. Your config lists only its opt-outs. ([#32672](https://github.com/mastra-ai/mastra/pull/32672))
+
+  Before:
+
+  ```ts
+  import { copyRuleExclusions, pageRules, recommended } from '@mastra/playground-ui/oxlint';
+  import { defineConfig } from 'oxlint';
+
+  export default defineConfig({
+    jsPlugins: ['@mastra/playground-ui/oxlint'],
+    rules: { ...recommended },
+    overrides: [copyRuleExclusions, { files: ['src/pages/**'], rules: pageRules }],
+  });
+  ```
+
+  After:
+
+  ```ts
+  import { recommended } from '@mastra/playground-ui/oxlint';
+  import { defineConfig } from 'oxlint';
+
+  export default defineConfig({
+    extends: [recommended],
+    overrides: [{ files: ['src/legacy/**'], rules: { 'playground-ui/text-role': 'off' } }],
+  });
+  ```
+
+  `copyRules`, `pageRules`, `spacingRules` and `copyRuleExclusions` are removed.
+
+- Every list pages with `TablePagination` (`Table.Pagination`), passed as the `footer` of its `Table` or `DataList`, which places it 16px under the list. It hides itself on a single page. Without a total, pass `hasMore` instead of `pageCount`: the pages run to the current one, plus the next. `numbers={false}` and `align="start"` are for short lists in a panel. ([#32543](https://github.com/mastra-ai/mastra/pull/32543))
+
+  ```tsx
+  <DataList columns={columns} footer={<TablePagination page={page} hasMore={hasMore} onPageChange={setPage} />}>
+    {rows}
+  </DataList>
+  ```
+
+  `DataList.Pagination`, `FeedbackThread.Pagination` and `FeedbackThreadPaginationProps` are removed: render `TablePagination` instead (after `FeedbackThread.Items` in a feedback thread). `PromptsList` takes `page`, `pageCount` and `onPageChange` in place of `currentPage`, `hasMore`, `onNextPage` and `onPrevPage`.
+
+- Every project now files new items by its intake order. The older `route-list` evaluator, which filed an item no intake rule took on the default board's first phase, is removed, and `FACTORY_INTAKE_EVALUATOR` is no longer read (Factory logs a warning when it is set). ([#32697](https://github.com/mastra-ai/mastra/pull/32697))
+
+  **What changes on upgrade:** a project that was still on `route-list` now leaves an item no rule takes Not routed instead of filing it on the default board. Before upgrading, check each such project with `GET /web/factory/projects/:id/intake-order` and its rules, and keep a catch-all rule (such as `Everything else goes to Work › Intake`) where unmatched items should still get a card. Not routed items show in the decision log, where Route again files them once a rule takes them.
+
+  **API:** `GET .../intake-order` no longer returns `evaluator`, `evaluatorSource`, `projectEvaluator` or `comparison`, and `PUT .../intake-order` requires `boardKeys` and refuses the `evaluator` field with `invalid_intake_route` (422). Dry-run and test responses no longer carry `evaluator`. Recorded intake decisions keep their `evaluator` so older `route-list` decisions still read.
+
+  **Studio:** the routing page drops the route-list notices, comparison line and the `routeList` prop.
+
+- Added factory renaming support to `ManageFactorySection`. ([#32585](https://github.com/mastra-ai/mastra/pull/32585))
+
+  Hosts can pass an optional `rename` control on `SettingsManagedFactory` to render a "Factory name" row under the "General" settings subsection.
+
+  ```tsx
+  const factory: SettingsManagedFactory = {
+    status: 'success',
+    name: 'Platform Core',
+    rename: {
+      onRename: async name => {
+        await renameFactory(name);
+      },
+      pending: isRenaming,
+      error: renameError,
+    },
+  };
+  ```
+
+- The prompt block editor in `@mastra/playground-ui/domains/prompt-blocks` is now a compound component, `PromptBlockEdit`, that never loads or saves anything itself. Your app loads the prompt block with the hooks in `@mastra/react/hooks/prompt-blocks`, places the parts in a `PromptBlockEditLayout`, and passes the callbacks that save. Each action stays busy until its callback settles, and shows a toast if it fails. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  **Why:** the editor can now run in any app, each slot loads on its own, and nothing is passed down through several components.
+
+  - `PromptBlockEdit` holds the form, filled from `source`: the prompt block or the version to edit. A refetch of the same one refreshes the fields nobody changed and keeps what was typed. The variables and the display conditions are kept or refreshed whole, never merged with the refetched ones. Leave `source` out to create a prompt block.
+  - `Details`, `Variables` and `Content` edit the form. `UsedBy` lists the agents that use the prompt block.
+  - `SaveActions` (`onSaveDraft`, `onPublish`), `CreateAction` (`onCreate`) and `PreviousVersionNotice` (`onViewLatest`, `onPublish`) send it. Pass the prompt block's own `hasDraft` to `SaveActions`, so Publish is offered with nothing changed.
+  - `DetailsSkeleton`, `VariablesSkeleton`, `ContentSkeleton`, `SaveActionsSkeleton`, `UsedBySkeleton`, `UsedByError` and `VersionError` cover loading and failures.
+  - Removed `PromptBlockEditContent` (and `PromptBlockEditContentProps`), `PromptBlockCreateContent`, `PromptBlockEditSidebar`, `PromptBlockEditMain`, `PromptBlockVariablesEditor` and `usePromptBlockEditForm`: compose `PromptBlockEdit` instead.
+  - `DeletePromptBlockAction` takes `onDelete` instead of `blockId`.
+  - `PromptBlockVersionCombobox` takes the loaded `versions` instead of `blockId`. Render `PromptBlockVersionComboboxSkeleton` or `PromptBlockVersionComboboxError` while they load or if they fail.
+  - `PromptsList` drops `isLoading`: render `PromptsListSkeleton` while the list loads.
+
+  `agentsUsingPromptBlock` works out which agents use a prompt block.
+
+  To edit a prompt block:
+
+  ```tsx
+  // Before
+  <PromptBlockEditContent
+    block={block}
+    blockId={blockId}
+    selectedVersionId={versionId}
+    hasDraft={hasDraft}
+    latestVersionId={latestVersionId}
+    activeVersionId={block.activeVersionId}
+    onClearVersion={clearVersion}
+  />;
+
+  // After
+  import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
+  import { usePublishPromptBlock, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId });
+  const publish = usePublishPromptBlock({ blockId });
+
+  <PromptBlockEdit key={`${blockId}:${version?.id ?? 'latest'}`} source={version ?? block}>
+    <PromptBlockEditLayout
+      sidebar={
+        <>
+          <PromptBlockEdit.Details />
+          <PromptBlockEdit.Variables />
+        </>
+      }
+      actions={
+        <PromptBlockEdit.SaveActions
+          hasDraft={block.hasDraft}
+          onSaveDraft={async params => {
+            await updateStoredPromptBlock.mutateAsync(params);
+          }}
+          onPublish={async params => {
+            await publish.mutateAsync(params);
+          }}
+        />
+      }
+      content={<PromptBlockEdit.Content />}
+    />
+  </PromptBlockEdit>;
+  ```
+
+  To create one:
+
+  ```tsx
+  // Before
+  <PromptBlockCreateContent onSuccess={block => navigate(`/prompt-blocks/${block.id}`)} />;
+
+  // After
+  import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
+  import { useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+
+  <PromptBlockEdit>
+    <PromptBlockEditLayout
+      sidebar={
+        <>
+          <PromptBlockEdit.Details />
+          <PromptBlockEdit.Variables />
+        </>
+      }
+      actions={
+        <PromptBlockEdit.CreateAction
+          onCreate={async params => {
+            const block = await createStoredPromptBlock.mutateAsync(params);
+            navigate(`/prompt-blocks/${block.id}`);
+          }}
+        />
+      }
+      content={<PromptBlockEdit.Content />}
+    />
+  </PromptBlockEdit>;
+  ```
+
+- The Factory board settings and routing components no longer fetch or write. Call the screen hooks from `@mastra/react/hooks/factory` (`useBoardSettingsScreen`, `useBoardRoutingScreen`, `useIntakeRuleFocus`, `useIntakeTestFocus`, `useBoardPhaseRunners`), show the skeleton, error or loaded part from their `status`, and pass their `data` and `actions`, with your side panels as slots. ([#32440](https://github.com/mastra-ai/mastra/pull/32440))
+
+  **Why:** a domain component in `@mastra/playground-ui` should only render what it is given. Keeping every request in `@mastra/react` lets Factory and Platform load the same records their own way, and prefetch them in their route loaders.
+
+  **`BoardCanvas` takes the board's records and writes**
+
+  `BoardCanvas` takes the catalog, the rules and the enrichments it used to read, the phase panel's agents, packs and models as `runners`, and the save, reset and delete as callbacks. It reports unsaved edits through `onDirtyChange` and shows its leave dialog while `leaveRequest` is set. A rule or a test opens in the `focusPanel` slot. Absent `order`, `dryRun`, `skipped`, `cards` and `tested` are not shown.
+
+  ```tsx
+  // Before
+  <BoardCanvas factoryId={factoryId} boardId={boardId} phaseKey={phaseKey} response={board} onReload={reload} />;
+
+  // After
+  const screen = useBoardSettingsScreen(factoryId, {
+    boardId,
+    phases: boardCanvasPhasesRequest(boardId),
+    phaseKey,
+    focus,
+    onDeleted: boards => {
+      // The deleted board has nothing left to save: let the navigation through.
+      edits.release();
+      navigateTo(boardAfterDelete(boards, boardId));
+    },
+  });
+  if (screen.status === 'pending') return <BoardCanvas.Skeleton boardId={boardId} />;
+  if (screen.status === 'missing') return <BoardCanvas.Unavailable boardId={boardId} />;
+  if (screen.status === 'error') {
+    return (
+      <BoardCanvas.Error boardId={boardId}>
+        <MyLoadError error={screen.error} onRetry={screen.actions.onReload} />
+      </BoardCanvas.Error>
+    );
+  }
+  <BoardCanvas
+    factoryId={factoryId}
+    boardId={boardId}
+    phaseKey={phaseKey}
+    {...screen.data}
+    {...screen.actions}
+    focusPanel={focus && <MyFocusPanel focus={focus} onFocus={open} />}
+    leaveRequest={leaveRequest}
+    onDirtyChange={edits.onDirtyChange}
+  />;
+  ```
+
+  **`BoardSettingsHost` drops `useLeaveGuard`**
+
+  `useLeaveGuard` and the `BoardSettingsLeaveGuard` type are removed. Track the canvas's unsaved edits with `useUnsavedEdits` from `@mastra/react/hooks/factory` (it also guards reloading the tab), block your router's navigations with its `blocksLeave`, and pass `boardLeaveRequest(blocker)` to `BoardCanvas` as `leaveRequest`.
+
+  ```tsx
+  // Before
+  const host: BoardSettingsHost = { ...links, useLeaveGuard: (boardId, changed) => myLeaveGuard(boardId, changed) };
+
+  // After
+  const host: BoardSettingsHost = { ...links };
+  const edits = useUnsavedEdits();
+  // Moving between the board's phases, rules and tests stays; leaving its settings page asks first.
+  // `settingsPage` is your router's key for the settings page a path shows (undefined off it).
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    edits.blocksLeave(settingsPage(currentLocation.pathname), settingsPage(nextLocation.pathname)),
+  );
+  <BoardCanvas {...props} onDirtyChange={edits.onDirtyChange} leaveRequest={boardLeaveRequest(blocker)} />;
+  ```
+
+  **`RoutingPage` takes the order, the rules and Not routed**
+
+  `RoutingPage` takes the intake order and the rules, with `RoutingPage.Skeleton` and `RoutingPage.Error` for while the order loads or when it fails. Not routed is a slot: render `RoutingNotRoutedCard`, `RoutingNotRoutedCard.Skeleton` or `RoutingNotRoutedCard.Error` in it.
+
+  ```tsx
+  // Before
+  <RoutingPage factoryId={factoryId} boardId={boardId} />;
+
+  // After
+  const screen = useBoardRoutingScreen(factoryId);
+  const notRouted =
+    screen.notRouted.status === 'success' ? (
+      <RoutingNotRoutedCard {...screen.notRouted.data} onWhy={decisionId => openTest(decisionId)} />
+    ) : screen.notRouted.status === 'error' ? (
+      <RoutingNotRoutedCard.Error />
+    ) : (
+      <RoutingNotRoutedCard.Skeleton />
+    );
+  if (screen.status === 'pending') return <RoutingPage.Skeleton boardId={boardId} notRouted={notRouted} />;
+  if (screen.status === 'error') return <RoutingPage.Error boardId={boardId} notRouted={notRouted} />;
+  <RoutingPage
+    boardId={boardId}
+    {...screen.data}
+    {...screen.actions}
+    notRouted={notRouted}
+    focusPanel={focus && <MyFocusPanel focus={focus} onFocus={open} />}
+  />;
+  ```
+
+  **`RulePanel`, `TestPanel` and `PhasePanel` take their records**
+
+  `RulePanel` takes the rules, the catalog and the rules' surroundings, and sends its writes, previews and retests through callbacks. `TestPanel` takes the test's result. Both have `.Skeleton` and `.Error` parts. `PhasePanel` takes `runners` instead of `factoryId`, and `TestResult` takes `boards` instead of `factoryId`.
+
+  ```tsx
+  // Before
+  <RulePanel factoryId={factoryId} boardId={boardId} focus={focus} backTo={test} onFocus={go} onClose={close} />
+  <TestPanel factoryId={factoryId} boardId={boardId} subject={subject} onEditRule={edit} onClose={close} />
+  <PhasePanel factoryId={factoryId} {...props} />
+
+  // After: `CanvasFocusPanel` picks the panel for the focus and remounts it when the focus changes
+  function MyFocusPanel({ focus, onFocus }: { focus: CanvasFocus; onFocus: (focus: CanvasFocus) => void }) {
+    return (
+      <CanvasFocusPanel
+        focus={focus}
+        onFocus={onFocus}
+        rule={target => <MyRulePanel target={target} />}
+        test={target => <MyTestPanel target={target} />}
+      />
+    );
+  }
+  function MyRulePanel({ target }: { target: RuleFocusTarget }) {
+    const rule = useIntakeRuleFocus(factoryId, target.backTo);
+    if (rule.status === 'pending') return <RulePanel.Skeleton onClose={close} />;
+    if (rule.status === 'error') return <RulePanel.Error error={rule.error} onClose={close} />;
+    return <RulePanel boardId={boardId} {...target} {...rule.data} {...rule.actions} onFocus={go} onClose={close} />;
+  }
+  function MyTestPanel({ target }: { target: TestFocusTarget }) {
+    const tested = useIntakeTestFocus(factoryId, target.subject);
+    if (tested.status === 'pending') return <TestPanel.Skeleton subject={target.subject} onClose={close} />;
+    if (tested.status === 'error') return <TestPanel.Error subject={target.subject} error={tested.error} onClose={close} />;
+    return <TestPanel boardId={boardId} {...target} {...tested.data} onClose={close} />;
+  }
+  <PhasePanel runners={useBoardPhaseRunners(factoryId, { phaseOpen: true })} {...props} />
+  ```
+
+  **`BoardCanvas` parts and `boardLeaveRequest`**
+
+  `BoardCanvas.Skeleton`, `BoardCanvas.Unavailable` (the board isn't installed) and `BoardCanvas.Error` (your error view as its child) keep the canvas's tabs in place. `boardLeaveRequest(blocker)` turns any router's navigation blocker into `leaveRequest`.
+
+  **`CanvasPanel`, `RuleEditor` and `SaveOutcome`**
+
+  - `CanvasPanel` loses `factoryId`, `focus` and `onFocus`, and takes `runners`. The focused rule or test is the `focusPanel` slot of `BoardCanvas` and `RoutingPage`, filled with `CanvasFocusPanel`.
+  - `RuleEditor` loses `factoryId` and takes `surroundings` (the order, skipped rules, dry run and the test it was opened from) and `trials` (the preview and retest callbacks).
+  - `SaveOutcome`'s `fresh` no longer carries `rule`: the rules come back through `onWrite`'s answer.
+
+  ```tsx
+  // Before
+  <CanvasPanel factoryId={factoryId} focus={focus} onFocus={open} {...props} />
+  <RuleEditor factoryId={factoryId} {...props} />
+
+  // After
+  <CanvasPanel runners={runners} {...props} />
+  <RuleEditor surroundings={{ order, skipped, dryRun, retestWas }} trials={{ onPreview, onRetest }} {...props} />
+  ```
+
+  **Hooks**
+
+  | Removed or changed                     | Use instead                                                                |
+  | -------------------------------------- | -------------------------------------------------------------------------- |
+  | `useCanvasData`                        | `useBoardSettingsScreen` from `@mastra/react`, passed to `BoardCanvas`     |
+  | `useBoardActions`                      | `useBoardWrite(onReset)` / `useBoardWrite(onDelete)`; `boardAfterDelete`   |
+  | `useRetest`                            | `useIntakeRuleFocus(…).actions.onRetest`, with `retestBody`                |
+  | `useRuleWrites(factoryId)`             | `useRuleWrites(rules, onWrite)`                                            |
+  | `useBoardDraft(…).locked`              | Track your writes: `BoardCanvas` locks while its own writes run            |
+  | `BoardActionWrites` (mutation results) | `BoardActionWrites` of `BoardWrite<number>` (`send`, `running`, `refusal`) |
+  | `BoardSettingsHeader` `rulesFailed`    | `rulesUnavailable`                                                         |
+
+- Added a spacing scale and the `playground-ui/spacing-scale` lint rule. Padding, margin and gap now step along twelve rungs on a 4px grid (0, 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64px). The rule flags in-between values such as `gap-5` or `p-[13px]` and names the rungs on either side. Foundations / Shape lists every rung with its role. ([#32477](https://github.com/mastra-ai/mastra/pull/32477))
+
+  It is part of the `recommended` lint config from `@mastra/playground-ui/oxlint`.
+
+  **Card spacing**
+
+  - `CardHeader` now has 12px above the title, the same as the card's sides and the space before `CardContent`. It used to have 4px. A header styled as a bar with a bottom border keeps its old height with `py-1`.
+  - `CardFooter` now puts 8px between its buttons.
+
+- The RuleBuilder can test the items of an array field. An array field offers "any item where" and "every item where", with the item conditions shown below the rule: a field picker for object items, or the item itself for plain values. Array fields also offer `contains`, `not contains`, `exists` and `not exists`, and an array of arrays starts its item conditions on `contains`. ([#32024](https://github.com/mastra-ai/mastra/pull/32024))
+
+  Array fields no longer offer a dotted path into their items or `in` / `not in`. Neither tested the items, so each gave the same answer whatever the array held.
+
+- `SessionExpired` no longer starts the login itself. Pass `onLogIn` to show the **Log in** button: it stays busy while your login runs, and says so if the login can't start. Leave `onLogIn` out where your app can't start a login, and the message shows without the button. ([#32657](https://github.com/mastra-ai/mastra/pull/32657))
+
+  `TraceIntelligenceEntityIndex` takes a `sessionExpired` slot for the same reason: pass your `SessionExpired` with its `onLogIn`. Without the slot, an expired session shows the index's usual load error.
+
+  ```tsx
+  import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+  import { useSSOLogin } from '@mastra/react/hooks/auth';
+
+  function AppSessionExpired() {
+    const { mutateAsync: startSSOLogin } = useSSOLogin();
+
+    return (
+      <SessionExpired
+        onLogIn={async () => {
+          const { url } = await startSSOLogin({ redirectUri: window.location.href });
+          window.location.href = url;
+        }}
+      />
+    );
+  }
+  ```
+
+- Added shared card session views to the Factory domain. `CardSessionFrame` shows a card's stage bar and card panel above its session, and `CardDraftView` shows a card's draft when the card has no session yet. They take values, not query results: the host calls the `@mastra/react` Factory hooks and picks what shows, `CardDraftView.Skeleton` while the card loads, `CardDraftView.Error` when it failed, `CardDraftView.NotFound` when it was deleted, then `CardDraftView` with the card. ([#32425](https://github.com/mastra-ai/mastra/pull/32425))
+
+  The host must set `SessionHost.workItemId` to the card while the route is the card's draft.
+
+  ```tsx
+  import {
+    CardDraftOverview,
+    CardDraftView,
+    CardSessionFrame,
+  } from '@mastra/playground-ui/domains/factory/card-session';
+  import { useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
+
+  const { card, catalog, item, board } = useDraftCard(factoryProjectId, workItemId);
+  const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
+
+  <CardSessionFrame
+    draft={{ item, board }}
+    draftOverview={
+      item &&
+      (repositoryLoading ? (
+        <CardDraftOverview.Skeleton />
+      ) : (
+        <CardDraftOverview item={item} boards={catalog.data ?? catalog.error ?? []} repository={repositoryOrError} />
+      ))
+    }
+    sessionCard={sessionCard}
+    workspacePath={workspacePath}
+    projectFailed={projectFailed}
+    viewerId={viewerId}
+  >
+    {children}
+  </CardSessionFrame>;
+
+  // The draft page
+  if (card.isLoadingError) return <CardDraftView.Error message={card.error.message} onRetry={() => card.refetch()} />;
+  if (card.data === null) return <CardDraftView.NotFound backSlot={<Link to={boardPath}>Back to the board</Link>} />;
+  if (!item) return <CardDraftView.Skeleton />;
+  return (
+    <CardDraftView
+      item={item}
+      board={board}
+      start={start}
+      viewerId={viewerId}
+      emptyThreadState={<EmptyThreadState />}
+    />
+  );
+  ```
+
+  A draft opening into its thread keeps its transcript through `TranscriptContinuationContext`, `useContinueIntoThread`, `useTranscriptKey` and `continuesTranscript`, exported from `@mastra/playground-ui/domains/factory/session/thread`. Without the provider, opening a draft's thread just navigates.
+
+  **Migration**
+
+  `useHostSessionCard` and `SessionHost.data.useSessionCard` are removed. Call `useSessionCard` from `@mastra/react/hooks/factory` in the host and pass the result as `sessionCard` to `CardSessionFrame`. Outside `CardSessionFrame`, wrap the tree in `SessionCardContext` and read it with `useOpenSessionCard`.
+
+  Before:
+
+  ```tsx
+  const data: SessionHostData = {
+    // ...
+    useSessionCard: function useRoutedSessionCard() {
+      const { factoryProjectId, sessionId, threadId } = useSessionHost();
+      return useSessionCard(factoryProjectId, sessionId, threadId);
+    },
+  };
+
+  const card = useHostSessionCard();
+  ```
+
+  After:
+
+  ```tsx
+  // In the host page
+  const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
+
+  <CardSessionFrame sessionCard={sessionCard}>
+    <SessionTitle />
+  </CardSessionFrame>;
+  // or
+  <SessionCardContext.Provider value={sessionCard}>
+    <SessionTitle />
+  </SessionCardContext.Provider>;
+
+  // In a component rendered inside the frame or the provider
+  function SessionTitle() {
+    const { item } = useOpenSessionCard();
+    return <h1>{item?.title}</h1>;
+  }
+  ```
+
+- Added a `banner` slot to `AppShell` for full-width rows above the sidebar and the page, such as an install prompt or a server problem. Inside `AppShell`, the mobile sidebar now opens below those rows instead of over the whole screen. The rows dim as the sidebar opens, following a swipe, because their buttons can't be reached until it closes. A sidebar used without `AppShell` still covers the whole screen, as before. ([#32526](https://github.com/mastra-ai/mastra/pull/32526))
+
+  ```tsx
+  <AppShell banner={<InstallBanner />} sidebar={<AppSidebar />} mobileHeader={<MobileHeader />}>
+    <Page />
+  </AppShell>
+  ```
+
+  `AppShell` now clears the notch itself under `viewport-fit=cover`, for whichever row is on top. Before, only the open mobile sidebar did, so the page header could sit under the notch. Apps without `viewport-fit=cover` see no change.
+
+- Added `viewForUrl` to `Sidebar.NavStack`, the function that says which view a pathname leads to. Links that lead into another view then show the caret by themselves. It receives the link's pathname without query or hash, so it can be the same function that picks `value`. A link inside the view it points to shows none. `opensView` on a link still sets the caret explicitly, `true` or `false`. ([#32320](https://github.com/mastra-ai/mastra/pull/32320))
+
+  ```tsx
+  const viewForUrl = (pathname: string) =>
+    pathname === '/gateway' || pathname.startsWith('/gateway/') ? 'gateway' : undefined;
+
+  <Sidebar.NavStack value={viewForUrl(pathname) ?? 'root'} onValueChange={navigateBack} viewForUrl={viewForUrl}>
+    ...
+  </Sidebar.NavStack>;
+  ```
+
+- Added a shared Factory New board form. `NewBoardForm`, `NewBoardAdminOnlyNotice` and the `useNewBoard` data hook are now exported from `@mastra/playground-ui/domains/factory`, so every Factory host shows the same form. The host decides what an unknown permission shows, where Cancel goes and what opens once the board exists. ([#32343](https://github.com/mastra-ai/mastra/pull/32343))
+
+  ```tsx
+  import { NewBoardAdminOnlyNotice, NewBoardForm, useNewBoard } from '@mastra/playground-ui/domains/factory';
+
+  function NewBoard({ factoryProjectId }: { factoryProjectId: string }) {
+    const { access, ...form } = useNewBoard(factoryProjectId);
+    if (access.isPending) return null;
+    if (access.canEdit === false) return <NewBoardAdminOnlyNotice />;
+    return <NewBoardForm {...form} onCreated={key => openBoardSettings(key)} cancelHref="/factory" LinkComponent="a" />;
+  }
+  ```
+
+- Added `revealMarkupOnActiveLine` to `MarkdownEditor`. The line holding the caret, or every line a selection touches, now shows its markdown (`## `, `> `, `- `) while the other lines stay rendered. It is on by default. Pass `false` to keep every line rendered: ([#32569](https://github.com/mastra-ai/mastra/pull/32569))
+
+  ```tsx
+  <MarkdownEditor value={value} onChange={setValue} revealMarkupOnActiveLine={false} />
+  ```
+
+  Headings in `MarkdownEditor` now use the same sizes as `MarkdownRenderer`, and headings in both use a wider cut of the display font, so a heading reads as one before you look at its size. The `DocumentEditor` title is one step larger, so it stays above the document's own `#` headings. The highlighted item in editor suggestion menus (slash commands, variables, files) has a stronger fill, so the item Enter picks is easy to see in light and dark themes. Long suggestion lists now scroll like the other menus, and the arrow keys keep the highlighted item in view. The "Type / for blocks" cue is flatter, shows a hover fill when you point at it, and draws its `/` as a centred slash. The caret beside the cue is as tall as the text, like on any other line, instead of spanning the whole line.
+
+  Editor suggestion menus in `MarkdownEditor` and `CodeEditor` now open in a `Popover`. Near the bottom or side of the window they flip above the text or shift to stay on screen, and typing stays in the editor while they are open. Each editor now has a single scrolling box and nothing else clips: `MarkdownEditor` no longer cuts off the caret, the selection or the cue's hover at its left edge, and a `CodeEditor` whose height is capped with `max-h-*` scrolls its code inside the cap instead of hiding what doesn't fit.
+
+  Tab in `MarkdownEditor` now only indents where indentation means something. In a list item it nests the item under the one above, and Shift-Tab moves it back out. In fenced code it inserts indentation, but only when every selected line is inside the fence. A line in code or raw HTML that looks like a list item stays as it is. Anywhere else, and in a read-only editor, Tab moves focus on, so it no longer turns a paragraph, heading or quote into an indented code block. Text that is already an indented code block renders as a code block, like a fenced one. The default `MarkdownEditor` field no longer changes its border on focus; the caret shows where you are typing.
+
+- `TracePanel` and `TracesExplorer.Panel` take `keepSpan` to keep `TracePanel.Body`'s right column open while no span is selected, for a `span` slot that has something of its own to show then (e.g. a Messages tab beside the span's details). `TracesExplorer.Panel` then opens the drawer at the width it uses for an open span, so the spans and the right column both fit. ([#32319](https://github.com/mastra-ai/mastra/pull/32319))
+
+  ```tsx
+  <TracesExplorer.Panel spans={spans} keepSpan>
+    <TracesExplorer.PanelFrame body={<TracePanel.Body main={spanTree} span={<MessagesOrSpan />} />} />
+  </TracesExplorer.Panel>
+  ```
+
+  `TracesDataList.NameCell` takes `wrap` to put a long name on a second line instead of cutting it off.
+
+  ```tsx
+  <TracesDataList.NameCell name={row.name} parentSpanId={row.parentSpanId} wrap />
+  ```
+
+  Both default off; existing hosts see no change.
+
+- Added a Review view to the trace panel's side column, for the host's own review UI (for example annotations next to the trace's feedback and scores). ([#32224](https://github.com/mastra-ai/mastra/pull/32224))
+
+  `TraceSideView` now includes `'review'`. If you keep an exhaustive `Record<TraceSideView, …>`, add a `review` entry to it.
+
+  ```tsx
+  <TracePanel.Side defaultView="review">
+    <TracePanel.SideView value="review" count={answers}>
+      <MyReview traceId={traceId} />
+    </TracePanel.SideView>
+    <TracePanel.SideView value="messages">…</TracePanel.SideView>
+  </TracePanel.Side>
+  ```
+
+- The observability components no longer reach for the Mastra client on their own: your app passes the parts that need it. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  **Tool calls in traces**
+
+  `TracePanel.Messages`, `ThreadTrace.TurnMessages` and `SpanDataPanel.Output` now require `renderToolCall`. They no longer fall back to `RecordedToolCard`, whose badges load a call's background task and MCP task. Pass `RecordedToolCard` to draw the calls from what the trace recorded, or your own cards.
+
+  ```tsx
+  // Before
+  <SpanDataPanel.Output traceSpans={spans} />;
+
+  // After
+  import { RecordedToolCard } from '@mastra/playground-ui/domains/chat/tools/recorded-tool-card';
+  import type { ToolCardProps } from '@mastra/playground-ui/domains/chat/tools/tool-card';
+
+  const renderToolCall = (call: ToolCardProps) => <RecordedToolCard {...call} />;
+
+  <SpanDataPanel.Output traceSpans={spans} renderToolCall={renderToolCall} />;
+  ```
+
+  **Expired sessions**
+
+  The error parts of the traces, spans, threads, logs, metrics and dashboards components no longer render `SessionExpired` themselves. Pass it as `sessionExpired`, as the datasets and experiments error parts already take it. Without it, an expired session reads as any other failure.
+
+  This applies to `TracesErrorContent`, `LogsErrorContent`, `ChartCardError`, `DistinctIdsCardError`, `TracesExplorer.ListError`, `SpansExplorer.ListError`, `ThreadsExplorer.ListError`, `TracePanel.MessagesError`, `TracePanel.SpansError`, `ThreadTrace.TurnMessagesError`, `ThreadTrace.Error`, `SpanDataPanelError` and `StatelessWidget`.
+
+  ```tsx
+  // Before
+  if (error) return <SpanDataPanelError error={error} />;
+
+  // After
+  import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+
+  if (error) return <SpanDataPanelError error={error} sessionExpired={<SessionExpired />} />;
+  ```
+
+  **Column preferences**
+
+  `useTraceColumnPreferences` takes the `localStorage` key to keep the columns under. Build it with `useTraceColumnPreferencesStorageKey` from `@mastra/react/hooks/traces`, which keeps each server's columns apart, as before.
+
+  ```tsx
+  // Before
+  const columns = useTraceColumnPreferences({ scope: 'spans' });
+
+  // After
+  import { useTraceColumnPreferencesStorageKey } from '@mastra/react/hooks/traces';
+
+  const columns = useTraceColumnPreferences({
+    scope: 'spans',
+    storageKey: useTraceColumnPreferencesStorageKey('spans'),
+  });
+  ```
+
+- The workflow components no longer load anything themselves. Your app loads workflows and runs with the hooks from `@mastra/react/hooks/workflows` and passes them in, and the bigger components are now compound components whose parts you place. ([#32722](https://github.com/mastra-ai/mastra/pull/32722))
+
+  **Why:** each part of a workflow page loads on its own, any app can host these components, and nothing is passed down through several components.
+
+  - `WorkflowCombobox` takes the `workflows` to pick from instead of `requestContext`. Show `WorkflowComboboxSkeleton` or `WorkflowComboboxError` while they load or when they fail.
+  - `WorkflowsList` takes `runCounts` (from `useWorkflowsRunCounts`) and no `isLoading` or `requestContext`. Place `WorkflowsList.Header`, `WorkflowsList.Rows` and `WorkflowsList.NoMatch` in it, and show `WorkflowsList.Skeleton` while the workflows load.
+  - `WorkflowEntityHeader` takes the `workflow` instead of `requestContext`. Show `WorkflowEntityHeader.Skeleton` until it has loaded.
+  - `WorkflowInformation` lays out a `runPanel` over `recentRuns`. Put the run form or the open run in `WorkflowInformation.RunPanel`, and pass `WorkflowInformation.NewRunButton` as its `actions` to start a new run.
+  - New `WorkflowRecentRuns` lists a workflow's runs: `Run` draws a run and asks for confirmation before calling `onDelete`. Pass `onDelete` only to people allowed to delete runs: without it, the run offers no delete. `Skeleton`, `Error`, `Empty`, `Count`, `LoadingMore` and `EndOfList` cover the rest. It replaces the `WorkflowRecentRuns` from `runs/workflow-run-list`, which is removed.
+  - `WorkflowTrigger` takes `runActions`, a node shown beside the run button, instead of the `runActionsSlot` render prop. Inside it, `useWorkflowRunResourceId()` reads and sets the resource ID the run is created with. Removed `WorkflowRunActionsContext`.
+
+  ```tsx
+  // Before
+  <WorkflowInformation
+    workflowId={workflowId}
+    initialRunId={runId}
+    requestContext={requestContext}
+    canExecute={canExecute('workflows')}
+    canDelete={canDelete('workflows')}
+    runActionsSlot={({ resourceId, setResourceId }) => (
+      <RunActions resourceId={resourceId} onResourceIdChange={setResourceId} />
+    )}
+  />;
+
+  // After
+  import { WorkflowInformation } from '@mastra/playground-ui/domains/workflows/components/workflow-information';
+  import { WorkflowRecentRuns } from '@mastra/playground-ui/domains/workflows/runs/workflow-recent-runs';
+  import { WorkflowTrigger } from '@mastra/playground-ui/domains/workflows/workflow/workflow-trigger';
+  import { useWorkflowRunResourceId } from '@mastra/playground-ui/domains/workflows/workflow/workflow-run-resource-id';
+  import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
+  import { toast } from '@mastra/playground-ui/utils/toast';
+  import { useDeleteWorkflowRun, useWorkflowRuns } from '@mastra/react/hooks/workflows';
+
+  function RunActions() {
+    const { resourceId, setResourceId } = useWorkflowRunResourceId();
+    return <ResourceIdField value={resourceId} onChange={setResourceId} />;
+  }
+
+  function RecentRuns({ workflowId, canDelete }: { workflowId: string; canDelete: boolean }) {
+    const { data: runs, isPending, error, hasNextPage, setEndOfListElement } = useWorkflowRuns({ workflowId });
+    const { mutateAsync: deleteRun } = useDeleteWorkflowRun({ workflowId });
+    // `navigate` and `paths` come from the host's `LinkComponentProvider`, which the run links already need.
+    const { navigate, paths } = useLinkComponent();
+
+    // Each deletion awaits its own request, so each outcome is reported. A run that failed stays listed to try again;
+    // a deleted run goes back to the workflow, so a deleted open run does not stay on screen.
+    const deleteOrReport = async (runId: string) => {
+      try {
+        await deleteRun({ runId });
+      } catch {
+        toast.error('Failed to delete workflow run');
+        return;
+      }
+      toast.success('Workflow run deleted successfully');
+      navigate(paths.workflowLink(workflowId));
+    };
+
+    if (isPending)
+      return (
+        <WorkflowRecentRuns>
+          <WorkflowRecentRuns.Skeleton />
+        </WorkflowRecentRuns>
+      );
+    if (error && !runs)
+      return (
+        <WorkflowRecentRuns>
+          <WorkflowRecentRuns.Error />
+        </WorkflowRecentRuns>
+      );
+    if (!runs?.length)
+      return (
+        <WorkflowRecentRuns count={<WorkflowRecentRuns.Count count={0} />}>
+          <WorkflowRecentRuns.Empty />
+        </WorkflowRecentRuns>
+      );
+
+    return (
+      <WorkflowRecentRuns count={<WorkflowRecentRuns.Count count={runs.length} hasMore={hasNextPage} />}>
+        <WorkflowRecentRuns.List>
+          {runs.map(run => (
+            <WorkflowRecentRuns.Run
+              key={run.runId}
+              workflowId={workflowId}
+              run={run}
+              onDelete={canDelete ? () => void deleteOrReport(run.runId) : undefined}
+            />
+          ))}
+          <WorkflowRecentRuns.EndOfList ref={setEndOfListElement} />
+        </WorkflowRecentRuns.List>
+      </WorkflowRecentRuns>
+    );
+  }
+
+  // `result`, `runId` and `clearData` come from the run state (`WorkflowRunContext`).
+  <WorkflowInformation
+    runPanel={
+      <WorkflowInformation.RunPanel
+        status={result?.status}
+        actions={runId ? <WorkflowInformation.NewRunButton workflowId={workflowId} onClick={clearData} /> : undefined}
+      >
+        <WorkflowTrigger {...triggerProps} runActions={<RunActions />} />
+      </WorkflowInformation.RunPanel>
+    }
+    recentRuns={<RecentRuns workflowId={workflowId} canDelete={canDelete('workflows')} />}
+  />;
+  ```
+
+- The workspace browser and two agent components no longer load anything themselves. Your app loads the data with the hooks from `@mastra/react/hooks/workspace`, `@mastra/react/hooks/agents` and `@mastra/react/hooks/memory`, and passes it in. The workspace browser is now a `Workspace` compound component whose parts you place. ([#32780](https://github.com/mastra-ai/mastra/pull/32780))
+
+  **Why:** any app can host these components, each part loads on its own, and nothing is passed down through several components.
+
+  - Removed `WorkspaceTreeView` and its `renderPreview` option. Compose `Workspace.Root` with `Workspace.Panes`, `Workspace.Aside`, `Workspace.Tree` and `Workspace.ActiveFile` instead. `Workspace.Tree` takes the top-level entries as `root` and the `listings` of the open folders, which `useWorkspaceContext().expandedFolders` names. `Workspace.FilePreview` takes the open file. `Workspace.Empty`, `Workspace.TreeSkeleton`, `Workspace.TreeError`, `Workspace.FileSkeleton`, `Workspace.FileError`, `Workspace.SearchResults`, `Workspace.SearchEmpty`, `Workspace.SearchError` and `Workspace.SearchResultsSkeleton` cover the other states.
+  - `Workspace.CreateDirectory` takes `onCreateDirectory`, and `Workspace.Tree` takes `onDelete` and `onCreateDirectory`, instead of reading them from `Workspace.Root`. The tree's `onCreateDirectory` also gets the folder the user typed the name in, which is the listing to reload: a name can hold slashes.
+  - Images a markdown file links inside the workspace are drawn by the component you pass to `Workspace.FilePreview` as `workspaceImage`. It gets the image's workspace `path`; draw it with `Workspace.Image`.
+  - `WorkspaceAddSkill` takes `onQueryChange`, plus the `skills` to pick from and the `preview` of the picked skill as nodes. Build them with `WorkspaceAddSkillList`, `WorkspaceAddSkillPreview` and their skeletons. `useWorkspaceAddSkillContext()` gives the picked skill and whether the query searches skills.sh.
+  - `AgentCombobox` takes the `agents` to pick from. Show `AgentComboboxSkeleton` or `AgentComboboxError` while they load or when they fail. When a reload fails but you still have the agents, render `AgentComboboxReloadError` and disable `AgentCombobox`.
+  - `AgentMemoryConfig` takes the agent's memory `config` instead of `agentId`. Show `AgentMemoryConfigSkeleton`, `AgentMemoryConfigError` or `AgentMemoryConfigEmpty` while it loads, when it fails, or when the agent has no memory.
+
+  ```tsx
+  // Before
+  <WorkspaceTreeView workspaceId={workspaceId} activeFilePath={file} onActiveFileChange={setFile} onDelete={remove} />;
+
+  // After
+  import { Workspace, useWorkspaceContext } from '@mastra/playground-ui/domains/workspace';
+  import type { WorkspaceDeleteHandler, WorkspaceFolderListing } from '@mastra/playground-ui/domains/workspace';
+  import { ROOT_PATH } from '@mastra/playground-ui/domains/workspace/path';
+  import {
+    useWorkspaceDirectories,
+    useWorkspaceDirectory,
+    useWorkspaceFileContent,
+  } from '@mastra/react/hooks/workspace';
+
+  // `remove` deletes the entry, then closes it with `useWorkspaceContext().forgetEntry` and lists its folder again.
+  function Tree({ workspaceId, remove }: { workspaceId: string; remove: WorkspaceDeleteHandler }) {
+    const { expandedFolders } = useWorkspaceContext();
+    const root = useWorkspaceDirectory({ workspaceId, path: ROOT_PATH });
+    const folders = useWorkspaceDirectories({ workspaceId, paths: expandedFolders });
+
+    if (root.isPending) return <Workspace.TreeSkeleton />;
+    if (root.isLoadingError) return <Workspace.TreeError error={root.error} />;
+    const listings = new Map(
+      expandedFolders.map((path, index): [string, WorkspaceFolderListing] => {
+        const folder = folders[index];
+        if (!folder || folder.isPending) return [path, { status: 'pending' }];
+        if (folder.isLoadingError) return [path, { status: 'error', error: folder.error }];
+        return [path, { status: 'loaded', entries: folder.data }];
+      }),
+    );
+    return <Workspace.Tree root={root.data} listings={listings} onDelete={remove} />;
+  }
+
+  function OpenFile({ workspaceId, path }: { workspaceId: string; path: string }) {
+    const { data, isPending, isLoadingError, error } = useWorkspaceFileContent({ workspaceId, path });
+    if (isPending) return <Workspace.FileSkeleton />;
+    if (isLoadingError) return <Workspace.FileError error={error} />;
+    return <Workspace.FilePreview file={{ path, content: data.content, mimeType: data.mimeType }} />;
+  }
+
+  <Workspace.Root activeFilePath={file} onActiveFileChange={setFile}>
+    <Workspace.Panes>
+      <Workspace.Aside>
+        <Workspace.AsideHeader>
+          <Workspace.AsideTitle />
+        </Workspace.AsideHeader>
+        <Tree workspaceId={workspaceId} remove={remove} />
+      </Workspace.Aside>
+      <Workspace.ActiveFile>
+        <Workspace.ActiveFileHeader>
+          <Workspace.FilePath />
+        </Workspace.ActiveFileHeader>
+        <Workspace.ActiveFileContent>
+          {file ? <OpenFile workspaceId={workspaceId} path={file} /> : null}
+        </Workspace.ActiveFileContent>
+      </Workspace.ActiveFile>
+    </Workspace.Panes>
+  </Workspace.Root>;
+  ```
+
+  ```tsx
+  // Before
+  <AgentCombobox value={agentId} />;
+  <AgentMemoryConfig agentId={agentId} />;
+
+  // After
+  import { AgentCombobox } from '@mastra/playground-ui/domains/agents/agent-combobox';
+  import { AgentComboboxError } from '@mastra/playground-ui/domains/agents/agent-combobox-error';
+  import { AgentComboboxReloadError } from '@mastra/playground-ui/domains/agents/agent-combobox-reload-error';
+  import { AgentComboboxSkeleton } from '@mastra/playground-ui/domains/agents/agent-combobox-skeleton';
+  import { AgentMemoryConfig } from '@mastra/playground-ui/domains/agents/config/agent-memory-config';
+  import { AgentMemoryConfigEmpty } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-empty';
+  import { AgentMemoryConfigError } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-error';
+  import { AgentMemoryConfigSkeleton } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-skeleton';
+  import { useAgents } from '@mastra/react/hooks/agents';
+  import { useMemoryConfig } from '@mastra/react/hooks/memory';
+
+  const { data: agents, isPending, isLoadingError, error } = useAgents();
+  if (isPending) return <AgentComboboxSkeleton />;
+  if (isLoadingError) return <AgentComboboxError error={error} />;
+  return (
+    <>
+      {error ? <AgentComboboxReloadError error={error} /> : null}
+      <AgentCombobox agents={agents} value={agentId} disabled={Boolean(error)} />
+    </>
+  );
+
+  const memory = useMemoryConfig({ agentId });
+  if (memory.isPending) return <AgentMemoryConfigSkeleton />;
+  if (memory.isLoadingError) return <AgentMemoryConfigError onRetry={() => memory.refetch()} />;
+  if (!memory.data.config) return <AgentMemoryConfigEmpty />;
+  return <AgentMemoryConfig config={memory.data.config} />;
+  ```
+
+### Patch Changes
+
+- Factory sessions now list the nested tool calls of a Code Mode call inside its row, once the program finishes or while it waits on a nested call. A program waiting on a nested `ask_user` now shows the `ask_user` question card in Factory and Studio instead of a JSON form, and the picked answer resumes the program. ([#32564](https://github.com/mastra-ai/mastra/pull/32564))
+
+- The Factory board can now load its data before the board list answers. Call `prefetchBoardContent(queryClient, factory, { board, searchParams })` from `@mastra/playground-ui/domains/factory` as soon as the board id is known from the URL: it starts the board's cards, decisions, run queue, session activity, intake routes and filter options under the keys `BoardContent` reads, and loads the board's activity as soon as the filter options answer. `@mastra/react` exports `recentAuditEventsQueryOptions`, the read behind `useRecentAuditEvents`. ([#32348](https://github.com/mastra-ai/mastra/pull/32348))
+
+- Spaced agent instruction blocks one blank line apart, like paragraphs. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Improved the actions menu on a shared prompt inside agent instructions. It now uses the standard dropdown menu with keyboard support, and its actions read "Open prompt", "Copy text into instructions" and "Remove from instructions". ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- The chat composer now stays on one line when you focus it, and only opens a separate row for the input once the placeholder or your draft no longer fits beside the actions. On narrow screens, focusing still opens it when the model picker grows and takes the input's room. ([#32461](https://github.com/mastra-ai/mastra/pull/32461))
+
+- Factory now shows a Code Mode call's program as highlighted, formatted code, and an object it returns in the JSON viewer, as Studio does. ([#32767](https://github.com/mastra-ai/mastra/pull/32767))
+
+- Fixed lighter spots in Factory's onboarding and starter drawings where two lines cross or meet. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+- Fixed lighter spots in the empty state, billing and project size illustrations where two lines cross or meet. Every line now keeps one even color. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+  Fixed the server error illustration drawing its second drive tray over the third one, which sits in front of it.
+
+  Added the `line-art` utility for SVG line drawings on `fill-background` plates. It paints lines with a stroke opacity of 0.35, 0.5, 0.7 or 0.75 in an opaque color, so crossings stay even:
+
+  ```tsx
+  <svg className="line-art">
+    <path className="fill-background" stroke="currentColor" strokeOpacity="0.7" d="…" />
+  </svg>
+  ```
+
+- Added an `agent-controller` experiment target. Each dataset item runs as a message in a new session of a registered agent controller. Agents that read the live controller context, such as Mastra Code's `code-agent`, can now run in experiments. Before, they failed with `getState is not a function`. ([#32387](https://github.com/mastra-ai/mastra/pull/32387))
+
+  ```ts
+  await dataset.startExperiment({
+    targetType: 'agent-controller',
+    targetId: 'code',
+    agentModel: 'anthropic/claude-sonnet-5-5',
+    scorers: [scorer],
+  });
+  ```
+
+  `POST /datasets/:datasetId/experiments/:experimentId/items/:itemId/run` now accepts `agentModel`. With RBAC on, `agent-controller` targets need the `agent-controller:execute` permission.
+
+- Exported `editableSegmentClass` from the FilterBar so hosts composing a custom `FilterBar.Chip` can style their own segment like the built-in ones. ([#32224](https://github.com/mastra-ai/mastra/pull/32224))
+
+- The task list, repository list, memory cards, Factory's activity band and the "Not routed" card now use `DisclosureChevron` for their expand arrows, so they bend between down and up like the other expandable controls. ([#31422](https://github.com/mastra-ai/mastra/pull/31422))
+
+- Fixed the Factory card stage bar starting or stopping work on a card after a single click. The arrows beside the stage name look like links to view a phase, so a stray click could start a run or stop one. A move into a phase where Factory works on the card, or into a phase that ends the card, now opens a dialog that names both phases and says what the move does. The card moves only after you confirm. Moves that just park the card in a waiting phase still happen right away. Hosts choose which phases need confirmation by setting `confirmMove` on a `CardStagePhase`. ([#32750](https://github.com/mastra-ai/mastra/pull/32750))
+
+  Fixes #32302
+
+- The model picker names Gateway vendors as people know them: `x-ai/grok-4` sits under xAI, and `meta-llama`, `mistralai`, `z-ai`, `qwen` and `minimax` models under Meta, Mistral, Z.AI, Qwen and MiniMax, instead of "X Ai" or "Meta Llama". ([#32131](https://github.com/mastra-ai/mastra/pull/32131))
+
+- Agent chat no longer draws empty bubbles for task list updates. Stored task-list signals and replies that only call task tools now render nothing, since the task panel already shows them. ([#32355](https://github.com/mastra-ai/mastra/pull/32355))
+
+- Improved agent instruction blocks: text blocks and shared prompt blocks are now written as formatted prose, the same as the prompt editor, instead of a monospace code editor. Each text block and the add block button now have accessible names. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Fixed `MarkdownEditor` showing no caret after clicking into an empty editor while the "Type / for blocks" hint is shown. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Studio's Knowledge activity list labels a sequence page's item writes "Items updated". ([#31914](https://github.com/mastra-ai/mastra/pull/31914))
+
+- The Knowledge graph and sidebar now show sequence pages apart from ordinary pages. A timeline is labelled `Timeline` with a clock icon, an ordered list `Ordered` with a numbered-list icon, and both show their item count, such as `21 items`. In the graph a sequence draws as a stack of circles, and the legend explains it. The page panel names the same kind. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+- Opening a Knowledge sequence page in the Studio page tree now lists its first 5 items under it, in the sequence's own order: a timeline shows each item's time, a position sequence numbers them. A child page placed in the sequence keeps its own row in its slot, and "N more" with "Open list" opens the full list on the Page tab. A sequence with items keeps its expand arrow even when it has no child pages. Focusing a sequence in the graph shows the same first items in the page panel, or under the graph on a narrow screen. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+  The explorer fetches nothing for them: through a new optional `sequencePreviews` prop it reports the sequence pages it shows (`onIdsChange`), and the host passes their items back by page id (`states`). Sequence requests also take an optional `limit`.
+
+- Studio now shows a Knowledge sequence page's items under the page, in the sequence's own order: newest first on a timeline, first position first on a position sequence, with "Load more items" and a toggle to reverse it. If a later page fails, the items already loaded stay and a Retry button fetches it again. Each item shows its time, type, title, body, links and properties, with the properties its schema declares first. Item text renders as markdown, also for hosts that give no page navigation, keeping its line breaks and leaving fenced code exactly as written, and a `[[link]]` in it opens the page it names, the same way page bodies do, including pages the explorer has already loaded. A `[[page@itemId]]` link, in item text or a page body, opens the timeline page at that item, marked and scrolled into view when it is among the loaded items, and counts as a link to that page. A title is left out only when it repeats the whole text, or its start cut with an ellipsis; a title that names a different person or page than the text is kept, even when the two pages share a last name segment. A page listed twice no longer makes its name ambiguous to `[[links]]`. Indented code, fence-like lines and Setext headings in item text render as written. A child page listed as an item opens when you click its title. You can narrow the list to a From/To date range (timeline sequences only), one declared type or untyped items, or search it by keyword. Edited items are marked and deleted ones show as "Deleted". Reverse order is disabled during keyword search. Stored properties with names such as `toString` remain visible. An expanded sequence loads new child pages when its child count changes. `KnowledgeSequenceItems` is now a compound component (`Root`, `Schema`, `Filters`, `List`, `Pagination`) that fetches nothing; `KnowledgePageExplorer` adds an optional `renderSequence` host prop, so the host owns the sequence queries. In the graph view, a focused sequence's card shows its first 3 items with a Hide/Show items toggle, so it fits a short window, also when the sequence is in no loaded part of the graph or tree, and nodes stay clear of the graph's controls. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+  The server adds `GET /knowledge/:knowledgeKey/pages/:pageId/sequence` (`since`, `until`, `order`, `type`, `untyped`, `cursor`, `limit`, or `q` for keyword matches). It refuses a date range or a timeline cursor on a position sequence with a 400. Each item lists only the stamp scopes the caller can read. A page read of a sequence page now returns `sequence` with its `orderBy` and `itemSchema`: the named property schema resolved from Knowledge config (`{ name, resolved, schemaMissing }`), or null when it names none. Studio names the schema above the items with its description, and says so when config no longer has it. The client adds `knowledge.sequence(pageId, params)`.
+
+  ```ts
+  const { items, nextCursor } = await client.getKnowledge('main').sequence(pageId, {
+    types: ['deploy'],
+  });
+  ```
+
+- - `LogView.List` no longer asks for a failed page again on its own while its end stays in view. It says "Couldn't load older logs" with a Retry button, and asks again from Retry or once that end scrolls out of view and back. A page fails when `onFetchNextPage`'s promise rejects, or resolves with `isError`, as React Query's `fetchNextPage` does. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+  - Metrics-only dashboard charts now explain a failure as the trace-backed ones do: an expired session shows your `sessionExpired` content, a missing permission or a refused query says so, and other failures offer Retry.
+
+- The Breakdown table is back at the top of the Metrics page, above the token usage, agent runs, latency and resources charts, so you see which agents, models or threads drove usage before the trends. ([#32318](https://github.com/mastra-ai/mastra/pull/32318))
+
+- Headings in `MarkdownEditor` now stay smaller than the document title above them: `#` is a subheading and the rest are body size. Rendered markdown, such as chat messages, keeps its heading sizes. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Fixed the trace panel showing **Success** for a run that a guardrail blocked or that stopped on a limit, and hiding why. The status badge now shows the run's recorded outcome (Blocked, Limit, Abort…), `TracePanel.RootError` names the stop reason above the spans with a link to the run, and a span's Details tab now starts with why it failed or stopped instead of leaving it in Output. ([#32397](https://github.com/mastra-ai/mastra/pull/32397))
+
+- Fixed the Factory session panel so it grows and shrinks smoothly in hosts other than standalone Factory. Before, its width and position jumped at once while its height and content were still animating, so the content spilled outside its container while the panel opened. ([#32530](https://github.com/mastra-ai/mastra/pull/32530))
+
+- Removed the retired `joinClosedIssue` field from intake rules. The intake rules API no longer returns it and refuses it on create and update (`422 invalid_intake_route`). Rules that joined a pull request to the card of the issue it closes are switched off once and lose the join, so they read as the plain pull request rule they otherwise are; pull requests already link to that card on their own. Each one an admin had changed and still had switched on is named in the project's intake decision log. ([#32687](https://github.com/mastra-ai/mastra/pull/32687))
+
+  Drop the field from intake rule requests. To move the issue's card when its pull request opens, add a card-move rule on `pull_request.opened` instead:
+
+  ```diff
+   POST /web/factory/projects/:id/intake-routes
+   {
+     "name": "Pull requests take their issue to Review",
+  -  "target": { "boardKey": "work", "phaseKey": null, "joinClosedIssue": true }
+  +  "target": { "boardKey": "work", "phaseKey": "pr-review" },
+  +  "on": ["pull_request.opened"],
+  +  "pullRequestOpenedMovesOnly": true
+   }
+  ```
+
+- Turned off Mona Sans ligatures in `fonts.css`. Letter pairs such as "tt", "ti" and "ff" now look the same everywhere instead of joining in some places and not in others. Code in Commit Mono is unchanged. ([#31416](https://github.com/mastra-ai/mastra/pull/31416))
+
+  If you copy `getComputedStyle(element).font`, browsers now return an empty string for it. Copy the properties you need instead: `fontFamily`, `fontSize`, `fontStyle`, `fontWeight`, `fontStretch` and `lineHeight`.
+
+- Show interrupted Factory runs on board cards and let users retry the affected working phase. Custom board hosts can pass their item-ID-to-phase map through `data.interruptedPhases`: ([#32691](https://github.com/mastra-ai/mastra/pull/32691))
+
+  ```tsx
+  <BoardContent {...boardProps} data={{ ...boardProps.data, interruptedPhases }} />
+  ```
+
+- `@mastra/playground-ui` now requires `@mastra/core >=1.87.0-alpha.21 <2.0.0-0`. The Factory session view reads the account-switch notice from `@mastra/core/llm/reasoning`, which core adds in this release. The previous range also accepted releases that do not export it, so an app that upgraded only `@mastra/playground-ui` failed to build with a missing-export error instead of getting a peer warning. ([#31645](https://github.com/mastra-ai/mastra/pull/31645))
+
+  Upgrade `@mastra/core` together with `@mastra/playground-ui`, to `1.87.0-alpha.21` or newer, or to `1.87.0` once it ships.
+
+- Fixed dashboards and the traces and spans histograms bundling server-only code into the browser. They imported trace aggregate limits from `@mastra/core/storage`, which loads Node-only modules, so an app's dev server could fail to load them. They now import from `@mastra/core/storage/trace-aggregate-limits`. ([#32516](https://github.com/mastra-ai/mastra/pull/32516))
+
+  `@mastra/playground-ui` now requires `@mastra/core >=1.88.0-alpha.4 <2.0.0-0`, the release that adds that import. Upgrade `@mastra/core` together with `@mastra/playground-ui`.
+
+- Fixed a second scrollbar inside agent instruction blocks: the blocks now scroll with the page that holds them. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Updated the bundled styles to Tailwind CSS 4.3.5. Hover and focus styles that depend on a parent or sibling element now update faster, and Safari versions that no longer support `margin-trim: inline` no longer apply the `@property` fallback. ([#32551](https://github.com/mastra-ai/mastra/pull/32551))
+
+- Removed dependencies that these packages declared but never imported, so installing them pulls in fewer packages. ([#32383](https://github.com/mastra-ai/mastra/pull/32383))
+
+- Fixed dashboard card tooltips. The Create alert button now names the card's title when its only view isn't shown as a tab (single-view cards, or cards that expand elsewhere), instead of a view name the card never displays. The Create alert and Expand tooltips now say just the action, so long card titles no longer stretch them across the page; screen readers still hear the full name. `MetricsCard.Action` takes an optional `tooltip` for this. ([#32380](https://github.com/mastra-ai/mastra/pull/32380))
+
+- `Sidebar.MobileTrigger` is now a ghost icon `Button`, the same size and shape as `Sidebar.Trigger`, so the mobile and desktop sidebar buttons match and the mobile one no longer gets squeezed in a tight header. Drop any `className` you used to resize it. ([#31075](https://github.com/mastra-ai/mastra/pull/31075))
+
+- Shift-clicking a row checkbox to select a range no longer also highlights the text of the rows in between. ([#32224](https://github.com/mastra-ai/mastra/pull/32224))
+
+- Session hosts can set the empty composer's placeholder through `composerPlaceholder`; it still defaults to "Ask Mastra Code". ([#32085](https://github.com/mastra-ai/mastra/pull/32085))
+
+- `Sidebar.Sections` takes a `customizable` prop. When it's on, or with `reorderable`, the sidebar keeps a More row that opens Customize sidebar and applies the layout saved there. Left unset, it's on for sidebars with `moreLinks`, as before, and off for sidebars without them, which no longer get a More row holding only Customize sidebar. Pass `customizable={false}` to keep a sidebar at its default layout: ([#32312](https://github.com/mastra-ai/mastra/pull/32312))
+
+  ```tsx
+  <Sidebar.Sections sections={sections} customizable={false} />
+  ```
+
+- Span rows for tool calls show `tool: first argument` in Input, instead of the raw JSON of their arguments. Output is unchanged. ([#32224](https://github.com/mastra-ai/mastra/pull/32224))
+
+- Redesigned agent instruction blocks to read as one document. Each block's actions (display conditions, save as prompt block, delete) now sit in one menu that shows on hover or focus, a block with conditions says so above its text, and blocks are added from one "Add block" button at the end, which puts the caret in the new block. `DisplayConditionsDialog` takes `open` and `onOpenChange` so a menu item can open it. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Fixed trace and span dashboard charts over 7 or 14 days failing with "Couldn't load this data". These charts now show as many of their top groups as the server allows instead of erroring. Fixes [#32804](https://github.com/mastra-ai/mastra/issues/32804). ([#32802](https://github.com/mastra-ai/mastra/pull/32802))
+
+- Keep timeline link counts visible while polling changes the shown items, without carrying links between timelines or Knowledge instances. Reset cancelled touch gestures so the next keyboard activation opens the timeline item. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+- Fixed a spinner passed as a button's icon sitting low in the button. It now sits centered like any other icon. ([#32672](https://github.com/mastra-ai/mastra/pull/32672))
+
+- Made agent instruction blocks easier to drag: each block shows a surface on hover with its drag handle inside it, lifts off the page while dragged, and shared prompts sit on a tinted inset with an icon and their name instead of a colored line. `ContentBlock` sets `data-dragging` while its item is dragged. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Added a `minLines` prop to `MarkdownEditor`, so an editor that sits in a list can fit its text instead of always holding three lines open. Instruction blocks now use it. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Updated dependencies [[`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`d4097b0`](https://github.com/mastra-ai/mastra/commit/d4097b040d8bb78f5b3603d20197c81446b0f431), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`6933bea`](https://github.com/mastra-ai/mastra/commit/6933beac61e8fcdee63ac951a351cdd2efa06eb1), [`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`b15906f`](https://github.com/mastra-ai/mastra/commit/b15906f76933bc095c4de110b17084fa775f2efd), [`74b4613`](https://github.com/mastra-ai/mastra/commit/74b461344300f563c5b0201047a958d76afd4d1d), [`363e6d4`](https://github.com/mastra-ai/mastra/commit/363e6d45ad0165ce927f83e1acbcb6b614da8113), [`261bbe9`](https://github.com/mastra-ai/mastra/commit/261bbe93c6eb550e51d8430714c88750dfa9d2ed), [`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154), [`6942535`](https://github.com/mastra-ai/mastra/commit/694253537f56f74d7868aa922e35f14400f2fb32), [`feb1bd1`](https://github.com/mastra-ai/mastra/commit/feb1bd1cab83cc5736cd86ab3cb2611348d5652a), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`9d7b811`](https://github.com/mastra-ai/mastra/commit/9d7b81121c50f1e31598bb1087ba5d0e93d07939), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`a9a6b1c`](https://github.com/mastra-ai/mastra/commit/a9a6b1c6c4aa8540eacc030ade0c06ac1e8ae2f4), [`5c0476a`](https://github.com/mastra-ai/mastra/commit/5c0476acad165700ed352d98a9700cf30db2502f), [`5cc8a3d`](https://github.com/mastra-ai/mastra/commit/5cc8a3d73e27484ccaa558068c44c7f350a696e8), [`be6e6b1`](https://github.com/mastra-ai/mastra/commit/be6e6b15d826e3d2bc91cdf7f5544210c791216a), [`be6e6b1`](https://github.com/mastra-ai/mastra/commit/be6e6b15d826e3d2bc91cdf7f5544210c791216a), [`af6e8f2`](https://github.com/mastra-ai/mastra/commit/af6e8f2a9e398e5152ea8b27ce3a486bcf2cf774), [`1b9b690`](https://github.com/mastra-ai/mastra/commit/1b9b690ce6f5ee865e3a8d64d35926d6f12049bd), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`990db0d`](https://github.com/mastra-ai/mastra/commit/990db0d005468d803994c1f5ff999439b4fc6d65), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`b92c7ed`](https://github.com/mastra-ai/mastra/commit/b92c7ed7633d3ddaa5828063d6fdec97f5796b3e), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`6ac6d1d`](https://github.com/mastra-ai/mastra/commit/6ac6d1d258a0d9a9b21716469b97d4e303e53aa6), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`b2bb835`](https://github.com/mastra-ai/mastra/commit/b2bb8356fef9f2cd053e86e82e5109d0c7e5fcbe), [`16ca0e9`](https://github.com/mastra-ai/mastra/commit/16ca0e97c216b06ba62da5eea8efa03c1773abd1), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`0fc8f8c`](https://github.com/mastra-ai/mastra/commit/0fc8f8c5effecf351a20b227e5edfcc02c6e492a), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`3e79b09`](https://github.com/mastra-ai/mastra/commit/3e79b09d6cc30b117386c34480386e04bd23993b), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`a96a4a2`](https://github.com/mastra-ai/mastra/commit/a96a4a228d2bc7b3c5d793f3807dd7e3d56d9138), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`a2aa7c0`](https://github.com/mastra-ai/mastra/commit/a2aa7c0a3e90b851145f06cf44428ca49dcb0255), [`7f5453c`](https://github.com/mastra-ai/mastra/commit/7f5453cedc692acb16333ba5e665d7c058d702e1), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`b685438`](https://github.com/mastra-ai/mastra/commit/b68543805ca431c9d0b1e060f8b020ad70c94fe3), [`a298c10`](https://github.com/mastra-ai/mastra/commit/a298c10755a6ca64f916464e4eee0fcb4b5dd604), [`86efa1f`](https://github.com/mastra-ai/mastra/commit/86efa1ff06e9863dc8f73955db733bf6037dbc62), [`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`94e3f71`](https://github.com/mastra-ai/mastra/commit/94e3f71dda184451e5f3581dbe6408f211574e63), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`9bab78a`](https://github.com/mastra-ai/mastra/commit/9bab78af4e9766197d4c0d5f6d672e5d2e48e64b), [`9bab78a`](https://github.com/mastra-ai/mastra/commit/9bab78af4e9766197d4c0d5f6d672e5d2e48e64b), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`0258b67`](https://github.com/mastra-ai/mastra/commit/0258b6754b4dceece5d28f90ba1724f75abefdee), [`8959528`](https://github.com/mastra-ai/mastra/commit/8959528b5c97a7dd9153eab682f7590f3b93d61e), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`dc37a6b`](https://github.com/mastra-ai/mastra/commit/dc37a6b10471b28f28bdc054c76d9d752d672d67), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`3b54982`](https://github.com/mastra-ai/mastra/commit/3b54982f9321e88de874fd3e68909b2c8a82f08d), [`91aac8f`](https://github.com/mastra-ai/mastra/commit/91aac8f1818496b193e2fe295646e0f8596f6e6a), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`32b283c`](https://github.com/mastra-ai/mastra/commit/32b283c1dc73bd8381381ffeecde82a2d2a28b17), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`bc33c29`](https://github.com/mastra-ai/mastra/commit/bc33c2909365e59421f0d55b6e4ffde7cdbe48bd), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`621be3f`](https://github.com/mastra-ai/mastra/commit/621be3f6872cfd73d3aae8d1a256be19af85612a), [`e11f901`](https://github.com/mastra-ai/mastra/commit/e11f9017568af1efb18d242f14e821468affbad8), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`3ce47ec`](https://github.com/mastra-ai/mastra/commit/3ce47ec5eaed604d73fe19a5bf208ca43fcbfda5), [`3ce47ec`](https://github.com/mastra-ai/mastra/commit/3ce47ec5eaed604d73fe19a5bf208ca43fcbfda5), [`7eef56e`](https://github.com/mastra-ai/mastra/commit/7eef56e25b550b52d35c8e866445831e1fd7fc23), [`b1074e0`](https://github.com/mastra-ai/mastra/commit/b1074e09cba7126c4528e80cad0103074a353927), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`54fbace`](https://github.com/mastra-ai/mastra/commit/54fbacebe4cd140ca248eb30822ad21d5da6c832), [`946fc32`](https://github.com/mastra-ai/mastra/commit/946fc32862fa4fbab435085185fe0edd4e8ce733), [`3eaae72`](https://github.com/mastra-ai/mastra/commit/3eaae72c333d65346aa2d4ab309cff12414e0b1c), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`361c853`](https://github.com/mastra-ai/mastra/commit/361c853070915977d69afd4d82c4728184328b65), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`b1d55b8`](https://github.com/mastra-ai/mastra/commit/b1d55b809f4f1486a8293cbccc85a89a0486b7dc), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e), [`9b230de`](https://github.com/mastra-ai/mastra/commit/9b230de5b75d8b3d4bb86c51be8e0f4f4a391d22), [`8ad4f8d`](https://github.com/mastra-ai/mastra/commit/8ad4f8d7d486eb89e70c1abbde95e2ef323e243b), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a), [`d333ff8`](https://github.com/mastra-ai/mastra/commit/d333ff8cf2a0eeb4338dfbc3c4587148db56420c), [`d1c69df`](https://github.com/mastra-ai/mastra/commit/d1c69df1d4227783c13b23dd5cf6ec9980ba9998), [`515b2e4`](https://github.com/mastra-ai/mastra/commit/515b2e421ccdd28605834a252c3349ed4ffbc2d9), [`75939a5`](https://github.com/mastra-ai/mastra/commit/75939a5bc7d4bf792aaaacaa140c214c99187c1a), [`3ce47ec`](https://github.com/mastra-ai/mastra/commit/3ce47ec5eaed604d73fe19a5bf208ca43fcbfda5), [`75939a5`](https://github.com/mastra-ai/mastra/commit/75939a5bc7d4bf792aaaacaa140c214c99187c1a), [`913934e`](https://github.com/mastra-ai/mastra/commit/913934e34b489cfdda647b794d4ecc808e496304), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`4d167db`](https://github.com/mastra-ai/mastra/commit/4d167db092d3e6af82991da99f31475202631290), [`d41b19d`](https://github.com/mastra-ai/mastra/commit/d41b19de4d1a357f26e92e406fd4ceb1449b7bf7), [`42c184e`](https://github.com/mastra-ai/mastra/commit/42c184eed72e6f5f5528c0ca4614ec84e368de03), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/memory@1.43.0
+  - @mastra/core@1.88.0
+  - @mastra/react@1.18.0
+  - @mastra/client-js@1.64.0
+  - @mastra/ai-sdk@1.12.3
+
+## 73.0.0-alpha.10
+
+### Minor Changes
+
+- The RuleBuilder can test the items of an array field. An array field offers "any item where" and "every item where", with the item conditions shown below the rule: a field picker for object items, or the item itself for plain values. Array fields also offer `contains`, `not contains`, `exists` and `not exists`, and an array of arrays starts its item conditions on `contains`. ([#32024](https://github.com/mastra-ai/mastra/pull/32024))
+
+  Array fields no longer offer a dotted path into their items or `in` / `not in`. Neither tested the items, so each gave the same answer whatever the array held.
+
+### Patch Changes
+
+- Fixed the Factory card stage bar starting or stopping work on a card after a single click. The arrows beside the stage name look like links to view a phase, so a stray click could start a run or stop one. A move into a phase where Factory works on the card, or into a phase that ends the card, now opens a dialog that names both phases and says what the move does. The card moves only after you confirm. Moves that just park the card in a waiting phase still happen right away. Hosts choose which phases need confirmation by setting `confirmMove` on a `CardStagePhase`. ([#32750](https://github.com/mastra-ai/mastra/pull/32750))
+
+  Fixes #32302
+
+- Fixed trace and span dashboard charts over 7 or 14 days failing with "Couldn't load this data". These charts now show as many of their top groups as the server allows instead of erroring. Fixes [#32804](https://github.com/mastra-ai/mastra/issues/32804). ([#32802](https://github.com/mastra-ai/mastra/pull/32802))
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`0258b67`](https://github.com/mastra-ai/mastra/commit/0258b6754b4dceece5d28f90ba1724f75abefdee), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+  - @mastra/client-js@1.64.0-alpha.10
+  - @mastra/react@1.18.0-alpha.10
+  - @mastra/memory@1.43.0-alpha.7
+  - @mastra/ai-sdk@1.12.3-alpha.0
+
+## 73.0.0-alpha.9
+
+### Minor Changes
+
+- Added an in-graph timeline card to the Knowledge graph. When you select a timeline page, it opens in place as a card that lists 5 items, with Newer and Older buttons to page through the rest. Each item's links leave from a dot just outside the card at the middle of its row, on the side nearest the page at the other end, and end on a dot of the same colour beside that page. Each row shows its incoming count in orange and its outgoing count in green. Hover a row, or tap it on a touch screen, to bring its lines and their pages forward; a second tap opens the item. A link to an item on another timeline ends on a small tag named for that item. The graph pans just enough to show the whole card. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  Added `useKnowledgeItemLinks({ knowledgeKey, pageId, itemIds })` to `@mastra/react` to read the links of the items a timeline card shows.
+
+- Every list pages with `TablePagination` (`Table.Pagination`), passed as the `footer` of its `Table` or `DataList`, which places it 16px under the list. It hides itself on a single page. Without a total, pass `hasMore` instead of `pageCount`: the pages run to the current one, plus the next. `numbers={false}` and `align="start"` are for short lists in a panel. ([#32543](https://github.com/mastra-ai/mastra/pull/32543))
+
+  ```tsx
+  <DataList columns={columns} footer={<TablePagination page={page} hasMore={hasMore} onPageChange={setPage} />}>
+    {rows}
+  </DataList>
+  ```
+
+  `DataList.Pagination`, `FeedbackThread.Pagination` and `FeedbackThreadPaginationProps` are removed: render `TablePagination` instead (after `FeedbackThread.Items` in a feedback thread). `PromptsList` takes `page`, `pageCount` and `onPageChange` in place of `currentPage`, `hasMore`, `onNextPage` and `onPrevPage`.
+
+- Every project now files new items by its intake order. The older `route-list` evaluator, which filed an item no intake rule took on the default board's first phase, is removed, and `FACTORY_INTAKE_EVALUATOR` is no longer read (Factory logs a warning when it is set). ([#32697](https://github.com/mastra-ai/mastra/pull/32697))
+
+  **What changes on upgrade:** a project that was still on `route-list` now leaves an item no rule takes Not routed instead of filing it on the default board. Before upgrading, check each such project with `GET /web/factory/projects/:id/intake-order` and its rules, and keep a catch-all rule (such as `Everything else goes to Work › Intake`) where unmatched items should still get a card. Not routed items show in the decision log, where Route again files them once a rule takes them.
+
+  **API:** `GET .../intake-order` no longer returns `evaluator`, `evaluatorSource`, `projectEvaluator` or `comparison`, and `PUT .../intake-order` requires `boardKeys` and refuses the `evaluator` field with `invalid_intake_route` (422). Dry-run and test responses no longer carry `evaluator`. Recorded intake decisions keep their `evaluator` so older `route-list` decisions still read.
+
+  **Studio:** the routing page drops the route-list notices, comparison line and the `routeList` prop.
+
+- The workflow components no longer load anything themselves. Your app loads workflows and runs with the hooks from `@mastra/react/hooks/workflows` and passes them in, and the bigger components are now compound components whose parts you place. ([#32722](https://github.com/mastra-ai/mastra/pull/32722))
+
+  **Why:** each part of a workflow page loads on its own, any app can host these components, and nothing is passed down through several components.
+
+  - `WorkflowCombobox` takes the `workflows` to pick from instead of `requestContext`. Show `WorkflowComboboxSkeleton` or `WorkflowComboboxError` while they load or when they fail.
+  - `WorkflowsList` takes `runCounts` (from `useWorkflowsRunCounts`) and no `isLoading` or `requestContext`. Place `WorkflowsList.Header`, `WorkflowsList.Rows` and `WorkflowsList.NoMatch` in it, and show `WorkflowsList.Skeleton` while the workflows load.
+  - `WorkflowEntityHeader` takes the `workflow` instead of `requestContext`. Show `WorkflowEntityHeader.Skeleton` until it has loaded.
+  - `WorkflowInformation` lays out a `runPanel` over `recentRuns`. Put the run form or the open run in `WorkflowInformation.RunPanel`, and pass `WorkflowInformation.NewRunButton` as its `actions` to start a new run.
+  - New `WorkflowRecentRuns` lists a workflow's runs: `Run` draws a run and asks for confirmation before calling `onDelete`. Pass `onDelete` only to people allowed to delete runs: without it, the run offers no delete. `Skeleton`, `Error`, `Empty`, `Count`, `LoadingMore` and `EndOfList` cover the rest. It replaces the `WorkflowRecentRuns` from `runs/workflow-run-list`, which is removed.
+  - `WorkflowTrigger` takes `runActions`, a node shown beside the run button, instead of the `runActionsSlot` render prop. Inside it, `useWorkflowRunResourceId()` reads and sets the resource ID the run is created with. Removed `WorkflowRunActionsContext`.
+
+  ```tsx
+  // Before
+  <WorkflowInformation
+    workflowId={workflowId}
+    initialRunId={runId}
+    requestContext={requestContext}
+    canExecute={canExecute('workflows')}
+    canDelete={canDelete('workflows')}
+    runActionsSlot={({ resourceId, setResourceId }) => (
+      <RunActions resourceId={resourceId} onResourceIdChange={setResourceId} />
+    )}
+  />;
+
+  // After
+  import { WorkflowInformation } from '@mastra/playground-ui/domains/workflows/components/workflow-information';
+  import { WorkflowRecentRuns } from '@mastra/playground-ui/domains/workflows/runs/workflow-recent-runs';
+  import { WorkflowTrigger } from '@mastra/playground-ui/domains/workflows/workflow/workflow-trigger';
+  import { useWorkflowRunResourceId } from '@mastra/playground-ui/domains/workflows/workflow/workflow-run-resource-id';
+  import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
+  import { toast } from '@mastra/playground-ui/utils/toast';
+  import { useDeleteWorkflowRun, useWorkflowRuns } from '@mastra/react/hooks/workflows';
+
+  function RunActions() {
+    const { resourceId, setResourceId } = useWorkflowRunResourceId();
+    return <ResourceIdField value={resourceId} onChange={setResourceId} />;
+  }
+
+  function RecentRuns({ workflowId, canDelete }: { workflowId: string; canDelete: boolean }) {
+    const { data: runs, isPending, error, hasNextPage, setEndOfListElement } = useWorkflowRuns({ workflowId });
+    const { mutateAsync: deleteRun } = useDeleteWorkflowRun({ workflowId });
+    // `navigate` and `paths` come from the host's `LinkComponentProvider`, which the run links already need.
+    const { navigate, paths } = useLinkComponent();
+
+    // Each deletion awaits its own request, so each outcome is reported. A run that failed stays listed to try again;
+    // a deleted run goes back to the workflow, so a deleted open run does not stay on screen.
+    const deleteOrReport = async (runId: string) => {
+      try {
+        await deleteRun({ runId });
+      } catch {
+        toast.error('Failed to delete workflow run');
+        return;
+      }
+      toast.success('Workflow run deleted successfully');
+      navigate(paths.workflowLink(workflowId));
+    };
+
+    if (isPending)
+      return (
+        <WorkflowRecentRuns>
+          <WorkflowRecentRuns.Skeleton />
+        </WorkflowRecentRuns>
+      );
+    if (error && !runs)
+      return (
+        <WorkflowRecentRuns>
+          <WorkflowRecentRuns.Error />
+        </WorkflowRecentRuns>
+      );
+    if (!runs?.length)
+      return (
+        <WorkflowRecentRuns count={<WorkflowRecentRuns.Count count={0} />}>
+          <WorkflowRecentRuns.Empty />
+        </WorkflowRecentRuns>
+      );
+
+    return (
+      <WorkflowRecentRuns count={<WorkflowRecentRuns.Count count={runs.length} hasMore={hasNextPage} />}>
+        <WorkflowRecentRuns.List>
+          {runs.map(run => (
+            <WorkflowRecentRuns.Run
+              key={run.runId}
+              workflowId={workflowId}
+              run={run}
+              onDelete={canDelete ? () => void deleteOrReport(run.runId) : undefined}
+            />
+          ))}
+          <WorkflowRecentRuns.EndOfList ref={setEndOfListElement} />
+        </WorkflowRecentRuns.List>
+      </WorkflowRecentRuns>
+    );
+  }
+
+  // `result`, `runId` and `clearData` come from the run state (`WorkflowRunContext`).
+  <WorkflowInformation
+    runPanel={
+      <WorkflowInformation.RunPanel
+        status={result?.status}
+        actions={runId ? <WorkflowInformation.NewRunButton workflowId={workflowId} onClick={clearData} /> : undefined}
+      >
+        <WorkflowTrigger {...triggerProps} runActions={<RunActions />} />
+      </WorkflowInformation.RunPanel>
+    }
+    recentRuns={<RecentRuns workflowId={workflowId} canDelete={canDelete('workflows')} />}
+  />;
+  ```
+
+- The workspace browser and two agent components no longer load anything themselves. Your app loads the data with the hooks from `@mastra/react/hooks/workspace`, `@mastra/react/hooks/agents` and `@mastra/react/hooks/memory`, and passes it in. The workspace browser is now a `Workspace` compound component whose parts you place. ([#32780](https://github.com/mastra-ai/mastra/pull/32780))
+
+  **Why:** any app can host these components, each part loads on its own, and nothing is passed down through several components.
+
+  - Removed `WorkspaceTreeView` and its `renderPreview` option. Compose `Workspace.Root` with `Workspace.Panes`, `Workspace.Aside`, `Workspace.Tree` and `Workspace.ActiveFile` instead. `Workspace.Tree` takes the top-level entries as `root` and the `listings` of the open folders, which `useWorkspaceContext().expandedFolders` names. `Workspace.FilePreview` takes the open file. `Workspace.Empty`, `Workspace.TreeSkeleton`, `Workspace.TreeError`, `Workspace.FileSkeleton`, `Workspace.FileError`, `Workspace.SearchResults`, `Workspace.SearchEmpty`, `Workspace.SearchError` and `Workspace.SearchResultsSkeleton` cover the other states.
+  - `Workspace.CreateDirectory` takes `onCreateDirectory`, and `Workspace.Tree` takes `onDelete` and `onCreateDirectory`, instead of reading them from `Workspace.Root`. The tree's `onCreateDirectory` also gets the folder the user typed the name in, which is the listing to reload: a name can hold slashes.
+  - Images a markdown file links inside the workspace are drawn by the component you pass to `Workspace.FilePreview` as `workspaceImage`. It gets the image's workspace `path`; draw it with `Workspace.Image`.
+  - `WorkspaceAddSkill` takes `onQueryChange`, plus the `skills` to pick from and the `preview` of the picked skill as nodes. Build them with `WorkspaceAddSkillList`, `WorkspaceAddSkillPreview` and their skeletons. `useWorkspaceAddSkillContext()` gives the picked skill and whether the query searches skills.sh.
+  - `AgentCombobox` takes the `agents` to pick from. Show `AgentComboboxSkeleton` or `AgentComboboxError` while they load or when they fail. When a reload fails but you still have the agents, render `AgentComboboxReloadError` and disable `AgentCombobox`.
+  - `AgentMemoryConfig` takes the agent's memory `config` instead of `agentId`. Show `AgentMemoryConfigSkeleton`, `AgentMemoryConfigError` or `AgentMemoryConfigEmpty` while it loads, when it fails, or when the agent has no memory.
+
+  ```tsx
+  // Before
+  <WorkspaceTreeView workspaceId={workspaceId} activeFilePath={file} onActiveFileChange={setFile} onDelete={remove} />;
+
+  // After
+  import { Workspace, useWorkspaceContext } from '@mastra/playground-ui/domains/workspace';
+  import type { WorkspaceDeleteHandler, WorkspaceFolderListing } from '@mastra/playground-ui/domains/workspace';
+  import { ROOT_PATH } from '@mastra/playground-ui/domains/workspace/path';
+  import {
+    useWorkspaceDirectories,
+    useWorkspaceDirectory,
+    useWorkspaceFileContent,
+  } from '@mastra/react/hooks/workspace';
+
+  // `remove` deletes the entry, then closes it with `useWorkspaceContext().forgetEntry` and lists its folder again.
+  function Tree({ workspaceId, remove }: { workspaceId: string; remove: WorkspaceDeleteHandler }) {
+    const { expandedFolders } = useWorkspaceContext();
+    const root = useWorkspaceDirectory({ workspaceId, path: ROOT_PATH });
+    const folders = useWorkspaceDirectories({ workspaceId, paths: expandedFolders });
+
+    if (root.isPending) return <Workspace.TreeSkeleton />;
+    if (root.isLoadingError) return <Workspace.TreeError error={root.error} />;
+    const listings = new Map(
+      expandedFolders.map((path, index): [string, WorkspaceFolderListing] => {
+        const folder = folders[index];
+        if (!folder || folder.isPending) return [path, { status: 'pending' }];
+        if (folder.isLoadingError) return [path, { status: 'error', error: folder.error }];
+        return [path, { status: 'loaded', entries: folder.data }];
+      }),
+    );
+    return <Workspace.Tree root={root.data} listings={listings} onDelete={remove} />;
+  }
+
+  function OpenFile({ workspaceId, path }: { workspaceId: string; path: string }) {
+    const { data, isPending, isLoadingError, error } = useWorkspaceFileContent({ workspaceId, path });
+    if (isPending) return <Workspace.FileSkeleton />;
+    if (isLoadingError) return <Workspace.FileError error={error} />;
+    return <Workspace.FilePreview file={{ path, content: data.content, mimeType: data.mimeType }} />;
+  }
+
+  <Workspace.Root activeFilePath={file} onActiveFileChange={setFile}>
+    <Workspace.Panes>
+      <Workspace.Aside>
+        <Workspace.AsideHeader>
+          <Workspace.AsideTitle />
+        </Workspace.AsideHeader>
+        <Tree workspaceId={workspaceId} remove={remove} />
+      </Workspace.Aside>
+      <Workspace.ActiveFile>
+        <Workspace.ActiveFileHeader>
+          <Workspace.FilePath />
+        </Workspace.ActiveFileHeader>
+        <Workspace.ActiveFileContent>
+          {file ? <OpenFile workspaceId={workspaceId} path={file} /> : null}
+        </Workspace.ActiveFileContent>
+      </Workspace.ActiveFile>
+    </Workspace.Panes>
+  </Workspace.Root>;
+  ```
+
+  ```tsx
+  // Before
+  <AgentCombobox value={agentId} />;
+  <AgentMemoryConfig agentId={agentId} />;
+
+  // After
+  import { AgentCombobox } from '@mastra/playground-ui/domains/agents/agent-combobox';
+  import { AgentComboboxError } from '@mastra/playground-ui/domains/agents/agent-combobox-error';
+  import { AgentComboboxReloadError } from '@mastra/playground-ui/domains/agents/agent-combobox-reload-error';
+  import { AgentComboboxSkeleton } from '@mastra/playground-ui/domains/agents/agent-combobox-skeleton';
+  import { AgentMemoryConfig } from '@mastra/playground-ui/domains/agents/config/agent-memory-config';
+  import { AgentMemoryConfigEmpty } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-empty';
+  import { AgentMemoryConfigError } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-error';
+  import { AgentMemoryConfigSkeleton } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-skeleton';
+  import { useAgents } from '@mastra/react/hooks/agents';
+  import { useMemoryConfig } from '@mastra/react/hooks/memory';
+
+  const { data: agents, isPending, isLoadingError, error } = useAgents();
+  if (isPending) return <AgentComboboxSkeleton />;
+  if (isLoadingError) return <AgentComboboxError error={error} />;
+  return (
+    <>
+      {error ? <AgentComboboxReloadError error={error} /> : null}
+      <AgentCombobox agents={agents} value={agentId} disabled={Boolean(error)} />
+    </>
+  );
+
+  const memory = useMemoryConfig({ agentId });
+  if (memory.isPending) return <AgentMemoryConfigSkeleton />;
+  if (memory.isLoadingError) return <AgentMemoryConfigError onRetry={() => memory.refetch()} />;
+  if (!memory.data.config) return <AgentMemoryConfigEmpty />;
+  return <AgentMemoryConfig config={memory.data.config} />;
+  ```
+
+### Patch Changes
+
+- Factory now shows a Code Mode call's program as highlighted, formatted code, and an object it returns in the JSON viewer, as Studio does. ([#32767](https://github.com/mastra-ai/mastra/pull/32767))
+
+- Removed the retired `joinClosedIssue` field from intake rules. The intake rules API no longer returns it and refuses it on create and update (`422 invalid_intake_route`). Rules that joined a pull request to the card of the issue it closes are switched off once and lose the join, so they read as the plain pull request rule they otherwise are; pull requests already link to that card on their own. Each one an admin had changed and still had switched on is named in the project's intake decision log. ([#32687](https://github.com/mastra-ai/mastra/pull/32687))
+
+  Drop the field from intake rule requests. To move the issue's card when its pull request opens, add a card-move rule on `pull_request.opened` instead:
+
+  ```diff
+   POST /web/factory/projects/:id/intake-routes
+   {
+     "name": "Pull requests take their issue to Review",
+  -  "target": { "boardKey": "work", "phaseKey": null, "joinClosedIssue": true }
+  +  "target": { "boardKey": "work", "phaseKey": "pr-review" },
+  +  "on": ["pull_request.opened"],
+  +  "pullRequestOpenedMovesOnly": true
+   }
+  ```
+
+- Keep timeline link counts visible while polling changes the shown items, without carrying links between timelines or Knowledge instances. Reset cancelled touch gestures so the next keyboard activation opens the timeline item. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+- Updated dependencies [[`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`94e3f71`](https://github.com/mastra-ai/mastra/commit/94e3f71dda184451e5f3581dbe6408f211574e63), [`9bab78a`](https://github.com/mastra-ai/mastra/commit/9bab78af4e9766197d4c0d5f6d672e5d2e48e64b), [`9bab78a`](https://github.com/mastra-ai/mastra/commit/9bab78af4e9766197d4c0d5f6d672e5d2e48e64b), [`8959528`](https://github.com/mastra-ai/mastra/commit/8959528b5c97a7dd9153eab682f7590f3b93d61e), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2)]:
+  - @mastra/core@1.88.0-alpha.9
+  - @mastra/client-js@1.64.0-alpha.9
+  - @mastra/react@1.18.0-alpha.9
+  - @mastra/memory@1.43.0-alpha.6
+  - @mastra/ai-sdk@1.12.3-alpha.0
+
+## 73.0.0-alpha.8
+
+### Minor Changes
+
+- Added `VideoPlayer` to the design system: a video with play and pause, a scrubber, elapsed and total time, a playback speed button, mute and full screen. It shows a spinner while the video loads or buffers, and an error with a Retry button when it can't load. Focused, it takes Space or K to play and pause, the arrow keys to seek five seconds, M to mute and F for full screen. ([#32525](https://github.com/mastra-ai/mastra/pull/32525))
+
+  ```tsx
+  import { VideoPlayer } from '@mastra/playground-ui/components/VideoPlayer';
+
+  <VideoPlayer src={recordingUrl} aria-label="Session recording" crossOrigin="use-credentials" />;
+  ```
+
+  Pass `VideoPlayer.Marker` children to mark moments on the timeline, such as clicks or errors in a session recording. Hovering a marker shows its label and time, clicking it seeks there, and Shift with the arrow keys jumps between markers.
+
+  ```tsx
+  <VideoPlayer src={recordingUrl} aria-label="Session recording">
+    <VideoPlayer.Marker time={42}>Clicked Deploy</VideoPlayer.Marker>
+    <VideoPlayer.Marker time={95} tone="destructive">
+      Console error
+    </VideoPlayer.Marker>
+  </VideoPlayer>
+  ```
+
+  Also added `formatTimecode` to `@mastra/playground-ui/utils/duration`, which formats a media position as `1:05`, or `1:02:05` from an hour up.
+
+- `AgentCMSBlocks` is now a compound component that never loads shared prompts itself. Your app places its parts in an `AgentCMSBlocksLayout`, draws each block, and loads what a shared prompt or the prompt picker needs in components of its own. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  **Why:** each shared prompt loads on its own, any app can host the blocks, and nothing is passed down through several components.
+
+  - `AgentCMSBlocks` takes `items`, `onChange`, `schema` and `readOnly`, and its parts read them. Read-only blocks offer nothing that changes them, so compose the same parts either way.
+  - `AgentCMSBlocks.List` holds the blocks and reorders them by dragging. Draw a text block with `AgentCMSBlocks.Text`. Pass `onCreatePromptBlock` to offer **Save as prompt block**; the dialog stays open with the error when creating fails.
+  - Draw a shared prompt with `AgentCMSBlocks.Ref` once it has loaded, or with `RefSkeleton`, `RefError` or `RefMissing` while it loads, fails or isn't found. A shared prompt that no longer exists can now be removed from the instructions.
+  - `AgentCMSBlocks.AddMenu` adds a block at the end, and shows nothing when the blocks are read-only. Pass your picker as `picker` to offer **Shared prompt**: render `AgentCMSBlocks.Picker`, `PickerSkeleton` or `PickerError` in it. The picker opens on the first page with no search every time, even after a page failed to load.
+  - `AgentCMSRefBlock` and `PromptBlockPickerDialog` are now `AgentCMSBlocks.Ref` and `AgentCMSBlocks.Picker`. Removed `AgentCMSBlock` and `canSaveAsPromptBlock`.
+
+  ```tsx
+  // Before
+  <AgentCMSBlocks items={items} onChange={setItems} canSaveAsPromptBlock />;
+
+  // After
+  import { AgentCMSBlocks, AgentCMSBlocksLayout } from '@mastra/playground-ui/domains/instruction-blocks';
+  import { useStoredPromptBlock, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  function SharedPrompt({ block }) {
+    const { data: promptBlock, isPending } = useStoredPromptBlock({ blockId: block.promptBlockId });
+    const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId: block.promptBlockId });
+
+    if (isPending) return <AgentCMSBlocks.RefSkeleton block={block} />;
+    if (!promptBlock) return <AgentCMSBlocks.RefMissing block={block} />;
+
+    return (
+      <AgentCMSBlocks.Ref
+        block={block}
+        promptBlock={promptBlock}
+        onSaveContent={content => updateStoredPromptBlock.mutate({ content })}
+      />
+    );
+  }
+
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+
+  <AgentCMSBlocks items={items} onChange={setItems}>
+    <AgentCMSBlocksLayout
+      list={
+        <AgentCMSBlocks.List>
+          {items.map(block =>
+            block.type === 'prompt_block_ref' ? (
+              <SharedPrompt key={block.id} block={block} />
+            ) : (
+              <AgentCMSBlocks.Text
+                key={block.id}
+                block={block}
+                onCreatePromptBlock={createStoredPromptBlock.mutateAsync}
+              />
+            ),
+          )}
+        </AgentCMSBlocks.List>
+      }
+      addMenu={<AgentCMSBlocks.AddMenu />}
+    />
+  </AgentCMSBlocks>;
+  ```
+
+- The prompt block editor in `@mastra/playground-ui/domains/prompt-blocks` is now a compound component, `PromptBlockEdit`, that never loads or saves anything itself. Your app loads the prompt block with the hooks in `@mastra/react/hooks/prompt-blocks`, places the parts in a `PromptBlockEditLayout`, and passes the callbacks that save. Each action stays busy until its callback settles, and shows a toast if it fails. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  **Why:** the editor can now run in any app, each slot loads on its own, and nothing is passed down through several components.
+
+  - `PromptBlockEdit` holds the form, filled from `source`: the prompt block or the version to edit. A refetch of the same one refreshes the fields nobody changed and keeps what was typed. The variables and the display conditions are kept or refreshed whole, never merged with the refetched ones. Leave `source` out to create a prompt block.
+  - `Details`, `Variables` and `Content` edit the form. `UsedBy` lists the agents that use the prompt block.
+  - `SaveActions` (`onSaveDraft`, `onPublish`), `CreateAction` (`onCreate`) and `PreviousVersionNotice` (`onViewLatest`, `onPublish`) send it. Pass the prompt block's own `hasDraft` to `SaveActions`, so Publish is offered with nothing changed.
+  - `DetailsSkeleton`, `VariablesSkeleton`, `ContentSkeleton`, `SaveActionsSkeleton`, `UsedBySkeleton`, `UsedByError` and `VersionError` cover loading and failures.
+  - Removed `PromptBlockEditContent` (and `PromptBlockEditContentProps`), `PromptBlockCreateContent`, `PromptBlockEditSidebar`, `PromptBlockEditMain`, `PromptBlockVariablesEditor` and `usePromptBlockEditForm`: compose `PromptBlockEdit` instead.
+  - `DeletePromptBlockAction` takes `onDelete` instead of `blockId`.
+  - `PromptBlockVersionCombobox` takes the loaded `versions` instead of `blockId`. Render `PromptBlockVersionComboboxSkeleton` or `PromptBlockVersionComboboxError` while they load or if they fail.
+  - `PromptsList` drops `isLoading`: render `PromptsListSkeleton` while the list loads.
+
+  `agentsUsingPromptBlock` works out which agents use a prompt block.
+
+  To edit a prompt block:
+
+  ```tsx
+  // Before
+  <PromptBlockEditContent
+    block={block}
+    blockId={blockId}
+    selectedVersionId={versionId}
+    hasDraft={hasDraft}
+    latestVersionId={latestVersionId}
+    activeVersionId={block.activeVersionId}
+    onClearVersion={clearVersion}
+  />;
+
+  // After
+  import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
+  import { usePublishPromptBlock, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId });
+  const publish = usePublishPromptBlock({ blockId });
+
+  <PromptBlockEdit key={`${blockId}:${version?.id ?? 'latest'}`} source={version ?? block}>
+    <PromptBlockEditLayout
+      sidebar={
+        <>
+          <PromptBlockEdit.Details />
+          <PromptBlockEdit.Variables />
+        </>
+      }
+      actions={
+        <PromptBlockEdit.SaveActions
+          hasDraft={block.hasDraft}
+          onSaveDraft={async params => {
+            await updateStoredPromptBlock.mutateAsync(params);
+          }}
+          onPublish={async params => {
+            await publish.mutateAsync(params);
+          }}
+        />
+      }
+      content={<PromptBlockEdit.Content />}
+    />
+  </PromptBlockEdit>;
+  ```
+
+  To create one:
+
+  ```tsx
+  // Before
+  <PromptBlockCreateContent onSuccess={block => navigate(`/prompt-blocks/${block.id}`)} />;
+
+  // After
+  import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
+  import { useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+
+  <PromptBlockEdit>
+    <PromptBlockEditLayout
+      sidebar={
+        <>
+          <PromptBlockEdit.Details />
+          <PromptBlockEdit.Variables />
+        </>
+      }
+      actions={
+        <PromptBlockEdit.CreateAction
+          onCreate={async params => {
+            const block = await createStoredPromptBlock.mutateAsync(params);
+            navigate(`/prompt-blocks/${block.id}`);
+          }}
+        />
+      }
+      content={<PromptBlockEdit.Content />}
+    />
+  </PromptBlockEdit>;
+  ```
+
+### Patch Changes
+
+- Show interrupted Factory runs on board cards and let users retry the affected working phase. Custom board hosts can pass their item-ID-to-phase map through `data.interruptedPhases`: ([#32691](https://github.com/mastra-ai/mastra/pull/32691))
+
+  ```tsx
+  <BoardContent {...boardProps} data={{ ...boardProps.data, interruptedPhases }} />
+  ```
+
+- Updated dependencies [[`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`e11f901`](https://github.com/mastra-ai/mastra/commit/e11f9017568af1efb18d242f14e821468affbad8), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`75939a5`](https://github.com/mastra-ai/mastra/commit/75939a5bc7d4bf792aaaacaa140c214c99187c1a), [`75939a5`](https://github.com/mastra-ai/mastra/commit/75939a5bc7d4bf792aaaacaa140c214c99187c1a)]:
+  - @mastra/memory@1.43.0-alpha.5
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/react@1.18.0-alpha.8
+  - @mastra/ai-sdk@1.12.3-alpha.0
+  - @mastra/client-js@1.64.0-alpha.8
+
+## 73.0.0-alpha.7
+
+### Minor Changes
+
+- Added a slot for your own controls next to each column header in dashboard tables, for example a column settings button in a widget editor's table preview. Nothing changes when you don't use it. ([#32712](https://github.com/mastra-ai/mastra/pull/32712))
+
+  **Table widgets:** pass `columnActions` to `StatelessWidget` (or a widget kind's component). It is called with each column's id; return `undefined` to leave a column without a control. Other widget kinds ignore it.
+
+  ```tsx
+  <StatelessWidget
+    {...widgetProps}
+    columnActions={columnId => (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={`${labels[columnId]} settings`}
+        onClick={() => openSettings(columnId)}
+      >
+        <IconSettingsSliderHor />
+      </Button>
+    )}
+  />
+  ```
+
+  **MetricsTable:** each column takes `headerActions`. The control sits after the header label, or before it in an `end`-aligned column so the label stays lined up with the numbers below. Clicking it never sorts the column, and a small icon button keeps the header row's height. Give the control an accessible name that names its column.
+
+### Patch Changes
+
+- Updated dependencies [[`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/core@1.88.0-alpha.7
+  - @mastra/client-js@1.64.0-alpha.7
+  - @mastra/react@1.18.0-alpha.7
+
+## 73.0.0-alpha.6
+
+### Minor Changes
+
+- Refreshed the status, badge and product colors. Notices keep a soft tint of their tone with neutral text, so the icon carries the color; badges, field errors and product avatars use clearer, more saturated hues in both light and dark mode. ([#32503](https://github.com/mastra-ai/mastra/pull/32503))
+
+  The colors come from the existing color ramps, retuned to match: the orange, cyan, purple and pink ramps shift hue slightly, and a few amber, blue, green and red steps move. Anything that uses those ramp steps directly, such as chart colors and code highlighting, follows the same change.
+
+- Removed the data hooks and requests that domain entries passed on from `@mastra/react`. Import them from `@mastra/react` instead: ([#32657](https://github.com/mastra-ai/mastra/pull/32657))
+
+  - `@mastra/playground-ui/domains/memory`: `useMemoryStatus`, `useMemoryThreadMessages`, `useObservationalMemory` and their query keys, from `@mastra/react/hooks/memory`
+  - `@mastra/playground-ui/domains/workflows`: `useWorkflow`, `useWorkflows`, `useWorkflowRun`, `useWorkflowRuns`, `useWorkflowsRunCounts`, `useDeleteWorkflowRun`, `workflowRunQueryKey` and the run list helpers, from `@mastra/react/hooks/workflows`
+  - `@mastra/playground-ui/domains/workspace`: `useWorkspaceDirectory`, `useWorkspaceFileContent`, `useWorkspaceSearch`, from `@mastra/react/hooks/workspace`
+  - `@mastra/playground-ui/domains/auth/services/sso-login`: `makeSSOLoginRequest` and `SSOLoginResponse`, from `@mastra/react/hooks/auth`
+
+  Also removed `fetchAuditEvents` and `MAX_AUDIT_PAGE_SIZE` from `@mastra/playground-ui/domains/factory/card`. To page through a project's audit trail, call `client.getFactory(projectId).auditEvents({ before, limit, actorIds }, { signal })` from `@mastra/client-js`. For its latest events, use `useRecentAuditEvents` from `@mastra/react/hooks/factory`. Neither filters by namespace, action or actor yet: `actorIds` only adds those people's profiles to the page's `actors`.
+
+  ```ts
+  // Before
+  import { useWorkspaceDirectory } from '@mastra/playground-ui/domains/workspace';
+
+  // After
+  import { useWorkspaceDirectory } from '@mastra/react/hooks/workspace';
+  ```
+
+- Added `IconPicker` and `IconTile` so a host can let users give an entity an icon and a color, store it as two slugs (`{ name, color }`), and render any stored value safely, including one this version does not know. ([#32536](https://github.com/mastra-ai/mastra/pull/32536))
+
+  ```tsx
+  import {
+    IconPicker,
+    IconPickerContent,
+    IconPickerGrid,
+    IconPickerHeader,
+    IconPickerColors,
+    IconPickerSearch,
+    IconPickerTrigger,
+    IconTile,
+    parseIconAppearance,
+  } from '@mastra/playground-ui/components/IconPicker';
+
+  const icon = parseIconAppearance(board.icon); // unknown name → undefined, unknown color → neutral
+
+  <IconTile appearance={icon} fallback={<IconKanbanView />} />;
+
+  <IconPicker value={icon} onValueChange={next => saveBoard({ icon: next })} fallback={<IconKanbanView />}>
+    <IconPickerTrigger label="Board icon" />
+    <IconPickerContent>
+      <IconPickerHeader>
+        <IconPickerSearch />
+        <IconPickerColors />
+      </IconPickerHeader>
+      <IconPickerGrid />
+    </IconPickerContent>
+  </IconPicker>;
+  ```
+
+- Made design system components look the same wherever they are placed, without per-call styling. ([#32477](https://github.com/mastra-ai/mastra/pull/32477))
+
+  **Text size**
+
+  - Text placed straight in a `Card` or a table `Cell` now renders at 13px instead of the browser's 16px. This covers numbers, `DiffStat`, `TokenBudget`, and the label of a bare trigger.
+  - `KeyValueList` labels and values are now 13px, the same as `DataKeysAndValues`.
+  - A bare `CollapsibleTrigger` lays its label and chevron out on one line.
+  - A bare `HoverCardTrigger` now has a dotted underline and a help cursor, so it no longer needs styling at each call. A trigger passed through `render` keeps its own look.
+
+  **Layout**
+
+  - `GrainFill` now fills its nearest positioned parent, so `className="absolute inset-0"` is no longer needed.
+  - `Breadcrumb` has a new `flush` prop that lines the first crumb's label up with the content around it:
+
+  ```tsx
+  <Breadcrumb label="Location" flush>
+    <Crumb as="a" to="/acme">
+      Acme
+    </Crumb>
+  </Breadcrumb>
+  ```
+
+  - `InputGroup`, `SearchInput` and `InputNumber` keep their 30px height when stacked in a column, matching `Input`. They used to shrink to 28px.
+  - `MetricsKpiCard` now uses the same 12px padding as other cards.
+  - `Dialog` header, body and footer now use 16px side padding, which lines the title up with the close button.
+  - The `ThinkingLevelPicker` trigger is a 28px square icon button instead of stretching to fill its container.
+  - `EmptyState` accepts a `Spinner` or loader in `statusSlot` without an invalid-HTML warning.
+
+  **Vertical rhythm**
+
+  - `KeyValueList`, `DataKeysAndValues` and `RadioGroup` rows are now all 28px apart, so lists in the same card line up. `KeyValueList` rows used to be 36px apart and `DataKeysAndValues` rows 30px. Link chips in a `KeyValueList` value are now 24px tall so they fit the row.
+  - `TabContent` now starts 12px below the tab list and adds no space after its content. It used to add 8px above and below, so call sites added their own top padding.
+  - `Steps` are tighter: 24px between steps instead of 32px, and 8px between a step's title and its content instead of 12px.
+  - A title now sits 4px above its description in every component: `CardHeader`, `EmptyState`, `Steps` and `PageHeader` used 6 to 8px, while `Field` already used 4px. A `MetricsKpiCard` label sits 4px above its value, like `Stat`.
+  - A `Steps` description now uses the same 12px caption as `CardDescription` and `FieldDescription`.
+  - `CardContent` now stacks its children 16px apart (8px with `density="compact"`), so cards no longer need a `flex flex-col gap-4` wrapper. Set `gap-*` on `CardContent` for a different spacing.
+
+  **New `Item` component**
+
+  `Item` shows one thing in a card or a list (a member, a run, a plan): a name over a one-line note, with media on the left and status or actions on the right. The name and note are 2px apart. `ItemIcon` is a 32px icon square, the same size as `Avatar size="md"`. `ItemGroup` stacks items 12px apart.
+
+  ```tsx
+  <ItemGroup>
+    <Item
+      media={
+        <ItemIcon>
+          <IconRobot />
+        </ItemIcon>
+      }
+      title="support-agent"
+      description="Answered ticket #4821"
+    >
+      <Status presentation={done} />
+    </Item>
+  </ItemGroup>
+  ```
+
+  **New parts and props**
+
+  These replace patterns that call sites used to rebuild by hand with `className`:
+
+  - `CardAction` places a control or a reading at the end of the card title's line. `CardMedia` is a full-bleed band, such as an image or a `GrainFill`, that takes the card's corners. `CardHeader variant="bar"` is a one-row header closed by a hairline.
+  - The new `Stat` component (`Stat.Label`, `Stat.Value`, `Stat.Caption`) shows a reading. Its value uses the same size and tabular digits as `MetricsKpiCard.Value`. Put it in a `CardInset` to give it a tile.
+  - `Slider` takes a `label` and reads its current value out beside it, like `Meter`.
+  - `KeyValueList` items take `mono: true` for identifiers.
+  - `Skeleton` takes a `shape`: `line` (default), `box` or `circle`.
+  - `DialogSection` is a fixed row between a dialog's header, body or footer, such as a search field or a form error, on the dialog's inset.
+
+  ```tsx
+  <Card>
+    <CardHeader>
+      <CardTitle>Recent runs</CardTitle>
+      <CardAction>
+        <Button variant="ghost" size="sm">
+          View all
+        </Button>
+      </CardAction>
+    </CardHeader>
+    <CardContent>
+      <CardInset>
+        <Stat>
+          <Stat.Label>Success rate</Stat.Label>
+          <Stat.Value>98.2%</Stat.Value>
+        </Stat>
+      </CardInset>
+    </CardContent>
+  </Card>
+  ```
+
+  **Surfaces and code**
+
+  - `CodeBlock` and `CodeDiff` now use the same 10px corner as other boxes inside a card.
+  - `CodeDiff` now uses the same syntax colors as `CodeBlock` in both themes.
+  - In `Avatar.Group`, initials are centered in the visible part of each overlapped avatar instead of losing their first letter.
+
+- The shared Factory session now behaves the same on hosts other than standalone Factory: ([#32537](https://github.com/mastra-ai/mastra/pull/32537))
+
+  - **Model and thinking pickers on managed agents.** `ManagedAgentSessionProvider` lists the person's model packs and starts a session on their default pack. A send uses the level the session picked, else the level of the first model in its pack, else the person's default thinking level. The host reads those defaults with `usePersonalModelDefaults` from `@mastra/react/hooks/factory` and passes them as the new optional `personalDefaults` prop; a host that passes none keeps today's session, with no packs and the built-in thinking default. A new session can switch model, pack or thinking level before its first message; the first message and the new thread both carry that pick. A handoff into a new thread starts it on the model the card picked.
+  - **Packs on managed agents.** A managed agent's send carries one model, so the picker says that only the first model in each pack runs there. If the person's model defaults can't be read, including on a later read after they loaded once, the picker and composer show the failure, and a send that depends on them stops instead of running on a guessed or stale model. A thread that picked its own model and thinking level still sends.
+
+  ```tsx
+  import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
+
+  <ManagedAgentSessionProvider personalDefaults={usePersonalModelDefaults()} {...sessionProps} />;
+  ```
+
+  - **Tab title.** `SessionHost` takes an `appTitle` that ends the tab title (`"Notes | Mastra Platform"`), and leaving the session gives the page its previous title back.
+  - **Keyboard shortcuts.** `?` opens the shortcuts dialog wherever `OverlaysProvider` is mounted. Pass `globalSearch` to list the search shortcut, only on hosts that mount global search.
+  - **Session state.** `/settings` no longer prints `Factory: (none)` for a session that has no factory.
+  - **Tailwind 4.3 or later.** The `tailwindcss` peer is now `^4.3.0`. Components use the `scrollbar-thumb-*` and `scrollbar-track-*` utilities that Tailwind added in 4.3.0, and a host on an older Tailwind silently drops those styles.
+  - **Long agent details wrap again.** Provider names, subagents, tools and workflows in the agent list used `overflow-wrap-anywhere`, which isn't a Tailwind class and produced no CSS. They now use `wrap-anywhere`, so long names break instead of overflowing.
+  - **Styling docs.** The README now says when to use `style.css`: only in an app that doesn't run Tailwind. An app with its own Tailwind v4 build imports `components.css` and `sources.css` instead, because loading both duplicates utilities and lets base classes override responsive variants.
+
+- Added a `Hypnogram` chart to the design system, and redrew the Factory card's Moves graph with it. ([#32552](https://github.com/mastra-ai/mastra/pull/32552))
+
+  **Hypnogram**
+
+  A sleep-chart style timeline: one row per lane, blocks in soft tinted containers, and moves drawn as bands that blend from one lane's colour to the next. Blocks can be solid or hatched, end as a point, carry a live pulse or open marker, and show a break when the host drew them shorter than their real length. Hovering lights up the whole lane and can show a tooltip that follows the cursor. It is built from small parts you compose yourself.
+
+  ```tsx
+  import {
+    Hypnogram,
+    HypnogramLaneLabels,
+    HypnogramPlot,
+    HypnogramAxis,
+    HypnogramLegend,
+    HypnogramLegendItem,
+  } from '@mastra/playground-ui/components/Hypnogram';
+
+  <Hypnogram lanes={lanes} segments={segments} active={active}>
+    <HypnogramLaneLabels>{lane => lane.label}</HypnogramLaneLabels>
+    <HypnogramPlot onScrub={setActive} tooltip={at => formatTime(at)} />
+    <HypnogramAxis ticks={ticks} />
+    <HypnogramLegend>
+      <HypnogramLegendItem fill="hatched">Parked</HypnogramLegendItem>
+    </HypnogramLegend>
+  </Hypnogram>;
+  ```
+
+  **Factory Moves graph**
+
+  - Each phase keeps its own colour, and every move joins the previous block to the next one.
+  - Time spent in a phase where no agent runs is hatched, with a legend explaining it.
+  - A card that finished in Done or Canceled ends on a dot instead of a bar that keeps growing.
+  - A very long wait (for example, days in the backlog) is shortened and marked with a break, so the rest of the history stays readable.
+  - Hovering shows the exact time under the cursor in a tooltip.
+  - The time axis shows clock times, weekdays or dates depending on how long the history is.
+
+- `KNOWLEDGE_TOOLS`, `knowledgeCard` and the `KnowledgeCard` type are no longer exported from `@mastra/playground-ui/domains/chat/tools/badges/knowledge-tool-badge`. That module now exports only `KnowledgeToolBadge` and its `KnowledgeToolBadgeProps` type. Import the other three from `@mastra/playground-ui/domains/chat/knowledge`, which already exported them. ([#32644](https://github.com/mastra-ai/mastra/pull/32644))
+
+  ```ts
+  // Before
+  import { KNOWLEDGE_TOOLS, knowledgeCard } from '@mastra/playground-ui/domains/chat/tools/badges/knowledge-tool-badge';
+
+  // After
+  import { KNOWLEDGE_TOOLS, knowledgeCard } from '@mastra/playground-ui/domains/chat/knowledge';
+  ```
+
+- Added the `playground-ui/no-ds-class-override` lint rule. A design system component now takes its look only from its props: at a call site, its `className` may only place it (size, flex or grid placement, margins, position, visibility). New props cover what call sites used to override with classes. ([#32477](https://github.com/mastra-ai/mastra/pull/32477))
+
+  **Why**
+
+  The same component looked different on every page because call sites restyled it with `className`. Holding the look in props keeps every screen consistent and lets the design system change a look in one place.
+
+  **What the rule reports**
+
+  - A colour, type, padding, border, radius, shadow or child-layout class on a design system component.
+  - A parent that restyles what it holds, such as `[&_svg]:text-muted-foreground` or `[&_li]:my-0`. A parent may still lay out its children (`*:min-w-0`, `[&>svg]:size-4`).
+  - `!` on any element, since it beats the component instead of asking it for another look.
+
+  The rule reads class strings in literals, `cn()` calls, ternaries, clsx objects and constants declared in the same file.
+
+  ```tsx
+  // Before
+  <Txt className="truncate text-muted-foreground tabular-nums">{count}</Txt>
+  <MetricsCard className="min-h-0! min-w-0!">…</MetricsCard>
+
+  // After
+  <Txt tone="muted" truncate numeric>{count}</Txt>
+  <MetricsCard fill>…</MetricsCard>
+  ```
+
+  **Lint rules in `recommended`**
+
+  `recommended` now includes `no-ds-class-override` and `spacing-scale`. Apps that spread it into their config will see these errors. Turn either rule off per glob in `overrides` while you move code over.
+
+  `spacing-scale` now also checks written-out lengths. It adds up `px`, `rem` and `--spacing()` steps inside `calc()`, so `p-[12px]` is reported as `p-3`. A length taken from a token, a device inset or a percentage is left alone.
+
+  **New props for text**
+
+  - `Txt`: `truncate`, `lines` (1 to 6), `numeric`, `align`, `wrap` (`pretty`, `balance`, `pre`, `anywhere`, `nowrap`), and `quiet` (`self` or `group`) for text that is muted at rest and full ink on hover.
+  - `Txt` `tone` now also takes `destructive`, `warning`, `success` and `info`.
+  - `TextAndIcon` takes `variant` and `tone`. `Metadata` takes `numeric`, `tone` and `align`. `Code` and `InlineCode` take `size` and `tone`. `MarkdownRenderer` takes `size` and `tone`.
+
+  **New props for icons and loaders**
+
+  - Icons take `tone`, `spin` and `filled`. The `button-loading` rule counts an icon with `spin` as a loader inside a button. `Icon` takes `tone` and a `fill` size.
+  - `Spinner` and `DisclosureChevron` take `tone`.
+  - `Skeleton` takes a `tone` and the `card` and `pill` shapes. `SkeletonText` `line` takes a text role, such as `title` or `caption`; a class string still works.
+  - `PendingIndicator` takes `delayed`.
+
+  **New props for controls**
+
+  - `Button`: `numeric` for a count in the label, `wrap` for a long label, `align`, and `grip` for a drag handle. A button whose label sits inside an element now keeps that label as its name, instead of its tooltip.
+  - `Badge`: `shape`, `dotColor`, `numeric`, `wrap` and `interactive`.
+  - `Input`: `textVariant`, `align`, `font`, and `variant="inline"` for a value edited where it is shown. `Textarea`: `autoGrow` and `align`.
+  - `DropdownMenu`: `multiline`, and the new `DropdownMenu.Search` and `DropdownMenu.Empty` parts for a filterable menu.
+  - `DateTimePicker`'s `DefaultTrigger` takes `preset`, `id` and the field's `aria-*` props, so a form field can use it as its trigger.
+  - `Checkbox`: `size`. `RadioGroup`: `orientation`. `Field`: `fill`, and `variant="option"` for one choice in a filter list.
+  - `Tooltip`: `term` and `focusable`. `Tabs`: `layout`. `TabList`: `instant` and `floating`.
+  - `ComposerToneLabel` now lines up a mode's icon and name by itself, so it needs no layout classes.
+
+  **New props for surfaces and lists**
+
+  - `Card`: `clip`, `fill`, `stretched`, `truncate`, `bleed` and `flush`.
+  - `MetricsCard`: `fill` drops its minimum size, so it fills a grid cell. `stale` dims it while it updates. `KpiCard` draws its value in the same style as `Stat`, with tabular digits.
+  - `Popover`: `padding`, `fill` and `animateSize`. `HoverCard`: `padding`. `ScrollArea`: `frame`, `fill` and `containOverscroll`.
+  - `Message`, `MessageScroller` and `CodeBlock`: `flush`. `MessageScroller` also takes `renderOffscreen`.
+  - `Collapsible`: `inset`, `gap`, `divided`, `nested` and `subgrid`. `Drawer`: `safeArea` and `divided`. `Dialog`: `align`.
+  - `Notice`: `floating`. `ActionRow`: `docked`, `floating` and `align`. `EmptyState`: `framed`. `Header`: `clip` and `layout`. `ChatShell`: `appear`, `headroom` and `composer`.
+  - `Code`: `overflow` and `inset`. `CodeDiff` list: `framed`. `Command` list: `inset`. `ChartTooltip`: `variant`.
+  - `DataList` cells: `align`, `tone`, `numeric` and `interactive`. Rows: `pending`, `highlighted` and `tracks`.
+  - `KeyValueList`: `columns`. `DataKeysAndValues` value: `align`.
+  - `DataPanel`: `flush` and `blocks` on its content, `divided` and `wrap` on its header, `flush` on its metadata, `tone` on a section heading.
+  - `Table` `Cell`: `wrap`. `ThreadList`: `multiline`. `Columns`: `count`. `Steps` step: `number`. `Sidebar` `NavLink`: `revealOnHover`.
+  - `Entity`: `surface` (`raised` or `nested`), `align`, `interactive` and `truncate`.
+  - `Tree`: `variant` on the root, `tone` on an icon, `font` on a label.
+  - `Activity`: `prominent`, `appear`, `clip` and `rows`; `ActivityTrailing` takes `gap` (`text` spaces a status and a duration 8px apart). `HypnogramLegendItem`: `tone`. `Plan`: `align`. `BillingIllustration`: `fade`.
+
+- Added shared-history conversation branching to Studio. Each message now carries a "Branch from here" action that forks the conversation at that point into a new thread sharing history up to the fork; both the source and branch views render an inline marker at the fork point with links between parent and branch, and the memory sidebar lists a thread's branches with links to each (the first 100, with a note when there are more). ([#24498](https://github.com/mastra-ai/mastra/pull/24498))
+
+  `@mastra/react` exports `useThreadBranches`, `useBranchThread` and the `ThreadBranchesInfo` type for listing a thread's branches and fetching a branch's message history, and `@mastra/playground-ui` exports the branch action and fork marker components plus `messageFooter`/`afterMessage` slots on the chat thread for rendering per-message controls.
+
+- Added `KpiCard`, one card for every headline figure: a muted label with an optional icon, the value, and an optional change badge whose tooltip names the comparison and the previous value. Loading, no data and error keep the card's size, so a row of cards no longer shifts as figures arrive. `MetricsCardGroup` now lays out six cards as three and three instead of five and one. ([#32545](https://github.com/mastra-ai/mastra/pull/32545))
+
+  ```tsx
+  import { KpiCard, KpiCardChange } from '@mastra/playground-ui/components/KpiCard';
+
+  <KpiCard
+    label="Agent runs"
+    icon={<IconRobot />}
+    value="12.4K"
+    change={<KpiCardChange changePct={18.2} previous="10.5K" comparison="vs previous 7d" />}
+  />
+  <KpiCard label="Requests" icon={<IconSignalTower />} isLoading />
+  ```
+
+  The cards no longer show a bottom line ("estimated", "vs 10.5K"): the previous value is in the change badge's tooltip. The KPI widget's `detail` option is still accepted but no longer shown.
+
+  | Removed                                                         | Use instead                                                      |
+  | --------------------------------------------------------------- | ---------------------------------------------------------------- |
+  | `MetricsKpiCard` and its parts, `MetricsCard.Kpi`               | `KpiCard`                                                        |
+  | `MetricsKpiCard.Change` (`prevValue`)                           | `KpiCardChange` (`previous`), passed as `<KpiCard change={…} />` |
+  | `MetricsKpiCard.Loading`, `KpiCardSkeleton`                     | `<KpiCard isLoading />`                                          |
+  | `MetricsKpiCard.NoData`, `MetricsKpiCard.Error`, `KpiCardError` | `<KpiCard />` (no `value`), `<KpiCard error />`                  |
+  | `KpiCard` from `@mastra/playground-ui/domains/metrics`          | `KpiCard` from `@mastra/playground-ui/components/KpiCard`        |
+  | `MetricsFlexGrid`                                               | `MetricsCardGroup`                                               |
+  | `ExperimentKpis.RunDuration`'s `avgItemDurationMs`              | (removed)                                                        |
+
+- `@mastra/playground-ui/oxlint` now exports `recommended` as a whole oxlint config with every design-system rule on, so apps no longer hand-pick rules and drift apart. It loads the plugin itself and turns the rules off in tests. In stories, the typography, copy, page width and icon size rules are off. Your config lists only its opt-outs. ([#32672](https://github.com/mastra-ai/mastra/pull/32672))
+
+  Before:
+
+  ```ts
+  import { copyRuleExclusions, pageRules, recommended } from '@mastra/playground-ui/oxlint';
+  import { defineConfig } from 'oxlint';
+
+  export default defineConfig({
+    jsPlugins: ['@mastra/playground-ui/oxlint'],
+    rules: { ...recommended },
+    overrides: [copyRuleExclusions, { files: ['src/pages/**'], rules: pageRules }],
+  });
+  ```
+
+  After:
+
+  ```ts
+  import { recommended } from '@mastra/playground-ui/oxlint';
+  import { defineConfig } from 'oxlint';
+
+  export default defineConfig({
+    extends: [recommended],
+    overrides: [{ files: ['src/legacy/**'], rules: { 'playground-ui/text-role': 'off' } }],
+  });
+  ```
+
+  `copyRules`, `pageRules`, `spacingRules` and `copyRuleExclusions` are removed.
+
+- Added factory renaming support to `ManageFactorySection`. ([#32585](https://github.com/mastra-ai/mastra/pull/32585))
+
+  Hosts can pass an optional `rename` control on `SettingsManagedFactory` to render a "Factory name" row under the "General" settings subsection.
+
+  ```tsx
+  const factory: SettingsManagedFactory = {
+    status: 'success',
+    name: 'Platform Core',
+    rename: {
+      onRename: async name => {
+        await renameFactory(name);
+      },
+      pending: isRenaming,
+      error: renameError,
+    },
+  };
+  ```
+
+- Added a spacing scale and the `playground-ui/spacing-scale` lint rule. Padding, margin and gap now step along twelve rungs on a 4px grid (0, 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64px). The rule flags in-between values such as `gap-5` or `p-[13px]` and names the rungs on either side. Foundations / Shape lists every rung with its role. ([#32477](https://github.com/mastra-ai/mastra/pull/32477))
+
+  It is part of the `recommended` lint config from `@mastra/playground-ui/oxlint`.
+
+  **Card spacing**
+
+  - `CardHeader` now has 12px above the title, the same as the card's sides and the space before `CardContent`. It used to have 4px. A header styled as a bar with a bottom border keeps its old height with `py-1`.
+  - `CardFooter` now puts 8px between its buttons.
+
+- `SessionExpired` no longer starts the login itself. Pass `onLogIn` to show the **Log in** button: it stays busy while your login runs, and says so if the login can't start. Leave `onLogIn` out where your app can't start a login, and the message shows without the button. ([#32657](https://github.com/mastra-ai/mastra/pull/32657))
+
+  `TraceIntelligenceEntityIndex` takes a `sessionExpired` slot for the same reason: pass your `SessionExpired` with its `onLogIn`. Without the slot, an expired session shows the index's usual load error.
+
+  ```tsx
+  import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+  import { useSSOLogin } from '@mastra/react/hooks/auth';
+
+  function AppSessionExpired() {
+    const { mutateAsync: startSSOLogin } = useSSOLogin();
+
+    return (
+      <SessionExpired
+        onLogIn={async () => {
+          const { url } = await startSSOLogin({ redirectUri: window.location.href });
+          window.location.href = url;
+        }}
+      />
+    );
+  }
+  ```
+
+- Added a `banner` slot to `AppShell` for full-width rows above the sidebar and the page, such as an install prompt or a server problem. Inside `AppShell`, the mobile sidebar now opens below those rows instead of over the whole screen. The rows dim as the sidebar opens, following a swipe, because their buttons can't be reached until it closes. A sidebar used without `AppShell` still covers the whole screen, as before. ([#32526](https://github.com/mastra-ai/mastra/pull/32526))
+
+  ```tsx
+  <AppShell banner={<InstallBanner />} sidebar={<AppSidebar />} mobileHeader={<MobileHeader />}>
+    <Page />
+  </AppShell>
+  ```
+
+  `AppShell` now clears the notch itself under `viewport-fit=cover`, for whichever row is on top. Before, only the open mobile sidebar did, so the page header could sit under the notch. Apps without `viewport-fit=cover` see no change.
+
+- Added `revealMarkupOnActiveLine` to `MarkdownEditor`. The line holding the caret, or every line a selection touches, now shows its markdown (`## `, `> `, `- `) while the other lines stay rendered. It is on by default. Pass `false` to keep every line rendered: ([#32569](https://github.com/mastra-ai/mastra/pull/32569))
+
+  ```tsx
+  <MarkdownEditor value={value} onChange={setValue} revealMarkupOnActiveLine={false} />
+  ```
+
+  Headings in `MarkdownEditor` now use the same sizes as `MarkdownRenderer`, and headings in both use a wider cut of the display font, so a heading reads as one before you look at its size. The `DocumentEditor` title is one step larger, so it stays above the document's own `#` headings. The highlighted item in editor suggestion menus (slash commands, variables, files) has a stronger fill, so the item Enter picks is easy to see in light and dark themes. Long suggestion lists now scroll like the other menus, and the arrow keys keep the highlighted item in view. The "Type / for blocks" cue is flatter, shows a hover fill when you point at it, and draws its `/` as a centred slash. The caret beside the cue is as tall as the text, like on any other line, instead of spanning the whole line.
+
+  Editor suggestion menus in `MarkdownEditor` and `CodeEditor` now open in a `Popover`. Near the bottom or side of the window they flip above the text or shift to stay on screen, and typing stays in the editor while they are open. Each editor now has a single scrolling box and nothing else clips: `MarkdownEditor` no longer cuts off the caret, the selection or the cue's hover at its left edge, and a `CodeEditor` whose height is capped with `max-h-*` scrolls its code inside the cap instead of hiding what doesn't fit.
+
+  Tab in `MarkdownEditor` now only indents where indentation means something. In a list item it nests the item under the one above, and Shift-Tab moves it back out. In fenced code it inserts indentation, but only when every selected line is inside the fence. A line in code or raw HTML that looks like a list item stays as it is. Anywhere else, and in a read-only editor, Tab moves focus on, so it no longer turns a paragraph, heading or quote into an indented code block. Text that is already an indented code block renders as a code block, like a fenced one. The default `MarkdownEditor` field no longer changes its border on focus; the caret shows where you are typing.
+
+### Patch Changes
+
+- Factory sessions now list the nested tool calls of a Code Mode call inside its row, once the program finishes or while it waits on a nested call. A program waiting on a nested `ask_user` now shows the `ask_user` question card in Factory and Studio instead of a JSON form, and the picked answer resumes the program. ([#32564](https://github.com/mastra-ai/mastra/pull/32564))
+
+- Studio's Knowledge activity list labels a sequence page's item writes "Items updated". ([#31914](https://github.com/mastra-ai/mastra/pull/31914))
+
+- The Knowledge graph and sidebar now show sequence pages apart from ordinary pages. A timeline is labelled `Timeline` with a clock icon, an ordered list `Ordered` with a numbered-list icon, and both show their item count, such as `21 items`. In the graph a sequence draws as a stack of circles, and the legend explains it. The page panel names the same kind. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+- Opening a Knowledge sequence page in the Studio page tree now lists its first 5 items under it, in the sequence's own order: a timeline shows each item's time, a position sequence numbers them. A child page placed in the sequence keeps its own row in its slot, and "N more" with "Open list" opens the full list on the Page tab. A sequence with items keeps its expand arrow even when it has no child pages. Focusing a sequence in the graph shows the same first items in the page panel, or under the graph on a narrow screen. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+  The explorer fetches nothing for them: through a new optional `sequencePreviews` prop it reports the sequence pages it shows (`onIdsChange`), and the host passes their items back by page id (`states`). Sequence requests also take an optional `limit`.
+
+- Studio now shows a Knowledge sequence page's items under the page, in the sequence's own order: newest first on a timeline, first position first on a position sequence, with "Load more items" and a toggle to reverse it. If a later page fails, the items already loaded stay and a Retry button fetches it again. Each item shows its time, type, title, body, links and properties, with the properties its schema declares first. Item text renders as markdown, also for hosts that give no page navigation, keeping its line breaks and leaving fenced code exactly as written, and a `[[link]]` in it opens the page it names, the same way page bodies do, including pages the explorer has already loaded. A `[[page@itemId]]` link, in item text or a page body, opens the timeline page at that item, marked and scrolled into view when it is among the loaded items, and counts as a link to that page. A title is left out only when it repeats the whole text, or its start cut with an ellipsis; a title that names a different person or page than the text is kept, even when the two pages share a last name segment. A page listed twice no longer makes its name ambiguous to `[[links]]`. Indented code, fence-like lines and Setext headings in item text render as written. A child page listed as an item opens when you click its title. You can narrow the list to a From/To date range (timeline sequences only), one declared type or untyped items, or search it by keyword. Edited items are marked and deleted ones show as "Deleted". Reverse order is disabled during keyword search. Stored properties with names such as `toString` remain visible. An expanded sequence loads new child pages when its child count changes. `KnowledgeSequenceItems` is now a compound component (`Root`, `Schema`, `Filters`, `List`, `Pagination`) that fetches nothing; `KnowledgePageExplorer` adds an optional `renderSequence` host prop, so the host owns the sequence queries. In the graph view, a focused sequence's card shows its first 3 items with a Hide/Show items toggle, so it fits a short window, also when the sequence is in no loaded part of the graph or tree, and nodes stay clear of the graph's controls. ([#31329](https://github.com/mastra-ai/mastra/pull/31329))
+
+  The server adds `GET /knowledge/:knowledgeKey/pages/:pageId/sequence` (`since`, `until`, `order`, `type`, `untyped`, `cursor`, `limit`, or `q` for keyword matches). It refuses a date range or a timeline cursor on a position sequence with a 400. Each item lists only the stamp scopes the caller can read. A page read of a sequence page now returns `sequence` with its `orderBy` and `itemSchema`: the named property schema resolved from Knowledge config (`{ name, resolved, schemaMissing }`), or null when it names none. Studio names the schema above the items with its description, and says so when config no longer has it. The client adds `knowledge.sequence(pageId, params)`.
+
+  ```ts
+  const { items, nextCursor } = await client.getKnowledge('main').sequence(pageId, {
+    types: ['deploy'],
+  });
+  ```
+
+- Fixed the Factory session panel so it grows and shrinks smoothly in hosts other than standalone Factory. Before, its width and position jumped at once while its height and content were still animating, so the content spilled outside its container while the panel opened. ([#32530](https://github.com/mastra-ai/mastra/pull/32530))
+
+- Updated the bundled styles to Tailwind CSS 4.3.5. Hover and focus styles that depend on a parent or sibling element now update faster, and Safari versions that no longer support `margin-trim: inline` no longer apply the `@property` fallback. ([#32551](https://github.com/mastra-ai/mastra/pull/32551))
+
+- `Sidebar.MobileTrigger` is now a ghost icon `Button`, the same size and shape as `Sidebar.Trigger`, so the mobile and desktop sidebar buttons match and the mobile one no longer gets squeezed in a tight header. Drop any `className` you used to resize it. ([#31075](https://github.com/mastra-ai/mastra/pull/31075))
+
+- Fixed a spinner passed as a button's icon sitting low in the button. It now sits centered like any other icon. ([#32672](https://github.com/mastra-ai/mastra/pull/32672))
+
+- Updated dependencies [[`d4097b0`](https://github.com/mastra-ai/mastra/commit/d4097b040d8bb78f5b3603d20197c81446b0f431), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`6933bea`](https://github.com/mastra-ai/mastra/commit/6933beac61e8fcdee63ac951a351cdd2efa06eb1), [`b15906f`](https://github.com/mastra-ai/mastra/commit/b15906f76933bc095c4de110b17084fa775f2efd), [`74b4613`](https://github.com/mastra-ai/mastra/commit/74b461344300f563c5b0201047a958d76afd4d1d), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`6942535`](https://github.com/mastra-ai/mastra/commit/694253537f56f74d7868aa922e35f14400f2fb32), [`feb1bd1`](https://github.com/mastra-ai/mastra/commit/feb1bd1cab83cc5736cd86ab3cb2611348d5652a), [`9d7b811`](https://github.com/mastra-ai/mastra/commit/9d7b81121c50f1e31598bb1087ba5d0e93d07939), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`a8a7605`](https://github.com/mastra-ai/mastra/commit/a8a7605629639140b39a41dfe0d18ff1b78565fc), [`be6e6b1`](https://github.com/mastra-ai/mastra/commit/be6e6b15d826e3d2bc91cdf7f5544210c791216a), [`be6e6b1`](https://github.com/mastra-ai/mastra/commit/be6e6b15d826e3d2bc91cdf7f5544210c791216a), [`b92c7ed`](https://github.com/mastra-ai/mastra/commit/b92c7ed7633d3ddaa5828063d6fdec97f5796b3e), [`467987f`](https://github.com/mastra-ai/mastra/commit/467987fdbbbe0fcba2c11c2621986e488b2b0686), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`6ac6d1d`](https://github.com/mastra-ai/mastra/commit/6ac6d1d258a0d9a9b21716469b97d4e303e53aa6), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`b2bb835`](https://github.com/mastra-ai/mastra/commit/b2bb8356fef9f2cd053e86e82e5109d0c7e5fcbe), [`16ca0e9`](https://github.com/mastra-ai/mastra/commit/16ca0e97c216b06ba62da5eea8efa03c1773abd1), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`0fc8f8c`](https://github.com/mastra-ai/mastra/commit/0fc8f8c5effecf351a20b227e5edfcc02c6e492a), [`3e79b09`](https://github.com/mastra-ai/mastra/commit/3e79b09d6cc30b117386c34480386e04bd23993b), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`c5cc8eb`](https://github.com/mastra-ai/mastra/commit/c5cc8ebe039506a64e9068976c5f66f73fc1e238), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`002f7c2`](https://github.com/mastra-ai/mastra/commit/002f7c27297b57b3f7e6391c82e0c29767f95a5c), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`efdd171`](https://github.com/mastra-ai/mastra/commit/efdd17145924eca970b2b6d79e05b81ef8f80d18), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`4cc204d`](https://github.com/mastra-ai/mastra/commit/4cc204dea5103ce46dc76d197a826e23dad04e9c), [`a96a4a2`](https://github.com/mastra-ai/mastra/commit/a96a4a228d2bc7b3c5d793f3807dd7e3d56d9138), [`b685438`](https://github.com/mastra-ai/mastra/commit/b68543805ca431c9d0b1e060f8b020ad70c94fe3), [`86efa1f`](https://github.com/mastra-ai/mastra/commit/86efa1ff06e9863dc8f73955db733bf6037dbc62), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`a331882`](https://github.com/mastra-ai/mastra/commit/a331882d0e9d61666c0606100c0c6ba750bd99c8), [`0b3ae46`](https://github.com/mastra-ai/mastra/commit/0b3ae4693c43b8c897bd52cb30627d95adc72aca), [`dc37a6b`](https://github.com/mastra-ai/mastra/commit/dc37a6b10471b28f28bdc054c76d9d752d672d67), [`91aac8f`](https://github.com/mastra-ai/mastra/commit/91aac8f1818496b193e2fe295646e0f8596f6e6a), [`bc33c29`](https://github.com/mastra-ai/mastra/commit/bc33c2909365e59421f0d55b6e4ffde7cdbe48bd), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`b1074e0`](https://github.com/mastra-ai/mastra/commit/b1074e09cba7126c4528e80cad0103074a353927), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`54fbace`](https://github.com/mastra-ai/mastra/commit/54fbacebe4cd140ca248eb30822ad21d5da6c832), [`946fc32`](https://github.com/mastra-ai/mastra/commit/946fc32862fa4fbab435085185fe0edd4e8ce733), [`3eaae72`](https://github.com/mastra-ai/mastra/commit/3eaae72c333d65346aa2d4ab309cff12414e0b1c), [`361c853`](https://github.com/mastra-ai/mastra/commit/361c853070915977d69afd4d82c4728184328b65), [`9b230de`](https://github.com/mastra-ai/mastra/commit/9b230de5b75d8b3d4bb86c51be8e0f4f4a391d22), [`8ad4f8d`](https://github.com/mastra-ai/mastra/commit/8ad4f8d7d486eb89e70c1abbde95e2ef323e243b), [`d333ff8`](https://github.com/mastra-ai/mastra/commit/d333ff8cf2a0eeb4338dfbc3c4587148db56420c), [`d1c69df`](https://github.com/mastra-ai/mastra/commit/d1c69df1d4227783c13b23dd5cf6ec9980ba9998), [`515b2e4`](https://github.com/mastra-ai/mastra/commit/515b2e421ccdd28605834a252c3349ed4ffbc2d9), [`4d167db`](https://github.com/mastra-ai/mastra/commit/4d167db092d3e6af82991da99f31475202631290), [`d41b19d`](https://github.com/mastra-ai/mastra/commit/d41b19de4d1a357f26e92e406fd4ceb1449b7bf7), [`42c184e`](https://github.com/mastra-ai/mastra/commit/42c184eed72e6f5f5528c0ca4614ec84e368de03)]:
+  - @mastra/core@1.88.0-alpha.6
+  - @mastra/memory@1.43.0-alpha.4
+  - @mastra/client-js@1.64.0-alpha.6
+  - @mastra/react@1.18.0-alpha.6
+  - @mastra/ai-sdk@1.12.3-alpha.0
+
+## 73.0.0-alpha.5
+
+### Minor Changes
+
+- Added the `playground-ui/button-loading` lint rule to the oxlint plugin and its `recommended` preset. It reports a `Spinner` or spinning icon inside a button and points to the button's `loading` prop. ([#32482](https://github.com/mastra-ai/mastra/pull/32482))
+
+  ```tsx
+  // Reported
+  <Button icon={save.isPending ? <Spinner /> : <IconCheck />} disabled={save.isPending}>Save</Button>
+
+  // Use instead
+  <Button icon={<IconCheck />} loading={save.isPending}>Save</Button>
+  ```
+
+  `playground-ui/button-icon-prop` no longer tells you to move a loader to `icon`. `LogView.Refresh` now uses `loading` instead of spinning its own icon.
+
+- Code Mode tool calls now show each nested tool call as a row with its input, output, status and duration. Studio and Factory update the rows while the program runs; Mastra Code shows them when the call ends. ([#32457](https://github.com/mastra-ai/mastra/pull/32457))
+
+  Any suspended tool that declares a resume schema can now be answered from a form built from that schema, including a tool suspended inside a Code Mode program.
+
+### Patch Changes
+
+- Updated dependencies [[`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`a298c10`](https://github.com/mastra-ai/mastra/commit/a298c10755a6ca64f916464e4eee0fcb4b5dd604), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15)]:
+  - @mastra/core@1.88.0-alpha.5
+  - @mastra/react@1.18.0-alpha.5
+  - @mastra/client-js@1.64.0-alpha.5
+
+## 73.0.0-alpha.4
+
+### Minor Changes
+
+- Added the `playground-ui/disclosure-chevron` lint rule to the oxlint plugin and its `recommended` preset. It reports a chevron rotated or swapped by hand as its trigger opens, and points to `DisclosureChevron`. ([#32484](https://github.com/mastra-ai/mastra/pull/32484))
+
+  ```tsx
+  // Reported
+  <IconChevronDownMedium className={cn('transition-transform', open && 'rotate-180')} />
+  {expanded ? <IconChevronDownMedium /> : <IconChevronRightMedium />}
+
+  // Use instead
+  <DisclosureChevron />
+  <DisclosureChevron direction="right" />
+  ```
+
+  The trace timeline, build history and tripwire details now use `DisclosureChevron`.
+
+### Patch Changes
+
+- Fixed dashboards and the traces and spans histograms bundling server-only code into the browser. They imported trace aggregate limits from `@mastra/core/storage`, which loads Node-only modules, so an app's dev server could fail to load them. They now import from `@mastra/core/storage/trace-aggregate-limits`. ([#32516](https://github.com/mastra-ai/mastra/pull/32516))
+
+  `@mastra/playground-ui` now requires `@mastra/core >=1.88.0-alpha.4 <2.0.0-0`, the release that adds that import. Upgrade `@mastra/core` together with `@mastra/playground-ui`.
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`7eef56e`](https://github.com/mastra-ai/mastra/commit/7eef56e25b550b52d35c8e866445831e1fd7fc23), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+  - @mastra/memory@1.42.1-alpha.3
+  - @mastra/client-js@1.64.0-alpha.4
+  - @mastra/ai-sdk@1.12.3-alpha.0
+  - @mastra/react@1.18.0-alpha.4
+
+## 73.0.0-alpha.3
+
+### Minor Changes
+
+- `DashboardRenderer` no longer fetches its widgets' data. It now requires a `renderWidget` prop: your app draws each widget with `StatelessWidget` and sends the widget's requests itself, with `useDashboardResults` from `@mastra/react/hooks/dashboards`. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  - `useDashboardRequests`, `useDashboardResults`, `toDashboardResult`, `sendRequest`, `requestKey` and `emptyAnswer` moved to `@mastra/react/hooks/dashboards`.
+  - `useDashboardEnvironment` takes the aggregate gates instead of loading the server's capabilities. Build them with `dashboardGates(capabilities, filters)`, pass `LOADING_DASHBOARD_GATES` while the capabilities load, and pass nothing for a widget without trace or span aggregates (`needsAggregates(plannedQueries(prepared, state))` tells them apart).
+  - `ViewGate` takes the page as `env`, from `useDashboardEnvironment`.
+
+  ```tsx
+  // Before
+  <DashboardRenderer definition={definition} scope="project" onDrilldown={openDrilldown} />;
+
+  // After
+  import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+  import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+  import { useDashboardResults } from '@mastra/react/hooks/dashboards';
+
+  function Widget({ env, ...props }) {
+    const first = planWidget(props.prepared, env, props.state);
+    const discovered = useDashboardResults(first.status === 'ready' ? first.discover : []);
+    const plan = planWidget(props.prepared, env, props.state, discovered.results);
+    const sent = useDashboardResults(plan.status === 'ready' ? plan.requests : []);
+    return (
+      <StatelessWidget
+        {...props}
+        env={env}
+        sessionExpired={<SessionExpired />}
+        discovered={discovered.results}
+        results={sent.results}
+        onRetry={() => {
+          discovered.retry();
+          sent.retry();
+        }}
+      />
+    );
+  }
+
+  type HeldWidgetProps = DashboardWidgetSlotProps & { state: WidgetState; onStateChange: (next: WidgetState) => void };
+
+  // Trace and span aggregates wait on the server's capabilities; a metrics-only widget doesn't load them.
+  function AggregateWidget(props: HeldWidgetProps) {
+    const capabilities = useObservabilityCapabilities();
+    const filters = useMetricsFilters();
+    const gates = capabilities.isLoading ? LOADING_DASHBOARD_GATES : dashboardGates(capabilities.data, filters);
+    return <Widget {...props} env={useDashboardEnvironment(gates)} />;
+  }
+
+  function MetricsWidget(props: HeldWidgetProps) {
+    return <Widget {...props} env={useDashboardEnvironment()} />;
+  }
+
+  function HostWidget(props: DashboardWidgetSlotProps) {
+    const [state, setState] = useState<WidgetState>({});
+    const held = { ...props, state, onStateChange: setState };
+    if (needsAggregates(plannedQueries(props.prepared, state))) return <AggregateWidget {...held} />;
+    return <MetricsWidget {...held} />;
+  }
+
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    onDrilldown={openDrilldown}
+    renderWidget={widget => <HostWidget {...widget} />}
+  />;
+  ```
+
+- Factory board components no longer fetch. A host reads the board with `useBoardContent` from `@mastra/react` and passes values, promise callbacks and slots to `BoardContent`. ([#32439](https://github.com/mastra-ai/mastra/pull/32439))
+
+  Before:
+
+  ```tsx
+  import { BoardContent, prefetchBoardContent, useNewBoard } from '@mastra/playground-ui/domains/factory';
+
+  <BoardContent factoryProjectId={id} kind={board.id} definition={board} host={host} />;
+  prefetchBoardContent(queryClient, factory, { board, searchParams });
+  ```
+
+  After:
+
+  ```tsx
+  import {
+    BoardContent,
+    BoardPhaseSetupPanel,
+    boardPhasesRequestFromSearch,
+    useBoardRequest,
+  } from '@mastra/playground-ui/domains/factory';
+  import { prefetchBoardContent, useBoardContent, useNewBoard, usePhaseSetup } from '@mastra/react/hooks/factory';
+
+  const request = useBoardRequest({ factoryProjectId: id, definition: board, viewer: host.viewer });
+  const { phases, chrome, data, actions } = useBoardContent(id, board.id, request, host.viewer?.userId);
+  const setup = usePhaseSetup(id, board.id);
+  const phaseSetup = (phase: InstalledPhaseInfo) => {
+    const values = setup.forPhase(phase);
+    if (setup.intakeRoutes.isPending)
+      return <BoardPhaseSetupPanel.Skeleton definition={board} phase={phase} values={values} />;
+    if (setup.intakeRoutes.isError)
+      return <BoardPhaseSetupPanel.Error definition={board} phase={phase} values={values} />;
+    return (
+      <BoardPhaseSetupPanel
+        definition={board}
+        phase={phase}
+        values={values}
+        intakeRoutes={setup.intakeRoutes.data.intakeRoutes}
+      />
+    );
+  };
+  if (phases.isError) return <BoardContent.Error error={phases.error} onRetry={() => void phases.refetch()} />;
+  if (!data) {
+    return (
+      <BoardContent.Skeleton
+        factoryProjectId={id}
+        definition={board}
+        request={request}
+        host={host}
+        data={chrome}
+        phaseSetup={phaseSetup}
+      />
+    );
+  }
+  return (
+    <BoardContent
+      factoryProjectId={id}
+      definition={board}
+      request={request}
+      host={host}
+      data={data}
+      actions={actions}
+      phaseSetup={phaseSetup}
+    />
+  );
+
+  prefetchBoardContent(queryClient, factory, { board, view: boardPhasesRequestFromSearch(board, searchParams) });
+  ```
+
+  **`@mastra/react/hooks/factory`**
+
+  - New hooks:
+    - `useBoardContent` returns the board's `phases` query, the `chrome` the skeleton shows, the `data` and the `actions`;
+    - `usePhaseSetup(factoryProjectId, board)` returns the project's `intakeRoutes` query and `forPhase(phase)`, the values `BoardPhaseSetupPanel` shows. Its auto-start switch saves the board at once.
+  - Moved from playground-ui: `prefetchBoardContent`, `boardDecisionsQueryOptions`, `useBoardDecisions`, `useItemDecisions`, `useAttentionReasons`, `boardActivityQueryOptions`, `useBoardActivity`, `useNewBoard`.
+  - `useNewBoard`'s `access` is now the intake routes query result: read `access.data?.canEdit`.
+  - `prefetchBoardContent` takes `view` instead of `searchParams`.
+  - The board's reads (catalog, stored board, intake routes, board view, filter options, run state, session activity, card and session reads, decisions) no longer pass the abort signal, and each has a `staleTime`. A read a route loader started finishes even when a loading state unmounts, and the page reuses it instead of sending it again.
+
+  **`@mastra/playground-ui`**
+
+  - `BoardContent`:
+    - takes `request`, `data`, `actions` and `phaseSetup`, plus an optional `intakePlaceholder` slot;
+    - no longer takes `kind`;
+    - gains `BoardContent.Skeleton`, which shows the real toolbar and phase setups while the cards load and stays mounted when they land, and `BoardContent.Error`.
+  - `BoardHost.intake` is `{ fed, unrouted }`. Show pending or failed intake through `intakePlaceholder`.
+  - `useBoardComposer(definition, { createItem, updateItem, transition })` replaces `useBoardComposer(factoryProjectId, definition)`.
+  - `useCardMoves({ boards, kind, items, transition, onFailure? })` replaces `useBoardItems({ factoryProjectId, kind, items })`.
+  - `BoardPhaseSetup` takes `arriving` (a count) and `agents` instead of `factoryId` and `phases`.
+  - New `BoardPhaseSetupPanel` (with `.Skeleton` and `.Error`) composes a phase's setup card from `usePhaseSetup` values. Pass it as `BoardContent`'s `phaseSetup` slot.
+  - `BoardPhaseSetupCard` takes `rules` and `starts` slots, for a host composing its own card.
+  - `StartsToggle` drops `pending` and `failed`. Its `onChange` returns a promise, and the toggle shows saving and failure itself.
+  - `LoadMoreSentinel.onLoadMore` returns a promise and shows the page loading until it settles. It keeps loading page after page while the end of the list stays in view.
+  - `RunQueueIndicator` takes `boards`, and its `queue` prop is required.
+  - `WorkItemCard` and `WorkItemMenuItems` take `boards`; `WorkItemCardRows` and `WorkItemListRow` take `board`.
+  - `BoardColumnHeader` takes a `badge` slot.
+  - `BoardListGroup`'s `count` is a `ReactNode`, with a new `countLabel`.
+  - `BoardStageCards` takes a `placeholder` slot instead of loading and failure props.
+  - New exports: `BoardStageCardsError`, `BoardToolbarSkeleton`, `BoardColumnTaskBadge`, `PhaseArrivalRules`, `phaseArrivals`, `useBoardRequest`, `boardPhasesRequestFromSearch`.
+  - Removed:
+    - `AutoStartSwitch`: use `BoardPhaseSetupPanel` with `usePhaseSetup`;
+    - `BoardPhaseSetupHoverCard`;
+    - `usePhaseArrivals`: use `phaseArrivals`;
+    - `useBoardItems`: use `useCardMoves`;
+    - `boardLoadingStages`.
+
+- Added a shared start for a Factory card's draft, so a host no longer writes its own `CardDraftStart`. `useCardDraftStart(item, { ready, createSession, bindSession? })` from `@mastra/playground-ui/domains/factory/card-session` shows the first prompt at once, calls the host's `createSession`, records the session on the card with the card's branch, and opens the session's thread in place with the prompt handed off to it. A failed start takes the prompt back off the transcript and throws why; the draft keeps owning a session its failed start created. Someone who left the draft while its session started stays where they went. ([#32450](https://github.com/mastra-ai/mastra/pull/32450))
+
+  `useBindCardSession(factoryProjectId)` from `@mastra/react/hooks/factory` records a session on a card as its chat session. Pass it as `bindSession`. Hosts whose `createSession` already records the session on the card omit the value.
+
+  Before:
+
+  ```tsx
+  const bind = useUpdateWorkItemMutation(factoryProjectId);
+  const start: CardDraftStart = {
+    ready: !opening && !bind.isPending,
+    start: async ({ prompt, files }) => {
+      const session = await createSession();
+      await bind.mutateAsync({
+        id: item.id,
+        patch: {
+          sessions: {
+            chat: { sessionId: session.threadId, threadId: session.threadId, branch: itemSessionSpec(item).branch },
+          },
+        },
+      });
+      stashHandoffFiles(session.threadId, files);
+      navigate(threadHref(session.threadId), {
+        replace: true,
+        state: startPromptHandoff(session.threadId, prompt, { modelSelection }),
+      });
+    },
+    ownsSession: sessionId => sessionId === draftId,
+  };
+  ```
+
+  After:
+
+  ```tsx
+  const start = useCardDraftStart(item, {
+    ready: !opening,
+    createSession: async () => {
+      const session = await createSession();
+      return { sessionId: session.threadId, threadId: session.threadId };
+    },
+    bindSession: useBindCardSession(factoryProjectId),
+  });
+
+  <CardDraftView item={item} board={board} start={start} controls={controls} emptyThreadState={<EmptyThreadState />} />;
+  ```
+
+  `createSession(item, created)` gets a `created(session)` callback: call it once the session has an id, before anything that could record it on the card, so a start that fails after that still owns the session. The new types are `CardDraftStartOptions`, `CardDraftSession` and `CardSessionBinding`.
+
+- The Factory card panel now takes values, callbacks and slots instead of query hooks. No card panel component reads from the server or takes a loading or failure flag: the host reads the data, passes the values in, and picks each part's `Skeleton` or error part. A card's moves and decisions come in as `controls`, read with `useCardControls` from `@mastra/react/hooks/factory`. A card's session page reads everything at once with `useCardSessionPanel` from `@mastra/react/hooks/factory`, and `CardSessionFrame` picks the parts from it. ([#32446](https://github.com/mastra-ai/mastra/pull/32446))
+
+  **`CardPanelHost`**
+
+  `useLiveSessions`, `useSourceDescription`, `workspaceSkeleton` and `sessionSubscriptions` are removed, and so is the `CardSourceDescriptionQuery` type. The host keeps `LinkComponent`, `relatedCardHref` and `cardRunState`.
+
+  Before:
+
+  ```tsx
+  const host: CardPanelHost = {
+    LinkComponent,
+    relatedCardHref,
+    useLiveSessions: sessionIds => useLiveSessionsQuery(sessionIds),
+    useSourceDescription: (item, repository) => useSourceDescriptionQuery(item, repository),
+    workspaceSkeleton: <WorkspaceSectionSkeleton />,
+    sessionSubscriptions,
+  };
+  ```
+
+  After:
+
+  ```tsx
+  const host: CardPanelHost = { LinkComponent, relatedCardHref, cardRunState };
+  // Live sessions go to `CardPanelOverview`/`SessionPanelOverview` as `liveSessions`, the source's body as
+  // `description`, the workspace skeleton to `CardPanelOverviewSkeleton`'s `workspace`.
+  ```
+
+  **`SessionCardState` and `NO_SESSION_CARD`**
+
+  They no longer carry `loading`, `failed`, `boardsLoading` and `boardsFailed`. `useSessionCard` from `@mastra/react/hooks/factory` still returns them, for the host to pick parts with.
+
+  Before: `{ item, sessionItems, board, boards, loading, failed, boardsLoading, boardsFailed }`
+
+  After: `{ item, sessionItems, board, boards }`
+
+  **`CardSessionFrame`**
+
+  It takes the card session's values as `panel`, from `useCardSessionPanel` in `@mastra/react/hooks/factory`, and picks the header and side panel parts itself: the stage bar or a note next to the stage, the panel heading or its skeleton, the panel body or its skeleton, and each section's error. The host passes only host values and slots:
+
+  - `panel`: the values from `useCardSessionPanel`.
+  - `workspacePath?`: the open session's workspace. The side panel shows only for a thread that has one.
+  - `stageNote?`: why the stage can't be moved besides the board, for example "Couldn't load the factory". "Board not installed", then "Couldn't load the board", come first.
+  - `liveSessions?`: the sessions out of `relatedSessionIds(item, sessionItems)` the viewer can still open. Hosts that can't tell omit the value, and related cards link to their boards.
+  - `description?: (item, { repository, failed }) => ReactNode`: the card's body, for example read from its source. Without it the panel shows the card's own description.
+  - `draftOverview?: (item, { boards, boardsError }) => ReactNode`: a draft panel body with more of the card, for example its repository. Without it the panel shows `CardDraftOverview`.
+  - `contextMenu?`, `sessionMenu?` and `renderViewer?`, as before.
+
+  Removed: `draft`, `draftOverview` as a node, `sessionCard`, `projectFailed`, `viewerId`, `session`, and the `CardSessionFrameOptions` type. `useCardSessionFrame` and `useCardDraftFrame` are no longer exported.
+
+  Before:
+
+  ```tsx
+  <CardSessionFrame
+    draft={workItemId ? { item: draft.item, board: draft.board } : undefined}
+    sessionCard={sessionCard}
+    workspacePath={workspacePath}
+    projectFailed={project.isLoadingError}
+    viewerId={viewerId}
+    session={{ title, loading, userThread }}
+  />
+  ```
+
+  After:
+
+  ```tsx
+  const panel = useCardSessionPanel(factoryProjectId, { workItemId, sessionId, threadId, viewerId });
+
+  <CardSessionFrame panel={panel} workspacePath={workspacePath} />;
+  ```
+
+  A host that reads the session's own record or its repository passes them to `useCardSessionPanel` as `session` and `subscriptions`. Hosts without these routes omit the value.
+
+  **`CardDraftView`**
+
+  `viewerId` is replaced by `controls?: CardControls`. Without it, the draft offers no actions.
+
+  Before: `<CardDraftView item={item} board={board} start={start} viewerId={viewerId} />`
+
+  After: `<CardDraftView item={item} board={board} start={start} controls={useCardControls(factoryProjectId, viewerId, { runQueue: true })} />`
+
+  **`CardPanelStageBar`, `CardDraftEmptyState` and `CardDraftActions`**
+
+  They take `controls: CardControls` instead of `factoryProjectId` and `currentUserId`, and no longer read the boards, decisions, session activity or run queue. `CardPanelStageBar`'s `repository` and `subscriptions` are now optional. `CardDraftEmptyState` takes `controls: CardControls | undefined` and leaves the actions out without it.
+
+  Before: `<CardPanelStageBar item={item} sessionItems={items} board={board} factoryProjectId={id} currentUserId={viewerId} repository={slug} subscriptions={subscriptions} />`
+
+  After: `<CardPanelStageBar item={item} sessionItems={items} board={board} controls={controls} repository={slug} subscriptions={subscriptions} />`
+
+  **`SessionCardStageBar`** is removed. Pass `panel` to `CardSessionFrame`, or render `CardPanelStageBar`.
+
+  **`SessionSubscriptions`, `SessionRepositoryState`, `ThreadSubscriptionsState` and `useSessionSubscriptions`** are removed from `@mastra/playground-ui`. Read them with `useSessionSubscriptions` from `@mastra/react/hooks/factory` (types `SessionSubscriptionsRead`, `SessionRepositoryRead`, `ThreadSubscriptions`) and pass the values on.
+
+  **`CardPanelOverview`**
+
+  `boardsFailed`, `repositoryFailed` and `pullRequestsFailed` are removed. It takes the card's body as `description`, the related cards' live sessions as `liveSessions`, and the errors as `pullRequestsError` and `boardsError`.
+
+  Before:
+
+  ```tsx
+  <CardPanelOverview
+    item={item}
+    sessionItems={items}
+    boards={boards}
+    boardsFailed={boardsFailed}
+    repository={repository}
+    repositoryFailed={repositoryFailed}
+    subscriptions={subscriptions}
+    pullRequestsFailed={pullRequestsFailed}
+    workspace={workspace}
+  />
+  ```
+
+  After:
+
+  ```tsx
+  <CardPanelOverview
+    item={item}
+    sessionItems={items}
+    boards={boards}
+    repository={repository}
+    subscriptions={subscriptions}
+    description={<CardPanelDescription item={item} source={body} />}
+    liveSessions={liveSessions} // the sessions out of relatedSessionIds(item, items) the viewer can still open
+    pullRequestsError={pullRequestsFailed ? requests => <CardPanelPullRequestsError {...requests} /> : undefined}
+    boardsError={boardsFailed ? <CardPanelBoardsError /> : undefined}
+    workspace={workspace}
+  />
+  ```
+
+  **`CardPanelOverviewSkeleton`**
+
+  `workspace` takes the skeleton to draw instead of a boolean.
+
+  Before: `<CardPanelOverviewSkeleton workspace />`
+
+  After: `<CardPanelOverviewSkeleton workspace={<WorkspaceSectionSkeleton />} />`
+
+  **`CardPanelDescription`**
+
+  It takes the source's body instead of reading it, so `repository` and `repositoryFailed` are replaced by `source` and `note`. It has `CardPanelDescription.Skeleton` and `CardPanelDescription.Error`.
+
+  Before: `<CardPanelDescription item={item} repository={repository} repositoryFailed={failed} />`
+
+  After: `query.isLoading ? <CardPanelDescription.Skeleton /> : <CardPanelDescription item={item} source={query.data?.description} note={failed ? <CardPanelDescription.Error /> : undefined} />`
+
+  **`RelatedCards`** takes `liveSessions`. `relatedSessionIds(item, sessionItems)` names the sessions to check.
+
+  **`CardDescription`**
+
+  `loading` and `failed` are removed. Draw `SourceDescriptionLoading` while the body loads, and pass `note={<CardDescriptionError />}` when it couldn't be read.
+
+  Before: `<CardDescription source={body} own={own} loading={loading} failed={failed} />`
+
+  After: `loading ? <SourceDescriptionLoading /> : <CardDescription source={body} own={own} note={failed ? <CardDescriptionError /> : undefined} />`
+
+  **`PanelSubject`**
+
+  `loading` is removed. Draw `PanelSubject.Skeleton` (also exported as `PanelSubjectSkeleton`) while the title loads.
+
+  Before: `<PanelSubject lead={lead} icon={icon} loading />`
+
+  After: `<PanelSubject.Skeleton lead={lead} icon={icon} />`
+
+  **`SessionPanelSubject` and `SessionPanelSubjectFallback`**
+
+  `SessionPanelSubjectFallback` loses `loading`, and `SessionPanelSubject` no longer draws a skeleton for a loading card. Draw `SessionPanelSubject.Skeleton` instead.
+
+  Before: `<SessionPanelSubject lead={lead} fallback={{ title, loading, userThread }} />`
+
+  After: `loading ? <SessionPanelSubject.Skeleton lead={lead} userThread={userThread} /> : <SessionPanelSubject lead={lead} fallback={{ title, userThread }} />`
+
+  **`SessionPanelOverview`**
+
+  It takes the values it showed from the host, and no longer picks its own skeleton.
+
+  Before: `<SessionPanelOverview workspace={workspace} />`
+
+  After:
+
+  ```tsx
+  loading ? (
+    <SessionPanelOverview.Skeleton workspace={<WorkspaceSectionSkeleton />} />
+  ) : (
+    <SessionPanelOverview
+      workspace={workspace}
+      repository={session.repository}
+      subscriptions={links.subscriptions}
+      description={<CardPanelDescription item={item} source={body} />}
+      liveSessions={liveSessions}
+      cardError={card.failed ? <SessionPanelOverview.CardError /> : undefined}
+      pullRequestsError={pullRequestsFailed ? requests => <CardPanelPullRequestsError {...requests} /> : undefined}
+      boardsError={card.boardsFailed ? <CardPanelBoardsError /> : undefined}
+    />
+  );
+  ```
+
+  **`CardDraftOverview`**
+
+  `boards` and `repository` no longer take an `Error`. It takes `description` and `boardsError`.
+
+  Before: `<CardDraftOverview item={item} boards={catalog.data ?? catalog.error} repository={failure ?? repository} />`
+
+  After: `<CardDraftOverview item={item} boards={catalog.data} repository={repository} description={<CardPanelDescription item={item} source={body} />} boardsError={catalog.error ? <CardPanelBoardsError /> : undefined} />`
+
+  **New:** `CardControls`, `CardControlsData` and `CardControlsActions`, the parts `CardPanelPullRequestsError`, `CardPanelBoardsError`, `SessionPanelCardError`, `CardDescriptionError` and `PanelSubjectSkeleton`, the types `CardSessionFrameProps`, `CardDescriptionRepository`, `CardDraftBoards`, `CardPanelOverviewProps`, `SessionPanelOverviewProps`, `CardPanelPullRequests` and `CardPanelPullRequestsErrorSlot`, and `relatedSessionIds`.
+
+- The Factory model components no longer fetch data, and none of them takes a loading, pending or error prop. Your app loads the providers, custom endpoints, gateway credits and model packs and passes them in. The component that calls the data hook picks what shows: the part's `.Skeleton` while it loads, its `.Error` when it failed, then the part with the data. Writes (sign in, save or remove a key, connect Mastra Gateway, save a custom endpoint, save model packs, change the routing) are callbacks that return a promise: the component shows its own pending and failure state. ([#32441](https://github.com/mastra-ai/mastra/pull/32441))
+
+  **Providers**
+
+  - `ProviderList` takes `providers`, `access` and `actions`. `useProviderList()` from `@mastra/react/hooks/factory` returns the providers, `orgKeyAdmin` and the `actions`. Build `access` with `credentialAccess(scope, { authEnabled, orgKeyAdmin })`. Render `ProviderList.Skeleton` while the providers load and `ProviderList.Error` (with `onRetry`) when they fail. `credentialScope` and `auth` are gone.
+  - `gatewayIncluded` is gone. Leave Mastra Gateway out of `providers` and pass `<IncludedGatewayRow />` in the new `includedRows` slot instead. Mastra Gateway's credits warning and billing line are now slots too: `gatewayNotice` (e.g. `<MastraGatewayCreditsNotice credits={credits} />`) and `gatewayBilling` (e.g. `<MastraGatewayBilling credits={credits} />`). Without them the list shows neither the warning nor the balance.
+  - `useCredentialAccess` is replaced by `credentialAccess`, a plain function. `ProviderAuthState` is gone, and `CredentialAccess` has no `actionsDisabled` (use `readOnly`).
+  - `ProviderListWithCustomEndpoints` takes `customProviders` and `customProviderActions`, as well as everything `ProviderList` takes. `useProviderListWithCustomEndpoints()` returns all of them.
+  - `ConnectedProviderRow`, `AddProviderDrawer`, `CustomProviderRow`, `CustomProviderDialog` and `CustomProviderForm` take an `actions` object. `AddApiKeyDialog` takes `onSave` and `orgKeyAdmin`. `CustomProviderForm` reports `onSavingChange(saving)`, so a dialog holding it can refuse to close mid-save. `MastraGatewayCreditsNotice` takes `credits`. `MastraGatewayBilling` takes an optional `credits`.
+
+  ```tsx
+  // Before
+  <ProviderList
+    credentialScope="user"
+    auth={{ authEnabled: true, pending: false }}
+    gatewayIncluded
+    customEndpoints={customEndpoints}
+  />;
+
+  // After
+  import { useProviderList } from '@mastra/react/hooks/factory';
+  import { IncludedGatewayRow, ProviderList, credentialAccess } from '@mastra/playground-ui/domains/factory';
+
+  const list = useProviderList();
+
+  if (list.isPending) return <ProviderList.Skeleton />;
+  if (!list.data) return <ProviderList.Error error={list.error} onRetry={list.retry} />;
+
+  <ProviderList
+    providers={list.data.providers.filter(provider => !provider.connectWithMastraAccount)}
+    access={credentialAccess('user', { authEnabled: true, orgKeyAdmin: list.data.orgKeyAdmin })}
+    actions={list.actions}
+    includedRows={<IncludedGatewayRow />}
+    customEndpoints={customEndpoints}
+  />;
+  ```
+
+  **Model packs and routing**
+
+  - `ModelPackList` no longer takes `saving` or `error`. It shows its own saving state while `onSave` runs, and the message of the error `onSave` rejects with. To word a failure differently, reject with your own `Error`.
+  - `ModelRoutingView` takes the saved `scope` and `onChangeScope(scope) => Promise`, plus a `confirmChange` slot to ask before saving. `loading`, `pending`, `error`, `onPickScope`, `providersSkeleton` and `children` are gone. Render `ModelRoutingView.Skeleton` (with a `providers` slot) while the routing loads, and `ModelRoutingView.Error` when it failed. `ModelRoutingSwitch` no longer takes `pending`.
+  - In the settings host, `models.routing` is now a `ReactNode` slot instead of the view's props object: wrap what you passed in `<ModelRoutingView scope="user" personal={…} factory={…} />`.
+
+  ```tsx
+  // Before
+  <FactorySettingsModels routing={{ personal, factory }} voice={voice} />;
+
+  // After
+  <FactorySettingsModels
+    routing={<ModelRoutingView scope="user" personal={personal} factory={factory} />}
+    voice={voice}
+  />;
+  ```
+
+  ```tsx
+  // Before
+  <ModelPackList
+    packSet={packSet}
+    models={models}
+    readOnly={false}
+    saving={save.isPending}
+    error={save.error?.message}
+    onSave={next => save.mutateAsync(next)}
+  />;
+
+  // After
+  <ModelPackList packSet={packSet} models={models} readOnly={false} onSave={save.mutateAsync} />;
+  ```
+
+  **Data hooks (`@mastra/react`)**
+
+  - New `queryOptions` factories: `customProvidersQueryOptions(web)` and `mastraGatewayCreditsQueryOptions(web)`, beside `providersQueryOptions(web)`. These reads no longer pass the query's abort signal, so a route loader's prefetch is never cancelled under the page that reuses it.
+  - `prefetchProviderSettings(queryClient, web)` prefetches the providers and the custom endpoints together.
+  - `useProviderList()` and `useProviderListWithCustomEndpoints()` return what a provider list shows and does: `isPending`, `error`, `retry` (reads again what failed), `data` (`providers`, `orgKeyAdmin`, and `customProviders` for the second) and the write `actions`.
+  - `useProviderCredentialActions()` and `useCustomProviderActions()` return the writes as promise actions for the components above. Their types are exported as `ProviderCredentialActions` and `CustomProviderActions`, and the list hooks' as `ProviderListState` and `ProviderListWithCustomEndpointsState`.
+  - `useCustomProviderSavePending` is removed. Track a custom endpoint save with `CustomProviderForm`'s `onSavingChange`.
+
+- The Factory session host now takes values and callbacks instead of query hooks. `SessionHostData` carries the records the session shows (`project`, `viewer`, `userSession`, `parkedSessionIds`, `voice`) and the writes it makes (`takeSessionOwnership`, `readPlanFile`, `onWorkspaceRunCompleted`, `onWorkspaceFilesChanged`). The host reads them through its own query cache. A record is absent until the host has it, and the session view never waits on one. Components that read or wrote host data are now pure: ([#32443](https://github.com/mastra-ai/mastra/pull/32443))
+
+  - `SubmitPlanCard` takes the plan file as `file`. `SubmitPlanCardSkeleton` shows while the host reads it.
+  - `AddGatewayCreditsAction` takes `credits`.
+  - `TakeOwnershipDialog` calls `takeSessionOwnership`.
+  - `WorkspaceSection` takes `branchPlaceholder` (for example `<WorkspaceBranchSkeleton />`) instead of `loading`.
+
+  The host provides the components that need its own reads through `SessionHost.slots` (`SubmitPlan`, `gatewayCreditsAction`). It names the open session's workspace with `SessionHost.workspacePath`.
+
+  Before:
+
+  ```tsx
+  const data: SessionHostData = {
+    useProject: () => useProjectQuery(factoryProjectId),
+    useViewer: () => useViewerQuery(),
+    useUserSession: id => useUserSessionQuery(id),
+    useSessionList: () => useSessionListQuery(),
+    useTakeSessionOwnership: () => useTakeOwnershipMutation(),
+    pullRequestSubscriptions: { use: useSubscriptionsQuery, invalidate },
+    // ...writes
+  };
+  ```
+
+  After:
+
+  ```tsx
+  import { usePlanFileReader, useSessionVoice, useWorkspaceRefresh } from '@mastra/react/hooks/factory';
+
+  const { data: project } = useProjectQuery(factoryProjectId);
+  const { data: viewer } = useViewerQuery();
+  const voice = useSessionVoice(factoryProjectId);
+  const readPlanFile = usePlanFileReader(workspacePath);
+  const { onWorkspaceRunCompleted, onWorkspaceFilesChanged } = useWorkspaceRefresh();
+
+  const data = useMemo<SessionHostData>(
+    () => ({ ...writes, project, viewer, voice, readPlanFile, onWorkspaceRunCompleted, onWorkspaceFilesChanged }),
+    [writes, project, viewer, voice, readPlanFile, onWorkspaceRunCompleted, onWorkspaceFilesChanged],
+  );
+  const host = { ...route, data, workspacePath, slots: { SubmitPlan: HostSubmitPlanCard } };
+  ```
+
+  The following are removed: `useThreadSubscriptions`, `useHostSessionRepository`, `useChatModelScope`, `useThreadWorkspacePath`, `useInvalidateWorkspaceChangesOnRunCompletion`, `useRefreshWorkspaceFilesOnToolCalls`, `newChatCatalogTarget`, `SessionList` and `SessionTakeOwnership`. The workspace refresh is now two detectors, `useOnWorkspaceRunCompleted` and `useOnWorkspaceFilesChanged`, that call the host's callbacks. `newChatCatalogTarget` and `useChatModelCatalogRead` now live in `@mastra/react/hooks/factory`.
+
+  **Platform migration** (a host that fills `SessionHostContext` for a managed agent session)
+
+  - Delete the fake `useProject`, `useProjects`, `useProjectSettings`, `useViewer`, `useUserSession`, `useSessionList`, `useSessionRepository`, `pullRequestSubscriptions`, `useTakeSessionOwnership` and `useSessionCard` members.
+  - Pass `viewer` as a value, keeping today's: `{ authEnabled: true, user }` with the user from `useAuth`.
+  - Leave out `project`, `userSession`, `parkedSessionIds`, `takeSessionOwnership`, `readPlanFile`, the workspace callbacks, `workspacePath` and `slots.SubmitPlan`. A managed agent session has none of them.
+  - Keep the "Add credits" action on a gateway out-of-credits error by passing `slots.gatewayCreditsAction`: a component that reads `useMastraGatewayCreditsQuery()` from `@mastra/react/hooks/factory` and renders `<AddGatewayCreditsAction credits={credits} />` once it has them. Without the slot, the error shows no action.
+  - Optionally, add voice with `useSessionVoice` from `@mastra/react/hooks/factory`.
+
+- The logs, scores, threads and capabilities components no longer fetch data, and none of them takes a loading flag. Your app calls the data hooks from `@mastra/react` and passes what they load in. The component that calls the hook picks what shows: the part's `Skeleton` while it loads, then the part with the records. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  **Logs**
+
+  - `LogsListView` takes no `isLoading`, `isFetchingNextPage`, `hasNextPage` or `setEndOfListElement`. Render `LogsListView.Skeleton` while the first page loads. Pass the paging footer as `footer`: `LogsListView.LoadingMore` while the next page loads, `LogsListView.NextPage` otherwise. Both take `setEndOfListElement` from `useLogs`.
+  - `LogView.List` takes no `isLoading` or `isFetchingNextPage`. Render `LogView.Skeleton` while the first lines load. `onFetchNextPage` returns a promise, as an infinite query's `fetchNextPage` does: the list shows its loading line until the promise settles and asks for no other page meanwhile.
+  - `LogsToolbar` takes `disabled` instead of `isLoading`.
+  - `useLogs` is no longer re-exported from `@mastra/playground-ui/domains/logs`. Import it from `@mastra/react/hooks/logs`.
+
+  ```tsx
+  // Before
+  <LogsListView
+    logs={logs}
+    isLoading={isLoading}
+    isFetchingNextPage={isFetchingNextPage}
+    hasNextPage={hasNextPage}
+    setEndOfListElement={setEndOfListElement}
+    logIdMap={logIdMap}
+    onLogClick={onLogClick}
+  />;
+
+  // After
+  import { useLogs } from '@mastra/react/hooks/logs';
+
+  const logs = useLogs({ filters, orderBy });
+  if (logs.isLoading) return <LogsListView.Skeleton />;
+
+  <LogsListView
+    logs={logs.data ?? []}
+    logIdMap={logIdMap}
+    onLogClick={onLogClick}
+    footer={
+      logs.isFetchingNextPage ? (
+        <LogsListView.LoadingMore setEndOfListElement={logs.setEndOfListElement} />
+      ) : (
+        <LogsListView.NextPage setEndOfListElement={logs.setEndOfListElement} />
+      )
+    }
+  />;
+  ```
+
+  ```tsx
+  // Before
+  <LogView.List
+    logs={lines}
+    logIdMap={logIdMap}
+    isLoading={logs.isLoading}
+    hasNextPage={logs.hasNextPage}
+    isFetchingNextPage={logs.isFetchingNextPage}
+    onFetchNextPage={logs.fetchNextPage}
+  />;
+
+  // After
+  if (logs.isLoading) return <LogView.Skeleton />;
+
+  <LogView.List logs={lines} logIdMap={logIdMap} hasNextPage={logs.hasNextPage} onFetchNextPage={logs.fetchNextPage} />;
+  ```
+
+  **Scores**
+
+  - `TraceScoresTab` and `TraceScoresList`, which loaded a span's scores themselves, are removed. Load a page with `useTraceSpanScores` and render `TraceScoresTabView` or `TraceScoresListView`. They take the loaded `scores`, `onScoreSelect` and `onPageChange` (you keep the page index), and no `isLoading`. Render their `Skeleton` while the scores load and their `Empty` part when there are none.
+  - `SpanScoring` requires `scorers` and takes no `isLoadingScorers`. Render `TracePanel.ScorerPickerSkeleton` while the scorers load and `TracePanel.ScorerPickerError` when they failed.
+  - `useScorers`, `useScorer`, `useScoresByScorerId`, `getScoresRefetchInterval`, `useTraceSpanScores`, `getTraceSpanScoresRefetchInterval` and `useTriggerScorer` are no longer re-exported from `@mastra/playground-ui/domains/scores`. Import them from `@mastra/react/hooks/scores`.
+
+  ```tsx
+  // Before
+  <TraceScoresList traceId={traceId} spanId={spanId} onScoreSelect={openScore} />;
+
+  // After
+  import { useTraceSpanScores } from '@mastra/react/hooks/scores';
+
+  const [page, setPage] = useState(0);
+  const scores = useTraceSpanScores({ traceId, spanId, page });
+  if (scores.isLoading) return <TraceScoresListView.Skeleton />;
+  if (!scores.data) return <TraceScoresListView.Empty />;
+  return <TraceScoresListView scores={scores.data} onScoreSelect={openScore} onPageChange={setPage} />;
+  ```
+
+  **Threads**
+
+  - `useThreadsListSource`, `threadRowId` and `UseThreadsListSourceArgs` moved to `@mastra/react/hooks/traces`.
+  - `useThreadsFilterBarFields` takes the store's `capabilities` and the `entityNames` and `environments` to suggest, instead of loading them.
+
+  ```tsx
+  // Before
+  import { useThreadsFilterBarFields, useThreadsListSource } from '@mastra/playground-ui/domains/threads/hooks';
+
+  const fields = useThreadsFilterBarFields();
+
+  // After
+  import { useThreadsFilterBarFields } from '@mastra/playground-ui/domains/threads/hooks';
+  import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+  import { useEntityNames, useEnvironments, useThreadsListSource } from '@mastra/react/hooks/traces';
+
+  const { data: capabilities } = useObservabilityCapabilities();
+  const { data: entityNames } = useEntityNames();
+  const { data: environments } = useEnvironments();
+  const fields = useThreadsFilterBarFields({ capabilities, entityNames, environments });
+  ```
+
+  **Capabilities**
+
+  `@mastra/playground-ui/domains/capabilities` is removed. Import `useObservabilityCapabilities`, `useTraceQueryAvailable`, `useFeedbackAvailable` and the other capability hooks from `@mastra/react/hooks/capabilities`.
+
+  ```tsx
+  // Before
+  import { useTraceQueryAvailable } from '@mastra/playground-ui/domains/capabilities';
+
+  // After
+  import { useTraceQueryAvailable } from '@mastra/react/hooks/capabilities';
+  ```
+
+- The Metrics cards no longer fetch data. Your app calls the metrics hooks from `@mastra/react/hooks/metrics` and passes what they load in. Each card is now a frame (title, menu, actions and total) that you render in every state of the request, with its body inside: `XxxCardBodySkeleton` while it loads, `ChartCardError` when it failed, `XxxCardBody` with the data. The frame stays on screen between those states, so an open menu stays open while the card loads. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  **Cards**
+
+  | Card              | Hook from `@mastra/react/hooks/metrics`          | Total, from `domains/metrics/lib/card-totals` |
+  | ----------------- | ------------------------------------------------ | --------------------------------------------- |
+  | `TokenUsageCard`  | `useMetricsActivity`                             | `tokenUsageTotal`                             |
+  | `AgentRunsCard`   | `useMetricsActivity`                             | `agentRunsTotal`                              |
+  | `FailureRateCard` | `useMetricsActivity`                             | `failureRateTotal`                            |
+  | `LatencyCard`     | `useMetricsLatency`                              | `latencyTotal`                                |
+  | `TraceVolumeCard` | `useTraceVolumeMetrics`                          | `traceVolumeTotal`                            |
+  | `UsageCard`       | `useTokenUsageByAgentMetrics` or `useTokenSpend` | `usageTotal`                                  |
+  | `ScoresCard`      | `useMetricsScores`                               | none                                          |
+  - While the request loads, pass `total={<ChartCardTotalSkeleton />}`. When it failed, pass no total.
+  - `AgentRunsCard` no longer switches to the failure rate itself. Hold the view, and render `FailureRateCard` with `titleMenu` set to `AGENT_RUNS_VIEWS` when the user picks it.
+  - Wrap the card in `CardUpdating` with the query's `isPlaceholderData`: the card dims while a new range loads over the old one.
+
+  ```tsx
+  // Before
+  <TokenUsageCard onViewTraces={openTraces} onTimeRangeClick={openRange} />;
+
+  // After
+  import { useMetricsActivity } from '@mastra/react/hooks/metrics';
+  import { CardUpdating } from '@mastra/playground-ui/domains/metrics/components/card-updating';
+  import { ChartCardTotalSkeleton } from '@mastra/playground-ui/domains/metrics/components/chart-card';
+  import { ChartCardError } from '@mastra/playground-ui/domains/metrics/components/chart-card-error';
+  import {
+    TokenUsageCard,
+    TokenUsageCardBody,
+    TokenUsageCardBodySkeleton,
+    type TokenUsageView,
+  } from '@mastra/playground-ui/domains/metrics/components/token-usage-card';
+  import { useMetricsFilters } from '@mastra/playground-ui/domains/metrics/hooks/use-metrics-filters';
+  import { tokenUsageTotal } from '@mastra/playground-ui/domains/metrics/lib/card-totals';
+
+  function TokenUsage() {
+    const [view, setView] = useState<TokenUsageView>('tokens');
+    const activity = useMetricsActivity(useMetricsFilters());
+    return (
+      <CardUpdating updating={activity.isPlaceholderData}>
+        <TokenUsageState activity={activity} view={view} onViewChange={setView} onViewTraces={openTraces} />
+      </CardUpdating>
+    );
+  }
+
+  function TokenUsageState({ activity, ...card }) {
+    if (activity.isPending) {
+      return (
+        <TokenUsageCard {...card} total={<ChartCardTotalSkeleton />}>
+          <TokenUsageCardBodySkeleton view={card.view} />
+        </TokenUsageCard>
+      );
+    }
+    if (activity.isError) {
+      return (
+        <TokenUsageCard {...card}>
+          <ChartCardError />
+        </TokenUsageCard>
+      );
+    }
+    return (
+      <TokenUsageCard {...card} total={tokenUsageTotal(activity.data, card.view)}>
+        <TokenUsageCardBody activity={activity.data} view={card.view} onTimeRangeClick={openRange} />
+      </TokenUsageCard>
+    );
+  }
+  ```
+
+  **Breakdown and distinct ids**
+
+  - `BreakdownCard` is removed. Render `BreakdownFrame` (title and tab menu) with `BreakdownTable`, `BreakdownTableSkeleton`, `ChartCardError` or `BreakdownUnsupportedFilter` inside. Load the open tab with `useMetricsBreakdownSpans`, `useMetricsBreakdownTraces` or `useMetricsBreakdownModels`, built from `breakdownSpansRequests`, `breakdownTracesRequests` and `breakdownModelsRequests`. Keep the table's sort and page with `useBreakdownTableState`.
+  - `DistinctIdsCard` takes the loaded `totals` and `series`. Load them with `useMetricsDistinctIds(distinctIdsRequests(scope))`, where `scope` comes from `traceAggregateGate(capabilities, filters)`. Render `DistinctIdsCardSkeleton` while the totals load and `DistinctIdsCardError` when they failed.
+
+  **Hooks and helpers**
+
+  - `useMetricsActivity`, `useMetricsLatency`, `useMetricsScores`, `useTokenSpend`, `useMetricsUsageTotals` and `AggregateLimiterProvider` moved to `@mastra/react/hooks/metrics`. The other `@mastra/react` metrics hooks are no longer re-exported from `@mastra/playground-ui/domains/metrics/hooks`.
+  - `useMetricsLayout` is replaced by `metricsLayout(capabilities)`, and the trace retention for the date picker by `traceRetentionMinDate(capabilities)`. Both live in `domains/metrics/lib/aggregate-gates`, and you load the capabilities with `useObservabilityCapabilities` from `@mastra/react/hooks/capabilities`.
+  - `MetricsTimeRangeChip` takes the earliest day a custom range may start on as `minDate`.
+
+  ```tsx
+  // Before
+  <MetricsTimeRangeChip />;
+
+  // After
+  const { data: capabilities } = useObservabilityCapabilities();
+  <MetricsTimeRangeChip minDate={traceRetentionMinDate(capabilities)} />;
+  ```
+
+- The Factory board settings and routing components no longer fetch or write. Call the screen hooks from `@mastra/react/hooks/factory` (`useBoardSettingsScreen`, `useBoardRoutingScreen`, `useIntakeRuleFocus`, `useIntakeTestFocus`, `useBoardPhaseRunners`), show the skeleton, error or loaded part from their `status`, and pass their `data` and `actions`, with your side panels as slots. ([#32440](https://github.com/mastra-ai/mastra/pull/32440))
+
+  **Why:** a domain component in `@mastra/playground-ui` should only render what it is given. Keeping every request in `@mastra/react` lets Factory and Platform load the same records their own way, and prefetch them in their route loaders.
+
+  **`BoardCanvas` takes the board's records and writes**
+
+  `BoardCanvas` takes the catalog, the rules and the enrichments it used to read, the phase panel's agents, packs and models as `runners`, and the save, reset and delete as callbacks. It reports unsaved edits through `onDirtyChange` and shows its leave dialog while `leaveRequest` is set. A rule or a test opens in the `focusPanel` slot. Absent `order`, `dryRun`, `skipped`, `cards` and `tested` are not shown.
+
+  ```tsx
+  // Before
+  <BoardCanvas factoryId={factoryId} boardId={boardId} phaseKey={phaseKey} response={board} onReload={reload} />;
+
+  // After
+  const screen = useBoardSettingsScreen(factoryId, {
+    boardId,
+    phases: boardCanvasPhasesRequest(boardId),
+    phaseKey,
+    focus,
+    onDeleted: boards => {
+      // The deleted board has nothing left to save: let the navigation through.
+      edits.release();
+      navigateTo(boardAfterDelete(boards, boardId));
+    },
+  });
+  if (screen.status === 'pending') return <BoardCanvas.Skeleton boardId={boardId} />;
+  if (screen.status === 'missing') return <BoardCanvas.Unavailable boardId={boardId} />;
+  if (screen.status === 'error') {
+    return (
+      <BoardCanvas.Error boardId={boardId}>
+        <MyLoadError error={screen.error} onRetry={screen.actions.onReload} />
+      </BoardCanvas.Error>
+    );
+  }
+  <BoardCanvas
+    factoryId={factoryId}
+    boardId={boardId}
+    phaseKey={phaseKey}
+    {...screen.data}
+    {...screen.actions}
+    focusPanel={focus && <MyFocusPanel focus={focus} onFocus={open} />}
+    leaveRequest={leaveRequest}
+    onDirtyChange={edits.onDirtyChange}
+  />;
+  ```
+
+  **`BoardSettingsHost` drops `useLeaveGuard`**
+
+  `useLeaveGuard` and the `BoardSettingsLeaveGuard` type are removed. Track the canvas's unsaved edits with `useUnsavedEdits` from `@mastra/react/hooks/factory` (it also guards reloading the tab), block your router's navigations with its `blocksLeave`, and pass `boardLeaveRequest(blocker)` to `BoardCanvas` as `leaveRequest`.
+
+  ```tsx
+  // Before
+  const host: BoardSettingsHost = { ...links, useLeaveGuard: (boardId, changed) => myLeaveGuard(boardId, changed) };
+
+  // After
+  const host: BoardSettingsHost = { ...links };
+  const edits = useUnsavedEdits();
+  // Moving between the board's phases, rules and tests stays; leaving its settings page asks first.
+  // `settingsPage` is your router's key for the settings page a path shows (undefined off it).
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    edits.blocksLeave(settingsPage(currentLocation.pathname), settingsPage(nextLocation.pathname)),
+  );
+  <BoardCanvas {...props} onDirtyChange={edits.onDirtyChange} leaveRequest={boardLeaveRequest(blocker)} />;
+  ```
+
+  **`RoutingPage` takes the order, the rules and Not routed**
+
+  `RoutingPage` takes the intake order and the rules, with `RoutingPage.Skeleton` and `RoutingPage.Error` for while the order loads or when it fails. Not routed is a slot: render `RoutingNotRoutedCard`, `RoutingNotRoutedCard.Skeleton` or `RoutingNotRoutedCard.Error` in it.
+
+  ```tsx
+  // Before
+  <RoutingPage factoryId={factoryId} boardId={boardId} />;
+
+  // After
+  const screen = useBoardRoutingScreen(factoryId);
+  const notRouted =
+    screen.notRouted.status === 'success' ? (
+      <RoutingNotRoutedCard {...screen.notRouted.data} onWhy={decisionId => openTest(decisionId)} />
+    ) : screen.notRouted.status === 'error' ? (
+      <RoutingNotRoutedCard.Error />
+    ) : (
+      <RoutingNotRoutedCard.Skeleton />
+    );
+  if (screen.status === 'pending') return <RoutingPage.Skeleton boardId={boardId} notRouted={notRouted} />;
+  if (screen.status === 'error') return <RoutingPage.Error boardId={boardId} notRouted={notRouted} />;
+  <RoutingPage
+    boardId={boardId}
+    {...screen.data}
+    {...screen.actions}
+    notRouted={notRouted}
+    focusPanel={focus && <MyFocusPanel focus={focus} onFocus={open} />}
+  />;
+  ```
+
+  **`RulePanel`, `TestPanel` and `PhasePanel` take their records**
+
+  `RulePanel` takes the rules, the catalog and the rules' surroundings, and sends its writes, previews and retests through callbacks. `TestPanel` takes the test's result. Both have `.Skeleton` and `.Error` parts. `PhasePanel` takes `runners` instead of `factoryId`, and `TestResult` takes `boards` instead of `factoryId`.
+
+  ```tsx
+  // Before
+  <RulePanel factoryId={factoryId} boardId={boardId} focus={focus} backTo={test} onFocus={go} onClose={close} />
+  <TestPanel factoryId={factoryId} boardId={boardId} subject={subject} onEditRule={edit} onClose={close} />
+  <PhasePanel factoryId={factoryId} {...props} />
+
+  // After: `CanvasFocusPanel` picks the panel for the focus and remounts it when the focus changes
+  function MyFocusPanel({ focus, onFocus }: { focus: CanvasFocus; onFocus: (focus: CanvasFocus) => void }) {
+    return (
+      <CanvasFocusPanel
+        focus={focus}
+        onFocus={onFocus}
+        rule={target => <MyRulePanel target={target} />}
+        test={target => <MyTestPanel target={target} />}
+      />
+    );
+  }
+  function MyRulePanel({ target }: { target: RuleFocusTarget }) {
+    const rule = useIntakeRuleFocus(factoryId, target.backTo);
+    if (rule.status === 'pending') return <RulePanel.Skeleton onClose={close} />;
+    if (rule.status === 'error') return <RulePanel.Error error={rule.error} onClose={close} />;
+    return <RulePanel boardId={boardId} {...target} {...rule.data} {...rule.actions} onFocus={go} onClose={close} />;
+  }
+  function MyTestPanel({ target }: { target: TestFocusTarget }) {
+    const tested = useIntakeTestFocus(factoryId, target.subject);
+    if (tested.status === 'pending') return <TestPanel.Skeleton subject={target.subject} onClose={close} />;
+    if (tested.status === 'error') return <TestPanel.Error subject={target.subject} error={tested.error} onClose={close} />;
+    return <TestPanel boardId={boardId} {...target} {...tested.data} onClose={close} />;
+  }
+  <PhasePanel runners={useBoardPhaseRunners(factoryId, { phaseOpen: true })} {...props} />
+  ```
+
+  **`BoardCanvas` parts and `boardLeaveRequest`**
+
+  `BoardCanvas.Skeleton`, `BoardCanvas.Unavailable` (the board isn't installed) and `BoardCanvas.Error` (your error view as its child) keep the canvas's tabs in place. `boardLeaveRequest(blocker)` turns any router's navigation blocker into `leaveRequest`.
+
+  **`CanvasPanel`, `RuleEditor` and `SaveOutcome`**
+
+  - `CanvasPanel` loses `factoryId`, `focus` and `onFocus`, and takes `runners`. The focused rule or test is the `focusPanel` slot of `BoardCanvas` and `RoutingPage`, filled with `CanvasFocusPanel`.
+  - `RuleEditor` loses `factoryId` and takes `surroundings` (the order, skipped rules, dry run and the test it was opened from) and `trials` (the preview and retest callbacks).
+  - `SaveOutcome`'s `fresh` no longer carries `rule`: the rules come back through `onWrite`'s answer.
+
+  ```tsx
+  // Before
+  <CanvasPanel factoryId={factoryId} focus={focus} onFocus={open} {...props} />
+  <RuleEditor factoryId={factoryId} {...props} />
+
+  // After
+  <CanvasPanel runners={runners} {...props} />
+  <RuleEditor surroundings={{ order, skipped, dryRun, retestWas }} trials={{ onPreview, onRetest }} {...props} />
+  ```
+
+  **Hooks**
+
+  | Removed or changed                     | Use instead                                                                |
+  | -------------------------------------- | -------------------------------------------------------------------------- |
+  | `useCanvasData`                        | `useBoardSettingsScreen` from `@mastra/react`, passed to `BoardCanvas`     |
+  | `useBoardActions`                      | `useBoardWrite(onReset)` / `useBoardWrite(onDelete)`; `boardAfterDelete`   |
+  | `useRetest`                            | `useIntakeRuleFocus(…).actions.onRetest`, with `retestBody`                |
+  | `useRuleWrites(factoryId)`             | `useRuleWrites(rules, onWrite)`                                            |
+  | `useBoardDraft(…).locked`              | Track your writes: `BoardCanvas` locks while its own writes run            |
+  | `BoardActionWrites` (mutation results) | `BoardActionWrites` of `BoardWrite<number>` (`send`, `running`, `refusal`) |
+  | `BoardSettingsHeader` `rulesFailed`    | `rulesUnavailable`                                                         |
+
+- Added shared card session views to the Factory domain. `CardSessionFrame` shows a card's stage bar and card panel above its session, and `CardDraftView` shows a card's draft when the card has no session yet. They take values, not query results: the host calls the `@mastra/react` Factory hooks and picks what shows, `CardDraftView.Skeleton` while the card loads, `CardDraftView.Error` when it failed, `CardDraftView.NotFound` when it was deleted, then `CardDraftView` with the card. ([#32425](https://github.com/mastra-ai/mastra/pull/32425))
+
+  The host must set `SessionHost.workItemId` to the card while the route is the card's draft.
+
+  ```tsx
+  import {
+    CardDraftOverview,
+    CardDraftView,
+    CardSessionFrame,
+  } from '@mastra/playground-ui/domains/factory/card-session';
+  import { useDraftCard, useSessionCard } from '@mastra/react/hooks/factory';
+
+  const { card, catalog, item, board } = useDraftCard(factoryProjectId, workItemId);
+  const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
+
+  <CardSessionFrame
+    draft={{ item, board }}
+    draftOverview={
+      item &&
+      (repositoryLoading ? (
+        <CardDraftOverview.Skeleton />
+      ) : (
+        <CardDraftOverview item={item} boards={catalog.data ?? catalog.error ?? []} repository={repositoryOrError} />
+      ))
+    }
+    sessionCard={sessionCard}
+    workspacePath={workspacePath}
+    projectFailed={projectFailed}
+    viewerId={viewerId}
+  >
+    {children}
+  </CardSessionFrame>;
+
+  // The draft page
+  if (card.isLoadingError) return <CardDraftView.Error message={card.error.message} onRetry={() => card.refetch()} />;
+  if (card.data === null) return <CardDraftView.NotFound backSlot={<Link to={boardPath}>Back to the board</Link>} />;
+  if (!item) return <CardDraftView.Skeleton />;
+  return (
+    <CardDraftView
+      item={item}
+      board={board}
+      start={start}
+      viewerId={viewerId}
+      emptyThreadState={<EmptyThreadState />}
+    />
+  );
+  ```
+
+  A draft opening into its thread keeps its transcript through `TranscriptContinuationContext`, `useContinueIntoThread`, `useTranscriptKey` and `continuesTranscript`, exported from `@mastra/playground-ui/domains/factory/session/thread`. Without the provider, opening a draft's thread just navigates.
+
+  **Migration**
+
+  `useHostSessionCard` and `SessionHost.data.useSessionCard` are removed. Call `useSessionCard` from `@mastra/react/hooks/factory` in the host and pass the result as `sessionCard` to `CardSessionFrame`. Outside `CardSessionFrame`, wrap the tree in `SessionCardContext` and read it with `useOpenSessionCard`.
+
+  Before:
+
+  ```tsx
+  const data: SessionHostData = {
+    // ...
+    useSessionCard: function useRoutedSessionCard() {
+      const { factoryProjectId, sessionId, threadId } = useSessionHost();
+      return useSessionCard(factoryProjectId, sessionId, threadId);
+    },
+  };
+
+  const card = useHostSessionCard();
+  ```
+
+  After:
+
+  ```tsx
+  // In the host page
+  const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
+
+  <CardSessionFrame sessionCard={sessionCard}>
+    <SessionTitle />
+  </CardSessionFrame>;
+  // or
+  <SessionCardContext.Provider value={sessionCard}>
+    <SessionTitle />
+  </SessionCardContext.Provider>;
+
+  // In a component rendered inside the frame or the provider
+  function SessionTitle() {
+    const { item } = useOpenSessionCard();
+    return <h1>{item?.title}</h1>;
+  }
+  ```
+
+- The observability components no longer reach for the Mastra client on their own: your app passes the parts that need it. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+
+  **Tool calls in traces**
+
+  `TracePanel.Messages`, `ThreadTrace.TurnMessages` and `SpanDataPanel.Output` now require `renderToolCall`. They no longer fall back to `RecordedToolCard`, whose badges load a call's background task and MCP task. Pass `RecordedToolCard` to draw the calls from what the trace recorded, or your own cards.
+
+  ```tsx
+  // Before
+  <SpanDataPanel.Output traceSpans={spans} />;
+
+  // After
+  import { RecordedToolCard } from '@mastra/playground-ui/domains/chat/tools/recorded-tool-card';
+  import type { ToolCardProps } from '@mastra/playground-ui/domains/chat/tools/tool-card';
+
+  const renderToolCall = (call: ToolCardProps) => <RecordedToolCard {...call} />;
+
+  <SpanDataPanel.Output traceSpans={spans} renderToolCall={renderToolCall} />;
+  ```
+
+  **Expired sessions**
+
+  The error parts of the traces, spans, threads, logs, metrics and dashboards components no longer render `SessionExpired` themselves. Pass it as `sessionExpired`, as the datasets and experiments error parts already take it. Without it, an expired session reads as any other failure.
+
+  This applies to `TracesErrorContent`, `LogsErrorContent`, `ChartCardError`, `DistinctIdsCardError`, `TracesExplorer.ListError`, `SpansExplorer.ListError`, `ThreadsExplorer.ListError`, `TracePanel.MessagesError`, `TracePanel.SpansError`, `ThreadTrace.TurnMessagesError`, `ThreadTrace.Error`, `SpanDataPanelError` and `StatelessWidget`.
+
+  ```tsx
+  // Before
+  if (error) return <SpanDataPanelError error={error} />;
+
+  // After
+  import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
+
+  if (error) return <SpanDataPanelError error={error} sessionExpired={<SessionExpired />} />;
+  ```
+
+  **Column preferences**
+
+  `useTraceColumnPreferences` takes the `localStorage` key to keep the columns under. Build it with `useTraceColumnPreferencesStorageKey` from `@mastra/react/hooks/traces`, which keeps each server's columns apart, as before.
+
+  ```tsx
+  // Before
+  const columns = useTraceColumnPreferences({ scope: 'spans' });
+
+  // After
+  import { useTraceColumnPreferencesStorageKey } from '@mastra/react/hooks/traces';
+
+  const columns = useTraceColumnPreferences({
+    scope: 'spans',
+    storageKey: useTraceColumnPreferencesStorageKey('spans'),
+  });
+  ```
+
+### Patch Changes
+
+- The chat composer now stays on one line when you focus it, and only opens a separate row for the input once the placeholder or your draft no longer fits beside the actions. On narrow screens, focusing still opens it when the model picker grows and takes the input's room. ([#32461](https://github.com/mastra-ai/mastra/pull/32461))
+
+- Added an `agent-controller` experiment target. Each dataset item runs as a message in a new session of a registered agent controller. Agents that read the live controller context, such as Mastra Code's `code-agent`, can now run in experiments. Before, they failed with `getState is not a function`. ([#32387](https://github.com/mastra-ai/mastra/pull/32387))
+
+  ```ts
+  await dataset.startExperiment({
+    targetType: 'agent-controller',
+    targetId: 'code',
+    agentModel: 'anthropic/claude-sonnet-5-5',
+    scorers: [scorer],
+  });
+  ```
+
+  `POST /datasets/:datasetId/experiments/:experimentId/items/:itemId/run` now accepts `agentModel`. With RBAC on, `agent-controller` targets need the `agent-controller:execute` permission.
+
+- - `LogView.List` no longer asks for a failed page again on its own while its end stays in view. It says "Couldn't load older logs" with a Retry button, and asks again from Retry or once that end scrolls out of view and back. A page fails when `onFetchNextPage`'s promise rejects, or resolves with `isError`, as React Query's `fetchNextPage` does. ([#32414](https://github.com/mastra-ai/mastra/pull/32414))
+  - Metrics-only dashboard charts now explain a failure as the trace-backed ones do: an expired session shows your `sessionExpired` content, a missing permission or a refused query says so, and other failures offer Retry.
+- Updated dependencies [[`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`261bbe9`](https://github.com/mastra-ai/mastra/commit/261bbe93c6eb550e51d8430714c88750dfa9d2ed), [`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`a9a6b1c`](https://github.com/mastra-ai/mastra/commit/a9a6b1c6c4aa8540eacc030ade0c06ac1e8ae2f4), [`5c0476a`](https://github.com/mastra-ai/mastra/commit/5c0476acad165700ed352d98a9700cf30db2502f), [`5cc8a3d`](https://github.com/mastra-ai/mastra/commit/5cc8a3d73e27484ccaa558068c44c7f350a696e8), [`af6e8f2`](https://github.com/mastra-ai/mastra/commit/af6e8f2a9e398e5152ea8b27ce3a486bcf2cf774), [`1b9b690`](https://github.com/mastra-ai/mastra/commit/1b9b690ce6f5ee865e3a8d64d35926d6f12049bd), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`990db0d`](https://github.com/mastra-ai/mastra/commit/990db0d005468d803994c1f5ff999439b4fc6d65), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`3ce47ec`](https://github.com/mastra-ai/mastra/commit/3ce47ec5eaed604d73fe19a5bf208ca43fcbfda5), [`3ce47ec`](https://github.com/mastra-ai/mastra/commit/3ce47ec5eaed604d73fe19a5bf208ca43fcbfda5), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223), [`b1d55b8`](https://github.com/mastra-ai/mastra/commit/b1d55b809f4f1486a8293cbccc85a89a0486b7dc), [`3ce47ec`](https://github.com/mastra-ai/mastra/commit/3ce47ec5eaed604d73fe19a5bf208ca43fcbfda5)]:
+  - @mastra/memory@1.42.1-alpha.2
+  - @mastra/react@1.18.0-alpha.3
+  - @mastra/core@1.88.0-alpha.3
+  - @mastra/client-js@1.64.0-alpha.3
+  - @mastra/ai-sdk@1.12.3-alpha.0
+
+## 73.0.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+  - @mastra/client-js@1.64.0-alpha.2
+  - @mastra/react@1.18.0-alpha.2
+
+## 73.0.0-alpha.1
+
+### Minor Changes
+
+- Added `useChatModelFallback` so every host of the Factory chat shows the model a run actually fell back to and clears it after a saved reselect. Call it in the provider that builds the chat models value, inside `ChatRuntimeContext`, and pass both results into `ChatModelsContext`: ([#32360](https://github.com/mastra-ai/mastra/pull/32360))
+
+  ```tsx
+  import { ChatModelsContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatModelsContext';
+  import { useChatModelFallback } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModelFallback';
+
+  const { fallbackModelId, select } = useChatModelFallback({
+    selectedPack,
+    activeModelId,
+    pending: pendingSelection !== undefined,
+    select: saveSessionModel,
+  });
+
+  return (
+    <ChatModelsContext.Provider value={{ ...models, activeModelId, selectedPack, fallbackModelId, select }}>
+      {children}
+    </ChatModelsContext.Provider>
+  );
+  ```
+
+  The picker then shows the fallback model, with a swap icon, only while that fallback belongs to the selected pack and no change is pending. `select` saves through your callback and then discards the fallback when the chat runtime provides `clearModelFallback`.
+
+- Removed the "Skips outside authors' pull requests (older rule)" note and its "Let outside authors match" button from Factory board rules. That protection is now an ordinary, editable condition on each rule. The warning on a rule that acts on pull request events now offers "Add: Only people with write access". ([#32142](https://github.com/mastra-ai/mastra/pull/32142))
+
+  If you render these Factory rule components yourself, drop the props that went with the old note:
+
+  - `RuleEditorViewProps.onUngate` and the `canEdit` prop of `RuleNotes`
+  - `FlowRuleLine.skipsOutsiders`
+  - the `'outsiders'` value of `RuleNoteInfo.kind`
+
+- The chat's "Save to dataset" and "Save full conversation to dataset" actions no longer fetch. `DatasetSaveProvider` takes what your app loads and does instead of `enabled`, `threadId` and `agentId`: render it only where saving is offered. ([#32307](https://github.com/mastra-ai/mastra/pull/32307))
+
+  - `renderPicker(pick)`: the dataset field of one save dialog, for its pick (`datasetId`, `onDatasetIdChange`): `SaveAsDatasetItemDialog.DatasetPicker` over the datasets you loaded, or `DatasetPickerSkeleton` / `DatasetPickerError` (with `onRetry`) meanwhile. Each dialog keeps its own pick and starts without one, so canceling one save leaves no destination picked in another.
+  - `isListedDataset(datasetId)`: whether your list still has the dataset. Saving waits for a listed pick.
+  - `onSaveItem(datasetId, { input, groundTruth })`: adds the item. The dialog shows the progress, closes once it resolves and toasts a rejection.
+  - `onLoadConversation()`: returns the thread's messages for "Save full conversation to dataset". Leave it out to hide that button.
+
+  ```tsx
+  const datasets = useAllDatasets();
+
+  function DatasetField({ datasetId, onDatasetIdChange }: DatasetSavePick) {
+    const datasets = useAllDatasets();
+    if (datasets.isPending) return <SaveAsDatasetItemDialog.DatasetPickerSkeleton />;
+    if (!datasets.data) return <SaveAsDatasetItemDialog.DatasetPickerError onRetry={() => void datasets.refetch()} />;
+    return (
+      <SaveAsDatasetItemDialog.DatasetPicker
+        datasets={datasets.data}
+        value={datasetId}
+        onValueChange={onDatasetIdChange}
+      />
+    );
+  }
+
+  <DatasetSaveProvider
+    renderPicker={pick => <DatasetField {...pick} />}
+    isListedDataset={datasetId => Boolean(datasets.data?.some(dataset => dataset.id === datasetId))}
+    onSaveItem={async (datasetId, item) => {
+      await addItem.mutateAsync({ datasetId, ...item, requestContext });
+    }}
+    onLoadConversation={async () => (await client.listThreadMessages(threadId, { agentId })).messages}
+  >
+    <Thread />
+  </DatasetSaveProvider>;
+  ```
+
+- The datasets and experiments components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records and passes them in. The component that calls the data hook picks what shows: the part's `…Skeleton` while it loads, its `…Error` when it failed, then the part with the records. Actions (create, save, delete, import, tag, request review) are callbacks that return a promise: the component shows its own pending and failure state. ([#32307](https://github.com/mastra-ai/mastra/pull/32307))
+
+  **Datasets**
+
+  - `DatasetsList` is a compound: `DatasetsList` (takes `datasets`, `sort`, `onSortChange`), `Header`, `Rows` (takes a `summary` slot: `ExperimentsSummary`, `ExperimentsSummarySkeleton` or `ExperimentsSummaryError`), and the footer you pick (`NoMatch`, `NextPage`, `LoadingMore`). Narrow the rows with `filterDatasets` and `filterByExperiments`. `DatasetsPageLayout` places the page's slots and `DatasetsPageError` explains a failed load (with "Try again" when you pass `onRetry`). Wait for every experiment before filtering or counting by experiments, so a dataset whose experiments are on a later page never shows as without experiments. `DatasetsToolbar` takes `filters`, `onFiltersChange`, `tagOptions` and `targetFields`. `CreateDatasetDialog` takes `onCreate`.
+  - The dataset page is `DatasetPageLayout` (`title`, `breadcrumbs`, `headerActions`, `itemPanel`), `DatasetPageError`, `DatasetHeaderActions` and the `DatasetBreadcrumbs` compound. `DatasetItemsView` and `DatasetItemsList` are replaced by the `DatasetItems` compound inside `DatasetItemsLayout` (`List`, `SelectionMenu`, `Toolbar`, `Search`, `OldVersionNotice`, `NewItemMenu`, `Empty`, `ListSkeleton`, `Error`, `NoMatch`, `NextPage`, `LoadingMore`, `LoadMoreError`). When the next page fails, keep the loaded rows and render `DatasetItems.LoadMoreError` (with `onRetry`) under them instead of `Error`. The selection menu's actions (export, create a dataset, copy, delete) act on every checked item, including those the search hides.
+  - `DatasetItemPanel` is a compound (`Item`, `Loading`, `Error`, `NotFound`): render `Error` (with `onRetry`) when the request failed and `NotFound` only when the item is missing. `EditModeContent` is replaced by `DatasetItemEditForm` (`item`, `onSave`, `onDone`). `EditDatasetForm` takes `dataset`, `onSave` and its `Scorers` / `Schemas` parts, each with a skeleton and an error part (`ScorersError`, `SchemasError`, with `onRetry`). `SchemaConfigSection` calls `onChange` with an updater (`schemas => next`), so a workflow schema that loads after the user edited the schemas merges into those edits; it only imports the workflow picked last, and nothing once the user picks another source. The versions and item versions pages have their own layouts.
+  - `DatasetCombobox`, `DatasetVersions`, `DatasetCompareVersionToolbar`, `DatasetCompareVersionsList`, `ScorerSelector`, `DatasetTagsEditor` and `AddItemsToDatasetDialog` take their records, with a `…Skeleton` for the host to render meanwhile and an `…Error` when the load failed (`DatasetCompareVersionToolbarError`, `ScorerSelectorError` and `AddItemsToDatasetDialogError` take `onRetry`). Load every version page for them with `useAllDatasetVersions` from `@mastra/react/hooks/datasets`.
+  - The dialogs take promise actions: `CreateDatasetDialog`, `DeleteDatasetDialog`, `DatasetSchemaDialog`, CSV and JSON import, `AddDatasetItemDialog` (takes the `target` and a `picker` slot) and `SaveAsDatasetItemDialog` (takes a `picker` slot and the `datasetId` to save into, and waits for one before saving). Both offer `DatasetPicker`, `DatasetPickerSkeleton` and `DatasetPickerError` (with `onRetry`, and "Create dataset" when you offer it) for their picker slot, and `DatasetPickerIncomplete` (with `onRetry`) to render under the picker when only some of the datasets loaded. `DatasetPickerIncomplete` and `DatasetPickerLoadError` are also exported on their own, for your own dataset fields. The save-as `DatasetPicker` is controlled (`value`, `onValueChange`, `onCreateDataset`); pass the create dialog as the dialog's `children` instead of `renderCreateDatasetDialog`. Pass the picked dataset as `datasetId` only while your list has it, so a dataset that left the list never receives the item.
+  - The copy dialogs take one action that reports its progress: `DuplicateDatasetDialog` takes `onDuplicate` (instead of `onListItems`, `onCreateDataset` and `onAddItem`), `CreateDatasetFromItemsDialog` takes `onCreate` and `itemCount`, and `AddItemsToDatasetDialog` takes `onAdd`, `itemCount` and a `targetNotice` slot (e.g. `DatasetPickerIncomplete`) for when only some of the datasets loaded. Build each action from your dataset mutations and `copyOfItem`, which keeps the item's expected trajectory, tool mocks and request context in every copy.
+  - `DatasetItemFields` (`Input`, `GroundTruth`, `Trajectory`, `ToolMocks`, `RequestContext`, `Metadata`) are the JSON fields the add, save-as and edit forms share, with the `parse…Field` helpers and `parseFieldErrors` for the API's schema errors. All three forms now show those errors under the field they are about; `SaveAsDatasetItemDialog` used to only toast them. They clear as soon as the item changes, including when `AddDatasetItemDialog` switches the request context or the expected trajectory on or off, or edits its steps.
+  - The JSON import dialog starts over each time it opens, including when the host closes it.
+
+  ```tsx
+  // Before
+  <DatasetsList datasets={datasets} isLoading={isLoading} search={search} experiments={experiments} />;
+
+  // After
+  if (datasets.isPending) return <DatasetsList.Skeleton />;
+  if (datasets.error && !datasets.data) return <DatasetsPageError error={datasets.error} />;
+
+  <DatasetsList datasets={filterDatasets(datasets.data, filters)} sort={sort} onSortChange={onSortChange}>
+    <DatasetsList.Header />
+    <DatasetsList.Rows summary={dataset => <ExperimentsCell dataset={dataset} />} />
+    {datasets.isFetchingNextPage && <DatasetsList.LoadingMore />}
+  </DatasetsList>;
+  ```
+
+  **Data hooks**
+
+  The datasets domain no longer exports data hooks. Call them from `@mastra/react` and pass what they load to the components.
+
+  - `useDatasets`, `useInfiniteDatasets`, `useDataset`, `useDatasetItems`, `useDatasetItem`, `useDatasetMutations` and the `DatasetsOrderBy`, `DatasetItemsOrderBy` and `DatasetTargetFilter` types are no longer re-exported from `@mastra/playground-ui/domains/datasets`. Import them from `@mastra/react/hooks/datasets`.
+  - `useTargetFilterFields(targetType)` is replaced by `targetFilterFields(targetType, { agents, workflows, scorers, processors })`, which builds the same `Target type` and `Target` filter fields from the entities you loaded. Only load the type that is picked.
+  - `targetAgentIds(dataset)` and `agentToolNames(agentIds, agents)` give the tool names to offer as mocks when adding an item to a dataset that targets agents.
+
+  ```tsx
+  // Before
+  import { useDatasets, useTargetFilterFields } from '@mastra/playground-ui/domains/datasets';
+  const targetFields = useTargetFilterFields(filters.targetType);
+
+  // After
+  import { useDatasets } from '@mastra/react/hooks/datasets';
+  import { useAgents } from '@mastra/react/hooks/agents';
+  import { targetFilterFields } from '@mastra/playground-ui/domains/datasets';
+
+  const { data: agents } = useAgents({ queryOptions: { enabled: filters.targetType === 'agent' } });
+  const targetFields = targetFilterFields(filters.targetType, { agents });
+  ```
+
+  **Experiments**
+
+  - `ExperimentsList` is a compound: `ExperimentsList` (takes `experiments`, `showUsage`, `sort`, `onSortChange`, `selection`), `Header`, `Rows`, and the footer you pick (`NoMatch`, `NextPage`, `LoadingMore`). Narrow and order the experiments with `filterExperiments` and `newestFirst`. `Rows` takes `datasetNames`, `targetRegistries`, `onDeleteExperiment`, and `usage` and `review` cell slots: `Usage`, `UsageSkeleton`, `UsageError`, `Review`, `ReviewSkeleton`, `ReviewError`. The `isLoading`, `search`, `statusFilter`, `datasetFilter`, `datasets`, `metricsByExperiment`, `reviewByExperiment` and paging props are gone. `ExperimentsPageLayout` and `ExperimentsPageError` frame the page.
+  - `ExperimentsComparison` is a compound: the root takes `experimentIds`, `experimentsById`, `rows` (from `buildComparisonRows`), `itemPanel` and `tracePanel`; then `Titles`, `Summary` (or `SummarySkeleton`) and `Rows`, whose `side` slot renders `SideCell` (or `SideCellSkeleton`). Render `Skeleton`, `Error` or `Empty` in its place while the comparison loads, fails or is empty. `ComparisonSideCell` takes no `isLoading`. `ComparisonItemPanel` is removed: render a `DatasetItemPanel` in `itemPanel`.
+  - `ExperimentKpis` is a compound: place `Cost`, `RunDuration`, `Tokens` and `AvgScore` cards, or their `…Skeleton`, as each record arrives.
+  - `ExperimentPageLayout` takes `breadcrumbs`, `headerActions` and `children`. `ExperimentBreadcrumbs` takes a loaded `experiment`; render `ExperimentBreadcrumbsSkeleton` otherwise. `ExperimentPageError` and `ExperimentNotFound` explain a failed or missing experiment.
+  - `ExperimentResultsList` is a compound over the columns you compose: build them with `itemIdColumn`, `statusColumn`, `inputColumn`, `outputAndErrorColumns`, `tagsColumn`, `scoresColumn`, `durationColumn`, `costColumn`, `tokensColumn` and `scorerColumns` (each column is `{ key, width, header, cell }`), then render `Header`, `Rows` (`onResultClick`, `featuredResultId`) or `Empty`, and your paging footer (`NextPage`, `LoadingMore`). Render `Error` (with `onRetry`) in the list's place when the first page fails, so a failed load never reads as a run without results. The cost and tokens columns draw `CostCell`/`TokensCell`, or `UsageCellSkeleton` while the usage loads. The `columns: {name,label,size}[]` config, `scoresByItemId`/`scorerIds` and `ExperimentResultsSection` are gone. `ExperimentResultsBulkActions` takes `onRequestReview` and `onAddTag` as promises instead of `isRequestingReview` / `isTagging`, and toasts a rejection.
+  - `ExperimentResultPanel` is a compound each host composes: `Header` with `RequestReview`, `MarkReviewed` and `Actions` (`ExperimentLink`, `TraceButton`, `Nav`), then `Content` (or `FeedbackTabs` around it) with `Metrics` (`Usage` or `UsageSkeleton`, `Details`, `Tags`, `Scores`) and `Payloads`. `ExperimentResultDetail` keeps the score and trace stack and hands its controls (`featuredScoreId`, `onScoreClick`, `showTrace`) to the panel you render as its children. `ExperimentItemPanel` is removed: compose the panel from `useExperimentItemPanel()`. `ExperimentItemPanelProvider` takes no `isLoadingResults` or `hasNextPage`: render the panel's `fallback` instead. A scorer that scored a result twice now shows one row per score: `ItemMetricScore` takes the score's `id`, and `itemMetrics` keys the row by it.
+
+  ```tsx
+  // Before
+  <ExperimentsList experiments={experiments} isLoading={isLoading} search={search} metricsByExperiment={metrics} />;
+
+  // After
+  if (experiments.isPending) return <ExperimentsList.Skeleton showUsage={supportsMetrics} />;
+
+  const shown = filterExperiments(newestFirst(experiments.data), filters, datasetNames);
+  <ExperimentsList experiments={shown} showUsage={supportsMetrics} selection={selection}>
+    <ExperimentsList.Header />
+    <ExperimentsList.Rows
+      datasetNames={datasetNames}
+      usage={experiment => <UsageCells experiment={experiment} />} // `Usage`, `UsageSkeleton` or `UsageError`
+    />
+    {shown.length === 0 && !experiments.hasNextPage && <ExperimentsList.NoMatch />}
+  </ExperimentsList>;
+  ```
+
+  **Expired sessions**
+
+  `DatasetsPageError`, `DatasetPageError`, `DatasetItems.Error`, `ExperimentsPageError`, `ExperimentPageError` and `LoadError` take a `sessionExpired` slot, shown when the request failed with a 401. Pass your way to log in again, e.g. `<SessionExpired />`. Without it, they show the server's reason.
+
+  ```tsx
+  <DatasetsPageError error={datasets.error} sessionExpired={<SessionExpired variant="fill" />} />
+  ```
+
+  **Module paths**
+
+  Each datasets and experiments component now has a module of its own. Imports from `@mastra/playground-ui` are unchanged. If you import a file directly (`@mastra/playground-ui/domains/…`), import from the package instead: `ScorerLabel` left `comparison/comparison-metric-list`, `ComparisonSideTitle` and `ComparisonSideSummary` left `comparison/comparison-side-header`, and the `DatasetItemsSortKey`, `DatasetItemsColumn` and `ExperimentReviewSummary` types left `items/dataset-items-list` and `experiment-row-cells`.
+
+- Added an `icon` slot to `ComboboxChip` and a `maxLines` limit to `ComboboxChips`. ([#32402](https://github.com/mastra-ai/mastra/pull/32402))
+
+  - `icon` shows a logo or avatar before the chip label. Chips without one look the same as before.
+  - `maxLines` (3 by default) folds the chips past that many lines into a "+N more" chip that opens the list. Pass `Infinity` to show every chip. In a very narrow field it shortens to "+N", and the chips field is at least 100px wide, so a narrower column overflows instead of squeezing it.
+
+  ```tsx
+  <ComboboxChips maxLines={2}>
+    <ComboboxChip icon={<ProviderLogo providerId="openai" />}>gpt-5.5</ComboboxChip>
+  </ComboboxChips>
+  ```
+
+- The traces, spans and observability domains no longer define or re-export data hooks. Load their data with the hooks from `@mastra/react/hooks/traces` and `@mastra/react/hooks/observability`, and pass the results to the components. ([#32381](https://github.com/mastra-ai/mastra/pull/32381))
+
+  **Why:** a domain component or hook in `@mastra/playground-ui` should only render what it is given. Keeping every request in `@mastra/react` lets Studio, Platform and the MCP apps load the same records their own way.
+
+  **Request hooks replace the query hooks**
+
+  Each `use…Query` hook is replaced by a `use…Request` hook. It returns the arguments of the `@mastra/react` hook that loads the record.
+
+  | Removed                           | Use instead                                                       |
+  | --------------------------------- | ----------------------------------------------------------------- |
+  | `useTracesListQuery`              | `useTracesListSource(useTracesListRequest(…))`                    |
+  | `useTracesHistogramQuery`         | `useTracesHistogram(useTracesHistogramRequest(…))`                |
+  | `useTracesDiscoveryQuery`         | `useTraceMetadataFilterFields(useTracesDiscoveryRequest(…))`      |
+  | `useTracesFilterSuggestionsQuery` | `useTraceFilterSuggestions(useTracesFilterSuggestionsRequest(…))` |
+  | `useSpansHistogramQuery`          | `useSpansHistogram(useSpansHistogramRequest(…))`                  |
+  | `useTracesUsageQuery`             | `useTraceUsage` from `@mastra/react/hooks/traces`                 |
+  | `useColumnsMenuSupport`           | `useTraceColumnsSupport` from `@mastra/react/hooks/traces`        |
+
+  `useTracesListSource`, `useSpansListSource`, `useTracesCapabilities`, `useOpenTraceUsage`, `useThreadTraceSpans`, `useTraceAsItemData` and `useObservabilityViews` moved to `@mastra/react`. So did the list polling helpers: `mergeHeadRows`, `useListHeadPoll`, `useListAnchor`, `observabilityListQueryOptions` and the `OBSERVABILITY_LIST_*` constants. The re-exports of `useTraces`, `useTraceQuery`, `useTraceSpans`, `useSpanDetail`, `useBranch` and the other `@mastra/react/hooks/traces` hooks are removed. `useDownloadTraceJson` and `useLiveToolCalls` are no longer exported.
+
+  ```tsx
+  // Before
+  import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
+
+  const list = useTracesListQuery({ filters, sort, columns, capabilities });
+
+  // After
+  import { useTracesListSource } from '@mastra/react/hooks/traces';
+  import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
+
+  const list = useTracesListSource(useTracesListRequest({ filters, sort, columns, capabilities }));
+  ```
+
+  **`TracesExplorer` takes `traces`**
+
+  `TracesExplorer` takes the loaded traces as `traces` (the `data` of `useTracesListSource`) instead of `rows`.
+
+  ```tsx
+  // Before
+  <TracesExplorer rows={rows} {...props} />
+
+  // After
+  <TracesExplorer traces={list.data} {...props} />
+  ```
+
+  **Spans filter fields**
+
+  `useSpansFilterBarFields` takes the filter values as `suggestions`, loaded by `useSpanFilterSuggestions` from `@mastra/react/hooks/traces`.
+
+  **Saved views**
+
+  `SavedViewsProvider` no longer takes `source` or `queryKeyScope`. Load the page's views with `useSavedViewRecords` and pass them to `useObservabilitySavedViews` as `store`. `SavedViewsSource`, `SavedViewRecord` and `SavedViewNameTakenError` are now exported from `@mastra/react/hooks/observability`.
+
+  ```tsx
+  // Before
+  <SavedViewsProvider source={source} queryKeyScope={['project', projectId]} canEdit={canEdit}>
+    {page}
+  </SavedViewsProvider>;
+
+  const views = useObservabilitySavedViews({ page: 'traces', searchParams, setSearchParams, columns });
+
+  // After
+  import { useSavedViewRecords } from '@mastra/react/hooks/observability';
+
+  <SavedViewsProvider canEdit={canEdit}>{page}</SavedViewsProvider>;
+
+  const store = useSavedViewRecords({ source, page: 'traces', queryKeyScope: ['project', projectId] });
+  const views = useObservabilitySavedViews({ page: 'traces', store, searchParams, setSearchParams, columns });
+  ```
+
+### Patch Changes
+
+- The Factory board can now load its data before the board list answers. Call `prefetchBoardContent(queryClient, factory, { board, searchParams })` from `@mastra/playground-ui/domains/factory` as soon as the board id is known from the URL: it starts the board's cards, decisions, run queue, session activity, intake routes and filter options under the keys `BoardContent` reads, and loads the board's activity as soon as the filter options answer. `@mastra/react` exports `recentAuditEventsQueryOptions`, the read behind `useRecentAuditEvents`. ([#32348](https://github.com/mastra-ai/mastra/pull/32348))
+
+- Fixed lighter spots in Factory's onboarding and starter drawings where two lines cross or meet. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+- Fixed lighter spots in the empty state, billing and project size illustrations where two lines cross or meet. Every line now keeps one even color. ([#31412](https://github.com/mastra-ai/mastra/pull/31412))
+
+  Fixed the server error illustration drawing its second drive tray over the third one, which sits in front of it.
+
+  Added the `line-art` utility for SVG line drawings on `fill-background` plates. It paints lines with a stroke opacity of 0.35, 0.5, 0.7 or 0.75 in an opaque color, so crossings stay even:
+
+  ```tsx
+  <svg className="line-art">
+    <path className="fill-background" stroke="currentColor" strokeOpacity="0.7" d="…" />
+  </svg>
+  ```
+
+- The model picker names Gateway vendors as people know them: `x-ai/grok-4` sits under xAI, and `meta-llama`, `mistralai`, `z-ai`, `qwen` and `minimax` models under Meta, Mistral, Z.AI, Qwen and MiniMax, instead of "X Ai" or "Meta Llama". ([#32131](https://github.com/mastra-ai/mastra/pull/32131))
+
+- Agent chat no longer draws empty bubbles for task list updates. Stored task-list signals and replies that only call task tools now render nothing, since the task panel already shows them. ([#32355](https://github.com/mastra-ai/mastra/pull/32355))
+
+- The Breakdown table is back at the top of the Metrics page, above the token usage, agent runs, latency and resources charts, so you see which agents, models or threads drove usage before the trends. ([#32318](https://github.com/mastra-ai/mastra/pull/32318))
+
+- Fixed the trace panel showing **Success** for a run that a guardrail blocked or that stopped on a limit, and hiding why. The status badge now shows the run's recorded outcome (Blocked, Limit, Abort…), `TracePanel.RootError` names the stop reason above the spans with a link to the run, and a span's Details tab now starts with why it failed or stopped instead of leaving it in Output. ([#32397](https://github.com/mastra-ai/mastra/pull/32397))
+
+- Removed dependencies that these packages declared but never imported, so installing them pulls in fewer packages. ([#32383](https://github.com/mastra-ai/mastra/pull/32383))
+
+- Fixed dashboard card tooltips. The Create alert button now names the card's title when its only view isn't shown as a tab (single-view cards, or cards that expand elsewhere), instead of a view name the card never displays. The Create alert and Expand tooltips now say just the action, so long card titles no longer stretch them across the page; screen readers still hear the full name. `MetricsCard.Action` takes an optional `tooltip` for this. ([#32380](https://github.com/mastra-ai/mastra/pull/32380))
+
+- Updated dependencies [[`363e6d4`](https://github.com/mastra-ai/mastra/commit/363e6d45ad0165ce927f83e1acbcb6b614da8113), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`7f5453c`](https://github.com/mastra-ai/mastra/commit/7f5453cedc692acb16333ba5e665d7c058d702e1), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`3b54982`](https://github.com/mastra-ai/mastra/commit/3b54982f9321e88de874fd3e68909b2c8a82f08d), [`32b283c`](https://github.com/mastra-ai/mastra/commit/32b283c1dc73bd8381381ffeecde82a2d2a28b17), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`621be3f`](https://github.com/mastra-ai/mastra/commit/621be3f6872cfd73d3aae8d1a256be19af85612a), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01), [`913934e`](https://github.com/mastra-ai/mastra/commit/913934e34b489cfdda647b794d4ecc808e496304)]:
+  - @mastra/react@1.18.0-alpha.1
+  - @mastra/core@1.88.0-alpha.1
+  - @mastra/memory@1.42.1-alpha.1
+  - @mastra/ai-sdk@1.12.3-alpha.0
+  - @mastra/client-js@1.64.0-alpha.1
+
+## 73.0.0-alpha.0
+
+### Minor Changes
+
+- Added several subscriptions per provider to the Factory model settings. A connected Claude Pro/Max, ChatGPT, GitHub Copilot or SuperGrok provider offers **Add another account** until 10 are connected. From two accounts on, each has its own row, named by its email or by **Rename**, with **Remove account**, and **Sign in again** once its sign-in has expired. A renamed account shows its email under the name. ([#31645](https://github.com/mastra-ai/mastra/pull/31645))
+
+  A provider with a single subscription shows its name and email under the provider, and offers **Rename account** in its menu. The rename dialog says which account it is: "Signed in as work@example.com."
+
+  Signing in to an account already connected shows "work@example.com is already signed in. Its sign-in was renewed, and no account was added." The session transcript shows a notice when a request moves to another subscription.
+
+- The traces, spans, threads and observability components no longer fetch data, and none of them takes an `isLoading` or `error` prop. Your app loads the records and passes them in. The component that calls the data hook picks what shows: the part's `…Skeleton` while it loads, its `…Error` when it failed, then the part with the records. This lets any app feed these components from its own transport. ([#32272](https://github.com/mastra-ai/mastra/pull/32272))
+
+  The data hooks in each domain's `hooks` folder return `isLoading` and `error` next to `data`. A missing `data` no longer means "still loading": `useTracesHistogramQuery`, `useSpansHistogramQuery`, `useTracesDiscoveryQuery`, `useColumnsMenuSupport` and the new `useTracesCapabilities` return `{ data, isLoading }`, and `useTracesListQuery` adds `isLoading`. `useTracesCapabilities` keeps the capabilities the server reported when a refresh fails. When the server refuses the request (a 4xx, such as a server older than the endpoint), it falls back to `LEGACY_OBSERVABILITY_CAPABILITIES`, so its traces still list. Any other failure falls back to `ASSUMED_OBSERVABILITY_CAPABILITIES`. While a new filter loads over the same window, `useTracesHistogramQuery` and `useSpansHistogramQuery` keep the previous counts and report `isUpdating`: wrap the chart in `TracesExplorer.HistogramUpdating` (or `SpansExplorer.HistogramUpdating`) to dim it. A new window reports `isLoading` until its own counts arrive, instead of drawing the previous counts on its axis.
+
+  **Lists and explorers**
+
+  - `TracesExplorer` takes the capabilities response itself as `capabilities` (render `TracesPageSkeleton` until it arrives), `rows` instead of `traces`, and `metricsSupport={{ supported }}`. `TracesExplorer.Body` takes a `fallback` (such as `TracesExplorer.ListError`) and the list slot as children. `TracesExplorer.List` is composed from parts that read the explorer's state: `ListHeader` (sort and column filters), `ListEmpty`, `ListRows` (takes `usage` and `errorDetails`), then your paging footer as a child. `TracesExplorer.Histogram` takes `data` only. New parts: `Skeleton`, `ListSkeleton`, `ListError` (with an optional `onRetry`), `LoadMore`, `LoadingMore`, `HistogramSkeleton`, `HistogramError` and `HistogramUpdating`.
+  - `TracesExplorer.Panel` is a compound you build from `PanelFrame`, `PanelNavigation`, `OpenFullThreadButton`, `DatasetButton` and `ScoreDrawer`. `useTracesExplorerPanel()` returns the thread drawer and dataset dialog state for your own parts.
+  - `SpansExplorerBody` is replaced by the `SpansExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, `Histogram`, and `List` composed from `ListHeader`, `ListEmpty` and `ListRows`, plus their skeleton and error parts). `SpansFilterBar` takes `fields` from `useSpansFilterBarFields`, and `timeRangeDisabled` to hold the time range while the first page loads.
+  - `ThreadsExplorerBody` is replaced by the `ThreadsExplorer` compound (`Body`, `FilterBar`, `ColumnsMenu`, and `List` composed from `ListHeader`, `ListEmpty` and `ListRows`, plus `ListSkeleton`, `ListError`, `LoadMore` and `LoadingMore`). Load the threads with `useThreadsListSource` for `useThreadsListRequest(…).query`, and show the open thread in your own drawer. `ThreadsFilterBar` takes `fields` from `useThreadsFilterBarFields`, and `timeRangeDisabled` instead of `disabled`.
+  - `ColumnsMenu` takes `support` from `useColumnsMenuSupport`; render `ColumnsMenuSkeleton` until it resolves. `TraceColumnsMenu` is a compound over the whole selection (`value`, `onChange`) built from `Standard`, `Usage`, `Custom`, `Metadata`, `Reset` and a `MetadataDialog` slot, instead of six callbacks.
+  - When the next page fails, keep the loaded rows: render `TracesExplorer.LoadMoreError` (or `SpansExplorer.LoadMoreError`, `ThreadsExplorer.LoadMoreError`, `TracesList.LoadMoreError`) under them, with `onRetry` asking for the page again, instead of `ListError`. `useTracesListQuery` returns `isFetchNextPageError` to tell the two apart.
+  - `TracesListView` is replaced by the `TracesList` compound. A column is defined once as `{ key, width, header, cell }`, and the header and the rows both read the same list: build it with `traceListColumns(preferences)`, `spanListColumns` or `threadListColumns`, and add or replace columns in the array. The root takes `rows`, `columns` and `listId`; `TracesList.Header` takes the sort and the custom-column filter; `TracesList.Rows` takes `onRowClick`, `isFeatured`, `usage` and `errorDetails`; `TracesList.Empty` takes its `message`; `Skeleton` (with an optional `header`, e.g. the explorer's sortable one), `LoadMore` and `LoadingMore` complete it. The `outcomeColumn`, `resource`, `isBranchesMode`, `featuredSpanId` and `recentlyAddedKeys` props are gone, as are `buildTraceListColumns` and `buildTraceListColumnKeys`.
+
+  ```tsx
+  // Before
+  <TracesExplorer capabilities={{ data, isLoading }} traces={traces} discovery={discovery} {...state}>
+    <TracesExplorer.Body toolbar={toolbar} chart={<TracesExplorer.Histogram data={histogram} />}>
+      <TracesExplorer.List usage={usage} />
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+
+  // After: the page calls the data hooks and picks each state
+  const capabilities = useTracesCapabilities();
+  const list = useTracesListQuery({ filters, sort, columns, capabilities: capabilities.data });
+  if (capabilities.isLoading) return <TracesPageSkeleton />;
+
+  const tracesList = (
+    <TracesExplorer.List>
+      <TracesExplorer.ListHeader />
+      <TracesExplorer.ListEmpty />
+      <TracesExplorer.ListRows usage={usage} />
+      {footer}
+    </TracesExplorer.List>
+  );
+
+  <TracesExplorer capabilities={capabilities.data} rows={list.rows} {...state}>
+    <TracesExplorer.Body
+      toolbar={toolbar}
+      chart={<TracesChart />}
+      fallback={list.error && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />}
+    >
+      {list.isLoading ? <TracesExplorer.ListSkeleton /> : tracesList}
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+
+  // The chart calls its own data hook, so it picks its own state
+  function TracesChart() {
+    const { data, isLoading, isUpdating, error } = useTracesHistogramQuery({ filters, capabilities });
+    if (isLoading) return <TracesExplorer.HistogramSkeleton />;
+    if (error) return <TracesExplorer.HistogramError />;
+    if (!data) return null;
+    const chart = <TracesExplorer.Histogram data={data} />;
+    if (isUpdating) return <TracesExplorer.HistogramUpdating>{chart}</TracesExplorer.HistogramUpdating>;
+    return chart;
+  }
+  ```
+
+  **Trace, span and thread details**
+
+  - `TracePanel` takes no `isLoading`. Render `SummarySkeleton`, `SideSkeleton`, `SpansSkeleton` (or the new `SpansError`) and `MessagesSkeleton` (or `MessagesError`) in its slots instead. `TracePanel.DownloadButton` takes `onDownload`, which returns a promise. `TracePanel.ScoreDialog` frames a `TracePanel.ScorerPicker` (or `ScorerPickerSkeleton`, or `ScorerPickerError`).
+  - `TracePanel.Side` takes its views as children: `<TracePanel.SideView value="messages">` (or `feedback`, `scores`, with an optional `count`) around the view's content, in the order the tabs should show. The `messages`, `feedback`, `feedbackCount`, `scores` and `scoresCount` props are gone.
+  - `SpanDataPanel` takes a `fallback` instead of `isLoading`. Use `SpanDataPanelSkeleton`, `SpanDataPanelError` or `SpanDataPanelNotFound`. Render the same part in each state (`<TracePanel.SpanDetail fallback={<SpanDataPanelSkeleton />}>` while loading) so the column and its open tab stay mounted.
+  - `SpanDataPanel` takes its tabs as children: `<SpanDataPanel.Tab value="details">` (or `input`, `output`, `feedback`, with an optional `count`) around the tab's content, in the order they should show. The `details`, `input`, `output`, `feedback` and `feedbackCount` props are gone. `TracePanel.SpanDetail` and `ThreadTrace.SpanDetail` are a `SpanDataPanel` on the selected span, with its name and close button, and take the same tabs as children plus `span`, `fallback` and `className`. `SpanDataPanelView` is removed: compose the parts instead.
+
+  ```tsx
+  <TracePanel.SpanDetail span={record} fallback={<SpanRecordState />}>
+    <SpanDataPanel.Tab value="details">
+      <SpanDataPanel.Details />
+    </SpanDataPanel.Tab>
+    <SpanDataPanel.Tab value="output">
+      <SpanDataPanel.Output traceSpans={trace.spans} />
+    </SpanDataPanel.Tab>
+    <SpanDataPanel.Tab value="feedback" count={feedback.pagination.total}>
+      <SpanFeedback />
+    </SpanDataPanel.Tab>
+  </TracePanel.SpanDetail>
+  ```
+  - `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton`, `TurnMessagesError` and `OlderTurnsError` (put it before the rows when an older page failed; its "Try again" calls `onRetry`). `ThreadTrace.SpanDetail` takes a `fallback`.
+  - `TracePanel.Spans`, `ThreadTrace.Spans` and `useExpandedSpanIds` keep the rows the reader collapsed when the spans refresh or more arrive; spans that arrive later start open. A new search in `TracePanel.Spans` opens every row again, so a match is never hidden under a collapsed one.
+  - `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.
+  - `FeedbackThread` is a compound. The root lays out its parts, and `FeedbackThread.Composer` holds the draft and takes `onSubmit` (a promise; text typed while a comment sends is kept). Under the composer, put `FeedbackThread.ListSkeleton` while the page loads, `FeedbackThread.ListError` (with `onRetry`) when it failed, then `FeedbackThread.Items` (`items`, `onDelete`, `onMarkReviewed`) and `FeedbackThread.Pagination` (`page`, `hasMore`, `onPageChange`). Each row tracks its own review and deletion, and says on the row when marking it reviewed failed. The composer and its draft stay mounted whichever list part shows, so key the thread by the trace or span it is about. `FeedbackThread.List`, `FeedbackThreadSkeleton` and `FeedbackThreadError` are removed.
+
+  **Observability pages**
+
+  - `ObservabilityPageLayout` takes `breadcrumbs` as a node and a `viewSwitch` slot: a `TracesSpansSwitch`, a `TracesSpansSwitchSkeleton`, or nothing.
+  - `ObservabilityCapabilityGate` takes no `isLoading`. Render `ObservabilityCapabilityGateSkeleton` while the capabilities load, and the new `ObservabilityCapabilityGateError` (with `onRetry`) when the request fails. Read that failure (`error`, `refetch`) from `useObservabilityCapabilities`: `useTracesCapabilities` never reports it, since it falls back to legacy capabilities.
+  - `ObservabilityHistogram` takes the loaded `buckets`, with `ObservabilityHistogramSkeleton` and `ObservabilityHistogramError`. `ObservabilityListBody` takes a `fallback`.
+  - `ObservabilitySavedViews` takes `views` from `useObservabilitySavedViews`. `TraceDatasetItemDialog` takes no `isLoading`: open it once its trace has loaded.
+
+  **Removed**
+
+  `TraceSpanPanel`, `TraceSpanPanelView`, `TraceAsItemDialog` and `useOpenTraceQuery` are removed (use `useOpenTraceUsage` for the open trace's usage). Studio's own compositions, which loaded data through the Mastra client, now live in Studio: `TraceThreadPanel`, `ThreadViewByTrace`, `TraceFeedbackTab`, `SpanFeedbackTab`, `SpanDetailPanel` and the live tool-call parts. Compose the parts above with your own data instead.
+
+- Added `viewForUrl` to `Sidebar.NavStack`, the function that says which view a pathname leads to. Links that lead into another view then show the caret by themselves. It receives the link's pathname without query or hash, so it can be the same function that picks `value`. A link inside the view it points to shows none. `opensView` on a link still sets the caret explicitly, `true` or `false`. ([#32320](https://github.com/mastra-ai/mastra/pull/32320))
+
+  ```tsx
+  const viewForUrl = (pathname: string) =>
+    pathname === '/gateway' || pathname.startsWith('/gateway/') ? 'gateway' : undefined;
+
+  <Sidebar.NavStack value={viewForUrl(pathname) ?? 'root'} onValueChange={navigateBack} viewForUrl={viewForUrl}>
+    ...
+  </Sidebar.NavStack>;
+  ```
+
+- Added a shared Factory New board form. `NewBoardForm`, `NewBoardAdminOnlyNotice` and the `useNewBoard` data hook are now exported from `@mastra/playground-ui/domains/factory`, so every Factory host shows the same form. The host decides what an unknown permission shows, where Cancel goes and what opens once the board exists. ([#32343](https://github.com/mastra-ai/mastra/pull/32343))
+
+  ```tsx
+  import { NewBoardAdminOnlyNotice, NewBoardForm, useNewBoard } from '@mastra/playground-ui/domains/factory';
+
+  function NewBoard({ factoryProjectId }: { factoryProjectId: string }) {
+    const { access, ...form } = useNewBoard(factoryProjectId);
+    if (access.isPending) return null;
+    if (access.canEdit === false) return <NewBoardAdminOnlyNotice />;
+    return <NewBoardForm {...form} onCreated={key => openBoardSettings(key)} cancelHref="/factory" LinkComponent="a" />;
+  }
+  ```
+
+- `TracePanel` and `TracesExplorer.Panel` take `keepSpan` to keep `TracePanel.Body`'s right column open while no span is selected, for a `span` slot that has something of its own to show then (e.g. a Messages tab beside the span's details). `TracesExplorer.Panel` then opens the drawer at the width it uses for an open span, so the spans and the right column both fit. ([#32319](https://github.com/mastra-ai/mastra/pull/32319))
+
+  ```tsx
+  <TracesExplorer.Panel spans={spans} keepSpan>
+    <TracesExplorer.PanelFrame body={<TracePanel.Body main={spanTree} span={<MessagesOrSpan />} />} />
+  </TracesExplorer.Panel>
+  ```
+
+  `TracesDataList.NameCell` takes `wrap` to put a long name on a second line instead of cutting it off.
+
+  ```tsx
+  <TracesDataList.NameCell name={row.name} parentSpanId={row.parentSpanId} wrap />
+  ```
+
+  Both default off; existing hosts see no change.
+
+- Added a Review view to the trace panel's side column, for the host's own review UI (for example annotations next to the trace's feedback and scores). ([#32224](https://github.com/mastra-ai/mastra/pull/32224))
+
+  `TraceSideView` now includes `'review'`. If you keep an exhaustive `Record<TraceSideView, …>`, add a `review` entry to it.
+
+  ```tsx
+  <TracePanel.Side defaultView="review">
+    <TracePanel.SideView value="review" count={answers}>
+      <MyReview traceId={traceId} />
+    </TracePanel.SideView>
+    <TracePanel.SideView value="messages">…</TracePanel.SideView>
+  </TracePanel.Side>
+  ```
+
+### Patch Changes
+
+- Spaced agent instruction blocks one blank line apart, like paragraphs. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Improved the actions menu on a shared prompt inside agent instructions. It now uses the standard dropdown menu with keyboard support, and its actions read "Open prompt", "Copy text into instructions" and "Remove from instructions". ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Exported `editableSegmentClass` from the FilterBar so hosts composing a custom `FilterBar.Chip` can style their own segment like the built-in ones. ([#32224](https://github.com/mastra-ai/mastra/pull/32224))
+
+- The task list, repository list, memory cards, Factory's activity band and the "Not routed" card now use `DisclosureChevron` for their expand arrows, so they bend between down and up like the other expandable controls. ([#31422](https://github.com/mastra-ai/mastra/pull/31422))
+
+- Improved agent instruction blocks: text blocks and shared prompt blocks are now written as formatted prose, the same as the prompt editor, instead of a monospace code editor. Each text block and the add block button now have accessible names. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Fixed `MarkdownEditor` showing no caret after clicking into an empty editor while the "Type / for blocks" hint is shown. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Headings in `MarkdownEditor` now stay smaller than the document title above them: `#` is a subheading and the rest are body size. Rendered markdown, such as chat messages, keeps its heading sizes. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Turned off Mona Sans ligatures in `fonts.css`. Letter pairs such as "tt", "ti" and "ff" now look the same everywhere instead of joining in some places and not in others. Code in Commit Mono is unchanged. ([#31416](https://github.com/mastra-ai/mastra/pull/31416))
+
+  If you copy `getComputedStyle(element).font`, browsers now return an empty string for it. Copy the properties you need instead: `fontFamily`, `fontSize`, `fontStyle`, `fontWeight`, `fontStretch` and `lineHeight`.
+
+- `@mastra/playground-ui` now requires `@mastra/core >=1.87.0-alpha.21 <2.0.0-0`. The Factory session view reads the account-switch notice from `@mastra/core/llm/reasoning`, which core adds in this release. The previous range also accepted releases that do not export it, so an app that upgraded only `@mastra/playground-ui` failed to build with a missing-export error instead of getting a peer warning. ([#31645](https://github.com/mastra-ai/mastra/pull/31645))
+
+  Upgrade `@mastra/core` together with `@mastra/playground-ui`, to `1.87.0-alpha.21` or newer, or to `1.87.0` once it ships.
+
+- Fixed a second scrollbar inside agent instruction blocks: the blocks now scroll with the page that holds them. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Shift-clicking a row checkbox to select a range no longer also highlights the text of the rows in between. ([#32224](https://github.com/mastra-ai/mastra/pull/32224))
+
+- Session hosts can set the empty composer's placeholder through `composerPlaceholder`; it still defaults to "Ask Mastra Code". ([#32085](https://github.com/mastra-ai/mastra/pull/32085))
+
+- `Sidebar.Sections` takes a `customizable` prop. When it's on, or with `reorderable`, the sidebar keeps a More row that opens Customize sidebar and applies the layout saved there. Left unset, it's on for sidebars with `moreLinks`, as before, and off for sidebars without them, which no longer get a More row holding only Customize sidebar. Pass `customizable={false}` to keep a sidebar at its default layout: ([#32312](https://github.com/mastra-ai/mastra/pull/32312))
+
+  ```tsx
+  <Sidebar.Sections sections={sections} customizable={false} />
+  ```
+
+- Span rows for tool calls show `tool: first argument` in Input, instead of the raw JSON of their arguments. Output is unchanged. ([#32224](https://github.com/mastra-ai/mastra/pull/32224))
+
+- Redesigned agent instruction blocks to read as one document. Each block's actions (display conditions, save as prompt block, delete) now sit in one menu that shows on hover or focus, a block with conditions says so above its text, and blocks are added from one "Add block" button at the end, which puts the caret in the new block. `DisplayConditionsDialog` takes `open` and `onOpenChange` so a menu item can open it. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Made agent instruction blocks easier to drag: each block shows a surface on hover with its drag handle inside it, lifts off the page while dragged, and shared prompts sit on a tinted inset with an icon and their name instead of a colored line. `ContentBlock` sets `data-dragging` while its item is dragged. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Added a `minLines` prop to `MarkdownEditor`, so an editor that sits in a list can fit its text instead of always holding three lines open. Instruction blocks now use it. ([#32306](https://github.com/mastra-ai/mastra/pull/32306))
+
+- Updated dependencies [[`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`a2aa7c0`](https://github.com/mastra-ai/mastra/commit/a2aa7c0a3e90b851145f06cf44428ca49dcb0255), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`a1700eb`](https://github.com/mastra-ai/mastra/commit/a1700ebc5f90ca3697b4410aa6fe16d22760c027), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a)]:
+  - @mastra/core@1.88.0-alpha.0
+  - @mastra/react@1.18.0-alpha.0
+  - @mastra/client-js@1.64.0-alpha.0
+  - @mastra/ai-sdk@1.12.2
+  - @mastra/memory@1.42.1-alpha.0
+
+## 72.0.0
+
+### Minor Changes
+
+- Replaced `AddRepositoryDrawerContent` with `AddRepositoryDialog`, which picks a repository in a centered dialog and becomes a bottom sheet on phones. Pass `open` and `onOpenChange` instead of wrapping it in a `Drawer`. `defaultBranch` on a repository option is now `string | undefined`; convert a `null` from your API with `?? undefined`. ([#31950](https://github.com/mastra-ai/mastra/pull/31950))
+
+  Put `RepositoryAccountMenu` in `searchAction` to narrow the list to one account, and a button in `footerAction` to connect another account.
+
+  ```tsx
+  <AddRepositoryDialog
+    open={adding}
+    onOpenChange={setAdding}
+    repositories={options}
+    searchAction={
+      accounts.length > 1 && (
+        <RepositoryAccountMenu accounts={accounts} accountKey={accountKey} onAccountKeyChange={setAccountKey} />
+      )
+    }
+    footerAction={<Button onClick={installGitHubApp}>Connect account</Button>}
+    …
+  />
+  ```
+
+- `AgentEditMenu` takes `onOpenChannels` to open channels over the current page, such as a dialog on the chat, instead of following `channelsHref`. Pass one or the other. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentPageTabs` (and `AgentPage`'s `tabs`) accept `extraTabs`, so hosts can add their own agent views after Chat, Traces and Editor. `activeTab` takes an extra tab's `id`. ([#31693](https://github.com/mastra-ai/mastra/pull/31693))
+
+- Improved the down and up DisclosureChevron: it now bends through a flat line into the other direction instead of rotating 180°. It also follows an open details element without extra props. ([#31413](https://github.com/mastra-ai/mastra/pull/31413))
+
+  ```tsx
+  <details>
+    <summary>
+      More details <DisclosureChevron />
+    </summary>
+    …
+  </details>
+  ```
+
+- Factory cards on a board whose engine records card run state (`createWorkflowBoardEngine`) now say why their board run gave up on them. A card whose phase run failed shows the run's reason (for example "Agent run ended in error") in place of the generic failure once the card's run state records that same failure; with the default engine, or for other failed decisions, the generic failure stays, and card activity shows "Needed attention" entries with their reason. The card panel takes an `automation` section from its host: ([#31739](https://github.com/mastra-ai/mastra/pull/31739))
+
+  ```tsx
+  import { useWorkItemRunStateQuery } from '@mastra/react/hooks/factory';
+
+  // The host's own component: the panel only places what the host returns.
+  function Automation({ item }: { item: WorkItem }) {
+    const { data: runState } = useWorkItemRunStateQuery(item.githubProjectId, item.id);
+    return runState ? <p>{runState.reason ?? runState.state}</p> : null;
+  }
+
+  const host: CardPanelHost = {
+    // ...the host's other members
+    cardRunState: item => <Automation item={item} />,
+  };
+  ```
+
+- Added two parts for chats that come in from Slack: ([#31822](https://github.com/mastra-ai/mastra/pull/31822))
+
+  - **`ChannelThreadStart`** opens a channel thread with where it started and who started it, for example "Started in sales by Charlie". Pass `channelUrl` and the channel name links to the channel in Slack.
+  - The new **`ChannelReplyError`** transcript slot draws a host's recovery actions, such as Try again and Reconnect Slack, next to a reply that failed to post. Without it, a failed reply only says it failed.
+
+  ```tsx
+  <TranscriptSlotsProvider
+    slots={{ ChannelReplyError: ({ toolCallId, text }) => <RetryReply id={toolCallId} text={text} /> }}
+  >
+    <TranscriptEntries {...transcriptProps} />
+  </TranscriptSlotsProvider>
+  ```
+
+- `AgentChatFeatures` takes `landing: 'bottom'` to dock an empty thread's greeting and composer at the bottom, where an open thread keeps its composer, instead of centering them. A `DetailsCard` in `ChatLayout` runs the full height of its column and scrolls its sections; elsewhere it keeps the height of its content. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Added the chat session transcript (reducer, message and tool rows, `TranscriptEntries`) under `@mastra/playground-ui/domains/chat/transcript`. Host-specific rows plug in through `TranscriptSlotsProvider`: ([#31437](https://github.com/mastra-ai/mastra/pull/31437))
+
+  ```tsx
+  import { TranscriptEntries, TranscriptSlotsProvider } from '@mastra/playground-ui/domains/chat/transcript';
+
+  <TranscriptSlotsProvider slots={{ SubmitPlan: PlanCard }}>
+    <TranscriptEntries entries={transcript.entries} onApprove={approve} onRespond={respond} />
+  </TranscriptSlotsProvider>;
+  ```
+
+  A host that leaves a slot out gets:
+
+  - `RunError`: an error notice with the provider's message.
+  - `Notification` and `NotificationSummary`: a notice with the message, without links.
+  - `Approval`: a working approve/decline card.
+  - `Suspension`: a read-only row naming what the agent is waiting on, marked "Waiting for input", with no way to answer it. A paused call inside a message that asks a question keeps its inline answer form.
+  - `Subagent`: nothing, because the tool call that started the subagent already names it.
+  - `SubmitPlan`: the generic tool row, with no way to approve or revise the plan.
+  - `DataPart`: nothing, so every `data-*` part stays hidden. Pass `{ draws, Component }` to draw your own: a part `draws` accepts renders with `Component`, and the activity line splits around it.
+
+- Command search now ranks results by how well they match, so the best match is listed first. Typing `ship` lists `Shipyard` before `Mothership`: a name that starts with the typed word ranks above one that only contains it, and a whole word ranks above part of one. Every typed word must still match. Groups reorder too, so the group holding the best match comes first. This applies to `Command` and `CommandDialog` alike; pass `filter` to use your own matching, or `shouldFilter={false}` to filter the list yourself. ([#32006](https://github.com/mastra-ai/mastra/pull/32006))
+
+  The same ranking is available for any list through `@mastra/playground-ui/lib/search`:
+
+  ```tsx
+  import { rankBySearch, scoreSearch } from '@mastra/playground-ui/lib/search';
+
+  rankBySearch(projects, query, project => project.name); // best match first, ties keep their order
+  scoreSearch('Shipyard', 'ship'); // 0 when it does not match, up to 1 for an exact match
+  ```
+
+  Words passed to a `CommandItem` through `keywords` still find the item, but rank below a match in its own `value`. Use them for aliases and ids.
+
+  **Removed**
+
+  - `CommandPaletteDialog`, `CommandPaletteInput`, `CommandPaletteBody`, `CommandPaletteRail`, `CommandPaletteScope`, `CommandPaletteResults`, `CommandPaletteItem` and `CommandPaletteFooter` (`@mastra/playground-ui/components/CommandPalette`): use `CommandDialog` with `variant="inset"`. `CommandItemText` gives a row a second line, and `CommandKeyHints` fills the dialog's footer.
+
+  ```tsx
+  <CommandDialog open={open} onOpenChange={setOpen} variant="inset" size="lg" showOverlay footer={<CommandKeyHints />}>
+    <CommandInput placeholder="Search" />
+    <CommandList scrollArea>
+      <CommandGroup heading="Projects">
+        <CommandItem value={`${project.name} ${project.id}`} keywords={['project']}>
+          <IconFolder1 />
+          <CommandItemText title={project.name} description={project.slug} />
+        </CommandItem>
+      </CommandGroup>
+    </CommandList>
+  </CommandDialog>
+  ```
+
+- `DocumentEditor.TitleInput` and `DocumentEditor.DescriptionInput` edit a document's name and description in place in `DocumentEditor.Header`. They read as the header text, at the same size and position, and show a dashed outline on hover and focus. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+  `DocumentEditor.Main` scrolls the page gutter with the text, so the scrollbar sits at the page edge and those outlines aren't clipped.
+
+- **Breaking:** `TracesExplorer.Panel` takes the open trace's span view as a required `spans` prop, so each host says what the main column draws. Pass the new `TracesExplorer.Spans` for the standard tree and timeline (highlighted spans, time to first chunk and token, signal labels), or your own view, for example one that loads a large trace's spans page by page. ([#31915](https://github.com/mastra-ai/mastra/pull/31915))
+
+  ```tsx
+  // Before
+  <TracesExplorer.Panel trace={trace} />
+
+  // After
+  <TracesExplorer.Panel trace={trace} spans={<TracesExplorer.Spans traceSpans={trace?.fullTrace?.spans} />} />
+  ```
+
+  `TraceSpanPanelView` takes the spans as a required `spansSlot` and no longer accepts `featuredSpanIds` or `rootStreamingTimings`. Pass them to a `TracePanel.Spans` in that slot, where the timings prop is named `streamingTimings`, and pass the full trace's spans as `traceSpans` so signal labels still show. `TraceSpanPanel` is unchanged.
+
+  ```tsx
+  // Before
+  <TraceSpanPanelView {...props} fullTrace={fullTrace} featuredSpanIds={featuredSpanIds} rootStreamingTimings={timings} />
+
+  // After
+  <TraceSpanPanelView
+    {...props}
+    fullTrace={fullTrace}
+    spansSlot={
+      <TracePanel.Spans featuredSpanIds={featuredSpanIds} streamingTimings={timings} traceSpans={fullTrace?.spans} />
+    }
+  />
+  ```
+
+- Moved the art in `EmptyState`'s `split` layout to the right of the text, and the text first in the DOM. In a narrow container the art still sits above the text. ([#31406](https://github.com/mastra-ai/mastra/pull/31406))
+
+- Added the Factory board canvas under `@mastra/playground-ui/domains/factory`: the canvas frame and view tabs, the phase flow with its phase cards and rule chips, condition cells, the routing view, and the phase, rule and test side panels. Each piece takes its data as props and reports edits through callbacks, so the host app keeps its own data fetching and routes. Links render through the host's `LinkComponent`. ([#31649](https://github.com/mastra-ai/mastra/pull/31649))
+
+  ```tsx
+  import { CanvasFrame, CanvasViewTabs } from '@mastra/playground-ui/domains/factory';
+
+  <CanvasFrame
+    label="Work board"
+    tabs={
+      <CanvasViewTabs
+        active="settings"
+        cardsHref="/boards/work"
+        settingsHref="/boards/work/config"
+        routingHref="/boards/work/intake"
+        LinkComponent={RouterLink}
+      />
+    }
+  >
+    {flow}
+  </CanvasFrame>;
+  ```
+
+  **Removed** the earlier board settings pieces the canvas replaces: `BoardMap`, `BoardMapColumn`, `BoardSettingsColumn`, `BoardConfigNav`, `BoardConfigNavLink`, `BoardConfigPhaseLinks`, `PhaseRunFields`, `PhaseField`, `MarkdownCard`, and the `BOARD_MAP_*`, `BOARD_SETTINGS_COLUMN` and `BOARD_OVERVIEW_SURFACE` class constants. They were added earlier in this prerelease. `phaseRunFieldsValid`, `phaseGoalRunsValid` and the `MAX_PHASE_*` limits stay.
+
+- Added Factory board cards, list rows, filters, view controls, card activity and the run queue menu under `@mastra/playground-ui/domains/factory`. ([#31434](https://github.com/mastra-ai/mastra/pull/31434))
+
+  ```tsx
+  import { BoardCard, CardActivity } from '@mastra/playground-ui/domains/factory';
+
+  <BoardCard title={card.title} href={`/cards/${card.id}`} dragPayload={dragPayload} LinkComponent={RouterLink}>
+    <span>{card.title}</span>
+    <CardActivity worker={{ name: card.lastWorker }} entries={activityEntries} />
+  </BoardCard>;
+  ```
+
+- Added Factory board layout components (stages, columns, list, drag and drop, virtual scrolling, skeletons, inline card composer) under `@mastra/playground-ui/domains/factory` so hosts other than Factory can render a board. ([#31433](https://github.com/mastra-ai/mastra/pull/31433))
+
+  ```tsx
+  import { BoardStages, stageTone } from '@mastra/playground-ui/domains/factory';
+  import { Badge } from '@mastra/playground-ui/components/Badge';
+
+  <BoardStages
+    layout="board"
+    stages={stages.map(stage => ({
+      stage: { id: stage.id, label: stage.name },
+      taskCount: stage.cards.length,
+      loading: false,
+      collapsed: false,
+      groupOpen: true,
+      onGroupOpenChange: open => toggleStage(stage.id, open),
+      cards: stage.cards.map(card => <MyCard key={card.id} card={card} />),
+    }))}
+    totalTaskCount={totalCards}
+    onDrop={(payload, toStage) => moveCard(payload.id, toStage)}
+    toolbar={<MyToolbar />}
+  />
+
+  <Badge variant={stageTone(stage.id)}>{stage.name}</Badge>
+  ```
+
+  `stageTone(stage)` gives a phase's badge colour, matching its column tint, so a host's stage badges and board columns agree.
+
+- Share the Factory board page. `BoardContent` and its view, item, composer, decision and deep-link hooks now live in `@mastra/playground-ui/domains/factory`; the host passes who is looking, the repository, connected sources and intake setup through `host`, and links through `BoardNavigationProvider`. ([#31816](https://github.com/mastra-ai/mastra/pull/31816))
+
+- Share the Factory board routing tab (intake order, sources, Not routed, reroute notice) through `RoutingPage`. Hosts supply intake providers (and `intakeProvidersFailed` when they don’t load), URL hash and routing links through `BoardSettingsHost`. ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Share the Factory board settings page. `BoardCanvas` and its phase, rule and test panels now live in `@mastra/playground-ui/domains/factory` and read links, skills, source suggestions and the unsaved-changes guard from a `BoardSettingsHostContext` the host app provides. ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Added Factory board settings components (phase walkthrough, starts toggle, phase run fields, board map, board settings navigation) under `@mastra/playground-ui/domains/factory`. ([#31435](https://github.com/mastra-ai/mastra/pull/31435))
+
+  ```tsx
+  import { PhaseRunFields, phaseRunFieldsValid } from '@mastra/playground-ui/domains/factory';
+
+  <PhaseRunFields
+    phaseName={phase.name}
+    instructions={phase.instructions}
+    goal={phase.goal}
+    onInstructionsChange={instructions => updatePhase({ instructions })}
+    onGoalChange={goal => updatePhase({ goal })}
+  />
+  <Button disabled={!phaseRunFieldsValid(phase.instructions, phase.goal)}>Save</Button>
+  ```
+
+- Share the Factory card panel: `CardPanelOverview` (source, description, change requests, related cards and moves graph) and `CardPanelStageBar` now live in playground-ui. Hosts supply links, live-session checks, source descriptions and the workspace skeleton through `CardPanelHostContext`. ([#31835](https://github.com/mastra-ai/mastra/pull/31835))
+
+- Added `FactoryIllustration`, Factory's animated drawing, to `@mastra/playground-ui/domains/factory/illustration` so other hosts can show the same artwork. Factory's onboarding and model routing dialog now use it. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Add the Factory session thread view at `@mastra/playground-ui/domains/factory/session/thread`. `SessionView` renders a thread's transcript, composer, status line and goal panel from chat contexts and a `SessionHostContext`, so any agent runtime can mount it by providing those contexts. Goal, thread list, thinking, model switching and permissions are optional and hidden when the host doesn't provide them. ([#31839](https://github.com/mastra-ai/mastra/pull/31839))
+
+- Hosts that don't run Factory's full server can serve its settings pages. ([#31913](https://github.com/mastra-ai/mastra/pull/31913))
+
+  ```ts
+  const routes = [
+    ...userPreferencesRoutes({ auth, preferences }),
+    ...new ProviderRoutes({ auth, controller, modelCredentials }).routes(),
+    ...factoryToolsRoutes({ auth, projects }),
+  ];
+  ```
+
+  Preferences are keyed by organization and user only. To keep them apart per project, supply a separate `preferences` store for each project.
+
+  - `userPreferencesRoutes({ auth, preferences })` stores each user's Factory preferences (such as notifications) per organization and user, over the new `UserPreferencesStorage` domain.
+  - `ProviderRoutes` serves the provider list, API keys and the Mastra Gateway connect without the rest of `ConfigRoutes`, which now mounts it. A `ModelCatalog` with `gatewayServedByHost: true` lists no Mastra Gateway provider and doesn't fetch Gateway models, for hosts that show Gateway themselves.
+  - `factoryToolsRoutes({ auth, projects })` reads and saves a Factory project's selected Connect connections (`FactoryProject.connectConnectionIds`); only admins can change them. Applying the selection to session runs is up to the host.
+  - `@mastra/playground-ui`: the host's `tools` settings slice (`FactorySettingsTools`) takes an optional `selection`, and `ToolsSection` then shows a switch per connection and a failed save:
+
+  ```ts
+  const tools: FactorySettingsTools = {
+    title: 'Tools',
+    description: 'Connections Factory sessions can use.',
+    connections,
+    toolList,
+    manageHref: '/connect',
+    selection: {
+      enabledIds: saved.connectConnectionIds,
+      onToggle: (connectionId, enabled) => save(connectionId, enabled),
+      errorMessage: saveError?.message,
+    },
+  };
+  ```
+
+- Added `FactoryBoardsNav` and `FactorySessionsNav` sidebar sections under `@mastra/playground-ui/domains/factory`, so a host other than Factory can render Factory's Boards and Sessions lists with its own router. ([#31436](https://github.com/mastra-ai/mastra/pull/31436))
+
+  ```tsx
+  import { FactoryBoardsNav, FactorySessionsNav } from '@mastra/playground-ui/domains/factory';
+
+  <FactoryBoardsNav
+    boards={boards?.map(board => ({ id: board.id, title: board.name, href: `/boards/${board.id}` }))}
+    isActive={href => pathname === href}
+    onNavigate={closeMobileSidebar}
+  />
+  <FactorySessionsNav
+    sessions={sessions?.map(session => ({ id: session.id, name: session.title, href: `/sessions/${session.id}` }))}
+    error={isError}
+    onRetry={refetch}
+    isActive={href => pathname === href}
+    onNavigate={closeMobileSidebar}
+  />
+  ```
+
+  - They show the same states as Factory's sidebar: icon-and-label placeholder rows while loading, a note when the list is empty, and a load error with an optional Retry. These are exported as `SidebarNavigationSkeleton`, `SidebarEmptyNote` and `SidebarLoadError` for other sidebar lists.
+  - `onNavigate` runs only when one of the section's own links is followed, so a board action such as a menu doesn't close a mobile sidebar.
+  - `sessionBeltLabel` names a session's activity the way Factory does, for example "Fix login waiting on you".
+
+- Reduced how long the workspace file viewer blocks the browser on large or minified files, and added a formatted view for JSON files. ([#31486](https://github.com/mastra-ai/mastra/pull/31486))
+
+  - JSON files open indented, with **Formatted** and **Raw** tabs. Formatting only changes whitespace, so values, key order and large numbers stay exactly as stored. **Raw** shows the file as stored, and the copy button copies the view you are looking at.
+  - JSON files longer than 50,000 characters open in a read-only editor that keeps syntax colors and draws only the lines on screen, instead of one element per syntax token for the whole file.
+  - Other code blocks longer than 50,000 characters render as plain text instead of one element per syntax token. This cuts the main-thread work when a large file opens; very large files can still cause a short pause.
+  - Binary files, such as audio, show "No preview available" instead of their raw bytes.
+
+- Added `closeOnCommit` to `FilterBar.Input`. When set, the list closes once a condition is committed instead of reopening on the fields, for bars that mostly take a single condition. Focus stays in the input, and typing or ArrowDown reopens the list. ([#32114](https://github.com/mastra-ai/mastra/pull/32114))
+
+  ```tsx
+  <FilterBar.Input placeholder="Add a condition" closeOnCommit />
+  ```
+
+- Added rule-building options to `FilterBar`. Each one is opt-in, so existing bars behave as before. ([#31718](https://github.com/mastra-ai/mastra/pull/31718))
+
+  - `negatable`: a **not** toggle on every chip and in group editors. Negated nodes carry `negated: true`.
+  - `customField`: offers a typed name the field list doesn't have, under a prefix such as `metadata.`.
+  - `validateItem`: marks a chip invalid with your message. It receives where the chip sits (negated, scope, group).
+  - `operatorsFor`: narrows the operators a field offers at a place, for example no word search under a negation. A chip whose operator is ruled out reads invalid.
+  - `rootLogicToggle`: an `and` / `or` toggle between root chips when the value is an expression.
+  - `scopes` and `maxScopedGroups`: related clauses such as **Has spans** / **Has no spans**, with their own fields and quantifiers.
+
+  Traces also get `tracePredicateToExpression`, `expressionToTracePredicate` and `traceOperatorsFor` to edit a `TraceQuery` `where` predicate in a `FilterBar`:
+
+  ```tsx
+  import {
+    expressionToTracePredicate,
+    traceOperatorsFor,
+    tracePredicateToExpression,
+  } from '@mastra/playground-ui/domains/traces/trace-predicate-expression';
+
+  // No predicate yet: start from an empty bar.
+  const expression = where ? tracePredicateToExpression(where) : { logic: 'and', nodes: [] };
+
+  // `undefined` means the bar can't show this predicate (for example, a literal on the left).
+  // Keep `where` as it is instead of editing an empty bar, which would drop it on the first change.
+  if (!expression) return <RawPredicate where={where} />;
+
+  <FilterBar
+    fields={fields}
+    operators={operators}
+    value={expression}
+    onValueChange={next => setWhere(expressionToTracePredicate(next))}
+    negatable
+    rootLogicToggle
+    scopes={scopes}
+    operatorsFor={traceOperatorsFor}
+  />;
+  ```
+
+- The Factory board editor now shows which agent works a phase and lets an admin pick another. A working phase's panel has an Agent select above the skill. A project that lists one agent sees that agent in the select, and one that lists several can pick among them. Picking the default agent stores no agent on the phase, and picking another stores it in `runner.agentId` with the next board save. A phase on an agent the project no longer lists keeps that agent in the select, marked "Not found", until the admin picks another. Until the project's agents load, the select shows what the phase stores: the agent's id, or "Default agent" when it stores none. ([#32040](https://github.com/mastra-ai/mastra/pull/32040))
+
+  `PhaseSettingsPanel` takes the catalog's agents in a new optional `agents` prop:
+
+  ```tsx
+  const { data: agents } = useBoardAgents(factoryId);
+
+  <PhaseSettingsPanel {...props} agents={agents} />;
+  ```
+
+- Form pages can now show breadcrumbs instead of a back link, and put their side panel on the left. Use them for multi-step create flows such as onboarding, so the page keeps the same way back as the rest of the app and its step list sits before the form. ([#31702](https://github.com/mastra-ai/mastra/pull/31702))
+
+  ```tsx
+  <PageLayout
+    variant="form"
+    breadcrumbs={<Breadcrumb>{/* Agents / New agent */}</Breadcrumb>}
+    title="New agent"
+    aside={<Steps>{/* Basics, Instructions, Tools, Review */}</Steps>}
+    asidePlacement="start"
+  >
+    {sections}
+  </PageLayout>
+  ```
+
+  A form shows one way back: passing `breadcrumbs` together with `backHref` or `backLabel` is a type error. `asidePlacement` defaults to `end`, so existing forms look the same. A start-side aside hides on narrow screens, where a step list would push the fields down.
+
+- `TracePanel` no longer drops the open span on its own. When you pass `selectedSpanId`, the panel follows it and reports clicks through `onSpanSelect`, even when `spans` does not hold that span: a link to a span that is not loaded yet (for example one on a later page) stays open, and the span detail shows "Span not found." when the span does not exist. It no longer calls `onSpanSelect(undefined)` to clear a span it cannot find. Without `selectedSpanId`, the panel keeps its own selection as before. ([#31915](https://github.com/mastra-ai/mastra/pull/31915))
+
+  ```tsx
+  const [spanId, setSpanId] = useState<string | null>(null);
+
+  <TracePanel
+    traceId={traceId}
+    spans={spans}
+    selectedSpanId={spanId}
+    onSpanSelect={id => setSpanId(id ?? null)}
+    onClose={close}
+  >
+    …
+  </TracePanel>;
+  ```
+
+  `TracePanel.Main` now only lays out its toolbar, notices and spans. `TracePanel.Spans` shows "No spans found for this trace." itself, so a span view of your own in the `spans` slot always mounts and draws its own loading and empty states. The span search stays above an empty trace.
+
+- Added notices to the model picker. Give a provider a `notice` (a message and an optional action, like "Add credits") while its models can't run: the picker shows it under the filters, and its trigger turns the warning color while that provider's model is picked. A `recommended` provider always shows in the filters with a Recommended badge. Also added `EnvVariablesField`, for environment variables to paste into `.env`, and `ModelNotice` now takes an `action` and shows variable names as inline code. ([#31934](https://github.com/mastra-ai/mastra/pull/31934))
+
+- Removed trace components that Studio and Platform no longer render, and the unused `ee/topics` entry. ([#31706](https://github.com/mastra-ai/mastra/pull/31706))
+
+  **Removed**
+
+  - `TraceTimeline`, `TraceTimelineSpan`, `TimelineStructureSign` and `TimelineTimingCol`: use `TraceSpanTimeline` and `TraceSpanTree`, or compose `TracePanel`.
+  - `SpanDetailsView`, `TraceDetailsView`, `TraceIdButton`, `SpanSummaryDescription` and `SpanRunId`: use `SpanDataPanelView` and `TracePanel`.
+  - `SpanPayloadSection`, `SpanPayloadJsonSection`, `SpanErrorRenderer`, `SpanProcessorAttributes`, `SpanProcessorMutations`, `SpanToolsSection`, `SpanToolCallsSection` and `SpanAvailableToolsSection`: `SpanDataPanelView` draws these. `SpanErrorDetails`, `SpanToolList` and `SpanToolCallList` stay.
+  - `TracesListModeToggle`: use `TracesSpansSwitch`.
+  - `@mastra/playground-ui/ee/topics`: `TopicsLayout`, `TopicTraceDetailsPanel`, `TopicTraceSummaryList`, and their types and helpers.
+
+- `LogView` and `LogStream` now show deploy and build output as well as structured logs. ([#31502](https://github.com/mastra-ai/mastra/pull/31502))
+
+  - A line needs only a `message`. Lines without a time or level keep their columns, with a neutral bar.
+  - Terminal color and bold codes render with theme colors; other escape codes are dropped.
+  - An optional `icon` (`{ element, label }`) puts a muted icon before the message, such as build or runtime, named on hover and for screen readers.
+  - `LogView.List` takes a `ref` with `scrollToLog(id)`, to bring a line such as a deploy error into view.
+  - `LogView.Count` and `LogView.Copy` show the line count and copy every line, grouped with `LogView.Refresh` in `LogView.Actions`.
+  - `height="fill"` makes the panel fill its container.
+  - Hovering a log time shows it in your zone and in UTC, styled like `RelativeTimestamp`. `timeFractionDigits` sets how many digits follow the seconds (2 by default).
+
+  `formatTimestampPrecise` takes `fractionDigits` and `timeZone`.
+
+  ```tsx
+  <LogView height="fill">
+    <LogView.Header>
+      <LogView.Title>Build logs</LogView.Title>
+      <LogView.Actions>
+        <LogView.Count count={lines.length} />
+        <LogView.Copy content={raw} />
+      </LogView.Actions>
+    </LogView.Header>
+    <LogView.List ref={list} logs={lines} logIdMap={ids} order="oldest-first" />
+  </LogView>
+  ```
+
+- `LogView.List` can page forward in time. Pass `nextPage="newer"` with `order="oldest-first"` for an API whose next page holds newer logs, such as a browser session's activity. The list opens on the oldest line at the top and loads the next page when the bottom scrolls into view, with a centered spinner there while it loads. The default, `nextPage="older"`, works as before. ([#31659](https://github.com/mastra-ai/mastra/pull/31659))
+
+  ```tsx
+  <LogView.List
+    order="oldest-first"
+    nextPage="newer"
+    logs={lines}
+    logIdMap={ids}
+    hasNextPage={activity.hasNextPage}
+    isFetchingNextPage={activity.isFetchingNextPage}
+    onFetchNextPage={activity.fetchNextPage}
+  />
+  ```
+
+- Add `ManagedAgentSessionProvider` at `@mastra/playground-ui/domains/factory/session/thread`. It backs the Factory `SessionView` with an agent's memory threads instead of Agent Controller: the transcript comes from the thread subscription, sends and tool approvals go to the agent's thread routes, and the thread list comes from memory. Goal, permissions, thinking and model switching are left out, so the view hides them. ([#31840](https://github.com/mastra-ai/mastra/pull/31840))
+
+- Added the parts for a managed agent's chat page, and a few small additions they need: ([#31795](https://github.com/mastra-ai/mastra/pull/31795))
+
+  - **`ChatLayout`** puts threads in a card on the left and Details in a card on the right, with the chat flat between them. Opening or closing either card slides it while the chat resizes. `{` toggles threads and `]` toggles Details; on phones both open as drawers.
+  - **`ThreadsCard`** lists threads with their agents' avatars and a lock on private ones. `ThreadsCard.FilterMenu` filters by agent and visibility from inside the search field.
+  - **`AgentTabs`** and **`AgentEditMenu`** hold the agent's Chat, Traces and Versions tabs and its Edit menu.
+  - **`DetailsCard`** is the shared Details card, used by `ChatLayout` and `DocumentEditor`, with sections, facts, stats, chips that fold into `+N`, and a hover pencil for editing a section.
+  - **`ToolRow`** and **`AddToolsDialog`** add and connect tools.
+  - `SearchInput` takes an `action` for a control at the end of the field, and `ProviderLogo` takes `tinted` for one-color logos that should follow the text color.
+
+  ```tsx
+  const [detailsOpen, setDetailsOpen] = useState(true);
+
+  <ChatLayout
+    threads={<ThreadsCard>…</ThreadsCard>}
+    details={<DetailsCard>…</DetailsCard>}
+    detailsOpen={detailsOpen}
+    onDetailsOpenChange={setDetailsOpen}
+  >
+    {conversation}
+  </ChatLayout>;
+  ```
+
+- Added three parts for editing documents such as prompts and skills: ([#31704](https://github.com/mastra-ai/mastra/pull/31704))
+
+  - **`MarkdownDiff`** shows how a markdown document changed as rendered text, with removed words struck through and added words underlined. Headings, lists and code keep their formatting.
+  - **`SaveBar`** holds an editor's status and its Save and Publish actions. `tone="success"` and `tone="error"` color the status and add an icon; an error also shakes the bar once and is announced as an alert.
+  - **`VersionTimeline`** lists a document's versions with their state, author and actions such as Compare and Restore.
+
+  ```tsx
+  <SaveBar status="Couldn’t publish. Your draft is saved." tone="error">
+    <Button variant="primary">Try again</Button>
+  </SaveBar>
+
+  <MarkdownDiff before={published} after={draft} />
+  ```
+
+  `SettingsContainer` now turns into an inset inside any element marked `data-surface="card"`, the same way it does inside a dialog.
+
+- **Improved** Dates and times now follow the browser's locale and clock everywhere. Chart labels, the trace and log histograms, the date range picker, date fields and timelines used to always show US formats (`Nov 24, 2 PM`). A 24-hour browser now sees `24 Nov, 14:00`, and hours get a leading zero where the locale writes one (`09:05`). ([#31293](https://github.com/mastra-ai/mastra/pull/31293))
+
+  **Added** `formatClock` for short chart times, and the `day-time`, `date-year` and `date-long` presets on `formatDate`.
+
+  ```ts
+  import { formatClock, formatDate } from '@mastra/playground-ui/utils/date-format';
+
+  formatClock(date); // "2 PM" in en-US, "14:00" in en-GB
+  formatDate(date, 'day-time'); // "Nov 24, 2:05 PM" in en-US, "24 Nov, 14:05" in en-GB
+  ```
+
+  **Added** the `playground-ui/date-locale` lint rule to the `recommended` preset. It flags a pinned locale, a forced 12-hour or 24-hour clock, and date-fns display patterns.
+
+  ```ts
+  // oxlint.config.ts
+  import { recommended } from '@mastra/playground-ui/oxlint';
+  import { defineConfig } from 'oxlint';
+
+  export default defineConfig({
+    jsPlugins: ['@mastra/playground-ui/oxlint'],
+    rules: { ...recommended },
+  });
+  ```
+
+- `MarkdownEditor` takes `variables`, a JSON schema: typing `{{` suggests them, and `{{name}}` placeholders are highlighted, like `CodeEditor`. `AlertDialog.Action` takes `variant="destructive"` for a delete or remove confirm, and the prompt block Delete confirm now uses it. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- Added shared model picker pieces, so apps don't copy them: ([#31642](https://github.com/mastra-ai/mastra/pull/31642))
+
+  - `modelPickerProviders`, `catalogModelPickerValue` and `findCatalogModel`: group a flat list of model ids like `openai/gpt-5` by provider for `ModelPicker`, and map a picked value back to its model. Factory's model picker helpers now use them.
+  - `ModelNotice` and `MissingProviderKeyNotice`: the warning line under a chat composer, such as "Set OPENAI_API_KEY to use this provider".
+
+  ```tsx
+  import { ModelPicker, modelPickerProviders } from '@mastra/playground-ui/domains/llm';
+
+  <ModelPicker providers={modelPickerProviders(gatewayModels)} value={value} onValueChange={setValue} />;
+  ```
+
+- Polished the parts behind new agent onboarding: ([#31860](https://github.com/mastra-ai/mastra/pull/31860))
+
+  - `StepDeck` step titles use the `heading` text role, so a card's title is no longer smaller than the sections inside it.
+  - `AgentAvatarUpload` only offers formats browsers can shrink (PNG, JPEG, WebP, GIF, AVIF and BMP), instead of failing after someone picks a HEIC.
+  - `AgentCMSBlocks` takes `canSaveAsPromptBlock={false}` to leave Save as prompt block off each block, for places like a first draft where a shared block would be premature.
+  - `StepDeck.Step` takes a `description`, shown right under the step's title as part of the card's header.
+  - `Steps.Step` takes `current`: its marker fills in and it sets `aria-current="step"`, so a step list shows where the person is.
+  - `ModelPicker` takes `appearance="field"` for forms: a full-width select trigger that opens the same model list as the composer.
+  - `AgentCMSBlocks` leaves a narrower gutter for its drag handles.
+  - The managed agents cards (`StepDeck`, `DetailsCard`, the threads card) use the shared raised surface instead of their own rim, and the side drawers use the Drawer's own width.
+
+  ```tsx
+  <Steps.Step title="Tools" description="Optional" current />
+  <StepDeck.Step title="Tools" description="What the agent can use.">…</StepDeck.Step>
+  <ModelPicker appearance="field" aria-label="Model" providers={providers} value={model} onValueChange={setModel} />
+  <AgentCMSBlocks items={blocks} onChange={setBlocks} canSaveAsPromptBlock={false} />
+  ```
+
+- Added `TraceDatasetItemDialog` and `useTraceAsItemData`, so a host can read a trace from one server and save it as a dataset item on another. The dialog takes the trace's root span and trajectory as props and saves through the Mastra client in context. `useTraceAsItemData` loads them through whichever client it runs under. ([#31385](https://github.com/mastra-ai/mastra/pull/31385))
+
+  ```tsx
+  import { TraceDatasetItemDialog } from '@mastra/playground-ui/domains/observability/components/trace-dataset-item-dialog';
+  import { useTraceAsItemData } from '@mastra/playground-ui/domains/observability/hooks/use-trace-as-item-data';
+
+  // Under the client that serves traces
+  const data = useTraceAsItemData({ traceId, rootSpanId, enabled: isOpen });
+
+  // Under the client that serves datasets
+  <TraceDatasetItemDialog {...data} traceId={traceId} isOpen={isOpen} onClose={onClose} />;
+  ```
+
+  **Deprecated:** `TraceAsItemDialog`. It keeps its props and behavior, and reads the trace through the same client it saves with. Use `TraceDatasetItemDialog` with `useTraceAsItemData` instead.
+
+- Removed the `@mastra/playground-ui/domains/skills/new-skill-editor` and `@mastra/playground-ui/domains/skills/use-new-skill-draft` subpaths. `SkillEditor` now edits saved skills and creates new ones, and creating a skill can start from an uploaded SKILL.md file or skill folder. ([#31956](https://github.com/mastra-ai/mastra/pull/31956))
+
+  Pass `onCreate` and `useSkillEdits(NEW_SKILL)` to create a skill. The name becomes editable, the save bar says Create, and a Write or Upload switch lets people fill the fields from a SKILL.md.
+
+  Before:
+
+  ```tsx
+  import { NewSkillEditor } from '@mastra/playground-ui/domains/skills/new-skill-editor';
+  import { useNewSkillDraft } from '@mastra/playground-ui/domains/skills/use-new-skill-draft';
+
+  const state = useNewSkillDraft();
+  <NewSkillEditor state={state} status={status} creating={pending} onCreate={create} />;
+  ```
+
+  After:
+
+  ```tsx
+  import { SkillEditor } from '@mastra/playground-ui/domains/skills/skill-editor';
+  import { NEW_SKILL, useSkillEdits } from '@mastra/playground-ui/domains/skills/use-skill-edits';
+
+  const edits = useSkillEdits(NEW_SKILL);
+  <SkillEditor edits={edits} status={status} saving={pending} onCreate={create} />;
+  ```
+
+  The `NewSkillDraft` type is now `SkillDraft` from `use-skill-edits`.
+
+- Factory boards can now run under any host's routes. Wrap the board in `BoardNavigationProvider` with your app's link component and URL builders; `BoardEmptyStateActions` and `ConfigureBoardButton` read their links from it. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+  `RunQueueIndicator` shows the board's run queue with links to each queued card, and `relativeTime` formats compact timestamps ("5m", "3h", "Jun 29") for dense board rows.
+
+- Added `EnvironmentBuildStatus` and `EnvironmentBuildHistory` (from `@mastra/playground-ui/components/EnvironmentBuild`) to show an environment's last build status with a Build now action, and its build history with each build's error and logs. ([#31430](https://github.com/mastra-ai/mastra/pull/31430))
+
+- The Factory board card is now shared. `WorkItemCard`, its list and grid rows, menu items, relationship links and the card helpers behind them (stages, phases, rework reasons, card controls) are exported from `@mastra/playground-ui/domains/factory`. Hosts pass the card's repository as a prop and supply links through `BoardNavigationProvider`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Factory's phase setup now lives in `@mastra/playground-ui`: `BoardPhaseSetup`, `BoardPhaseSetupHoverCard`, `BoardPhaseSetupCard`, `AutoStartSwitch`, `RuleRow` and `usePhaseArrivals`, plus the rule helpers they read (board drafts, board flow, rule lanes, rule targets and condition fields). `@mastra/client-js` exports the rule types `RuleCondition`, `RuleGroup`, `RuleOperator` and `RuleValue`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- A Factory board now shows which agent works a phase when it is not Factory's own code agent. Hover a phase's header and its card lists the agent above the skill. The header marks the phase as run by an agent even when it has no skill, and its screen-reader label names the agent ("Answering runs on Support."). Phases on the default agent look as before. ([#32034](https://github.com/mastra-ai/mastra/pull/32034))
+
+  `BoardPhaseSetupCard` takes the catalog's agents in a new optional `agents` prop:
+
+  ```tsx
+  const { data: agents } = useBoardAgents(factoryId);
+
+  <BoardPhaseSetupCard {...props} agents={agents} />;
+  ```
+
+- Added `IconPromptSuggestion`, a pencil with a sparkle, for prompts and prompt blocks. ([#31658](https://github.com/mastra-ai/mastra/pull/31658))
+
+  ```tsx
+  import { IconPromptSuggestion } from '@mastra/playground-ui/icons/central/IconPromptSuggestion';
+  ```
+
+- Added `VirtualTree`, a tree that draws only the rows in view, and moved the workspace file tree onto it. A folder with thousands of files now opens without freezing the page: on a 5,000-file folder the slowest frame went from 3.8 s to under 100 ms. Keyboard follows the WAI-ARIA tree pattern with one tab stop. ([#31521](https://github.com/mastra-ai/mastra/pull/31521))
+
+  ```tsx
+  import { VirtualTree } from '@mastra/playground-ui/components/VirtualTree';
+
+  <VirtualTree
+    aria-label="Files"
+    rows={rows}
+    selectedId={selectedPath}
+    onActivate={row => openOrSelect(row)}
+    onExpandedChange={(row, expanded) => setOpen(row.id, expanded)}
+    renderRow={row => <FileRowContent row={row} />}
+  />;
+  ```
+
+- Added EmptyStateArt drawings for `prompts` (a card box), `agents` (the agent mark), `skills` (a toolbox), `scorers` (a gauge), `datasets` (a punch-card tray), `experiments` (a test-tube rack), `schedules` (a week calendar), `factory` (the Factory onboarding building) and `browsers` (a browser window). Each one rests still, plays on hover or while working, and shows its own failure. ([#32211](https://github.com/mastra-ai/mastra/pull/32211))
+
+  ```tsx
+  <EmptyStateArt name="schedules" />
+  ```
+
+- Removed icons nothing renders outside the icon gallery story. ([#31791](https://github.com/mastra-ai/mastra/pull/31791))
+
+  - From `@mastra/playground-ui/icons`: `AgentCoinIcon`, `AgentNetworkCoinIcon`, `BranchIcon`, `ChevronIcon`, `DbIcon`, `DebugIcon`, `DeploymentIcon`, `DividerIcon`, `EnvIcon`, `FiltersIcon`, `GithubCoinIcon`, `HomeIcon`, `InfoIcon`, `LatencyIcon`, `McpCoinIcon`, `RepoIcon`, `RequestContextIcon`, `ToolCoinIcon`, `TsIcon`, `VariablesIcon`, `WorkflowCoinIcon`.
+  - `IconColorPalette` from `@mastra/playground-ui/icons/central`.
+
+- `ModelPicker` takes `customModel`, which turns the search text into a "Use provider/model" option for a model the list doesn't have, and `chevron={false}` to drop the trigger's chevron when the whole row is the trigger. The picker shows whatever `customModel` returns, so return `undefined` for an empty provider or model and for models already listed. ([#31232](https://github.com/mastra-ai/mastra/pull/31232))
+
+  ```tsx
+  <ModelPicker
+    providers={providers}
+    value={value}
+    onValueChange={setValue}
+    customModel={query => {
+      const slash = query.indexOf('/');
+      if (slash <= 0 || slash === query.length - 1) return undefined;
+      return { provider: query.slice(0, slash), model: query.slice(slash + 1) };
+    }}
+    chevron={false}
+  />
+  ```
+
+- Added a shared `ActivityLine` to the session transcript so any host can show what a running agent is doing (running tool, thinking, saving memory) from transcript entries and a busy flag. Factory's activity line now renders through it. ([#31450](https://github.com/mastra-ai/mastra/pull/31450))
+
+  ```tsx
+  import { ActivityLine } from '@mastra/playground-ui/domains/chat/transcript';
+
+  <ActivityLine entries={transcript.entries} busy={busy} runsStarted={runsStarted} stretchLive={false} />;
+  ```
+
+- Added `SessionSurface` and `SessionComposer` so any host can render a Factory-style session page: transcript, task panel, loading veil and docked composer. The host passes the conversation as children, so its error notice can replace the older-history loader (`TranscriptHistoryLoader`), the empty state and the transcript together. Factory now renders its session page through them, with no change in behavior. ([#31450](https://github.com/mastra-ai/mastra/pull/31450))
+
+  ```tsx
+  import { SessionComposer, SessionSurface, TranscriptEntries } from '@mastra/playground-ui/domains/chat/transcript';
+
+  <SessionSurface
+    busy={busy}
+    preparing={loadingFirstPage}
+    tasks={tasks}
+    loadMore={{ hasMore, isLoading, load: loadOlder }}
+    composerLabel="Message composer"
+    composer={
+      <SessionComposer
+        onSubmit={send}
+        busy={busy}
+        images={images}
+        onRemoveImage={removeImage}
+        input={{ value: draft, onChange: event => setDraft(event.target.value) }}
+        showAbort={busy}
+        sendDisabled={!draft.trim()}
+        onAbort={abort}
+      />
+    }
+  >
+    <TranscriptEntries entries={transcript.entries} onApprove={approve} onRespond={respond} />
+  </SessionSurface>;
+  ```
+
+  Annotations are opt-in. Inside a `ChatAnnotationsProvider`, add `<TranscriptAnnotations />` to the children and pass `annotations={<ComposerAnnotations />}` to `SessionComposer`.
+
+- Added Factory's activity band to `@mastra/playground-ui/domains/factory`: `ActivityBand`, `RecapButton`, the chart pieces (`ActivityChart`, `ActivityField`, `ActivitySlotCard`, `ActivityTotals`, `ActivityPeriodMenu`, `ActivityReveal`), the activity types and labels, and `traySurface`. The band takes plain data, so any app can show what came in, ran and shipped. ([#31775](https://github.com/mastra-ai/mastra/pull/31775))
+
+  ```tsx
+  import { ActivityBand, ACTIVITY_RECAPS, RecapButton } from '@mastra/playground-ui/domains/factory';
+
+  <ActivityBand
+    period={period}
+    onPeriodChange={setPeriod}
+    activity={activity}
+    runs={{ status: 'success', complete: true }}
+    live={[{ count: 2, label: 'Working' }]}
+    recap={<RecapButton label={ACTIVITY_RECAPS[period].label} onClick={() => send(ACTIVITY_RECAPS[period].prompt)} />}
+  />;
+  ```
+
+- Added Factory's board leaves to `@mastra/playground-ui/domains/factory`: `RelatedItemLink`, `RelatedCardLink`, `UpstreamLinks`, `BoardLoadingSkeleton`, the list row cells (`ListRowTitle`, `ListRowLinks`, `ListRowLabels`, `ListRowStatus`) and `RELATED_ITEM_LINK_CLASS`. They take plain props, so any app can render Factory's board rows with its own data. ([#31773](https://github.com/mastra-ai/mastra/pull/31773))
+
+  ```tsx
+  import { RelatedItemLink, BoardLoadingSkeleton } from '@mastra/playground-ui/domains/factory';
+
+  <RelatedItemLink href="/cards/12" icon={mark} label="#12" ariaLabel="Open #12" tooltip={['Blocks']} LinkComponent={AppLink} />
+  <BoardLoadingSkeleton layout="list" />
+  ```
+
+- Added Factory's card overview to `@mastra/playground-ui/domains/factory`: `CardOverview` (card, workspace and activity sections as slots), `CardDescription` (clamped description with "Show more"), `DescriptionMarkdown`, `OverviewSkeleton`, `SectionLoadError` and `overviewSectionClass`. Hosts pass in their own source row, change requests and moves graph. ([#31689](https://github.com/mastra-ai/mastra/pull/31689))
+
+- Added Factory's card source presentation to `@mastra/playground-ui/domains/factory`: `CARD_SOURCES` (label, link label and mark for every place a card can come from), `cardSourceOf`, `CardSourceIcon`, `CardSourceRow`, `SourceStateBadge`, `outboundArrowClass`, and the GitLab, Jira and incident.io brand marks. ([#31687](https://github.com/mastra-ai/mastra/pull/31687))
+
+  ```tsx
+  import { CardSourceIcon, CardSourceRow, cardSourceOf } from '@mastra/playground-ui/domains/factory';
+
+  const source = cardSourceOf(card.externalSource); // e.g. 'github-issue'
+
+  <CardSourceIcon source={source} />
+  <CardSourceRow reference="#117" url={card.externalSource.url} state="open" />
+  ```
+
+- Added Factory's GitHub intake card to `@mastra/playground-ui/domains/factory`. It shows the GitHub App's connection status and installations, and lets users pick repositories as intake sources. ([#31685](https://github.com/mastra-ai/mastra/pull/31685))
+
+  The card takes the host's status and repository queries and its Connect and Manage buttons, so each app wires its own API:
+
+  ```tsx
+  import { GithubIntakeCard } from '@mastra/playground-ui/domains/factory';
+
+  <GithubIntakeCard
+    config={intakeConfig}
+    listed={listed}
+    selection={githubSelection}
+    dependabotSelection={dependabotSelection}
+    statusQuery={githubStatusQuery}
+    repositoriesQuery={linkedRepositoriesQuery}
+    connectButton={<ConnectGithubButton />}
+    manageButton={<ManageGithubButton />}
+  />;
+  ```
+
+- Added Factory's intake settings to `@mastra/playground-ui/domains/factory`: source cards for Jira, GitLab, incident.io and Vanta, the source picker and sync control, and Connect and manage buttons for platform integrations, Linear included. Apps other than Factory can now render the same intake settings. ([#31684](https://github.com/mastra-ai/mastra/pull/31684))
+
+  The build trigger settings ship separately as `BuildTriggersRows` from `@mastra/playground-ui/components/EnvironmentBuild`:
+
+  ```tsx
+  import { BuildTriggersRows } from '@mastra/playground-ui/components/EnvironmentBuild';
+
+  <BuildTriggersRows triggers={environment.buildTriggers} disabled={saving} onSave={save} />;
+  ```
+
+- Added Factory's model settings to `@mastra/playground-ui/domains/factory`: model packs, per-phase model routing, provider rows with OAuth sign-in, and the Preferences section (theme, completion sound). Apps other than Factory, such as Managed Agents, can now render the same settings. ([#31683](https://github.com/mastra-ai/mastra/pull/31683))
+
+  The OAuth dialog takes its complete and poll actions as props, so each app wires its own API:
+
+  ```tsx
+  import { PreferencesSettings, ProviderOAuthDialog } from '@mastra/playground-ui/domains/factory';
+
+  <PreferencesSettings />
+
+  <ProviderOAuthDialog
+    provider="anthropic"
+    session={session}
+    actions={{ complete: completeOAuth, poll: pollOAuth }}
+    onClose={close}
+    onComplete={close}
+  />
+  ```
+
+  The Preferences section renders the default completion sound on the server and switches to the saved one once the page hydrates, so server-rendered apps such as Next.js no longer hit a hydration mismatch. `useDoneSound()` reads the saved sound and updates when it changes.
+
+- Added Factory's session panel frame, panel toggle and board card rows to `@mastra/playground-ui/domains/factory`: `PanelFrame`, `SessionPanelToggle`, `overviewClass` and `BoardCardRows`. They take their content as props, so any host can lay out a card and its session panel the way Factory does. ([#31751](https://github.com/mastra-ai/mastra/pull/31751))
+
+- Added Factory's column-header phase setup to `@mastra/playground-ui/domains/factory`: `PhaseSetup` (the rules, agent, auto-start and exit-tool icons that link to a phase's settings) and `PhaseSetupHoverCard` (the one hover card every header shares). ([#31777](https://github.com/mastra-ai/mastra/pull/31777))
+
+  ```tsx
+  const handle = createHoverCardHandle<string>();
+
+  <PhaseSetup handle={handle} phaseId="build" href="/config/build" summary="Build runs coding." arriving={2} agent autoStart={false} exitTool={false} LinkComponent={Link} />
+  <PhaseSetupHoverCard handle={handle}>{phaseId => <PhaseSetupCard {...cardProps(phaseId)} />}</PhaseSetupHoverCard>
+  ```
+
+- Added Factory's card stage bar, moves graph and panel rows to `@mastra/playground-ui/domains/factory`: `CardStageBar`, `CardStageSummary`, `MovesGraph` with its `movesGraph` layout model, `PanelHeading`, `PanelSubject`, `headerCapsuleClass` and `elapsedLabel`. All take plain props; hosts pass their own phases and, optionally, their own time labels. ([#31689](https://github.com/mastra-ai/mastra/pull/31689))
+
+  ```tsx
+  import { CardStageBar, MovesGraph } from '@mastra/playground-ui/domains/factory';
+
+  <CardStageBar current={phase} track={track} stop={stop} next={next} enteredAt={enteredAt} onMove={move} />
+  <MovesGraph history={card.stageHistory} phases={phases} now={Date.now()} />
+  ```
+
+- Added `filterBySearch`, and made the search boxes and lists in Playground UI match the same way as the command search, through `rankBySearch` and `filterBySearch`. ([#32026](https://github.com/mastra-ai/mastra/pull/32026))
+
+  ```tsx
+  import { filterBySearch, rankBySearch } from '@mastra/playground-ui/lib/search';
+
+  // A search box or picker: best match first (`ship` lists Shipyard before Mothership).
+  const results = rankBySearch(
+    projects,
+    query,
+    project => project.name,
+    project => [project.slug],
+  );
+
+  // A list the user sorts: same matching, sorted order kept.
+  const rows = filterBySearch(
+    workflows,
+    query,
+    workflow => workflow.name,
+    workflow => [workflow.description],
+  );
+  ```
+
+  Typed words can come in any order, case and accents are ignored, and words that match only a description or id still find the item, after the items whose name matches.
+
+  The workflows, datasets, experiments and prompts lists, the prompt-block, tool and provider pickers, the board filter search and the property filter options now use this matching. A search such as `weather agent` now also finds "Agent for weather"; pickers list the best match first.
+
+- Added a shared session sidebar: `SessionNavRow`, `SessionGroupList`, `SessionGroupMenu`, session menu items, rename and delete dialogs, `groupSessionItems` and a pinned-sessions store keyed by the host. Factory's sessions sidebar now renders through them. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel subject, overview and card stage bar now live in `@mastra/playground-ui/domains/factory`. They read the card, repository and pull request subscriptions from the session host, so any host can draw the same panel. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+  A host that provides `useSessionCard` now returns a `SessionCardState`: the card, the session's other cards, the boards they sit on, and loading and failure flags for each. A host that provides `useSessionRepository` returns a `SessionRepositoryState`: the repository, its change-request provider, and loading and failure flags.
+
+- Replaced `SkillCreateDialog` with `SkillEditorDialog`, which draws Factory's skill editor (inline name and description, markdown instructions, and a save bar once something changes) in a dialog. Removed `SkillSaveButton` (`domains/skills/skill-save-button`); the save bar replaces it. `NewSkillEditor`, `SkillEditor`, `SkillSaveBar`, `useNewSkillDraft` and `useSkillEdits` are shared so other hosts can draw the same editor over their own APIs. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+  The dialog now owns its fields, so hosts pass callbacks that receive the values instead of form state:
+
+  ```tsx
+  // Before
+  import { SkillCreateDialog } from '@mastra/playground-ui/domains/skills/skill-create-dialog';
+
+  <SkillCreateDialog
+    fields={fields}
+    editing={Boolean(skill)}
+    pending={pending}
+    error={error}
+    onClose={close}
+    onCreate={save}
+  />;
+
+  // After
+  import { SkillEditorDialog } from '@mastra/playground-ui/domains/skills/skill-create-dialog';
+
+  <SkillEditorDialog
+    skill={skill} // { name, description, instructions }; omit to create one
+    status="Changes apply to every agent using this skill."
+    pending={pending}
+    error={error}
+    onClose={close}
+    onCreate={({ name, description, instructions }) => create({ name, description, instructions })}
+    onSave={({ description, instructions }) => update({ description, instructions })}
+  />;
+  ```
+
+- Add `SkillEditorFields`, the inline skill name, description and markdown instructions editor that `NewSkillEditor` and `SkillEditor` build on, so stored-skill editors match the Factory skill editor. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `Sidebar.Sections` takes a `reorderable` prop. With it, Customize sidebar arranges the whole sidebar: drag a link by its grip to reorder it or move it to another group (a line shows where it lands, as on dashboards), or move it with the arrow keys from the grip; choose for any link whether it shows, sits in More or never shows; add, rename, reorder and delete groups; and reset to the default. Without it, Customize sidebar shows and hides the optional `moreLinks` as before, and now has Reset too. ([#32136](https://github.com/mastra-ai/mastra/pull/32136))
+
+  Customize sidebar opens from More only: links no longer have a right-click menu, and the last group gains a More row when no group folds anything. Saved placements carry over.
+
+- Improved `RuleBuilder`, the display conditions editor, so it matches the design system and is easier to edit. ([#31993](https://github.com/mastra-ai/mastra/pull/31993))
+
+  - Rules sit in a settings card, which becomes an inset inside a dialog. The first rule reads "Where" and each later rule starts with an and/or picker that switches its whole group.
+  - Drag a rule or group by its grip to move it, within its group or into another one. The rows hold still and a line shows where it will land, as in the dashboard editor. Escape cancels. Click the grip to add a rule above or below, duplicate, move it up or down, into the group above or out of its group, or remove it.
+  - Hover between two rules to add one there.
+  - Undo and Redo buttons, and Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, step back and forward through changes. Typing in one value counts as a single step.
+  - Every control now has an accessible name, and number values no longer show the browser spinner.
+
+- `ThreadsCard.FilterMenu` filters by when a thread was last updated (any time, past 24 hours, 7 days or 30 days), and Clear filters resets it. `recency` and `onRecencyChange` are required, so existing callers need to add them. Use `updatedWithin` to apply the picked window to your threads. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+  **Before**
+
+  ```tsx
+  <ThreadsCard.FilterMenu
+    agents={agents}
+    agentIds={agentIds}
+    onAgentIdsChange={setAgentIds}
+    visibility={visibility}
+    onVisibilityChange={setVisibility}
+  />
+  ```
+
+  **After**
+
+  ```tsx
+  import { ThreadsCard, updatedWithin } from '@mastra/playground-ui/domains/managed-agents';
+  import type { ThreadRecencyFilter } from '@mastra/playground-ui/domains/managed-agents';
+
+  const [recency, setRecency] = useState<ThreadRecencyFilter>('any');
+  const shown = threads.filter(thread => updatedWithin({ updatedAt: thread.updatedAt, recency }));
+
+  <ThreadsCard.FilterMenu
+    agents={agents}
+    agentIds={agentIds}
+    onAgentIdsChange={setAgentIds}
+    visibility={visibility}
+    onVisibilityChange={setVisibility}
+    recency={recency}
+    onRecencyChange={setRecency}
+  />;
+  ```
+
+- Added thread goal routes (`GET/PUT/PATCH/DELETE /agents/:agentId/threads/:threadId/objective`), matching client methods (`agent.getObjective`, `setObjective`, `updateObjective`, `clearObjective`) and the `useAgentObjective` / `useAgentObjectiveActions` hooks. Managed-agent sessions in the Factory session view can now set, pause, resume and clear a goal, and show each goal evaluation. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `AgentChatSlots` takes `welcomeAgentName`, rendered in place of the agent's name in an empty thread's greeting, such as a picker of other agents to talk to. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- The Factory board editor now has a Model row on each working phase the code agent works. Where the project shares model packs, it opens the session's model picker: pick one of the packs, or one model with its thinking level. Hovering such a phase on the board shows its model. ([#32184](https://github.com/mastra-ai/mastra/pull/32184))
+
+- Made block types easier to find and change in `MarkdownEditor`. ([#31997](https://github.com/mastra-ai/mastra/pull/31997))
+
+  - The `/` menu adds Text, Task list and Table, finds blocks by shorthand such as `/h2`, `/#`, `/todo` or `/hr`, and turns the line it starts into the picked block. After Escape it stays closed, so a path like `/home` stays text.
+  - The `/` menu and the Turn into list look like `DropdownMenu`, with an icon for each block. Every CodeMirror suggestion list, including `CodeEditor`'s `{{variable}}` suggestions, now uses the same menu rows.
+  - A focused, empty line shows "Type / for blocks". Clicking it opens the menu.
+  - Text no longer jumps sideways while you edit. Headings, quotes and bullets keep their markdown hidden even with the caret in them: Backspace at the start turns the line back into text, and Enter there opens a line above. Links stay folded to their text and show their URL in a small card, with Edit (⌘K) to change it.
+  - The selection toolbar adds Strikethrough (⌘⇧S, or Ctrl+Shift+S) and a Turn into list for headings, lists, tasks and quotes. On touch screens it opens below the selection, clear of the system copy menu.
+
+  `MarkdownEditor` takes `files`, a list of paths. Typing `@` suggests them, matched fuzzily, and inserts the picked one as inline code:
+
+  ```tsx
+  <MarkdownEditor value={instructions} onChange={setInstructions} files={['SKILL.md', 'examples/table.md']} />
+  ```
+
+  `SkillSimpleForm` now edits instructions in `MarkdownEditor` instead of a raw code editor, so Studio skill forms get the same editing as Factory. `SkillEditor`, `SkillEditorDialog` and `SkillSimpleForm` also take `files`, the skill's own file paths, for `@` suggestions in the instructions.
+
+- Large files of any language now open in a read-only editor in the workspace file viewer and keep their syntax colors. Files over 50,000 characters draw only the lines on screen instead of every line at once, which cuts the pause when a large file opens. Plain text files use the same editor without coloring. ([#31516](https://github.com/mastra-ai/mastra/pull/31516))
+
+  Markdown files in the workspace viewer now show images stored next to them, such as `![Diagram](./diagram.png)`, by reading the image from the workspace.
+
+  `CodeEditor` now accepts every language the code highlighter supports, plus `'text'` for no highlighting:
+
+  ```tsx
+  <CodeEditor value={source} language="python" editable={false} />
+  ```
+
+### Patch Changes
+
+- `AgentEditMenu` shows an icon beside each item. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentTabs` hides the Versions tab when `versionsHref` is left out, for hosts without a versions page, and takes `threads` so clicking the active Chat tab opens and closes the threads list. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentTabs` labels its first tab Threads instead of Chat, since on the chat page it opens and closes the threads list. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Fixed the extra space under full-height tables. Pages whose last item fills the height and scrolls on its own, such as Traces and Logs, now end 16px from the bottom like their sides. Pages that scroll as a whole keep their end space. ([#31643](https://github.com/mastra-ai/mastra/pull/31643))
+
+- Fixed **Add to dataset** in the trace drawer saving an empty item when clicked before the trace loaded. The button now waits for the trace, like **Score trace**. ([#31385](https://github.com/mastra-ai/mastra/pull/31385))
+
+- Dashboard tables, score widgets and charts reading traces or spans now say why the server refused their query. When the request fails with a 422 whose first issue carries a message, the card shows that message instead of "Couldn't load this data. Try again in a moment.", and drops the Retry button, since retrying gets the same refusal. Every other error keeps its existing behavior. ([#31865](https://github.com/mastra-ai/mastra/pull/31865))
+
+- The agent chat now sends the browser's time zone with messages sent over thread signals, and the Factory session chat sends it with its messages and queued follow-ups. An agent with a `TimeSignalProvider` then shows the user's local time. The zone is not sent when the browser can't tell it, or when the chat uses the legacy `stream`, `generate` or `network` routes. ([#32035](https://github.com/mastra-ai/mastra/pull/32035))
+
+- Improved bar charts: a time bucket that counted zero now shows a short neutral stub instead of a blank space, so a quiet stretch reads as "nothing happened" and not as missing data. Buckets without data (left out or `null`) stay empty, and so do buckets that have not started yet when each row has its start time in ms (`tsMs`, or the field named by `timestampKey`). ([#31421](https://github.com/mastra-ai/mastra/pull/31421))
+
+  Applies to every `MetricsStackedBarChart`, including the Metrics cards, dashboards and the Traces and Spans histograms.
+
+  ```tsx
+  <MetricsStackedBarChart
+    series={[{ dataKey: 'runs', label: 'Runs', color: 'var(--chart-green)' }]}
+    data={[
+      { time: 'Oct 1', tsMs: Date.UTC(2026, 9, 1), runs: 7 },
+      { time: 'Oct 2', tsMs: Date.UTC(2026, 9, 2), runs: 0 }, // counted zero: a stub
+      { time: 'Oct 3', tsMs: Date.UTC(2026, 9, 3) }, // no data: stays empty
+    ]}
+  />
+  ```
+
+- Fold each connected intake integration's configuration behind a Configure toggle, keeping cards open while they report a problem, and name the settings page Intake. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Fixed a crash in command search when a search starts: the list no longer remounts its rows while a search runs, which could make cmdk sort before its groups re-registered and throw `Cannot read properties of undefined (reading 'forEach')`. Rows still return to their source order when the search is cleared, including when a host clears a controlled `CommandInput` through its `value`. ([#32047](https://github.com/mastra-ai/mastra/pull/32047))
+
+- Agent chat takes two more slots through `AgentChatFeaturesProvider`: `composerStatus`, rendered under the composer for a `ComposerStatus` line, and `transcriptStart`, rendered above the first message, such as a `ChannelThreadStart`. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Fixed dialogs opened on the agent page, like the delete thread confirmation, showing without the dimmed backdrop behind them. ([#31931](https://github.com/mastra-ai/mastra/pull/31931))
+
+- Fixed two dashboard rendering issues with trace and span data. ([#31517](https://github.com/mastra-ai/mastra/pull/31517))
+
+  **Average, rate and percentile lines no longer drop to 0 where nothing happened.** A time bucket with no spans used to read 0 for every measure, so a P95 latency line fell to 0ms wherever an agent had no runs. Counts, sums and distinct counts still read 0 there; averages, rates and percentiles now leave the bucket without a value.
+
+  **Multi-view table, KPI and score cards no longer show a blank gap under their tabs.** When such a card sat beside a taller card in its row, the view tabs stretched to fill the spare height. The spare height now falls below the card's body.
+
+- Fixed dashboards rounding small non-integer numbers: a count under a thousand now keeps up to two decimals (an average score of 0.85 reads `0.85`, not `1`), on values, tooltips and y-axis ticks. Table value columns also accept the `score` format, shown with two decimals like scores elsewhere. ([#32113](https://github.com/mastra-ai/mastra/pull/32113))
+
+- `DetailsCard.Chips` uses the medium badge, so tool and skill names read at 12px like the rest of the card. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `@mastra/playground-ui` now requires `@mastra/core >=1.87.0-alpha.12 <2.0.0-0`. The Factory session view imports `@mastra/core/llm/reasoning`, which this release adds to core. The previous range also accepted `1.87.0-alpha.0` through `1.87.0-alpha.11`, none of which export it, so an app that upgraded only `@mastra/playground-ui` failed to build with a missing-export error instead of getting a peer warning. ([#31878](https://github.com/mastra-ai/mastra/pull/31878))
+
+  Upgrade `@mastra/core` together with `@mastra/playground-ui`, to `1.87.0-alpha.12` or newer, or to `1.87.0` once it ships.
+
+- Skills created in the Factory UI can now bundle files next to their `SKILL.md`. Add references, scripts, or templates on the skill's page under `references/`, `scripts/`, or `assets/`, and agents read them with the skill like the files of a skill folder. ([#31920](https://github.com/mastra-ai/mastra/pull/31920))
+
+  `factory.saveSkill(name, content, files)` in `@mastra/client-js` and `useFactorySkillEditMutation` in `@mastra/react` accept the files map, and the shared skill editor in `@mastra/playground-ui` takes host-owned fields as children with `dirty` and `problem` props.
+
+  ```ts
+  await factory.saveSkill('release-notes', skillMarkdown, {
+    'references/style.md': 'Use short sentences.',
+    'scripts/tag.sh': 'git tag "v$1"',
+  });
+  ```
+
+  Leave out `files` to keep the skill's current files, or pass `{}` to remove them.
+
+- Raised the `react` and `react-dom` peer ranges to `>=19.2.0`. The package already uses `useEffectEvent`, which shipped in React 19.2, so apps on React 19.0 or 19.1 installed it without a warning, then hit a runtime error once one of those components rendered. ([#31697](https://github.com/mastra-ai/mastra/pull/31697))
+
+  If your app is on React 19.0 or 19.1, upgrade `react` and `react-dom` to 19.2 or later.
+
+- Intake settings can show a host link to where source accounts are managed. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Fixed `LogView` columns shifting while you scroll. When only lines without a time or level were on screen, such as build output, the Time and Level columns shrank and the messages jumped sideways once timed lines scrolled in. The columns now keep the width of a full time and level. ([#31589](https://github.com/mastra-ai/mastra/pull/31589))
+
+- Fixed `LogView.List` sometimes needing a second scroll to load the next page. Rows that render taller than expected, such as stack traces, could push the loading row out of view just as the scroll reached the end. The list now starts loading the next page when its end is within one screen of view. ([#31792](https://github.com/mastra-ai/mastra/pull/31792))
+
+- The loading row at the end of a paged `LogView.List` shows a centered spinner instead of the words "Loading older logs". Screen readers still hear the words. ([#31659](https://github.com/mastra-ai/mastra/pull/31659))
+
+- Loading placeholders in the Factory board, sidebar, session transcript, settings and Knowledge components now match the size and layout of the content they stand in for, so less of the page moves when the data arrives. ([#31561](https://github.com/mastra-ai/mastra/pull/31561))
+
+  `SettingsSkeleton` takes an optional `placeholder` that it repeats for each row, so a section can show rows shaped like its real ones:
+
+  ```tsx
+  <SettingsSkeleton
+    label="Loading versions"
+    placeholder={<SettingsItem title={<SkeletonText line="text-label" className="w-40" />} />}
+  />
+  ```
+
+- Managed-agent sessions report the open thread's activity (working or waiting on you) through `onActivityChange`, so hosts can draw the sidebar belt. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `ManagedAgentSessionProvider` takes `beforeFirstSend`, which runs before the message that creates a thread, so a host can tie the new thread to a board card first. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Managed agents parts now use the design system's text roles: `ThreadsCard` and `DetailsCard` titles are `subheading`, `DetailsCard.Section` labels are `column`, `DetailsCard.Stat` values are `title`, agent tab labels are `label`, thread times are mono, and thread row markers use the faint ink instead of a token that didn't exist. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Added MCP Server to the Primitive type filter on the Traces, Logs and Metrics pages. ([#31460](https://github.com/mastra-ai/mastra/pull/31460))
+
+- Improved `ModelPicker` with large catalogs. Past 200 models, the unfiltered list shows each provider's newest models (and a single provider's newest 200) instead of rendering every row, which froze the picker on catalogs with thousands of models. The selected and default models always stay listed. Picking a provider lists all its models, and search still reaches every model: a model's exact ID, alone or as `provider/model`, lists it first. When more providers are connected than fit in the filter row, the providers with the newest models are kept, along with the selected and default models' providers. ([#31683](https://github.com/mastra-ai/mastra/pull/31683))
+
+- Fixed the Mastra, Groq and Netlify logos looking too big and sitting low next to other provider logos, for example in the model picker. ([#31932](https://github.com/mastra-ai/mastra/pull/31932))
+
+- On screens 640px and wider, a dialog opened over another dialog now dims and blurs the one under it, the way the first dialog dims the page. Below 640px, where dialogs open as drawers, the drawer underneath still dims without a blur. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Moved the completion Notifications control from Behavior to Preferences in Factory settings. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Fixed the Studio workflow page crashing with "Unable to display this workflow" when a `stateSchema` object field defaults to `null`, such as `z.object({ status: z.string() }).nullable().default(null)`. Fixes [#31710](https://github.com/mastra-ai/mastra/issues/31710) ([#31712](https://github.com/mastra-ai/mastra/pull/31712))
+
+- Added `@mastra/core/memory/om-events`, a browser-safe `omEventFromChunk` that turns Observational Memory `data-om-*` stream parts into the events the Agent Controller emits. The controller now uses it, and managed-agent sessions in the session view show memory budgets and the observing/reflecting phase from the thread stream. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The plan approval card keeps Approve & build and Reject together in the middle of the card instead of drifting apart. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Let settings hosts rename the Preferences group so it doesn't repeat the page title. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Let settings hosts hide the Preferences theme row when they offer theme elsewhere. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Exports `PromptBlockVariablesEditor`, the variables editor from the prompt block sidebar, so a host can show it in its own layout. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- The prompt block variables editor shows each variable as a row in one inset card: name, type and remove on one line, Optional and Nullable under it. The card appears once there's a variable, with Add variable below. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- `ProviderList` takes `gatewayIncluded` for hosts that connect every agent to Mastra Gateway themselves: the list always shows Mastra Gateway connected, without actions or a credits notice, and the add drawer stops offering it. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Fixed the chat's connect-account card leaving the agent stuck when the user doesn't want to connect. The card now has an X in its top-right corner: it closes any open connect window and lets the agent continue, telling it the user cancelled. ([#31597](https://github.com/mastra-ai/mastra/pull/31597))
+
+- Raised the `@mastra/core` peer floor to 1.87.0. The Factory session view's thinking level and model fallback code now imports `@mastra/core/llm/reasoning`, which first ships in that release, so older core versions would fail to load it. ([#31839](https://github.com/mastra-ai/mastra/pull/31839))
+
+- Fixed a finished reply that kept typing out after the next reply had started, which made two blocks grow at once and the chat scroll jump. A reply now shows its remaining text as soon as it stops streaming. ([#31880](https://github.com/mastra-ai/mastra/pull/31880))
+
+- Fixed the multiple-select `Combobox` so `allowCustomValue` and `onInputValueChange` work as they do on the single select. Typed text is offered as an option and becomes a chip when picked. A selected value that `options` does not list now keeps its chip and stays in the value when another option is picked, with or without `allowCustomValue`. Such a value is also shown in the popup, where it can be unticked. With `allowCustomValue`, typing the exact value of an option whose label differs now offers that option, on single and multiple selects. ([#31555](https://github.com/mastra-ai/mastra/pull/31555))
+
+  ```tsx
+  const [selected, setSelected] = useState<string[]>([]);
+
+  <Combobox multiple allowCustomValue options={models} value={selected} onValueChange={setSelected} />;
+  ```
+
+- Sandbox environment variables show their empty state as a settings row. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The shared session panel only counts a thread's workspace when the host passes `renderViewer`, so a host without a workspace viewer shows no empty panel toggle on threads with no card. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The session view offers `/clone` when its host can copy threads; managed-agent sessions clone through the memory clone route and open the copy. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- SettingsNavigation's back link is optional, so hosts with their own back control don't draw two. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Settings pages (`PageLayout variant="settings"`) line their title, section titles and descriptions up with the cards' left edge, the way form pages do, instead of insetting them 10px. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Factory's custom OpenAI-compatible endpoint form, dialog and row moved into `@mastra/playground-ui/domains/factory`, with `ProviderListWithCustomEndpoints` pairing them with the provider list, so any Factory host can add, test and edit custom endpoints. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Share the Linear intake source model (teams, projects and their grouping) so other settings hosts can offer the Linear source picker. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added the Factory model provider list (subscription sign-in, API keys, Mastra Gateway) to `@mastra/playground-ui/domains/factory`, so other hosts can let people connect model providers with the same UI. Hosts pass their sign-in state and can add their own custom endpoint rows. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session frame (header with title, stage bar and actions, plus the floating session panel and its toggle) is now in `@mastra/playground-ui/domains/factory`. Hosts pass their own workspace viewer through `renderViewer`; without one the panel shows the page overview. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added shared Factory settings shell (`SettingsNavigation`, `SettingsHeader`, `SettingsSections`) so hosts can render their own subset of settings sections and link-out items. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Share the board phases that run each Factory skill so every settings host lists them the same way. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's new-thread and card-draft empty states are now shared: `EmptyThreadState` (with a `details` slot) and `CardDraftEmptyState` (card title, draft copy and the card's suggested moves). ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel Workspace section (repository, branch, pull request edge and changes card) now lives in playground-ui so other hosts can draw it. `@mastra/client-js` exports the `WorkspaceChange`, `PullRequestSubscription` and `LinkedRepositoryPayload` types it uses. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Fixed code blocks in your own chat messages collapsing to the width of a short line of text above them. The message now widens to fit the code, up to its usual maximum width, and longer lines scroll inside the block. ([#31801](https://github.com/mastra-ai/mastra/pull/31801))
+
+- `Sidebar.NavStack.View`'s back row puts its title next to the arrow, like every other sidebar link, instead of centering it. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- The switch that makes a board phase start on its own now reads "Start automatically", on the board's phase card and in the board editor. Before, the text beside it described the current state ("Started by hand" or "Starts on its own"), which read like a past event rather than what the switch does. `StartsToggle` takes an optional `toggle` text for the switch, which defaults to "Start automatically". ([#32173](https://github.com/mastra-ai/mastra/pull/32173))
+
+- Settings section titles with `info` now show a muted info icon after the title. Hovering or focusing the title or the icon highlights the icon and opens the tooltip after a short delay, instead of underlining the title. ([#30753](https://github.com/mastra-ai/mastra/pull/30753))
+
+  ```tsx
+  <SettingsTitle info="Stored in this browser.">General</SettingsTitle>
+  ```
+
+- The model picker now looks like the other comboboxes: the same popup, search row, row height and section labels, with its list scrolling under a fixed search and filter row. ([#31958](https://github.com/mastra-ai/mastra/pull/31958))
+
+- `ThreadsCard.FilterMenu` shows Clear filters at the bottom while an agent or visibility filter is on. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Added `thinkingProviderOptions` to `@mastra/core/llm/reasoning`, turning a model id and thinking level into provider options. Managed-agent sessions now store the picked model and thinking level on the thread and send them with every message, so the model picker, `/model` and `/think` work there. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `ThreadsCard.Row` marks where a thread started with `origin` (`'slack'` or `'schedule'`) and who shared it with `owner`. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Settings hosts can set the scope badge on the Tools section. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Fixed dashboard chart series over grouped Traces and Spans queries. A series now reads only the groups it picks (or every group but those it leaves out), named like metrics series: the query's `groupBy` values joined by `|`, with `''` for a missing value. Before, every group's rows were added into one line whatever the series picked. ([#31490](https://github.com/mastra-ai/mastra/pull/31490))
+
+  Charts also now report a series that adds up every group of a measure that can't be added up (averages, percentiles, minimums, maximums, error rates, distinct counts), as they already did for metrics; pick one group instead.
+
+- Fixed dashboard charts on Traces and Spans failing to load over windows longer than about four days. A bucketed trace or span query with no limit of its own now asks for as many groups as fit the server's 10 000-row cap (an hourly week keeps 59 groups instead of failing), and still uses the server's default of 100 where that fits. Queries that set their own limit are sent unchanged. ([#31479](https://github.com/mastra-ai/mastra/pull/31479))
+
+- Updated dependencies [[`d2ac0b7`](https://github.com/mastra-ai/mastra/commit/d2ac0b705c184143ae9af79ffad282fbdd90fc6f), [`dd7747f`](https://github.com/mastra-ai/mastra/commit/dd7747f8dc6ff8d832b09d9d36c8888a9de03b9a), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`0aec008`](https://github.com/mastra-ai/mastra/commit/0aec008954c873153e6037f1d11b26d1a3156d87), [`bd6e62f`](https://github.com/mastra-ai/mastra/commit/bd6e62fe098784b149d7d04948bc66ca68108d0b), [`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`4a1c226`](https://github.com/mastra-ai/mastra/commit/4a1c226ac44fc30cba440b4a89d8b53be496723c), [`144991c`](https://github.com/mastra-ai/mastra/commit/144991c6ddf6789723787e638e12151ee26ede60), [`50f2329`](https://github.com/mastra-ai/mastra/commit/50f2329e61b75def3bdd0420b928a37382aea5da), [`50f2329`](https://github.com/mastra-ai/mastra/commit/50f2329e61b75def3bdd0420b928a37382aea5da), [`dc78e49`](https://github.com/mastra-ai/mastra/commit/dc78e49845d7e5bfc2aa826b24e9a104f9428c33), [`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`a7d9f51`](https://github.com/mastra-ai/mastra/commit/a7d9f5167e5c90957cfbbe0b1bebb9bb1cf99312), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`6af07e7`](https://github.com/mastra-ai/mastra/commit/6af07e76acda2c15c9b85675a428baab774d8606), [`bc0dd40`](https://github.com/mastra-ai/mastra/commit/bc0dd406fa41f26352eb1ffbcfb00af359d4a92d), [`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`9a6be2d`](https://github.com/mastra-ai/mastra/commit/9a6be2d940906b37b573bbf14fdd6ee7633e4c5e), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ee2b8af`](https://github.com/mastra-ai/mastra/commit/ee2b8afe4148aef7e3d6ec5fe107d605ea308cc9), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`4e762e3`](https://github.com/mastra-ai/mastra/commit/4e762e39efee28c70efec215363adaa5aecb8b3d), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`d2ed103`](https://github.com/mastra-ai/mastra/commit/d2ed10388e77221980b625c18ab6e545f38506a8), [`7e1eab0`](https://github.com/mastra-ai/mastra/commit/7e1eab088a61f88cd7875bf50118ff3223b5efd7), [`2b1b692`](https://github.com/mastra-ai/mastra/commit/2b1b692d08564d1f79fb162b2b1146cc55491877), [`b301361`](https://github.com/mastra-ai/mastra/commit/b30136118c99e19364b284ddf428dfde0db44296), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`116f675`](https://github.com/mastra-ai/mastra/commit/116f6755907feea0c97d78c0b9d22fe0df436823), [`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42), [`95ac6b8`](https://github.com/mastra-ai/mastra/commit/95ac6b8544b9dc660911f6dae0612c98ffb2d549), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`e14647c`](https://github.com/mastra-ai/mastra/commit/e14647cc665d255da0800d310f2db1f1913b0385), [`fdd61b8`](https://github.com/mastra-ai/mastra/commit/fdd61b879d9119e5aab763cffc908045ae95d709), [`5af764a`](https://github.com/mastra-ai/mastra/commit/5af764a61c49ccb7587ab45afc82e8c65830f419), [`f19b0cf`](https://github.com/mastra-ai/mastra/commit/f19b0cf20c347921358943bb70c14051493088de), [`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`c2b28d4`](https://github.com/mastra-ai/mastra/commit/c2b28d49a7ba6e0339b694e22607869f75b1dd04), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`4fb02e4`](https://github.com/mastra-ai/mastra/commit/4fb02e4f6205d7ee6f1335279ac09841d2482d13), [`f7bac35`](https://github.com/mastra-ai/mastra/commit/f7bac35ff57636ded41b43f7c73518f0c2672a82), [`06bb991`](https://github.com/mastra-ai/mastra/commit/06bb991846cd9b703ce25713e8f0d4c858b10326), [`d6f54c1`](https://github.com/mastra-ai/mastra/commit/d6f54c1a148edc2d605b3a4c9194d30a85929320), [`c4d377d`](https://github.com/mastra-ai/mastra/commit/c4d377d782073727e1b32c4cefdbf44f6b471251), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`a0723ef`](https://github.com/mastra-ai/mastra/commit/a0723efab8c9d3c05b04863fb10e0727a0e9205f), [`a6860f9`](https://github.com/mastra-ai/mastra/commit/a6860f943de6c4d5557b7953a4be8db9785c4b3e), [`4ffffaf`](https://github.com/mastra-ai/mastra/commit/4ffffaf5cac84e06caeb94be4d7f1a545d39bcb2), [`082403c`](https://github.com/mastra-ai/mastra/commit/082403c9f342947e3dedb0e9627730c1e72d4886), [`d24e94e`](https://github.com/mastra-ai/mastra/commit/d24e94e13bce7ec2b69f2e3d070a7daa8bf86ec7), [`cf58288`](https://github.com/mastra-ai/mastra/commit/cf582889407095bc48e6bcd21668c660b7cb8007), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`cbbf051`](https://github.com/mastra-ai/mastra/commit/cbbf0519857a1c4842483a8be51d4016069bccde), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`ce3419e`](https://github.com/mastra-ai/mastra/commit/ce3419eb8e51005f9a6c55e15b7e56d19f52ba67), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`42faaae`](https://github.com/mastra-ai/mastra/commit/42faaaecd840fc713abb3fbce82ec7162d6c11be), [`d8c3485`](https://github.com/mastra-ai/mastra/commit/d8c348506b260c0e86956056724124feba33bf9e), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`6208dca`](https://github.com/mastra-ai/mastra/commit/6208dca7b29881679c62c133bc21d9d19e951e43), [`b8ef62f`](https://github.com/mastra-ai/mastra/commit/b8ef62f268642d2a06db335bda92f76ba7d8ce01), [`a414673`](https://github.com/mastra-ai/mastra/commit/a414673fc9f725e40ec24cfc83eb84554ed514a2), [`057ce6c`](https://github.com/mastra-ai/mastra/commit/057ce6cab806a116797b4285073d05ad2e4465a8), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`dd23914`](https://github.com/mastra-ai/mastra/commit/dd239141c545248a4581981256d6a01d81022a72), [`3f626c1`](https://github.com/mastra-ai/mastra/commit/3f626c1a259a229b82231d8319e073c00ca3955b), [`18439ea`](https://github.com/mastra-ai/mastra/commit/18439ea68fd5b009119e80af05cabc5ce5004c2b), [`237add3`](https://github.com/mastra-ai/mastra/commit/237add377a4006b02336800155140ccfb9cd86d3), [`21aee63`](https://github.com/mastra-ai/mastra/commit/21aee631dbb59e843b265706438865928185d500), [`2fa9b3e`](https://github.com/mastra-ai/mastra/commit/2fa9b3e0396ccadc359eb562c32588d7dfad88b4), [`d24e94e`](https://github.com/mastra-ai/mastra/commit/d24e94e13bce7ec2b69f2e3d070a7daa8bf86ec7), [`8d97b8e`](https://github.com/mastra-ai/mastra/commit/8d97b8e1144ecd3ede78bb81b9285e01ee8ca0d7), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`3f5abf5`](https://github.com/mastra-ai/mastra/commit/3f5abf5a32d7eb95af6fa0dfbd48061c746e572c), [`98bc9a1`](https://github.com/mastra-ai/mastra/commit/98bc9a1af6a4975a6d1f4242aa1a692560aa1373), [`d8aef52`](https://github.com/mastra-ai/mastra/commit/d8aef52d0a5c365ecc70a3855aa2b06636c310ec), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`cfa1aea`](https://github.com/mastra-ai/mastra/commit/cfa1aea7e917c810c21705fa197af7c832d0b951), [`b15af8b`](https://github.com/mastra-ai/mastra/commit/b15af8be275465422d016ebba2882ee5252a69e2), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`67c1571`](https://github.com/mastra-ai/mastra/commit/67c15714862bbc881bb5191a079abc39ec62c45e), [`ab3f19d`](https://github.com/mastra-ai/mastra/commit/ab3f19dad1e65ad176c97e71ffacad5d5b5fd773), [`17cfd26`](https://github.com/mastra-ai/mastra/commit/17cfd2613995be04e9f3ab8a1b91d4d0a26ae800), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`2c554a7`](https://github.com/mastra-ai/mastra/commit/2c554a705f5f6a08ee53baae6d580b72e130a5ae), [`3a013e6`](https://github.com/mastra-ai/mastra/commit/3a013e6a0945daf521de15a86f00d6377a8534bf), [`04b03dd`](https://github.com/mastra-ai/mastra/commit/04b03dd6a50a60cc900f255485f8993ade206a35), [`d8aef52`](https://github.com/mastra-ai/mastra/commit/d8aef52d0a5c365ecc70a3855aa2b06636c310ec), [`2d35c78`](https://github.com/mastra-ai/mastra/commit/2d35c78da97db7d3ce5570882cac441a51f4386a), [`c5a632e`](https://github.com/mastra-ai/mastra/commit/c5a632e892d70f330de4bc2bf5a9054b91186405), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ab30ac2`](https://github.com/mastra-ai/mastra/commit/ab30ac2b5ff3bbd6c00bd1623bac1c2d517bbcd1), [`4f95b9c`](https://github.com/mastra-ai/mastra/commit/4f95b9c9ffe229082883410365c3320e74253222), [`4708010`](https://github.com/mastra-ai/mastra/commit/4708010a263c73d266be55791a7ca3ff691b295b), [`057ce6c`](https://github.com/mastra-ai/mastra/commit/057ce6cab806a116797b4285073d05ad2e4465a8), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`b6df61e`](https://github.com/mastra-ai/mastra/commit/b6df61eec51f6352696c7eca45beadf00f794230), [`85caa02`](https://github.com/mastra-ai/mastra/commit/85caa02cf85c9af8cfa6e41ae9bf01d99c32f7c4), [`f12a15f`](https://github.com/mastra-ai/mastra/commit/f12a15f4c07576d8dbe2ad05f48bba706b8bb79f), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051), [`8e6419a`](https://github.com/mastra-ai/mastra/commit/8e6419a973018b04109374a445c791b8e4feb7ec), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`9900fbd`](https://github.com/mastra-ai/mastra/commit/9900fbdc2032be19867dfa86500d8aee09650b52), [`aad34fb`](https://github.com/mastra-ai/mastra/commit/aad34fbe4a48f85cda8552da2df69a7f4b1854a8), [`adfcbfa`](https://github.com/mastra-ai/mastra/commit/adfcbfadaff43d1b9bf0560b93012936a69ceda6), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`dcc769b`](https://github.com/mastra-ai/mastra/commit/dcc769b81cd723efcce4ba75ee1d001b8bd86983), [`cb1e294`](https://github.com/mastra-ai/mastra/commit/cb1e294b282dcdd420876b537e69128bcfa89d81), [`0e27198`](https://github.com/mastra-ai/mastra/commit/0e27198791549ae6a4d4e64e24ba8c2b56afde46), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`ad02b1c`](https://github.com/mastra-ai/mastra/commit/ad02b1c61743b71d32728947a2d7c0ab1700d1b5), [`686e85f`](https://github.com/mastra-ai/mastra/commit/686e85f07dc0a94bb0a3ab8f71155400f0a224c0), [`127897c`](https://github.com/mastra-ai/mastra/commit/127897c8573c62cdedad921b4ad33138b25f181c), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`afdf069`](https://github.com/mastra-ai/mastra/commit/afdf069f29d34a2d51b7e458b071c42d23e6b2c4), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`d890f2d`](https://github.com/mastra-ai/mastra/commit/d890f2dacbb5f62fe809ed165e42278810eb66bd), [`acb4977`](https://github.com/mastra-ai/mastra/commit/acb497763a965d84e2c16304d8a71dd68de1616a), [`3c40be9`](https://github.com/mastra-ai/mastra/commit/3c40be9868aca6d7ba46f0d7f145adbbf4f97411), [`da66164`](https://github.com/mastra-ai/mastra/commit/da66164f2827ee6cee59d1691a2c78e58601cf2f), [`3a325bb`](https://github.com/mastra-ai/mastra/commit/3a325bb29be1bf6f64dd06b3c129a64a2b706069), [`9df8504`](https://github.com/mastra-ai/mastra/commit/9df85040c1cd4531ef9917dc27f14ece718b37a7), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`f41e8cc`](https://github.com/mastra-ai/mastra/commit/f41e8cc42c94c9544b7f89da2d88834a6d91124f), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`7a3b196`](https://github.com/mastra-ai/mastra/commit/7a3b1968272b9689cb2c760efed87d53cba39259), [`d340a72`](https://github.com/mastra-ai/mastra/commit/d340a724b6cbcdae259ac64227145e5a6184834a), [`4e762e3`](https://github.com/mastra-ai/mastra/commit/4e762e39efee28c70efec215363adaa5aecb8b3d), [`914bf07`](https://github.com/mastra-ai/mastra/commit/914bf07a9b976418fb2fc97bcce8883e1340631f), [`5daedd3`](https://github.com/mastra-ai/mastra/commit/5daedd3a49ed075d6341e0f54fa7cabfd549b6e2), [`f191321`](https://github.com/mastra-ai/mastra/commit/f191321203830f38fa5ed51cfcc4c4fe0d44c350), [`df86ee5`](https://github.com/mastra-ai/mastra/commit/df86ee5ed1c05315b3173b0d78a0ab6792fb1af9), [`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1), [`a632bca`](https://github.com/mastra-ai/mastra/commit/a632bca5a5203ab0be8eb663f4ab392f24460224), [`f01e583`](https://github.com/mastra-ai/mastra/commit/f01e583f76a4e28d6fe617d34c5f044d436b6dd4), [`5793d03`](https://github.com/mastra-ai/mastra/commit/5793d03b44a6e59a8a63873ed2a0ddc1b9a20a4d), [`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`178e12f`](https://github.com/mastra-ai/mastra/commit/178e12fbeabbe096418e63a9eab4a1153cc61d89), [`b8abc19`](https://github.com/mastra-ai/mastra/commit/b8abc194aa0929373666fe6e40f681149e493a2a), [`bab5b9c`](https://github.com/mastra-ai/mastra/commit/bab5b9cfb8af4e5ea456cb8a6c9edf70460f7ec8), [`9de2483`](https://github.com/mastra-ai/mastra/commit/9de24839be8a44477b56c61a9878282781b12c84), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`9100eb8`](https://github.com/mastra-ai/mastra/commit/9100eb8a78c79046d0001541734fc769254f7119), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`9047217`](https://github.com/mastra-ai/mastra/commit/904721797d4576fdd0afaabee7da8fc7e5a72792), [`3f526af`](https://github.com/mastra-ai/mastra/commit/3f526aff4a2d59f1dc4bb778e7181cdedd954ec0), [`ee7b9f1`](https://github.com/mastra-ai/mastra/commit/ee7b9f1d9716bed163f1ff53ae4657d3e69f3c83), [`7967489`](https://github.com/mastra-ai/mastra/commit/7967489aa73653c1540435e624458fa808d3e1a3), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`b9ffc8f`](https://github.com/mastra-ai/mastra/commit/b9ffc8fc080a0295efa5c0f0769f7046c61a3a4c), [`b5a9b64`](https://github.com/mastra-ai/mastra/commit/b5a9b6439ac4fbdd42a9fa1e0689ea10f58ae5db), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed), [`0d5613a`](https://github.com/mastra-ai/mastra/commit/0d5613a29c62d540370a72c485efff4059e151f8), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`74968b7`](https://github.com/mastra-ai/mastra/commit/74968b7bd46eddfc04288f64bb93de4bc57617a6), [`eb97398`](https://github.com/mastra-ai/mastra/commit/eb9739804d1df247efb9ead4d6bc00338430b16a), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`f7471e5`](https://github.com/mastra-ai/mastra/commit/f7471e5a0bcaf260b66476a4bb9a01be71b03738), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f), [`6cc76a6`](https://github.com/mastra-ai/mastra/commit/6cc76a6d3b952ed01729b5d115a5ff53626e410a), [`4af262e`](https://github.com/mastra-ai/mastra/commit/4af262e9c0c47e414cfe0cbc9e0c61275a7441bc), [`b5755a5`](https://github.com/mastra-ai/mastra/commit/b5755a5e10386f424c3ec76663ea6a57543c648a), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481), [`d060e09`](https://github.com/mastra-ai/mastra/commit/d060e09cb1f457f4528dab752d6725adcf1a2c9a), [`d66b3f1`](https://github.com/mastra-ai/mastra/commit/d66b3f151be25128500d1d1acd1d9701b191b623), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0
+  - @mastra/react@1.17.0
+  - @mastra/client-js@1.63.0
+  - @mastra/memory@1.42.0
+  - @mastra/ai-sdk@1.12.2
+
+## 72.0.0-alpha.23
+
+### Patch Changes
+
+- Updated dependencies [[`8e6419a`](https://github.com/mastra-ai/mastra/commit/8e6419a973018b04109374a445c791b8e4feb7ec)]:
+  - @mastra/core@1.87.0-alpha.22
+  - @mastra/client-js@1.63.0-alpha.22
+  - @mastra/react@1.17.0-alpha.22
+
+## 72.0.0-alpha.22
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/core@1.87.0-alpha.21
+  - @mastra/client-js@1.63.0-alpha.21
+  - @mastra/react@1.17.0-alpha.21
+
+## 72.0.0-alpha.21
+
+### Minor Changes
+
+- The Factory board editor now has a Model row on each working phase the code agent works. Where the project shares model packs, it opens the session's model picker: pick one of the packs, or one model with its thinking level. Hovering such a phase on the board shows its model. ([#32184](https://github.com/mastra-ai/mastra/pull/32184))
+
+### Patch Changes
+
+- Updated dependencies [[`057ce6c`](https://github.com/mastra-ai/mastra/commit/057ce6cab806a116797b4285073d05ad2e4465a8), [`3f5abf5`](https://github.com/mastra-ai/mastra/commit/3f5abf5a32d7eb95af6fa0dfbd48061c746e572c), [`057ce6c`](https://github.com/mastra-ai/mastra/commit/057ce6cab806a116797b4285073d05ad2e4465a8), [`f01e583`](https://github.com/mastra-ai/mastra/commit/f01e583f76a4e28d6fe617d34c5f044d436b6dd4)]:
+  - @mastra/react@1.17.0-alpha.20
+  - @mastra/core@1.87.0-alpha.20
+  - @mastra/client-js@1.63.0-alpha.20
+
+## 72.0.0-alpha.20
+
+### Minor Changes
+
+- Added `closeOnCommit` to `FilterBar.Input`. When set, the list closes once a condition is committed instead of reopening on the fields, for bars that mostly take a single condition. Focus stays in the input, and typing or ArrowDown reopens the list. ([#32114](https://github.com/mastra-ai/mastra/pull/32114))
+
+  ```tsx
+  <FilterBar.Input placeholder="Add a condition" closeOnCommit />
+  ```
+
+- Added EmptyStateArt drawings for `prompts` (a card box), `agents` (the agent mark), `skills` (a toolbox), `scorers` (a gauge), `datasets` (a punch-card tray), `experiments` (a test-tube rack), `schedules` (a week calendar), `factory` (the Factory onboarding building) and `browsers` (a browser window). Each one rests still, plays on hover or while working, and shows its own failure. ([#32211](https://github.com/mastra-ai/mastra/pull/32211))
+
+  ```tsx
+  <EmptyStateArt name="schedules" />
+  ```
+
+- `Sidebar.Sections` takes a `reorderable` prop. With it, Customize sidebar arranges the whole sidebar: drag a link by its grip to reorder it or move it to another group (a line shows where it lands, as on dashboards), or move it with the arrow keys from the grip; choose for any link whether it shows, sits in More or never shows; add, rename, reorder and delete groups; and reset to the default. Without it, Customize sidebar shows and hides the optional `moreLinks` as before, and now has Reset too. ([#32136](https://github.com/mastra-ai/mastra/pull/32136))
+
+  Customize sidebar opens from More only: links no longer have a right-click menu, and the last group gains a More row when no group folds anything. Saved placements carry over.
+
+### Patch Changes
+
+- The agent chat now sends the browser's time zone with messages sent over thread signals, and the Factory session chat sends it with its messages and queued follow-ups. An agent with a `TimeSignalProvider` then shows the user's local time. The zone is not sent when the browser can't tell it, or when the chat uses the legacy `stream`, `generate` or `network` routes. ([#32035](https://github.com/mastra-ai/mastra/pull/32035))
+
+- Fixed dashboards rounding small non-integer numbers: a count under a thousand now keeps up to two decimals (an average score of 0.85 reads `0.85`, not `1`), on values, tooltips and y-axis ticks. Table value columns also accept the `score` format, shown with two decimals like scores elsewhere. ([#32113](https://github.com/mastra-ai/mastra/pull/32113))
+
+- Skills created in the Factory UI can now bundle files next to their `SKILL.md`. Add references, scripts, or templates on the skill's page under `references/`, `scripts/`, or `assets/`, and agents read them with the skill like the files of a skill folder. ([#31920](https://github.com/mastra-ai/mastra/pull/31920))
+
+  `factory.saveSkill(name, content, files)` in `@mastra/client-js` and `useFactorySkillEditMutation` in `@mastra/react` accept the files map, and the shared skill editor in `@mastra/playground-ui` takes host-owned fields as children with `dirty` and `problem` props.
+
+  ```ts
+  await factory.saveSkill('release-notes', skillMarkdown, {
+    'references/style.md': 'Use short sentences.',
+    'scripts/tag.sh': 'git tag "v$1"',
+  });
+  ```
+
+  Leave out `files` to keep the skill's current files, or pass `{}` to remove them.
+
+- The switch that makes a board phase start on its own now reads "Start automatically", on the board's phase card and in the board editor. Before, the text beside it described the current state ("Started by hand" or "Starts on its own"), which read like a past event rather than what the switch does. `StartsToggle` takes an optional `toggle` text for the switch, which defaults to "Start automatically". ([#32173](https://github.com/mastra-ai/mastra/pull/32173))
+
+- Updated dependencies [[`dd7747f`](https://github.com/mastra-ai/mastra/commit/dd7747f8dc6ff8d832b09d9d36c8888a9de03b9a), [`a7d9f51`](https://github.com/mastra-ai/mastra/commit/a7d9f5167e5c90957cfbbe0b1bebb9bb1cf99312), [`bc0dd40`](https://github.com/mastra-ai/mastra/commit/bc0dd406fa41f26352eb1ffbcfb00af359d4a92d), [`ee2b8af`](https://github.com/mastra-ai/mastra/commit/ee2b8afe4148aef7e3d6ec5fe107d605ea308cc9), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`b301361`](https://github.com/mastra-ai/mastra/commit/b30136118c99e19364b284ddf428dfde0db44296), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`e14647c`](https://github.com/mastra-ai/mastra/commit/e14647cc665d255da0800d310f2db1f1913b0385), [`06bb991`](https://github.com/mastra-ai/mastra/commit/06bb991846cd9b703ce25713e8f0d4c858b10326), [`a0723ef`](https://github.com/mastra-ai/mastra/commit/a0723efab8c9d3c05b04863fb10e0727a0e9205f), [`a6860f9`](https://github.com/mastra-ai/mastra/commit/a6860f943de6c4d5557b7953a4be8db9785c4b3e), [`4ffffaf`](https://github.com/mastra-ai/mastra/commit/4ffffaf5cac84e06caeb94be4d7f1a545d39bcb2), [`082403c`](https://github.com/mastra-ai/mastra/commit/082403c9f342947e3dedb0e9627730c1e72d4886), [`ce3419e`](https://github.com/mastra-ai/mastra/commit/ce3419eb8e51005f9a6c55e15b7e56d19f52ba67), [`6208dca`](https://github.com/mastra-ai/mastra/commit/6208dca7b29881679c62c133bc21d9d19e951e43), [`b8ef62f`](https://github.com/mastra-ai/mastra/commit/b8ef62f268642d2a06db335bda92f76ba7d8ce01), [`3f626c1`](https://github.com/mastra-ai/mastra/commit/3f626c1a259a229b82231d8319e073c00ca3955b), [`98bc9a1`](https://github.com/mastra-ai/mastra/commit/98bc9a1af6a4975a6d1f4242aa1a692560aa1373), [`3a013e6`](https://github.com/mastra-ai/mastra/commit/3a013e6a0945daf521de15a86f00d6377a8534bf), [`4708010`](https://github.com/mastra-ai/mastra/commit/4708010a263c73d266be55791a7ca3ff691b295b), [`85caa02`](https://github.com/mastra-ai/mastra/commit/85caa02cf85c9af8cfa6e41ae9bf01d99c32f7c4), [`f12a15f`](https://github.com/mastra-ai/mastra/commit/f12a15f4c07576d8dbe2ad05f48bba706b8bb79f), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`acb4977`](https://github.com/mastra-ai/mastra/commit/acb497763a965d84e2c16304d8a71dd68de1616a), [`9df8504`](https://github.com/mastra-ai/mastra/commit/9df85040c1cd4531ef9917dc27f14ece718b37a7), [`d340a72`](https://github.com/mastra-ai/mastra/commit/d340a724b6cbcdae259ac64227145e5a6184834a), [`a632bca`](https://github.com/mastra-ai/mastra/commit/a632bca5a5203ab0be8eb663f4ab392f24460224), [`b8abc19`](https://github.com/mastra-ai/mastra/commit/b8abc194aa0929373666fe6e40f681149e493a2a), [`ee7b9f1`](https://github.com/mastra-ai/mastra/commit/ee7b9f1d9716bed163f1ff53ae4657d3e69f3c83), [`b5a9b64`](https://github.com/mastra-ai/mastra/commit/b5a9b6439ac4fbdd42a9fa1e0689ea10f58ae5db), [`6cc76a6`](https://github.com/mastra-ai/mastra/commit/6cc76a6d3b952ed01729b5d115a5ff53626e410a)]:
+  - @mastra/core@1.87.0-alpha.19
+  - @mastra/client-js@1.63.0-alpha.19
+  - @mastra/react@1.17.0-alpha.19
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/memory@1.42.0-alpha.6
+
+## 72.0.0-alpha.19
+
+### Patch Changes
+
+- Updated dependencies [[`5daedd3`](https://github.com/mastra-ai/mastra/commit/5daedd3a49ed075d6341e0f54fa7cabfd549b6e2)]:
+  - @mastra/core@1.87.0-alpha.18
+  - @mastra/client-js@1.63.0-alpha.18
+  - @mastra/react@1.17.0-alpha.18
+
+## 72.0.0-alpha.18
+
+### Minor Changes
+
+- The Factory board editor now shows which agent works a phase and lets an admin pick another. A working phase's panel has an Agent select above the skill. A project that lists one agent sees that agent in the select, and one that lists several can pick among them. Picking the default agent stores no agent on the phase, and picking another stores it in `runner.agentId` with the next board save. A phase on an agent the project no longer lists keeps that agent in the select, marked "Not found", until the admin picks another. Until the project's agents load, the select shows what the phase stores: the agent's id, or "Default agent" when it stores none. ([#32040](https://github.com/mastra-ai/mastra/pull/32040))
+
+  `PhaseSettingsPanel` takes the catalog's agents in a new optional `agents` prop:
+
+  ```tsx
+  const { data: agents } = useBoardAgents(factoryId);
+
+  <PhaseSettingsPanel {...props} agents={agents} />;
+  ```
+
+- A Factory board now shows which agent works a phase when it is not Factory's own code agent. Hover a phase's header and its card lists the agent above the skill. The header marks the phase as run by an agent even when it has no skill, and its screen-reader label names the agent ("Answering runs on Support."). Phases on the default agent look as before. ([#32034](https://github.com/mastra-ai/mastra/pull/32034))
+
+  `BoardPhaseSetupCard` takes the catalog's agents in a new optional `agents` prop:
+
+  ```tsx
+  const { data: agents } = useBoardAgents(factoryId);
+
+  <BoardPhaseSetupCard {...props} agents={agents} />;
+  ```
+
+### Patch Changes
+
+- Fixed a crash in command search when a search starts: the list no longer remounts its rows while a search runs, which could make cmdk sort before its groups re-registered and throw `Cannot read properties of undefined (reading 'forEach')`. Rows still return to their source order when the search is cleared, including when a host clears a controlled `CommandInput` through its `value`. ([#32047](https://github.com/mastra-ai/mastra/pull/32047))
+
+- Updated dependencies [[`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`d8aef52`](https://github.com/mastra-ai/mastra/commit/d8aef52d0a5c365ecc70a3855aa2b06636c310ec), [`d8aef52`](https://github.com/mastra-ai/mastra/commit/d8aef52d0a5c365ecc70a3855aa2b06636c310ec), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b)]:
+  - @mastra/core@1.87.0-alpha.17
+  - @mastra/client-js@1.63.0-alpha.17
+  - @mastra/react@1.17.0-alpha.17
+
+## 72.0.0-alpha.17
+
+### Patch Changes
+
+- Updated dependencies [[`95ac6b8`](https://github.com/mastra-ai/mastra/commit/95ac6b8544b9dc660911f6dae0612c98ffb2d549)]:
+  - @mastra/core@1.87.0-alpha.16
+  - @mastra/client-js@1.63.0-alpha.16
+  - @mastra/react@1.17.0-alpha.16
+
+## 72.0.0-alpha.16
+
+### Minor Changes
+
+- `AgentEditMenu` takes `onOpenChannels` to open channels over the current page, such as a dialog on the chat, instead of following `channelsHref`. Pass one or the other. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentChatFeatures` takes `landing: 'bottom'` to dock an empty thread's greeting and composer at the bottom, where an open thread keeps its composer, instead of centering them. A `DetailsCard` in `ChatLayout` runs the full height of its column and scrolls its sections; elsewhere it keeps the height of its content. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Command search now ranks results by how well they match, so the best match is listed first. Typing `ship` lists `Shipyard` before `Mothership`: a name that starts with the typed word ranks above one that only contains it, and a whole word ranks above part of one. Every typed word must still match. Groups reorder too, so the group holding the best match comes first. This applies to `Command` and `CommandDialog` alike; pass `filter` to use your own matching, or `shouldFilter={false}` to filter the list yourself. ([#32006](https://github.com/mastra-ai/mastra/pull/32006))
+
+  The same ranking is available for any list through `@mastra/playground-ui/lib/search`:
+
+  ```tsx
+  import { rankBySearch, scoreSearch } from '@mastra/playground-ui/lib/search';
+
+  rankBySearch(projects, query, project => project.name); // best match first, ties keep their order
+  scoreSearch('Shipyard', 'ship'); // 0 when it does not match, up to 1 for an exact match
+  ```
+
+  Words passed to a `CommandItem` through `keywords` still find the item, but rank below a match in its own `value`. Use them for aliases and ids.
+
+  **Removed**
+
+  - `CommandPaletteDialog`, `CommandPaletteInput`, `CommandPaletteBody`, `CommandPaletteRail`, `CommandPaletteScope`, `CommandPaletteResults`, `CommandPaletteItem` and `CommandPaletteFooter` (`@mastra/playground-ui/components/CommandPalette`): use `CommandDialog` with `variant="inset"`. `CommandItemText` gives a row a second line, and `CommandKeyHints` fills the dialog's footer.
+
+  ```tsx
+  <CommandDialog open={open} onOpenChange={setOpen} variant="inset" size="lg" showOverlay footer={<CommandKeyHints />}>
+    <CommandInput placeholder="Search" />
+    <CommandList scrollArea>
+      <CommandGroup heading="Projects">
+        <CommandItem value={`${project.name} ${project.id}`} keywords={['project']}>
+          <IconFolder1 />
+          <CommandItemText title={project.name} description={project.slug} />
+        </CommandItem>
+      </CommandGroup>
+    </CommandList>
+  </CommandDialog>
+  ```
+
+- `DocumentEditor.TitleInput` and `DocumentEditor.DescriptionInput` edit a document's name and description in place in `DocumentEditor.Header`. They read as the header text, at the same size and position, and show a dashed outline on hover and focus. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+  `DocumentEditor.Main` scrolls the page gutter with the text, so the scrollbar sits at the page edge and those outlines aren't clipped.
+
+- `MarkdownEditor` takes `variables`, a JSON schema: typing `{{` suggests them, and `{{name}}` placeholders are highlighted, like `CodeEditor`. `AlertDialog.Action` takes `variant="destructive"` for a delete or remove confirm, and the prompt block Delete confirm now uses it. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- Added `filterBySearch`, and made the search boxes and lists in Playground UI match the same way as the command search, through `rankBySearch` and `filterBySearch`. ([#32026](https://github.com/mastra-ai/mastra/pull/32026))
+
+  ```tsx
+  import { filterBySearch, rankBySearch } from '@mastra/playground-ui/lib/search';
+
+  // A search box or picker: best match first (`ship` lists Shipyard before Mothership).
+  const results = rankBySearch(
+    projects,
+    query,
+    project => project.name,
+    project => [project.slug],
+  );
+
+  // A list the user sorts: same matching, sorted order kept.
+  const rows = filterBySearch(
+    workflows,
+    query,
+    workflow => workflow.name,
+    workflow => [workflow.description],
+  );
+  ```
+
+  Typed words can come in any order, case and accents are ignored, and words that match only a description or id still find the item, after the items whose name matches.
+
+  The workflows, datasets, experiments and prompts lists, the prompt-block, tool and provider pickers, the board filter search and the property filter options now use this matching. A search such as `weather agent` now also finds "Agent for weather"; pickers list the best match first.
+
+- Improved `RuleBuilder`, the display conditions editor, so it matches the design system and is easier to edit. ([#31993](https://github.com/mastra-ai/mastra/pull/31993))
+
+  - Rules sit in a settings card, which becomes an inset inside a dialog. The first rule reads "Where" and each later rule starts with an and/or picker that switches its whole group.
+  - Drag a rule or group by its grip to move it, within its group or into another one. The rows hold still and a line shows where it will land, as in the dashboard editor. Escape cancels. Click the grip to add a rule above or below, duplicate, move it up or down, into the group above or out of its group, or remove it.
+  - Hover between two rules to add one there.
+  - Undo and Redo buttons, and Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z, step back and forward through changes. Typing in one value counts as a single step.
+  - Every control now has an accessible name, and number values no longer show the browser spinner.
+
+- `ThreadsCard.FilterMenu` filters by when a thread was last updated (any time, past 24 hours, 7 days or 30 days), and Clear filters resets it. `recency` and `onRecencyChange` are required, so existing callers need to add them. Use `updatedWithin` to apply the picked window to your threads. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+  **Before**
+
+  ```tsx
+  <ThreadsCard.FilterMenu
+    agents={agents}
+    agentIds={agentIds}
+    onAgentIdsChange={setAgentIds}
+    visibility={visibility}
+    onVisibilityChange={setVisibility}
+  />
+  ```
+
+  **After**
+
+  ```tsx
+  import { ThreadsCard, updatedWithin } from '@mastra/playground-ui/domains/managed-agents';
+  import type { ThreadRecencyFilter } from '@mastra/playground-ui/domains/managed-agents';
+
+  const [recency, setRecency] = useState<ThreadRecencyFilter>('any');
+  const shown = threads.filter(thread => updatedWithin({ updatedAt: thread.updatedAt, recency }));
+
+  <ThreadsCard.FilterMenu
+    agents={agents}
+    agentIds={agentIds}
+    onAgentIdsChange={setAgentIds}
+    visibility={visibility}
+    onVisibilityChange={setVisibility}
+    recency={recency}
+    onRecencyChange={setRecency}
+  />;
+  ```
+
+- `AgentChatSlots` takes `welcomeAgentName`, rendered in place of the agent's name in an empty thread's greeting, such as a picker of other agents to talk to. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+### Patch Changes
+
+- `AgentEditMenu` shows an icon beside each item. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentTabs` hides the Versions tab when `versionsHref` is left out, for hosts without a versions page, and takes `threads` so clicking the active Chat tab opens and closes the threads list. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `AgentTabs` labels its first tab Threads instead of Chat, since on the chat page it opens and closes the threads list. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Agent chat takes two more slots through `AgentChatFeaturesProvider`: `composerStatus`, rendered under the composer for a `ComposerStatus` line, and `transcriptStart`, rendered above the first message, such as a `ChannelThreadStart`. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `DetailsCard.Chips` uses the medium badge, so tool and skill names read at 12px like the rest of the card. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Managed agents parts now use the design system's text roles: `ThreadsCard` and `DetailsCard` titles are `subheading`, `DetailsCard.Section` labels are `column`, `DetailsCard.Stat` values are `title`, agent tab labels are `label`, thread times are mono, and thread row markers use the faint ink instead of a token that didn't exist. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- On screens 640px and wider, a dialog opened over another dialog now dims and blurs the one under it, the way the first dialog dims the page. Below 640px, where dialogs open as drawers, the drawer underneath still dims without a blur. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Exports `PromptBlockVariablesEditor`, the variables editor from the prompt block sidebar, so a host can show it in its own layout. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- The prompt block variables editor shows each variable as a row in one inset card: name, type and remove on one line, Optional and Nullable under it. The card appears once there's a variable, with Add variable below. ([#32027](https://github.com/mastra-ai/mastra/pull/32027))
+
+- Settings pages (`PageLayout variant="settings"`) line their title, section titles and descriptions up with the cards' left edge, the way form pages do, instead of insetting them 10px. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `Sidebar.NavStack.View`'s back row puts its title next to the arrow, like every other sidebar link, instead of centering it. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `ThreadsCard.FilterMenu` shows Clear filters at the bottom while an agent or visibility filter is on. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- `ThreadsCard.Row` marks where a thread started with `origin` (`'slack'` or `'schedule'`) and who shared it with `owner`. ([#32025](https://github.com/mastra-ai/mastra/pull/32025))
+
+- Updated dependencies [[`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`aad34fb`](https://github.com/mastra-ai/mastra/commit/aad34fbe4a48f85cda8552da2df69a7f4b1854a8), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0-alpha.15
+  - @mastra/memory@1.42.0-alpha.5
+  - @mastra/client-js@1.63.0-alpha.15
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/react@1.17.0-alpha.15
+
+## 72.0.0-alpha.15
+
+### Minor Changes
+
+- Made block types easier to find and change in `MarkdownEditor`. ([#31997](https://github.com/mastra-ai/mastra/pull/31997))
+
+  - The `/` menu adds Text, Task list and Table, finds blocks by shorthand such as `/h2`, `/#`, `/todo` or `/hr`, and turns the line it starts into the picked block. After Escape it stays closed, so a path like `/home` stays text.
+  - The `/` menu and the Turn into list look like `DropdownMenu`, with an icon for each block. Every CodeMirror suggestion list, including `CodeEditor`'s `{{variable}}` suggestions, now uses the same menu rows.
+  - A focused, empty line shows "Type / for blocks". Clicking it opens the menu.
+  - Text no longer jumps sideways while you edit. Headings, quotes and bullets keep their markdown hidden even with the caret in them: Backspace at the start turns the line back into text, and Enter there opens a line above. Links stay folded to their text and show their URL in a small card, with Edit (⌘K) to change it.
+  - The selection toolbar adds Strikethrough (⌘⇧S, or Ctrl+Shift+S) and a Turn into list for headings, lists, tasks and quotes. On touch screens it opens below the selection, clear of the system copy menu.
+
+  `MarkdownEditor` takes `files`, a list of paths. Typing `@` suggests them, matched fuzzily, and inserts the picked one as inline code:
+
+  ```tsx
+  <MarkdownEditor value={instructions} onChange={setInstructions} files={['SKILL.md', 'examples/table.md']} />
+  ```
+
+  `SkillSimpleForm` now edits instructions in `MarkdownEditor` instead of a raw code editor, so Studio skill forms get the same editing as Factory. `SkillEditor`, `SkillEditorDialog` and `SkillSimpleForm` also take `files`, the skill's own file paths, for `@` suggestions in the instructions.
+
+### Patch Changes
+
+- The model picker now looks like the other comboboxes: the same popup, search row, row height and section labels, with its list scrolling under a fixed search and filter row. ([#31958](https://github.com/mastra-ai/mastra/pull/31958))
+
+- Updated dependencies [[`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0)]:
+  - @mastra/core@1.87.0-alpha.14
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/client-js@1.63.0-alpha.14
+  - @mastra/react@1.17.0-alpha.14
+
+## 72.0.0-alpha.14
+
+### Minor Changes
+
+- Replaced `AddRepositoryDrawerContent` with `AddRepositoryDialog`, which picks a repository in a centered dialog and becomes a bottom sheet on phones. Pass `open` and `onOpenChange` instead of wrapping it in a `Drawer`. `defaultBranch` on a repository option is now `string | undefined`; convert a `null` from your API with `?? undefined`. ([#31950](https://github.com/mastra-ai/mastra/pull/31950))
+
+  Put `RepositoryAccountMenu` in `searchAction` to narrow the list to one account, and a button in `footerAction` to connect another account.
+
+  ```tsx
+  <AddRepositoryDialog
+    open={adding}
+    onOpenChange={setAdding}
+    repositories={options}
+    searchAction={
+      accounts.length > 1 && (
+        <RepositoryAccountMenu accounts={accounts} accountKey={accountKey} onAccountKeyChange={setAccountKey} />
+      )
+    }
+    footerAction={<Button onClick={installGitHubApp}>Connect account</Button>}
+    …
+  />
+  ```
+
+- Factory cards on a board whose engine records card run state (`createWorkflowBoardEngine`) now say why their board run gave up on them. A card whose phase run failed shows the run's reason (for example "Agent run ended in error") in place of the generic failure once the card's run state records that same failure; with the default engine, or for other failed decisions, the generic failure stays, and card activity shows "Needed attention" entries with their reason. The card panel takes an `automation` section from its host: ([#31739](https://github.com/mastra-ai/mastra/pull/31739))
+
+  ```tsx
+  import { useWorkItemRunStateQuery } from '@mastra/react/hooks/factory';
+
+  // The host's own component: the panel only places what the host returns.
+  function Automation({ item }: { item: WorkItem }) {
+    const { data: runState } = useWorkItemRunStateQuery(item.githubProjectId, item.id);
+    return runState ? <p>{runState.reason ?? runState.state}</p> : null;
+  }
+
+  const host: CardPanelHost = {
+    // ...the host's other members
+    cardRunState: item => <Automation item={item} />,
+  };
+  ```
+
+- Added two parts for chats that come in from Slack: ([#31822](https://github.com/mastra-ai/mastra/pull/31822))
+
+  - **`ChannelThreadStart`** opens a channel thread with where it started and who started it, for example "Started in sales by Charlie". Pass `channelUrl` and the channel name links to the channel in Slack.
+  - The new **`ChannelReplyError`** transcript slot draws a host's recovery actions, such as Try again and Reconnect Slack, next to a reply that failed to post. Without it, a failed reply only says it failed.
+
+  ```tsx
+  <TranscriptSlotsProvider
+    slots={{ ChannelReplyError: ({ toolCallId, text }) => <RetryReply id={toolCallId} text={text} /> }}
+  >
+    <TranscriptEntries {...transcriptProps} />
+  </TranscriptSlotsProvider>
+  ```
+
+- **Breaking:** `TracesExplorer.Panel` takes the open trace's span view as a required `spans` prop, so each host says what the main column draws. Pass the new `TracesExplorer.Spans` for the standard tree and timeline (highlighted spans, time to first chunk and token, signal labels), or your own view, for example one that loads a large trace's spans page by page. ([#31915](https://github.com/mastra-ai/mastra/pull/31915))
+
+  ```tsx
+  // Before
+  <TracesExplorer.Panel trace={trace} />
+
+  // After
+  <TracesExplorer.Panel trace={trace} spans={<TracesExplorer.Spans traceSpans={trace?.fullTrace?.spans} />} />
+  ```
+
+  `TraceSpanPanelView` takes the spans as a required `spansSlot` and no longer accepts `featuredSpanIds` or `rootStreamingTimings`. Pass them to a `TracePanel.Spans` in that slot, where the timings prop is named `streamingTimings`, and pass the full trace's spans as `traceSpans` so signal labels still show. `TraceSpanPanel` is unchanged.
+
+  ```tsx
+  // Before
+  <TraceSpanPanelView {...props} fullTrace={fullTrace} featuredSpanIds={featuredSpanIds} rootStreamingTimings={timings} />
+
+  // After
+  <TraceSpanPanelView
+    {...props}
+    fullTrace={fullTrace}
+    spansSlot={
+      <TracePanel.Spans featuredSpanIds={featuredSpanIds} streamingTimings={timings} traceSpans={fullTrace?.spans} />
+    }
+  />
+  ```
+
+- Hosts that don't run Factory's full server can serve its settings pages. ([#31913](https://github.com/mastra-ai/mastra/pull/31913))
+
+  ```ts
+  const routes = [
+    ...userPreferencesRoutes({ auth, preferences }),
+    ...new ProviderRoutes({ auth, controller, modelCredentials }).routes(),
+    ...factoryToolsRoutes({ auth, projects }),
+  ];
+  ```
+
+  Preferences are keyed by organization and user only. To keep them apart per project, supply a separate `preferences` store for each project.
+
+  - `userPreferencesRoutes({ auth, preferences })` stores each user's Factory preferences (such as notifications) per organization and user, over the new `UserPreferencesStorage` domain.
+  - `ProviderRoutes` serves the provider list, API keys and the Mastra Gateway connect without the rest of `ConfigRoutes`, which now mounts it. A `ModelCatalog` with `gatewayServedByHost: true` lists no Mastra Gateway provider and doesn't fetch Gateway models, for hosts that show Gateway themselves.
+  - `factoryToolsRoutes({ auth, projects })` reads and saves a Factory project's selected Connect connections (`FactoryProject.connectConnectionIds`); only admins can change them. Applying the selection to session runs is up to the host.
+  - `@mastra/playground-ui`: the host's `tools` settings slice (`FactorySettingsTools`) takes an optional `selection`, and `ToolsSection` then shows a switch per connection and a failed save:
+
+  ```ts
+  const tools: FactorySettingsTools = {
+    title: 'Tools',
+    description: 'Connections Factory sessions can use.',
+    connections,
+    toolList,
+    manageHref: '/connect',
+    selection: {
+      enabledIds: saved.connectConnectionIds,
+      onToggle: (connectionId, enabled) => save(connectionId, enabled),
+      errorMessage: saveError?.message,
+    },
+  };
+  ```
+
+- `TracePanel` no longer drops the open span on its own. When you pass `selectedSpanId`, the panel follows it and reports clicks through `onSpanSelect`, even when `spans` does not hold that span: a link to a span that is not loaded yet (for example one on a later page) stays open, and the span detail shows "Span not found." when the span does not exist. It no longer calls `onSpanSelect(undefined)` to clear a span it cannot find. Without `selectedSpanId`, the panel keeps its own selection as before. ([#31915](https://github.com/mastra-ai/mastra/pull/31915))
+
+  ```tsx
+  const [spanId, setSpanId] = useState<string | null>(null);
+
+  <TracePanel
+    traceId={traceId}
+    spans={spans}
+    selectedSpanId={spanId}
+    onSpanSelect={id => setSpanId(id ?? null)}
+    onClose={close}
+  >
+    …
+  </TracePanel>;
+  ```
+
+  `TracePanel.Main` now only lays out its toolbar, notices and spans. `TracePanel.Spans` shows "No spans found for this trace." itself, so a span view of your own in the `spans` slot always mounts and draws its own loading and empty states. The span search stays above an empty trace.
+
+- Added notices to the model picker. Give a provider a `notice` (a message and an optional action, like "Add credits") while its models can't run: the picker shows it under the filters, and its trigger turns the warning color while that provider's model is picked. A `recommended` provider always shows in the filters with a Recommended badge. Also added `EnvVariablesField`, for environment variables to paste into `.env`, and `ModelNotice` now takes an `action` and shows variable names as inline code. ([#31934](https://github.com/mastra-ai/mastra/pull/31934))
+
+- Removed trace components that Studio and Platform no longer render, and the unused `ee/topics` entry. ([#31706](https://github.com/mastra-ai/mastra/pull/31706))
+
+  **Removed**
+
+  - `TraceTimeline`, `TraceTimelineSpan`, `TimelineStructureSign` and `TimelineTimingCol`: use `TraceSpanTimeline` and `TraceSpanTree`, or compose `TracePanel`.
+  - `SpanDetailsView`, `TraceDetailsView`, `TraceIdButton`, `SpanSummaryDescription` and `SpanRunId`: use `SpanDataPanelView` and `TracePanel`.
+  - `SpanPayloadSection`, `SpanPayloadJsonSection`, `SpanErrorRenderer`, `SpanProcessorAttributes`, `SpanProcessorMutations`, `SpanToolsSection`, `SpanToolCallsSection` and `SpanAvailableToolsSection`: `SpanDataPanelView` draws these. `SpanErrorDetails`, `SpanToolList` and `SpanToolCallList` stay.
+  - `TracesListModeToggle`: use `TracesSpansSwitch`.
+  - `@mastra/playground-ui/ee/topics`: `TopicsLayout`, `TopicTraceDetailsPanel`, `TopicTraceSummaryList`, and their types and helpers.
+
+- Added shared model picker pieces, so apps don't copy them: ([#31642](https://github.com/mastra-ai/mastra/pull/31642))
+
+  - `modelPickerProviders`, `catalogModelPickerValue` and `findCatalogModel`: group a flat list of model ids like `openai/gpt-5` by provider for `ModelPicker`, and map a picked value back to its model. Factory's model picker helpers now use them.
+  - `ModelNotice` and `MissingProviderKeyNotice`: the warning line under a chat composer, such as "Set OPENAI_API_KEY to use this provider".
+
+  ```tsx
+  import { ModelPicker, modelPickerProviders } from '@mastra/playground-ui/domains/llm';
+
+  <ModelPicker providers={modelPickerProviders(gatewayModels)} value={value} onValueChange={setValue} />;
+  ```
+
+- Polished the parts behind new agent onboarding: ([#31860](https://github.com/mastra-ai/mastra/pull/31860))
+
+  - `StepDeck` step titles use the `heading` text role, so a card's title is no longer smaller than the sections inside it.
+  - `AgentAvatarUpload` only offers formats browsers can shrink (PNG, JPEG, WebP, GIF, AVIF and BMP), instead of failing after someone picks a HEIC.
+  - `AgentCMSBlocks` takes `canSaveAsPromptBlock={false}` to leave Save as prompt block off each block, for places like a first draft where a shared block would be premature.
+  - `StepDeck.Step` takes a `description`, shown right under the step's title as part of the card's header.
+  - `Steps.Step` takes `current`: its marker fills in and it sets `aria-current="step"`, so a step list shows where the person is.
+  - `ModelPicker` takes `appearance="field"` for forms: a full-width select trigger that opens the same model list as the composer.
+  - `AgentCMSBlocks` leaves a narrower gutter for its drag handles.
+  - The managed agents cards (`StepDeck`, `DetailsCard`, the threads card) use the shared raised surface instead of their own rim, and the side drawers use the Drawer's own width.
+
+  ```tsx
+  <Steps.Step title="Tools" description="Optional" current />
+  <StepDeck.Step title="Tools" description="What the agent can use.">…</StepDeck.Step>
+  <ModelPicker appearance="field" aria-label="Model" providers={providers} value={model} onValueChange={setModel} />
+  <AgentCMSBlocks items={blocks} onChange={setBlocks} canSaveAsPromptBlock={false} />
+  ```
+
+- Removed the `@mastra/playground-ui/domains/skills/new-skill-editor` and `@mastra/playground-ui/domains/skills/use-new-skill-draft` subpaths. `SkillEditor` now edits saved skills and creates new ones, and creating a skill can start from an uploaded SKILL.md file or skill folder. ([#31956](https://github.com/mastra-ai/mastra/pull/31956))
+
+  Pass `onCreate` and `useSkillEdits(NEW_SKILL)` to create a skill. The name becomes editable, the save bar says Create, and a Write or Upload switch lets people fill the fields from a SKILL.md.
+
+  Before:
+
+  ```tsx
+  import { NewSkillEditor } from '@mastra/playground-ui/domains/skills/new-skill-editor';
+  import { useNewSkillDraft } from '@mastra/playground-ui/domains/skills/use-new-skill-draft';
+
+  const state = useNewSkillDraft();
+  <NewSkillEditor state={state} status={status} creating={pending} onCreate={create} />;
+  ```
+
+  After:
+
+  ```tsx
+  import { SkillEditor } from '@mastra/playground-ui/domains/skills/skill-editor';
+  import { NEW_SKILL, useSkillEdits } from '@mastra/playground-ui/domains/skills/use-skill-edits';
+
+  const edits = useSkillEdits(NEW_SKILL);
+  <SkillEditor edits={edits} status={status} saving={pending} onCreate={create} />;
+  ```
+
+  The `NewSkillDraft` type is now `SkillDraft` from `use-skill-edits`.
+
+- Removed icons nothing renders outside the icon gallery story. ([#31791](https://github.com/mastra-ai/mastra/pull/31791))
+
+  - From `@mastra/playground-ui/icons`: `AgentCoinIcon`, `AgentNetworkCoinIcon`, `BranchIcon`, `ChevronIcon`, `DbIcon`, `DebugIcon`, `DeploymentIcon`, `DividerIcon`, `EnvIcon`, `FiltersIcon`, `GithubCoinIcon`, `HomeIcon`, `InfoIcon`, `LatencyIcon`, `McpCoinIcon`, `RepoIcon`, `RequestContextIcon`, `ToolCoinIcon`, `TsIcon`, `VariablesIcon`, `WorkflowCoinIcon`.
+  - `IconColorPalette` from `@mastra/playground-ui/icons/central`.
+
+### Patch Changes
+
+- Fixed dialogs opened on the agent page, like the delete thread confirmation, showing without the dimmed backdrop behind them. ([#31931](https://github.com/mastra-ai/mastra/pull/31931))
+
+- Fixed the Mastra, Groq and Netlify logos looking too big and sitting low next to other provider logos, for example in the model picker. ([#31932](https://github.com/mastra-ai/mastra/pull/31932))
+
+- Updated dependencies [[`4a1c226`](https://github.com/mastra-ai/mastra/commit/4a1c226ac44fc30cba440b4a89d8b53be496723c), [`144991c`](https://github.com/mastra-ai/mastra/commit/144991c6ddf6789723787e638e12151ee26ede60), [`50f2329`](https://github.com/mastra-ai/mastra/commit/50f2329e61b75def3bdd0420b928a37382aea5da), [`50f2329`](https://github.com/mastra-ai/mastra/commit/50f2329e61b75def3bdd0420b928a37382aea5da), [`d2ed103`](https://github.com/mastra-ai/mastra/commit/d2ed10388e77221980b625c18ab6e545f38506a8), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`f7bac35`](https://github.com/mastra-ai/mastra/commit/f7bac35ff57636ded41b43f7c73518f0c2672a82), [`42faaae`](https://github.com/mastra-ai/mastra/commit/42faaaecd840fc713abb3fbce82ec7162d6c11be), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`2c554a7`](https://github.com/mastra-ai/mastra/commit/2c554a705f5f6a08ee53baae6d580b72e130a5ae), [`4f95b9c`](https://github.com/mastra-ai/mastra/commit/4f95b9c9ffe229082883410365c3320e74253222), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`f41e8cc`](https://github.com/mastra-ai/mastra/commit/f41e8cc42c94c9544b7f89da2d88834a6d91124f), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`df86ee5`](https://github.com/mastra-ai/mastra/commit/df86ee5ed1c05315b3173b0d78a0ab6792fb1af9), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`b9ffc8f`](https://github.com/mastra-ai/mastra/commit/b9ffc8fc080a0295efa5c0f0769f7046c61a3a4c), [`74968b7`](https://github.com/mastra-ai/mastra/commit/74968b7bd46eddfc04288f64bb93de4bc57617a6), [`eb97398`](https://github.com/mastra-ai/mastra/commit/eb9739804d1df247efb9ead4d6bc00338430b16a), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`d060e09`](https://github.com/mastra-ai/mastra/commit/d060e09cb1f457f4528dab752d6725adcf1a2c9a)]:
+  - @mastra/core@1.87.0-alpha.13
+  - @mastra/react@1.17.0-alpha.13
+  - @mastra/client-js@1.63.0-alpha.13
+  - @mastra/memory@1.42.0-alpha.4
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
+## 72.0.0-alpha.13
+
+### Minor Changes
+
+- Share the Factory board page. `BoardContent` and its view, item, composer, decision and deep-link hooks now live in `@mastra/playground-ui/domains/factory`; the host passes who is looking, the repository, connected sources and intake setup through `host`, and links through `BoardNavigationProvider`. ([#31816](https://github.com/mastra-ai/mastra/pull/31816))
+
+- Share the Factory board routing tab (intake order, sources, Not routed, reroute notice) through `RoutingPage`. Hosts supply intake providers (and `intakeProvidersFailed` when they don’t load), URL hash and routing links through `BoardSettingsHost`. ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Share the Factory board settings page. `BoardCanvas` and its phase, rule and test panels now live in `@mastra/playground-ui/domains/factory` and read links, skills, source suggestions and the unsaved-changes guard from a `BoardSettingsHostContext` the host app provides. ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Share the Factory card panel: `CardPanelOverview` (source, description, change requests, related cards and moves graph) and `CardPanelStageBar` now live in playground-ui. Hosts supply links, live-session checks, source descriptions and the workspace skeleton through `CardPanelHostContext`. ([#31835](https://github.com/mastra-ai/mastra/pull/31835))
+
+- Added `FactoryIllustration`, Factory's animated drawing, to `@mastra/playground-ui/domains/factory/illustration` so other hosts can show the same artwork. Factory's onboarding and model routing dialog now use it. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Add the Factory session thread view at `@mastra/playground-ui/domains/factory/session/thread`. `SessionView` renders a thread's transcript, composer, status line and goal panel from chat contexts and a `SessionHostContext`, so any agent runtime can mount it by providing those contexts. Goal, thread list, thinking, model switching and permissions are optional and hidden when the host doesn't provide them. ([#31839](https://github.com/mastra-ai/mastra/pull/31839))
+
+- Add `ManagedAgentSessionProvider` at `@mastra/playground-ui/domains/factory/session/thread`. It backs the Factory `SessionView` with an agent's memory threads instead of Agent Controller: the transcript comes from the thread subscription, sends and tool approvals go to the agent's thread routes, and the thread list comes from memory. Goal, permissions, thinking and model switching are left out, so the view hides them. ([#31840](https://github.com/mastra-ai/mastra/pull/31840))
+
+- Factory boards can now run under any host's routes. Wrap the board in `BoardNavigationProvider` with your app's link component and URL builders; `BoardEmptyStateActions` and `ConfigureBoardButton` read their links from it. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+  `RunQueueIndicator` shows the board's run queue with links to each queued card, and `relativeTime` formats compact timestamps ("5m", "3h", "Jun 29") for dense board rows.
+
+- The Factory board card is now shared. `WorkItemCard`, its list and grid rows, menu items, relationship links and the card helpers behind them (stages, phases, rework reasons, card controls) are exported from `@mastra/playground-ui/domains/factory`. Hosts pass the card's repository as a prop and supply links through `BoardNavigationProvider`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Factory's phase setup now lives in `@mastra/playground-ui`: `BoardPhaseSetup`, `BoardPhaseSetupHoverCard`, `BoardPhaseSetupCard`, `AutoStartSwitch`, `RuleRow` and `usePhaseArrivals`, plus the rule helpers they read (board drafts, board flow, rule lanes, rule targets and condition fields). `@mastra/client-js` exports the rule types `RuleCondition`, `RuleGroup`, `RuleOperator` and `RuleValue`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Added a shared session sidebar: `SessionNavRow`, `SessionGroupList`, `SessionGroupMenu`, session menu items, rename and delete dialogs, `groupSessionItems` and a pinned-sessions store keyed by the host. Factory's sessions sidebar now renders through them. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel subject, overview and card stage bar now live in `@mastra/playground-ui/domains/factory`. They read the card, repository and pull request subscriptions from the session host, so any host can draw the same panel. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+  A host that provides `useSessionCard` now returns a `SessionCardState`: the card, the session's other cards, the boards they sit on, and loading and failure flags for each. A host that provides `useSessionRepository` returns a `SessionRepositoryState`: the repository, its change-request provider, and loading and failure flags.
+
+- Replaced `SkillCreateDialog` with `SkillEditorDialog`, which draws Factory's skill editor (inline name and description, markdown instructions, and a save bar once something changes) in a dialog. Removed `SkillSaveButton` (`domains/skills/skill-save-button`); the save bar replaces it. `NewSkillEditor`, `SkillEditor`, `SkillSaveBar`, `useNewSkillDraft` and `useSkillEdits` are shared so other hosts can draw the same editor over their own APIs. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+  The dialog now owns its fields, so hosts pass callbacks that receive the values instead of form state:
+
+  ```tsx
+  // Before
+  import { SkillCreateDialog } from '@mastra/playground-ui/domains/skills/skill-create-dialog';
+
+  <SkillCreateDialog
+    fields={fields}
+    editing={Boolean(skill)}
+    pending={pending}
+    error={error}
+    onClose={close}
+    onCreate={save}
+  />;
+
+  // After
+  import { SkillEditorDialog } from '@mastra/playground-ui/domains/skills/skill-create-dialog';
+
+  <SkillEditorDialog
+    skill={skill} // { name, description, instructions }; omit to create one
+    status="Changes apply to every agent using this skill."
+    pending={pending}
+    error={error}
+    onClose={close}
+    onCreate={({ name, description, instructions }) => create({ name, description, instructions })}
+    onSave={({ description, instructions }) => update({ description, instructions })}
+  />;
+  ```
+
+- Add `SkillEditorFields`, the inline skill name, description and markdown instructions editor that `NewSkillEditor` and `SkillEditor` build on, so stored-skill editors match the Factory skill editor. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added thread goal routes (`GET/PUT/PATCH/DELETE /agents/:agentId/threads/:threadId/objective`), matching client methods (`agent.getObjective`, `setObjective`, `updateObjective`, `clearObjective`) and the `useAgentObjective` / `useAgentObjectiveActions` hooks. Managed-agent sessions in the Factory session view can now set, pause, resume and clear a goal, and show each goal evaluation. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+### Patch Changes
+
+- Fold each connected intake integration's configuration behind a Configure toggle, keeping cards open while they report a problem, and name the settings page Intake. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `@mastra/playground-ui` now requires `@mastra/core >=1.87.0-alpha.12 <2.0.0-0`. The Factory session view imports `@mastra/core/llm/reasoning`, which this release adds to core. The previous range also accepted `1.87.0-alpha.0` through `1.87.0-alpha.11`, none of which export it, so an app that upgraded only `@mastra/playground-ui` failed to build with a missing-export error instead of getting a peer warning. ([#31878](https://github.com/mastra-ai/mastra/pull/31878))
+
+  Upgrade `@mastra/core` together with `@mastra/playground-ui`, to `1.87.0-alpha.12` or newer, or to `1.87.0` once it ships.
+
+- Intake settings can show a host link to where source accounts are managed. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Managed-agent sessions report the open thread's activity (working or waiting on you) through `onActivityChange`, so hosts can draw the sidebar belt. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `ManagedAgentSessionProvider` takes `beforeFirstSend`, which runs before the message that creates a thread, so a host can tie the new thread to a board card first. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Moved the completion Notifications control from Behavior to Preferences in Factory settings. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added `@mastra/core/memory/om-events`, a browser-safe `omEventFromChunk` that turns Observational Memory `data-om-*` stream parts into the events the Agent Controller emits. The controller now uses it, and managed-agent sessions in the session view show memory budgets and the observing/reflecting phase from the thread stream. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The plan approval card keeps Approve & build and Reject together in the middle of the card instead of drifting apart. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Let settings hosts rename the Preferences group so it doesn't repeat the page title. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Let settings hosts hide the Preferences theme row when they offer theme elsewhere. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- `ProviderList` takes `gatewayIncluded` for hosts that connect every agent to Mastra Gateway themselves: the list always shows Mastra Gateway connected, without actions or a credits notice, and the add drawer stops offering it. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Raised the `@mastra/core` peer floor to 1.87.0. The Factory session view's thinking level and model fallback code now imports `@mastra/core/llm/reasoning`, which first ships in that release, so older core versions would fail to load it. ([#31839](https://github.com/mastra-ai/mastra/pull/31839))
+
+- Fixed a finished reply that kept typing out after the next reply had started, which made two blocks grow at once and the chat scroll jump. A reply now shows its remaining text as soon as it stops streaming. ([#31880](https://github.com/mastra-ai/mastra/pull/31880))
+
+- Sandbox environment variables show their empty state as a settings row. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The shared session panel only counts a thread's workspace when the host passes `renderViewer`, so a host without a workspace viewer shows no empty panel toggle on threads with no card. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- The session view offers `/clone` when its host can copy threads; managed-agent sessions clone through the memory clone route and open the copy. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- SettingsNavigation's back link is optional, so hosts with their own back control don't draw two. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's custom OpenAI-compatible endpoint form, dialog and row moved into `@mastra/playground-ui/domains/factory`, with `ProviderListWithCustomEndpoints` pairing them with the provider list, so any Factory host can add, test and edit custom endpoints. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Share the Linear intake source model (teams, projects and their grouping) so other settings hosts can offer the Linear source picker. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added the Factory model provider list (subscription sign-in, API keys, Mastra Gateway) to `@mastra/playground-ui/domains/factory`, so other hosts can let people connect model providers with the same UI. Hosts pass their sign-in state and can add their own custom endpoint rows. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session frame (header with title, stage bar and actions, plus the floating session panel and its toggle) is now in `@mastra/playground-ui/domains/factory`. Hosts pass their own workspace viewer through `renderViewer`; without one the panel shows the page overview. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added shared Factory settings shell (`SettingsNavigation`, `SettingsHeader`, `SettingsSections`) so hosts can render their own subset of settings sections and link-out items. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Share the board phases that run each Factory skill so every settings host lists them the same way. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's new-thread and card-draft empty states are now shared: `EmptyThreadState` (with a `details` slot) and `CardDraftEmptyState` (card title, draft copy and the card's suggested moves). ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel Workspace section (repository, branch, pull request edge and changes card) now lives in playground-ui so other hosts can draw it. `@mastra/client-js` exports the `WorkspaceChange`, `PullRequestSubscription` and `LinkedRepositoryPayload` types it uses. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Added `thinkingProviderOptions` to `@mastra/core/llm/reasoning`, turning a model id and thinking level into provider options. Managed-agent sessions now store the picked model and thinking level on the thread and send them with every message, so the model picker, `/model` and `/think` work there. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Settings hosts can set the scope badge on the Tools section. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Updated dependencies [[`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`cf58288`](https://github.com/mastra-ai/mastra/commit/cf582889407095bc48e6bcd21668c660b7cb8007), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`cbbf051`](https://github.com/mastra-ai/mastra/commit/cbbf0519857a1c4842483a8be51d4016069bccde), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`686e85f`](https://github.com/mastra-ai/mastra/commit/686e85f07dc0a94bb0a3ab8f71155400f0a224c0), [`558f2fa`](https://github.com/mastra-ai/mastra/commit/558f2fad97019a65b40258e08cd78510216cb623), [`914bf07`](https://github.com/mastra-ai/mastra/commit/914bf07a9b976418fb2fc97bcce8883e1340631f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`bab5b9c`](https://github.com/mastra-ai/mastra/commit/bab5b9cfb8af4e5ea456cb8a6c9edf70460f7ec8), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f)]:
+  - @mastra/core@1.87.0-alpha.12
+  - @mastra/client-js@1.63.0-alpha.12
+  - @mastra/react@1.17.0-alpha.12
+  - @mastra/memory@1.42.0-alpha.3
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
+## 72.0.0-alpha.12
+
+### Patch Changes
+
+- Dashboard tables, score widgets and charts reading traces or spans now say why the server refused their query. When the request fails with a 422 whose first issue carries a message, the card shows that message instead of "Couldn't load this data. Try again in a moment.", and drops the Retry button, since retrying gets the same refusal. Every other error keeps its existing behavior. ([#31865](https://github.com/mastra-ai/mastra/pull/31865))
+
+- Updated dependencies [[`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`9900fbd`](https://github.com/mastra-ai/mastra/commit/9900fbdc2032be19867dfa86500d8aee09650b52), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc)]:
+  - @mastra/memory@1.42.0-alpha.2
+  - @mastra/client-js@1.63.0-alpha.11
+  - @mastra/core@1.87.0-alpha.11
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/react@1.17.0-alpha.11
+
+## 72.0.0-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1)]:
+  - @mastra/core@1.87.0-alpha.10
+  - @mastra/client-js@1.63.0-alpha.10
+  - @mastra/react@1.17.0-alpha.10
+
+## 72.0.0-alpha.10
+
+### Patch Changes
+
+- Updated dependencies [[`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42)]:
+  - @mastra/core@1.87.0-alpha.9
+  - @mastra/client-js@1.63.0-alpha.9
+  - @mastra/react@1.17.0-alpha.9
+
+## 72.0.0-alpha.9
+
+### Patch Changes
+
+- Updated dependencies [[`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`2b1b692`](https://github.com/mastra-ai/mastra/commit/2b1b692d08564d1f79fb162b2b1146cc55491877), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`dcc769b`](https://github.com/mastra-ai/mastra/commit/dcc769b81cd723efcce4ba75ee1d001b8bd86983), [`3c40be9`](https://github.com/mastra-ai/mastra/commit/3c40be9868aca6d7ba46f0d7f145adbbf4f97411), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed), [`1e11dc3`](https://github.com/mastra-ai/mastra/commit/1e11dc3745800678b962507edcfe7fd41e6251ed)]:
+  - @mastra/core@1.87.0-alpha.8
+  - @mastra/client-js@1.63.0-alpha.8
+  - @mastra/memory@1.41.4-alpha.1
+  - @mastra/react@1.17.0-alpha.8
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
+## 72.0.0-alpha.8
+
+### Minor Changes
+
+- Added the parts for a managed agent's chat page, and a few small additions they need: ([#31795](https://github.com/mastra-ai/mastra/pull/31795))
+
+  - **`ChatLayout`** puts threads in a card on the left and Details in a card on the right, with the chat flat between them. Opening or closing either card slides it while the chat resizes. `{` toggles threads and `]` toggles Details; on phones both open as drawers.
+  - **`ThreadsCard`** lists threads with their agents' avatars and a lock on private ones. `ThreadsCard.FilterMenu` filters by agent and visibility from inside the search field.
+  - **`AgentTabs`** and **`AgentEditMenu`** hold the agent's Chat, Traces and Versions tabs and its Edit menu.
+  - **`DetailsCard`** is the shared Details card, used by `ChatLayout` and `DocumentEditor`, with sections, facts, stats, chips that fold into `+N`, and a hover pencil for editing a section.
+  - **`ToolRow`** and **`AddToolsDialog`** add and connect tools.
+  - `SearchInput` takes an `action` for a control at the end of the field, and `ProviderLogo` takes `tinted` for one-color logos that should follow the text color.
+
+  ```tsx
+  const [detailsOpen, setDetailsOpen] = useState(true);
+
+  <ChatLayout
+    threads={<ThreadsCard>…</ThreadsCard>}
+    details={<DetailsCard>…</DetailsCard>}
+    detailsOpen={detailsOpen}
+    onDetailsOpenChange={setDetailsOpen}
+  >
+    {conversation}
+  </ChatLayout>;
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051)]:
+  - @mastra/core@1.87.0-alpha.7
+  - @mastra/client-js@1.63.0-alpha.7
+  - @mastra/react@1.17.0-alpha.7
+
+## 72.0.0-alpha.7
+
+### Minor Changes
+
+- Form pages can now show breadcrumbs instead of a back link, and put their side panel on the left. Use them for multi-step create flows such as onboarding, so the page keeps the same way back as the rest of the app and its step list sits before the form. ([#31702](https://github.com/mastra-ai/mastra/pull/31702))
+
+  ```tsx
+  <PageLayout
+    variant="form"
+    breadcrumbs={<Breadcrumb>{/* Agents / New agent */}</Breadcrumb>}
+    title="New agent"
+    aside={<Steps>{/* Basics, Instructions, Tools, Review */}</Steps>}
+    asidePlacement="start"
+  >
+    {sections}
+  </PageLayout>
+  ```
+
+  A form shows one way back: passing `breadcrumbs` together with `backHref` or `backLabel` is a type error. `asidePlacement` defaults to `end`, so existing forms look the same. A start-side aside hides on narrow screens, where a step list would push the fields down.
+
+- Added three parts for editing documents such as prompts and skills: ([#31704](https://github.com/mastra-ai/mastra/pull/31704))
+
+  - **`MarkdownDiff`** shows how a markdown document changed as rendered text, with removed words struck through and added words underlined. Headings, lists and code keep their formatting.
+  - **`SaveBar`** holds an editor's status and its Save and Publish actions. `tone="success"` and `tone="error"` color the status and add an icon; an error also shakes the bar once and is announced as an alert.
+  - **`VersionTimeline`** lists a document's versions with their state, author and actions such as Compare and Restore.
+
+  ```tsx
+  <SaveBar status="Couldn’t publish. Your draft is saved." tone="error">
+    <Button variant="primary">Try again</Button>
+  </SaveBar>
+
+  <MarkdownDiff before={published} after={draft} />
+  ```
+
+  `SettingsContainer` now turns into an inset inside any element marked `data-surface="card"`, the same way it does inside a dialog.
+
+### Patch Changes
+
+- Fixed code blocks in your own chat messages collapsing to the width of a short line of text above them. The message now widens to fit the code, up to its usual maximum width, and longer lines scroll inside the block. ([#31801](https://github.com/mastra-ai/mastra/pull/31801))
+
+- Updated dependencies [[`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f)]:
+  - @mastra/core@1.87.0-alpha.6
+  - @mastra/client-js@1.63.0-alpha.6
+  - @mastra/react@1.17.0-alpha.6
+
+## 72.0.0-alpha.6
+
+### Minor Changes
+
+- Added Factory's activity band to `@mastra/playground-ui/domains/factory`: `ActivityBand`, `RecapButton`, the chart pieces (`ActivityChart`, `ActivityField`, `ActivitySlotCard`, `ActivityTotals`, `ActivityPeriodMenu`, `ActivityReveal`), the activity types and labels, and `traySurface`. The band takes plain data, so any app can show what came in, ran and shipped. ([#31775](https://github.com/mastra-ai/mastra/pull/31775))
+
+  ```tsx
+  import { ActivityBand, ACTIVITY_RECAPS, RecapButton } from '@mastra/playground-ui/domains/factory';
+
+  <ActivityBand
+    period={period}
+    onPeriodChange={setPeriod}
+    activity={activity}
+    runs={{ status: 'success', complete: true }}
+    live={[{ count: 2, label: 'Working' }]}
+    recap={<RecapButton label={ACTIVITY_RECAPS[period].label} onClick={() => send(ACTIVITY_RECAPS[period].prompt)} />}
+  />;
+  ```
+
+- Added Factory's board leaves to `@mastra/playground-ui/domains/factory`: `RelatedItemLink`, `RelatedCardLink`, `UpstreamLinks`, `BoardLoadingSkeleton`, the list row cells (`ListRowTitle`, `ListRowLinks`, `ListRowLabels`, `ListRowStatus`) and `RELATED_ITEM_LINK_CLASS`. They take plain props, so any app can render Factory's board rows with its own data. ([#31773](https://github.com/mastra-ai/mastra/pull/31773))
+
+  ```tsx
+  import { RelatedItemLink, BoardLoadingSkeleton } from '@mastra/playground-ui/domains/factory';
+
+  <RelatedItemLink href="/cards/12" icon={mark} label="#12" ariaLabel="Open #12" tooltip={['Blocks']} LinkComponent={AppLink} />
+  <BoardLoadingSkeleton layout="list" />
+  ```
+
+- Added Factory's card overview to `@mastra/playground-ui/domains/factory`: `CardOverview` (card, workspace and activity sections as slots), `CardDescription` (clamped description with "Show more"), `DescriptionMarkdown`, `OverviewSkeleton`, `SectionLoadError` and `overviewSectionClass`. Hosts pass in their own source row, change requests and moves graph. ([#31689](https://github.com/mastra-ai/mastra/pull/31689))
+
+- Added Factory's card source presentation to `@mastra/playground-ui/domains/factory`: `CARD_SOURCES` (label, link label and mark for every place a card can come from), `cardSourceOf`, `CardSourceIcon`, `CardSourceRow`, `SourceStateBadge`, `outboundArrowClass`, and the GitLab, Jira and incident.io brand marks. ([#31687](https://github.com/mastra-ai/mastra/pull/31687))
+
+  ```tsx
+  import { CardSourceIcon, CardSourceRow, cardSourceOf } from '@mastra/playground-ui/domains/factory';
+
+  const source = cardSourceOf(card.externalSource); // e.g. 'github-issue'
+
+  <CardSourceIcon source={source} />
+  <CardSourceRow reference="#117" url={card.externalSource.url} state="open" />
+  ```
+
+- Added Factory's session panel frame, panel toggle and board card rows to `@mastra/playground-ui/domains/factory`: `PanelFrame`, `SessionPanelToggle`, `overviewClass` and `BoardCardRows`. They take their content as props, so any host can lay out a card and its session panel the way Factory does. ([#31751](https://github.com/mastra-ai/mastra/pull/31751))
+
+- Added Factory's column-header phase setup to `@mastra/playground-ui/domains/factory`: `PhaseSetup` (the rules, agent, auto-start and exit-tool icons that link to a phase's settings) and `PhaseSetupHoverCard` (the one hover card every header shares). ([#31777](https://github.com/mastra-ai/mastra/pull/31777))
+
+  ```tsx
+  const handle = createHoverCardHandle<string>();
+
+  <PhaseSetup handle={handle} phaseId="build" href="/config/build" summary="Build runs coding." arriving={2} agent autoStart={false} exitTool={false} LinkComponent={Link} />
+  <PhaseSetupHoverCard handle={handle}>{phaseId => <PhaseSetupCard {...cardProps(phaseId)} />}</PhaseSetupHoverCard>
+  ```
+
+- Added Factory's card stage bar, moves graph and panel rows to `@mastra/playground-ui/domains/factory`: `CardStageBar`, `CardStageSummary`, `MovesGraph` with its `movesGraph` layout model, `PanelHeading`, `PanelSubject`, `headerCapsuleClass` and `elapsedLabel`. All take plain props; hosts pass their own phases and, optionally, their own time labels. ([#31689](https://github.com/mastra-ai/mastra/pull/31689))
+
+  ```tsx
+  import { CardStageBar, MovesGraph } from '@mastra/playground-ui/domains/factory';
+
+  <CardStageBar current={phase} track={track} stop={stop} next={next} enteredAt={enteredAt} onMove={move} />
+  <MovesGraph history={card.stageHistory} phases={phases} now={Date.now()} />
+  ```
+
+### Patch Changes
+
+- Fixed `LogView.List` sometimes needing a second scroll to load the next page. Rows that render taller than expected, such as stack traces, could push the loading row out of view just as the scroll reached the end. The list now starts loading the next page when its end is within one screen of view. ([#31792](https://github.com/mastra-ai/mastra/pull/31792))
+
+- Updated dependencies [[`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`4e762e3`](https://github.com/mastra-ai/mastra/commit/4e762e39efee28c70efec215363adaa5aecb8b3d), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`4e762e3`](https://github.com/mastra-ai/mastra/commit/4e762e39efee28c70efec215363adaa5aecb8b3d), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481)]:
+  - @mastra/core@1.87.0-alpha.5
+  - @mastra/client-js@1.63.0-alpha.5
+  - @mastra/react@1.17.0-alpha.5
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
+## 72.0.0-alpha.5
+
+### Minor Changes
+
+- `AgentPageTabs` (and `AgentPage`'s `tabs`) accept `extraTabs`, so hosts can add their own agent views after Chat, Traces and Editor. `activeTab` takes an extra tab's `id`. ([#31693](https://github.com/mastra-ai/mastra/pull/31693))
+
+- Improved the down and up DisclosureChevron: it now bends through a flat line into the other direction instead of rotating 180°. It also follows an open details element without extra props. ([#31413](https://github.com/mastra-ai/mastra/pull/31413))
+
+  ```tsx
+  <details>
+    <summary>
+      More details <DisclosureChevron />
+    </summary>
+    …
+  </details>
+  ```
+
+- Added the Factory board canvas under `@mastra/playground-ui/domains/factory`: the canvas frame and view tabs, the phase flow with its phase cards and rule chips, condition cells, the routing view, and the phase, rule and test side panels. Each piece takes its data as props and reports edits through callbacks, so the host app keeps its own data fetching and routes. Links render through the host's `LinkComponent`. ([#31649](https://github.com/mastra-ai/mastra/pull/31649))
+
+  ```tsx
+  import { CanvasFrame, CanvasViewTabs } from '@mastra/playground-ui/domains/factory';
+
+  <CanvasFrame
+    label="Work board"
+    tabs={
+      <CanvasViewTabs
+        active="settings"
+        cardsHref="/boards/work"
+        settingsHref="/boards/work/config"
+        routingHref="/boards/work/intake"
+        LinkComponent={RouterLink}
+      />
+    }
+  >
+    {flow}
+  </CanvasFrame>;
+  ```
+
+  **Removed** the earlier board settings pieces the canvas replaces: `BoardMap`, `BoardMapColumn`, `BoardSettingsColumn`, `BoardConfigNav`, `BoardConfigNavLink`, `BoardConfigPhaseLinks`, `PhaseRunFields`, `PhaseField`, `MarkdownCard`, and the `BOARD_MAP_*`, `BOARD_SETTINGS_COLUMN` and `BOARD_OVERVIEW_SURFACE` class constants. They were added earlier in this prerelease. `phaseRunFieldsValid`, `phaseGoalRunsValid` and the `MAX_PHASE_*` limits stay.
+
+- Added rule-building options to `FilterBar`. Each one is opt-in, so existing bars behave as before. ([#31718](https://github.com/mastra-ai/mastra/pull/31718))
+
+  - `negatable`: a **not** toggle on every chip and in group editors. Negated nodes carry `negated: true`.
+  - `customField`: offers a typed name the field list doesn't have, under a prefix such as `metadata.`.
+  - `validateItem`: marks a chip invalid with your message. It receives where the chip sits (negated, scope, group).
+  - `operatorsFor`: narrows the operators a field offers at a place, for example no word search under a negation. A chip whose operator is ruled out reads invalid.
+  - `rootLogicToggle`: an `and` / `or` toggle between root chips when the value is an expression.
+  - `scopes` and `maxScopedGroups`: related clauses such as **Has spans** / **Has no spans**, with their own fields and quantifiers.
+
+  Traces also get `tracePredicateToExpression`, `expressionToTracePredicate` and `traceOperatorsFor` to edit a `TraceQuery` `where` predicate in a `FilterBar`:
+
+  ```tsx
+  import {
+    expressionToTracePredicate,
+    traceOperatorsFor,
+    tracePredicateToExpression,
+  } from '@mastra/playground-ui/domains/traces/trace-predicate-expression';
+
+  // No predicate yet: start from an empty bar.
+  const expression = where ? tracePredicateToExpression(where) : { logic: 'and', nodes: [] };
+
+  // `undefined` means the bar can't show this predicate (for example, a literal on the left).
+  // Keep `where` as it is instead of editing an empty bar, which would drop it on the first change.
+  if (!expression) return <RawPredicate where={where} />;
+
+  <FilterBar
+    fields={fields}
+    operators={operators}
+    value={expression}
+    onValueChange={next => setWhere(expressionToTracePredicate(next))}
+    negatable
+    rootLogicToggle
+    scopes={scopes}
+    operatorsFor={traceOperatorsFor}
+  />;
+  ```
+
+- `LogView.List` can page forward in time. Pass `nextPage="newer"` with `order="oldest-first"` for an API whose next page holds newer logs, such as a browser session's activity. The list opens on the oldest line at the top and loads the next page when the bottom scrolls into view, with a centered spinner there while it loads. The default, `nextPage="older"`, works as before. ([#31659](https://github.com/mastra-ai/mastra/pull/31659))
+
+  ```tsx
+  <LogView.List
+    order="oldest-first"
+    nextPage="newer"
+    logs={lines}
+    logIdMap={ids}
+    hasNextPage={activity.hasNextPage}
+    isFetchingNextPage={activity.isFetchingNextPage}
+    onFetchNextPage={activity.fetchNextPage}
+  />
+  ```
+
+- **Improved** Dates and times now follow the browser's locale and clock everywhere. Chart labels, the trace and log histograms, the date range picker, date fields and timelines used to always show US formats (`Nov 24, 2 PM`). A 24-hour browser now sees `24 Nov, 14:00`, and hours get a leading zero where the locale writes one (`09:05`). ([#31293](https://github.com/mastra-ai/mastra/pull/31293))
+
+  **Added** `formatClock` for short chart times, and the `day-time`, `date-year` and `date-long` presets on `formatDate`.
+
+  ```ts
+  import { formatClock, formatDate } from '@mastra/playground-ui/utils/date-format';
+
+  formatClock(date); // "2 PM" in en-US, "14:00" in en-GB
+  formatDate(date, 'day-time'); // "Nov 24, 2:05 PM" in en-US, "24 Nov, 14:05" in en-GB
+  ```
+
+  **Added** the `playground-ui/date-locale` lint rule to the `recommended` preset. It flags a pinned locale, a forced 12-hour or 24-hour clock, and date-fns display patterns.
+
+  ```ts
+  // oxlint.config.ts
+  import { recommended } from '@mastra/playground-ui/oxlint';
+  import { defineConfig } from 'oxlint';
+
+  export default defineConfig({
+    jsPlugins: ['@mastra/playground-ui/oxlint'],
+    rules: { ...recommended },
+  });
+  ```
+
+- Added `IconPromptSuggestion`, a pencil with a sparkle, for prompts and prompt blocks. ([#31658](https://github.com/mastra-ai/mastra/pull/31658))
+
+  ```tsx
+  import { IconPromptSuggestion } from '@mastra/playground-ui/icons/central/IconPromptSuggestion';
+  ```
+
+- Added `VirtualTree`, a tree that draws only the rows in view, and moved the workspace file tree onto it. A folder with thousands of files now opens without freezing the page: on a 5,000-file folder the slowest frame went from 3.8 s to under 100 ms. Keyboard follows the WAI-ARIA tree pattern with one tab stop. ([#31521](https://github.com/mastra-ai/mastra/pull/31521))
+
+  ```tsx
+  import { VirtualTree } from '@mastra/playground-ui/components/VirtualTree';
+
+  <VirtualTree
+    aria-label="Files"
+    rows={rows}
+    selectedId={selectedPath}
+    onActivate={row => openOrSelect(row)}
+    onExpandedChange={(row, expanded) => setOpen(row.id, expanded)}
+    renderRow={row => <FileRowContent row={row} />}
+  />;
+  ```
+
+- Added Factory's GitHub intake card to `@mastra/playground-ui/domains/factory`. It shows the GitHub App's connection status and installations, and lets users pick repositories as intake sources. ([#31685](https://github.com/mastra-ai/mastra/pull/31685))
+
+  The card takes the host's status and repository queries and its Connect and Manage buttons, so each app wires its own API:
+
+  ```tsx
+  import { GithubIntakeCard } from '@mastra/playground-ui/domains/factory';
+
+  <GithubIntakeCard
+    config={intakeConfig}
+    listed={listed}
+    selection={githubSelection}
+    dependabotSelection={dependabotSelection}
+    statusQuery={githubStatusQuery}
+    repositoriesQuery={linkedRepositoriesQuery}
+    connectButton={<ConnectGithubButton />}
+    manageButton={<ManageGithubButton />}
+  />;
+  ```
+
+- Added Factory's intake settings to `@mastra/playground-ui/domains/factory`: source cards for Jira, GitLab, incident.io and Vanta, the source picker and sync control, and Connect and manage buttons for platform integrations, Linear included. Apps other than Factory can now render the same intake settings. ([#31684](https://github.com/mastra-ai/mastra/pull/31684))
+
+  The build trigger settings ship separately as `BuildTriggersRows` from `@mastra/playground-ui/components/EnvironmentBuild`:
+
+  ```tsx
+  import { BuildTriggersRows } from '@mastra/playground-ui/components/EnvironmentBuild';
+
+  <BuildTriggersRows triggers={environment.buildTriggers} disabled={saving} onSave={save} />;
+  ```
+
+- Added Factory's model settings to `@mastra/playground-ui/domains/factory`: model packs, per-phase model routing, provider rows with OAuth sign-in, and the Preferences section (theme, completion sound). Apps other than Factory, such as Managed Agents, can now render the same settings. ([#31683](https://github.com/mastra-ai/mastra/pull/31683))
+
+  The OAuth dialog takes its complete and poll actions as props, so each app wires its own API:
+
+  ```tsx
+  import { PreferencesSettings, ProviderOAuthDialog } from '@mastra/playground-ui/domains/factory';
+
+  <PreferencesSettings />
+
+  <ProviderOAuthDialog
+    provider="anthropic"
+    session={session}
+    actions={{ complete: completeOAuth, poll: pollOAuth }}
+    onClose={close}
+    onComplete={close}
+  />
+  ```
+
+  The Preferences section renders the default completion sound on the server and switches to the saved one once the page hydrates, so server-rendered apps such as Next.js no longer hit a hydration mismatch. `useDoneSound()` reads the saved sound and updates when it changes.
+
+- Large files of any language now open in a read-only editor in the workspace file viewer and keep their syntax colors. Files over 50,000 characters draw only the lines on screen instead of every line at once, which cuts the pause when a large file opens. Plain text files use the same editor without coloring. ([#31516](https://github.com/mastra-ai/mastra/pull/31516))
+
+  Markdown files in the workspace viewer now show images stored next to them, such as `![Diagram](./diagram.png)`, by reading the image from the workspace.
+
+  `CodeEditor` now accepts every language the code highlighter supports, plus `'text'` for no highlighting:
+
+  ```tsx
+  <CodeEditor value={source} language="python" editable={false} />
+  ```
+
+### Patch Changes
+
+- Fixed the extra space under full-height tables. Pages whose last item fills the height and scrolls on its own, such as Traces and Logs, now end 16px from the bottom like their sides. Pages that scroll as a whole keep their end space. ([#31643](https://github.com/mastra-ai/mastra/pull/31643))
+
+- Improved bar charts: a time bucket that counted zero now shows a short neutral stub instead of a blank space, so a quiet stretch reads as "nothing happened" and not as missing data. Buckets without data (left out or `null`) stay empty, and so do buckets that have not started yet when each row has its start time in ms (`tsMs`, or the field named by `timestampKey`). ([#31421](https://github.com/mastra-ai/mastra/pull/31421))
+
+  Applies to every `MetricsStackedBarChart`, including the Metrics cards, dashboards and the Traces and Spans histograms.
+
+  ```tsx
+  <MetricsStackedBarChart
+    series={[{ dataKey: 'runs', label: 'Runs', color: 'var(--chart-green)' }]}
+    data={[
+      { time: 'Oct 1', tsMs: Date.UTC(2026, 9, 1), runs: 7 },
+      { time: 'Oct 2', tsMs: Date.UTC(2026, 9, 2), runs: 0 }, // counted zero: a stub
+      { time: 'Oct 3', tsMs: Date.UTC(2026, 9, 3) }, // no data: stays empty
+    ]}
+  />
+  ```
+
+- Raised the `react` and `react-dom` peer ranges to `>=19.2.0`. The package already uses `useEffectEvent`, which shipped in React 19.2, so apps on React 19.0 or 19.1 installed it without a warning, then hit a runtime error once one of those components rendered. ([#31697](https://github.com/mastra-ai/mastra/pull/31697))
+
+  If your app is on React 19.0 or 19.1, upgrade `react` and `react-dom` to 19.2 or later.
+
+- Fixed `LogView` columns shifting while you scroll. When only lines without a time or level were on screen, such as build output, the Time and Level columns shrank and the messages jumped sideways once timed lines scrolled in. The columns now keep the width of a full time and level. ([#31589](https://github.com/mastra-ai/mastra/pull/31589))
+
+- The loading row at the end of a paged `LogView.List` shows a centered spinner instead of the words "Loading older logs". Screen readers still hear the words. ([#31659](https://github.com/mastra-ai/mastra/pull/31659))
+
+- Improved `ModelPicker` with large catalogs. Past 200 models, the unfiltered list shows each provider's newest models (and a single provider's newest 200) instead of rendering every row, which froze the picker on catalogs with thousands of models. The selected and default models always stay listed. Picking a provider lists all its models, and search still reaches every model: a model's exact ID, alone or as `provider/model`, lists it first. When more providers are connected than fit in the filter row, the providers with the newest models are kept, along with the selected and default models' providers. ([#31683](https://github.com/mastra-ai/mastra/pull/31683))
+
+- Fixed the Studio workflow page crashing with "Unable to display this workflow" when a `stateSchema` object field defaults to `null`, such as `z.object({ status: z.string() }).nullable().default(null)`. Fixes [#31710](https://github.com/mastra-ai/mastra/issues/31710) ([#31712](https://github.com/mastra-ai/mastra/pull/31712))
+
+- Settings section titles with `info` now show a muted info icon after the title. Hovering or focusing the title or the icon highlights the icon and opens the tooltip after a short delay, instead of underlining the title. ([#30753](https://github.com/mastra-ai/mastra/pull/30753))
+
+  ```tsx
+  <SettingsTitle info="Stored in this browser.">General</SettingsTitle>
+  ```
+
+- Updated dependencies [[`6af07e7`](https://github.com/mastra-ai/mastra/commit/6af07e76acda2c15c9b85675a428baab774d8606), [`116f675`](https://github.com/mastra-ai/mastra/commit/116f6755907feea0c97d78c0b9d22fe0df436823), [`5af764a`](https://github.com/mastra-ai/mastra/commit/5af764a61c49ccb7587ab45afc82e8c65830f419), [`c4d377d`](https://github.com/mastra-ai/mastra/commit/c4d377d782073727e1b32c4cefdbf44f6b471251), [`a414673`](https://github.com/mastra-ai/mastra/commit/a414673fc9f725e40ec24cfc83eb84554ed514a2), [`237add3`](https://github.com/mastra-ai/mastra/commit/237add377a4006b02336800155140ccfb9cd86d3), [`cfa1aea`](https://github.com/mastra-ai/mastra/commit/cfa1aea7e917c810c21705fa197af7c832d0b951), [`adfcbfa`](https://github.com/mastra-ai/mastra/commit/adfcbfadaff43d1b9bf0560b93012936a69ceda6), [`cb1e294`](https://github.com/mastra-ai/mastra/commit/cb1e294b282dcdd420876b537e69128bcfa89d81), [`afdf069`](https://github.com/mastra-ai/mastra/commit/afdf069f29d34a2d51b7e458b071c42d23e6b2c4), [`d890f2d`](https://github.com/mastra-ai/mastra/commit/d890f2dacbb5f62fe809ed165e42278810eb66bd), [`f191321`](https://github.com/mastra-ai/mastra/commit/f191321203830f38fa5ed51cfcc4c4fe0d44c350), [`5793d03`](https://github.com/mastra-ai/mastra/commit/5793d03b44a6e59a8a63873ed2a0ddc1b9a20a4d), [`7967489`](https://github.com/mastra-ai/mastra/commit/7967489aa73653c1540435e624458fa808d3e1a3), [`b5755a5`](https://github.com/mastra-ai/mastra/commit/b5755a5e10386f424c3ec76663ea6a57543c648a)]:
+  - @mastra/core@1.87.0-alpha.4
+  - @mastra/client-js@1.62.1-alpha.4
+  - @mastra/memory@1.41.4-alpha.0
+  - @mastra/react@1.17.0-alpha.4
+  - @mastra/ai-sdk@1.12.2-alpha.1
+
+## 72.0.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`d2ac0b7`](https://github.com/mastra-ai/mastra/commit/d2ac0b705c184143ae9af79ffad282fbdd90fc6f), [`fdd61b8`](https://github.com/mastra-ai/mastra/commit/fdd61b879d9119e5aab763cffc908045ae95d709), [`c5a632e`](https://github.com/mastra-ai/mastra/commit/c5a632e892d70f330de4bc2bf5a9054b91186405), [`9047217`](https://github.com/mastra-ai/mastra/commit/904721797d4576fdd0afaabee7da8fc7e5a72792), [`0d5613a`](https://github.com/mastra-ai/mastra/commit/0d5613a29c62d540370a72c485efff4059e151f8)]:
+  - @mastra/core@1.87.0-alpha.3
+  - @mastra/client-js@1.62.1-alpha.3
+  - @mastra/react@1.17.0-alpha.3
+
+## 72.0.0-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`d8c3485`](https://github.com/mastra-ai/mastra/commit/d8c348506b260c0e86956056724124feba33bf9e), [`67c1571`](https://github.com/mastra-ai/mastra/commit/67c15714862bbc881bb5191a079abc39ec62c45e)]:
+  - @mastra/ai-sdk@1.12.2-alpha.1
+  - @mastra/core@1.87.0-alpha.2
+  - @mastra/client-js@1.62.1-alpha.2
+  - @mastra/react@1.17.0-alpha.2
+
+## 72.0.0-alpha.2
+
+### Patch Changes
+
+- Fixed the chat's connect-account card leaving the agent stuck when the user doesn't want to connect. The card now has an X in its top-right corner: it closes any open connect window and lets the agent continue, telling it the user cancelled. ([#31597](https://github.com/mastra-ai/mastra/pull/31597))
+
+## 72.0.0-alpha.1
+
+### Patch Changes
+
+- Fixed the multiple-select `Combobox` so `allowCustomValue` and `onInputValueChange` work as they do on the single select. Typed text is offered as an option and becomes a chip when picked. A selected value that `options` does not list now keeps its chip and stays in the value when another option is picked, with or without `allowCustomValue`. Such a value is also shown in the popup, where it can be unticked. With `allowCustomValue`, typing the exact value of an option whose label differs now offers that option, on single and multiple selects. ([#31555](https://github.com/mastra-ai/mastra/pull/31555))
+
+  ```tsx
+  const [selected, setSelected] = useState<string[]>([]);
+
+  <Combobox multiple allowCustomValue options={models} value={selected} onValueChange={setSelected} />;
+  ```
+
+- Updated dependencies [[`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`f19b0cf`](https://github.com/mastra-ai/mastra/commit/f19b0cf20c347921358943bb70c14051493088de), [`18439ea`](https://github.com/mastra-ai/mastra/commit/18439ea68fd5b009119e80af05cabc5ce5004c2b), [`21aee63`](https://github.com/mastra-ai/mastra/commit/21aee631dbb59e843b265706438865928185d500)]:
+  - @mastra/core@1.87.0-alpha.1
+  - @mastra/client-js@1.62.1-alpha.1
+  - @mastra/react@1.17.0-alpha.1
+
+## 72.0.0-alpha.0
+
+### Minor Changes
+
+- Added the chat session transcript (reducer, message and tool rows, `TranscriptEntries`) under `@mastra/playground-ui/domains/chat/transcript`. Host-specific rows plug in through `TranscriptSlotsProvider`: ([#31437](https://github.com/mastra-ai/mastra/pull/31437))
+
+  ```tsx
+  import { TranscriptEntries, TranscriptSlotsProvider } from '@mastra/playground-ui/domains/chat/transcript';
+
+  <TranscriptSlotsProvider slots={{ SubmitPlan: PlanCard }}>
+    <TranscriptEntries entries={transcript.entries} onApprove={approve} onRespond={respond} />
+  </TranscriptSlotsProvider>;
+  ```
+
+  A host that leaves a slot out gets:
+
+  - `RunError`: an error notice with the provider's message.
+  - `Notification` and `NotificationSummary`: a notice with the message, without links.
+  - `Approval`: a working approve/decline card.
+  - `Suspension`: a read-only row naming what the agent is waiting on, marked "Waiting for input", with no way to answer it. A paused call inside a message that asks a question keeps its inline answer form.
+  - `Subagent`: nothing, because the tool call that started the subagent already names it.
+  - `SubmitPlan`: the generic tool row, with no way to approve or revise the plan.
+  - `DataPart`: nothing, so every `data-*` part stays hidden. Pass `{ draws, Component }` to draw your own: a part `draws` accepts renders with `Component`, and the activity line splits around it.
+
+- Moved the art in `EmptyState`'s `split` layout to the right of the text, and the text first in the DOM. In a narrow container the art still sits above the text. ([#31406](https://github.com/mastra-ai/mastra/pull/31406))
+
+- Added Factory board cards, list rows, filters, view controls, card activity and the run queue menu under `@mastra/playground-ui/domains/factory`. ([#31434](https://github.com/mastra-ai/mastra/pull/31434))
+
+  ```tsx
+  import { BoardCard, CardActivity } from '@mastra/playground-ui/domains/factory';
+
+  <BoardCard title={card.title} href={`/cards/${card.id}`} dragPayload={dragPayload} LinkComponent={RouterLink}>
+    <span>{card.title}</span>
+    <CardActivity worker={{ name: card.lastWorker }} entries={activityEntries} />
+  </BoardCard>;
+  ```
+
+- Added Factory board layout components (stages, columns, list, drag and drop, virtual scrolling, skeletons, inline card composer) under `@mastra/playground-ui/domains/factory` so hosts other than Factory can render a board. ([#31433](https://github.com/mastra-ai/mastra/pull/31433))
+
+  ```tsx
+  import { BoardStages, stageTone } from '@mastra/playground-ui/domains/factory';
+  import { Badge } from '@mastra/playground-ui/components/Badge';
+
+  <BoardStages
+    layout="board"
+    stages={stages.map(stage => ({
+      stage: { id: stage.id, label: stage.name },
+      taskCount: stage.cards.length,
+      loading: false,
+      collapsed: false,
+      groupOpen: true,
+      onGroupOpenChange: open => toggleStage(stage.id, open),
+      cards: stage.cards.map(card => <MyCard key={card.id} card={card} />),
+    }))}
+    totalTaskCount={totalCards}
+    onDrop={(payload, toStage) => moveCard(payload.id, toStage)}
+    toolbar={<MyToolbar />}
+  />
+
+  <Badge variant={stageTone(stage.id)}>{stage.name}</Badge>
+  ```
+
+  `stageTone(stage)` gives a phase's badge colour, matching its column tint, so a host's stage badges and board columns agree.
+
+- Added Factory board settings components (phase walkthrough, starts toggle, phase run fields, board map, board settings navigation) under `@mastra/playground-ui/domains/factory`. ([#31435](https://github.com/mastra-ai/mastra/pull/31435))
+
+  ```tsx
+  import { PhaseRunFields, phaseRunFieldsValid } from '@mastra/playground-ui/domains/factory';
+
+  <PhaseRunFields
+    phaseName={phase.name}
+    instructions={phase.instructions}
+    goal={phase.goal}
+    onInstructionsChange={instructions => updatePhase({ instructions })}
+    onGoalChange={goal => updatePhase({ goal })}
+  />
+  <Button disabled={!phaseRunFieldsValid(phase.instructions, phase.goal)}>Save</Button>
+  ```
+
+- Added `FactoryBoardsNav` and `FactorySessionsNav` sidebar sections under `@mastra/playground-ui/domains/factory`, so a host other than Factory can render Factory's Boards and Sessions lists with its own router. ([#31436](https://github.com/mastra-ai/mastra/pull/31436))
+
+  ```tsx
+  import { FactoryBoardsNav, FactorySessionsNav } from '@mastra/playground-ui/domains/factory';
+
+  <FactoryBoardsNav
+    boards={boards?.map(board => ({ id: board.id, title: board.name, href: `/boards/${board.id}` }))}
+    isActive={href => pathname === href}
+    onNavigate={closeMobileSidebar}
+  />
+  <FactorySessionsNav
+    sessions={sessions?.map(session => ({ id: session.id, name: session.title, href: `/sessions/${session.id}` }))}
+    error={isError}
+    onRetry={refetch}
+    isActive={href => pathname === href}
+    onNavigate={closeMobileSidebar}
+  />
+  ```
+
+  - They show the same states as Factory's sidebar: icon-and-label placeholder rows while loading, a note when the list is empty, and a load error with an optional Retry. These are exported as `SidebarNavigationSkeleton`, `SidebarEmptyNote` and `SidebarLoadError` for other sidebar lists.
+  - `onNavigate` runs only when one of the section's own links is followed, so a board action such as a menu doesn't close a mobile sidebar.
+  - `sessionBeltLabel` names a session's activity the way Factory does, for example "Fix login waiting on you".
+
+- Reduced how long the workspace file viewer blocks the browser on large or minified files, and added a formatted view for JSON files. ([#31486](https://github.com/mastra-ai/mastra/pull/31486))
+
+  - JSON files open indented, with **Formatted** and **Raw** tabs. Formatting only changes whitespace, so values, key order and large numbers stay exactly as stored. **Raw** shows the file as stored, and the copy button copies the view you are looking at.
+  - JSON files longer than 50,000 characters open in a read-only editor that keeps syntax colors and draws only the lines on screen, instead of one element per syntax token for the whole file.
+  - Other code blocks longer than 50,000 characters render as plain text instead of one element per syntax token. This cuts the main-thread work when a large file opens; very large files can still cause a short pause.
+  - Binary files, such as audio, show "No preview available" instead of their raw bytes.
+
+- `LogView` and `LogStream` now show deploy and build output as well as structured logs. ([#31502](https://github.com/mastra-ai/mastra/pull/31502))
+
+  - A line needs only a `message`. Lines without a time or level keep their columns, with a neutral bar.
+  - Terminal color and bold codes render with theme colors; other escape codes are dropped.
+  - An optional `icon` (`{ element, label }`) puts a muted icon before the message, such as build or runtime, named on hover and for screen readers.
+  - `LogView.List` takes a `ref` with `scrollToLog(id)`, to bring a line such as a deploy error into view.
+  - `LogView.Count` and `LogView.Copy` show the line count and copy every line, grouped with `LogView.Refresh` in `LogView.Actions`.
+  - `height="fill"` makes the panel fill its container.
+  - Hovering a log time shows it in your zone and in UTC, styled like `RelativeTimestamp`. `timeFractionDigits` sets how many digits follow the seconds (2 by default).
+
+  `formatTimestampPrecise` takes `fractionDigits` and `timeZone`.
+
+  ```tsx
+  <LogView height="fill">
+    <LogView.Header>
+      <LogView.Title>Build logs</LogView.Title>
+      <LogView.Actions>
+        <LogView.Count count={lines.length} />
+        <LogView.Copy content={raw} />
+      </LogView.Actions>
+    </LogView.Header>
+    <LogView.List ref={list} logs={lines} logIdMap={ids} order="oldest-first" />
+  </LogView>
+  ```
+
+- Added `TraceDatasetItemDialog` and `useTraceAsItemData`, so a host can read a trace from one server and save it as a dataset item on another. The dialog takes the trace's root span and trajectory as props and saves through the Mastra client in context. `useTraceAsItemData` loads them through whichever client it runs under. ([#31385](https://github.com/mastra-ai/mastra/pull/31385))
+
+  ```tsx
+  import { TraceDatasetItemDialog } from '@mastra/playground-ui/domains/observability/components/trace-dataset-item-dialog';
+  import { useTraceAsItemData } from '@mastra/playground-ui/domains/observability/hooks/use-trace-as-item-data';
+
+  // Under the client that serves traces
+  const data = useTraceAsItemData({ traceId, rootSpanId, enabled: isOpen });
+
+  // Under the client that serves datasets
+  <TraceDatasetItemDialog {...data} traceId={traceId} isOpen={isOpen} onClose={onClose} />;
+  ```
+
+  **Deprecated:** `TraceAsItemDialog`. It keeps its props and behavior, and reads the trace through the same client it saves with. Use `TraceDatasetItemDialog` with `useTraceAsItemData` instead.
+
+- Added `EnvironmentBuildStatus` and `EnvironmentBuildHistory` (from `@mastra/playground-ui/components/EnvironmentBuild`) to show an environment's last build status with a Build now action, and its build history with each build's error and logs. ([#31430](https://github.com/mastra-ai/mastra/pull/31430))
+
+- `ModelPicker` takes `customModel`, which turns the search text into a "Use provider/model" option for a model the list doesn't have, and `chevron={false}` to drop the trigger's chevron when the whole row is the trigger. The picker shows whatever `customModel` returns, so return `undefined` for an empty provider or model and for models already listed. ([#31232](https://github.com/mastra-ai/mastra/pull/31232))
+
+  ```tsx
+  <ModelPicker
+    providers={providers}
+    value={value}
+    onValueChange={setValue}
+    customModel={query => {
+      const slash = query.indexOf('/');
+      if (slash <= 0 || slash === query.length - 1) return undefined;
+      return { provider: query.slice(0, slash), model: query.slice(slash + 1) };
+    }}
+    chevron={false}
+  />
+  ```
+
+- Added a shared `ActivityLine` to the session transcript so any host can show what a running agent is doing (running tool, thinking, saving memory) from transcript entries and a busy flag. Factory's activity line now renders through it. ([#31450](https://github.com/mastra-ai/mastra/pull/31450))
+
+  ```tsx
+  import { ActivityLine } from '@mastra/playground-ui/domains/chat/transcript';
+
+  <ActivityLine entries={transcript.entries} busy={busy} runsStarted={runsStarted} stretchLive={false} />;
+  ```
+
+- Added `SessionSurface` and `SessionComposer` so any host can render a Factory-style session page: transcript, task panel, loading veil and docked composer. The host passes the conversation as children, so its error notice can replace the older-history loader (`TranscriptHistoryLoader`), the empty state and the transcript together. Factory now renders its session page through them, with no change in behavior. ([#31450](https://github.com/mastra-ai/mastra/pull/31450))
+
+  ```tsx
+  import { SessionComposer, SessionSurface, TranscriptEntries } from '@mastra/playground-ui/domains/chat/transcript';
+
+  <SessionSurface
+    busy={busy}
+    preparing={loadingFirstPage}
+    tasks={tasks}
+    loadMore={{ hasMore, isLoading, load: loadOlder }}
+    composerLabel="Message composer"
+    composer={
+      <SessionComposer
+        onSubmit={send}
+        busy={busy}
+        images={images}
+        onRemoveImage={removeImage}
+        input={{ value: draft, onChange: event => setDraft(event.target.value) }}
+        showAbort={busy}
+        sendDisabled={!draft.trim()}
+        onAbort={abort}
+      />
+    }
+  >
+    <TranscriptEntries entries={transcript.entries} onApprove={approve} onRespond={respond} />
+  </SessionSurface>;
+  ```
+
+  Annotations are opt-in. Inside a `ChatAnnotationsProvider`, add `<TranscriptAnnotations />` to the children and pass `annotations={<ComposerAnnotations />}` to `SessionComposer`.
+
+### Patch Changes
+
+- Fixed **Add to dataset** in the trace drawer saving an empty item when clicked before the trace loaded. The button now waits for the trace, like **Score trace**. ([#31385](https://github.com/mastra-ai/mastra/pull/31385))
+
+- Fixed two dashboard rendering issues with trace and span data. ([#31517](https://github.com/mastra-ai/mastra/pull/31517))
+
+  **Average, rate and percentile lines no longer drop to 0 where nothing happened.** A time bucket with no spans used to read 0 for every measure, so a P95 latency line fell to 0ms wherever an agent had no runs. Counts, sums and distinct counts still read 0 there; averages, rates and percentiles now leave the bucket without a value.
+
+  **Multi-view table, KPI and score cards no longer show a blank gap under their tabs.** When such a card sat beside a taller card in its row, the view tabs stretched to fill the spare height. The spare height now falls below the card's body.
+
+- Loading placeholders in the Factory board, sidebar, session transcript, settings and Knowledge components now match the size and layout of the content they stand in for, so less of the page moves when the data arrives. ([#31561](https://github.com/mastra-ai/mastra/pull/31561))
+
+  `SettingsSkeleton` takes an optional `placeholder` that it repeats for each row, so a section can show rows shaped like its real ones:
+
+  ```tsx
+  <SettingsSkeleton
+    label="Loading versions"
+    placeholder={<SettingsItem title={<SkeletonText line="text-label" className="w-40" />} />}
+  />
+  ```
+
+- Added MCP Server to the Primitive type filter on the Traces, Logs and Metrics pages. ([#31460](https://github.com/mastra-ai/mastra/pull/31460))
+
+- Fixed dashboard chart series over grouped Traces and Spans queries. A series now reads only the groups it picks (or every group but those it leaves out), named like metrics series: the query's `groupBy` values joined by `|`, with `''` for a missing value. Before, every group's rows were added into one line whatever the series picked. ([#31490](https://github.com/mastra-ai/mastra/pull/31490))
+
+  Charts also now report a series that adds up every group of a measure that can't be added up (averages, percentiles, minimums, maximums, error rates, distinct counts), as they already did for metrics; pick one group instead.
+
+- Fixed dashboard charts on Traces and Spans failing to load over windows longer than about four days. A bucketed trace or span query with no limit of its own now asks for as many groups as fit the server's 10 000-row cap (an hourly week keeps 59 groups instead of failing), and still uses the server's default of 100 where that fits. Queries that set their own limit are sent unchanged. ([#31479](https://github.com/mastra-ai/mastra/pull/31479))
+
+- Updated dependencies [[`0aec008`](https://github.com/mastra-ai/mastra/commit/0aec008954c873153e6037f1d11b26d1a3156d87), [`bd6e62f`](https://github.com/mastra-ai/mastra/commit/bd6e62fe098784b149d7d04948bc66ca68108d0b), [`dc78e49`](https://github.com/mastra-ai/mastra/commit/dc78e49845d7e5bfc2aa826b24e9a104f9428c33), [`9a6be2d`](https://github.com/mastra-ai/mastra/commit/9a6be2d940906b37b573bbf14fdd6ee7633e4c5e), [`7e1eab0`](https://github.com/mastra-ai/mastra/commit/7e1eab088a61f88cd7875bf50118ff3223b5efd7), [`c2b28d4`](https://github.com/mastra-ai/mastra/commit/c2b28d49a7ba6e0339b694e22607869f75b1dd04), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`4fb02e4`](https://github.com/mastra-ai/mastra/commit/4fb02e4f6205d7ee6f1335279ac09841d2482d13), [`d6f54c1`](https://github.com/mastra-ai/mastra/commit/d6f54c1a148edc2d605b3a4c9194d30a85929320), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`d24e94e`](https://github.com/mastra-ai/mastra/commit/d24e94e13bce7ec2b69f2e3d070a7daa8bf86ec7), [`dd23914`](https://github.com/mastra-ai/mastra/commit/dd239141c545248a4581981256d6a01d81022a72), [`2fa9b3e`](https://github.com/mastra-ai/mastra/commit/2fa9b3e0396ccadc359eb562c32588d7dfad88b4), [`d24e94e`](https://github.com/mastra-ai/mastra/commit/d24e94e13bce7ec2b69f2e3d070a7daa8bf86ec7), [`8d97b8e`](https://github.com/mastra-ai/mastra/commit/8d97b8e1144ecd3ede78bb81b9285e01ee8ca0d7), [`b15af8b`](https://github.com/mastra-ai/mastra/commit/b15af8be275465422d016ebba2882ee5252a69e2), [`ab3f19d`](https://github.com/mastra-ai/mastra/commit/ab3f19dad1e65ad176c97e71ffacad5d5b5fd773), [`17cfd26`](https://github.com/mastra-ai/mastra/commit/17cfd2613995be04e9f3ab8a1b91d4d0a26ae800), [`04b03dd`](https://github.com/mastra-ai/mastra/commit/04b03dd6a50a60cc900f255485f8993ade206a35), [`2d35c78`](https://github.com/mastra-ai/mastra/commit/2d35c78da97db7d3ce5570882cac441a51f4386a), [`ab30ac2`](https://github.com/mastra-ai/mastra/commit/ab30ac2b5ff3bbd6c00bd1623bac1c2d517bbcd1), [`b6df61e`](https://github.com/mastra-ai/mastra/commit/b6df61eec51f6352696c7eca45beadf00f794230), [`0e27198`](https://github.com/mastra-ai/mastra/commit/0e27198791549ae6a4d4e64e24ba8c2b56afde46), [`ad02b1c`](https://github.com/mastra-ai/mastra/commit/ad02b1c61743b71d32728947a2d7c0ab1700d1b5), [`127897c`](https://github.com/mastra-ai/mastra/commit/127897c8573c62cdedad921b4ad33138b25f181c), [`da66164`](https://github.com/mastra-ai/mastra/commit/da66164f2827ee6cee59d1691a2c78e58601cf2f), [`3a325bb`](https://github.com/mastra-ai/mastra/commit/3a325bb29be1bf6f64dd06b3c129a64a2b706069), [`7a3b196`](https://github.com/mastra-ai/mastra/commit/7a3b1968272b9689cb2c760efed87d53cba39259), [`178e12f`](https://github.com/mastra-ai/mastra/commit/178e12fbeabbe096418e63a9eab4a1153cc61d89), [`9de2483`](https://github.com/mastra-ai/mastra/commit/9de24839be8a44477b56c61a9878282781b12c84), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`9100eb8`](https://github.com/mastra-ai/mastra/commit/9100eb8a78c79046d0001541734fc769254f7119), [`3f526af`](https://github.com/mastra-ai/mastra/commit/3f526aff4a2d59f1dc4bb778e7181cdedd954ec0), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`f7471e5`](https://github.com/mastra-ai/mastra/commit/f7471e5a0bcaf260b66476a4bb9a01be71b03738), [`4af262e`](https://github.com/mastra-ai/mastra/commit/4af262e9c0c47e414cfe0cbc9e0c61275a7441bc), [`d66b3f1`](https://github.com/mastra-ai/mastra/commit/d66b3f151be25128500d1d1acd1d9701b191b623)]:
+  - @mastra/core@1.87.0-alpha.0
+  - @mastra/client-js@1.62.1-alpha.0
+  - @mastra/react@1.17.0-alpha.0
+  - @mastra/ai-sdk@1.12.2-alpha.0
+
+## 71.0.0
+
+### Minor Changes
+
+- `TabList` takes `overflow="menu"`: tabs that don't fit fold into a "+N" menu after the last one that does, with the open tab always in the row. It was only available on contained tabs; the default still scrolls. ([#30833](https://github.com/mastra-ai/mastra/pull/30833))
+
+  ```tsx
+  <Tabs defaultTab="agents">
+    <TabList variant="pill" size="sm" overflow="menu">
+      <Tab value="agents">Agents</Tab>
+      <Tab value="tools">Tools</Tab>
+    </TabList>
+  </Tabs>
+  ```
+
+  Dashboard tables with several views, such as the Metrics page's Breakdown, now list them as pill tabs under the title ("Agents", "Tools", …) instead of a dropdown in the title: every view that fits is one click away, the rest are in the "+N" menu, and switching is instant. The standalone `BreakdownCard` keeps its title menu.
+
+- Reworked the neutral colors in both themes. Supporting text is easier to read, and cards, menus and dialogs share one fill. Fields are the card color on the page and a light tint inside cards and dialogs. ([#31178](https://github.com/mastra-ai/mastra/pull/31178))
+
+  Added color roles, so a class says what it paints:
+
+  - `text-subtle-foreground` for counts, timestamps and hints. `text-placeholder` is now only for input placeholders and disabled labels.
+  - `bg-nested` for a box inside a card, `bg-row` for table rows, `border-separator` for lines between rows.
+  - `text-icon` and `text-muted-icon` for the icon beside a label.
+
+  ```tsx
+  // Before
+  <div className="rounded-lg border border-border bg-background">…</div>
+  <span className="text-placeholder">12 runs</span>
+
+  // After
+  <div className="rounded-lg bg-nested">…</div>
+  <span className="text-subtle-foreground">12 runs</span>
+  ```
+
+  Removed the `--elevation-lip`, `--inset-highlight` and `--field-rim-on-surface` variables.
+
+- Added a `fill` prop to `BrandLoader` that centers it in a page that hasn't shown yet. `fill="screen"` covers the window. ([#31225](https://github.com/mastra-ai/mastra/pull/31225))
+
+  ```tsx
+  // Before
+  <div className="flex h-full items-center justify-center">
+    <BrandLoader />
+  </div>
+
+  // After
+  <BrandLoader fill />
+  ```
+
+  Directly inside `PageLayout` it centers on the whole page, where the route's loader sits, so one follows the other without a jump.
+
+- Added `LogView`, a shared log viewer for plain log lines such as sandbox and deploy output. It is built from parts, so a page keeps only what it needs and fetches its own data. ([#31332](https://github.com/mastra-ai/mastra/pull/31332))
+
+  ```tsx
+  <LogView>
+    <LogView.Header>
+      <LogView.Title />
+      <LogView.LevelToggles levels={levels} value={shown} onValueChange={setShown} />
+      <LogView.Filters logs={logs} value={filters} onValueChange={setFilters} fieldChips={false} />
+      <LogView.Refresh onRefresh={refetch} refreshing={isFetching} />
+    </LogView.Header>
+    <LogView.List
+      logs={lines}
+      logIdMap={logIdMap}
+      order="oldest-first"
+      wrap={false}
+      hasNextPage={hasNextPage}
+      onFetchNextPage={fetchNextPage}
+      onLogClick={openLog}
+    />
+  </LogView>
+  ```
+
+  `LogView.List` shows time, level and message with a level bar and a red tint on errors. JSON messages show as fields and stack traces collapse to three lines. `order` is `oldest-first` (terminal) or `newest-first` (audit log), older logs load when that end scrolls into view, `wrap={false}` keeps each line on one row and scrolls sideways, and leaving out `onLogClick` makes lines read-only. `LogView.Filters` offers search and chips for any log field; turn either off with `search={false}` or `fieldChips={false}`, or leave the part out. `filterLogsByFields` and `logViewSearchText` apply the chips.
+
+  `LogView.List` is built on the new `LogStream` component (`@mastra/playground-ui/components/LogStream`): an outlined, sunken log list with 24px rows, a Time, Level and Message header, a level bar and error tint per line, and clickable or read-only rows. Use it directly for a custom log list. `LogDataPanel` now groups a log into Details, Message and Fields sections and pretty-prints JSON and nested metadata.
+
+- Added `CopyField` (`@mastra/playground-ui/components/CopyField`) for read-only values people copy, such as IDs, keys and URLs. It has the field look with an inset copy button, and long values are cut in the middle instead of clipped. The Copy button copies the whole value, and so does copying a selection inside a shortened value. ([#30510](https://github.com/mastra-ai/mastra/pull/30510))
+
+  `CopyInput` is deprecated and now renders a `CopyField`, which takes only `value`, `label` and `className`: drop `disabled` and other input props, and switch the import.
+
+  ```tsx
+  <SettingsItem title="Organization ID" description="Useful when contacting support.">
+    <CopyField value={organization.id} label="organization ID" />
+  </SettingsItem>
+  ```
+
+  ```tsx
+  // Before
+  const before = <CopyInput value={id} label="project ID" disabled={!canView} />;
+  // After: there's no disabled state, so render the field only when the value can be copied
+  const after = canView ? <CopyField value={id} label="project ID" /> : null;
+  ```
+
+- Dashboard chart widgets with several views, such as Latency, Agent runs and Token usage on the Metrics page, now list them as pill tabs under the title instead of a dropdown in the title, matching the Breakdown table. Tabs sit on the left of the toolbar with the legend on the right; views that don't fit fold into a "+N" menu. Tab names drop the words views share, so "Agent latency", "Workflow latency" and "Tool latency" read "Agent", "Workflow" and "Tool". Multi-view widgets can now be renamed from their title. Widgets with an expand link keep a single title and no tabs. Custom widget kinds built on `useViewMenu` get the tabs through `heading.toolbar`. ([#31181](https://github.com/mastra-ai/mastra/pull/31181))
+
+- Added four `EmptyStateArt` drawings: `filesystems` (a folder tray), `sandboxes` (a sandbox with a sandcastle), `vault` (an access vault wired to services), and `secrets` (a cryptex). `connect` is now a switchboard where accounts plug into an agent, `alerts` is a phone that gets a notification, and the `models` cartridges light up in each provider's color on hover. Every drawing now stands on a soft hatched shadow instead of a base plate, and all drawings render at the same visual size. ([#30861](https://github.com/mastra-ai/mastra/pull/30861))
+
+  ```tsx
+  <EmptyState layout="split" iconSlot={<EmptyStateArt name="sandboxes" />} titleSlot="Give your agents a sandbox" />
+  ```
+
+- Simplified page frames to one component, `PageLayout`, with a required `variant` that says what the page is for. Each variant takes only the props that make sense for it, so a page can no longer pick its own width, gutter or scroll mode, and a form can no longer show breadcrumbs next to its back link. ([#30956](https://github.com/mastra-ai/mastra/pull/30956))
+
+  - `variant="page"`: lists, dashboards, detail pages and explorers. The full width with the standard gutter, up to 1536px on very wide screens. Takes `breadcrumbs`, `headerActions`, `actionRow` and `header`. Add `body="fixed"` when the body is panels, an editor, a graph, a board or a chat that scroll on their own: it takes the remaining height edge to edge, as `variant="fit"` did.
+  - `variant="settings"`: settings pages. A centered 640px column of `SettingsGroup`s under the title. Takes `breadcrumbs`, `headerActions`, `title`, `titleAccessory`, `action` and `header`.
+  - `variant="form"`: create and edit forms. A centered 640px column under the title, with an optional back link above it and no breadcrumb bar. Takes `backHref`, `backLabel`, `title`, `isLoading`, `LinkComponent` and `aside`, for a live preview beside the form when the column is wide enough.
+
+  What goes inside the frame (`PageHeader`, `SettingsGroup`, `EmptyState`, `DashboardGrid`, panels) is unchanged.
+
+  **Migrating**
+
+  The old `container`, `fit` and `narrow` variants and the `mask` prop are gone, and `FormLayout` and `SettingsLayout` are no longer exported. Use the matching variant instead:
+
+  ```tsx
+  // Before
+  <PageLayout breadcrumbs={crumbs}>{list}</PageLayout>
+  <PageLayout variant="fit" breadcrumbs={crumbs}>
+    <AgentPanels />
+  </PageLayout>
+  <PageLayout breadcrumbs={crumbs}>
+    <SettingsLayout title="Project settings">{sections}</SettingsLayout>
+  </PageLayout>
+  <FormLayout backHref="/alerts" backLabel="Alerts" title="New alert">
+    {sections}
+  </FormLayout>
+
+  // After
+  <PageLayout variant="page" breadcrumbs={crumbs}>{list}</PageLayout>
+  <PageLayout variant="page" body="fixed" breadcrumbs={crumbs}>
+    <AgentPanels />
+  </PageLayout>
+  <PageLayout variant="settings" breadcrumbs={crumbs} title="Project settings">
+    {sections}
+  </PageLayout>
+  <PageLayout variant="form" backHref="/alerts" backLabel="Alerts" title="New alert">
+    {sections}
+  </PageLayout>
+  ```
+
+  Pages that used `variant="narrow"` move to `variant="settings"` or `variant="form"` when that is what they are, and to `variant="page"` otherwise.
+
+  **Lint**
+
+  Added the `playground-ui/no-page-width` rule and a `pageRules` preset. Turn it on for page files so a page can't center a `max-w-*` column of its own:
+
+  ```ts
+  overrides: [{ files: ['src/pages/**/*.tsx'], rules: pageRules }];
+  ```
+
+  Added `playground-ui/page-layout-props` to the `recommended` preset. It flags a `PageLayout` with no `variant`, the removed `container`, `fit` and `narrow` variants, the `mask` prop, and props a variant does not take (breadcrumbs on a form, `body` on a form or settings page). Each message says which variant or prop to use instead.
+
+- The scroll-to-latest button is a round 32px control with a muted arrow, lifted by soft shadows instead of a border, matching the composer. `MessageScrollerButton` / `ChatShell.ScrollButton` take a `busy` prop: while a reply is still streaming in below, the arrow gives way to a small stroke drawn as if by a pen, written in and chased off in a loop, in the same spot. ([#31088](https://github.com/mastra-ai/mastra/pull/31088))
+
+  ```tsx
+  <ChatShell.ScrollButton busy={isRunning} />
+  ```
+
+- Added a `loading` prop to Button, `Notice.Button` and `AlertDialog.Action`. The loader takes the place of the button's icon, or goes on the left when there is none. The label, colors and focus stay, and clicks do nothing until the action is done. `DialogAction` is loading on its own while its Dialog is `pending`. ([#31240](https://github.com/mastra-ai/mastra/pull/31240))
+
+  ```tsx
+  // Before
+  <Button disabled={create.isPending}>
+    {create.isPending ? <Spinner /> : <IconPlusMedium />}
+    Create project
+  </Button>
+
+  // After
+  <Button icon={<IconPlusMedium />} loading={create.isPending}>
+    Create project
+  </Button>
+  ```
+
+  Fixed a Spinner inside a button or link showing in the page's text color instead of the button's, which made it nearly invisible on a primary button.
+
+- Pages share one spacing rhythm. `PageLayout` puts 16px under the page header and 48px at the end of every scrolling page. Settings and form pages keep 24px above the title and 32px under it, and space their sections 24px apart (was 28px). ([#31190](https://github.com/mastra-ai/mastra/pull/31190))
+
+  Text sits on whole-pixel lines on the 4px grid: 12px roles (`caption`, `eyebrow`, `column`) use a 16px line, 13px roles (`label`, `body-sm`, `card-title`) and 14px roles (`body`, `subheading`) a 20px line, `title` a 24px line, `display` a 28px line, and `display-lg` a 36px line.
+
+  Added the `playground-ui/no-page-spacing` lint rule to the `recommended` preset. It flags margins and padding on the elements a page hands to `PageLayout`, and section gaps other than 24px, so pages stop setting a spacing rhythm of their own:
+
+  ```tsx
+  // Before
+  <PageLayout variant="page" header={header}>
+    <div className="mt-6 flex flex-col gap-10 pb-16">{sections}</div>
+  </PageLayout>
+
+  // After
+  <PageLayout variant="page" header={header}>
+    <div className="flex flex-col gap-6">{sections}</div>
+  </PageLayout>
+  ```
+
+- Added `AgentAvatarUpload` and `downscaleImageToDataUrl` under `@mastra/playground-ui/domains/agent-avatar`, so hosts other than Studio can let users pick an agent avatar. The image is downscaled in the browser and returned as a data URL. ([#31133](https://github.com/mastra-ai/mastra/pull/31133))
+
+  ```tsx
+  import { AgentAvatarUpload } from '@mastra/playground-ui/domains/agent-avatar';
+
+  <AgentAvatarUpload name={name} avatarUrl={avatarUrl} onChange={dataUrl => setAvatarUrl(dataUrl)} />;
+  ```
+
+- Added `RepositoryList`, `CommittedInput`, `SandboxSettings`, `SandboxEnvList` and `GitlabIcon` components for configuring sandbox environments (repositories, settings, environment variables) in any app. ([#31131](https://github.com/mastra-ai/mastra/pull/31131))
+
+- Added the instruction block editor (`AgentCMSBlocks`, prompt block picker, saved-block references and `DisplayConditionsDialog`) under `@mastra/playground-ui/domains/instruction-blocks`, so apps other than Studio can let users compose agent instructions from text and saved prompt blocks. ([#31133](https://github.com/mastra-ai/mastra/pull/31133))
+
+  The editor loads and saves prompt blocks through the `@mastra/react` hooks, so render it inside `MastraReactProvider` and a React Query `QueryClientProvider`:
+
+  ```tsx
+  import { MastraReactProvider } from '@mastra/react';
+  import {
+    AgentCMSBlocks,
+    createInstructionBlock,
+    type InstructionBlock,
+  } from '@mastra/playground-ui/domains/instruction-blocks';
+
+  function InstructionsEditor() {
+    const [blocks, setBlocks] = useState<InstructionBlock[]>([createInstructionBlock('You are a helpful agent.')]);
+    return <AgentCMSBlocks items={blocks} onChange={setBlocks} />;
+  }
+
+  <MastraReactProvider baseUrl="https://my-mastra-server">
+    <InstructionsEditor />
+  </MastraReactProvider>;
+  ```
+
+- Added the prompt-block list and edit components (`PromptsList`, `PromptBlockEditMain`, `PromptBlockEditSidebar`, `usePromptBlockEditForm`, version combobox, delete action) under `@mastra/playground-ui/domains/prompt-blocks`, so other apps can host a Prompts library page. ([#31133](https://github.com/mastra-ai/mastra/pull/31133))
+
+  The components read and write prompt blocks through the `@mastra/react` hooks, so render them inside `MastraReactProvider` and a React Query `QueryClientProvider`:
+
+  ```tsx
+  import {
+    usePromptBlockVersions,
+    useStoredPromptBlock,
+    useStoredPromptBlocks,
+  } from '@mastra/react/hooks/prompt-blocks';
+  import { PromptsList, PromptBlockEditContent } from '@mastra/playground-ui/domains/prompt-blocks';
+
+  function PromptsPage() {
+    const { data, isLoading } = useStoredPromptBlocks({ page: 0, perPage: 20 });
+    return <PromptsList promptBlocks={data?.promptBlocks ?? []} isLoading={isLoading} />;
+  }
+
+  function PromptEditPage({ blockId }: { blockId: string }) {
+    const { data: block } = useStoredPromptBlock({ blockId, status: 'draft' });
+    const { data: versions } = usePromptBlockVersions({ blockId });
+    const latestVersionId = versions?.versions?.[0]?.id;
+    if (!block) return null;
+    return (
+      <PromptBlockEditContent
+        block={block}
+        blockId={blockId}
+        selectedVersionId={null}
+        hasDraft={Boolean(latestVersionId && latestVersionId !== block.activeVersionId)}
+        latestVersionId={latestVersionId}
+        activeVersionId={block.activeVersionId}
+        onClearVersion={() => {}}
+      />
+    );
+  }
+  ```
+
+- Added `CardIllustration`, a framed plate for a small drawing at the top of a card. It is the same plate the illustrated `InfoTooltip` panels use, and every plate in a set is the same size, so the drawings line up. The plate is hidden from screen readers, so the card's title and description name it. ([#30960](https://github.com/mastra-ai/mastra/pull/30960))
+
+  ```tsx
+  <CardLink href="/alerts/new?template=budget" className="block h-full">
+    <CardContent className="flex flex-col gap-3">
+      <CardIllustration>
+        <BudgetDrawing />
+      </CardIllustration>
+      <CardTitle>Daily cost budget</CardTitle>
+    </CardContent>
+  </CardLink>
+  ```
+
+  Tag the part of a drawing that matters with `data-emphasis="grow-x"` (a horizontal bar gets longer), `"grow-y"` (a vertical bar gets taller), or `"pop"` (an item grows in place). When the card is hovered or focused, that part moves, the same way on every card (no motion with reduced motion, on touch screens, or on cards that can't be clicked). Paint it with `bg-(--illustration-accent)`, and pick its color with `tone` on `CardIllustration`: `destructive` (default), `warning`, `info`, or `success`.
+
+  Interactive cards also mark `aria-current="true"` by lighting their rim in the focus color, so the card for the page or item already open stays visible in a set.
+
+- Added `MarkdownEditor`, a markdown field that reads like the rendered page. Headings, bold, links, lists and quotes show formatted, and their markdown appears only on the line or span the caret is in. The value you get back is exactly the markdown that was typed, never rewritten. ([#30893](https://github.com/mastra-ai/mastra/pull/30893))
+
+  - Select text to bold, italicize, format as code or link it, from a floating toolbar or with ⌘B, ⌘I, ⌘E and ⌘K (Ctrl on Windows and Linux).
+  - Type `/` at the start of a line to turn it into a heading, list, quote, code block or divider.
+  - Paste a URL over selected text to link it.
+
+  ```tsx
+  import { MarkdownEditor } from '@mastra/playground-ui/components/MarkdownEditor';
+
+  <MarkdownEditor aria-label="Instructions" value={instructions} onChange={setInstructions} variant="inline" />;
+  ```
+
+- Hosts other than Studio can now build an agent page from the same parts Studio uses: ([#31002](https://github.com/mastra-ai/mastra/pull/31002))
+
+  - Agent list and page: `AgentPage`, `AgentCombobox` and `AgentPageTabs`.
+  - Threads panel: `ThreadsPanelProvider` and `useThreadsPanel`.
+  - The agent thread page and chat integration.
+  - The memory sidebar (Observational Memory, memory details, thread cloning).
+  - The Config panel (memory settings, metadata badges, workspace tools).
+  - The skill create dialog.
+
+  Two options let a host fit the page to its own layout:
+
+  ```tsx
+  // Put your own close or collapse control in the Config panel header
+  <AgentConfigSurface actions={<Button onClick={close}>Close</Button>}>{children}</AgentConfigSurface>
+
+  // Hide the memory capability icons in the thread sidebar (shown by default)
+  <AgentThreadPage {...pageProps} sidebarExtensions={{ showConfigBadges: false }} />
+  ```
+
+  To clear saved drafts after a user signs out, await `clearDraftsOnLogout` with the API and user scope:
+
+  ```ts
+  import { clearDraftsOnLogout } from '@mastra/playground-ui/domains/agents/chat';
+
+  await clearDraftsOnLogout(JSON.stringify([client.options.baseUrl, client.options.apiPrefix, userId]));
+  ```
+
+- Share dataset edit, duplicate, schema and version-compare views from `@mastra/playground-ui/domains/datasets` (`EditDatasetForm`, `DuplicateDatasetDialog`, `DatasetSchemaDialog`, `DatasetCompareVersionToolbar`, `DatasetCompareVersionsList`, `ScorerSelector`), so apps other than Studio can render them. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Shared the dataset detail views (items list, item panel, add/import/export dialogs, version history) and experiment comparison components from `@mastra/playground-ui`, so apps other than Studio can render a dataset's items. These components take URL state (`searchParams`, `setSearchParams`, `currentItemId`) as props and navigate through the app's `paths.datasetLink`/`paths.datasetItemLink`. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Added `DatasetPage` to `@mastra/playground-ui/domains/datasets`: the full dataset detail page (dataset and version switcher crumbs, Schema and Edit/Duplicate/Delete actions, items list, dialogs). Studio now renders it, so other apps get the same page. `DatasetCombobox` and `DatasetVersions` also moved to playground-ui. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Share the dataset edit page, version compare pages and item side panel from `@mastra/playground-ui/domains/datasets`, so every app shows the same dataset screens. Item and version links now use the app's `paths.datasetItemLink` instead of hardcoded `/datasets` URLs. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Exported the datasets list building blocks from `@mastra/playground-ui/domains/datasets` (`DatasetsList`, `DatasetsToolbar`, `DatasetsFilterBar`, `CreateDatasetDialog`, `NoDatasetsInfo`, `DatasetsListSkeleton`, target filter helpers) and `ComputedTag` from `@mastra/playground-ui/domains/observability`, so apps other than Studio can render the datasets list. `CreateDatasetDialog` now opens the new dataset through the app's `paths.datasetLink`. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Studio's experiments UI now ships from `@mastra/playground-ui/domains/experiments`, so another app can render its own experiments list, experiment page and comparison. No part fetches: experiments, results, scores and usage come in as props typed with the `@mastra/client-js` and `@mastra/react` response types, and actions (delete, rename, request review, add a tag, open an item) go out through callbacks. The parts render without a Mastra client, React Query or a router; links use `useLinkComponent()` paths (`experimentLink`, `experimentItemLink`, `datasetLink`, `traceLink`). ([#31119](https://github.com/mastra-ai/mastra/pull/31119))
+
+  Call the `@mastra/react` hooks yourself and pass the data down. An action you leave out hides its control: without `onDeleteExperiment` the list has no delete buttons, without `onRename` the header has no rename item, and without a `tracePanel` slot nothing links to a trace.
+
+  ```tsx
+  import {
+    ExperimentItemPanel,
+    ExperimentItemPanelProvider,
+    ExperimentKpis,
+    ExperimentResultsSection,
+    ExperimentsList,
+    useResultsSelection,
+  } from '@mastra/playground-ui/domains/experiments';
+
+  <ExperimentsList
+    experiments={experiments}
+    isLoading={isLoading}
+    onDeleteExperiment={id => deleteExperiment.mutateAsync(id)}
+  />;
+
+  const selection = useResultsSelection(results);
+
+  <ExperimentItemPanelProvider
+    experimentId={experiment.id}
+    datasetId={experiment.datasetId}
+    results={results}
+    isLoadingResults={isLoading}
+    currentItemId={itemId}
+    onOpenItem={openItem}
+    onClose={closeItem}
+  >
+    <ExperimentKpis experiment={experiment} scoresByItemId={scores} usage={usage?.summary} />
+    <ExperimentResultsSection
+      results={results}
+      isLoading={isLoading}
+      scoresByItemId={scores}
+      selectedIds={selection.selectedIds}
+      onToggleSelect={selection.toggleSelect}
+      onToggleSelectAll={selection.toggleSelectAll}
+    />
+    <ExperimentItemPanel
+      scoresByItemId={scores}
+      onFlagForReview={resultId => flagForReview(resultId)}
+      tracePanel={state => (
+        <MyTracePanel traceId={state.featuredTraceId} onClose={() => state.setFeaturedTraceId(undefined)} />
+      )}
+    />
+  </ExperimentItemPanelProvider>;
+  ```
+
+  **Added**
+
+  - Experiments list: `ExperimentsList`, `ExperimentRowCells`, `ExperimentsToolbar`, `ExperimentsFilterBar`, `ExperimentsBulkActions`, `ExperimentsComparableLegend`, `DeleteExperimentsButton`, `DeleteExperimentDialog`, `NoExperimentsInfo` and the name labels. Target names resolve through an optional `targetRegistries` prop and fall back to the target id. The toolbar and filter bar take their `Target type` / `Target` fields as a `targetFields` prop: build them with `useTargetFilterFields(targetType)` from `@mastra/playground-ui/domains/datasets`, or pass `[]` to hide the target filter.
+  - Experiment page: `ExperimentPageLayout` (breadcrumbs and the actions menu over the page body) and `ExperimentBreadcrumbs` ("Experiments / name", with the run status and item count), `ExperimentHeaderActions` (with a `rerunSlot`), `RenameExperimentDialog`, `ExperimentKpis`, `ExperimentRunProgress`, `ExperimentResultsSection`, `ExperimentResultsList`, `ExperimentResultsBulkActions`, `ExperimentResultsTagPicker`, `ExperimentItemPanelProvider` (router-agnostic: the open item and its open/close callbacks come in as props), `ExperimentItemPanel`, `ExperimentResultDetail`, `ExperimentResultPanel`, `ExperimentScorePanel`, `ToolMockReportSection`, and the `useResultsSelection`, `useExperimentResultDetailState` and `useNow` hooks.
+  - Comparison: `ExperimentsComparison` with `itemPanel` and `tracePanel` slots, `ComparisonSideTitle`, `ComparisonSideSummary`, `CompareMetricsMenu`, `ComparisonItemPanel`, `ComparisonSideCell` and `buildComparisonRows`.
+  - Helpers: `getExperimentDisplayName`, the result output helpers and the target name helpers.
+
+- Studio's agent chat now draws interfaces that agents compose with `studioCatalog` from `@mastra/json-render/studio`. Users can fill in and submit them; the values they enter are sent back to the agent with their next message. Interfaces are read-only while the reply streams and in read-only views. ([#31016](https://github.com/mastra-ai/mastra/pull/31016))
+
+- The trace side panel and the thread side panel are now compound components. You build them from parts, give each part the data you loaded yourself, and decide what goes where. An app with its own transport (for example an MCP server app) can rebuild them, leave parts out, swap one part for its own, or add its own elements. No part fetches, except the `Live*` parts Studio composes them with (see `Added`): the spans, the open span, the full trace, scorers, scores, feedback and the thread's turns come in as props typed with the `@mastra/client-js` response types, and actions go out through callbacks. ([#30804](https://github.com/mastra-ai/mastra/pull/30804))
+
+  Every part except those `Live*` ones renders with no provider at all (no Mastra client, no React Query, no Studio router), so the panels work the same inside an app that has none of them. The turn messages and a span's tool calls are drawn from what the trace recorded: a sub-agent's answer comes from its call's output, a workflow's from its input and result.
+
+  Layout parts take named slots (`header`, `body`, `side`, `main`, `span`, `messages`, `feedback`…), so a slot you leave empty renders nothing, and an element you pass renders exactly there.
+
+  ```tsx
+  import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
+
+  <TracePanel
+    traceId={trace.traceId}
+    spans={trace.spans}
+    selectedSpanId={spanId}
+    onSpanSelect={setSpanId}
+    onClose={close}
+  >
+    <TracePanel.Frame
+      variant="inline"
+      header={
+        <TracePanel.Header
+          title={<TracePanel.TraceId />}
+          actions={<TracePanel.DownloadButton onDownload={downloadTrace} />}
+        />
+      }
+      body={
+        <TracePanel.Body
+          side={<TracePanel.Side feedback={<MyFeedback traceId={trace.traceId} />} />}
+          main={<TracePanel.Main spans={<TracePanel.Spans traceSpans={trace.spans} />} />}
+          span={<TracePanel.SpanDetail span={selectedSpan} traceSpans={trace.spans} />}
+        />
+      }
+    />
+  </TracePanel>;
+  ```
+
+  ```tsx
+  import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+
+  <ThreadTrace traceIds={ids} spanDetail={<ThreadTrace.SpanDetail span={selectedSpan} />}>
+    {turns.map((turn, index) => (
+      <ThreadTrace.Row
+        key={turn.traceId}
+        traceId={turn.traceId}
+        label={`Turn ${index + 1}`}
+        messages={<ThreadTrace.TurnMessages spans={turn.spans} />}
+        scores={<MyScores traceId={turn.traceId} />}
+        spans={<ThreadTrace.Spans spans={turn.spans} />}
+      />
+    ))}
+  </ThreadTrace>;
+  ```
+
+  **Added**
+
+  - `TracePanel`, a state-only root. `TracePanel.Frame` (drawer or inline) takes `banner`, `header`, `summary`, `body` and `dialogs`. `TracePanel.Header` takes `navigation`, `title` and `actions`; `TracePanel.Summary` takes `entity`, `status` and `stats`; `TracePanel.Body` takes `side`, `main` and `span`; `TracePanel.Side` takes `messages`, `feedback`, `scores` (one tab per filled view) and `actions`; `TracePanel.Main` takes `toolbar`, `notices` and `spans`. Leaf parts cover the navigation, trace id, score, download, dataset, open page and close buttons, the search, the tree/timeline switch, the spans (with `leading` and `renderRowTrailing` for your own cells) and the open span.
+  - `SpanDataPanel`, the span detail as parts: `header`, `details`, `input`, `output` and `feedback` slots on the root, with `Header`, `Identity`, `ShowTraceButton`, `Navigation`, `CloseButton`, `Details`, `Input` and `Output` parts. A tab slot you leave empty drops that tab. `SpanDataPanelView` stays as the ready-made composition with every tab.
+  - `ThreadTrace`: the root takes a `spanDetail` slot and a controlled `selectedSpan`; `ThreadTrace.Row` takes `label`, `link`, `messages`, `feedback`, `scores`, `spans` and `detailsHeader`, plus a controlled `tab`. Parts: `TurnMessages`, `TraceLink`, `Spans`, `SpanDetail`, `Loading`, `Empty` and `Error`.
+  - `TraceThreadPanelView`, `TraceScoresListView` and `TraceScoresTabView`, and `FeedbackThread` is exported with its props.
+  - `useThreadTraceSpans` and `useTraceSearchResult` data hooks.
+  - `RecordedToolCard`, which draws a tool call read back from a record without any request or provider. The parts that draw tool calls (`TracePanel.Messages`, `ThreadTrace.TurnMessages`, `SpanDataPanel.Output`, `SpanDataPanelView`, `SpanDetailsView`) use it by default and take `renderToolCall` to draw richer cards, and `mcpAppTools` to tell MCP app calls apart. `useLiveToolCalls()` returns both for the chat's live cards (workflow graph, MCP app UI), as Studio uses them:
+
+  ```tsx
+  <TracePanel.Messages spans={trace.spans} {...useLiveToolCalls()} />
+  ```
+
+  - `navigation` on `TracePanel`, `ThreadTrace` and `SpanDataPanel` (and on `SpanDataPanelView`, `SpanDetailsView` and `TraceThreadItemView`): where the panels open things, as your callbacks. Every link of the panels (the entity, the trace page, each turn's trace, the tools a span offered, the agents and workflows it delegated to, workspaces and Knowledge pages in the turn) becomes a button that calls one of them, and text when you give none. No href, no link component, no `LinkComponentProvider`. `useStudioTraceNavigation()` builds it from Studio's router.
+
+  ```tsx
+  <TracePanel
+    traceId={trace.traceId}
+    spans={trace.spans}
+    onClose={close}
+    navigation={{
+      onOpenTrace: traceId => host.openLink(`${studioUrl}/traces/${traceId}`),
+      onOpenAgent: agentId => host.openLink(`${studioUrl}/agents/${agentId}`),
+    }}
+  >
+    …
+  </TracePanel>
+  ```
+
+  - `DataKeysAndValues.ValueButton`: a value drawn like `ValueLink` that acts through `onClick`.
+  - `SpanDataPanelView`, `TracePanel.SpanDetail` and `ThreadTrace.SpanDetail` take `input` and `output` to replace those tabs. Studio's own parts load what a view draws only once it shows: `LiveSpanInput` (the tool registry, for a span that offered tools), `LiveSpanOutput` (the trace's spans and the live tool cards, for a span that called tools), `LiveTraceMessages` and `LiveTurnMessages` (the MCP app tools, once messages show). `useLiveToolCalls({ enabled })` takes the same switch.
+
+  ```tsx
+  <TracePanel.SpanDetail span={selectedSpan} input={<LiveSpanInput />} output={<LiveSpanOutput />} />
+  ```
+
+  `TraceThreadPanel`, `ThreadViewByTrace`, `TraceScoresList` and `TraceScoresTab` keep their props.
+
+  **Changed**
+
+  `TraceSpanPanel` no longer renders the full-thread drawer. It hands the thread id to `onOpenFullThread`, and you render the thread wherever you want, or not at all. `isFullThreadOpen`, `onFullThreadOpenChange`, `withQueryTrace`, `withFeedback`, `feedbackOptions` and `onOpenScore` are gone from its props.
+
+  ```tsx
+  // Before
+  <TraceSpanPanel {...panelProps} isFullThreadOpen={open} onFullThreadOpenChange={setOpen} withQueryTrace withFeedback onOpenScore={openScore} />
+
+  // After
+  <TraceSpanPanel {...panelProps} onOpenFullThread={setThreadId} />
+  <TraceThreadPanel open={!!threadId} threadId={threadId ?? ''} onClose={() => setThreadId(undefined)} withQueryTrace withFeedback onOpenScore={openScore} />
+  ```
+
+  `MessageRow` no longer loads the MCP app tools itself: pass them in. It also takes `renderToolCard` to draw its tool calls with another card, and a read-only row no longer runs the live chat's tool call effects.
+
+  ```tsx
+  // Before
+  <MessageRow message={message} />;
+
+  // After
+  const { data: mcpAppTools } = useMcpAppTools({ queryOptions: { enabled: messages.length > 0 } });
+  <MessageRow message={message} mcpAppTools={mcpAppTools} />;
+  ```
+
+  Navigation in the panels goes through `navigation` instead of hrefs: `TracePanel.Entity`, `TracePanel.PageHeading` and `TracePanel.OpenPageButton` drop `entityHref`, `href` and `LinkComponent`, `ThreadTrace.TraceLink` drops `href`, and `TraceEntityMeta` / `TraceSummaryDescription` take `onOpenEntity` instead of `entityHref` and `LinkComponent`. Read back from a record, `WorkspaceLink` and `KnowledgePageLink` open through the record's navigation; `WorkspaceLink` takes `workspaceId` and `path` instead of an `href`.
+
+  ```tsx
+  // Before
+  <TracePanel.OpenPageButton href={`/traces/${traceId}`} LinkComponent={Link} />
+  <ThreadTrace.TraceLink href={`/traces/${traceId}`} />
+
+  // After
+  <TracePanel navigation={{ onOpenTrace: traceId => navigate(`/traces/${traceId}`) }} …>
+    <TracePanel.OpenPageButton />
+  </TracePanel>
+  ```
+
+  In Studio, those links are now buttons that navigate through the router: they go to the same pages, but a middle-click or Cmd/Ctrl-click no longer opens them in a new tab.
+
+  Without a `LinkComponentProvider`, links now render as plain anchors instead of nothing.
+
+  **Breaking:** `ThreadTrace` places its parts through slots instead of children. `ThreadTrace.List`, `ThreadTrace.Divider`, `ThreadTrace.RowBody`, `ThreadTrace.Messages`, `ThreadTrace.TabList`, `ThreadTrace.Tab`, `ThreadTrace.TabContent`, `ThreadTrace.Details`, `ThreadTrace.DetailsHeader`, `ThreadTrace.DetailsActions` and `ThreadTrace.SpanPanel` were removed, with their prop types (`ThreadTraceListProps`, `ThreadTraceDividerProps`, `ThreadTraceRowBodyProps`, `ThreadTraceMessagesProps`, `ThreadTraceTabListProps`, `ThreadTraceTabProps`, `ThreadTraceTabContentProps`, `ThreadTraceDetailsProps`, `ThreadTraceDetailsHeaderProps`, `ThreadTraceDetailsActionsProps` and `ThreadTraceSpanPanelProps`). Render the rows as the root's children and fill each `ThreadTrace.Row` slot (`label`, `link`, `messages`, `feedback`, `scores`, `spans`, `detailsHeader`); the row draws the divider, the tabs and the details card itself.
+
+  ```tsx
+  // Before
+  <ThreadTrace traceIds={ids}>
+    <ThreadTrace.List>
+      {ids.map((traceId, i) => (
+        <ThreadTrace.Row key={traceId} traceId={traceId}>
+          <ThreadTrace.Divider label={`Turn ${i + 1}`}>
+            <ThreadTrace.TabList>
+              <ThreadTrace.Tab value="messages">Messages</ThreadTrace.Tab>
+            </ThreadTrace.TabList>
+          </ThreadTrace.Divider>
+          <ThreadTrace.RowBody>
+            <ThreadTrace.Messages>
+              <ThreadTrace.TabContent value="messages">…</ThreadTrace.TabContent>
+            </ThreadTrace.Messages>
+            <ThreadTrace.Details>
+              <ThreadTrace.Spans />
+            </ThreadTrace.Details>
+          </ThreadTrace.RowBody>
+        </ThreadTrace.Row>
+      ))}
+    </ThreadTrace.List>
+    <ThreadTrace.SpanPanel />
+  </ThreadTrace>
+
+  // After
+  <ThreadTrace traceIds={ids} spanDetail={<ThreadTrace.SpanDetail span={selectedSpan} />}>
+    {turns.map((turn, i) => (
+      <ThreadTrace.Row
+        key={turn.traceId}
+        traceId={turn.traceId}
+        label={`Turn ${i + 1}`}
+        messages={<ThreadTrace.TurnMessages spans={turn.spans} />}
+        spans={<ThreadTrace.Spans spans={turn.spans} />}
+      />
+    ))}
+  </ThreadTrace>
+  ```
+
+  **Breaking:** `ThreadTrace.Spans` no longer loads the turn's spans: `spans` is required (and `isLoading` optional). `ThreadTrace.SpanPanel` no longer loads the open span either: pass the span you loaded to `ThreadTrace.SpanDetail` in the root's `spanDetail` slot, which shows beside the turns while a span is selected.
+
+  ```tsx
+  // Before
+  <ThreadTrace.Spans />
+  <ThreadTrace.SpanPanel />
+
+  // After
+  <ThreadTrace spanDetail={<ThreadTrace.SpanDetail span={selectedSpan} />} …>
+    <ThreadTrace.Row spans={<ThreadTrace.Spans spans={turn.spans} isLoading={turn.isLoading} />} … />
+  </ThreadTrace>
+  ```
+
+  `useTraceSearch` returns `payloadOnlyMatchIds` as a `ReadonlySet<string>` instead of a `Set<string>`: read it, copy it to change it.
+
+  These components used to load part of their data themselves; pass it in now:
+
+  - `SpanDataPanelView` and `SpanDetailsView`: pass `traceSpans` so tool calls show their results, and `registeredTools` so the tools a span offered open through `navigation.onOpenTool`.
+  - `SpanScoring`: takes `onTriggerScorer`, which starts the scorer and resolves once it started.
+  - `TraceThreadItemView`: takes the trace's `spans` instead of a `traceId`.
+
+  **Removed**
+
+  - `TraceDataPanelView`: compose `TracePanel` instead (it renders the same panel part by part).
+  - `TraceMessagesPanel`: use `TracePanel.Messages`.
+  - `TraceDataPanel`: compose `TracePanel.ScoreButton` in the header with `TracePanel.ScoreDialog` in the frame's `dialogs` slot.
+
+- The chat composer now stays one line until you use it, leaving more room for the conversation. Idle, it shows "+", the input, the model picker, voice and Send in a single row. Focusing the input or writing a draft (text, attachments or annotations) glides it open, giving the input its own row above the actions, and it glides back to one line when you leave it. "+" and Send stay on the same spot throughout, and the one-line composer is a full pill. ([#31088](https://github.com/mastra-ai/mastra/pull/31088))
+
+  - Wrap actions that should only show in the expanded composer, such as model settings, in `ComposerActionsDetail`.
+  - Mark text the one-line composer should drop on small screens with `data-composer-line-hidden`, such as the model name in the picker trigger. It grows back in when the composer opens and shrinks out in place when it closes.
+  - Icon buttons (`icon-sm`, `icon-md`, `icon-lg`) no longer shrink in a crowded row, and on a narrow screen `ComposerActionsEnd` truncates the model name instead of wrapping onto a second row.
+  - `ComposerStatus` now sits after `Composer` as a footer. Opening the composer never changes it. While nothing in it would be seen (screen-reader-only text doesn't count), it gives its row back, after a short pause so status that blinks out and back doesn't move the composer. Use `ComposerStatusStart` for session context and `ComposerStatusEnd` for runtime readings.
+  - The composer draws its edge and depth with shadow layers only, no border: a 1px rim and soft drops that brighten and lift on hover and focus, with a top-lit gradient on the rim and a faint top glow instead of an inner line, so it never shows a double edge. `ComposerRing` no longer follows the pointer; while `busy` faint mono threads of light wander its top edge around the centre, like a quiet loader, instead of a coloured arc spinning round it. Its `tone` prop is gone: the rim no longer takes a colour, so drop `tone` from `<ComposerRing>`. `ComposerToneLabel` keeps its tones.
+  - New `--ease-in-out-custom` motion token (`cubic-bezier(0.77, 0, 0.175, 1)`) for things that move or change shape on screen, such as the composer opening.
+
+  ```tsx
+  <Composer>
+    <ComposerRing>
+      <ComposerBox>
+        <ComposerInput placeholder="Ask anything" />
+        <ComposerActions>
+          <ComposerActionsStart>
+            <ComposerAttachMenu onFiles={addFiles} />
+          </ComposerActionsStart>
+          <ComposerActionsEnd>
+            <ModelPicker {...pickerProps} />
+            <ComposerActionsDetail>
+              <ModelSettingsButton />
+            </ComposerActionsDetail>
+            <SendButton />
+          </ComposerActionsEnd>
+        </ComposerActions>
+      </ComposerBox>
+    </ComposerRing>
+  </Composer>
+  <ComposerStatus>
+    <ComposerStatusStart>You're steering Sam's session</ComposerStatusStart>
+    <ComposerStatusEnd>42 tok/s</ComposerStatusEnd>
+  </ComposerStatus>
+  ```
+
+- The whole traces page, filters and histogram included, now renders from data you hand it. `TracesExplorer` and every part under it (`FilterBar`, `ColumnsMenu`, `Histogram`, `List`, `Body`, `Layout`, `Panel`) no longer fetch: they take records typed with the `@mastra/client-js` response types and report every action through a callback. An app with its own transport, for example an MCP server app, can now show the same page from its own queries, with no Mastra client, no React Query and no Studio router. ([#30935](https://github.com/mastra-ai/mastra/pull/30935))
+
+  Studio loads the same records through new data hooks, exported separately, so it shows the same page as before.
+
+  ```tsx
+  import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
+
+  <TracesExplorer
+    selection={selection}
+    filters={filters}
+    onChange={setState}
+    sort={sort}
+    onSortChange={setSort}
+    columns={columns}
+    onColumnsChange={setColumns}
+    capabilities={{ data: capabilitiesResponse, isLoading: false }}
+    traces={{ rows, isLoading, isFetching, isFetchingNextPage, hasNextPage, onLoadMore, onRetry }}
+    discovery={{ fields, canonicalFields, isLoading: false }}
+    metricsSupport={{ supported: true, isLoading: false }}
+  >
+    <TracesExplorer.Body
+      toolbar={<TracesExplorer.FilterBar suggestions={{ rootEntityNames, environments }} />}
+      chart={<TracesExplorer.Histogram data={{ timeRange, rows: counts, isLoading, isError, isUpdating }} />}
+    >
+      <TracesExplorer.List usage={usageByTraceId} />
+      <TracesExplorer.Panel
+        trace={openTrace}
+        navigation={{ onOpenAgent, onOpenTrace }}
+        onDownload={downloadTrace}
+        renderThread={({ open, threadId, onClose }) => <MyThread open={open} threadId={threadId} onClose={onClose} />}
+      />
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+  ```
+
+  **Added**
+
+  - Data contract types for the page: `TracesExplorerCapabilities`, `TracesExplorerTraces`, `TracesExplorerDiscovery`, `TracesExplorerFilterSuggestions`, `TracesExplorerHistogram`, `TracesExplorerUsage` and `TracesExplorerOpenTrace`.
+  - Studio data hooks that load those records through the Mastra client: `useTracesListQuery`, `useTracesDiscoveryQuery`, `useTracesFilterSuggestionsQuery`, `useTracesHistogramQuery`, `useTracesUsageQuery` and `useOpenTraceQuery`, exported from `domains/traces/hooks`.
+  - Helpers that build the same queries for any host: `buildTracesListQuery`, `buildTracesHistogramRequest`, `canShowTracesHistogram`, `resolveTracesSupport`, `resolveTracesSort` and `resolveTraceUsageColumns`.
+  - `TraceSpanPanelView`, the trace drawer drawn from the records you pass, with no fetching. `TraceSpanPanel` keeps loading them through the Mastra client.
+  - `ScoreDataPanelView`, the score drawer drawn from the score you pass: its trace and span open through `onOpenTrace`, and its dataset dialog is yours (`renderDatasetDialog`). `TracesExplorer.Panel` takes them as `onOpenScoreTrace` and `renderScoreDatasetDialog`. `ScoreDataPanel` keeps Studio's router and dataset dialog; its trace and span ids are now buttons that go to the same pages, so they no longer open in a new tab on middle-click.
+
+  **Breaking**
+
+  - `TracesExplorer` now requires `capabilities`, `traces`, `columns` and `onColumnsChange`, and takes `discovery`. It no longer reads the store's capabilities, lists traces, discovers fields or stores the column selection itself.
+  - `TracesExplorer.FilterBar` takes its suggestions as `suggestions`, `TracesExplorer.Histogram` its counts as `data`, and `TracesExplorer.List` its usage as `usage`. `useTracesFilterBarFields()` takes the suggestions as its argument.
+  - `TracesExplorer.Panel` takes the open trace as `trace` and its links as `navigation` callbacks. Its views that load their own data come in through `renderMessages`, `spanInput`, `spanOutput`, `renderFeedback`, `renderSpanFeedback`, `renderScores`, `renderThread` and `renderDatasetDialog`. `traceHref` is replaced by `navigation.onOpenTrace`, `withAddTraceToDataset` by `renderDatasetDialog`, and `onOpenScore` and `renderCreateDatasetDialog` move into your `renderThread` and `renderDatasetDialog`. The root's `feedbackOptions` reach your `renderFeedback`, `renderSpanFeedback` and `renderThread` in their arguments.
+  - `TracesExplorerErrorRenderArgs['refetch']` now calls your `traces.onRetry`.
+  - `useTracesDiscovery` is removed: use `useTracesDiscoveryQuery` and pass its result as `discovery`.
+  - `useTracesConfig()` no longer returns `withDeltaPolling`: no part reads it, since only the list query polls. Read it from `resolveTracesSupport(capabilities, features)`.
+  - `ObservabilityPageLayout` takes the views to offer as `views` instead of `features`. Pass the result of `useObservabilityViews({ current, features })`.
+
+  ```tsx
+  // Before
+  <TracesExplorer
+    metricsSupport={metrics}
+    selection={selection}
+    filters={filters}
+    onChange={setState}
+    sort={sort}
+    onSortChange={setSort}
+  >
+    <TracesExplorer.Body toolbar={<TracesExplorer.FilterBar />} chart={<TracesExplorer.Histogram />}>
+      <TracesExplorer.List />
+      <TracesExplorer.Panel onOpenScore={openScore} traceHref={traceId => `/traces/${traceId}`} />
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+
+  // After (Studio)
+  const capabilities = useObservabilityCapabilities();
+  const columns = useTraceColumnPreferences();
+  const traces = useTracesListQuery({ filters, sort, columns: columns.preferences, capabilities });
+  const discovery = useTracesDiscoveryQuery({ filters, capabilities });
+
+  <TracesExplorer
+    metricsSupport={metrics}
+    selection={selection}
+    filters={filters}
+    onChange={setState}
+    sort={sort}
+    onSortChange={setSort}
+    columns={columns.preferences}
+    onColumnsChange={columns.setPreferences}
+    capabilities={capabilities}
+    traces={traces}
+    discovery={discovery}
+  >
+    <TracesExplorer.Body toolbar={<MyFilterBar />} chart={<MyHistogram />}>
+      <MyList />
+      <MyPanel />
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+  ```
+
+  Each `My*` part calls its data hook (`useTracesFilterSuggestionsQuery`, `useTracesHistogramQuery`, `useTracesUsageQuery`, `useOpenTraceQuery`) and passes the result to its explorer part. Rendered inside the body, a part loads its records only once the body shows it, as before.
+
+- Add an optional `onEdit` callback to `StoredSkillsPicker` so hosts can open their own editor for an available skill without changing its selection. The Edit action appears only when the callback is provided. ([#31002](https://github.com/mastra-ai/mastra/pull/31002))
+
+  ```tsx
+  <StoredSkillsPicker
+    availableSkills={skills}
+    selectedSkillIds={selectedSkillIds}
+    onAttach={attachSkill}
+    onRemove={removeSkill}
+    onEdit={skillId => openSkillEditor(skillId)}
+  />
+  ```
+
+- Added illustrated info tooltips, and info tooltips now open on a tap on touch screens. ([#30945](https://github.com/mastra-ai/mastra/pull/30945))
+
+  **Illustrated tooltips.** Pass `variant="illustrated"` to `InfoTooltip` and put one `InfoTooltip.Panel` per outcome inside it. Each panel takes a `title`, a `caption`, and a small drawing as children. Panels sit in equal columns that line up, and the drawing is hidden from screen readers, which read each title and caption instead.
+
+  ```tsx
+  <InfoTooltip aria-label="About alerting for each" variant="illustrated">
+    <InfoTooltip.Panel title="All traffic" caption="One failing agent can be hidden by healthy ones.">
+      <CombinedLevel />
+    </InfoTooltip.Panel>
+    <InfoTooltip.Panel title="Each agent" caption="The failing agent gets its own alert.">
+      <LevelPerAgent />
+    </InfoTooltip.Panel>
+  </InfoTooltip>
+  ```
+
+  **Touch.** Tapping the info icon opens the tooltip, and tapping it again or anywhere else closes it. Before, info tooltips never opened on phones. Hover and keyboard focus work as before. The info icon now shows the normal arrow cursor instead of the help cursor, since a mouse click doesn't open it.
+
+  See the Tooltip docs page in Storybook for when to use a text tooltip, an illustrated tooltip, or a popover, and a checklist for drawing the diagrams.
+
+- Added seven EmptyStateArt drawings for states that had no drawing yet: `requests`, `no-charges`, `disconnected`, `locked`, `rate-limited`, `server-error` and `not-a-member`. Each one rests still, plays on hover or while working, and shows its own failure. The radar dish, padlock, hourglass and turnstile turn in true 3D while they play, and stay still when reduced motion is on. ([#31340](https://github.com/mastra-ai/mastra/pull/31340))
+
+  ```tsx
+  <EmptyStateArt name="disconnected" state="failed" />
+  ```
+
+- Added the `playground-ui/button-icon-prop` lint rule: a text Button's icon goes in its `icon` or `iconEnd` prop, not in its children beside the label. The prop sets the icon's size and padding for the button's size, so every button matches. Icon-only buttons still take the icon as their child. ([#31282](https://github.com/mastra-ai/mastra/pull/31282))
+
+  ```tsx
+  // Before
+  <Button>
+    <Icon size="xs"><IconGauge /></Icon>
+    Create scorer
+  </Button>
+  <Button>Continue <IconArrowRight /></Button>
+
+  // After
+  <Button icon={<IconGauge />}>Create scorer</Button>
+  <Button iconEnd={<IconArrowRight />}>Continue</Button>
+  ```
+
+  The rule is on in the recommended config and covers `Button`, `DialogAction`, `Notice.Button` and `JSONSchemaForm.AddField`. Buttons inside the package follow it too, and the "Add variable" buttons in the prompt block editor no longer show two plus icons.
+
+### Patch Changes
+
+- If you import `AgentBadge` from `@mastra/playground-ui/domains/chat/tools/badges/agent-badge`, `renderToolCard` is now required. Pass the card you want nested tool calls drawn with: ([#30934](https://github.com/mastra-ai/mastra/pull/30934))
+
+  ```tsx
+  // Before
+  <AgentBadge {...props} />;
+
+  // After
+  import { ToolCard } from '@mastra/playground-ui/domains/chat/tools/tool-card';
+
+  <AgentBadge {...props} renderToolCard={cardProps => <ToolCard {...cardProps} />} />;
+  ```
+
+- The ask_user card now shows a **Recommended** tag on the option the agent marks as the one it would pick. Nothing is selected for the user; they still choose. ([#31251](https://github.com/mastra-ai/mastra/pull/31251))
+
+- Fixed controls losing their hover highlight while their tooltip or hover card is open, for example a default `Button` with a `tooltip`. A menu or popover trigger with a tooltip no longer looks open when only its tooltip shows. ([#31333](https://github.com/mastra-ai/mastra/pull/31333))
+
+- Pan in both directions with two-finger scrolling on the Knowledge graph in Studio and Factory. Pinch or use the zoom controls to change magnification. ([#31224](https://github.com/mastra-ai/mastra/pull/31224))
+
+- Feedback threads now show "Deleting…" on a comment while its deletion is processed, and hide its actions. If the deletion does not finish, the comment comes back with a "Could not delete feedback" error. A failed delete request also shows this error in the confirmation dialog, only until the dialog is closed. ([#30733](https://github.com/mastra-ai/mastra/pull/30733))
+
+- Fixed Knowledge scope titles to use API display labels, with readable custom-kind fallbacks while preserving explicit names and importer titles. Empty scopes now use folder icons without becoming expandable. ([#30880](https://github.com/mastra-ai/mastra/pull/30880))
+
+- Fixed the missing right border on Studio's agent side panel (threads and editor). ([#31209](https://github.com/mastra-ai/mastra/pull/31209))
+
+- Fixed pages fading out at their top and bottom edges as they scroll. Page content now scrolls to a clean edge in every `PageLayout` variant. Smaller scroll areas, such as menus, dialogs and data lists, still fade. ([#31239](https://github.com/mastra-ai/mastra/pull/31239))
+
+- Fixed the Knowledge and Memory empty state drawings losing their movement when an app minifies CSS with Lightning CSS, the Vite 8 default. The filing sheet drops into the drawer and the memory cards fly into their slots again. ([#31103](https://github.com/mastra-ai/mastra/pull/31103))
+
+- Fixed `EmptyStateArt` drawings looking different sizes. Each drawing now renders at the same visual area, so a small object like the alerts gauge no longer looks tiny next to a large one like the workspace desk. ([#30855](https://github.com/mastra-ai/mastra/pull/30855))
+
+- Let Factory’s Knowledge graph fill its canvas behind floating controls and pan from the edges with a trackpad. Use the Workflow canvas background in Knowledge and preserve the rounded app frame around the full-width graph. ([#31210](https://github.com/mastra-ai/mastra/pull/31210))
+
+- Fixed the Traces page returning no traces, or the wrong traces, when a link or saved filter excluded a status or primitive type with "is not" (for example `?status=error&status.op=isNot`). On servers that support trace queries, these filters now hide only the excluded traces. Servers that only support the older trace list can't exclude values, so there the exclusion is ignored and traces matching your other filters are shown. ([#31044](https://github.com/mastra-ai/mastra/pull/31044))
+
+- Generative UI forms in agent chat keep what the user entered after they submit. Before, the values reset to the agent's defaults once the agent replied. ([#31137](https://github.com/mastra-ai/mastra/pull/31137))
+
+- Added `CircleDotIcon`, a ring with a dot drawn on the Central Icons grid and stroke, for things that are open or made by hand. Use it where `IconCircleRecord` stood in for a ring with a dot: that icon is a voicemail mark. ([#30798](https://github.com/mastra-ai/mastra/pull/30798))
+
+  ```tsx
+  import { CircleDotIcon } from '@mastra/playground-ui/icons/CircleDotIcon';
+
+  <CircleDotIcon aria-hidden />;
+  ```
+
+- Headless Connect in Studio now uses the Nango host returned with the connect session, so connecting accounts works against a self-hosted Nango. Without a host it keeps using Nango Cloud. The host must use HTTPS (plain HTTP is allowed for localhost). ([#31187](https://github.com/mastra-ai/mastra/pull/31187))
+
+- Fixed the `CodeEditor` suggestion list ignoring design-system styling: the highlighted suggestion now uses the neutral selection fill instead of a bright blue, and suggestions use the design-system monospace font. ([#30893](https://github.com/mastra-ai/mastra/pull/30893))
+
+- The Knowledge graph no longer drops root scopes. With nothing focused it now draws up to 24 scopes as circles. Any more go in a "+N more scopes" circle, which draws the next batch when clicked and fetches more scopes from the server while the server still has some. Scopes that hold pages come first, then the most recently changed, so a scope that was just created still gets a circle. Root scopes past the first page of results now load when asked for, which they didn't before. ([#31100](https://github.com/mastra-ai/mastra/pull/31100))
+
+- The Knowledge page panel's Preview now fills the panel's free height. A long page scrolls inside it instead of being cropped to a short 12rem strip. ([#30786](https://github.com/mastra-ai/mastra/pull/30786))
+
+- Shrank the observability explorer and trace viewer MCP Apps back under their size budget. A recorded sub-agent card no longer pulls in the live chat's tool card (and with it the MCP app viewer, form and workflow graph code), and the apps keep the trace panels' recorded tool cards instead of Studio's live ones. ([#30934](https://github.com/mastra-ai/mastra/pull/30934))
+
+- Observability lists (traces, logs, and their filters) now keep live polling through a 429 rate-limit response, instead of stopping until the page is reloaded. Other 4xx responses still stop polling. ([#31049](https://github.com/mastra-ai/mastra/pull/31049))
+
+- Metrics cards now wait for all their requests before reporting a failure. The "Resources and threads" and breakdown cards used to show "Couldn't load this data" as soon as one of their requests failed, even while another was still running. Retry re-sends only the requests that failed, so a request that failed later left the card stuck until a second click. Cards now report the failure once every request behind them has settled, and one Retry recovers them. A request that fails after that click is the next click's job. ([#28982](https://github.com/mastra-ai/mastra/pull/28982))
+
+- Fixed MCP App iframes so third-party app HTML cannot run with the Studio page's origin. Guest HTML loads in a nested frame that cannot read the parent page or call Studio with the viewer's cookies. ([#30593](https://github.com/mastra-ai/mastra/pull/30593))
+
+- Fixed provider logos on the Agents list being almost invisible in dark mode. ([#31178](https://github.com/mastra-ai/mastra/pull/31178))
+
+- Agent chat can show the agent's avatar on the empty-thread welcome. Pass `agentAvatarUrl` to `AgentChat` (or `AgentThreadPage`'s `chat` props); without it the agent's initial is shown as before. ([#31134](https://github.com/mastra-ai/mastra/pull/31134))
+
+  ```tsx
+  <AgentThreadPage chat={{ agentName: agent.name, agentAvatarUrl: agent.metadata?.avatarUrl }} />
+  ```
+
+- Fixed settings rows in dialogs: a text field now sits beside its label, like a select does, instead of wrapping under it at a narrow width. ([#30940](https://github.com/mastra-ai/mastra/pull/30940))
+
+- Fixed the missing shadow on the page card. It used the removed `--elevation-lip` variable. ([#31236](https://github.com/mastra-ai/mastra/pull/31236))
+
+- Fixed key symbols in shortcut hints looking smaller than the letters beside them. ⌘, ↵, ⌫, arrows and the other key symbols now match the letters' height in `Kbd`, `CommandShortcut`, `DropdownMenu.Shortcut`, `ContextMenu.Shortcut` and `Sidebar.SearchTrigger`, the same on every operating system. The gaps between keys are balanced too, and `⌘K` and `⌘ K` look the same. Screen readers announce the keys by name ("Command K"). No changes needed where shortcuts are rendered. ([#31216](https://github.com/mastra-ai/mastra/pull/31216))
+
+- A user message's footer now lines up on the right, like the message bubble above it. Before, a short footer line such as "Steered message" sat on the left when a longer line (for example "via Slack" with the sender's name) was shown under it. ([#30890](https://github.com/mastra-ai/mastra/pull/30890))
+
+- Fixed `Table.RowLink` and `Table.RowButton` in inset tables blocking clicks on other controls in Safari. The whole-row click area no longer comes from an overlay stretched over the row, which Safari let escape the row and cover the rest of the page. The row now hands plain clicks to its link or button itself. Tab and Enter still reach the real link, Cmd-click and middle-click on the link still open a new tab, and buttons, links, inputs and menus in the row keep their own clicks. ([#30985](https://github.com/mastra-ai/mastra/pull/30985))
+
+- Share the Studio agent conversation shell and thread navigation with managed-agent hosts. `AgentConversationLayout` accepts host-provided content slots and panel registration; `AgentConversationSidebar` accepts host-owned navigation and collapse actions; `AgentConversationThreads` provides a controlled thread list without owning routing, data fetching, or mutations. ([#30982](https://github.com/mastra-ai/mastra/pull/30982))
+
+  ```tsx
+  import { AgentConversationLayout } from '@mastra/playground-ui/domains/agents/components/agent-conversation-layout';
+  import { AgentConversationThreads } from '@mastra/playground-ui/domains/agents/components/agent-conversation-threads';
+
+  <AgentConversationLayout
+    layoutId="managed-agent-layout"
+    leftSlot={
+      <AgentConversationThreads
+        threads={threads}
+        selectedThreadId={threadId}
+        onSelectThread={selectThread}
+        onNewThread={createThread}
+      />
+    }
+  >
+    {conversation}
+  </AgentConversationLayout>;
+  ```
+
+- Export a controlled stored-skills picker with host-supplied skill lists, selection, loading state, and attach/remove/create callbacks. ([#30983](https://github.com/mastra-ai/mastra/pull/30983))
+
+- Disable zoom buttons at the Knowledge graph’s zoom limits, using the same controls as Workflow. ([#31227](https://github.com/mastra-ai/mastra/pull/31227))
+
+- Fixed live updates in the Spans and Threads lists stopping after the tab stays open for a while. With a preset range such as "Last 7 days", each poll now asks for a window of the same length ending now, instead of stretching the original window, so a server cap on the window length (such as the 7-day limit on word search) no longer refuses the poll. A custom start date with no end date is kept as picked. ([#30889](https://github.com/mastra-ai/mastra/pull/30889))
+
+  `useListAnchor` now returns `anchorWindow` instead of `anchorTo`, and `reanchor` takes the selected window (`ListWindow`, now exported along with `windowEndingAt`). Its new second argument, `fixedStart`, keeps the start of the window in place.
+
+- `useChatSend()` now returns the same function for as long as the chat is mounted. Components can keep it, or list it as a dependency: it no longer changes on every streamed chunk, and it always sends with the chat's current agent and settings. ([#31138](https://github.com/mastra-ai/mastra/pull/31138))
+
+- Show an animated Knowledge graph while Factory and Studio load. Show a still illustration when reduced motion is enabled. ([#31207](https://github.com/mastra-ai/mastra/pull/31207))
+
+- Export reusable conversation-memory sidebar, observational-memory display, memory detail panel, and clone-thread controls for host-driven Studio and managed-agent interfaces. ([#30980](https://github.com/mastra-ai/mastra/pull/30980))
+
+- A Traces explorer scoped to one entity, such as an agent's Traces tab, now shows its empty state when that entity has no runs. Before, it showed "No traces found for applied filters" because the hidden scope counted as an applied filter. ([#31002](https://github.com/mastra-ai/mastra/pull/31002))
+
+- The title of a view-only or disabled settings row is no longer dimmed, so it matches every other row. A disabled destructive row keeps its red title. The row's value and control look the same as before. ([#30830](https://github.com/mastra-ai/mastra/pull/30830))
+
+- Stopped publishing TypeScript declaration map files (`.d.ts.map`). They pointed at source files that are not included in the package, so they could not be used after install. Installs are smaller (about 1,050 fewer files and 2 MB less for `@mastra/core`), and go to definition and type checking work exactly as before. ([#31173](https://github.com/mastra-ai/mastra/pull/31173))
+
+- Updated dependencies [[`8bc3a19`](https://github.com/mastra-ai/mastra/commit/8bc3a19a73e6e683a29d8c8cf8ab1f0bf4343a26), [`d250e06`](https://github.com/mastra-ai/mastra/commit/d250e06d7c63b02aa0e5b7c61e1e54e07dcad13b), [`9315b28`](https://github.com/mastra-ai/mastra/commit/9315b2895a617947513be1f96d8964037b505f38), [`004f350`](https://github.com/mastra-ai/mastra/commit/004f35031e7419a16263f8641d43c9cd19275ae0), [`90d9424`](https://github.com/mastra-ai/mastra/commit/90d9424563cf6bf8204b2633da54039dc1d73c3a), [`441e238`](https://github.com/mastra-ai/mastra/commit/441e2389a99d52475f44c7b05c1823166cef6cd0), [`81ed17c`](https://github.com/mastra-ai/mastra/commit/81ed17ce35e20d03485ca427df44bddab9d9c0cd), [`0b89469`](https://github.com/mastra-ai/mastra/commit/0b89469a5e4061b352b0408d2339966e8e38ffb8), [`432e9be`](https://github.com/mastra-ai/mastra/commit/432e9bee6a30750e092c972a28e2f40027c6d7c5), [`16c6902`](https://github.com/mastra-ai/mastra/commit/16c6902f8b971c4950fea55e13a8038022bde8bb), [`40e2880`](https://github.com/mastra-ai/mastra/commit/40e288024e8f7a1cda436ff37ae94d52cc597b13), [`fac783c`](https://github.com/mastra-ai/mastra/commit/fac783cfa8b3109b21acc970ea2015f826523993), [`a331da2`](https://github.com/mastra-ai/mastra/commit/a331da2b2354aa6fedc01651c39545fb7db82ebc), [`f030844`](https://github.com/mastra-ai/mastra/commit/f03084426faf5d65c78ab391b74c3773ac173b0c), [`7c0c1cd`](https://github.com/mastra-ai/mastra/commit/7c0c1cdc9ed1211b3705554bf205a30ef05b0796), [`8b945c5`](https://github.com/mastra-ai/mastra/commit/8b945c5d5f308d49684e89fd8262ecf37e2d198e), [`9e4a5e8`](https://github.com/mastra-ai/mastra/commit/9e4a5e8bbf3f76f84fa7c1fad8acbab6692c704c), [`8bbaab6`](https://github.com/mastra-ai/mastra/commit/8bbaab64784fac9426f5b2bd0e35f1bd6ae4640a), [`21a82af`](https://github.com/mastra-ai/mastra/commit/21a82af6e1c08daaa3c2700c98ac95a96e66399e), [`19f6a57`](https://github.com/mastra-ai/mastra/commit/19f6a57b3adbacdf104d99197ddf5d4491fe7e0c), [`70947c4`](https://github.com/mastra-ai/mastra/commit/70947c4a6eaf470823a62fdd603e44a47ed000c7), [`1219d8a`](https://github.com/mastra-ai/mastra/commit/1219d8a6b41b8f9fcf6e4bcfac42df71b3650963), [`5da059e`](https://github.com/mastra-ai/mastra/commit/5da059edbb8b9ec2ede0f3e9ca2227f87c650841), [`90d9424`](https://github.com/mastra-ai/mastra/commit/90d9424563cf6bf8204b2633da54039dc1d73c3a), [`16428c7`](https://github.com/mastra-ai/mastra/commit/16428c7ad01ac22cd76a09a6721566d31202b41b), [`f35fac5`](https://github.com/mastra-ai/mastra/commit/f35fac5b216214a6fc6407558f94fc2f4cbcc610), [`1ecb70b`](https://github.com/mastra-ai/mastra/commit/1ecb70b19d147189deab144108cd2fcc97b1dec8), [`31f63a7`](https://github.com/mastra-ai/mastra/commit/31f63a75d2981793f1d1e9bcce375f999ead021e), [`0458fdc`](https://github.com/mastra-ai/mastra/commit/0458fdc0c19abc0359746247cb55b71dd4afaf6e), [`5972780`](https://github.com/mastra-ai/mastra/commit/59727806f9f8dbbaecb31c38875106f4b93aec12), [`d5546d6`](https://github.com/mastra-ai/mastra/commit/d5546d686498ddb3981f4e1e05c322eba9777e07), [`6b862fb`](https://github.com/mastra-ai/mastra/commit/6b862fbb9513200c8607c35c1d2894ac75d3b6c8), [`62a09d4`](https://github.com/mastra-ai/mastra/commit/62a09d45eb44fcccd544c904b709e161f2289c54), [`40e2880`](https://github.com/mastra-ai/mastra/commit/40e288024e8f7a1cda436ff37ae94d52cc597b13), [`a2ae8a2`](https://github.com/mastra-ai/mastra/commit/a2ae8a26a4928724afc7fccbe4a26e8c75c157b2), [`3b11b67`](https://github.com/mastra-ai/mastra/commit/3b11b677ee2c1755c7a6ab2691cb3ac7269cde84), [`16428c7`](https://github.com/mastra-ai/mastra/commit/16428c7ad01ac22cd76a09a6721566d31202b41b), [`400664e`](https://github.com/mastra-ai/mastra/commit/400664ef60612a6667e7e1017c147fd71310b422), [`b758985`](https://github.com/mastra-ai/mastra/commit/b7589855bc3463bf57e6a79f0945d1bfe3135a0d), [`79a30b6`](https://github.com/mastra-ai/mastra/commit/79a30b6d5c758bf46f0633059eded42bffbeb443), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`3baa66d`](https://github.com/mastra-ai/mastra/commit/3baa66dfc785c222bb727a6da6012a0f28480b4a), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`fa2ea6d`](https://github.com/mastra-ai/mastra/commit/fa2ea6dfb5c13a5f9b4bdc99f332959f7b0f4209), [`4b5c347`](https://github.com/mastra-ai/mastra/commit/4b5c347734329ff434d7cdcb6408c23dfe046540), [`76164d0`](https://github.com/mastra-ai/mastra/commit/76164d0e1c52ee650efef574d2951faf614e79ae), [`1ecb70b`](https://github.com/mastra-ai/mastra/commit/1ecb70b19d147189deab144108cd2fcc97b1dec8), [`b8af9e3`](https://github.com/mastra-ai/mastra/commit/b8af9e313eb446fadb24454dc18fa19aa08a8cea), [`7388601`](https://github.com/mastra-ai/mastra/commit/73886018497772a47154f67ce512081d8f3e9818), [`3b6d29c`](https://github.com/mastra-ai/mastra/commit/3b6d29c8ae20172a0d2be883686f3e9aec86ce25), [`2f85a55`](https://github.com/mastra-ai/mastra/commit/2f85a551a9fe308179bd96da49032259275cd850), [`bff16da`](https://github.com/mastra-ai/mastra/commit/bff16dab4cea3236a9ef50b53286065d5a8d31cf), [`3b11b67`](https://github.com/mastra-ai/mastra/commit/3b11b677ee2c1755c7a6ab2691cb3ac7269cde84), [`0280c14`](https://github.com/mastra-ai/mastra/commit/0280c141dae50809cfc7f6bd7e27d1f65432121c), [`c28f67d`](https://github.com/mastra-ai/mastra/commit/c28f67d81eede65d220ff742f2f56804603c6674), [`0b89469`](https://github.com/mastra-ai/mastra/commit/0b89469a5e4061b352b0408d2339966e8e38ffb8), [`0b89469`](https://github.com/mastra-ai/mastra/commit/0b89469a5e4061b352b0408d2339966e8e38ffb8), [`389f3cd`](https://github.com/mastra-ai/mastra/commit/389f3cdf5c8117a674c0ca14363a4f19f4abb769), [`537db2e`](https://github.com/mastra-ai/mastra/commit/537db2eb061006191283d0473a85472b87d201b3), [`827b54a`](https://github.com/mastra-ai/mastra/commit/827b54a6b566665bd283b88920436f59718e054a), [`ad5059e`](https://github.com/mastra-ai/mastra/commit/ad5059e90c201279628a799f1434a8fe35140b55), [`45b8470`](https://github.com/mastra-ai/mastra/commit/45b847050897411092b1c665cdbcbb59e2bec485), [`6795e22`](https://github.com/mastra-ai/mastra/commit/6795e22a64852f6ae67d3d518e18308a27ca8572), [`dc2df74`](https://github.com/mastra-ai/mastra/commit/dc2df747b7274f8b96e132c3b121ec2707d5a895), [`fcf9c18`](https://github.com/mastra-ai/mastra/commit/fcf9c1897ad3eac3ceb66e43b97e60812712866a), [`464299b`](https://github.com/mastra-ai/mastra/commit/464299bcacd7c94203af3345bcbcd1614b207e38), [`0f098fe`](https://github.com/mastra-ai/mastra/commit/0f098fe2425bc467ff9a800c41433efe90c44e58), [`0d8280d`](https://github.com/mastra-ai/mastra/commit/0d8280ddd778487b89bd2504ced24e3586e7711f), [`8a0acd5`](https://github.com/mastra-ai/mastra/commit/8a0acd5ab9367a48d100b9c53eeb62362e6ddb72), [`389851e`](https://github.com/mastra-ai/mastra/commit/389851ef0380c222b6223148b8c070a6919b7a8e), [`9c4810b`](https://github.com/mastra-ai/mastra/commit/9c4810b48652bee44663452f136df5e9d9247d40), [`45320c3`](https://github.com/mastra-ai/mastra/commit/45320c334035c969dcef98a91de6ad2a6610c8c0), [`40e2880`](https://github.com/mastra-ai/mastra/commit/40e288024e8f7a1cda436ff37ae94d52cc597b13), [`45b8470`](https://github.com/mastra-ai/mastra/commit/45b847050897411092b1c665cdbcbb59e2bec485), [`fe0b7e0`](https://github.com/mastra-ai/mastra/commit/fe0b7e081ca4edee13d330da5b2749086f105154), [`f2c23af`](https://github.com/mastra-ai/mastra/commit/f2c23af7f751a3e195d7bd52bd0377edb5f9072b), [`2f04296`](https://github.com/mastra-ai/mastra/commit/2f04296f9b815fde8395a32ddbabd214fdf2f914), [`692ca19`](https://github.com/mastra-ai/mastra/commit/692ca19a7943d24a8607de8414176a690362f3c8), [`bc2dcc7`](https://github.com/mastra-ai/mastra/commit/bc2dcc78b75b4467d95afaf2b7369c54880d207a), [`50e318b`](https://github.com/mastra-ai/mastra/commit/50e318bd77cc72ac0a148c900bb48b8f0b759b75), [`16c44e8`](https://github.com/mastra-ai/mastra/commit/16c44e81c52768f4a82b6a400971361d84f1deb7), [`b008c95`](https://github.com/mastra-ai/mastra/commit/b008c95fa93c5a73ae08c4f86e99d7bd55bf3e78), [`d1f0a92`](https://github.com/mastra-ai/mastra/commit/d1f0a92ca41e1b725ed296abeb540908d09b5c64), [`4c71c2e`](https://github.com/mastra-ai/mastra/commit/4c71c2e776563852ef2301d674a1b8c70f511039), [`3fe2318`](https://github.com/mastra-ai/mastra/commit/3fe2318cba624a0e48cff0ec5c8503bfa0a4804b), [`a2ae8a2`](https://github.com/mastra-ai/mastra/commit/a2ae8a26a4928724afc7fccbe4a26e8c75c157b2), [`8fab5e2`](https://github.com/mastra-ai/mastra/commit/8fab5e2fda43beca4be00e43d4f231cdd87fd7fd), [`dc2df74`](https://github.com/mastra-ai/mastra/commit/dc2df747b7274f8b96e132c3b121ec2707d5a895), [`679bf03`](https://github.com/mastra-ai/mastra/commit/679bf037e8db50357c183b8655114d3238d92018), [`6507fdc`](https://github.com/mastra-ai/mastra/commit/6507fdc6343363bc33eef8e30e83f50c50fc90ab), [`3fe2318`](https://github.com/mastra-ai/mastra/commit/3fe2318cba624a0e48cff0ec5c8503bfa0a4804b), [`c736a22`](https://github.com/mastra-ai/mastra/commit/c736a22be04a3960793a86d9fff2cbc6ad8c2227), [`f77bcb1`](https://github.com/mastra-ai/mastra/commit/f77bcb1a5bcdfebda3df4b4adec8e6ac5f5f4e18), [`00c269d`](https://github.com/mastra-ai/mastra/commit/00c269d99f693d4e62accfdc5368c87d5fa2c11c), [`89fb271`](https://github.com/mastra-ai/mastra/commit/89fb27175fd7036b8600241da8a6d288a7f2bae4), [`2ff45a1`](https://github.com/mastra-ai/mastra/commit/2ff45a18e335df452d1654ae3ce59b4b74844dfc), [`4e0b782`](https://github.com/mastra-ai/mastra/commit/4e0b7820880774ed87c151d6575ba13820035773), [`a6a5b78`](https://github.com/mastra-ai/mastra/commit/a6a5b7808581c6e7dc086a165580b23138d5e441), [`4aeb6ce`](https://github.com/mastra-ai/mastra/commit/4aeb6ce414105e45b1c36d174258f9165738ecef), [`8a0acd5`](https://github.com/mastra-ai/mastra/commit/8a0acd5ab9367a48d100b9c53eeb62362e6ddb72), [`0d8280d`](https://github.com/mastra-ai/mastra/commit/0d8280ddd778487b89bd2504ced24e3586e7711f), [`e3ed577`](https://github.com/mastra-ai/mastra/commit/e3ed57715f9668d9da55e7636ebefa10b141ebc4), [`55a2249`](https://github.com/mastra-ai/mastra/commit/55a2249be2f5505e3022856d477628e6ca2fd9a9)]:
+  - @mastra/core@1.86.0
+  - @mastra/memory@1.41.3
+  - @mastra/ai-sdk@1.12.1
+  - @mastra/client-js@1.62.0
+  - @mastra/json-render@0.2.0
+  - @mastra/react@1.16.0
+
+## 71.0.0-alpha.13
+
+### Minor Changes
+
+- Added a `fill` prop to `BrandLoader` that centers it in a page that hasn't shown yet. `fill="screen"` covers the window. ([#31225](https://github.com/mastra-ai/mastra/pull/31225))
+
+  ```tsx
+  // Before
+  <div className="flex h-full items-center justify-center">
+    <BrandLoader />
+  </div>
+
+  // After
+  <BrandLoader fill />
+  ```
+
+  Directly inside `PageLayout` it centers on the whole page, where the route's loader sits, so one follows the other without a jump.
+
+- Added `LogView`, a shared log viewer for plain log lines such as sandbox and deploy output. It is built from parts, so a page keeps only what it needs and fetches its own data. ([#31332](https://github.com/mastra-ai/mastra/pull/31332))
+
+  ```tsx
+  <LogView>
+    <LogView.Header>
+      <LogView.Title />
+      <LogView.LevelToggles levels={levels} value={shown} onValueChange={setShown} />
+      <LogView.Filters logs={logs} value={filters} onValueChange={setFilters} fieldChips={false} />
+      <LogView.Refresh onRefresh={refetch} refreshing={isFetching} />
+    </LogView.Header>
+    <LogView.List
+      logs={lines}
+      logIdMap={logIdMap}
+      order="oldest-first"
+      wrap={false}
+      hasNextPage={hasNextPage}
+      onFetchNextPage={fetchNextPage}
+      onLogClick={openLog}
+    />
+  </LogView>
+  ```
+
+  `LogView.List` shows time, level and message with a level bar and a red tint on errors. JSON messages show as fields and stack traces collapse to three lines. `order` is `oldest-first` (terminal) or `newest-first` (audit log), older logs load when that end scrolls into view, `wrap={false}` keeps each line on one row and scrolls sideways, and leaving out `onLogClick` makes lines read-only. `LogView.Filters` offers search and chips for any log field; turn either off with `search={false}` or `fieldChips={false}`, or leave the part out. `filterLogsByFields` and `logViewSearchText` apply the chips.
+
+  `LogView.List` is built on the new `LogStream` component (`@mastra/playground-ui/components/LogStream`): an outlined, sunken log list with 24px rows, a Time, Level and Message header, a level bar and error tint per line, and clickable or read-only rows. Use it directly for a custom log list. `LogDataPanel` now groups a log into Details, Message and Fields sections and pretty-prints JSON and nested metadata.
+
+- Added a `loading` prop to Button, `Notice.Button` and `AlertDialog.Action`. The loader takes the place of the button's icon, or goes on the left when there is none. The label, colors and focus stay, and clicks do nothing until the action is done. `DialogAction` is loading on its own while its Dialog is `pending`. ([#31240](https://github.com/mastra-ai/mastra/pull/31240))
+
+  ```tsx
+  // Before
+  <Button disabled={create.isPending}>
+    {create.isPending ? <Spinner /> : <IconPlusMedium />}
+    Create project
+  </Button>
+
+  // After
+  <Button icon={<IconPlusMedium />} loading={create.isPending}>
+    Create project
+  </Button>
+  ```
+
+  Fixed a Spinner inside a button or link showing in the page's text color instead of the button's, which made it nearly invisible on a primary button.
+
+- Pages share one spacing rhythm. `PageLayout` puts 16px under the page header and 48px at the end of every scrolling page. Settings and form pages keep 24px above the title and 32px under it, and space their sections 24px apart (was 28px). ([#31190](https://github.com/mastra-ai/mastra/pull/31190))
+
+  Text sits on whole-pixel lines on the 4px grid: 12px roles (`caption`, `eyebrow`, `column`) use a 16px line, 13px roles (`label`, `body-sm`, `card-title`) and 14px roles (`body`, `subheading`) a 20px line, `title` a 24px line, `display` a 28px line, and `display-lg` a 36px line.
+
+  Added the `playground-ui/no-page-spacing` lint rule to the `recommended` preset. It flags margins and padding on the elements a page hands to `PageLayout`, and section gaps other than 24px, so pages stop setting a spacing rhythm of their own:
+
+  ```tsx
+  // Before
+  <PageLayout variant="page" header={header}>
+    <div className="mt-6 flex flex-col gap-10 pb-16">{sections}</div>
+  </PageLayout>
+
+  // After
+  <PageLayout variant="page" header={header}>
+    <div className="flex flex-col gap-6">{sections}</div>
+  </PageLayout>
+  ```
+
+- Added seven EmptyStateArt drawings for states that had no drawing yet: `requests`, `no-charges`, `disconnected`, `locked`, `rate-limited`, `server-error` and `not-a-member`. Each one rests still, plays on hover or while working, and shows its own failure. The radar dish, padlock, hourglass and turnstile turn in true 3D while they play, and stay still when reduced motion is on. ([#31340](https://github.com/mastra-ai/mastra/pull/31340))
+
+  ```tsx
+  <EmptyStateArt name="disconnected" state="failed" />
+  ```
+
+### Patch Changes
+
+- The ask_user card now shows a **Recommended** tag on the option the agent marks as the one it would pick. Nothing is selected for the user; they still choose. ([#31251](https://github.com/mastra-ai/mastra/pull/31251))
+
+- Fixed controls losing their hover highlight while their tooltip or hover card is open, for example a default `Button` with a `tooltip`. A menu or popover trigger with a tooltip no longer looks open when only its tooltip shows. ([#31333](https://github.com/mastra-ai/mastra/pull/31333))
+
+- The Knowledge graph no longer drops root scopes. With nothing focused it now draws up to 24 scopes as circles. Any more go in a "+N more scopes" circle, which draws the next batch when clicked and fetches more scopes from the server while the server still has some. Scopes that hold pages come first, then the most recently changed, so a scope that was just created still gets a circle. Root scopes past the first page of results now load when asked for, which they didn't before. ([#31100](https://github.com/mastra-ai/mastra/pull/31100))
+
+- Updated dependencies [[`0b89469`](https://github.com/mastra-ai/mastra/commit/0b89469a5e4061b352b0408d2339966e8e38ffb8), [`fac783c`](https://github.com/mastra-ai/mastra/commit/fac783cfa8b3109b21acc970ea2015f826523993), [`a331da2`](https://github.com/mastra-ai/mastra/commit/a331da2b2354aa6fedc01651c39545fb7db82ebc), [`70947c4`](https://github.com/mastra-ai/mastra/commit/70947c4a6eaf470823a62fdd603e44a47ed000c7), [`5da059e`](https://github.com/mastra-ai/mastra/commit/5da059edbb8b9ec2ede0f3e9ca2227f87c650841), [`1ecb70b`](https://github.com/mastra-ai/mastra/commit/1ecb70b19d147189deab144108cd2fcc97b1dec8), [`6b862fb`](https://github.com/mastra-ai/mastra/commit/6b862fbb9513200c8607c35c1d2894ac75d3b6c8), [`a2ae8a2`](https://github.com/mastra-ai/mastra/commit/a2ae8a26a4928724afc7fccbe4a26e8c75c157b2), [`b758985`](https://github.com/mastra-ai/mastra/commit/b7589855bc3463bf57e6a79f0945d1bfe3135a0d), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`7fd3ce8`](https://github.com/mastra-ai/mastra/commit/7fd3ce86639e6e02a2c284c5715eed5db1a04f64), [`1ecb70b`](https://github.com/mastra-ai/mastra/commit/1ecb70b19d147189deab144108cd2fcc97b1dec8), [`bff16da`](https://github.com/mastra-ai/mastra/commit/bff16dab4cea3236a9ef50b53286065d5a8d31cf), [`0b89469`](https://github.com/mastra-ai/mastra/commit/0b89469a5e4061b352b0408d2339966e8e38ffb8), [`0b89469`](https://github.com/mastra-ai/mastra/commit/0b89469a5e4061b352b0408d2339966e8e38ffb8), [`389f3cd`](https://github.com/mastra-ai/mastra/commit/389f3cdf5c8117a674c0ca14363a4f19f4abb769), [`537db2e`](https://github.com/mastra-ai/mastra/commit/537db2eb061006191283d0473a85472b87d201b3), [`827b54a`](https://github.com/mastra-ai/mastra/commit/827b54a6b566665bd283b88920436f59718e054a), [`dc2df74`](https://github.com/mastra-ai/mastra/commit/dc2df747b7274f8b96e132c3b121ec2707d5a895), [`fcf9c18`](https://github.com/mastra-ai/mastra/commit/fcf9c1897ad3eac3ceb66e43b97e60812712866a), [`464299b`](https://github.com/mastra-ai/mastra/commit/464299bcacd7c94203af3345bcbcd1614b207e38), [`fe0b7e0`](https://github.com/mastra-ai/mastra/commit/fe0b7e081ca4edee13d330da5b2749086f105154), [`16c44e8`](https://github.com/mastra-ai/mastra/commit/16c44e81c52768f4a82b6a400971361d84f1deb7), [`a2ae8a2`](https://github.com/mastra-ai/mastra/commit/a2ae8a26a4928724afc7fccbe4a26e8c75c157b2), [`dc2df74`](https://github.com/mastra-ai/mastra/commit/dc2df747b7274f8b96e132c3b121ec2707d5a895)]:
+  - @mastra/core@1.86.0-alpha.9
+  - @mastra/memory@1.41.3-alpha.5
+  - @mastra/client-js@1.62.0-alpha.9
+  - @mastra/ai-sdk@1.12.1-alpha.0
+  - @mastra/react@1.16.0-alpha.9
+
+## 71.0.0-alpha.12
+
+### Minor Changes
+
+- Added the `playground-ui/button-icon-prop` lint rule: a text Button's icon goes in its `icon` or `iconEnd` prop, not in its children beside the label. The prop sets the icon's size and padding for the button's size, so every button matches. Icon-only buttons still take the icon as their child. ([#31282](https://github.com/mastra-ai/mastra/pull/31282))
+
+  ```tsx
+  // Before
+  <Button>
+    <Icon size="xs"><IconGauge /></Icon>
+    Create scorer
+  </Button>
+  <Button>Continue <IconArrowRight /></Button>
+
+  // After
+  <Button icon={<IconGauge />}>Create scorer</Button>
+  <Button iconEnd={<IconArrowRight />}>Continue</Button>
+  ```
+
+  The rule is on in the recommended config and covers `Button`, `DialogAction`, `Notice.Button` and `JSONSchemaForm.AddField`. Buttons inside the package follow it too, and the "Add variable" buttons in the prompt block editor no longer show two plus icons.
+
+### Patch Changes
+
+- Fixed pages fading out at their top and bottom edges as they scroll. Page content now scrolls to a clean edge in every `PageLayout` variant. Smaller scroll areas, such as menus, dialogs and data lists, still fade. ([#31239](https://github.com/mastra-ai/mastra/pull/31239))
+
+- Updated dependencies [[`90d9424`](https://github.com/mastra-ai/mastra/commit/90d9424563cf6bf8204b2633da54039dc1d73c3a), [`441e238`](https://github.com/mastra-ai/mastra/commit/441e2389a99d52475f44c7b05c1823166cef6cd0), [`81ed17c`](https://github.com/mastra-ai/mastra/commit/81ed17ce35e20d03485ca427df44bddab9d9c0cd), [`8b945c5`](https://github.com/mastra-ai/mastra/commit/8b945c5d5f308d49684e89fd8262ecf37e2d198e), [`9e4a5e8`](https://github.com/mastra-ai/mastra/commit/9e4a5e8bbf3f76f84fa7c1fad8acbab6692c704c), [`19f6a57`](https://github.com/mastra-ai/mastra/commit/19f6a57b3adbacdf104d99197ddf5d4491fe7e0c), [`1219d8a`](https://github.com/mastra-ai/mastra/commit/1219d8a6b41b8f9fcf6e4bcfac42df71b3650963), [`90d9424`](https://github.com/mastra-ai/mastra/commit/90d9424563cf6bf8204b2633da54039dc1d73c3a), [`62a09d4`](https://github.com/mastra-ai/mastra/commit/62a09d45eb44fcccd544c904b709e161f2289c54), [`400664e`](https://github.com/mastra-ai/mastra/commit/400664ef60612a6667e7e1017c147fd71310b422), [`76164d0`](https://github.com/mastra-ai/mastra/commit/76164d0e1c52ee650efef574d2951faf614e79ae), [`6795e22`](https://github.com/mastra-ai/mastra/commit/6795e22a64852f6ae67d3d518e18308a27ca8572), [`692ca19`](https://github.com/mastra-ai/mastra/commit/692ca19a7943d24a8607de8414176a690362f3c8)]:
+  - @mastra/core@1.86.0-alpha.8
+  - @mastra/memory@1.41.3-alpha.4
+  - @mastra/client-js@1.62.0-alpha.8
+  - @mastra/ai-sdk@1.12.1-alpha.0
+  - @mastra/react@1.16.0-alpha.8
+
+## 71.0.0-alpha.11
+
+### Patch Changes
+
+- Disable zoom buttons at the Knowledge graph’s zoom limits, using the same controls as Workflow. ([#31227](https://github.com/mastra-ai/mastra/pull/31227))
+
+## 71.0.0-alpha.10
+
+### Minor Changes
+
+- Reworked the neutral colors in both themes. Supporting text is easier to read, and cards, menus and dialogs share one fill. Fields are the card color on the page and a light tint inside cards and dialogs. ([#31178](https://github.com/mastra-ai/mastra/pull/31178))
+
+  Added color roles, so a class says what it paints:
+
+  - `text-subtle-foreground` for counts, timestamps and hints. `text-placeholder` is now only for input placeholders and disabled labels.
+  - `bg-nested` for a box inside a card, `bg-row` for table rows, `border-separator` for lines between rows.
+  - `text-icon` and `text-muted-icon` for the icon beside a label.
+
+  ```tsx
+  // Before
+  <div className="rounded-lg border border-border bg-background">…</div>
+  <span className="text-placeholder">12 runs</span>
+
+  // After
+  <div className="rounded-lg bg-nested">…</div>
+  <span className="text-subtle-foreground">12 runs</span>
+  ```
+
+  Removed the `--elevation-lip`, `--inset-highlight` and `--field-rim-on-surface` variables.
+
+### Patch Changes
+
+- Pan in both directions with two-finger scrolling on the Knowledge graph in Studio and Factory. Pinch or use the zoom controls to change magnification. ([#31224](https://github.com/mastra-ai/mastra/pull/31224))
+
+- Fixed the missing right border on Studio's agent side panel (threads and editor). ([#31209](https://github.com/mastra-ai/mastra/pull/31209))
+
+- Let Factory’s Knowledge graph fill its canvas behind floating controls and pan from the edges with a trackpad. Use the Workflow canvas background in Knowledge and preserve the rounded app frame around the full-width graph. ([#31210](https://github.com/mastra-ai/mastra/pull/31210))
+
+- Headless Connect in Studio now uses the Nango host returned with the connect session, so connecting accounts works against a self-hosted Nango. Without a host it keeps using Nango Cloud. The host must use HTTPS (plain HTTP is allowed for localhost). ([#31187](https://github.com/mastra-ai/mastra/pull/31187))
+
+- Fixed provider logos on the Agents list being almost invisible in dark mode. ([#31178](https://github.com/mastra-ai/mastra/pull/31178))
+
+- Fixed the missing shadow on the page card. It used the removed `--elevation-lip` variable. ([#31236](https://github.com/mastra-ai/mastra/pull/31236))
+
+- Fixed key symbols in shortcut hints looking smaller than the letters beside them. ⌘, ↵, ⌫, arrows and the other key symbols now match the letters' height in `Kbd`, `CommandShortcut`, `DropdownMenu.Shortcut`, `ContextMenu.Shortcut` and `Sidebar.SearchTrigger`, the same on every operating system. The gaps between keys are balanced too, and `⌘K` and `⌘ K` look the same. Screen readers announce the keys by name ("Command K"). No changes needed where shortcuts are rendered. ([#31216](https://github.com/mastra-ai/mastra/pull/31216))
+
+- `useChatSend()` now returns the same function for as long as the chat is mounted. Components can keep it, or list it as a dependency: it no longer changes on every streamed chunk, and it always sends with the chat's current agent and settings. ([#31138](https://github.com/mastra-ai/mastra/pull/31138))
+
+- Show an animated Knowledge graph while Factory and Studio load. Show a still illustration when reduced motion is enabled. ([#31207](https://github.com/mastra-ai/mastra/pull/31207))
+
+- Updated dependencies [[`432e9be`](https://github.com/mastra-ai/mastra/commit/432e9bee6a30750e092c972a28e2f40027c6d7c5), [`f030844`](https://github.com/mastra-ai/mastra/commit/f03084426faf5d65c78ab391b74c3773ac173b0c), [`c28f67d`](https://github.com/mastra-ai/mastra/commit/c28f67d81eede65d220ff742f2f56804603c6674), [`0d8280d`](https://github.com/mastra-ai/mastra/commit/0d8280ddd778487b89bd2504ced24e3586e7711f), [`bc2dcc7`](https://github.com/mastra-ai/mastra/commit/bc2dcc78b75b4467d95afaf2b7369c54880d207a), [`0d8280d`](https://github.com/mastra-ai/mastra/commit/0d8280ddd778487b89bd2504ced24e3586e7711f)]:
+  - @mastra/core@1.86.0-alpha.7
+  - @mastra/memory@1.41.3-alpha.3
+  - @mastra/client-js@1.61.2-alpha.7
+  - @mastra/ai-sdk@1.12.1-alpha.0
+  - @mastra/react@1.16.0-alpha.7
+
+## 71.0.0-alpha.9
+
+### Minor Changes
+
+- Dashboard chart widgets with several views, such as Latency, Agent runs and Token usage on the Metrics page, now list them as pill tabs under the title instead of a dropdown in the title, matching the Breakdown table. Tabs sit on the left of the toolbar with the legend on the right; views that don't fit fold into a "+N" menu. Tab names drop the words views share, so "Agent latency", "Workflow latency" and "Tool latency" read "Agent", "Workflow" and "Tool". Multi-view widgets can now be renamed from their title. Widgets with an expand link keep a single title and no tabs. Custom widget kinds built on `useViewMenu` get the tabs through `heading.toolbar`. ([#31181](https://github.com/mastra-ai/mastra/pull/31181))
+
+### Patch Changes
+
+- Metrics cards now wait for all their requests before reporting a failure. The "Resources and threads" and breakdown cards used to show "Couldn't load this data" as soon as one of their requests failed, even while another was still running. Retry re-sends only the requests that failed, so a request that failed later left the card stuck until a second click. Cards now report the failure once every request behind them has settled, and one Retry recovers them. A request that fails after that click is the next click's job. ([#28982](https://github.com/mastra-ai/mastra/pull/28982))
+
+- Stopped publishing TypeScript declaration map files (`.d.ts.map`). They pointed at source files that are not included in the package, so they could not be used after install. Installs are smaller (about 1,050 fewer files and 2 MB less for `@mastra/core`), and go to definition and type checking work exactly as before. ([#31173](https://github.com/mastra-ai/mastra/pull/31173))
+
+- Updated dependencies [[`16c6902`](https://github.com/mastra-ai/mastra/commit/16c6902f8b971c4950fea55e13a8038022bde8bb), [`8bbaab6`](https://github.com/mastra-ai/mastra/commit/8bbaab64784fac9426f5b2bd0e35f1bd6ae4640a), [`16428c7`](https://github.com/mastra-ai/mastra/commit/16428c7ad01ac22cd76a09a6721566d31202b41b), [`5972780`](https://github.com/mastra-ai/mastra/commit/59727806f9f8dbbaecb31c38875106f4b93aec12), [`d5546d6`](https://github.com/mastra-ai/mastra/commit/d5546d686498ddb3981f4e1e05c322eba9777e07), [`3b11b67`](https://github.com/mastra-ai/mastra/commit/3b11b677ee2c1755c7a6ab2691cb3ac7269cde84), [`16428c7`](https://github.com/mastra-ai/mastra/commit/16428c7ad01ac22cd76a09a6721566d31202b41b), [`7388601`](https://github.com/mastra-ai/mastra/commit/73886018497772a47154f67ce512081d8f3e9818), [`3b11b67`](https://github.com/mastra-ai/mastra/commit/3b11b677ee2c1755c7a6ab2691cb3ac7269cde84), [`45320c3`](https://github.com/mastra-ai/mastra/commit/45320c334035c969dcef98a91de6ad2a6610c8c0), [`3fe2318`](https://github.com/mastra-ai/mastra/commit/3fe2318cba624a0e48cff0ec5c8503bfa0a4804b), [`8fab5e2`](https://github.com/mastra-ai/mastra/commit/8fab5e2fda43beca4be00e43d4f231cdd87fd7fd), [`3fe2318`](https://github.com/mastra-ai/mastra/commit/3fe2318cba624a0e48cff0ec5c8503bfa0a4804b), [`c736a22`](https://github.com/mastra-ai/mastra/commit/c736a22be04a3960793a86d9fff2cbc6ad8c2227), [`89fb271`](https://github.com/mastra-ai/mastra/commit/89fb27175fd7036b8600241da8a6d288a7f2bae4), [`4aeb6ce`](https://github.com/mastra-ai/mastra/commit/4aeb6ce414105e45b1c36d174258f9165738ecef), [`e3ed577`](https://github.com/mastra-ai/mastra/commit/e3ed57715f9668d9da55e7636ebefa10b141ebc4), [`55a2249`](https://github.com/mastra-ai/mastra/commit/55a2249be2f5505e3022856d477628e6ca2fd9a9)]:
+  - @mastra/ai-sdk@1.12.1-alpha.0
+  - @mastra/client-js@1.61.2-alpha.6
+  - @mastra/core@1.86.0-alpha.6
+  - @mastra/json-render@0.2.0-alpha.1
+  - @mastra/memory@1.41.3-alpha.2
+  - @mastra/react@1.16.0-alpha.6
+
+## 71.0.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`8bc3a19`](https://github.com/mastra-ai/mastra/commit/8bc3a19a73e6e683a29d8c8cf8ab1f0bf4343a26), [`3b6d29c`](https://github.com/mastra-ai/mastra/commit/3b6d29c8ae20172a0d2be883686f3e9aec86ce25)]:
+  - @mastra/core@1.86.0-alpha.5
+  - @mastra/memory@1.41.3-alpha.1
+  - @mastra/client-js@1.61.2-alpha.5
+  - @mastra/ai-sdk@1.12.0
+  - @mastra/react@1.16.0-alpha.5
+
+## 71.0.0-alpha.7
+
+### Minor Changes
+
+- Studio's experiments UI now ships from `@mastra/playground-ui/domains/experiments`, so another app can render its own experiments list, experiment page and comparison. No part fetches: experiments, results, scores and usage come in as props typed with the `@mastra/client-js` and `@mastra/react` response types, and actions (delete, rename, request review, add a tag, open an item) go out through callbacks. The parts render without a Mastra client, React Query or a router; links use `useLinkComponent()` paths (`experimentLink`, `experimentItemLink`, `datasetLink`, `traceLink`). ([#31119](https://github.com/mastra-ai/mastra/pull/31119))
+
+  Call the `@mastra/react` hooks yourself and pass the data down. An action you leave out hides its control: without `onDeleteExperiment` the list has no delete buttons, without `onRename` the header has no rename item, and without a `tracePanel` slot nothing links to a trace.
+
+  ```tsx
+  import {
+    ExperimentItemPanel,
+    ExperimentItemPanelProvider,
+    ExperimentKpis,
+    ExperimentResultsSection,
+    ExperimentsList,
+    useResultsSelection,
+  } from '@mastra/playground-ui/domains/experiments';
+
+  <ExperimentsList
+    experiments={experiments}
+    isLoading={isLoading}
+    onDeleteExperiment={id => deleteExperiment.mutateAsync(id)}
+  />;
+
+  const selection = useResultsSelection(results);
+
+  <ExperimentItemPanelProvider
+    experimentId={experiment.id}
+    datasetId={experiment.datasetId}
+    results={results}
+    isLoadingResults={isLoading}
+    currentItemId={itemId}
+    onOpenItem={openItem}
+    onClose={closeItem}
+  >
+    <ExperimentKpis experiment={experiment} scoresByItemId={scores} usage={usage?.summary} />
+    <ExperimentResultsSection
+      results={results}
+      isLoading={isLoading}
+      scoresByItemId={scores}
+      selectedIds={selection.selectedIds}
+      onToggleSelect={selection.toggleSelect}
+      onToggleSelectAll={selection.toggleSelectAll}
+    />
+    <ExperimentItemPanel
+      scoresByItemId={scores}
+      onFlagForReview={resultId => flagForReview(resultId)}
+      tracePanel={state => (
+        <MyTracePanel traceId={state.featuredTraceId} onClose={() => state.setFeaturedTraceId(undefined)} />
+      )}
+    />
+  </ExperimentItemPanelProvider>;
+  ```
+
+  **Added**
+
+  - Experiments list: `ExperimentsList`, `ExperimentRowCells`, `ExperimentsToolbar`, `ExperimentsFilterBar`, `ExperimentsBulkActions`, `ExperimentsComparableLegend`, `DeleteExperimentsButton`, `DeleteExperimentDialog`, `NoExperimentsInfo` and the name labels. Target names resolve through an optional `targetRegistries` prop and fall back to the target id. The toolbar and filter bar take their `Target type` / `Target` fields as a `targetFields` prop: build them with `useTargetFilterFields(targetType)` from `@mastra/playground-ui/domains/datasets`, or pass `[]` to hide the target filter.
+  - Experiment page: `ExperimentPageLayout` (breadcrumbs and the actions menu over the page body) and `ExperimentBreadcrumbs` ("Experiments / name", with the run status and item count), `ExperimentHeaderActions` (with a `rerunSlot`), `RenameExperimentDialog`, `ExperimentKpis`, `ExperimentRunProgress`, `ExperimentResultsSection`, `ExperimentResultsList`, `ExperimentResultsBulkActions`, `ExperimentResultsTagPicker`, `ExperimentItemPanelProvider` (router-agnostic: the open item and its open/close callbacks come in as props), `ExperimentItemPanel`, `ExperimentResultDetail`, `ExperimentResultPanel`, `ExperimentScorePanel`, `ToolMockReportSection`, and the `useResultsSelection`, `useExperimentResultDetailState` and `useNow` hooks.
+  - Comparison: `ExperimentsComparison` with `itemPanel` and `tracePanel` slots, `ComparisonSideTitle`, `ComparisonSideSummary`, `CompareMetricsMenu`, `ComparisonItemPanel`, `ComparisonSideCell` and `buildComparisonRows`.
+  - Helpers: `getExperimentDisplayName`, the result output helpers and the target name helpers.
+
+## 71.0.0-alpha.6
+
+### Patch Changes
+
+- Generative UI forms in agent chat keep what the user entered after they submit. Before, the values reset to the agent's defaults once the agent replied. ([#31137](https://github.com/mastra-ai/mastra/pull/31137))
+
+## 71.0.0-alpha.5
+
+### Patch Changes
+
+- Fixed the Knowledge and Memory empty state drawings losing their movement when an app minifies CSS with Lightning CSS, the Vite 8 default. The filing sheet drops into the drawer and the memory cards fly into their slots again. ([#31103](https://github.com/mastra-ai/mastra/pull/31103))
+
+- Agent chat can show the agent's avatar on the empty-thread welcome. Pass `agentAvatarUrl` to `AgentChat` (or `AgentThreadPage`'s `chat` props); without it the agent's initial is shown as before. ([#31134](https://github.com/mastra-ai/mastra/pull/31134))
+
+  ```tsx
+  <AgentThreadPage chat={{ agentName: agent.name, agentAvatarUrl: agent.metadata?.avatarUrl }} />
+  ```
+
+## 71.0.0-alpha.4
+
+### Minor Changes
+
+- Simplified page frames to one component, `PageLayout`, with a required `variant` that says what the page is for. Each variant takes only the props that make sense for it, so a page can no longer pick its own width, gutter or scroll mode, and a form can no longer show breadcrumbs next to its back link. ([#30956](https://github.com/mastra-ai/mastra/pull/30956))
+
+  - `variant="page"`: lists, dashboards, detail pages and explorers. The full width with the standard gutter, up to 1536px on very wide screens. Takes `breadcrumbs`, `headerActions`, `actionRow` and `header`. Add `body="fixed"` when the body is panels, an editor, a graph, a board or a chat that scroll on their own: it takes the remaining height edge to edge, as `variant="fit"` did.
+  - `variant="settings"`: settings pages. A centered 640px column of `SettingsGroup`s under the title. Takes `breadcrumbs`, `headerActions`, `title`, `titleAccessory`, `action` and `header`.
+  - `variant="form"`: create and edit forms. A centered 640px column under the title, with an optional back link above it and no breadcrumb bar. Takes `backHref`, `backLabel`, `title`, `isLoading`, `LinkComponent` and `aside`, for a live preview beside the form when the column is wide enough.
+
+  What goes inside the frame (`PageHeader`, `SettingsGroup`, `EmptyState`, `DashboardGrid`, panels) is unchanged.
+
+  **Migrating**
+
+  The old `container`, `fit` and `narrow` variants and the `mask` prop are gone, and `FormLayout` and `SettingsLayout` are no longer exported. Use the matching variant instead:
+
+  ```tsx
+  // Before
+  <PageLayout breadcrumbs={crumbs}>{list}</PageLayout>
+  <PageLayout variant="fit" breadcrumbs={crumbs}>
+    <AgentPanels />
+  </PageLayout>
+  <PageLayout breadcrumbs={crumbs}>
+    <SettingsLayout title="Project settings">{sections}</SettingsLayout>
+  </PageLayout>
+  <FormLayout backHref="/alerts" backLabel="Alerts" title="New alert">
+    {sections}
+  </FormLayout>
+
+  // After
+  <PageLayout variant="page" breadcrumbs={crumbs}>{list}</PageLayout>
+  <PageLayout variant="page" body="fixed" breadcrumbs={crumbs}>
+    <AgentPanels />
+  </PageLayout>
+  <PageLayout variant="settings" breadcrumbs={crumbs} title="Project settings">
+    {sections}
+  </PageLayout>
+  <PageLayout variant="form" backHref="/alerts" backLabel="Alerts" title="New alert">
+    {sections}
+  </PageLayout>
+  ```
+
+  Pages that used `variant="narrow"` move to `variant="settings"` or `variant="form"` when that is what they are, and to `variant="page"` otherwise.
+
+  **Lint**
+
+  Added the `playground-ui/no-page-width` rule and a `pageRules` preset. Turn it on for page files so a page can't center a `max-w-*` column of its own:
+
+  ```ts
+  overrides: [{ files: ['src/pages/**/*.tsx'], rules: pageRules }];
+  ```
+
+  Added `playground-ui/page-layout-props` to the `recommended` preset. It flags a `PageLayout` with no `variant`, the removed `container`, `fit` and `narrow` variants, the `mask` prop, and props a variant does not take (breadcrumbs on a form, `body` on a form or settings page). Each message says which variant or prop to use instead.
+
+- The scroll-to-latest button is a round 32px control with a muted arrow, lifted by soft shadows instead of a border, matching the composer. `MessageScrollerButton` / `ChatShell.ScrollButton` take a `busy` prop: while a reply is still streaming in below, the arrow gives way to a small stroke drawn as if by a pen, written in and chased off in a loop, in the same spot. ([#31088](https://github.com/mastra-ai/mastra/pull/31088))
+
+  ```tsx
+  <ChatShell.ScrollButton busy={isRunning} />
+  ```
+
+- Added `AgentAvatarUpload` and `downscaleImageToDataUrl` under `@mastra/playground-ui/domains/agent-avatar`, so hosts other than Studio can let users pick an agent avatar. The image is downscaled in the browser and returned as a data URL. ([#31133](https://github.com/mastra-ai/mastra/pull/31133))
+
+  ```tsx
+  import { AgentAvatarUpload } from '@mastra/playground-ui/domains/agent-avatar';
+
+  <AgentAvatarUpload name={name} avatarUrl={avatarUrl} onChange={dataUrl => setAvatarUrl(dataUrl)} />;
+  ```
+
+- Added `RepositoryList`, `CommittedInput`, `SandboxSettings`, `SandboxEnvList` and `GitlabIcon` components for configuring sandbox environments (repositories, settings, environment variables) in any app. ([#31131](https://github.com/mastra-ai/mastra/pull/31131))
+
+- Added the instruction block editor (`AgentCMSBlocks`, prompt block picker, saved-block references and `DisplayConditionsDialog`) under `@mastra/playground-ui/domains/instruction-blocks`, so apps other than Studio can let users compose agent instructions from text and saved prompt blocks. ([#31133](https://github.com/mastra-ai/mastra/pull/31133))
+
+  The editor loads and saves prompt blocks through the `@mastra/react` hooks, so render it inside `MastraReactProvider` and a React Query `QueryClientProvider`:
+
+  ```tsx
+  import { MastraReactProvider } from '@mastra/react';
+  import {
+    AgentCMSBlocks,
+    createInstructionBlock,
+    type InstructionBlock,
+  } from '@mastra/playground-ui/domains/instruction-blocks';
+
+  function InstructionsEditor() {
+    const [blocks, setBlocks] = useState<InstructionBlock[]>([createInstructionBlock('You are a helpful agent.')]);
+    return <AgentCMSBlocks items={blocks} onChange={setBlocks} />;
+  }
+
+  <MastraReactProvider baseUrl="https://my-mastra-server">
+    <InstructionsEditor />
+  </MastraReactProvider>;
+  ```
+
+- Added the prompt-block list and edit components (`PromptsList`, `PromptBlockEditMain`, `PromptBlockEditSidebar`, `usePromptBlockEditForm`, version combobox, delete action) under `@mastra/playground-ui/domains/prompt-blocks`, so other apps can host a Prompts library page. ([#31133](https://github.com/mastra-ai/mastra/pull/31133))
+
+  The components read and write prompt blocks through the `@mastra/react` hooks, so render them inside `MastraReactProvider` and a React Query `QueryClientProvider`:
+
+  ```tsx
+  import {
+    usePromptBlockVersions,
+    useStoredPromptBlock,
+    useStoredPromptBlocks,
+  } from '@mastra/react/hooks/prompt-blocks';
+  import { PromptsList, PromptBlockEditContent } from '@mastra/playground-ui/domains/prompt-blocks';
+
+  function PromptsPage() {
+    const { data, isLoading } = useStoredPromptBlocks({ page: 0, perPage: 20 });
+    return <PromptsList promptBlocks={data?.promptBlocks ?? []} isLoading={isLoading} />;
+  }
+
+  function PromptEditPage({ blockId }: { blockId: string }) {
+    const { data: block } = useStoredPromptBlock({ blockId, status: 'draft' });
+    const { data: versions } = usePromptBlockVersions({ blockId });
+    const latestVersionId = versions?.versions?.[0]?.id;
+    if (!block) return null;
+    return (
+      <PromptBlockEditContent
+        block={block}
+        blockId={blockId}
+        selectedVersionId={null}
+        hasDraft={Boolean(latestVersionId && latestVersionId !== block.activeVersionId)}
+        latestVersionId={latestVersionId}
+        activeVersionId={block.activeVersionId}
+        onClearVersion={() => {}}
+      />
+    );
+  }
+  ```
+
+- The chat composer now stays one line until you use it, leaving more room for the conversation. Idle, it shows "+", the input, the model picker, voice and Send in a single row. Focusing the input or writing a draft (text, attachments or annotations) glides it open, giving the input its own row above the actions, and it glides back to one line when you leave it. "+" and Send stay on the same spot throughout, and the one-line composer is a full pill. ([#31088](https://github.com/mastra-ai/mastra/pull/31088))
+
+  - Wrap actions that should only show in the expanded composer, such as model settings, in `ComposerActionsDetail`.
+  - Mark text the one-line composer should drop on small screens with `data-composer-line-hidden`, such as the model name in the picker trigger. It grows back in when the composer opens and shrinks out in place when it closes.
+  - Icon buttons (`icon-sm`, `icon-md`, `icon-lg`) no longer shrink in a crowded row, and on a narrow screen `ComposerActionsEnd` truncates the model name instead of wrapping onto a second row.
+  - `ComposerStatus` now sits after `Composer` as a footer. Opening the composer never changes it. While nothing in it would be seen (screen-reader-only text doesn't count), it gives its row back, after a short pause so status that blinks out and back doesn't move the composer. Use `ComposerStatusStart` for session context and `ComposerStatusEnd` for runtime readings.
+  - The composer draws its edge and depth with shadow layers only, no border: a 1px rim and soft drops that brighten and lift on hover and focus, with a top-lit gradient on the rim and a faint top glow instead of an inner line, so it never shows a double edge. `ComposerRing` no longer follows the pointer; while `busy` faint mono threads of light wander its top edge around the centre, like a quiet loader, instead of a coloured arc spinning round it. Its `tone` prop is gone: the rim no longer takes a colour, so drop `tone` from `<ComposerRing>`. `ComposerToneLabel` keeps its tones.
+  - New `--ease-in-out-custom` motion token (`cubic-bezier(0.77, 0, 0.175, 1)`) for things that move or change shape on screen, such as the composer opening.
+
+  ```tsx
+  <Composer>
+    <ComposerRing>
+      <ComposerBox>
+        <ComposerInput placeholder="Ask anything" />
+        <ComposerActions>
+          <ComposerActionsStart>
+            <ComposerAttachMenu onFiles={addFiles} />
+          </ComposerActionsStart>
+          <ComposerActionsEnd>
+            <ModelPicker {...pickerProps} />
+            <ComposerActionsDetail>
+              <ModelSettingsButton />
+            </ComposerActionsDetail>
+            <SendButton />
+          </ComposerActionsEnd>
+        </ComposerActions>
+      </ComposerBox>
+    </ComposerRing>
+  </Composer>
+  <ComposerStatus>
+    <ComposerStatusStart>You're steering Sam's session</ComposerStatusStart>
+    <ComposerStatusEnd>42 tok/s</ComposerStatusEnd>
+  </ComposerStatus>
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`004f350`](https://github.com/mastra-ai/mastra/commit/004f35031e7419a16263f8641d43c9cd19275ae0), [`79a30b6`](https://github.com/mastra-ai/mastra/commit/79a30b6d5c758bf46f0633059eded42bffbeb443), [`fa2ea6d`](https://github.com/mastra-ai/mastra/commit/fa2ea6dfb5c13a5f9b4bdc99f332959f7b0f4209), [`679bf03`](https://github.com/mastra-ai/mastra/commit/679bf037e8db50357c183b8655114d3238d92018)]:
+  - @mastra/core@1.86.0-alpha.4
+  - @mastra/client-js@1.61.2-alpha.4
+  - @mastra/react@1.16.0-alpha.4
+
+## 71.0.0-alpha.3
+
+### Minor Changes
+
+- Share dataset edit, duplicate, schema and version-compare views from `@mastra/playground-ui/domains/datasets` (`EditDatasetForm`, `DuplicateDatasetDialog`, `DatasetSchemaDialog`, `DatasetCompareVersionToolbar`, `DatasetCompareVersionsList`, `ScorerSelector`), so apps other than Studio can render them. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Shared the dataset detail views (items list, item panel, add/import/export dialogs, version history) and experiment comparison components from `@mastra/playground-ui`, so apps other than Studio can render a dataset's items. These components take URL state (`searchParams`, `setSearchParams`, `currentItemId`) as props and navigate through the app's `paths.datasetLink`/`paths.datasetItemLink`. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Added `DatasetPage` to `@mastra/playground-ui/domains/datasets`: the full dataset detail page (dataset and version switcher crumbs, Schema and Edit/Duplicate/Delete actions, items list, dialogs). Studio now renders it, so other apps get the same page. `DatasetCombobox` and `DatasetVersions` also moved to playground-ui. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Share the dataset edit page, version compare pages and item side panel from `@mastra/playground-ui/domains/datasets`, so every app shows the same dataset screens. Item and version links now use the app's `paths.datasetItemLink` instead of hardcoded `/datasets` URLs. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Exported the datasets list building blocks from `@mastra/playground-ui/domains/datasets` (`DatasetsList`, `DatasetsToolbar`, `DatasetsFilterBar`, `CreateDatasetDialog`, `NoDatasetsInfo`, `DatasetsListSkeleton`, target filter helpers) and `ComputedTag` from `@mastra/playground-ui/domains/observability`, so apps other than Studio can render the datasets list. `CreateDatasetDialog` now opens the new dataset through the app's `paths.datasetLink`. ([#31087](https://github.com/mastra-ai/mastra/pull/31087))
+
+- Studio's agent chat now draws interfaces that agents compose with `studioCatalog` from `@mastra/json-render/studio`. Users can fill in and submit them; the values they enter are sent back to the agent with their next message. Interfaces are read-only while the reply streams and in read-only views. ([#31016](https://github.com/mastra-ai/mastra/pull/31016))
+
+### Patch Changes
+
+- Fixed the Traces page returning no traces, or the wrong traces, when a link or saved filter excluded a status or primitive type with "is not" (for example `?status=error&status.op=isNot`). On servers that support trace queries, these filters now hide only the excluded traces. Servers that only support the older trace list can't exclude values, so there the exclusion is ignored and traces matching your other filters are shown. ([#31044](https://github.com/mastra-ai/mastra/pull/31044))
+
+- Observability lists (traces, logs, and their filters) now keep live polling through a 429 rate-limit response, instead of stopping until the page is reloaded. Other 4xx responses still stop polling. ([#31049](https://github.com/mastra-ai/mastra/pull/31049))
+
+- Updated dependencies [[`f35fac5`](https://github.com/mastra-ai/mastra/commit/f35fac5b216214a6fc6407558f94fc2f4cbcc610), [`f2c23af`](https://github.com/mastra-ai/mastra/commit/f2c23af7f751a3e195d7bd52bd0377edb5f9072b), [`50e318b`](https://github.com/mastra-ai/mastra/commit/50e318bd77cc72ac0a148c900bb48b8f0b759b75), [`b008c95`](https://github.com/mastra-ai/mastra/commit/b008c95fa93c5a73ae08c4f86e99d7bd55bf3e78), [`6507fdc`](https://github.com/mastra-ai/mastra/commit/6507fdc6343363bc33eef8e30e83f50c50fc90ab), [`f77bcb1`](https://github.com/mastra-ai/mastra/commit/f77bcb1a5bcdfebda3df4b4adec8e6ac5f5f4e18), [`2ff45a1`](https://github.com/mastra-ai/mastra/commit/2ff45a18e335df452d1654ae3ce59b4b74844dfc)]:
+  - @mastra/core@1.86.0-alpha.3
+  - @mastra/json-render@0.2.0-alpha.0
+  - @mastra/client-js@1.61.2-alpha.3
+  - @mastra/react@1.16.0-alpha.3
+
+## 71.0.0-alpha.2
+
+### Minor Changes
+
+- Hosts other than Studio can now build an agent page from the same parts Studio uses: ([#31002](https://github.com/mastra-ai/mastra/pull/31002))
+
+  - Agent list and page: `AgentPage`, `AgentCombobox` and `AgentPageTabs`.
+  - Threads panel: `ThreadsPanelProvider` and `useThreadsPanel`.
+  - The agent thread page and chat integration.
+  - The memory sidebar (Observational Memory, memory details, thread cloning).
+  - The Config panel (memory settings, metadata badges, workspace tools).
+  - The skill create dialog.
+
+  Two options let a host fit the page to its own layout:
+
+  ```tsx
+  // Put your own close or collapse control in the Config panel header
+  <AgentConfigSurface actions={<Button onClick={close}>Close</Button>}>{children}</AgentConfigSurface>
+
+  // Hide the memory capability icons in the thread sidebar (shown by default)
+  <AgentThreadPage {...pageProps} sidebarExtensions={{ showConfigBadges: false }} />
+  ```
+
+  To clear saved drafts after a user signs out, await `clearDraftsOnLogout` with the API and user scope:
+
+  ```ts
+  import { clearDraftsOnLogout } from '@mastra/playground-ui/domains/agents/chat';
+
+  await clearDraftsOnLogout(JSON.stringify([client.options.baseUrl, client.options.apiPrefix, userId]));
+  ```
+
+- Add an optional `onEdit` callback to `StoredSkillsPicker` so hosts can open their own editor for an available skill without changing its selection. The Edit action appears only when the callback is provided. ([#31002](https://github.com/mastra-ai/mastra/pull/31002))
+
+  ```tsx
+  <StoredSkillsPicker
+    availableSkills={skills}
+    selectedSkillIds={selectedSkillIds}
+    onAttach={attachSkill}
+    onRemove={removeSkill}
+    onEdit={skillId => openSkillEditor(skillId)}
+  />
+  ```
+
+### Patch Changes
+
+- Fixed `Table.RowLink` and `Table.RowButton` in inset tables blocking clicks on other controls in Safari. The whole-row click area no longer comes from an overlay stretched over the row, which Safari let escape the row and cover the rest of the page. The row now hands plain clicks to its link or button itself. Tab and Enter still reach the real link, Cmd-click and middle-click on the link still open a new tab, and buttons, links, inputs and menus in the row keep their own clicks. ([#30985](https://github.com/mastra-ai/mastra/pull/30985))
+
+- A Traces explorer scoped to one entity, such as an agent's Traces tab, now shows its empty state when that entity has no runs. Before, it showed "No traces found for applied filters" because the hidden scope counted as an applied filter. ([#31002](https://github.com/mastra-ai/mastra/pull/31002))
+
+- Updated dependencies [[`3baa66d`](https://github.com/mastra-ai/mastra/commit/3baa66dfc785c222bb727a6da6012a0f28480b4a), [`2f85a55`](https://github.com/mastra-ai/mastra/commit/2f85a551a9fe308179bd96da49032259275cd850), [`d1f0a92`](https://github.com/mastra-ai/mastra/commit/d1f0a92ca41e1b725ed296abeb540908d09b5c64), [`4c71c2e`](https://github.com/mastra-ai/mastra/commit/4c71c2e776563852ef2301d674a1b8c70f511039)]:
+  - @mastra/core@1.86.0-alpha.2
+  - @mastra/react@1.16.0-alpha.2
+  - @mastra/client-js@1.61.2-alpha.2
+
+## 71.0.0-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`40e2880`](https://github.com/mastra-ai/mastra/commit/40e288024e8f7a1cda436ff37ae94d52cc597b13), [`40e2880`](https://github.com/mastra-ai/mastra/commit/40e288024e8f7a1cda436ff37ae94d52cc597b13), [`40e2880`](https://github.com/mastra-ai/mastra/commit/40e288024e8f7a1cda436ff37ae94d52cc597b13)]:
+  - @mastra/core@1.86.0-alpha.1
+  - @mastra/client-js@1.61.2-alpha.1
+  - @mastra/react@1.16.0-alpha.1
+
+## 71.0.0-alpha.0
+
+### Minor Changes
+
+- `TabList` takes `overflow="menu"`: tabs that don't fit fold into a "+N" menu after the last one that does, with the open tab always in the row. It was only available on contained tabs; the default still scrolls. ([#30833](https://github.com/mastra-ai/mastra/pull/30833))
+
+  ```tsx
+  <Tabs defaultTab="agents">
+    <TabList variant="pill" size="sm" overflow="menu">
+      <Tab value="agents">Agents</Tab>
+      <Tab value="tools">Tools</Tab>
+    </TabList>
+  </Tabs>
+  ```
+
+  Dashboard tables with several views, such as the Metrics page's Breakdown, now list them as pill tabs under the title ("Agents", "Tools", …) instead of a dropdown in the title: every view that fits is one click away, the rest are in the "+N" menu, and switching is instant. The standalone `BreakdownCard` keeps its title menu.
+
+- Added `CopyField` (`@mastra/playground-ui/components/CopyField`) for read-only values people copy, such as IDs, keys and URLs. It has the field look with an inset copy button, and long values are cut in the middle instead of clipped. The Copy button copies the whole value, and so does copying a selection inside a shortened value. ([#30510](https://github.com/mastra-ai/mastra/pull/30510))
+
+  `CopyInput` is deprecated and now renders a `CopyField`, which takes only `value`, `label` and `className`: drop `disabled` and other input props, and switch the import.
+
+  ```tsx
+  <SettingsItem title="Organization ID" description="Useful when contacting support.">
+    <CopyField value={organization.id} label="organization ID" />
+  </SettingsItem>
+  ```
+
+  ```tsx
+  // Before
+  const before = <CopyInput value={id} label="project ID" disabled={!canView} />;
+  // After: there's no disabled state, so render the field only when the value can be copied
+  const after = canView ? <CopyField value={id} label="project ID" /> : null;
+  ```
+
+- Added four `EmptyStateArt` drawings: `filesystems` (a folder tray), `sandboxes` (a sandbox with a sandcastle), `vault` (an access vault wired to services), and `secrets` (a cryptex). `connect` is now a switchboard where accounts plug into an agent, `alerts` is a phone that gets a notification, and the `models` cartridges light up in each provider's color on hover. Every drawing now stands on a soft hatched shadow instead of a base plate, and all drawings render at the same visual size. ([#30861](https://github.com/mastra-ai/mastra/pull/30861))
+
+  ```tsx
+  <EmptyState layout="split" iconSlot={<EmptyStateArt name="sandboxes" />} titleSlot="Give your agents a sandbox" />
+  ```
+
+- Added `CardIllustration`, a framed plate for a small drawing at the top of a card. It is the same plate the illustrated `InfoTooltip` panels use, and every plate in a set is the same size, so the drawings line up. The plate is hidden from screen readers, so the card's title and description name it. ([#30960](https://github.com/mastra-ai/mastra/pull/30960))
+
+  ```tsx
+  <CardLink href="/alerts/new?template=budget" className="block h-full">
+    <CardContent className="flex flex-col gap-3">
+      <CardIllustration>
+        <BudgetDrawing />
+      </CardIllustration>
+      <CardTitle>Daily cost budget</CardTitle>
+    </CardContent>
+  </CardLink>
+  ```
+
+  Tag the part of a drawing that matters with `data-emphasis="grow-x"` (a horizontal bar gets longer), `"grow-y"` (a vertical bar gets taller), or `"pop"` (an item grows in place). When the card is hovered or focused, that part moves, the same way on every card (no motion with reduced motion, on touch screens, or on cards that can't be clicked). Paint it with `bg-(--illustration-accent)`, and pick its color with `tone` on `CardIllustration`: `destructive` (default), `warning`, `info`, or `success`.
+
+  Interactive cards also mark `aria-current="true"` by lighting their rim in the focus color, so the card for the page or item already open stays visible in a set.
+
+- Added `MarkdownEditor`, a markdown field that reads like the rendered page. Headings, bold, links, lists and quotes show formatted, and their markdown appears only on the line or span the caret is in. The value you get back is exactly the markdown that was typed, never rewritten. ([#30893](https://github.com/mastra-ai/mastra/pull/30893))
+
+  - Select text to bold, italicize, format as code or link it, from a floating toolbar or with ⌘B, ⌘I, ⌘E and ⌘K (Ctrl on Windows and Linux).
+  - Type `/` at the start of a line to turn it into a heading, list, quote, code block or divider.
+  - Paste a URL over selected text to link it.
+
+  ```tsx
+  import { MarkdownEditor } from '@mastra/playground-ui/components/MarkdownEditor';
+
+  <MarkdownEditor aria-label="Instructions" value={instructions} onChange={setInstructions} variant="inline" />;
+  ```
+
+- The trace side panel and the thread side panel are now compound components. You build them from parts, give each part the data you loaded yourself, and decide what goes where. An app with its own transport (for example an MCP server app) can rebuild them, leave parts out, swap one part for its own, or add its own elements. No part fetches, except the `Live*` parts Studio composes them with (see `Added`): the spans, the open span, the full trace, scorers, scores, feedback and the thread's turns come in as props typed with the `@mastra/client-js` response types, and actions go out through callbacks. ([#30804](https://github.com/mastra-ai/mastra/pull/30804))
+
+  Every part except those `Live*` ones renders with no provider at all (no Mastra client, no React Query, no Studio router), so the panels work the same inside an app that has none of them. The turn messages and a span's tool calls are drawn from what the trace recorded: a sub-agent's answer comes from its call's output, a workflow's from its input and result.
+
+  Layout parts take named slots (`header`, `body`, `side`, `main`, `span`, `messages`, `feedback`…), so a slot you leave empty renders nothing, and an element you pass renders exactly there.
+
+  ```tsx
+  import { TracePanel } from '@mastra/playground-ui/domains/traces/components/trace-panel';
+
+  <TracePanel
+    traceId={trace.traceId}
+    spans={trace.spans}
+    selectedSpanId={spanId}
+    onSpanSelect={setSpanId}
+    onClose={close}
+  >
+    <TracePanel.Frame
+      variant="inline"
+      header={
+        <TracePanel.Header
+          title={<TracePanel.TraceId />}
+          actions={<TracePanel.DownloadButton onDownload={downloadTrace} />}
+        />
+      }
+      body={
+        <TracePanel.Body
+          side={<TracePanel.Side feedback={<MyFeedback traceId={trace.traceId} />} />}
+          main={<TracePanel.Main spans={<TracePanel.Spans traceSpans={trace.spans} />} />}
+          span={<TracePanel.SpanDetail span={selectedSpan} traceSpans={trace.spans} />}
+        />
+      }
+    />
+  </TracePanel>;
+  ```
+
+  ```tsx
+  import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
+
+  <ThreadTrace traceIds={ids} spanDetail={<ThreadTrace.SpanDetail span={selectedSpan} />}>
+    {turns.map((turn, index) => (
+      <ThreadTrace.Row
+        key={turn.traceId}
+        traceId={turn.traceId}
+        label={`Turn ${index + 1}`}
+        messages={<ThreadTrace.TurnMessages spans={turn.spans} />}
+        scores={<MyScores traceId={turn.traceId} />}
+        spans={<ThreadTrace.Spans spans={turn.spans} />}
+      />
+    ))}
+  </ThreadTrace>;
+  ```
+
+  **Added**
+
+  - `TracePanel`, a state-only root. `TracePanel.Frame` (drawer or inline) takes `banner`, `header`, `summary`, `body` and `dialogs`. `TracePanel.Header` takes `navigation`, `title` and `actions`; `TracePanel.Summary` takes `entity`, `status` and `stats`; `TracePanel.Body` takes `side`, `main` and `span`; `TracePanel.Side` takes `messages`, `feedback`, `scores` (one tab per filled view) and `actions`; `TracePanel.Main` takes `toolbar`, `notices` and `spans`. Leaf parts cover the navigation, trace id, score, download, dataset, open page and close buttons, the search, the tree/timeline switch, the spans (with `leading` and `renderRowTrailing` for your own cells) and the open span.
+  - `SpanDataPanel`, the span detail as parts: `header`, `details`, `input`, `output` and `feedback` slots on the root, with `Header`, `Identity`, `ShowTraceButton`, `Navigation`, `CloseButton`, `Details`, `Input` and `Output` parts. A tab slot you leave empty drops that tab. `SpanDataPanelView` stays as the ready-made composition with every tab.
+  - `ThreadTrace`: the root takes a `spanDetail` slot and a controlled `selectedSpan`; `ThreadTrace.Row` takes `label`, `link`, `messages`, `feedback`, `scores`, `spans` and `detailsHeader`, plus a controlled `tab`. Parts: `TurnMessages`, `TraceLink`, `Spans`, `SpanDetail`, `Loading`, `Empty` and `Error`.
+  - `TraceThreadPanelView`, `TraceScoresListView` and `TraceScoresTabView`, and `FeedbackThread` is exported with its props.
+  - `useThreadTraceSpans` and `useTraceSearchResult` data hooks.
+  - `RecordedToolCard`, which draws a tool call read back from a record without any request or provider. The parts that draw tool calls (`TracePanel.Messages`, `ThreadTrace.TurnMessages`, `SpanDataPanel.Output`, `SpanDataPanelView`, `SpanDetailsView`) use it by default and take `renderToolCall` to draw richer cards, and `mcpAppTools` to tell MCP app calls apart. `useLiveToolCalls()` returns both for the chat's live cards (workflow graph, MCP app UI), as Studio uses them:
+
+  ```tsx
+  <TracePanel.Messages spans={trace.spans} {...useLiveToolCalls()} />
+  ```
+
+  - `navigation` on `TracePanel`, `ThreadTrace` and `SpanDataPanel` (and on `SpanDataPanelView`, `SpanDetailsView` and `TraceThreadItemView`): where the panels open things, as your callbacks. Every link of the panels (the entity, the trace page, each turn's trace, the tools a span offered, the agents and workflows it delegated to, workspaces and Knowledge pages in the turn) becomes a button that calls one of them, and text when you give none. No href, no link component, no `LinkComponentProvider`. `useStudioTraceNavigation()` builds it from Studio's router.
+
+  ```tsx
+  <TracePanel
+    traceId={trace.traceId}
+    spans={trace.spans}
+    onClose={close}
+    navigation={{
+      onOpenTrace: traceId => host.openLink(`${studioUrl}/traces/${traceId}`),
+      onOpenAgent: agentId => host.openLink(`${studioUrl}/agents/${agentId}`),
+    }}
+  >
+    …
+  </TracePanel>
+  ```
+
+  - `DataKeysAndValues.ValueButton`: a value drawn like `ValueLink` that acts through `onClick`.
+  - `SpanDataPanelView`, `TracePanel.SpanDetail` and `ThreadTrace.SpanDetail` take `input` and `output` to replace those tabs. Studio's own parts load what a view draws only once it shows: `LiveSpanInput` (the tool registry, for a span that offered tools), `LiveSpanOutput` (the trace's spans and the live tool cards, for a span that called tools), `LiveTraceMessages` and `LiveTurnMessages` (the MCP app tools, once messages show). `useLiveToolCalls({ enabled })` takes the same switch.
+
+  ```tsx
+  <TracePanel.SpanDetail span={selectedSpan} input={<LiveSpanInput />} output={<LiveSpanOutput />} />
+  ```
+
+  `TraceThreadPanel`, `ThreadViewByTrace`, `TraceScoresList` and `TraceScoresTab` keep their props.
+
+  **Changed**
+
+  `TraceSpanPanel` no longer renders the full-thread drawer. It hands the thread id to `onOpenFullThread`, and you render the thread wherever you want, or not at all. `isFullThreadOpen`, `onFullThreadOpenChange`, `withQueryTrace`, `withFeedback`, `feedbackOptions` and `onOpenScore` are gone from its props.
+
+  ```tsx
+  // Before
+  <TraceSpanPanel {...panelProps} isFullThreadOpen={open} onFullThreadOpenChange={setOpen} withQueryTrace withFeedback onOpenScore={openScore} />
+
+  // After
+  <TraceSpanPanel {...panelProps} onOpenFullThread={setThreadId} />
+  <TraceThreadPanel open={!!threadId} threadId={threadId ?? ''} onClose={() => setThreadId(undefined)} withQueryTrace withFeedback onOpenScore={openScore} />
+  ```
+
+  `MessageRow` no longer loads the MCP app tools itself: pass them in. It also takes `renderToolCard` to draw its tool calls with another card, and a read-only row no longer runs the live chat's tool call effects.
+
+  ```tsx
+  // Before
+  <MessageRow message={message} />;
+
+  // After
+  const { data: mcpAppTools } = useMcpAppTools({ queryOptions: { enabled: messages.length > 0 } });
+  <MessageRow message={message} mcpAppTools={mcpAppTools} />;
+  ```
+
+  Navigation in the panels goes through `navigation` instead of hrefs: `TracePanel.Entity`, `TracePanel.PageHeading` and `TracePanel.OpenPageButton` drop `entityHref`, `href` and `LinkComponent`, `ThreadTrace.TraceLink` drops `href`, and `TraceEntityMeta` / `TraceSummaryDescription` take `onOpenEntity` instead of `entityHref` and `LinkComponent`. Read back from a record, `WorkspaceLink` and `KnowledgePageLink` open through the record's navigation; `WorkspaceLink` takes `workspaceId` and `path` instead of an `href`.
+
+  ```tsx
+  // Before
+  <TracePanel.OpenPageButton href={`/traces/${traceId}`} LinkComponent={Link} />
+  <ThreadTrace.TraceLink href={`/traces/${traceId}`} />
+
+  // After
+  <TracePanel navigation={{ onOpenTrace: traceId => navigate(`/traces/${traceId}`) }} …>
+    <TracePanel.OpenPageButton />
+  </TracePanel>
+  ```
+
+  In Studio, those links are now buttons that navigate through the router: they go to the same pages, but a middle-click or Cmd/Ctrl-click no longer opens them in a new tab.
+
+  Without a `LinkComponentProvider`, links now render as plain anchors instead of nothing.
+
+  **Breaking:** `ThreadTrace` places its parts through slots instead of children. `ThreadTrace.List`, `ThreadTrace.Divider`, `ThreadTrace.RowBody`, `ThreadTrace.Messages`, `ThreadTrace.TabList`, `ThreadTrace.Tab`, `ThreadTrace.TabContent`, `ThreadTrace.Details`, `ThreadTrace.DetailsHeader`, `ThreadTrace.DetailsActions` and `ThreadTrace.SpanPanel` were removed, with their prop types (`ThreadTraceListProps`, `ThreadTraceDividerProps`, `ThreadTraceRowBodyProps`, `ThreadTraceMessagesProps`, `ThreadTraceTabListProps`, `ThreadTraceTabProps`, `ThreadTraceTabContentProps`, `ThreadTraceDetailsProps`, `ThreadTraceDetailsHeaderProps`, `ThreadTraceDetailsActionsProps` and `ThreadTraceSpanPanelProps`). Render the rows as the root's children and fill each `ThreadTrace.Row` slot (`label`, `link`, `messages`, `feedback`, `scores`, `spans`, `detailsHeader`); the row draws the divider, the tabs and the details card itself.
+
+  ```tsx
+  // Before
+  <ThreadTrace traceIds={ids}>
+    <ThreadTrace.List>
+      {ids.map((traceId, i) => (
+        <ThreadTrace.Row key={traceId} traceId={traceId}>
+          <ThreadTrace.Divider label={`Turn ${i + 1}`}>
+            <ThreadTrace.TabList>
+              <ThreadTrace.Tab value="messages">Messages</ThreadTrace.Tab>
+            </ThreadTrace.TabList>
+          </ThreadTrace.Divider>
+          <ThreadTrace.RowBody>
+            <ThreadTrace.Messages>
+              <ThreadTrace.TabContent value="messages">…</ThreadTrace.TabContent>
+            </ThreadTrace.Messages>
+            <ThreadTrace.Details>
+              <ThreadTrace.Spans />
+            </ThreadTrace.Details>
+          </ThreadTrace.RowBody>
+        </ThreadTrace.Row>
+      ))}
+    </ThreadTrace.List>
+    <ThreadTrace.SpanPanel />
+  </ThreadTrace>
+
+  // After
+  <ThreadTrace traceIds={ids} spanDetail={<ThreadTrace.SpanDetail span={selectedSpan} />}>
+    {turns.map((turn, i) => (
+      <ThreadTrace.Row
+        key={turn.traceId}
+        traceId={turn.traceId}
+        label={`Turn ${i + 1}`}
+        messages={<ThreadTrace.TurnMessages spans={turn.spans} />}
+        spans={<ThreadTrace.Spans spans={turn.spans} />}
+      />
+    ))}
+  </ThreadTrace>
+  ```
+
+  **Breaking:** `ThreadTrace.Spans` no longer loads the turn's spans: `spans` is required (and `isLoading` optional). `ThreadTrace.SpanPanel` no longer loads the open span either: pass the span you loaded to `ThreadTrace.SpanDetail` in the root's `spanDetail` slot, which shows beside the turns while a span is selected.
+
+  ```tsx
+  // Before
+  <ThreadTrace.Spans />
+  <ThreadTrace.SpanPanel />
+
+  // After
+  <ThreadTrace spanDetail={<ThreadTrace.SpanDetail span={selectedSpan} />} …>
+    <ThreadTrace.Row spans={<ThreadTrace.Spans spans={turn.spans} isLoading={turn.isLoading} />} … />
+  </ThreadTrace>
+  ```
+
+  `useTraceSearch` returns `payloadOnlyMatchIds` as a `ReadonlySet<string>` instead of a `Set<string>`: read it, copy it to change it.
+
+  These components used to load part of their data themselves; pass it in now:
+
+  - `SpanDataPanelView` and `SpanDetailsView`: pass `traceSpans` so tool calls show their results, and `registeredTools` so the tools a span offered open through `navigation.onOpenTool`.
+  - `SpanScoring`: takes `onTriggerScorer`, which starts the scorer and resolves once it started.
+  - `TraceThreadItemView`: takes the trace's `spans` instead of a `traceId`.
+
+  **Removed**
+
+  - `TraceDataPanelView`: compose `TracePanel` instead (it renders the same panel part by part).
+  - `TraceMessagesPanel`: use `TracePanel.Messages`.
+  - `TraceDataPanel`: compose `TracePanel.ScoreButton` in the header with `TracePanel.ScoreDialog` in the frame's `dialogs` slot.
+
+- The whole traces page, filters and histogram included, now renders from data you hand it. `TracesExplorer` and every part under it (`FilterBar`, `ColumnsMenu`, `Histogram`, `List`, `Body`, `Layout`, `Panel`) no longer fetch: they take records typed with the `@mastra/client-js` response types and report every action through a callback. An app with its own transport, for example an MCP server app, can now show the same page from its own queries, with no Mastra client, no React Query and no Studio router. ([#30935](https://github.com/mastra-ai/mastra/pull/30935))
+
+  Studio loads the same records through new data hooks, exported separately, so it shows the same page as before.
+
+  ```tsx
+  import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
+
+  <TracesExplorer
+    selection={selection}
+    filters={filters}
+    onChange={setState}
+    sort={sort}
+    onSortChange={setSort}
+    columns={columns}
+    onColumnsChange={setColumns}
+    capabilities={{ data: capabilitiesResponse, isLoading: false }}
+    traces={{ rows, isLoading, isFetching, isFetchingNextPage, hasNextPage, onLoadMore, onRetry }}
+    discovery={{ fields, canonicalFields, isLoading: false }}
+    metricsSupport={{ supported: true, isLoading: false }}
+  >
+    <TracesExplorer.Body
+      toolbar={<TracesExplorer.FilterBar suggestions={{ rootEntityNames, environments }} />}
+      chart={<TracesExplorer.Histogram data={{ timeRange, rows: counts, isLoading, isError, isUpdating }} />}
+    >
+      <TracesExplorer.List usage={usageByTraceId} />
+      <TracesExplorer.Panel
+        trace={openTrace}
+        navigation={{ onOpenAgent, onOpenTrace }}
+        onDownload={downloadTrace}
+        renderThread={({ open, threadId, onClose }) => <MyThread open={open} threadId={threadId} onClose={onClose} />}
+      />
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+  ```
+
+  **Added**
+
+  - Data contract types for the page: `TracesExplorerCapabilities`, `TracesExplorerTraces`, `TracesExplorerDiscovery`, `TracesExplorerFilterSuggestions`, `TracesExplorerHistogram`, `TracesExplorerUsage` and `TracesExplorerOpenTrace`.
+  - Studio data hooks that load those records through the Mastra client: `useTracesListQuery`, `useTracesDiscoveryQuery`, `useTracesFilterSuggestionsQuery`, `useTracesHistogramQuery`, `useTracesUsageQuery` and `useOpenTraceQuery`, exported from `domains/traces/hooks`.
+  - Helpers that build the same queries for any host: `buildTracesListQuery`, `buildTracesHistogramRequest`, `canShowTracesHistogram`, `resolveTracesSupport`, `resolveTracesSort` and `resolveTraceUsageColumns`.
+  - `TraceSpanPanelView`, the trace drawer drawn from the records you pass, with no fetching. `TraceSpanPanel` keeps loading them through the Mastra client.
+  - `ScoreDataPanelView`, the score drawer drawn from the score you pass: its trace and span open through `onOpenTrace`, and its dataset dialog is yours (`renderDatasetDialog`). `TracesExplorer.Panel` takes them as `onOpenScoreTrace` and `renderScoreDatasetDialog`. `ScoreDataPanel` keeps Studio's router and dataset dialog; its trace and span ids are now buttons that go to the same pages, so they no longer open in a new tab on middle-click.
+
+  **Breaking**
+
+  - `TracesExplorer` now requires `capabilities`, `traces`, `columns` and `onColumnsChange`, and takes `discovery`. It no longer reads the store's capabilities, lists traces, discovers fields or stores the column selection itself.
+  - `TracesExplorer.FilterBar` takes its suggestions as `suggestions`, `TracesExplorer.Histogram` its counts as `data`, and `TracesExplorer.List` its usage as `usage`. `useTracesFilterBarFields()` takes the suggestions as its argument.
+  - `TracesExplorer.Panel` takes the open trace as `trace` and its links as `navigation` callbacks. Its views that load their own data come in through `renderMessages`, `spanInput`, `spanOutput`, `renderFeedback`, `renderSpanFeedback`, `renderScores`, `renderThread` and `renderDatasetDialog`. `traceHref` is replaced by `navigation.onOpenTrace`, `withAddTraceToDataset` by `renderDatasetDialog`, and `onOpenScore` and `renderCreateDatasetDialog` move into your `renderThread` and `renderDatasetDialog`. The root's `feedbackOptions` reach your `renderFeedback`, `renderSpanFeedback` and `renderThread` in their arguments.
+  - `TracesExplorerErrorRenderArgs['refetch']` now calls your `traces.onRetry`.
+  - `useTracesDiscovery` is removed: use `useTracesDiscoveryQuery` and pass its result as `discovery`.
+  - `useTracesConfig()` no longer returns `withDeltaPolling`: no part reads it, since only the list query polls. Read it from `resolveTracesSupport(capabilities, features)`.
+  - `ObservabilityPageLayout` takes the views to offer as `views` instead of `features`. Pass the result of `useObservabilityViews({ current, features })`.
+
+  ```tsx
+  // Before
+  <TracesExplorer
+    metricsSupport={metrics}
+    selection={selection}
+    filters={filters}
+    onChange={setState}
+    sort={sort}
+    onSortChange={setSort}
+  >
+    <TracesExplorer.Body toolbar={<TracesExplorer.FilterBar />} chart={<TracesExplorer.Histogram />}>
+      <TracesExplorer.List />
+      <TracesExplorer.Panel onOpenScore={openScore} traceHref={traceId => `/traces/${traceId}`} />
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+
+  // After (Studio)
+  const capabilities = useObservabilityCapabilities();
+  const columns = useTraceColumnPreferences();
+  const traces = useTracesListQuery({ filters, sort, columns: columns.preferences, capabilities });
+  const discovery = useTracesDiscoveryQuery({ filters, capabilities });
+
+  <TracesExplorer
+    metricsSupport={metrics}
+    selection={selection}
+    filters={filters}
+    onChange={setState}
+    sort={sort}
+    onSortChange={setSort}
+    columns={columns.preferences}
+    onColumnsChange={columns.setPreferences}
+    capabilities={capabilities}
+    traces={traces}
+    discovery={discovery}
+  >
+    <TracesExplorer.Body toolbar={<MyFilterBar />} chart={<MyHistogram />}>
+      <MyList />
+      <MyPanel />
+    </TracesExplorer.Body>
+  </TracesExplorer>;
+  ```
+
+  Each `My*` part calls its data hook (`useTracesFilterSuggestionsQuery`, `useTracesHistogramQuery`, `useTracesUsageQuery`, `useOpenTraceQuery`) and passes the result to its explorer part. Rendered inside the body, a part loads its records only once the body shows it, as before.
+
+- Added illustrated info tooltips, and info tooltips now open on a tap on touch screens. ([#30945](https://github.com/mastra-ai/mastra/pull/30945))
+
+  **Illustrated tooltips.** Pass `variant="illustrated"` to `InfoTooltip` and put one `InfoTooltip.Panel` per outcome inside it. Each panel takes a `title`, a `caption`, and a small drawing as children. Panels sit in equal columns that line up, and the drawing is hidden from screen readers, which read each title and caption instead.
+
+  ```tsx
+  <InfoTooltip aria-label="About alerting for each" variant="illustrated">
+    <InfoTooltip.Panel title="All traffic" caption="One failing agent can be hidden by healthy ones.">
+      <CombinedLevel />
+    </InfoTooltip.Panel>
+    <InfoTooltip.Panel title="Each agent" caption="The failing agent gets its own alert.">
+      <LevelPerAgent />
+    </InfoTooltip.Panel>
+  </InfoTooltip>
+  ```
+
+  **Touch.** Tapping the info icon opens the tooltip, and tapping it again or anywhere else closes it. Before, info tooltips never opened on phones. Hover and keyboard focus work as before. The info icon now shows the normal arrow cursor instead of the help cursor, since a mouse click doesn't open it.
+
+  See the Tooltip docs page in Storybook for when to use a text tooltip, an illustrated tooltip, or a popover, and a checklist for drawing the diagrams.
+
+### Patch Changes
+
+- If you import `AgentBadge` from `@mastra/playground-ui/domains/chat/tools/badges/agent-badge`, `renderToolCard` is now required. Pass the card you want nested tool calls drawn with: ([#30934](https://github.com/mastra-ai/mastra/pull/30934))
+
+  ```tsx
+  // Before
+  <AgentBadge {...props} />;
+
+  // After
+  import { ToolCard } from '@mastra/playground-ui/domains/chat/tools/tool-card';
+
+  <AgentBadge {...props} renderToolCard={cardProps => <ToolCard {...cardProps} />} />;
+  ```
+
+- Feedback threads now show "Deleting…" on a comment while its deletion is processed, and hide its actions. If the deletion does not finish, the comment comes back with a "Could not delete feedback" error. A failed delete request also shows this error in the confirmation dialog, only until the dialog is closed. ([#30733](https://github.com/mastra-ai/mastra/pull/30733))
+
+- Fixed Knowledge scope titles to use API display labels, with readable custom-kind fallbacks while preserving explicit names and importer titles. Empty scopes now use folder icons without becoming expandable. ([#30880](https://github.com/mastra-ai/mastra/pull/30880))
+
+- Fixed `EmptyStateArt` drawings looking different sizes. Each drawing now renders at the same visual area, so a small object like the alerts gauge no longer looks tiny next to a large one like the workspace desk. ([#30855](https://github.com/mastra-ai/mastra/pull/30855))
+
+- Added `CircleDotIcon`, a ring with a dot drawn on the Central Icons grid and stroke, for things that are open or made by hand. Use it where `IconCircleRecord` stood in for a ring with a dot: that icon is a voicemail mark. ([#30798](https://github.com/mastra-ai/mastra/pull/30798))
+
+  ```tsx
+  import { CircleDotIcon } from '@mastra/playground-ui/icons/CircleDotIcon';
+
+  <CircleDotIcon aria-hidden />;
+  ```
+
+- Fixed the `CodeEditor` suggestion list ignoring design-system styling: the highlighted suggestion now uses the neutral selection fill instead of a bright blue, and suggestions use the design-system monospace font. ([#30893](https://github.com/mastra-ai/mastra/pull/30893))
+
+- The Knowledge page panel's Preview now fills the panel's free height. A long page scrolls inside it instead of being cropped to a short 12rem strip. ([#30786](https://github.com/mastra-ai/mastra/pull/30786))
+
+- Shrank the observability explorer and trace viewer MCP Apps back under their size budget. A recorded sub-agent card no longer pulls in the live chat's tool card (and with it the MCP app viewer, form and workflow graph code), and the apps keep the trace panels' recorded tool cards instead of Studio's live ones. ([#30934](https://github.com/mastra-ai/mastra/pull/30934))
+
+- Fixed MCP App iframes so third-party app HTML cannot run with the Studio page's origin. Guest HTML loads in a nested frame that cannot read the parent page or call Studio with the viewer's cookies. ([#30593](https://github.com/mastra-ai/mastra/pull/30593))
+
+- Fixed settings rows in dialogs: a text field now sits beside its label, like a select does, instead of wrapping under it at a narrow width. ([#30940](https://github.com/mastra-ai/mastra/pull/30940))
+
+- A user message's footer now lines up on the right, like the message bubble above it. Before, a short footer line such as "Steered message" sat on the left when a longer line (for example "via Slack" with the sender's name) was shown under it. ([#30890](https://github.com/mastra-ai/mastra/pull/30890))
+
+- Share the Studio agent conversation shell and thread navigation with managed-agent hosts. `AgentConversationLayout` accepts host-provided content slots and panel registration; `AgentConversationSidebar` accepts host-owned navigation and collapse actions; `AgentConversationThreads` provides a controlled thread list without owning routing, data fetching, or mutations. ([#30982](https://github.com/mastra-ai/mastra/pull/30982))
+
+  ```tsx
+  import { AgentConversationLayout } from '@mastra/playground-ui/domains/agents/components/agent-conversation-layout';
+  import { AgentConversationThreads } from '@mastra/playground-ui/domains/agents/components/agent-conversation-threads';
+
+  <AgentConversationLayout
+    layoutId="managed-agent-layout"
+    leftSlot={
+      <AgentConversationThreads
+        threads={threads}
+        selectedThreadId={threadId}
+        onSelectThread={selectThread}
+        onNewThread={createThread}
+      />
+    }
+  >
+    {conversation}
+  </AgentConversationLayout>;
+  ```
+
+- Export a controlled stored-skills picker with host-supplied skill lists, selection, loading state, and attach/remove/create callbacks. ([#30983](https://github.com/mastra-ai/mastra/pull/30983))
+
+- Fixed live updates in the Spans and Threads lists stopping after the tab stays open for a while. With a preset range such as "Last 7 days", each poll now asks for a window of the same length ending now, instead of stretching the original window, so a server cap on the window length (such as the 7-day limit on word search) no longer refuses the poll. A custom start date with no end date is kept as picked. ([#30889](https://github.com/mastra-ai/mastra/pull/30889))
+
+  `useListAnchor` now returns `anchorWindow` instead of `anchorTo`, and `reanchor` takes the selected window (`ListWindow`, now exported along with `windowEndingAt`). Its new second argument, `fixedStart`, keeps the start of the window in place.
+
+- Export reusable conversation-memory sidebar, observational-memory display, memory detail panel, and clone-thread controls for host-driven Studio and managed-agent interfaces. ([#30980](https://github.com/mastra-ai/mastra/pull/30980))
+
+- The title of a view-only or disabled settings row is no longer dimmed, so it matches every other row. A disabled destructive row keeps its red title. The row's value and control look the same as before. ([#30830](https://github.com/mastra-ai/mastra/pull/30830))
+
+- Updated dependencies [[`d250e06`](https://github.com/mastra-ai/mastra/commit/d250e06d7c63b02aa0e5b7c61e1e54e07dcad13b), [`9315b28`](https://github.com/mastra-ai/mastra/commit/9315b2895a617947513be1f96d8964037b505f38), [`7c0c1cd`](https://github.com/mastra-ai/mastra/commit/7c0c1cdc9ed1211b3705554bf205a30ef05b0796), [`21a82af`](https://github.com/mastra-ai/mastra/commit/21a82af6e1c08daaa3c2700c98ac95a96e66399e), [`31f63a7`](https://github.com/mastra-ai/mastra/commit/31f63a75d2981793f1d1e9bcce375f999ead021e), [`0458fdc`](https://github.com/mastra-ai/mastra/commit/0458fdc0c19abc0359746247cb55b71dd4afaf6e), [`4b5c347`](https://github.com/mastra-ai/mastra/commit/4b5c347734329ff434d7cdcb6408c23dfe046540), [`b8af9e3`](https://github.com/mastra-ai/mastra/commit/b8af9e313eb446fadb24454dc18fa19aa08a8cea), [`0280c14`](https://github.com/mastra-ai/mastra/commit/0280c141dae50809cfc7f6bd7e27d1f65432121c), [`ad5059e`](https://github.com/mastra-ai/mastra/commit/ad5059e90c201279628a799f1434a8fe35140b55), [`45b8470`](https://github.com/mastra-ai/mastra/commit/45b847050897411092b1c665cdbcbb59e2bec485), [`0f098fe`](https://github.com/mastra-ai/mastra/commit/0f098fe2425bc467ff9a800c41433efe90c44e58), [`8a0acd5`](https://github.com/mastra-ai/mastra/commit/8a0acd5ab9367a48d100b9c53eeb62362e6ddb72), [`389851e`](https://github.com/mastra-ai/mastra/commit/389851ef0380c222b6223148b8c070a6919b7a8e), [`9c4810b`](https://github.com/mastra-ai/mastra/commit/9c4810b48652bee44663452f136df5e9d9247d40), [`45b8470`](https://github.com/mastra-ai/mastra/commit/45b847050897411092b1c665cdbcbb59e2bec485), [`2f04296`](https://github.com/mastra-ai/mastra/commit/2f04296f9b815fde8395a32ddbabd214fdf2f914), [`00c269d`](https://github.com/mastra-ai/mastra/commit/00c269d99f693d4e62accfdc5368c87d5fa2c11c), [`4e0b782`](https://github.com/mastra-ai/mastra/commit/4e0b7820880774ed87c151d6575ba13820035773), [`a6a5b78`](https://github.com/mastra-ai/mastra/commit/a6a5b7808581c6e7dc086a165580b23138d5e441), [`8a0acd5`](https://github.com/mastra-ai/mastra/commit/8a0acd5ab9367a48d100b9c53eeb62362e6ddb72)]:
+  - @mastra/core@1.85.1-alpha.0
+  - @mastra/memory@1.41.3-alpha.0
+  - @mastra/react@1.16.0-alpha.0
+  - @mastra/client-js@1.61.2-alpha.0
+  - @mastra/ai-sdk@1.12.0
+
+## 70.1.0
+
+### Minor Changes
+
+- Added `EmptyStateArt`, 23 animated drawings for empty states where people create, set up, or upgrade something. Each drawing loops on hover, keeps looping while setup is running, and shows its own failure when setup fails. ([#30734](https://github.com/mastra-ai/mastra/pull/30734))
+
+  `EmptyState` also gets a `layout="split"` option that puts the drawing beside the text, and a `statusSlot` for a short line under the actions, such as a cost note or live import progress.
+
+  ```tsx
+  import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+  import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
+
+  <EmptyState
+    layout="split"
+    titleSlot="Give your agents shared knowledge"
+    descriptionSlot="A store of pages your agents search, read and write."
+    iconSlot={<EmptyStateArt name="knowledge" state={setup.isPending ? 'working' : 'idle'} />}
+    actionSlot={<Button variant="primary">Set up knowledge</Button>}
+    statusSlot="Creates a dedicated Postgres database."
+  />;
+  ```
+
+### Patch Changes
+
+- Knowledge shows organization and project scopes by name (Organization) instead of their raw address, and a page's peek counts and lists its links from the server's link index, so Links in and Links out match the graph. ([#30724](https://github.com/mastra-ai/mastra/pull/30724))
+
+- Marker labels on `MetricsLineChart` stay inside the chart. A marker in the right half of the range now prints its label to the left of its line, so a label near the end is no longer cut off. ([#30781](https://github.com/mastra-ai/mastra/pull/30781))
+
+- Fixed `FormLayout` pages having two left edges. The back link, the page title and the section titles now line up with the field labels, instead of sitting 10px to the right of them. ([#30782](https://github.com/mastra-ai/mastra/pull/30782))
+
+- `SettingsRow` and `SettingsFieldsetRow` now move controls that are too wide to sit beside their label onto the next line, starting under the label, instead of squeezing the label. Put several controls straight in the row (no wrapper `div` or width classes); beside the label they end on the same right edge as every other row. ([#30352](https://github.com/mastra-ai/mastra/pull/30352))
+
+- Settings rows with their control beside the label now keep the same height with or without a description, so a card's rows stay even. A list's first row (`SettingsListHeader`, `SettingsEmptyRow`) is now as tall as those rows too, so "No request headers" lines up with the settings above it. Stacked rows on narrow screens and rows with the control below the label are unchanged. On narrow screens, a `SettingsItem`'s value or actions now sit on their own line under the title, as a `SettingsRow`'s control does, so a long value no longer squeezes the title. ([#30509](https://github.com/mastra-ai/mastra/pull/30509))
+
+- Added `createHoverCardHandle`, so several triggers can open one shared `HoverCard`. Moving from one trigger to the next swaps what the card shows instead of opening a second card. ([#30772](https://github.com/mastra-ai/mastra/pull/30772))
+
+- Fixed section titles (`SettingsTitle`, `SettingsDescription`) sitting 10px to the right of everything around them outside settings pages, such as field labels on Platform's create project forms and page titles on billing. Outside a `SettingsLayout`, section titles now line up with the page's left edge. Section titles also use the same primary color as field labels everywhere, settings pages included; on settings pages they keep their inset, in line with the inset page title. ([#30711](https://github.com/mastra-ai/mastra/pull/30711))
+
+- Settings rows center a control against its label, and keep the label at the top when the control grows (for example, an error line under a field). Pages no longer need their own alignment overrides. ([#30731](https://github.com/mastra-ai/mastra/pull/30731))
+
+- Empty settings lists now use the same white text as a list's count, so `SettingsEmptyRow` ("No join links") and `SettingsListHeader` ("2 members") read as the same row in every app. ([#30503](https://github.com/mastra-ai/mastra/pull/30503))
+
+- Updated dependencies [[`10484e3`](https://github.com/mastra-ai/mastra/commit/10484e3b5544f0a160bc28446e4584be1a32c8e5), [`0410aad`](https://github.com/mastra-ai/mastra/commit/0410aadf076536e3318b06b9ee493d70c3ef271f), [`a094a96`](https://github.com/mastra-ai/mastra/commit/a094a964cca2477f6fdaea8e4224666990331c14), [`998939a`](https://github.com/mastra-ai/mastra/commit/998939acc06a9d10f0c0aba21a36d3d21c8a08a3), [`7dd73e5`](https://github.com/mastra-ai/mastra/commit/7dd73e52417f6f438a37d24bdad6e6a2493d76b2), [`7dd73e5`](https://github.com/mastra-ai/mastra/commit/7dd73e52417f6f438a37d24bdad6e6a2493d76b2), [`9b7df85`](https://github.com/mastra-ai/mastra/commit/9b7df85172170dd1f92bbb1343ae375d464334af), [`732a6a9`](https://github.com/mastra-ai/mastra/commit/732a6a9a831ca0a523188458c927d60068651119), [`ac63b9c`](https://github.com/mastra-ai/mastra/commit/ac63b9cc80f26f1d09901d9626a476555e294963), [`08faca4`](https://github.com/mastra-ai/mastra/commit/08faca458e39ab0b87e8597f75b6f1a7979a8599), [`3724a2e`](https://github.com/mastra-ai/mastra/commit/3724a2eb71acd0832938dcf25f428fa34237503c), [`b9d38c7`](https://github.com/mastra-ai/mastra/commit/b9d38c73982210c6564ee8a33d992a238e29a20b), [`192bb52`](https://github.com/mastra-ai/mastra/commit/192bb5225e53032dc1bd1e3ff861526861a62586), [`ab2295f`](https://github.com/mastra-ai/mastra/commit/ab2295fc158d6c107eb8459c648ad7293ba2af8e), [`e8a81e0`](https://github.com/mastra-ai/mastra/commit/e8a81e0919d9d8f75f85909178c637c708edc1d5), [`5564da0`](https://github.com/mastra-ai/mastra/commit/5564da07d1f09c551a7a0c3749dd8ad7281be2d1), [`00e2a36`](https://github.com/mastra-ai/mastra/commit/00e2a36a63153763efef33dee69753be5cdc85f0)]:
+  - @mastra/core@1.85.0
+  - @mastra/client-js@1.61.1
+  - @mastra/react@1.15.2
+  - @mastra/ai-sdk@1.12.0
+
+## 70.1.0-alpha.3
+
+### Patch Changes
+
+- `SettingsRow` and `SettingsFieldsetRow` now move controls that are too wide to sit beside their label onto the next line, starting under the label, instead of squeezing the label. Put several controls straight in the row (no wrapper `div` or width classes); beside the label they end on the same right edge as every other row. ([#30352](https://github.com/mastra-ai/mastra/pull/30352))
+
+- Settings rows center a control against its label, and keep the label at the top when the control grows (for example, an error line under a field). Pages no longer need their own alignment overrides. ([#30731](https://github.com/mastra-ai/mastra/pull/30731))
+
+- Updated dependencies [[`0410aad`](https://github.com/mastra-ai/mastra/commit/0410aadf076536e3318b06b9ee493d70c3ef271f), [`a094a96`](https://github.com/mastra-ai/mastra/commit/a094a964cca2477f6fdaea8e4224666990331c14), [`08faca4`](https://github.com/mastra-ai/mastra/commit/08faca458e39ab0b87e8597f75b6f1a7979a8599), [`b9d38c7`](https://github.com/mastra-ai/mastra/commit/b9d38c73982210c6564ee8a33d992a238e29a20b), [`192bb52`](https://github.com/mastra-ai/mastra/commit/192bb5225e53032dc1bd1e3ff861526861a62586), [`5564da0`](https://github.com/mastra-ai/mastra/commit/5564da07d1f09c551a7a0c3749dd8ad7281be2d1)]:
+  - @mastra/core@1.85.0-alpha.3
+  - @mastra/client-js@1.61.1-alpha.3
+  - @mastra/react@1.15.2-alpha.3
+
+## 70.1.0-alpha.2
+
+### Patch Changes
+
+- Marker labels on `MetricsLineChart` stay inside the chart. A marker in the right half of the range now prints its label to the left of its line, so a label near the end is no longer cut off. ([#30781](https://github.com/mastra-ai/mastra/pull/30781))
+
+- Fixed `FormLayout` pages having two left edges. The back link, the page title and the section titles now line up with the field labels, instead of sitting 10px to the right of them. ([#30782](https://github.com/mastra-ai/mastra/pull/30782))
+
+- Added `createHoverCardHandle`, so several triggers can open one shared `HoverCard`. Moving from one trigger to the next swaps what the card shows instead of opening a second card. ([#30772](https://github.com/mastra-ai/mastra/pull/30772))
+
+- Updated dependencies [[`e8a81e0`](https://github.com/mastra-ai/mastra/commit/e8a81e0919d9d8f75f85909178c637c708edc1d5)]:
+  - @mastra/core@1.85.0-alpha.2
+  - @mastra/client-js@1.61.1-alpha.2
+  - @mastra/react@1.15.2-alpha.2
+
+## 70.1.0-alpha.1
+
+### Minor Changes
+
+- Added `EmptyStateArt`, 23 animated drawings for empty states where people create, set up, or upgrade something. Each drawing loops on hover, keeps looping while setup is running, and shows its own failure when setup fails. ([#30734](https://github.com/mastra-ai/mastra/pull/30734))
+
+  `EmptyState` also gets a `layout="split"` option that puts the drawing beside the text, and a `statusSlot` for a short line under the actions, such as a cost note or live import progress.
+
+  ```tsx
+  import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
+  import { EmptyStateArt } from '@mastra/playground-ui/components/EmptyStateArt';
+
+  <EmptyState
+    layout="split"
+    titleSlot="Give your agents shared knowledge"
+    descriptionSlot="A store of pages your agents search, read and write."
+    iconSlot={<EmptyStateArt name="knowledge" state={setup.isPending ? 'working' : 'idle'} />}
+    actionSlot={<Button variant="primary">Set up knowledge</Button>}
+    statusSlot="Creates a dedicated Postgres database."
+  />;
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`9b7df85`](https://github.com/mastra-ai/mastra/commit/9b7df85172170dd1f92bbb1343ae375d464334af), [`732a6a9`](https://github.com/mastra-ai/mastra/commit/732a6a9a831ca0a523188458c927d60068651119), [`ab2295f`](https://github.com/mastra-ai/mastra/commit/ab2295fc158d6c107eb8459c648ad7293ba2af8e)]:
+  - @mastra/core@1.85.0-alpha.1
+  - @mastra/client-js@1.61.1-alpha.1
+  - @mastra/react@1.15.2-alpha.1
+
+## 70.0.1-alpha.0
+
+### Patch Changes
+
+- Knowledge shows organization and project scopes by name (Organization) instead of their raw address, and a page's peek counts and lists its links from the server's link index, so Links in and Links out match the graph. ([#30724](https://github.com/mastra-ai/mastra/pull/30724))
+
+- Settings rows with their control beside the label now keep the same height with or without a description, so a card's rows stay even. A list's first row (`SettingsListHeader`, `SettingsEmptyRow`) is now as tall as those rows too, so "No request headers" lines up with the settings above it. Stacked rows on narrow screens and rows with the control below the label are unchanged. On narrow screens, a `SettingsItem`'s value or actions now sit on their own line under the title, as a `SettingsRow`'s control does, so a long value no longer squeezes the title. ([#30509](https://github.com/mastra-ai/mastra/pull/30509))
+
+- Fixed section titles (`SettingsTitle`, `SettingsDescription`) sitting 10px to the right of everything around them outside settings pages, such as field labels on Platform's create project forms and page titles on billing. Outside a `SettingsLayout`, section titles now line up with the page's left edge. Section titles also use the same primary color as field labels everywhere, settings pages included; on settings pages they keep their inset, in line with the inset page title. ([#30711](https://github.com/mastra-ai/mastra/pull/30711))
+
+- Empty settings lists now use the same white text as a list's count, so `SettingsEmptyRow` ("No join links") and `SettingsListHeader` ("2 members") read as the same row in every app. ([#30503](https://github.com/mastra-ai/mastra/pull/30503))
+
+- Updated dependencies [[`10484e3`](https://github.com/mastra-ai/mastra/commit/10484e3b5544f0a160bc28446e4584be1a32c8e5), [`ac63b9c`](https://github.com/mastra-ai/mastra/commit/ac63b9cc80f26f1d09901d9626a476555e294963), [`3724a2e`](https://github.com/mastra-ai/mastra/commit/3724a2eb71acd0832938dcf25f428fa34237503c)]:
+  - @mastra/core@1.85.0-alpha.0
+  - @mastra/client-js@1.61.1-alpha.0
+  - @mastra/react@1.15.2-alpha.0
+
+## 70.0.0
+
+### Minor Changes
+
+- Central icons now draw at the size Lucide icons did. The icon sizes grow by 2px (`xs` 14px, `sm` 16px, `md` 18px, `lg` 22px) because Central leaves more room around each drawing, so an icon in the same slot keeps the size people are used to. Product icons, the remaining Lucide icons, brand logos and product marks keep their drawn size. Avatars no longer borrow the icon sizes: the `xs` and `inline` avatars use their own `--spacing-avatar-xs` (12px) and `--spacing-avatar-inline` (16px). ([#30555](https://github.com/mastra-ai/mastra/pull/30555))
+
+  A few Central shapes that run edge to edge, such as plain arrows and the `•••` dots, get an optical inset so they match the rest of the set, with their stroke thickened by the same factor so every icon keeps the same line weight. The inset lives in `central-icons.json` and the icon generator applies it.
+
+- Clicking a Knowledge page in the graph now shows a short peek with its link and note counts, a preview of the body, its connections and the latest note. The full page's side column adds On this page, built from the body's headings, and Connections, listing the pages it links to and the notes that mention it. ([#30706](https://github.com/mastra-ai/mastra/pull/30706))
+
+- Polished the shared sidebar so it looks the same in every app. ([#30204](https://github.com/mastra-ai/mastra/pull/30204))
+
+  - The sidebar is 232px wide by default (192px to 340px when dragged) and 60px collapsed. The defaults live in the component and `SIDEBAR_WIDTHS` exports them; pass `minWidth` only when a view needs more room.
+  - Rows sit 1px apart and 10px from the sidebar's edges, with 8px under the header. Groups sit 14px apart, with titles 4px above their rows, and the first group's title is kept for screen readers only.
+  - Filled product icons (Agent, Workflow, MCP Server) draw at the same size as the line icons beside them.
+  - The resize handle and the collapsed logo's toggle appear after a short hover delay, so passing over them doesn't flash them.
+  - The nav's scrollbar no longer stays on screen after you click a link, and expanding the sidebar onto an open sub-menu no longer moves focus to its Back button.
+
+  `Sidebar.Meter` keeps one layout in both states. It accepts `loading`, which shows the card at its loaded size, and `railValue`, a shorter amount for the rail:
+
+  ```tsx
+  <Sidebar.Meter label="Credits" value="$6,649.10" railValue="$7k" status="Auto top-up On" />
+  <Sidebar.Meter loading label="Credits" value="" status=" " />
+  ```
+
+- Opening a Knowledge page now shows it in a panel beside the Pages tree instead of replacing the graph, and the graph stops drawing while the page is open. The page's right column gains a Details list with its scope, last update, author, creation date and version. ([#30588](https://github.com/mastra-ai/mastra/pull/30588))
+
+- Added `unavailableReason` to `ModelPicker`. When set, the picker shows its usual trigger, disabled, and hovering or focusing it shows the reason in a tooltip. Use it when the current user can see the model but is not allowed to change it. ([#30471](https://github.com/mastra-ai/mastra/pull/30471))
+
+  ```tsx
+  <ModelPicker
+    providers={providers}
+    value={value}
+    onValueChange={setValue}
+    unavailableReason="Only the session owner can change the model."
+  />
+  ```
+
+- `LogDataPanel` accepts an `actions` prop to render extra controls in its header, next to the previous and next buttons. ([#30244](https://github.com/mastra-ai/mastra/pull/30244))
+
+  ```tsx
+  <LogDataPanel {...panelProps} actions={<Button onClick={() => askAbout(log)}>Ask about this log</Button>} />
+  ```
+
+  Fixed the Metrics page's model drilldown: clicking a model in the usage card now opens traces that used that model, instead of every trace in the time range.
+
+- `InputGroupAddon` now insets its icon like a Button does (the group's `--control-px` and `--control-gap`), so a leading or trailing icon in any field lines up with the icons of the controls beside it. A field built from `InputGroup` parts by hand gets the same inset as `SearchInput`. An icon `InputGroupButton` is now a chip inset in the field (8px shorter than it, with an even ring around it) instead of a full-height circle. ([#30062](https://github.com/mastra-ai/mastra/pull/30062))
+
+  `SearchInput` is now plain `InputGroup` composition (a search icon, the input and a clear button) with no styling of its own. Its clear button keeps its space while hidden, so the field doesn't resize when text appears. It takes over `ListSearch`'s behaviour. It is either controlled (`value`, following every change the parent makes, such as a Reset or a URL change) or keeps its own text (`defaultValue`). Both modes accept `debounceMs`, which delays `onValueChange` while typing; clearing reports right away. `shortcut` turns on the Cmd/Ctrl+Shift+F focus shortcut, and `listSearchProps` bundles a list page's `size`, `debounceMs` and `shortcut`. `ListSearch` and `SearchFieldBlock` are removed.
+
+  **Migrating**
+
+  ```tsx
+  // Before
+  <ListSearch onSearch={setSearch} label="Search agents" placeholder="Search by name" />
+
+  // After
+  <SearchInput {...listSearchProps} onValueChange={setSearch} label="Search agents" placeholder="Search by name" />
+  ```
+
+  - `ListSearch`'s `onSearch` → `onValueChange`, `value` → `defaultValue`, `shortcutDisabled` → leave out `shortcut`. It defaulted to `size="sm"` and a 300ms debounce; pass them. To reset a field that keeps its own text, remount it with a `key`.
+  - `SearchFieldBlock` → `SearchInput`, inside a `Field` when it needs a visible label.
+  - `SearchInput`'s `label` is now the input's `aria-label` instead of a visually hidden `<label>`.
+
+- The dashboards entry point (`@mastra/playground-ui/domains/dashboards`) now exports the schemas a widget is validated with, so an app that edits stored dashboard widgets can check its changes against the same rules the renderer uses. ([#30298](https://github.com/mastra-ai/mastra/pull/30298))
+
+  - Options schemas for each built-in widget kind: `kpisOptionsSchema`, `kpiItemSchema`, `tableOptionsSchema`, `tableColumnOptionsSchema`, `timeseriesOptionsSchema`, `timeseriesSeriesSchema` and `scoresOptionsSchema`, with their types.
+  - Value expression schemas and types: `valueExprSchema`, `valueRefSchema`, `queryRefSchema`, `ValueExpr`, `ValueRef` and `LabelledValue`.
+  - The allowed formats, colors and KPI icons: `VALUE_FORMATS`, `formatSchema`, `CHART_COLOR_NAMES`, `SERIES_COLORS`, `colorSchema`, `KPI_ICONS`, and the `ValueFormat`, `ChartColorName` and `KpiIcon` types.
+
+  ```ts
+  import { kpisOptionsSchema, valueExprSchema } from '@mastra/playground-ui/domains/dashboards';
+
+  kpisOptionsSchema.parse({ items: [{ label: 'Runs', format: 'count', value: { query: 'runs' } }] });
+  ```
+
+- Added `FormLayout`, the page frame for create and edit form pages. It shows a back link and the page title above a centered 640px column, lined up with each section title, with no breadcrumb bar. ([#30715](https://github.com/mastra-ai/mastra/pull/30715))
+
+  ```tsx
+  import { FormLayout } from '@mastra/playground-ui/components/FormLayout';
+
+  <FormLayout backHref="/alerts" backLabel="Alerts" title="New alert" LinkComponent={Link}>
+    <SettingsGroup>…</SettingsGroup>
+  </FormLayout>;
+  ```
+
+- On phones and tablets, the default sidebar (`mobileMode="takeover"`) now sits under the page instead of covering it. Opening it slides the whole page to the right, and the navigation underneath grows into place as it fades in, like the ChatGPT iOS app. While it moves, the page gets rounded corners, a thin edge and a soft shadow, so it reads as a card lifted above the navigation. ([#30440](https://github.com/mastra-ai/mastra/pull/30440))
+
+  - Swipe the page right to open the sidebar and swipe left to close it. The page follows your finger. When you let go, it finishes in the direction you were last moving: a short swipe is enough, swiping back partway cancels, and a nudge of a few pixels springs back. It keeps the speed of your swipe and eases to a stop. Dragging moves only the page and the sidebar, so it stays smooth on long pages.
+  - While the sidebar is open, a faint tint of the opposite colour (light in dark mode, dark in light mode) covers the strip of page still in view, setting it apart from the navigation. Tap that strip, or press Escape, to close the sidebar. Focus returns to the menu button. Until then, Tab and Shift+Tab cycle through the sidebar, and the page and toasts behind it are out of reach.
+  - Swipes that start in content that scrolls sideways, or on sliders and other controls that handle their own drags, are left to that content.
+  - With reduced motion turned on, the sidebar opens and closes without sliding.
+
+  `AppShell` slides its content automatically. A `Sidebar` rendered outside `AppShell` has no page to slide, so either move the page into `AppShell` or keep the previous drawer:
+
+  ```tsx
+  <AppShell sidebar={<Sidebar>{nav}</Sidebar>}>{page}</AppShell>
+
+  // or, without AppShell
+  <Sidebar mobileMode="drawer">{nav}</Sidebar>
+  ```
+
+  On desktop, dragging the sidebar's edge no longer restyles the whole page on every move, so resizing stays smooth beside long pages. The live width is set on the sidebar panel itself, so `var(--sidebar-width)` read outside the sidebar keeps the initial width.
+
+- Switched `@mastra/playground-ui` components from Lucide to Central Icons, and added Central Icons for your own UI. Each icon is its own module under `@mastra/playground-ui/icons/central/` and works inside `Icon` like any other icon. The icons are licensed under the Central Icons license, not Apache-2.0. See `CENTRAL-ICONS-LICENSE.md` in the package. ([#29934](https://github.com/mastra-ai/mastra/pull/29934))
+
+  ```tsx
+  import { Icon } from '@mastra/playground-ui/icons/Icon';
+  import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMagnifyingGlass';
+
+  <Icon size="sm">
+    <IconMagnifyingGlass />
+  </Icon>;
+  ```
+
+- Add a “Contains text” filter to the span and trace explorers for backends that support indexed search. Histograms are hidden while search is applied. ([#30299](https://github.com/mastra-ai/mastra/pull/30299))
+
+- Added content filters with matching histograms for supporting hosts. ([#30511](https://github.com/mastra-ai/mastra/pull/30511))
+
+- Added `CardInset`, a sunken panel for a list of rows inside a `Card` or a dialog. The panel pads each row and draws a divider between them, so plain elements and `SettingsRow`s both work as rows. ([#30699](https://github.com/mastra-ai/mastra/pull/30699))
+
+  ```tsx
+  <DialogBody>
+    <CardInset>
+      <div>Source</div>
+      <div>Schedule</div>
+    </CardInset>
+  </DialogBody>
+  ```
+
+  Removed `SectionCard` and `CardHeading`. Build settings sections with the settings components instead:
+
+  ```tsx
+  // Before
+  <SectionCard title="Channels" description="Providers available to publish flows">
+    {rows}
+  </SectionCard>
+
+  // After
+  <SettingsGroup>
+    <SettingsTitle info="Providers available to publish flows">Channels</SettingsTitle>
+    <SettingsContainer>{rows}</SettingsContainer>
+  </SettingsGroup>
+  ```
+
+### Patch Changes
+
+- Knowledge pages stay readable with long text: page descriptions and On this page headings are clamped, and search results show the matched text highlighted with a description line. ([#30719](https://github.com/mastra-ai/mastra/pull/30719))
+
+- Central Icons now cover every interface icon in Studio and Factory, and each icon family, such as speech bubbles, bells, folders and settings, uses one consistent shape. ([#30438](https://github.com/mastra-ai/mastra/pull/30438))
+
+- `CodeDiff` with a file header now shows its lines flush against the header and the card's bottom edge, so stacked diffs in a `CodeDiffList` read like a pull request with no blank band above the first line or below the last. The horizontal scrollbar only takes room when lines overflow, and none on platforms with overlay scrollbars. Diffs without a header keep their padding. ([#30668](https://github.com/mastra-ai/mastra/pull/30668))
+
+- Interface icons now use Central's Medium chevrons, which match the size of the icons around them, and one consistent shape for speech bubbles (Chat Bubble 7), thumbs up and down, and the settings gear. Central Icons are updated to 1.2.44. ([#30523](https://github.com/mastra-ai/mastra/pull/30523))
+
+- Connect providers that use OAuth client credentials (`OAUTH2_CC`) or no authentication (`NONE`) without leaving Studio. Client-credential providers ask for a client ID and secret in the connect dialog; providers with no authentication connect immediately instead of opening an OAuth popup. ([#30336](https://github.com/mastra-ai/mastra/pull/30336))
+
+  Providers whose catalog lists only connection settings (for example a subdomain) now also ask for their API key, username and password, or client ID and secret. Previously the dialog showed only the settings, and the connection failed.
+
+  The headless connect helpers in `@mastra/playground-ui/domains/connect` now return a fully resolved `HeadlessAuthField` and support conditional fields (`visibleWhen`), so other apps can import them instead of keeping their own copy.
+
+  ```ts
+  import {
+    headlessAuthFieldKey,
+    headlessAuthFields,
+    isHeadlessAuthFieldVisible,
+    splitHeadlessAuthValues,
+    startHeadlessAuth,
+  } from '@mastra/playground-ui/domains/connect';
+
+  // Every field comes back fully resolved: label, target, required, and so on are always set.
+  const fields = headlessAuthFields(provider);
+
+  // Render only the fields whose `visibleWhen` condition matches the current values.
+  const visible = fields.filter(field => isHeadlessAuthFieldVisible(fields, field, values));
+  const missingRequired = visible.some(field => field.required && !values[headlessAuthFieldKey(field)]);
+
+  // On submit, values for hidden fields are dropped.
+  const { credentials, params } = splitHeadlessAuthValues(fields, values);
+  await startHeadlessAuth({
+    sessionToken,
+    integrationId: provider.id,
+    authType: provider.authType,
+    credentials,
+    params,
+  }).result;
+  ```
+
+- Added the `playground-ui/icon-size-from-parent` lint rule. It flags an icon that sets its own size with `size`, `width`, `height` or a size class, so icons take their size from the component they sit in, an `<Icon size>` wrapper, or a `size-icon-*` token. Sizes relative to the text (`h-[1em]`) and sizes computed from data are allowed. ([#30542](https://github.com/mastra-ai/mastra/pull/30542))
+
+  ```tsx
+  // Before
+  <IconPlusMedium className="size-3.5" />
+
+  // After
+  <IconPlusMedium className="size-icon-sm" />
+  ```
+
+  Icons now sit on the four icon sizes everywhere, and the skill and prompt block pickers use `EmptyState` and `Spinner` for their empty and loading states.
+
+- New feedback comments now show up in the list as soon as you submit them, instead of after the next refresh. Lists from `useTraceFeedback` and `useSpanFeedback` show the comment right away, remove it if the submit fails, and keep showing it until the list returns the stored comment or 60 seconds pass, whichever comes first. While a comment is waiting to be stored, the list refreshes every 3 seconds instead of every 30 seconds. ([#30515](https://github.com/mastra-ai/mastra/pull/30515))
+
+  Comments that are not stored yet have `isPending: true`, so you can hide actions such as delete until the stored comment arrives:
+
+  ```tsx
+  const { data } = useTraceFeedback({ traceId });
+
+  data?.feedback.map(item => (item.isPending ? <span>Sending…</span> : <FeedbackActions item={item} />));
+  ```
+
+  In Studio, a comment that is not stored yet shows "Sending…" instead of its review status, and its Mark reviewed and Delete actions stay hidden until the stored comment arrives.
+
+  `useCreateFeedback` now runs your `onMutate`, `onError` and `onSuccess` options in addition to its own behavior. Before, passing `onSuccess` skipped the hook's list refresh.
+
+- Knowledge search results now show the part of a page description that matches the query, instead of a first line that can hide it. ([#30722](https://github.com/mastra-ai/mastra/pull/30722))
+
+- `CodeDiff` now paints its code on the card surface instead of the syntax theme's own background, so a diff matches the card around it in light and dark mode. ([#30388](https://github.com/mastra-ai/mastra/pull/30388))
+
+- `Sidebar.NavShowMore` accepts a `ref` to its button, so an app can move focus to it, for example when the other toggle disappears after a click. ([#30475](https://github.com/mastra-ai/mastra/pull/30475))
+
+  ```tsx
+  const showLess = useRef<HTMLButtonElement>(null);
+
+  <Sidebar.NavShowMore ref={showLess} foldedCount={20} expanded onExpandedChange={collapse} />;
+
+  showLess.current?.focus();
+  ```
+
+- Added two empty-state illustrations, `no-alerts` and `no-destinations`, for pages that list alerts and their destinations. Use them with `<EmptyStateIllustration name="no-alerts" />`. ([#30354](https://github.com/mastra-ai/mastra/pull/30354))
+
+- Studio and Factory now use Central Icons for their interface icons. ([#29934](https://github.com/mastra-ai/mastra/pull/29934))
+
+- Fixed the right padding of `Sidebar.CommandHeader`: its buttons now line up with the right edge of the nav rows below. ([#30471](https://github.com/mastra-ai/mastra/pull/30471))
+
+  A `Button` rendered as a link no longer puts its `type` on the anchor, so `Sidebar.NavAction` used as a link renders a valid `<a>`.
+
+- Fixed page scrolling getting stuck when the cursor is over a DataList. The page now keeps scrolling once the list has nothing left to scroll. ([#30333](https://github.com/mastra-ai/mastra/pull/30333))
+
+- Updated dependencies [[`7277766`](https://github.com/mastra-ai/mastra/commit/7277766d6c967c475675d58ff2d0e5c6d7be7c84), [`5053f97`](https://github.com/mastra-ai/mastra/commit/5053f97664afec569f908f266e04865cbae51868), [`88b4a97`](https://github.com/mastra-ai/mastra/commit/88b4a970426f48731a153e46ed228d0301da32a1), [`33eaa29`](https://github.com/mastra-ai/mastra/commit/33eaa293e28aa8cd86ad68e1eaf44b4929be818d), [`1bac054`](https://github.com/mastra-ai/mastra/commit/1bac054f7a9089d112f2b4732caef0fe9801df71), [`f51098e`](https://github.com/mastra-ai/mastra/commit/f51098e60cbb47a9eac5e458d6d85cd4ef162926), [`8ce66cf`](https://github.com/mastra-ai/mastra/commit/8ce66cf4a19e23d5bd73cd861465d89bd0ee8065), [`51c340a`](https://github.com/mastra-ai/mastra/commit/51c340a7824530b348e157cb6f71094522e2b5c2), [`2788a6d`](https://github.com/mastra-ai/mastra/commit/2788a6d959ec16c454d1ac6564d546f47be8f1eb), [`8ce66cf`](https://github.com/mastra-ai/mastra/commit/8ce66cf4a19e23d5bd73cd861465d89bd0ee8065), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`51c340a`](https://github.com/mastra-ai/mastra/commit/51c340a7824530b348e157cb6f71094522e2b5c2), [`88f94f2`](https://github.com/mastra-ai/mastra/commit/88f94f237acc406efb774367f5ba7bdeaac8e88d), [`7517474`](https://github.com/mastra-ai/mastra/commit/7517474b395a44ca6b7573a16d307ca7964ab3a8), [`adc0a70`](https://github.com/mastra-ai/mastra/commit/adc0a70bf835d1f81f7bf0af11b247ca115a6683), [`bf60feb`](https://github.com/mastra-ai/mastra/commit/bf60feb162e5a4482a7c6767d14a17f9dce212a8), [`7fd6830`](https://github.com/mastra-ai/mastra/commit/7fd6830a26ac38060fa02675b2daef82f2c0ef2e), [`99ec3bd`](https://github.com/mastra-ai/mastra/commit/99ec3bd582a79d85d4c0c09b50ed9ed0830c79d5), [`70f3eba`](https://github.com/mastra-ai/mastra/commit/70f3eba5ecb9870d21582455fb55137663766d50), [`7518c05`](https://github.com/mastra-ai/mastra/commit/7518c05d6f24d37ccebed2a0667e6fe189c3c368), [`b07dd23`](https://github.com/mastra-ai/mastra/commit/b07dd2371304f688a117c441501130853293a14f), [`175b4b5`](https://github.com/mastra-ai/mastra/commit/175b4b5194bd74d82a79c2567aec44ef0cfafa80), [`0eb407e`](https://github.com/mastra-ai/mastra/commit/0eb407ebcce9d87e96cb399df5a3afb265fc2806), [`5266060`](https://github.com/mastra-ai/mastra/commit/5266060ccd0766a14b94109dc4bc9c3d29a1b8f5), [`33fba78`](https://github.com/mastra-ai/mastra/commit/33fba789314c27a9c610095e75f3131ca92831c9), [`a21d692`](https://github.com/mastra-ai/mastra/commit/a21d69244449f1d478ccb4b7b548e0e0bd202947), [`cb5f3a5`](https://github.com/mastra-ai/mastra/commit/cb5f3a5c7964e9304c9b2a9141ab971158fe16d4), [`83a6d17`](https://github.com/mastra-ai/mastra/commit/83a6d17903e678df0f0a788daf2d08c64cc0b7d5), [`984a8cf`](https://github.com/mastra-ai/mastra/commit/984a8cfd7bc751c3cd4421fb6516482fa863174b), [`8ac8822`](https://github.com/mastra-ai/mastra/commit/8ac88228d67a5b3987084adeb40364a333347c97), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`3c1b528`](https://github.com/mastra-ai/mastra/commit/3c1b528b6eadf54528931e299e98f592a5d3e302), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`d5b0012`](https://github.com/mastra-ai/mastra/commit/d5b00123c6098104eda0eb8d39ef0e139a0fe3e3), [`189c5dd`](https://github.com/mastra-ai/mastra/commit/189c5ddc674843e4fa67ad8bf03c2c1b9ae7b658), [`9abbec6`](https://github.com/mastra-ai/mastra/commit/9abbec671ccf0826550241d1f1c2d7ff89e5b95b), [`6d14d0e`](https://github.com/mastra-ai/mastra/commit/6d14d0edc4fb03e800d8d86e7e7fa00bf3943b56), [`d929736`](https://github.com/mastra-ai/mastra/commit/d9297364354b6a9c5dc0b870c2cea1e305f5faa1), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`e110fa6`](https://github.com/mastra-ai/mastra/commit/e110fa681a156277eed427ecea7a7bf488b02d37), [`7b9130f`](https://github.com/mastra-ai/mastra/commit/7b9130f50ec0d68daae4ef11bbfaf2d3bc9454ed), [`9eae968`](https://github.com/mastra-ai/mastra/commit/9eae9680d2be2c9596156c1426998c173f80618f), [`0278a5c`](https://github.com/mastra-ai/mastra/commit/0278a5ce834fad3cced73cfd19336a34d1bc8f10), [`1072f7c`](https://github.com/mastra-ai/mastra/commit/1072f7c6268db5fb515460fdcdda173592bce450), [`d5f3546`](https://github.com/mastra-ai/mastra/commit/d5f35468273369ae7d4699d856f5db69e871c8db), [`bbc22ce`](https://github.com/mastra-ai/mastra/commit/bbc22ce1036a18c3d235a556883844b81fe2fecc), [`2087fdc`](https://github.com/mastra-ai/mastra/commit/2087fdccb8d7bfb609a1b5014b116fe188c5bfba), [`d5b0012`](https://github.com/mastra-ai/mastra/commit/d5b00123c6098104eda0eb8d39ef0e139a0fe3e3), [`037b9b7`](https://github.com/mastra-ai/mastra/commit/037b9b75a89388b5ecd7ca72799d29107180f211), [`0d22884`](https://github.com/mastra-ai/mastra/commit/0d228849b8c6867938860fb19a1e92a0a8c77f27), [`a86a47c`](https://github.com/mastra-ai/mastra/commit/a86a47c7ef92aa3a48b6663336235a43b7535aaa), [`951a18b`](https://github.com/mastra-ai/mastra/commit/951a18b08571b87eae318bcd0f5970b8e70ca3c8), [`d0a2fa4`](https://github.com/mastra-ai/mastra/commit/d0a2fa4e34473a05a582af70270173747c93a938), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`8559e74`](https://github.com/mastra-ai/mastra/commit/8559e74767d2baf74e29f408e5dfa41a0d1007b0), [`7b646a0`](https://github.com/mastra-ai/mastra/commit/7b646a07a8da8aa84ca2a0a4564369c9d2462af5), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`f4458ee`](https://github.com/mastra-ai/mastra/commit/f4458eea7f221a5b741a4846bba9b95139a8aef8), [`a3b4ef9`](https://github.com/mastra-ai/mastra/commit/a3b4ef9ecda76f961cb9992a2c8787d37d8ce1b3), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`c8a35ac`](https://github.com/mastra-ai/mastra/commit/c8a35ac6243eaef8ef1d9e589a7b75bf44904d8b), [`547600d`](https://github.com/mastra-ai/mastra/commit/547600d004e08ecb8b08c84312b535ae5b016c92), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`8acea4c`](https://github.com/mastra-ai/mastra/commit/8acea4cc5b97dcfd1e1179f9b40ca34c05f255cf), [`1bae2df`](https://github.com/mastra-ai/mastra/commit/1bae2df59020ede9a2a6096e6bf24500b06a0a86), [`c8a35ac`](https://github.com/mastra-ai/mastra/commit/c8a35ac6243eaef8ef1d9e589a7b75bf44904d8b), [`b666fdb`](https://github.com/mastra-ai/mastra/commit/b666fdbf03a95a8fbe4cf02d150f4576dad6512f), [`4e206cf`](https://github.com/mastra-ai/mastra/commit/4e206cf1d2e486be84e0de9a9c8dbfd8bedeb222)]:
+  - @mastra/core@1.84.0
+  - @mastra/client-js@1.61.0
+  - @mastra/memory@1.41.2
+  - @mastra/react@1.15.1
+  - @mastra/ai-sdk@1.12.0
+
+## 70.0.0-alpha.7
+
+### Minor Changes
+
+- Clicking a Knowledge page in the graph now shows a short peek with its link and note counts, a preview of the body, its connections and the latest note. The full page's side column adds On this page, built from the body's headings, and Connections, listing the pages it links to and the notes that mention it. ([#30706](https://github.com/mastra-ai/mastra/pull/30706))
+
+- `LogDataPanel` accepts an `actions` prop to render extra controls in its header, next to the previous and next buttons. ([#30244](https://github.com/mastra-ai/mastra/pull/30244))
+
+  ```tsx
+  <LogDataPanel {...panelProps} actions={<Button onClick={() => askAbout(log)}>Ask about this log</Button>} />
+  ```
+
+  Fixed the Metrics page's model drilldown: clicking a model in the usage card now opens traces that used that model, instead of every trace in the time range.
+
+- Added `FormLayout`, the page frame for create and edit form pages. It shows a back link and the page title above a centered 640px column, lined up with each section title, with no breadcrumb bar. ([#30715](https://github.com/mastra-ai/mastra/pull/30715))
+
+  ```tsx
+  import { FormLayout } from '@mastra/playground-ui/components/FormLayout';
+
+  <FormLayout backHref="/alerts" backLabel="Alerts" title="New alert" LinkComponent={Link}>
+    <SettingsGroup>…</SettingsGroup>
+  </FormLayout>;
+  ```
+
+- Added content filters with matching histograms for supporting hosts. ([#30511](https://github.com/mastra-ai/mastra/pull/30511))
+
+- Added `CardInset`, a sunken panel for a list of rows inside a `Card` or a dialog. The panel pads each row and draws a divider between them, so plain elements and `SettingsRow`s both work as rows. ([#30699](https://github.com/mastra-ai/mastra/pull/30699))
+
+  ```tsx
+  <DialogBody>
+    <CardInset>
+      <div>Source</div>
+      <div>Schedule</div>
+    </CardInset>
+  </DialogBody>
+  ```
+
+  Removed `SectionCard` and `CardHeading`. Build settings sections with the settings components instead:
+
+  ```tsx
+  // Before
+  <SectionCard title="Channels" description="Providers available to publish flows">
+    {rows}
+  </SectionCard>
+
+  // After
+  <SettingsGroup>
+    <SettingsTitle info="Providers available to publish flows">Channels</SettingsTitle>
+    <SettingsContainer>{rows}</SettingsContainer>
+  </SettingsGroup>
+  ```
+
+### Patch Changes
+
+- Knowledge pages stay readable with long text: page descriptions and On this page headings are clamped, and search results show the matched text highlighted with a description line. ([#30719](https://github.com/mastra-ai/mastra/pull/30719))
+
+- `CodeDiff` with a file header now shows its lines flush against the header and the card's bottom edge, so stacked diffs in a `CodeDiffList` read like a pull request with no blank band above the first line or below the last. The horizontal scrollbar only takes room when lines overflow, and none on platforms with overlay scrollbars. Diffs without a header keep their padding. ([#30668](https://github.com/mastra-ai/mastra/pull/30668))
+
+- Knowledge search results now show the part of a page description that matches the query, instead of a first line that can hide it. ([#30722](https://github.com/mastra-ai/mastra/pull/30722))
+
+- Updated dependencies [[`5053f97`](https://github.com/mastra-ai/mastra/commit/5053f97664afec569f908f266e04865cbae51868), [`8ce66cf`](https://github.com/mastra-ai/mastra/commit/8ce66cf4a19e23d5bd73cd861465d89bd0ee8065), [`8ce66cf`](https://github.com/mastra-ai/mastra/commit/8ce66cf4a19e23d5bd73cd861465d89bd0ee8065), [`bf60feb`](https://github.com/mastra-ai/mastra/commit/bf60feb162e5a4482a7c6767d14a17f9dce212a8), [`984a8cf`](https://github.com/mastra-ai/mastra/commit/984a8cfd7bc751c3cd4421fb6516482fa863174b), [`d5b0012`](https://github.com/mastra-ai/mastra/commit/d5b00123c6098104eda0eb8d39ef0e139a0fe3e3), [`189c5dd`](https://github.com/mastra-ai/mastra/commit/189c5ddc674843e4fa67ad8bf03c2c1b9ae7b658), [`d5f3546`](https://github.com/mastra-ai/mastra/commit/d5f35468273369ae7d4699d856f5db69e871c8db), [`bbc22ce`](https://github.com/mastra-ai/mastra/commit/bbc22ce1036a18c3d235a556883844b81fe2fecc), [`d5b0012`](https://github.com/mastra-ai/mastra/commit/d5b00123c6098104eda0eb8d39ef0e139a0fe3e3), [`1bae2df`](https://github.com/mastra-ai/mastra/commit/1bae2df59020ede9a2a6096e6bf24500b06a0a86), [`4e206cf`](https://github.com/mastra-ai/mastra/commit/4e206cf1d2e486be84e0de9a9c8dbfd8bedeb222)]:
+  - @mastra/core@1.84.0-alpha.7
+  - @mastra/client-js@1.61.0-alpha.7
+  - @mastra/react@1.15.1-alpha.7
+
+## 69.1.0-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`0eb407e`](https://github.com/mastra-ai/mastra/commit/0eb407ebcce9d87e96cb399df5a3afb265fc2806)]:
+  - @mastra/core@1.84.0-alpha.6
+  - @mastra/client-js@1.60.1-alpha.6
+  - @mastra/react@1.15.1-alpha.6
+
+## 69.1.0-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`7518c05`](https://github.com/mastra-ai/mastra/commit/7518c05d6f24d37ccebed2a0667e6fe189c3c368), [`b07dd23`](https://github.com/mastra-ai/mastra/commit/b07dd2371304f688a117c441501130853293a14f), [`33fba78`](https://github.com/mastra-ai/mastra/commit/33fba789314c27a9c610095e75f3131ca92831c9), [`e110fa6`](https://github.com/mastra-ai/mastra/commit/e110fa681a156277eed427ecea7a7bf488b02d37), [`d0a2fa4`](https://github.com/mastra-ai/mastra/commit/d0a2fa4e34473a05a582af70270173747c93a938)]:
+  - @mastra/core@1.84.0-alpha.5
+  - @mastra/client-js@1.60.1-alpha.5
+  - @mastra/react@1.15.1-alpha.5
+
+## 69.1.0-alpha.4
+
+### Minor Changes
+
+- Central icons now draw at the size Lucide icons did. The icon sizes grow by 2px (`xs` 14px, `sm` 16px, `md` 18px, `lg` 22px) because Central leaves more room around each drawing, so an icon in the same slot keeps the size people are used to. Product icons, the remaining Lucide icons, brand logos and product marks keep their drawn size. Avatars no longer borrow the icon sizes: the `xs` and `inline` avatars use their own `--spacing-avatar-xs` (12px) and `--spacing-avatar-inline` (16px). ([#30555](https://github.com/mastra-ai/mastra/pull/30555))
+
+  A few Central shapes that run edge to edge, such as plain arrows and the `•••` dots, get an optical inset so they match the rest of the set, with their stroke thickened by the same factor so every icon keeps the same line weight. The inset lives in `central-icons.json` and the icon generator applies it.
+
+- Opening a Knowledge page now shows it in a panel beside the Pages tree instead of replacing the graph, and the graph stops drawing while the page is open. The page's right column gains a Details list with its scope, last update, author, creation date and version. ([#30588](https://github.com/mastra-ai/mastra/pull/30588))
+
+### Patch Changes
+
+- Interface icons now use Central's Medium chevrons, which match the size of the icons around them, and one consistent shape for speech bubbles (Chat Bubble 7), thumbs up and down, and the settings gear. Central Icons are updated to 1.2.44. ([#30523](https://github.com/mastra-ai/mastra/pull/30523))
+
+- Added the `playground-ui/icon-size-from-parent` lint rule. It flags an icon that sets its own size with `size`, `width`, `height` or a size class, so icons take their size from the component they sit in, an `<Icon size>` wrapper, or a `size-icon-*` token. Sizes relative to the text (`h-[1em]`) and sizes computed from data are allowed. ([#30542](https://github.com/mastra-ai/mastra/pull/30542))
+
+  ```tsx
+  // Before
+  <IconPlusMedium className="size-3.5" />
+
+  // After
+  <IconPlusMedium className="size-icon-sm" />
+  ```
+
+  Icons now sit on the four icon sizes everywhere, and the skill and prompt block pickers use `EmptyState` and `Spinner` for their empty and loading states.
+
+- New feedback comments now show up in the list as soon as you submit them, instead of after the next refresh. Lists from `useTraceFeedback` and `useSpanFeedback` show the comment right away, remove it if the submit fails, and keep showing it until the list returns the stored comment or 60 seconds pass, whichever comes first. While a comment is waiting to be stored, the list refreshes every 3 seconds instead of every 30 seconds. ([#30515](https://github.com/mastra-ai/mastra/pull/30515))
+
+  Comments that are not stored yet have `isPending: true`, so you can hide actions such as delete until the stored comment arrives:
+
+  ```tsx
+  const { data } = useTraceFeedback({ traceId });
+
+  data?.feedback.map(item => (item.isPending ? <span>Sending…</span> : <FeedbackActions item={item} />));
+  ```
+
+  In Studio, a comment that is not stored yet shows "Sending…" instead of its review status, and its Mark reviewed and Delete actions stay hidden until the stored comment arrives.
+
+  `useCreateFeedback` now runs your `onMutate`, `onError` and `onSuccess` options in addition to its own behavior. Before, passing `onSuccess` skipped the hook's list refresh.
+
+- `Sidebar.NavShowMore` accepts a `ref` to its button, so an app can move focus to it, for example when the other toggle disappears after a click. ([#30475](https://github.com/mastra-ai/mastra/pull/30475))
+
+  ```tsx
+  const showLess = useRef<HTMLButtonElement>(null);
+
+  <Sidebar.NavShowMore ref={showLess} foldedCount={20} expanded onExpandedChange={collapse} />;
+
+  showLess.current?.focus();
+  ```
+
+- Updated dependencies [[`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`88f94f2`](https://github.com/mastra-ai/mastra/commit/88f94f237acc406efb774367f5ba7bdeaac8e88d), [`7517474`](https://github.com/mastra-ai/mastra/commit/7517474b395a44ca6b7573a16d307ca7964ab3a8), [`83a6d17`](https://github.com/mastra-ai/mastra/commit/83a6d17903e678df0f0a788daf2d08c64cc0b7d5), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`d929736`](https://github.com/mastra-ai/mastra/commit/d9297364354b6a9c5dc0b870c2cea1e305f5faa1), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`037b9b7`](https://github.com/mastra-ai/mastra/commit/037b9b75a89388b5ecd7ca72799d29107180f211), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913), [`929c8ab`](https://github.com/mastra-ai/mastra/commit/929c8aba1e3af7bf246b0e8aecc03264730fb913)]:
+  - @mastra/core@1.84.0-alpha.4
+  - @mastra/react@1.15.1-alpha.4
+  - @mastra/client-js@1.60.1-alpha.4
+  - @mastra/ai-sdk@1.12.0
+
+## 69.1.0-alpha.3
+
+### Minor Changes
+
+- Added `unavailableReason` to `ModelPicker`. When set, the picker shows its usual trigger, disabled, and hovering or focusing it shows the reason in a tooltip. Use it when the current user can see the model but is not allowed to change it. ([#30471](https://github.com/mastra-ai/mastra/pull/30471))
+
+  ```tsx
+  <ModelPicker
+    providers={providers}
+    value={value}
+    onValueChange={setValue}
+    unavailableReason="Only the session owner can change the model."
+  />
+  ```
+
+- On phones and tablets, the default sidebar (`mobileMode="takeover"`) now sits under the page instead of covering it. Opening it slides the whole page to the right, and the navigation underneath grows into place as it fades in, like the ChatGPT iOS app. While it moves, the page gets rounded corners, a thin edge and a soft shadow, so it reads as a card lifted above the navigation. ([#30440](https://github.com/mastra-ai/mastra/pull/30440))
+
+  - Swipe the page right to open the sidebar and swipe left to close it. The page follows your finger. When you let go, it finishes in the direction you were last moving: a short swipe is enough, swiping back partway cancels, and a nudge of a few pixels springs back. It keeps the speed of your swipe and eases to a stop. Dragging moves only the page and the sidebar, so it stays smooth on long pages.
+  - While the sidebar is open, a faint tint of the opposite colour (light in dark mode, dark in light mode) covers the strip of page still in view, setting it apart from the navigation. Tap that strip, or press Escape, to close the sidebar. Focus returns to the menu button. Until then, Tab and Shift+Tab cycle through the sidebar, and the page and toasts behind it are out of reach.
+  - Swipes that start in content that scrolls sideways, or on sliders and other controls that handle their own drags, are left to that content.
+  - With reduced motion turned on, the sidebar opens and closes without sliding.
+
+  `AppShell` slides its content automatically. A `Sidebar` rendered outside `AppShell` has no page to slide, so either move the page into `AppShell` or keep the previous drawer:
+
+  ```tsx
+  <AppShell sidebar={<Sidebar>{nav}</Sidebar>}>{page}</AppShell>
+
+  // or, without AppShell
+  <Sidebar mobileMode="drawer">{nav}</Sidebar>
+  ```
+
+  On desktop, dragging the sidebar's edge no longer restyles the whole page on every move, so resizing stays smooth beside long pages. The live width is set on the sidebar panel itself, so `var(--sidebar-width)` read outside the sidebar keeps the initial width.
+
+- Switched `@mastra/playground-ui` components from Lucide to Central Icons, and added Central Icons for your own UI. Each icon is its own module under `@mastra/playground-ui/icons/central/` and works inside `Icon` like any other icon. The icons are licensed under the Central Icons license, not Apache-2.0. See `CENTRAL-ICONS-LICENSE.md` in the package. ([#29934](https://github.com/mastra-ai/mastra/pull/29934))
+
+  ```tsx
+  import { Icon } from '@mastra/playground-ui/icons/Icon';
+  import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMagnifyingGlass';
+
+  <Icon size="sm">
+    <IconMagnifyingGlass />
+  </Icon>;
+  ```
+
+### Patch Changes
+
+- Central Icons now cover every interface icon in Studio and Factory, and each icon family, such as speech bubbles, bells, folders and settings, uses one consistent shape. ([#30438](https://github.com/mastra-ai/mastra/pull/30438))
+
+- `CodeDiff` now paints its code on the card surface instead of the syntax theme's own background, so a diff matches the card around it in light and dark mode. ([#30388](https://github.com/mastra-ai/mastra/pull/30388))
+
+- Studio and Factory now use Central Icons for their interface icons. ([#29934](https://github.com/mastra-ai/mastra/pull/29934))
+
+- Fixed the right padding of `Sidebar.CommandHeader`: its buttons now line up with the right edge of the nav rows below. ([#30471](https://github.com/mastra-ai/mastra/pull/30471))
+
+  A `Button` rendered as a link no longer puts its `type` on the anchor, so `Sidebar.NavAction` used as a link renders a valid `<a>`.
+
+- Updated dependencies [[`88b4a97`](https://github.com/mastra-ai/mastra/commit/88b4a970426f48731a153e46ed228d0301da32a1), [`33eaa29`](https://github.com/mastra-ai/mastra/commit/33eaa293e28aa8cd86ad68e1eaf44b4929be818d), [`adc0a70`](https://github.com/mastra-ai/mastra/commit/adc0a70bf835d1f81f7bf0af11b247ca115a6683), [`1072f7c`](https://github.com/mastra-ai/mastra/commit/1072f7c6268db5fb515460fdcdda173592bce450), [`c8a35ac`](https://github.com/mastra-ai/mastra/commit/c8a35ac6243eaef8ef1d9e589a7b75bf44904d8b), [`c8a35ac`](https://github.com/mastra-ai/mastra/commit/c8a35ac6243eaef8ef1d9e589a7b75bf44904d8b), [`b666fdb`](https://github.com/mastra-ai/mastra/commit/b666fdbf03a95a8fbe4cf02d150f4576dad6512f)]:
+  - @mastra/core@1.84.0-alpha.3
+  - @mastra/memory@1.41.2-alpha.2
+  - @mastra/client-js@1.60.1-alpha.3
+  - @mastra/ai-sdk@1.12.0
+  - @mastra/react@1.15.1-alpha.3
+
+## 69.1.0-alpha.2
+
+### Patch Changes
+
+- Connect providers that use OAuth client credentials (`OAUTH2_CC`) or no authentication (`NONE`) without leaving Studio. Client-credential providers ask for a client ID and secret in the connect dialog; providers with no authentication connect immediately instead of opening an OAuth popup. ([#30336](https://github.com/mastra-ai/mastra/pull/30336))
+
+  Providers whose catalog lists only connection settings (for example a subdomain) now also ask for their API key, username and password, or client ID and secret. Previously the dialog showed only the settings, and the connection failed.
+
+  The headless connect helpers in `@mastra/playground-ui/domains/connect` now return a fully resolved `HeadlessAuthField` and support conditional fields (`visibleWhen`), so other apps can import them instead of keeping their own copy.
+
+  ```ts
+  import {
+    headlessAuthFieldKey,
+    headlessAuthFields,
+    isHeadlessAuthFieldVisible,
+    splitHeadlessAuthValues,
+    startHeadlessAuth,
+  } from '@mastra/playground-ui/domains/connect';
+
+  // Every field comes back fully resolved: label, target, required, and so on are always set.
+  const fields = headlessAuthFields(provider);
+
+  // Render only the fields whose `visibleWhen` condition matches the current values.
+  const visible = fields.filter(field => isHeadlessAuthFieldVisible(fields, field, values));
+  const missingRequired = visible.some(field => field.required && !values[headlessAuthFieldKey(field)]);
+
+  // On submit, values for hidden fields are dropped.
+  const { credentials, params } = splitHeadlessAuthValues(fields, values);
+  await startHeadlessAuth({
+    sessionToken,
+    integrationId: provider.id,
+    authType: provider.authType,
+    credentials,
+    params,
+  }).result;
+  ```
+
+- Updated dependencies [[`7277766`](https://github.com/mastra-ai/mastra/commit/7277766d6c967c475675d58ff2d0e5c6d7be7c84), [`9eae968`](https://github.com/mastra-ai/mastra/commit/9eae9680d2be2c9596156c1426998c173f80618f), [`951a18b`](https://github.com/mastra-ai/mastra/commit/951a18b08571b87eae318bcd0f5970b8e70ca3c8), [`f4458ee`](https://github.com/mastra-ai/mastra/commit/f4458eea7f221a5b741a4846bba9b95139a8aef8), [`a3b4ef9`](https://github.com/mastra-ai/mastra/commit/a3b4ef9ecda76f961cb9992a2c8787d37d8ce1b3), [`547600d`](https://github.com/mastra-ai/mastra/commit/547600d004e08ecb8b08c84312b535ae5b016c92)]:
+  - @mastra/core@1.84.0-alpha.2
+  - @mastra/memory@1.41.2-alpha.1
+  - @mastra/client-js@1.60.1-alpha.2
+  - @mastra/ai-sdk@1.12.0
+  - @mastra/react@1.15.1-alpha.2
+
+## 69.1.0-alpha.1
+
+### Minor Changes
+
+- Polished the shared sidebar so it looks the same in every app. ([#30204](https://github.com/mastra-ai/mastra/pull/30204))
+
+  - The sidebar is 232px wide by default (192px to 340px when dragged) and 60px collapsed. The defaults live in the component and `SIDEBAR_WIDTHS` exports them; pass `minWidth` only when a view needs more room.
+  - Rows sit 1px apart and 10px from the sidebar's edges, with 8px under the header. Groups sit 14px apart, with titles 4px above their rows, and the first group's title is kept for screen readers only.
+  - Filled product icons (Agent, Workflow, MCP Server) draw at the same size as the line icons beside them.
+  - The resize handle and the collapsed logo's toggle appear after a short hover delay, so passing over them doesn't flash them.
+  - The nav's scrollbar no longer stays on screen after you click a link, and expanding the sidebar onto an open sub-menu no longer moves focus to its Back button.
+
+  `Sidebar.Meter` keeps one layout in both states. It accepts `loading`, which shows the card at its loaded size, and `railValue`, a shorter amount for the rail:
+
+  ```tsx
+  <Sidebar.Meter label="Credits" value="$6,649.10" railValue="$7k" status="Auto top-up On" />
+  <Sidebar.Meter loading label="Credits" value="" status=" " />
+  ```
+
+- `InputGroupAddon` now insets its icon like a Button does (the group's `--control-px` and `--control-gap`), so a leading or trailing icon in any field lines up with the icons of the controls beside it. A field built from `InputGroup` parts by hand gets the same inset as `SearchInput`. An icon `InputGroupButton` is now a chip inset in the field (8px shorter than it, with an even ring around it) instead of a full-height circle. ([#30062](https://github.com/mastra-ai/mastra/pull/30062))
+
+  `SearchInput` is now plain `InputGroup` composition (a search icon, the input and a clear button) with no styling of its own. Its clear button keeps its space while hidden, so the field doesn't resize when text appears. It takes over `ListSearch`'s behaviour. It is either controlled (`value`, following every change the parent makes, such as a Reset or a URL change) or keeps its own text (`defaultValue`). Both modes accept `debounceMs`, which delays `onValueChange` while typing; clearing reports right away. `shortcut` turns on the Cmd/Ctrl+Shift+F focus shortcut, and `listSearchProps` bundles a list page's `size`, `debounceMs` and `shortcut`. `ListSearch` and `SearchFieldBlock` are removed.
+
+  **Migrating**
+
+  ```tsx
+  // Before
+  <ListSearch onSearch={setSearch} label="Search agents" placeholder="Search by name" />
+
+  // After
+  <SearchInput {...listSearchProps} onValueChange={setSearch} label="Search agents" placeholder="Search by name" />
+  ```
+
+  - `ListSearch`'s `onSearch` → `onValueChange`, `value` → `defaultValue`, `shortcutDisabled` → leave out `shortcut`. It defaulted to `size="sm"` and a 300ms debounce; pass them. To reset a field that keeps its own text, remount it with a `key`.
+  - `SearchFieldBlock` → `SearchInput`, inside a `Field` when it needs a visible label.
+  - `SearchInput`'s `label` is now the input's `aria-label` instead of a visually hidden `<label>`.
+
+- The dashboards entry point (`@mastra/playground-ui/domains/dashboards`) now exports the schemas a widget is validated with, so an app that edits stored dashboard widgets can check its changes against the same rules the renderer uses. ([#30298](https://github.com/mastra-ai/mastra/pull/30298))
+
+  - Options schemas for each built-in widget kind: `kpisOptionsSchema`, `kpiItemSchema`, `tableOptionsSchema`, `tableColumnOptionsSchema`, `timeseriesOptionsSchema`, `timeseriesSeriesSchema` and `scoresOptionsSchema`, with their types.
+  - Value expression schemas and types: `valueExprSchema`, `valueRefSchema`, `queryRefSchema`, `ValueExpr`, `ValueRef` and `LabelledValue`.
+  - The allowed formats, colors and KPI icons: `VALUE_FORMATS`, `formatSchema`, `CHART_COLOR_NAMES`, `SERIES_COLORS`, `colorSchema`, `KPI_ICONS`, and the `ValueFormat`, `ChartColorName` and `KpiIcon` types.
+
+  ```ts
+  import { kpisOptionsSchema, valueExprSchema } from '@mastra/playground-ui/domains/dashboards';
+
+  kpisOptionsSchema.parse({ items: [{ label: 'Runs', format: 'count', value: { query: 'runs' } }] });
+  ```
+
+- Add a “Contains text” filter to the span and trace explorers for backends that support indexed search. Histograms are hidden while search is applied. ([#30299](https://github.com/mastra-ai/mastra/pull/30299))
+
+### Patch Changes
+
+- Added two empty-state illustrations, `no-alerts` and `no-destinations`, for pages that list alerts and their destinations. Use them with `<EmptyStateIllustration name="no-alerts" />`. ([#30354](https://github.com/mastra-ai/mastra/pull/30354))
+
+- Fixed page scrolling getting stuck when the cursor is over a DataList. The page now keeps scrolling once the list has nothing left to scroll. ([#30333](https://github.com/mastra-ai/mastra/pull/30333))
+
+- Updated dependencies [[`1bac054`](https://github.com/mastra-ai/mastra/commit/1bac054f7a9089d112f2b4732caef0fe9801df71), [`f51098e`](https://github.com/mastra-ai/mastra/commit/f51098e60cbb47a9eac5e458d6d85cd4ef162926), [`51c340a`](https://github.com/mastra-ai/mastra/commit/51c340a7824530b348e157cb6f71094522e2b5c2), [`2788a6d`](https://github.com/mastra-ai/mastra/commit/2788a6d959ec16c454d1ac6564d546f47be8f1eb), [`51c340a`](https://github.com/mastra-ai/mastra/commit/51c340a7824530b348e157cb6f71094522e2b5c2), [`7fd6830`](https://github.com/mastra-ai/mastra/commit/7fd6830a26ac38060fa02675b2daef82f2c0ef2e), [`99ec3bd`](https://github.com/mastra-ai/mastra/commit/99ec3bd582a79d85d4c0c09b50ed9ed0830c79d5), [`70f3eba`](https://github.com/mastra-ai/mastra/commit/70f3eba5ecb9870d21582455fb55137663766d50), [`a21d692`](https://github.com/mastra-ai/mastra/commit/a21d69244449f1d478ccb4b7b548e0e0bd202947), [`cb5f3a5`](https://github.com/mastra-ai/mastra/commit/cb5f3a5c7964e9304c9b2a9141ab971158fe16d4), [`8ac8822`](https://github.com/mastra-ai/mastra/commit/8ac88228d67a5b3987084adeb40364a333347c97), [`3c1b528`](https://github.com/mastra-ai/mastra/commit/3c1b528b6eadf54528931e299e98f592a5d3e302), [`6d14d0e`](https://github.com/mastra-ai/mastra/commit/6d14d0edc4fb03e800d8d86e7e7fa00bf3943b56), [`7b9130f`](https://github.com/mastra-ai/mastra/commit/7b9130f50ec0d68daae4ef11bbfaf2d3bc9454ed), [`0278a5c`](https://github.com/mastra-ai/mastra/commit/0278a5ce834fad3cced73cfd19336a34d1bc8f10), [`2087fdc`](https://github.com/mastra-ai/mastra/commit/2087fdccb8d7bfb609a1b5014b116fe188c5bfba), [`0d22884`](https://github.com/mastra-ai/mastra/commit/0d228849b8c6867938860fb19a1e92a0a8c77f27), [`a86a47c`](https://github.com/mastra-ai/mastra/commit/a86a47c7ef92aa3a48b6663336235a43b7535aaa), [`8559e74`](https://github.com/mastra-ai/mastra/commit/8559e74767d2baf74e29f408e5dfa41a0d1007b0), [`7b646a0`](https://github.com/mastra-ai/mastra/commit/7b646a07a8da8aa84ca2a0a4564369c9d2462af5), [`8acea4c`](https://github.com/mastra-ai/mastra/commit/8acea4cc5b97dcfd1e1179f9b40ca34c05f255cf)]:
+  - @mastra/core@1.84.0-alpha.1
+  - @mastra/memory@1.41.2-alpha.0
+  - @mastra/client-js@1.60.1-alpha.1
+  - @mastra/ai-sdk@1.12.0
+  - @mastra/react@1.15.1-alpha.1
+
+## 69.0.1-alpha.0
+
+### Patch Changes
+
+- Updated dependencies [[`175b4b5`](https://github.com/mastra-ai/mastra/commit/175b4b5194bd74d82a79c2567aec44ef0cfafa80), [`5266060`](https://github.com/mastra-ai/mastra/commit/5266060ccd0766a14b94109dc4bc9c3d29a1b8f5), [`9abbec6`](https://github.com/mastra-ai/mastra/commit/9abbec671ccf0826550241d1f1c2d7ff89e5b95b)]:
+  - @mastra/core@1.84.0-alpha.0
+  - @mastra/client-js@1.60.1-alpha.0
+  - @mastra/react@1.15.1-alpha.0
+
+## 69.0.0
+
+### Minor Changes
+
+- Added `closeOnEscape` to `Sidebar.NavStack.View` so a sidebar view that accompanies a full page can stay open when Escape is pressed. The sidebar now also follows a `minWidth` that changes at runtime: it widens to the new minimum and returns to the user's saved width when the minimum drops, without overwriting that saved width, including when the page first loads with the raised minimum. ([#29881](https://github.com/mastra-ai/mastra/pull/29881))
+
+  ```tsx
+  <Sidebar.Provider minWidth={configuring ? 288 : 200} collapseBelow={200}>
+    <Sidebar.NavStack value={view} onValueChange={setView}>
+      <Sidebar.NavStack.Root>{/* main navigation */}</Sidebar.NavStack.Root>
+      <Sidebar.NavStack.View value="board-config" title="Work" backLabel="Back to board" closeOnEscape={false}>
+        {/* board settings */}
+      </Sidebar.NavStack.View>
+    </Sidebar.NavStack>
+  </Sidebar.Provider>
+  ```
+
+- Added `Metadata` and `Metadata.Item` for compact UI fields. Fields wrap as space narrows; pass `singleLine` to keep them on one line with truncation in cards, menu options, and titles. Replaced decorative copy separators with structured fields and natural sentences. Added copy lint rules for separators and layout whitespace. ([#29312](https://github.com/mastra-ai/mastra/pull/29312))
+
+  The `recommended` Oxlint preset now enables `playground-ui/no-text-separators` and `playground-ui/no-text-layout-spacing` as errors. Add `copyRuleExclusions` to skip tests, stories, fixtures, and generated files. Set either rule to `'off'` in your rules or overrides to disable it.
+
+  ```ts
+  import { defineConfig } from 'oxlint';
+  import { copyRuleExclusions, recommended } from '@mastra/playground-ui/oxlint';
+
+  export default defineConfig({
+    jsPlugins: ['@mastra/playground-ui/oxlint'],
+    rules: recommended,
+    overrides: [copyRuleExclusions],
+  });
+  ```
+
+  ```tsx
+  import { Metadata } from '@mastra/playground-ui/components/Metadata';
+
+  <Metadata>
+    <Metadata.Item>v8</Metadata.Item>
+    <Metadata.Item>(current)</Metadata.Item>
+  </Metadata>;
+  ```
+
+- Improved MCP Apps support in Studio: ([#29321](https://github.com/mastra-ai/mastra/pull/29321))
+
+  - Studio now tells apps that it can run server tools and post chat messages, so apps that check host capabilities before using these features (for example, a chart's "View in traces" button) now show them.
+  - MCP App views now accept context updates from the app (`ui/update-model-context`) through a new `onUpdateModelContext` callback, and only advertise that capability when the callback is provided.
+  - An app can call any tool on its own server from the MCP tool playground (previously every call ran the tool being viewed).
+  - Apps can no longer call tools their server keeps for the model only (`_meta.ui.visibility: ['model']`); those calls are refused without running the tool.
+  - Apps now receive object tool outputs as `structuredContent`, with the JSON text kept alongside it, so apps that render from structured data work in Studio.
+  - Links an app asks Studio to open must be `http` or `https`; others (such as `javascript:` or `file:`) are refused.
+  - Apps follow Studio's light or dark theme.
+
+  ```tsx
+  import { McpAppViewer } from '@mastra/playground-ui/domains/mcps/components/mcp-app-viewer';
+
+  <McpAppViewer
+    html={html}
+    toolName="showObservabilityDashboard"
+    onToolCall={(name, args) => callServerTool(name, args)}
+    onUpdateModelContext={context => setNextTurnContext(context)}
+  />;
+  ```
+
+- Replaced `ThinkingLevelBars` with `ThinkingLevelIcon`, a single brain filled to the picked level that matches the brains in `ThinkingLevelRamp`. It turns amber for costly levels, stays empty while no level is set, and pulses with `loading`. `ThinkingLevelPicker` and `ThinkingLevelUnavailable` now show it on their button. ([#29853](https://github.com/mastra-ai/mastra/pull/29853))
+
+  ```tsx
+  // Before
+  <ThinkingLevelBars options={options} value={level} loading={loading} />
+
+  // After
+  <ThinkingLevelIcon options={options} value={level} loading={loading} />
+  ```
+
+- Studio now shows how a sandbox command ended. Before, chat messages never handed a command's streamed output, exit code or workspace link to its tool call, so a command that failed after printing something looked like a success. Now a non-zero exit marks the call failed, on its own row and in its tool group's failure count, next to a chip saying how it ended: `exit N`, `killed`, `timed out`, or `error` when the sandbox could not run it. Opening it shows what the command printed, followed by its exit code and the full error, even one that spans several paragraphs. While it runs, you can scroll up through its output without it jumping back to the latest line on every update. ([#29314](https://github.com/mastra-ai/mastra/pull/29314))
+
+  `ToolCallOutput` no longer takes `maxLength`: a long result shows in full, scrolling inside its box, and still copies whole.
+
+  Added the pieces Studio uses to draw a tool call, so other chat UIs can show tool calls and their failures the same way:
+
+  ```tsx
+  import {
+    exitedWithFailure,
+    ToolCallBody,
+    ToolCallExitStatus,
+    toolCallHasBody,
+  } from '@mastra/playground-ui/components/ai/tool-call';
+
+  const view = {
+    toolName,
+    args,
+    status: exitedWithFailure(toolName, exit?.exitCode) ? 'error' : status,
+    output,
+    result,
+    exit, // { exitCode, killed, timedOut, error }
+  };
+
+  {
+    exit && <ToolCallExitStatus exit={exit} />;
+  }
+  {
+    toolCallHasBody(view) && <ToolCallBody {...view} />;
+  }
+  ```
+
+- Added a series palette for charts that break down by model, provider or key: eleven `--chart-series-*` hues at one lightness and chroma per theme, plus `--chart-series-neutral`. `seriesColors(items)` colors a page's series from it: each lab reserves one hue (Anthropic orange, OpenAI green, Google indigo, Jev pink, DeepSeek blue, xAI neutral, and others), its next two models take shifted shades of that hue (a lab's other models, or every model when the page shows one lab, take hues of their own), and series with no lab take the hues left over. Call it once per page so a model keeps its color on every chart. ([#29212](https://github.com/mastra-ai/mastra/pull/29212))
+
+  ```ts
+  import { seriesColors } from '@mastra/playground-ui/domains/metrics';
+
+  // Ranked largest first.
+  const colors = seriesColors([
+    { key: 'claude-opus-5-5', provider: 'anthropic', model: 'claude-opus-5-5' },
+    { key: 'gpt-5-mini', provider: 'openai', model: 'gpt-5-mini' },
+    { key: 'claude-sonnet-5-5', provider: 'anthropic', model: 'claude-sonnet-5-5' },
+  ]);
+  colors.get('claude-opus-5-5'); // 'var(--chart-series-orange)'
+  colors.get('claude-sonnet-5-5'); // a shifted shade of orange
+  ```
+
+- Added shared composer pieces: a combined provider and model picker, an attach menu, a status row and grouped action slots. ([#29845](https://github.com/mastra-ai/mastra/pull/29845))
+
+  - `ModelPicker` (`@mastra/playground-ui/domains/llm`) is one trigger for provider and model. It searches across every provider, shows a provider filter row when there is more than one provider, and opens as a swipeable bottom `Drawer` on phones.
+    - Pass raw catalog ids: the picker shows readable names ("claude-opus-4-6" as "Claude Opus 4.6"), sorts each provider newest first by `releaseDate`, and leads every row with its provider logo.
+    - Catalogs of thousands of models stay responsive: providers with `connected: false` sit behind a "+N" button, and search shows the first 50 matches.
+    - `defaultModel` marks the default model. `reset` adds an action at the end of the list, e.g. clearing an override; pass it only while there is something to reset.
+    - `settings` holds controls such as the thinking level, and `addProvider` puts a "+" link beside the search field.
+    - `renderProviderIcon` swaps in your own provider icons, and `openOnSelectedProvider` opens filtered to the selected provider.
+  - `ComposerAttachMenu`: the "+" attach control with Camera (touch devices only), Photos and Files, plus your own `actions` such as "From a URL…". It opens as a menu on desktop and a bottom `Drawer` on phones.
+  - `ComposerStatus`: a right-aligned status row above the composer that hides itself when empty.
+  - `ComposerActionsStart` and `ComposerActionsEnd`: leading and trailing groups for the composer actions row.
+  - `ComposerHeader` `placement="overlay"`: floats the header above the composer so opening it never moves the transcript.
+
+  ```tsx
+  import {
+    Composer,
+    ComposerActions,
+    ComposerActionsEnd,
+    ComposerActionsStart,
+    ComposerAttachMenu,
+    ComposerBox,
+    ComposerHeader,
+    ComposerInput,
+    ComposerStatus,
+  } from '@mastra/playground-ui/components/Composer';
+  import { ModelPicker } from '@mastra/playground-ui/domains/llm';
+
+  <>
+    <ComposerStatus>2 queued</ComposerStatus>
+    <Composer onSubmit={send}>
+      <ComposerHeader placement="overlay" open={reconnecting}>
+        Reconnecting…
+      </ComposerHeader>
+      <ComposerBox>
+        <ComposerInput placeholder="Message the agent" />
+        <ComposerActions>
+          <ComposerActionsStart>
+            <ComposerAttachMenu onFiles={addFiles} accept="image/*" />
+          </ComposerActionsStart>
+          <ComposerActionsEnd>
+            <ModelPicker
+              providers={[{ id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5', releaseDate: '2025-08-07' }] }]}
+              value={{ provider: 'openai', model: 'gpt-5' }}
+              defaultModel={{ provider: 'openai', model: 'gpt-5' }}
+              reset={override ? { label: 'Reset to the default', onClick: clearOverride } : undefined}
+              onValueChange={({ provider, model }) => setModel(provider, model)}
+            />
+            {sendButton}
+          </ComposerActionsEnd>
+        </ComposerActions>
+      </ComposerBox>
+    </Composer>
+  </>;
+  ```
+
+- Dashboard cards can now offer a Create alert button. Pass the new optional `alert` prop to `DashboardRenderer` to turn it on. ([#29533](https://github.com/mastra-ai/mastra/pull/29533))
+
+  For each card, `alert.action` gets the widget, the open view, that view's queries with the page's filters applied, and its `sources`: each distinct number the view shows, read from one query. A source has a `label` (the series, column or KPI), its `query` and a `ref` (`measure`, `field`, `percentile`, `groups` or `notGroups`). A value that combines several queries, such as a ratio or a sum, is listed as one source per part.
+
+  `alert.action` returns one of:
+
+  - `{ href }`: the button links there, through `alert.LinkComponent`, so your router handles it.
+  - `{ disabled }`: the button is disabled and shows this reason.
+  - An array aligned with `sources`, one `{ href }`, `{ disabled }` or `undefined` (left out) per source. A card with several sources you can link opens a menu of them, each disabled one showing its reason. With one to link, the button links straight to it. With none, the button is disabled with their reasons.
+  - `undefined`: the card shows no button.
+
+  When the page's filters block a card, or exclude everything it shows, its button is disabled and says why. A source whose own query the page's filters exclude is disabled in the menu, and isn't passed to `alert.action`.
+
+  ```tsx
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    alert={{
+      action: ({ sources }) =>
+        sources.map(source =>
+          source.ref.percentile === undefined
+            ? { href: `/alerts/new?query=${encodeURIComponent(JSON.stringify(source.query))}` }
+            : { disabled: 'Percentile alerts are not supported yet.' },
+        ),
+      LinkComponent: RouterLink,
+    }}
+  />
+  ```
+
+  `pageQuery(query, page)` is also exported. It applies the page's filters to a dashboard query the same way the cards' requests do, without the time window.
+
+  `DropdownMenu.LinkItem` is a new menu row that navigates; pass `render` to route it through your framework's link.
+
+- Improved the Knowledge explorer. The graph now fills the explorer, with the page tree and the selected page's details in panels that slide in over its edges instead of squeezing it. Graph and Page switch with tabs, the graph's controls use the shared button group, and fits, the legend and the zoom controls stay clear of both panels. Narrow screens keep the stacked layout. ([#29495](https://github.com/mastra-ai/mastra/pull/29495))
+
+  `KnowledgePageExplorer` also takes two optional props. `toolbarEnd` adds your own actions to the end of the toolbar, and `flush` drops the graph's border when the page around it already frames it.
+
+  ```tsx
+  <KnowledgePageExplorer
+    graph={graph}
+    source={source}
+    selectedPageId={selectedPageId}
+    onSelect={setSelectedPageId}
+    view={view}
+    onViewChange={setView}
+    toolbarEnd={<Button>Importers</Button>}
+    flush
+  />
+  ```
+
+- Added optional `onPin` and `isPinned` props to `DashboardRenderer` for pinning single widgets. Pass both together: each widget card then shows a pin button named after the widget, such as "Pin Agent runs". `isPinned` tells the renderer which widgets are pinned, by id, and `onPin` is called with the widget and the state the user asked for, so your app keeps the pinned widgets. A pinned widget keeps its unpin button in view; an unpinned one shows its pin button on hover. ([#29443](https://github.com/mastra-ai/mastra/pull/29443))
+
+  ```tsx
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    isPinned={id => pinnedIds.includes(id)}
+    onPin={(widget, isPinned) =>
+      setPinnedIds(ids =>
+        isPinned ? (ids.includes(widget.id) ? ids : [...ids, widget.id]) : ids.filter(id => id !== widget.id),
+      )
+    }
+  />
+  ```
+
+- Added RuleCard and RuleLines, composable parts for rules that read as sentences (Where … and … → Move to …). ([#29978](https://github.com/mastra-ai/mastra/pull/29978))
+
+  ```tsx
+  <RuleCard>
+    <RuleCardHeader>
+      <RuleCardStep>If</RuleCardStep>
+      <RuleCardTitle>Closed issues go to Done</RuleCardTitle>
+    </RuleCardHeader>
+    <RuleCardBody>
+      <RuleLines role="group" aria-label="Conditions">
+        <RuleLine>
+          <RuleLineKeyword>Where</RuleLineKeyword>
+          <RuleLineContent>…</RuleLineContent>
+        </RuleLine>
+      </RuleLines>
+    </RuleCardBody>
+    <RuleCardOutcome label="Move to">…</RuleCardOutcome>
+  </RuleCard>
+  ```
+
+- Widened what dashboard widgets can show: ([#30192](https://github.com/mastra-ai/mastra/pull/30192))
+
+  - KPIs can combine values with `ratio`, `minus`, `max` and `coalesce`, read trace and span aggregates (for example `duration.p95`) and score aggregates, and are formatted as `duration`, `percent` or `score`. Combined values are compared with the previous window.
+  - Charts accept six more colors: `blue`, `orange`, `pink`, `yellow`, `red` and `purple`.
+  - KPI `icon` and `detail`, series `color` and table `emptyMessage` are optional. Series without a color pick one from a palette, and tables without an empty message show "No data".
+
+- Removed `callPose` from `@mastra/playground-ui/domains/chat/activity`. Use `presentTool(toolName, args).pose` so the icon reflects the call's operation, including Knowledge moves, merges and deletions. ([#29309](https://github.com/mastra-ai/mastra/pull/29309))
+
+  **Before**
+
+  ```ts
+  import { callPose } from '@mastra/playground-ui/domains/chat/activity';
+
+  const pose = callPose(call.toolName);
+  ```
+
+  **After**
+
+  ```ts
+  import { presentTool } from '@mastra/playground-ui/components/ai/tool-call';
+
+  const pose = presentTool(call.toolName, call.args).pose;
+  ```
+
+- Replaced the `onPin` and `isPinned` props on `DashboardRenderer`, and the `pin` prop on `StatelessWidget`, with a host `actions` slot. `DashboardRenderer` takes a `widgetActions` callback that returns each widget's buttons, and `StatelessWidget` takes them as `actions`. This lets a host add any buttons to widget cards, not just a pin button, without changing the renderer. Host buttons sit after the card's own drilldown and alert buttons. ([#30043](https://github.com/mastra-ai/mastra/pull/30043))
+
+  Compose the buttons with the new `MetricsCard.Action`. The card is a `group/metrics-card`, so each button sets its own visibility with classes. The exported `onCardHover` class makes a button wait for the card's hover, keyboard focus or open menu: until then it takes no room but stays in the tab order, so keyboard users can still reach it. Touch screens can't hover, so there it always shows. Without it, the button stays in view, e.g. for a pinned card's unpin. `PinAction` and the `WidgetPin` type are removed: a pin button is a `MetricsCard.Action` like any other.
+
+  `ChartCard` now has a single `actions` slot: `persistentActions` is removed, and `MetricsCard.Actions` no longer takes `reveal`. Set `className={onCardHover}` on each `MetricsCard.Action` that should wait for hover instead.
+
+  **Before**
+
+  ```tsx
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    isPinned={id => pinnedIds.includes(id)}
+    onPin={(widget, isPinned) => savePin(widget, isPinned)}
+  />
+  ```
+
+  **After**
+
+  ```tsx
+  import { MetricsCard, onCardHover } from '@mastra/playground-ui/components/MetricsCard';
+  import { DashboardRenderer } from '@mastra/playground-ui/domains/dashboards';
+  import { PinIcon, PinOffIcon } from 'lucide-react';
+
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    widgetActions={widget => {
+      const isPinned = pinnedIds.includes(widget.id);
+      return (
+        <MetricsCard.Action
+          label={`${isPinned ? 'Unpin' : 'Pin'} ${widget.title ?? 'widget'}`}
+          onClick={() => savePin(widget, !isPinned)}
+          className={isPinned ? undefined : onCardHover}
+        >
+          {isPinned ? <PinOffIcon /> : <PinIcon />}
+        </MetricsCard.Action>
+      );
+    }}
+  />;
+  ```
+
+- Added host feedback options to trace, span, and thread composers so integrations can select context and hide unsupported delete or review actions. ([#29528](https://github.com/mastra-ai/mastra/pull/29528))
+
+  ```tsx
+  <TracesExplorer
+    {...explorerProps}
+    feedbackOptions={{ contextMode: 'resolve', feedbackUserId: null, allowDelete: false, allowReview: false }}
+  >
+    {children}
+  </TracesExplorer>
+  ```
+
+  The same options are available on standalone feedback tabs and thread panels. Omitted options preserve existing behavior. Failed submissions now show an error while preserving the draft.
+
+- `MessageTimestamp` now says how long ago a message was sent ("just now", "7 minutes ago", "yesterday") and keeps that label current. Hovering or focusing it shows the full date and time, such as "Nov 3, 2026, 10:24 PM". ([#29373](https://github.com/mastra-ai/mastra/pull/29373))
+
+  Tool call lines no longer show when they started on hover, so the time appears only in the message's action bar. Removed `ActivityTimedTrigger` from `@mastra/playground-ui/domains/chat/activity`; use `ActivityTrigger` instead. `ActivityCall` and `ActivityCallState` no longer take `startedAt`.
+
+  **Before**
+
+  ```tsx
+  import { ActivityTimedTrigger } from '@mastra/playground-ui/domains/chat/activity';
+
+  <ActivityTimedTrigger at={startedAt}>{headline}</ActivityTimedTrigger>;
+  ```
+
+  **After**
+
+  ```tsx
+  import { ActivityTrigger } from '@mastra/playground-ui/components/ai/activity';
+
+  <ActivityTrigger>{headline}</ActivityTrigger>;
+  ```
+
+- Added distinct chat icons for Knowledge, files, terminal, browser, delegation, workflows, schedules, notifications, source control and skills. Running calls animate to show their action. Icons are clearer at small sizes. ([#29309](https://github.com/mastra-ai/mastra/pull/29309))
+
+  `presentTool` reads a call's arguments, so the same tool can show a different icon per operation. For example, deleting a Knowledge page no longer looks like editing one:
+
+  ```tsx
+  import { AgentIndicator } from '@mastra/playground-ui/components/AgentIndicator';
+  import { presentTool } from '@mastra/playground-ui/components/ai/tool-call';
+
+  const { pose, icon: Icon, label } = presentTool('knowledge_page', { op: 'delete', page: 'Refund policy' });
+
+  <AgentIndicator state={pose} />; // live, while the call runs
+  <Icon aria-hidden />; // still, on the settled row; label is "Delete page"
+  ```
+
+- Redesigned `ThinkingLevelRamp` and made the thinking level controls keep their size while the level loads or can't be picked, so a model picker that holds them no longer jumps. ([#29845](https://github.com/mastra-ai/mastra/pull/29845))
+
+  - `ThinkingLevelRamp` is now a row of brain icons that fill up with each level. A raised pill sits on the picked level and shows its name (amber for costly levels). Click a level to pick it, or drag across the row and the level is saved once you let go. It stays a slider for keyboards and screen readers.
+  - `ThinkingLevelRamp` accepts `value={undefined}` to show a disabled row with no pill. Pass `loading` to pulse it while the level loads, `unavailableReason` to say why no level can be picked, and `reset` for a text button that returns to an inherited level.
+  - Removed `ThinkingLevelSlider`. Use `ThinkingLevelRamp` for an inline control, or `ThinkingLevelPicker` for a compact button that opens the ramp. `ariaLabel` becomes `label`, and `disabled` becomes `value={undefined}` or `unavailableReason`.
+
+  ```tsx
+  // Before
+  <ThinkingLevelSlider options={options} value={level} ariaLabel="Thinking" onChange={setLevel} />
+
+  // After
+  <ThinkingLevelRamp options={options} value={level} label="Thinking" onChange={setLevel} />
+  ```
+
+  ```tsx
+  <ThinkingLevelRamp options={options} value={undefined} label="Thinking" loading onChange={setLevel} />
+
+  <ThinkingLevelRamp
+    options={options}
+    value={level}
+    label="Thinking"
+    reset={{ label: 'Use default', onClick: useDefault }}
+    onChange={setLevel}
+  />
+  ```
+
+- One settings layout for Studio, Factory and Platform, from `@mastra/playground-ui/new/settings`: ([#29400](https://github.com/mastra-ai/mastra/pull/29400))
+
+  - `SettingsLayout` is the page: a centered 640px column with the title above its sections, 28px apart. Pass `header` for an app's own header.
+  - `SettingsTitle` sits dimmed above each card. `info` shows a section description as a tooltip on the title.
+  - `SettingsContainer` is a borderless card that owns its rows' spacing (14px padding, hairlines between rows that stop at it), so rows carry no padding of their own. Rows with nothing in them take no space.
+  - `SettingsRow` keeps the label and description on the left and the control on the right. Text fields share one 13.75rem width; selects hug their value up to that width; switches and buttons keep their size. `controlPlacement="below"` puts a control under its label at full width.
+  - Lists: `SettingsListHeader` puts a count and the list's action at the top of its card, `SettingsEmptyRow` holds the empty text and that same action in one row, and `SettingsItem` (with `SettingsItemIcon` for logos and icons, the same size as `Avatar size="md"`) is one thing in a list. `SettingsNoticeRow` keeps a list's errors inside its card.
+  - `SettingsSkeleton` is the one loading state for settings: placeholder rows (`variant="row"`) or list items (`variant="item"`) built from the real rows, inside the same card.
+  - `CopyInput` (`@mastra/playground-ui/components/CopyInput`) shows a read-only value, like an ID, with a copy button.
+
+  Breaking changes in `@mastra/playground-ui/new/settings`:
+
+  - `SettingsLayout` no longer takes `description`, `inset` or `variant`. Put a page description in the first section, and pass `header` for a header of your own instead of `variant="header"`.
+  - `SettingsContainer` no longer takes `variant`, and `SettingsContainerVariant` is no longer exported. Drop `variant="inset"`; every settings card has the same look.
+
+  Input, InputGroup and select values now use the regular-weight `text-body-sm`, like Textarea.
+
+  ```tsx
+  <SettingsLayout title="General">
+    <SettingsGroup>
+      <SettingsTitle>Accounts</SettingsTitle>
+      <SettingsContainer>
+        {accounts.length === 0 ? (
+          <SettingsEmptyRow action={addButton}>No accounts connected</SettingsEmptyRow>
+        ) : (
+          <>
+            <SettingsListHeader action={addButton}>{accounts.length} accounts</SettingsListHeader>
+            {accounts.map(account => (
+              <SettingsItem
+                key={account.id}
+                media={<SettingsItemIcon>{account.icon}</SettingsItemIcon>}
+                title={account.name}
+              />
+            ))}
+          </>
+        )}
+      </SettingsContainer>
+    </SettingsGroup>
+  </SettingsLayout>
+  ```
+
+- Added `@mastra/playground-ui/fonts.css`, which loads Mastra's product fonts, Mona Sans for text and Commit Mono for code, and points the font tokens at them. Import it next to the package's other stylesheets instead of bundling font files in each app: ([#29915](https://github.com/mastra-ai/mastra/pull/29915))
+
+  ```css
+  @import '@mastra/playground-ui/fonts.css';
+  ```
+
+  The font files ship inside the package as woff2, split by script, so a page only downloads the characters it renders and an app needs no font dependencies or files of its own.
+
+- Added two-line sidebar rows and a `Sidebar.NavAction` button for row actions. ([#29937](https://github.com/mastra-ai/mastra/pull/29937))
+
+  Pass `description` to `Sidebar.NavLabel` to show a smaller second line under the label, such as a timestamp or a count. The row grows to fit it, its icon lines up with the first line, and its actions move to the top-right corner. When the sidebar collapses to icons, the description is hidden and the row keeps its normal height.
+
+  Use `Sidebar.NavAction` for buttons in a row's `action` slot. It is a 24px ghost icon button whose corners follow the row's rounded edge, so it sits the same distance from the row's top and right edges. Hover-only actions can reveal with `group-hover/nav-row:`.
+
+  ```tsx
+  <Sidebar.NavLink
+    render={
+      <a href="/sessions/1">
+        <Sidebar.NavLabel description={<time dateTime="2026-11-10T10:00:00Z">3h</time>}>
+          Fix flaky login
+        </Sidebar.NavLabel>
+      </a>
+    }
+    action={
+      <Sidebar.NavAction aria-label="Session actions">
+        <MoreHorizontal />
+      </Sidebar.NavAction>
+    }
+  />
+  ```
+
+- Added `StatelessWidget` and `planWidget` so a dashboard widget can be rendered by a host that does its own fetching, such as an MCP App. ([#29545](https://github.com/mastra-ai/mastra/pull/29545))
+
+  **Why:** every built-in widget used to fetch its data and hold its view, sort, and compared column internally, so it only worked inside Studio's React Query and client providers. Widgets now split into a pure plan (which requests to send) and a component that renders the answers it is given. `DashboardRenderer` works as before.
+
+  **Rendering a widget from your own data**
+
+  ```tsx
+  import {
+    BUILT_IN_WIDGET_KINDS,
+    StatelessWidget,
+    planWidget,
+    prepareWidget,
+    sendRequest,
+  } from '@mastra/playground-ui/domains/dashboards';
+
+  const registry = new Map(BUILT_IN_WIDGET_KINDS.map(kind => [kind.kind, kind]));
+  const prepared = prepareWidget(widget, registry, 'project');
+
+  // `env` is plain data the host provides: { window, filters, comparisonLabel, gates }.
+  // Plan once, send `plan.discover`, then plan again with those answers and send `plan.requests`.
+  const plan = planWidget(prepared, env, state, discovered);
+  if (plan.status === 'ready') {
+    const answers = await Promise.all(plan.requests.map(request => request && sendRequest(client, request)));
+  }
+
+  // `results` must answer `plan.requests` from the planWidget call made with this same `state` and
+  // `discovered`, in the same order. Re-plan and re-send when either changes.
+
+  <StatelessWidget
+    prepared={prepared}
+    env={env}
+    state={state}
+    onStateChange={setState}
+    discovered={discovered}
+    results={results}
+    onRetry={retryFailed}
+    scope="project"
+  />;
+  ```
+
+  **Custom widget kinds** can add optional `discover` and `requests` planners and read `gate`, `state`, `onStateChange`, `results`, and `onRetry` from their props. A kind whose views read different sources can add `gatedQueries` so only the views it shows are checked against the server's capabilities and filters. Kinds that keep fetching with hooks inside `component` keep working in `DashboardRenderer`.
+
+  **Breaking for code that renders `kind.component` directly:** `WidgetKindProps` now requires `gate`, `state`, `onStateChange`, `results`, and `onRetry`. Render through `DashboardRenderer` or `StatelessWidget`, which pass them, instead.
+
+- Redesigned the calendar and the custom date range picker. Picking a custom range now takes one two-month calendar: click the start day, then the end day, and set each end's time underneath. `DateTimePicker` uses the same time field instead of hour, minute and AM/PM dropdowns. Selected days are round, and the days in between read as one continuous band. ([#29195](https://github.com/mastra-ai/mastra/pull/29195))
+
+  `DatePicker` now uses react-day-picker v9. If you pass react-day-picker props through it, rename them to their v9 equivalents:
+
+  - `fromMonth` / `toMonth` → `startMonth` / `endMonth`
+  - `fromDate={date}` → `startMonth={date}` plus `disabled={{ before: date }}` (or `hidden={{ before: date }}` to hide those days)
+  - `toDate={date}` → `endMonth={date}` plus `disabled={{ after: date }}` (or `hidden={{ after: date }}`)
+
+  ```tsx
+  // Before
+  <DatePicker mode="single" selected={day} onSelect={setDay} fromDate={minDay} />
+
+  // After
+  <DatePicker mode="single" selected={day} onSelect={setDay} startMonth={minDay} disabled={{ before: minDay }} />
+  ```
+
+  `TimePicker` is removed. Use `<Input type="time" />`, which reads and writes `HH:mm`.
+
+- Added `Steps`, a numbered vertical rail for setup guides, like the steps in docs. Each `Steps.Step` takes a title, an optional description and action, and a `done` flag that swaps its number for a check. Steps number themselves in render order, so they can be rendered conditionally or composed from several components. ([#29272](https://github.com/mastra-ai/mastra/pull/29272))
+
+  ```tsx
+  import { Steps } from '@mastra/playground-ui/components/Steps';
+
+  <Steps>
+    <Steps.Step title="Create an API key" done>
+      …
+    </Steps.Step>
+    <Steps.Step title="Send your first request" />
+  </Steps>;
+  ```
+
+  `PageHeader.Description` now wraps with `text-pretty`, so a long description no longer leaves a single word on its last line.
+
+- Added an `inline` variant to `CodeEditor` for editing prose in place: no border, background or gutter, and text lines up with the label above it. ([#29978](https://github.com/mastra-ai/mastra/pull/29978))
+
+  ```tsx
+  <CodeEditor variant="inline" language="markdown" value={text} onChange={setText} />
+  ```
+
+- Added in-place renaming for dashboard widget titles. Pass `onTitleChange` to `StatelessWidget` (or `ChartCard`) and plain titles become editable: hover or focus shows a dashed outline, Enter or clicking away saves the trimmed title, and Escape cancels. Titles with a view menu stay read-only; titles of cards that expand stay editable, with the expand link moved to the card's actions. Saving the new title is up to you. ([#29751](https://github.com/mastra-ai/mastra/pull/29751))
+
+  ```tsx
+  <StatelessWidget {...widgetProps} onTitleChange={title => saveWidget({ ...widget, title })} />
+  ```
+
+- Added chat annotations, so a person can point the agent at parts of the transcript and comment on them. ([#29310](https://github.com/mastra-ai/mastra/pull/29310))
+
+  - Select text in a message and choose **Add to chat**, or press Tab to reach it.
+  - The passage gets a numbered comment bubble that stays with the text as you scroll. Selecting the bubble opens a card to comment on the passage or remove it.
+  - The composer counts what is waiting.
+  - The agent receives a numbered Markdown list, each passage quoted with its comment, ahead of the typed text.
+
+  Added `ChatShell.Transcript`, the conversation's reading column. It is positioned, so overlays such as annotation bubbles travel with the text.
+
+  **Usage**
+
+  Mount `ChatAnnotationsProvider` once per conversation, below whatever remounts when the thread changes. Render `TranscriptAnnotations` in `ChatShell.Transcript` and `ComposerAnnotations` in the composer inside `ChatShell.Dock`; adding an annotation focuses that composer's `ComposerInput`. Format the outgoing message with `takeAnnotations()`, and count waiting `annotations` as content when enabling Send, so they can go out without typed text.
+
+  ```tsx
+  import { useState } from 'react';
+  import { ChatShell } from '@mastra/playground-ui/components/ChatShell';
+  import { ComposerBox, ComposerInput } from '@mastra/playground-ui/components/Composer';
+  import {
+    ChatAnnotationsProvider,
+    ComposerAnnotations,
+    formatAnnotatedMessage,
+    TranscriptAnnotations,
+    useChatAnnotations,
+  } from '@mastra/playground-ui/components/ai/annotations';
+
+  function Thread({ messages }) {
+    return (
+      <ChatAnnotationsProvider>
+        <ChatShell>
+          <ChatShell.Stage>
+            <ChatShell.Viewport>
+              <ChatShell.Content>
+                <ChatShell.Transcript>
+                  <TranscriptAnnotations />
+                  {messages}
+                </ChatShell.Transcript>
+              </ChatShell.Content>
+              <ChatShell.Dock>
+                <MessageComposer />
+              </ChatShell.Dock>
+            </ChatShell.Viewport>
+          </ChatShell.Stage>
+        </ChatShell>
+      </ChatAnnotationsProvider>
+    );
+  }
+
+  function MessageComposer() {
+    const [draft, setDraft] = useState('');
+    const { annotations, takeAnnotations, restoreAnnotations } = useChatAnnotations();
+
+    const submit = () => {
+      const taken = takeAnnotations();
+      send(formatAnnotatedMessage(draft, taken)).catch(() => restoreAnnotations(taken));
+    };
+
+    return (
+      <ComposerBox>
+        <ComposerAnnotations />
+        <ComposerInput value={draft} onChange={event => setDraft(event.target.value)} />
+        <button type="button" disabled={!draft.trim() && annotations.length === 0} onClick={submit}>
+          Send
+        </button>
+      </ComposerBox>
+    );
+  }
+  ```
+
+- Added a host-controlled root source option to the trace explorer. ([#30060](https://github.com/mastra-ai/mastra/pull/30060))
+
+- Improved text readability with heavier weights. Body copy, table cells and captions now render at weight 465 instead of 400, which read thin on dark surfaces, and menus move from 450 to 465. Labels and headings move from 500 to 515 so they keep standing out, and bold text in markdown from 500 to 550. ([#29743](https://github.com/mastra-ai/mastra/pull/29743))
+
+  Text roles now draw from two weight tokens, `--font-weight-normal` (465) and `--font-weight-medium` (515). Card title roles keep their own 550 and 600 weights. The `font-normal` and `font-medium` utilities resolve to the same tokens, so emphasis stays on one scale. The default body weight is now 465 instead of the browser's 400.
+
+- Changed empty charts to look the same everywhere: the chart keeps its dates but drops its lines and y-axis, under dashed rulers and "No data in this range". Legends stay hidden while a chart loads or has nothing to show, and totals show 0 instead of "—" when the range is empty. ([#29740](https://github.com/mastra-ai/mastra/pull/29740))
+
+  `ChartArea`'s `emptyMessage` is now only for a reason other than an empty range, such as a preview that can't run yet; leave it out for an empty range. The `emptyMessage` option of `timeseries` and `scores` dashboard widgets is deprecated: saved definitions still parse, but every empty chart shows "No data in this range". Table widgets keep their `emptyMessage`.
+
+  ```tsx
+  // Before
+  <ChartArea isEmpty={runs === 0} emptyMessage="No agent runs in this range.">
+    <MetricsLineChart {...chart} />
+  </ChartArea>
+
+  // After
+  <ChartArea isEmpty={runs === 0}>
+    <MetricsLineChart {...chart} />
+  </ChartArea>
+  ```
+
+- Added `McpAppHostProvider` to `@mastra/playground-ui/domains/mcps`, so a chat can extend the MCP Apps shown in its tool cards. Its value can send extra host context to each app and receive every `ui/update-model-context` the app sends. `McpAppViewer` also accepts the matching `hostContext` and `onModelContext` props directly. ([#29557](https://github.com/mastra-ai/mastra/pull/29557))
+
+### Patch Changes
+
+- Improved how DataList looks while scrolling: ([#30055](https://github.com/mastra-ai/mastra/pull/30055))
+
+  - Rows now fade into the dark row background at every scrolled edge, including the top, where they fade just below the header instead of being cut off. The header itself no longer fades.
+  - Scrollbars sit beside the rows, below the header, instead of along the card's edge where its rounded corners clipped them.
+  - Scrolling no longer bounces the whole list, header included.
+  - A pinned first column shows a divider once cells scroll under it, and its header cell no longer lets other column titles show through.
+  - Fixed the header row cutting into the card's border at the top corners.
+
+- Dashboard cards that expand now open their fuller view from an expand button in the card's actions, instead of turning the title into a link. The title stays plain, so it can be renamed with `onTitleChange`. The button shows on hover or focus and is labelled "Expand <title>". ([#30064](https://github.com/mastra-ai/mastra/pull/30064))
+
+- Fixed MCP apps in chat, such as the observability dashboard widget, showing as an opaque box pressed against the surrounding messages. The app viewer now gives its frame the same color scheme as the theme it sends to the app, so the browser no longer paints a solid background behind the app and it sits on the chat background with its own spacing. ([#29887](https://github.com/mastra-ai/mastra/pull/29887))
+
+- Removed the tool-call style for the retired Factory `source_control_publish_test_check` tool. ([#29888](https://github.com/mastra-ai/mastra/pull/29888))
+
+- Fixed button labels wrapping onto a second line inside their pill when space is tight. Labels now stay on one line. ([#29444](https://github.com/mastra-ai/mastra/pull/29444))
+
+- Dashboard widgets now keep their saved widths on any screen wide enough for the 12-column grid, so a row of three or four cards no longer wraps onto a second line below 1280px. Cards in a row now share one height, so a card whose title wraps no longer stands taller than its neighbours. Narrow screens still stack every widget. ([#29337](https://github.com/mastra-ai/mastra/pull/29337))
+
+  `DashboardRenderer` accepts an optional `dragHandle` prop that returns the drag props for each widget id. When a widget has them, a grip appears left of its title, including on cards that failed to render and beside KPI groups. Widget kinds receive the same props as `dragHandle`, and `ChartCard` and the new `MetricsCard.DragHandle` render the grip.
+
+- Removed comments from Factory work items. Cards no longer have a comment feed, mentions, or comment counts, and the mention and activity items are gone from the attention inbox. Slack `aside` messages are still ignored by the agent but are no longer copied onto the card, and Factory no longer mirrors card comments to Slack. ([#29062](https://github.com/mastra-ai/mastra/pull/29062))
+
+  Each card now has a single `description` instead. Set it with `description` on `POST /web/factory/projects/:id/work-items` and `PATCH /web/factory/work-items/:id` (a blank string clears it), or edit it from the card panel. Runs started on the card receive it in a `<work-item-description>` block after the skill instructions, in place of the old `<work-item-feed>` block.
+
+  Breaking changes for API and agent-tool callers:
+
+  - `factory_create_work_item` takes `description` instead of `brief`. `factory_update_work_item` also accepts `description`, and `factory_inspect_work_item` returns it in place of recent comments.
+  - The `/web/factory/work-items/:id/comments` and `/web/factory/projects/:id/mention-roster` routes are removed. `/web/factory/projects/:id/feed-events` stays and still refreshes open boards, but its frames no longer carry a `workItemId`.
+  - The `mention` and `activity` attention kinds are removed.
+  - Work items no longer include `commentCount` or `feedActivityAt`.
+  - Integrations can no longer declare a `feedPublisher`, and `IntegrationContext` no longer has `feed`.
+  - `factoryWorkItemUrl()` no longer accepts `commentId`.
+
+- Improved markdown chat tables in Factory and Studio with highlighted headers, softly faded row dividers, and rounded hover backgrounds. Added a small gap below the header and hide adjacent dividers while a row is hovered or focused. ([#29300](https://github.com/mastra-ai/mastra/pull/29300))
+
+- `StatelessWidget` now passes the widget definition to `pin.onPin`, the same way `DashboardRenderer` does, so a host can save which chart or widget was pinned or unpinned. ([#29587](https://github.com/mastra-ai/mastra/pull/29587))
+
+  ```tsx
+  <StatelessWidget
+    prepared={prepared}
+    pin={{
+      name: 'Agent runs',
+      isPinned,
+      onPin: (widget, isPinned) => savePin(widget, isPinned),
+    }}
+    {...props}
+  />
+  ```
+
+- Polished the Knowledge explorer. ([#29505](https://github.com/mastra-ai/mastra/pull/29505))
+
+  - Imported scopes show their source and icon, such as Linear, instead of a raw connection id.
+  - Page headers show a version chip and relative timestamps. Hover a timestamp for the exact time.
+  - A page's child pages open in place as a tree.
+  - Loading states show skeletons shaped like the content.
+  - Graph and page controls have tooltips.
+  - Search results float over the layout and fade when they scroll.
+
+- Fixed the `panelRef` type on `CollapsiblePanel`: it now requires an object ref (for example from `useRef` or `usePanelRef`), since the panel reads `.current` to collapse and expand. Passing a callback ref was accepted by the types but did not work. ([#29341](https://github.com/mastra-ai/mastra/pull/29341))
+
+- Thinned the Metrics, Traces, Logs, Tools, Prompts, Experiments, Datasets, Scorers, Workspaces, Settings and Processor icons to the same line weight as every other icon, so they no longer look heavier than the icons beside them. They keep their overall look; Settings and Processor are now outlines instead of solid shapes. The Agent, Workflow and MCP Server icons are unchanged. ([#28868](https://github.com/mastra-ai/mastra/pull/28868))
+
+- Fixed chat messages showing raw MCP App context. When a user interacted with an MCP App (for example, drilling into a dashboard chart), the context the app sent to the model appeared in the user's message bubble, the conversation timeline, and copied text. It is now hidden from the UI and still sent to the model. ([#29500](https://github.com/mastra-ai/mastra/pull/29500))
+
+- The Knowledge explorer now names Notion, Confluence, Zendesk and Fireflies imported scopes by their source, with an icon for each source that has one, instead of showing the raw scope address. ([#29556](https://github.com/mastra-ai/mastra/pull/29556))
+
+- Improved Knowledge explorer notes. A note now shows a linked page's title instead of its `[[scope#path]]` ref, with the ref on hover. This applies to a page's Notes and Mentioned in lists and the graph's mention popup. ([#29580](https://github.com/mastra-ai/mastra/pull/29580))
+
+  Fixed links to pages under parents the explorer hasn't loaded, such as imported Notion pages. Mentions and body links to these pages now link correctly.
+
+  Fixed long refs, page names and scope addresses running past their note card. They now wrap or truncate inside it.
+
+- The toggle on pinned Knowledge listings in Studio chat now says how many pages the listing covers: "Show N pages ▾" when collapsed ("Show N+ pages ▾" when the total is unknown), "Hide pages ▴" when open. ([#29987](https://github.com/mastra-ai/mastra/pull/29987))
+
+- Fixed the KPI row on dashboards being narrower than the cards around it when it can be moved, pinned, or turned into an alert. Its move, alert, and pin buttons now float over the top edge of the row instead of sitting beside the figures, so the row lines up with the rest of the dashboard. Like on chart cards, the buttons stay visible while the dashboard is being rearranged or the row is pinned, and otherwise show on hover or keyboard focus. ([#29753](https://github.com/mastra-ai/mastra/pull/29753))
+
+- Fixed `MessageScroller` losing the end of the thread when its last row is hidden: "jump to latest" now appears when you scroll up and brings you back to the last visible message. ([#29241](https://github.com/mastra-ai/mastra/pull/29241))
+
+- Improved scrolling performance of `MessageScroller` and `ThreadRail` on long threads with thousands of messages. ([#28713](https://github.com/mastra-ai/mastra/pull/28713))
+
+- Sidebar items now highlight the same area on hover and when selected, and no longer flash a darker pressed state when clicked. Clicking an item goes straight from its hover highlight to the selected highlight. ([#29919](https://github.com/mastra-ai/mastra/pull/29919))
+
+- `ProviderLogo` now shows a real brand mark or a neutral monogram for every vendor in the Gateway model catalog. Vendors without a logo no longer render the generic models.dev placeholder. ([#29448](https://github.com/mastra-ai/mastra/pull/29448))
+
+  - Added colored bundled marks for Tencent, ByteDance (including `bytedance-seed`), Sakana, Microsoft, Amazon (Nova), Cohere, Perplexity, Fireworks, StepFun, Meituan (LongCat), Upstage, Morph, and a Nous Research mark.
+  - Only models.dev logos verified to be real are requested. Any other provider shows a monogram sized by the same icon tokens.
+
+  ```tsx
+  <ProviderLogo providerId="tencent" size="md" />
+  <ProviderLogo providerId="aion-labs" size="md" />
+  ```
+
+- Fixed filter rows on narrow screens. When the filters and the controls on the right no longer fit on one line, the controls now move to their own line below, and the filter input fills the rest of the first line instead of dropping under the time range. The filter input also shrinks further before wrapping and grows up to 320px on wide screens. ([#29786](https://github.com/mastra-ai/mastra/pull/29786))
+
+- MCP Apps in Studio now get a JSON-RPC invalid-params error (`-32602`) when they call a tool the app's MCP server doesn't have or keeps for the model. That's the same error an MCP server gives for an unknown tool, so apps can spot a missing tool the same way whichever host they run in. Before, Studio threw a generic internal error. ([#29491](https://github.com/mastra-ai/mastra/pull/29491))
+
+- Fixed chart cards with a view picker blocking their own actions while the picker was open. You can now pin a widget or open its alerts without closing the view menu first. ([#29906](https://github.com/mastra-ai/mastra/pull/29906))
+
+- Improved read-only skill forms: `SkillSimpleForm` shows a locked name (`nameReadOnly`), and the name and description in `readOnly` mode, as plain text under their labels instead of disabled inputs, so a value that can't change no longer looks like a field you can fill in. ([#29881](https://github.com/mastra-ai/mastra/pull/29881))
+
+- Fixed the KPI group on dashboards showing its drag handle and unpin button over the cards' top border at all times. On screens that can hover, the floating controls now only appear when the group is hovered or focused. On touch screens, the drag handle (while rearranging) and the unpin button (while pinned) stay visible so they can still be tapped. ([#29887](https://github.com/mastra-ai/mastra/pull/29887))
+
+- Long Markdown lists now stay fast while a reply streams. `MarkdownRenderer` re-renders only the list item still being written instead of re-parsing the whole list on every chunk. Once the reply finishes, the list renders exactly as before. While it streams, a bold or italic marker the stream left open now closes inside the item being written, instead of spilling the next marker into it or showing as stray text below the list. ([#29596](https://github.com/mastra-ai/mastra/pull/29596))
+
+- Fixed phones zooming the page when you tap a text field. On a touch screen, every design system text field now shows its text at 16px, which is the size iOS Safari needs to skip the zoom. That covers Input, InputGroup, InputNumber, SearchInput, ListSearch, Textarea, the Combobox field and its popup search, Command, Composer, the comment editor, Tree rename, saved-view rename and the FilterBar input. Desktop sizes are unchanged. ([#29662](https://github.com/mastra-ai/mastra/pull/29662))
+
+- Fixed hover highlights on cards and other surfaces stopping short of the edge. The highlight now covers the whole surface and follows its rounded corners exactly, including the sidebar credits card and clickable cards. Hover highlights on these surfaces now switch instantly instead of fading. ([#30047](https://github.com/mastra-ai/mastra/pull/30047))
+
+- Fixed task list scroll fades so they start at the card edge. Rows now scroll gradually out of view through the padding instead of disappearing into a blank band. ([#29315](https://github.com/mastra-ai/mastra/pull/29315))
+
+- Fixed long option labels being cut off in `Combobox`. Labels and descriptions now wrap and stop at two lines instead of truncating on one. A new `popupWidth` prop (`sm`, `md`, `lg`, `xl`) gives a compact trigger a wider, fixed popup for long options such as model ids. Without it the popup keeps the trigger's width. ([#28851](https://github.com/mastra-ai/mastra/pull/28851))
+
+  ```tsx
+  <Combobox options={modelOptions} popupWidth="lg" />
+  ```
+
+- Metrics card groups of three or more now use three columns from 48rem wide instead of staying on two until 56rem, so three KPIs sit on one row on medium-width dashboards instead of wrapping 2 + 1. Groups of one or two cards keep two columns, and groups of exactly four keep their 2 + 2 layout at that width. ([#29887](https://github.com/mastra-ai/mastra/pull/29887))
+
+- The tripwire notice now shows its metadata with the read-only code view instead of the code editor. A chat view that uses no other code editor no longer downloads it. ([#29554](https://github.com/mastra-ai/mastra/pull/29554))
+
+- Improved resize performance on pages with many metrics charts. Charts that are scrolled out of view are no longer redrawn when their container resizes; they redraw once they scroll back into view, so opening a side panel no longer freezes the page. ([#29726](https://github.com/mastra-ai/mastra/pull/29726))
+
+- `DatePicker` now fills the width of its container. Before, it kept its content width and left an empty strip inside a wider popover. Popovers that size to their content look the same. A width class passed through `className` (for example `w-fit`) still replaces the default. ([#29769](https://github.com/mastra-ai/mastra/pull/29769))
+
+  `<Input type="time">` now shows a design-system clock icon in every browser and theme, replacing Chromium's native picker icon and picker. The value is typed or stepped with the arrow keys. `DateTimePicker` and the custom range editor in `DateTimeRangePicker` no longer need to hide the native icon themselves.
+
+- Fixed KPI and metrics card groups staying on two columns on wide dashboards in apps that load their own Tailwind CSS after this package's styles. Three cards now share one row from 48rem and four from 56rem there too, as they already did in Studio. ([#29920](https://github.com/mastra-ai/mastra/pull/29920))
+
+- Updated dependencies [[`1689ce3`](https://github.com/mastra-ai/mastra/commit/1689ce38e1d66df6f474acd5db65f46315a02c23), [`4e7dbf9`](https://github.com/mastra-ai/mastra/commit/4e7dbf9cc3f10f8ae4d93f4cd4c2892bd2cd6554), [`56f654f`](https://github.com/mastra-ai/mastra/commit/56f654fc0d17ce3e81ff9a9b9563cde2b7c9d417), [`a0068a9`](https://github.com/mastra-ai/mastra/commit/a0068a9ad1fb0a31ae60a07ecbeae41a32ea4081), [`067314b`](https://github.com/mastra-ai/mastra/commit/067314bcb3372d763f087a74b79c912c9645ca08), [`2d42846`](https://github.com/mastra-ai/mastra/commit/2d4284603a4b3dad68d3621c5ce6990ea20d8d7e), [`38327de`](https://github.com/mastra-ai/mastra/commit/38327de07a169a6d5ce8ab8fc2075caec112d6f3), [`6ad8e7e`](https://github.com/mastra-ai/mastra/commit/6ad8e7eb9d096aa3e2c7d291aa3d4cafa5f960ef), [`1a078af`](https://github.com/mastra-ai/mastra/commit/1a078afbb1cb4ac73eca047e80d366c57e83e5e8), [`4fcc168`](https://github.com/mastra-ai/mastra/commit/4fcc168fa1b65b77e622a3d6d7a88041cd3d0843), [`f071044`](https://github.com/mastra-ai/mastra/commit/f0710446e02325f645e1e1023261092657ca30d4), [`a3caf25`](https://github.com/mastra-ai/mastra/commit/a3caf25629671bb76fdfdef77189443b02f550b8), [`8ad7773`](https://github.com/mastra-ai/mastra/commit/8ad7773cd4f50dd344f047547074607f5bb81ff6), [`d7fa576`](https://github.com/mastra-ai/mastra/commit/d7fa57619b0a941c9908bc9e5d171e0174277e95), [`18168d5`](https://github.com/mastra-ai/mastra/commit/18168d518cc663b189cced787efb70c376efc0b3), [`2770567`](https://github.com/mastra-ai/mastra/commit/27705673f2d33b5094a25cfb538d87d81ad9f2c8), [`392c7b6`](https://github.com/mastra-ai/mastra/commit/392c7b69d51e19c38eea64098b72567592479cc8), [`392c7b6`](https://github.com/mastra-ai/mastra/commit/392c7b69d51e19c38eea64098b72567592479cc8), [`4ba2bde`](https://github.com/mastra-ai/mastra/commit/4ba2bdef8973889c664c14ff1e221016c94eb3f4), [`58a66b0`](https://github.com/mastra-ai/mastra/commit/58a66b01d9b08e7b59c27fc3ab68eb90be13c0ed), [`834b0d2`](https://github.com/mastra-ai/mastra/commit/834b0d282822d0cc91b73f47c4e546d684c1ede3), [`bb0fcd6`](https://github.com/mastra-ai/mastra/commit/bb0fcd6211a416cece10c20e11f6f3cb70b4c93b), [`ac2a640`](https://github.com/mastra-ai/mastra/commit/ac2a6401a09e2177555369cff2f7ad15f2cc7286), [`ce86e53`](https://github.com/mastra-ai/mastra/commit/ce86e5327a0e835e26792e238dacc2c15a777bbf), [`3655736`](https://github.com/mastra-ai/mastra/commit/3655736ec9dc2e1d03d0af3c6be812ccddfc8223), [`94b1641`](https://github.com/mastra-ai/mastra/commit/94b1641919dd90455131b16cd0572ce28008781b), [`749c09c`](https://github.com/mastra-ai/mastra/commit/749c09cf9120ff36cfa965444e2f0472b37c00ee), [`8279c30`](https://github.com/mastra-ai/mastra/commit/8279c3073737dd1c228b5df15416ca4ce7e0c00c), [`459757f`](https://github.com/mastra-ai/mastra/commit/459757f07de6905c6abdfc3b08a7f48a808dcc6b), [`ea37ef0`](https://github.com/mastra-ai/mastra/commit/ea37ef03867044002e532fc423c382c34ea17db3), [`224d519`](https://github.com/mastra-ai/mastra/commit/224d51972ac525ef866f232d09d4a911ef4b94bb), [`987566e`](https://github.com/mastra-ai/mastra/commit/987566e88240ab94581fdaaf34dfdd9a099ad232), [`c860b9b`](https://github.com/mastra-ai/mastra/commit/c860b9bb438d16fc8dcd81dbfabf1e481725cb6f), [`aa49b04`](https://github.com/mastra-ai/mastra/commit/aa49b049d00a90851c3209e6dac1c6f30ddedceb), [`49eaabb`](https://github.com/mastra-ai/mastra/commit/49eaabb19b1a28e3614cc79e82a30ab342530f85), [`d41d7ac`](https://github.com/mastra-ai/mastra/commit/d41d7ac33d29fa71ae8cd37d3af5e52b31b5c277), [`4afecea`](https://github.com/mastra-ai/mastra/commit/4afeceaf2de5ae85e9c14d25227805ebaf3eaace), [`8960f55`](https://github.com/mastra-ai/mastra/commit/8960f55dec7ebf39b460ee8664509d2924065b86), [`791cf60`](https://github.com/mastra-ai/mastra/commit/791cf606e91badea097b883949dc717689caa49d), [`bfda77d`](https://github.com/mastra-ai/mastra/commit/bfda77de9773c383f23101cde8f4ee12af8bff19), [`bc9d8d4`](https://github.com/mastra-ai/mastra/commit/bc9d8d482cec626ef2107f1cbd5a05febceaa491), [`8a10dfe`](https://github.com/mastra-ai/mastra/commit/8a10dfe648610a6687d1e4ecc10a0a81e3d80c4c), [`b518fc9`](https://github.com/mastra-ai/mastra/commit/b518fc9abeb05093aff4b1bb3e74f018e3612078), [`d0cc2fd`](https://github.com/mastra-ai/mastra/commit/d0cc2fdc13d09179e9747d8067e8e23ed1c5a2a2), [`2d16c84`](https://github.com/mastra-ai/mastra/commit/2d16c84823139420e6757f9e247d5a3f5061d37b), [`72abae6`](https://github.com/mastra-ai/mastra/commit/72abae68ebfb90362bd9c9390768d5feb7a809ab), [`68869db`](https://github.com/mastra-ai/mastra/commit/68869dbb53034aee5868bccef4691af61bf6656e), [`cd369c3`](https://github.com/mastra-ai/mastra/commit/cd369c334cf5af81597d7d61e7419b390f92365b), [`b621401`](https://github.com/mastra-ai/mastra/commit/b62140115989dc564709a5f94c41357eb26bc778), [`d77893a`](https://github.com/mastra-ai/mastra/commit/d77893aed38eefe2dbac21e9fffd872137ee6b92), [`f94beac`](https://github.com/mastra-ai/mastra/commit/f94beac86288cb94e2973c9ed492c8f0d68b919d), [`59a60e4`](https://github.com/mastra-ai/mastra/commit/59a60e42d5985980d1a36cf0bcddeead09283703), [`931c2bb`](https://github.com/mastra-ai/mastra/commit/931c2bb605a2a924844a4b75b2b8319673cc911b), [`22b24cc`](https://github.com/mastra-ai/mastra/commit/22b24cc40ad2923b22e11cfa2b5264b4ae0f1ffc), [`0f8a26f`](https://github.com/mastra-ai/mastra/commit/0f8a26f9112f5946b3c5a3152e79003daaa4cdde), [`0893940`](https://github.com/mastra-ai/mastra/commit/0893940ca2f2017ccb59432fdd93f63748561e3b), [`66c620c`](https://github.com/mastra-ai/mastra/commit/66c620c086cd4a5d12347a832057290a19cb9db2), [`0f8a26f`](https://github.com/mastra-ai/mastra/commit/0f8a26f9112f5946b3c5a3152e79003daaa4cdde), [`0f8a26f`](https://github.com/mastra-ai/mastra/commit/0f8a26f9112f5946b3c5a3152e79003daaa4cdde), [`e58a7d5`](https://github.com/mastra-ai/mastra/commit/e58a7d5cd68b8b7b4fc34051eb5593bbbee63f01), [`5810337`](https://github.com/mastra-ai/mastra/commit/5810337c710fdba9f3e1c3fe982eec8907f2f444), [`9751742`](https://github.com/mastra-ai/mastra/commit/9751742c445864f42c400d235310bfc160342e44), [`ec60314`](https://github.com/mastra-ai/mastra/commit/ec603149745f7592d3d559447f69c65277580c31), [`c9140d2`](https://github.com/mastra-ai/mastra/commit/c9140d2d4d16dfd674f163cd0a83e28593969c04), [`efc1fe4`](https://github.com/mastra-ai/mastra/commit/efc1fe40ba8f0f2c01c8509662ac4ff6f98f8c21), [`23308f9`](https://github.com/mastra-ai/mastra/commit/23308f9c193ef852c28f6ec1c6e872f75363c5f7), [`0f2df1f`](https://github.com/mastra-ai/mastra/commit/0f2df1f3d69c25a5bbb6f1f046df30e5a83b8e2b), [`1ac251b`](https://github.com/mastra-ai/mastra/commit/1ac251ba65b5417507d811f18f32c26868e30bb8), [`a169a80`](https://github.com/mastra-ai/mastra/commit/a169a8014cbbfcdeb8c559183c60458540737e74), [`791cf60`](https://github.com/mastra-ai/mastra/commit/791cf606e91badea097b883949dc717689caa49d), [`08e677f`](https://github.com/mastra-ai/mastra/commit/08e677fdbe36c10118c54c0494c8412019d61955), [`2cfa924`](https://github.com/mastra-ai/mastra/commit/2cfa92405b0e0f8b644dd47c4f55abb4dce573c9), [`c3ef10e`](https://github.com/mastra-ai/mastra/commit/c3ef10ee3094f9d30d2aca6d59ef224b0340d6ba), [`c0bad48`](https://github.com/mastra-ai/mastra/commit/c0bad48e3a7abef3d8f14fa2c194e09e0f431bba), [`5ff479a`](https://github.com/mastra-ai/mastra/commit/5ff479a34b6b0151da2699a347f8e680b8d558ae), [`69f5d83`](https://github.com/mastra-ai/mastra/commit/69f5d8314707700ca48b38bcdea0d31580618cdc), [`2053c88`](https://github.com/mastra-ai/mastra/commit/2053c881ed7a13c43d3932e1938e2f94ef226b4f), [`42bc816`](https://github.com/mastra-ai/mastra/commit/42bc816c076197c376b0502cec85c9b8a2e22a43), [`7082623`](https://github.com/mastra-ai/mastra/commit/708262393a15c45a03bf2f58ea8c14b42aa1a2a4), [`b31cbe2`](https://github.com/mastra-ai/mastra/commit/b31cbe2888f890383629d20c853e21f870dee5a6), [`964e1ba`](https://github.com/mastra-ai/mastra/commit/964e1baa24a5a383c86b9f3aa639d488e8742b13), [`ec8d9b8`](https://github.com/mastra-ai/mastra/commit/ec8d9b8e7b8c259d96e1f1b2f7be4082cf13fb57), [`b5acfcd`](https://github.com/mastra-ai/mastra/commit/b5acfcdff695b5c3f42512e4939b3b0eed71ac44), [`aa49b04`](https://github.com/mastra-ai/mastra/commit/aa49b049d00a90851c3209e6dac1c6f30ddedceb), [`aa67776`](https://github.com/mastra-ai/mastra/commit/aa6777693de4d78758e8c4f57e5592fe10bb0b03), [`df4b70b`](https://github.com/mastra-ai/mastra/commit/df4b70bd4185ce7c56699aac76321e64e59d7cdd), [`6ef0741`](https://github.com/mastra-ai/mastra/commit/6ef07410a40f69ebe316db2bd3190cd43177a46a), [`f611832`](https://github.com/mastra-ai/mastra/commit/f611832d661439f6b2aada795dcc16efdc2b12c3), [`166ad37`](https://github.com/mastra-ai/mastra/commit/166ad37debf0266fad6121c2f939f8575aba1512), [`bfedbfe`](https://github.com/mastra-ai/mastra/commit/bfedbfe5a8e5721cba782efb4652be84e9fecc04), [`311d434`](https://github.com/mastra-ai/mastra/commit/311d4342cc61e9f5a621625e28e483a892fda6bc), [`c9140d2`](https://github.com/mastra-ai/mastra/commit/c9140d2d4d16dfd674f163cd0a83e28593969c04), [`a836d09`](https://github.com/mastra-ai/mastra/commit/a836d09a43c3c471b5bfced711731355bf26db26), [`314e6bc`](https://github.com/mastra-ai/mastra/commit/314e6bca2523f46fdb35a051b1d1d671fd9038ec), [`bdd8fee`](https://github.com/mastra-ai/mastra/commit/bdd8fee1e28a3b23d2f62fa740e10bc771ea2fc8), [`afa19de`](https://github.com/mastra-ai/mastra/commit/afa19de57d0c578cb01ddc648baacddb6a5a87ae), [`b28ed08`](https://github.com/mastra-ai/mastra/commit/b28ed08077f4b4649d863f7671fb9eff7d920651), [`ebbea50`](https://github.com/mastra-ai/mastra/commit/ebbea50d38f2f4996675fbf33c047d1fd63dfd05), [`6644a82`](https://github.com/mastra-ai/mastra/commit/6644a8274880f217ed7930d2e115e68056a565d6), [`0f8a26f`](https://github.com/mastra-ai/mastra/commit/0f8a26f9112f5946b3c5a3152e79003daaa4cdde), [`0f8a26f`](https://github.com/mastra-ai/mastra/commit/0f8a26f9112f5946b3c5a3152e79003daaa4cdde), [`0f8a26f`](https://github.com/mastra-ai/mastra/commit/0f8a26f9112f5946b3c5a3152e79003daaa4cdde), [`b4fdcf5`](https://github.com/mastra-ai/mastra/commit/b4fdcf59a5df1baeb0c4683bb1e6e0175a37df6d), [`d6a5f98`](https://github.com/mastra-ai/mastra/commit/d6a5f98df3a1f6d11743e0bdf150358d7db4dd40), [`a0cd52c`](https://github.com/mastra-ai/mastra/commit/a0cd52cdc15c67c5e3d225b90428efde1c15d8a3), [`d6a5f98`](https://github.com/mastra-ai/mastra/commit/d6a5f98df3a1f6d11743e0bdf150358d7db4dd40), [`01b2b95`](https://github.com/mastra-ai/mastra/commit/01b2b958af4a2a609e20ae2e39c0201383631760), [`69f481c`](https://github.com/mastra-ai/mastra/commit/69f481cb1e83f67d50cf83dd0baa6c9333609d48), [`c1fb13f`](https://github.com/mastra-ai/mastra/commit/c1fb13f325096d244285907d0dd4b0ad35d2cfca), [`4884ee0`](https://github.com/mastra-ai/mastra/commit/4884ee08a067dd82176c57ca54bdfec02eda97ea), [`4854e36`](https://github.com/mastra-ai/mastra/commit/4854e3641931c984a5b3941371a4f0fa58eafd0e), [`a5d56cd`](https://github.com/mastra-ai/mastra/commit/a5d56cd4aaec46f84a1217ab2dd62375b6b5e354), [`23308f9`](https://github.com/mastra-ai/mastra/commit/23308f9c193ef852c28f6ec1c6e872f75363c5f7), [`5e3c087`](https://github.com/mastra-ai/mastra/commit/5e3c087082fd8e2d6b2fffe304bf02977530f549), [`49e7108`](https://github.com/mastra-ai/mastra/commit/49e71082bd2c36cd20d7f4ba62bb3666e108968b), [`4cfa256`](https://github.com/mastra-ai/mastra/commit/4cfa256801f6b7e909daa5ed5d14c77b9fb24197), [`e344f15`](https://github.com/mastra-ai/mastra/commit/e344f157171c02d43c41bd6f4a4487e0215726af), [`8d07b0b`](https://github.com/mastra-ai/mastra/commit/8d07b0b293812d84c3f45c2806eb53ed45f58324), [`8ab6015`](https://github.com/mastra-ai/mastra/commit/8ab6015fb4f3f02803a7c2696920ceff2d2911e6), [`9730315`](https://github.com/mastra-ai/mastra/commit/9730315a2fddf51580599030916d43b17e1ca553), [`a30ee08`](https://github.com/mastra-ai/mastra/commit/a30ee08ccd27aa8c6ff8721640ff0b8df9baae67), [`c351978`](https://github.com/mastra-ai/mastra/commit/c3519781275689a562e9347121b6316c909c5cdb), [`7358ad7`](https://github.com/mastra-ai/mastra/commit/7358ad73a381765572858d520f8170ab59e88514), [`834b0d2`](https://github.com/mastra-ai/mastra/commit/834b0d282822d0cc91b73f47c4e546d684c1ede3), [`7601d91`](https://github.com/mastra-ai/mastra/commit/7601d91220294b5ef2f489a8606543b0cbccf26f), [`f9feb98`](https://github.com/mastra-ai/mastra/commit/f9feb98ba33a362ace4db6ad8ec6ac01ca933ca5), [`7f0d2fd`](https://github.com/mastra-ai/mastra/commit/7f0d2fd4b6c304ad851232b5969d96fdb20aa06a), [`b28ed08`](https://github.com/mastra-ai/mastra/commit/b28ed08077f4b4649d863f7671fb9eff7d920651), [`36bbc29`](https://github.com/mastra-ai/mastra/commit/36bbc291292170e68774d6e9a7c76b6a5d930dd8), [`bf9212b`](https://github.com/mastra-ai/mastra/commit/bf9212b308c1d418cac64d54aa380dac324db1bd), [`5251e71`](https://github.com/mastra-ai/mastra/commit/5251e7199e71278ccfde7ca2d33320b3ea681731), [`33d1dc2`](https://github.com/mastra-ai/mastra/commit/33d1dc21107c402d244b3ac372d309e0d8e73199), [`2cfa924`](https://github.com/mastra-ai/mastra/commit/2cfa92405b0e0f8b644dd47c4f55abb4dce573c9), [`5de12fc`](https://github.com/mastra-ai/mastra/commit/5de12fce63626abb87fcb09d7628951e7ad96b4a), [`b0ef22e`](https://github.com/mastra-ai/mastra/commit/b0ef22e7bfeb309c456d5c54528d579c4ac9e863), [`987566e`](https://github.com/mastra-ai/mastra/commit/987566e88240ab94581fdaaf34dfdd9a099ad232), [`b93d804`](https://github.com/mastra-ai/mastra/commit/b93d804a7a406d834389e686687b06d22ea2e4f1), [`7c40bc8`](https://github.com/mastra-ai/mastra/commit/7c40bc84b6f1092b752cc8bff4751df1770a7022), [`8ad7773`](https://github.com/mastra-ai/mastra/commit/8ad7773cd4f50dd344f047547074607f5bb81ff6), [`ed1cecb`](https://github.com/mastra-ai/mastra/commit/ed1cecba5c26a73600640f74e9a1c9d322271b23), [`79906e7`](https://github.com/mastra-ai/mastra/commit/79906e7b9facd00c8745ea7fdeb3eb83a7e2308b), [`4cd4c46`](https://github.com/mastra-ai/mastra/commit/4cd4c46e546d44c556fce4d731cac03cad4f88c4), [`9e5b108`](https://github.com/mastra-ai/mastra/commit/9e5b1082cbe2454c377b3328cd8a0085e7452d1a), [`6b8f215`](https://github.com/mastra-ai/mastra/commit/6b8f215e1fadcba2d0e3ad6a1a9222f8f2c6da79), [`c0d3bfd`](https://github.com/mastra-ai/mastra/commit/c0d3bfdc43d5c9ded75b7373e0ac943c567e2781), [`b31cbe2`](https://github.com/mastra-ai/mastra/commit/b31cbe2888f890383629d20c853e21f870dee5a6), [`6f7eb69`](https://github.com/mastra-ai/mastra/commit/6f7eb696e9c629f5659072947fbed0e09d5e02d3), [`f071044`](https://github.com/mastra-ai/mastra/commit/f0710446e02325f645e1e1023261092657ca30d4), [`a7c4069`](https://github.com/mastra-ai/mastra/commit/a7c4069df2d7207a74916e2ced5cc35dc42bf3b6), [`2572609`](https://github.com/mastra-ai/mastra/commit/25726091b3bfd6bd08df3cb6b501ab0c49c5571a), [`a7c4069`](https://github.com/mastra-ai/mastra/commit/a7c4069df2d7207a74916e2ced5cc35dc42bf3b6), [`3dbe6f4`](https://github.com/mastra-ai/mastra/commit/3dbe6f4314d58d9f084b40d561a07c2636c18d26), [`2f93851`](https://github.com/mastra-ai/mastra/commit/2f93851c37410a9d9740263a636e802ef9ee2f8d), [`0b24f9c`](https://github.com/mastra-ai/mastra/commit/0b24f9cdb0b0835289acbc860c4bb29934845534), [`f7320ab`](https://github.com/mastra-ai/mastra/commit/f7320abd205aa865e3ae467b7bf82373af30a6aa), [`0f496bd`](https://github.com/mastra-ai/mastra/commit/0f496bd3c1cc7f07d2e4ecb3005d480406b3d342), [`53b9bf6`](https://github.com/mastra-ai/mastra/commit/53b9bf64ba6440df72a440c8ec12b551cede7b83), [`d6a5f98`](https://github.com/mastra-ai/mastra/commit/d6a5f98df3a1f6d11743e0bdf150358d7db4dd40), [`459757f`](https://github.com/mastra-ai/mastra/commit/459757f07de6905c6abdfc3b08a7f48a808dcc6b), [`ab4c3fa`](https://github.com/mastra-ai/mastra/commit/ab4c3fafdbd5ff84dde97fa936e1e55d70ef3e4b), [`7c40bc8`](https://github.com/mastra-ai/mastra/commit/7c40bc84b6f1092b752cc8bff4751df1770a7022), [`832fb19`](https://github.com/mastra-ai/mastra/commit/832fb190f72fe8e0fc82e48ade5aaacdd4dbb2f7), [`223204c`](https://github.com/mastra-ai/mastra/commit/223204cd3eb1b9e54a7be0130d2bf2e6c957b9cf), [`c860b9b`](https://github.com/mastra-ai/mastra/commit/c860b9bb438d16fc8dcd81dbfabf1e481725cb6f), [`2f93851`](https://github.com/mastra-ai/mastra/commit/2f93851c37410a9d9740263a636e802ef9ee2f8d), [`e349d05`](https://github.com/mastra-ai/mastra/commit/e349d05edd35a1889a4122f296693a15a8125a27), [`a169a80`](https://github.com/mastra-ai/mastra/commit/a169a8014cbbfcdeb8c559183c60458540737e74), [`eb683b4`](https://github.com/mastra-ai/mastra/commit/eb683b45fe2ad645ae81c419d405aa2327a053e3), [`de005a4`](https://github.com/mastra-ai/mastra/commit/de005a43d8703d36c5dd25d7ddd1f618ea98bf55), [`ce03237`](https://github.com/mastra-ai/mastra/commit/ce03237b34fa0db44de087b367a429c83e75e3b3), [`75983cd`](https://github.com/mastra-ai/mastra/commit/75983cdb05ffa4f70aac528220c7fbe5cfa2baf3)]:
+  - @mastra/core@1.83.0
+  - @mastra/ai-sdk@1.12.0
+  - @mastra/react@1.15.0
+  - @mastra/client-js@1.60.0
+  - @mastra/memory@1.41.1
+
+## 69.0.0-alpha.15
+
+### Minor Changes
+
+- One settings layout for Studio, Factory and Platform, from `@mastra/playground-ui/new/settings`: ([#29400](https://github.com/mastra-ai/mastra/pull/29400))
+
+  - `SettingsLayout` is the page: a centered 640px column with the title above its sections, 28px apart. Pass `header` for an app's own header.
+  - `SettingsTitle` sits dimmed above each card. `info` shows a section description as a tooltip on the title.
+  - `SettingsContainer` is a borderless card that owns its rows' spacing (14px padding, hairlines between rows that stop at it), so rows carry no padding of their own. Rows with nothing in them take no space.
+  - `SettingsRow` keeps the label and description on the left and the control on the right. Text fields share one 13.75rem width; selects hug their value up to that width; switches and buttons keep their size. `controlPlacement="below"` puts a control under its label at full width.
+  - Lists: `SettingsListHeader` puts a count and the list's action at the top of its card, `SettingsEmptyRow` holds the empty text and that same action in one row, and `SettingsItem` (with `SettingsItemIcon` for logos and icons, the same size as `Avatar size="md"`) is one thing in a list. `SettingsNoticeRow` keeps a list's errors inside its card.
+  - `SettingsSkeleton` is the one loading state for settings: placeholder rows (`variant="row"`) or list items (`variant="item"`) built from the real rows, inside the same card.
+  - `CopyInput` (`@mastra/playground-ui/components/CopyInput`) shows a read-only value, like an ID, with a copy button.
+
+  Breaking changes in `@mastra/playground-ui/new/settings`:
+
+  - `SettingsLayout` no longer takes `description`, `inset` or `variant`. Put a page description in the first section, and pass `header` for a header of your own instead of `variant="header"`.
+  - `SettingsContainer` no longer takes `variant`, and `SettingsContainerVariant` is no longer exported. Drop `variant="inset"`; every settings card has the same look.
+
+  Input, InputGroup and select values now use the regular-weight `text-body-sm`, like Textarea.
+
+  ```tsx
+  <SettingsLayout title="General">
+    <SettingsGroup>
+      <SettingsTitle>Accounts</SettingsTitle>
+      <SettingsContainer>
+        {accounts.length === 0 ? (
+          <SettingsEmptyRow action={addButton}>No accounts connected</SettingsEmptyRow>
+        ) : (
+          <>
+            <SettingsListHeader action={addButton}>{accounts.length} accounts</SettingsListHeader>
+            {accounts.map(account => (
+              <SettingsItem
+                key={account.id}
+                media={<SettingsItemIcon>{account.icon}</SettingsItemIcon>}
+                title={account.name}
+              />
+            ))}
+          </>
+        )}
+      </SettingsContainer>
+    </SettingsGroup>
+  </SettingsLayout>
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`6ad8e7e`](https://github.com/mastra-ai/mastra/commit/6ad8e7eb9d096aa3e2c7d291aa3d4cafa5f960ef), [`4fcc168`](https://github.com/mastra-ai/mastra/commit/4fcc168fa1b65b77e622a3d6d7a88041cd3d0843), [`18168d5`](https://github.com/mastra-ai/mastra/commit/18168d518cc663b189cced787efb70c376efc0b3), [`2770567`](https://github.com/mastra-ai/mastra/commit/27705673f2d33b5094a25cfb538d87d81ad9f2c8), [`392c7b6`](https://github.com/mastra-ai/mastra/commit/392c7b69d51e19c38eea64098b72567592479cc8), [`392c7b6`](https://github.com/mastra-ai/mastra/commit/392c7b69d51e19c38eea64098b72567592479cc8), [`4ba2bde`](https://github.com/mastra-ai/mastra/commit/4ba2bdef8973889c664c14ff1e221016c94eb3f4), [`834b0d2`](https://github.com/mastra-ai/mastra/commit/834b0d282822d0cc91b73f47c4e546d684c1ede3), [`e58a7d5`](https://github.com/mastra-ai/mastra/commit/e58a7d5cd68b8b7b4fc34051eb5593bbbee63f01), [`5ff479a`](https://github.com/mastra-ai/mastra/commit/5ff479a34b6b0151da2699a347f8e680b8d558ae), [`834b0d2`](https://github.com/mastra-ai/mastra/commit/834b0d282822d0cc91b73f47c4e546d684c1ede3), [`5251e71`](https://github.com/mastra-ai/mastra/commit/5251e7199e71278ccfde7ca2d33320b3ea681731), [`c0d3bfd`](https://github.com/mastra-ai/mastra/commit/c0d3bfdc43d5c9ded75b7373e0ac943c567e2781), [`0b24f9c`](https://github.com/mastra-ai/mastra/commit/0b24f9cdb0b0835289acbc860c4bb29934845534)]:
+  - @mastra/react@1.15.0-alpha.13
+  - @mastra/core@1.83.0-alpha.13
+  - @mastra/client-js@1.60.0-alpha.13
+  - @mastra/memory@1.41.1-alpha.5
+  - @mastra/ai-sdk@1.12.0-alpha.1
+
+## 69.0.0-alpha.14
+
+### Minor Changes
+
+- Widened what dashboard widgets can show: ([#30192](https://github.com/mastra-ai/mastra/pull/30192))
+
+  - KPIs can combine values with `ratio`, `minus`, `max` and `coalesce`, read trace and span aggregates (for example `duration.p95`) and score aggregates, and are formatted as `duration`, `percent` or `score`. Combined values are compared with the previous window.
+  - Charts accept six more colors: `blue`, `orange`, `pink`, `yellow`, `red` and `purple`.
+  - KPI `icon` and `detail`, series `color` and table `emptyMessage` are optional. Series without a color pick one from a palette, and tables without an empty message show "No data".
+
+### Patch Changes
+
+- Fixed hover highlights on cards and other surfaces stopping short of the edge. The highlight now covers the whole surface and follows its rounded corners exactly, including the sidebar credits card and clickable cards. Hover highlights on these surfaces now switch instantly instead of fading. ([#30047](https://github.com/mastra-ai/mastra/pull/30047))
+
+- Updated dependencies [[`56f654f`](https://github.com/mastra-ai/mastra/commit/56f654fc0d17ce3e81ff9a9b9563cde2b7c9d417), [`f071044`](https://github.com/mastra-ai/mastra/commit/f0710446e02325f645e1e1023261092657ca30d4), [`987566e`](https://github.com/mastra-ai/mastra/commit/987566e88240ab94581fdaaf34dfdd9a099ad232), [`72abae6`](https://github.com/mastra-ai/mastra/commit/72abae68ebfb90362bd9c9390768d5feb7a809ab), [`987566e`](https://github.com/mastra-ai/mastra/commit/987566e88240ab94581fdaaf34dfdd9a099ad232), [`f071044`](https://github.com/mastra-ai/mastra/commit/f0710446e02325f645e1e1023261092657ca30d4)]:
+  - @mastra/core@1.83.0-alpha.12
+  - @mastra/client-js@1.60.0-alpha.12
+  - @mastra/react@1.15.0-alpha.12
+
+## 69.0.0-alpha.13
+
+### Patch Changes
+
+- Updated dependencies [[`a0cd52c`](https://github.com/mastra-ai/mastra/commit/a0cd52cdc15c67c5e3d225b90428efde1c15d8a3), [`c1fb13f`](https://github.com/mastra-ai/mastra/commit/c1fb13f325096d244285907d0dd4b0ad35d2cfca), [`6f7eb69`](https://github.com/mastra-ai/mastra/commit/6f7eb696e9c629f5659072947fbed0e09d5e02d3)]:
+  - @mastra/core@1.83.0-alpha.11
+  - @mastra/client-js@1.60.0-alpha.11
+  - @mastra/react@1.15.0-alpha.11
+
+## 69.0.0-alpha.12
+
+### Patch Changes
+
+- Updated dependencies [[`2d42846`](https://github.com/mastra-ai/mastra/commit/2d4284603a4b3dad68d3621c5ce6990ea20d8d7e), [`d7fa576`](https://github.com/mastra-ai/mastra/commit/d7fa57619b0a941c9908bc9e5d171e0174277e95), [`efc1fe4`](https://github.com/mastra-ai/mastra/commit/efc1fe40ba8f0f2c01c8509662ac4ff6f98f8c21), [`5e3c087`](https://github.com/mastra-ai/mastra/commit/5e3c087082fd8e2d6b2fffe304bf02977530f549), [`7c40bc8`](https://github.com/mastra-ai/mastra/commit/7c40bc84b6f1092b752cc8bff4751df1770a7022), [`3dbe6f4`](https://github.com/mastra-ai/mastra/commit/3dbe6f4314d58d9f084b40d561a07c2636c18d26), [`53b9bf6`](https://github.com/mastra-ai/mastra/commit/53b9bf64ba6440df72a440c8ec12b551cede7b83), [`7c40bc8`](https://github.com/mastra-ai/mastra/commit/7c40bc84b6f1092b752cc8bff4751df1770a7022)]:
+  - @mastra/ai-sdk@1.12.0-alpha.1
+  - @mastra/core@1.83.0-alpha.10
+  - @mastra/react@1.15.0-alpha.10
+  - @mastra/client-js@1.60.0-alpha.10
+
+## 69.0.0-alpha.11
+
+### Patch Changes
+
+- Updated dependencies [[`1689ce3`](https://github.com/mastra-ai/mastra/commit/1689ce38e1d66df6f474acd5db65f46315a02c23), [`067314b`](https://github.com/mastra-ai/mastra/commit/067314bcb3372d763f087a74b79c912c9645ca08), [`38327de`](https://github.com/mastra-ai/mastra/commit/38327de07a169a6d5ce8ab8fc2075caec112d6f3), [`aa49b04`](https://github.com/mastra-ai/mastra/commit/aa49b049d00a90851c3209e6dac1c6f30ddedceb), [`a169a80`](https://github.com/mastra-ai/mastra/commit/a169a8014cbbfcdeb8c559183c60458540737e74), [`2053c88`](https://github.com/mastra-ai/mastra/commit/2053c881ed7a13c43d3932e1938e2f94ef226b4f), [`aa49b04`](https://github.com/mastra-ai/mastra/commit/aa49b049d00a90851c3209e6dac1c6f30ddedceb), [`4884ee0`](https://github.com/mastra-ai/mastra/commit/4884ee08a067dd82176c57ca54bdfec02eda97ea), [`49e7108`](https://github.com/mastra-ai/mastra/commit/49e71082bd2c36cd20d7f4ba62bb3666e108968b), [`4cfa256`](https://github.com/mastra-ai/mastra/commit/4cfa256801f6b7e909daa5ed5d14c77b9fb24197), [`7f0d2fd`](https://github.com/mastra-ai/mastra/commit/7f0d2fd4b6c304ad851232b5969d96fdb20aa06a), [`b0ef22e`](https://github.com/mastra-ai/mastra/commit/b0ef22e7bfeb309c456d5c54528d579c4ac9e863), [`a169a80`](https://github.com/mastra-ai/mastra/commit/a169a8014cbbfcdeb8c559183c60458540737e74), [`eb683b4`](https://github.com/mastra-ai/mastra/commit/eb683b45fe2ad645ae81c419d405aa2327a053e3)]:
+  - @mastra/core@1.83.0-alpha.9
+  - @mastra/client-js@1.60.0-alpha.9
+  - @mastra/react@1.15.0-alpha.9
+  - @mastra/ai-sdk@1.12.0-alpha.0
+  - @mastra/memory@1.41.1-alpha.4
+
+## 69.0.0-alpha.10
+
+### Minor Changes
+
+- Replaced the `onPin` and `isPinned` props on `DashboardRenderer`, and the `pin` prop on `StatelessWidget`, with a host `actions` slot. `DashboardRenderer` takes a `widgetActions` callback that returns each widget's buttons, and `StatelessWidget` takes them as `actions`. This lets a host add any buttons to widget cards, not just a pin button, without changing the renderer. Host buttons sit after the card's own drilldown and alert buttons. ([#30043](https://github.com/mastra-ai/mastra/pull/30043))
+
+  Compose the buttons with the new `MetricsCard.Action`. The card is a `group/metrics-card`, so each button sets its own visibility with classes. The exported `onCardHover` class makes a button wait for the card's hover, keyboard focus or open menu: until then it takes no room but stays in the tab order, so keyboard users can still reach it. Touch screens can't hover, so there it always shows. Without it, the button stays in view, e.g. for a pinned card's unpin. `PinAction` and the `WidgetPin` type are removed: a pin button is a `MetricsCard.Action` like any other.
+
+  `ChartCard` now has a single `actions` slot: `persistentActions` is removed, and `MetricsCard.Actions` no longer takes `reveal`. Set `className={onCardHover}` on each `MetricsCard.Action` that should wait for hover instead.
+
+  **Before**
+
+  ```tsx
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    isPinned={id => pinnedIds.includes(id)}
+    onPin={(widget, isPinned) => savePin(widget, isPinned)}
+  />
+  ```
+
+  **After**
+
+  ```tsx
+  import { MetricsCard, onCardHover } from '@mastra/playground-ui/components/MetricsCard';
+  import { DashboardRenderer } from '@mastra/playground-ui/domains/dashboards';
+  import { PinIcon, PinOffIcon } from 'lucide-react';
+
+  <DashboardRenderer
+    definition={definition}
+    scope="project"
+    widgetActions={widget => {
+      const isPinned = pinnedIds.includes(widget.id);
+      return (
+        <MetricsCard.Action
+          label={`${isPinned ? 'Unpin' : 'Pin'} ${widget.title ?? 'widget'}`}
+          onClick={() => savePin(widget, !isPinned)}
+          className={isPinned ? undefined : onCardHover}
+        >
+          {isPinned ? <PinOffIcon /> : <PinIcon />}
+        </MetricsCard.Action>
+      );
+    }}
+  />;
+  ```
+
+- Added a host-controlled root source option to the trace explorer. ([#30060](https://github.com/mastra-ai/mastra/pull/30060))
+
+### Patch Changes
+
+- Improved how DataList looks while scrolling: ([#30055](https://github.com/mastra-ai/mastra/pull/30055))
+
+  - Rows now fade into the dark row background at every scrolled edge, including the top, where they fade just below the header instead of being cut off. The header itself no longer fades.
+  - Scrollbars sit beside the rows, below the header, instead of along the card's edge where its rounded corners clipped them.
+  - Scrolling no longer bounces the whole list, header included.
+  - A pinned first column shows a divider once cells scroll under it, and its header cell no longer lets other column titles show through.
+  - Fixed the header row cutting into the card's border at the top corners.
+
+- Dashboard cards that expand now open their fuller view from an expand button in the card's actions, instead of turning the title into a link. The title stays plain, so it can be renamed with `onTitleChange`. The button shows on hover or focus and is labelled "Expand <title>". ([#30064](https://github.com/mastra-ai/mastra/pull/30064))
+
+- Updated dependencies [[`c860b9b`](https://github.com/mastra-ai/mastra/commit/c860b9bb438d16fc8dcd81dbfabf1e481725cb6f), [`d0cc2fd`](https://github.com/mastra-ai/mastra/commit/d0cc2fdc13d09179e9747d8067e8e23ed1c5a2a2), [`b621401`](https://github.com/mastra-ai/mastra/commit/b62140115989dc564709a5f94c41357eb26bc778), [`59a60e4`](https://github.com/mastra-ai/mastra/commit/59a60e42d5985980d1a36cf0bcddeead09283703), [`9751742`](https://github.com/mastra-ai/mastra/commit/9751742c445864f42c400d235310bfc160342e44), [`7082623`](https://github.com/mastra-ai/mastra/commit/708262393a15c45a03bf2f58ea8c14b42aa1a2a4), [`166ad37`](https://github.com/mastra-ai/mastra/commit/166ad37debf0266fad6121c2f939f8575aba1512), [`afa19de`](https://github.com/mastra-ai/mastra/commit/afa19de57d0c578cb01ddc648baacddb6a5a87ae), [`8ab6015`](https://github.com/mastra-ai/mastra/commit/8ab6015fb4f3f02803a7c2696920ceff2d2911e6), [`c860b9b`](https://github.com/mastra-ai/mastra/commit/c860b9bb438d16fc8dcd81dbfabf1e481725cb6f)]:
+  - @mastra/core@1.83.0-alpha.8
+  - @mastra/client-js@1.60.0-alpha.8
+  - @mastra/react@1.15.0-alpha.8
+
+## 69.0.0-alpha.9
+
+### Patch Changes
+
+- The toggle on pinned Knowledge listings in Studio chat now says how many pages the listing covers: "Show N pages ▾" when collapsed ("Show N+ pages ▾" when the total is unknown), "Hide pages ▴" when open. ([#29987](https://github.com/mastra-ai/mastra/pull/29987))
+
+## 69.0.0-alpha.8
+
+### Minor Changes
+
+- Added RuleCard and RuleLines, composable parts for rules that read as sentences (Where … and … → Move to …). ([#29978](https://github.com/mastra-ai/mastra/pull/29978))
+
+  ```tsx
+  <RuleCard>
+    <RuleCardHeader>
+      <RuleCardStep>If</RuleCardStep>
+      <RuleCardTitle>Closed issues go to Done</RuleCardTitle>
+    </RuleCardHeader>
+    <RuleCardBody>
+      <RuleLines role="group" aria-label="Conditions">
+        <RuleLine>
+          <RuleLineKeyword>Where</RuleLineKeyword>
+          <RuleLineContent>…</RuleLineContent>
+        </RuleLine>
+      </RuleLines>
+    </RuleCardBody>
+    <RuleCardOutcome label="Move to">…</RuleCardOutcome>
+  </RuleCard>
+  ```
+
+- Added an `inline` variant to `CodeEditor` for editing prose in place: no border, background or gutter, and text lines up with the label above it. ([#29978](https://github.com/mastra-ai/mastra/pull/29978))
+
+  ```tsx
+  <CodeEditor variant="inline" language="markdown" value={text} onChange={setText} />
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`4e7dbf9`](https://github.com/mastra-ai/mastra/commit/4e7dbf9cc3f10f8ae4d93f4cd4c2892bd2cd6554), [`d41d7ac`](https://github.com/mastra-ai/mastra/commit/d41d7ac33d29fa71ae8cd37d3af5e52b31b5c277), [`2d16c84`](https://github.com/mastra-ai/mastra/commit/2d16c84823139420e6757f9e247d5a3f5061d37b), [`69f5d83`](https://github.com/mastra-ai/mastra/commit/69f5d8314707700ca48b38bcdea0d31580618cdc), [`42bc816`](https://github.com/mastra-ai/mastra/commit/42bc816c076197c376b0502cec85c9b8a2e22a43), [`bdd8fee`](https://github.com/mastra-ai/mastra/commit/bdd8fee1e28a3b23d2f62fa740e10bc771ea2fc8), [`ebbea50`](https://github.com/mastra-ai/mastra/commit/ebbea50d38f2f4996675fbf33c047d1fd63dfd05), [`a30ee08`](https://github.com/mastra-ai/mastra/commit/a30ee08ccd27aa8c6ff8721640ff0b8df9baae67), [`79906e7`](https://github.com/mastra-ai/mastra/commit/79906e7b9facd00c8745ea7fdeb3eb83a7e2308b), [`ce03237`](https://github.com/mastra-ai/mastra/commit/ce03237b34fa0db44de087b367a429c83e75e3b3)]:
+  - @mastra/core@1.83.0-alpha.7
+  - @mastra/client-js@1.60.0-alpha.7
+  - @mastra/react@1.15.0-alpha.7
+
+## 69.0.0-alpha.7
+
+### Minor Changes
+
+- Added two-line sidebar rows and a `Sidebar.NavAction` button for row actions. ([#29937](https://github.com/mastra-ai/mastra/pull/29937))
+
+  Pass `description` to `Sidebar.NavLabel` to show a smaller second line under the label, such as a timestamp or a count. The row grows to fit it, its icon lines up with the first line, and its actions move to the top-right corner. When the sidebar collapses to icons, the description is hidden and the row keeps its normal height.
+
+  Use `Sidebar.NavAction` for buttons in a row's `action` slot. It is a 24px ghost icon button whose corners follow the row's rounded edge, so it sits the same distance from the row's top and right edges. Hover-only actions can reveal with `group-hover/nav-row:`.
+
+  ```tsx
+  <Sidebar.NavLink
+    render={
+      <a href="/sessions/1">
+        <Sidebar.NavLabel description={<time dateTime="2026-11-10T10:00:00Z">3h</time>}>
+          Fix flaky login
+        </Sidebar.NavLabel>
+      </a>
+    }
+    action={
+      <Sidebar.NavAction aria-label="Session actions">
+        <MoreHorizontal />
+      </Sidebar.NavAction>
+    }
+  />
+  ```
+
+### Patch Changes
+
+- Removed comments from Factory work items. Cards no longer have a comment feed, mentions, or comment counts, and the mention and activity items are gone from the attention inbox. Slack `aside` messages are still ignored by the agent but are no longer copied onto the card, and Factory no longer mirrors card comments to Slack. ([#29062](https://github.com/mastra-ai/mastra/pull/29062))
+
+  Each card now has a single `description` instead. Set it with `description` on `POST /web/factory/projects/:id/work-items` and `PATCH /web/factory/work-items/:id` (a blank string clears it), or edit it from the card panel. Runs started on the card receive it in a `<work-item-description>` block after the skill instructions, in place of the old `<work-item-feed>` block.
+
+  Breaking changes for API and agent-tool callers:
+
+  - `factory_create_work_item` takes `description` instead of `brief`. `factory_update_work_item` also accepts `description`, and `factory_inspect_work_item` returns it in place of recent comments.
+  - The `/web/factory/work-items/:id/comments` and `/web/factory/projects/:id/mention-roster` routes are removed. `/web/factory/projects/:id/feed-events` stays and still refreshes open boards, but its frames no longer carry a `workItemId`.
+  - The `mention` and `activity` attention kinds are removed.
+  - Work items no longer include `commentCount` or `feedActivityAt`.
+  - Integrations can no longer declare a `feedPublisher`, and `IntegrationContext` no longer has `feed`.
+  - `factoryWorkItemUrl()` no longer accepts `commentId`.
+
+- Updated dependencies [[`749c09c`](https://github.com/mastra-ai/mastra/commit/749c09cf9120ff36cfa965444e2f0472b37c00ee), [`931c2bb`](https://github.com/mastra-ai/mastra/commit/931c2bb605a2a924844a4b75b2b8319673cc911b), [`22b24cc`](https://github.com/mastra-ai/mastra/commit/22b24cc40ad2923b22e11cfa2b5264b4ae0f1ffc), [`5810337`](https://github.com/mastra-ai/mastra/commit/5810337c710fdba9f3e1c3fe982eec8907f2f444), [`ec60314`](https://github.com/mastra-ai/mastra/commit/ec603149745f7592d3d559447f69c65277580c31), [`08e677f`](https://github.com/mastra-ai/mastra/commit/08e677fdbe36c10118c54c0494c8412019d61955), [`c3ef10e`](https://github.com/mastra-ai/mastra/commit/c3ef10ee3094f9d30d2aca6d59ef224b0340d6ba), [`df4b70b`](https://github.com/mastra-ai/mastra/commit/df4b70bd4185ce7c56699aac76321e64e59d7cdd), [`6ef0741`](https://github.com/mastra-ai/mastra/commit/6ef07410a40f69ebe316db2bd3190cd43177a46a), [`01b2b95`](https://github.com/mastra-ai/mastra/commit/01b2b958af4a2a609e20ae2e39c0201383631760), [`e344f15`](https://github.com/mastra-ai/mastra/commit/e344f157171c02d43c41bd6f4a4487e0215726af), [`5de12fc`](https://github.com/mastra-ai/mastra/commit/5de12fce63626abb87fcb09d7628951e7ad96b4a), [`6b8f215`](https://github.com/mastra-ai/mastra/commit/6b8f215e1fadcba2d0e3ad6a1a9222f8f2c6da79), [`ab4c3fa`](https://github.com/mastra-ai/mastra/commit/ab4c3fafdbd5ff84dde97fa936e1e55d70ef3e4b), [`223204c`](https://github.com/mastra-ai/mastra/commit/223204cd3eb1b9e54a7be0130d2bf2e6c957b9cf), [`e349d05`](https://github.com/mastra-ai/mastra/commit/e349d05edd35a1889a4122f296693a15a8125a27)]:
+  - @mastra/core@1.83.0-alpha.6
+  - @mastra/memory@1.41.1-alpha.3
+  - @mastra/client-js@1.60.0-alpha.6
+  - @mastra/ai-sdk@1.12.0-alpha.0
+  - @mastra/react@1.15.0-alpha.6
+
+## 69.0.0-alpha.6
+
+### Minor Changes
+
+- Added `closeOnEscape` to `Sidebar.NavStack.View` so a sidebar view that accompanies a full page can stay open when Escape is pressed. The sidebar now also follows a `minWidth` that changes at runtime: it widens to the new minimum and returns to the user's saved width when the minimum drops, without overwriting that saved width, including when the page first loads with the raised minimum. ([#29881](https://github.com/mastra-ai/mastra/pull/29881))
+
+  ```tsx
+  <Sidebar.Provider minWidth={configuring ? 288 : 200} collapseBelow={200}>
+    <Sidebar.NavStack value={view} onValueChange={setView}>
+      <Sidebar.NavStack.Root>{/* main navigation */}</Sidebar.NavStack.Root>
+      <Sidebar.NavStack.View value="board-config" title="Work" backLabel="Back to board" closeOnEscape={false}>
+        {/* board settings */}
+      </Sidebar.NavStack.View>
+    </Sidebar.NavStack>
+  </Sidebar.Provider>
+  ```
+
+- Added `@mastra/playground-ui/fonts.css`, which loads Mastra's product fonts, Mona Sans for text and Commit Mono for code, and points the font tokens at them. Import it next to the package's other stylesheets instead of bundling font files in each app: ([#29915](https://github.com/mastra-ai/mastra/pull/29915))
+
+  ```css
+  @import '@mastra/playground-ui/fonts.css';
+  ```
+
+  The font files ship inside the package as woff2, split by script, so a page only downloads the characters it renders and an app needs no font dependencies or files of its own.
+
+- Improved text readability with heavier weights. Body copy, table cells and captions now render at weight 465 instead of 400, which read thin on dark surfaces, and menus move from 450 to 465. Labels and headings move from 500 to 515 so they keep standing out, and bold text in markdown from 500 to 550. ([#29743](https://github.com/mastra-ai/mastra/pull/29743))
+
+  Text roles now draw from two weight tokens, `--font-weight-normal` (465) and `--font-weight-medium` (515). Card title roles keep their own 550 and 600 weights. The `font-normal` and `font-medium` utilities resolve to the same tokens, so emphasis stays on one scale. The default body weight is now 465 instead of the browser's 400.
+
+### Patch Changes
+
+- Improved the Switch thumb: it is now a round circle that slides on toggle and stretches slightly on hover, with a more compact track and instant color changes. ([#29902](https://github.com/mastra-ai/mastra/pull/29902))
+
+- Sidebar items now highlight the same area on hover and when selected, and no longer flash a darker pressed state when clicked. Clicking an item goes straight from its hover highlight to the selected highlight. ([#29919](https://github.com/mastra-ai/mastra/pull/29919))
+
+- Improved read-only skill forms: `SkillSimpleForm` shows a locked name (`nameReadOnly`), and the name and description in `readOnly` mode, as plain text under their labels instead of disabled inputs, so a value that can't change no longer looks like a field you can fill in. ([#29881](https://github.com/mastra-ai/mastra/pull/29881))
+
+- Fixed KPI and metrics card groups staying on two columns on wide dashboards in apps that load their own Tailwind CSS after this package's styles. Three cards now share one row from 48rem and four from 56rem there too, as they already did in Studio. ([#29920](https://github.com/mastra-ai/mastra/pull/29920))
+
+- Updated dependencies [[`ce86e53`](https://github.com/mastra-ai/mastra/commit/ce86e5327a0e835e26792e238dacc2c15a777bbf), [`bfda77d`](https://github.com/mastra-ai/mastra/commit/bfda77de9773c383f23101cde8f4ee12af8bff19), [`66c620c`](https://github.com/mastra-ai/mastra/commit/66c620c086cd4a5d12347a832057290a19cb9db2), [`1ac251b`](https://github.com/mastra-ai/mastra/commit/1ac251ba65b5417507d811f18f32c26868e30bb8), [`964e1ba`](https://github.com/mastra-ai/mastra/commit/964e1baa24a5a383c86b9f3aa639d488e8742b13), [`ec8d9b8`](https://github.com/mastra-ai/mastra/commit/ec8d9b8e7b8c259d96e1f1b2f7be4082cf13fb57), [`311d434`](https://github.com/mastra-ai/mastra/commit/311d4342cc61e9f5a621625e28e483a892fda6bc), [`6644a82`](https://github.com/mastra-ai/mastra/commit/6644a8274880f217ed7930d2e115e68056a565d6), [`9730315`](https://github.com/mastra-ai/mastra/commit/9730315a2fddf51580599030916d43b17e1ca553), [`bf9212b`](https://github.com/mastra-ai/mastra/commit/bf9212b308c1d418cac64d54aa380dac324db1bd)]:
+  - @mastra/core@1.83.0-alpha.5
+  - @mastra/client-js@1.60.0-alpha.5
+  - @mastra/memory@1.41.1-alpha.2
+  - @mastra/react@1.15.0-alpha.5
+  - @mastra/ai-sdk@1.12.0-alpha.0
+
+## 69.0.0-alpha.5
+
+### Patch Changes
+
+- Fixed MCP apps in chat, such as the observability dashboard widget, showing as an opaque box pressed against the surrounding messages. The app viewer now gives its frame the same color scheme as the theme it sends to the app, so the browser no longer paints a solid background behind the app and it sits on the chat background with its own spacing. ([#29887](https://github.com/mastra-ai/mastra/pull/29887))
+
+- Removed the tool-call style for the retired Factory `source_control_publish_test_check` tool. ([#29888](https://github.com/mastra-ai/mastra/pull/29888))
+
+- Fixed chart cards with a view picker blocking their own actions while the picker was open. You can now pin a widget or open its alerts without closing the view menu first. ([#29906](https://github.com/mastra-ai/mastra/pull/29906))
+
+- Fixed the KPI group on dashboards showing its drag handle and unpin button over the cards' top border at all times. On screens that can hover, the floating controls now only appear when the group is hovered or focused. On touch screens, the drag handle (while rearranging) and the unpin button (while pinned) stay visible so they can still be tapped. ([#29887](https://github.com/mastra-ai/mastra/pull/29887))
+
+- Metrics card groups of three or more now use three columns from 48rem wide instead of staying on two until 56rem, so three KPIs sit on one row on medium-width dashboards instead of wrapping 2 + 1. Groups of one or two cards keep two columns, and groups of exactly four keep their 2 + 2 layout at that width. ([#29887](https://github.com/mastra-ai/mastra/pull/29887))
+
+- `DatePicker` now fills the width of its container. Before, it kept its content width and left an empty strip inside a wider popover. Popovers that size to their content look the same. A width class passed through `className` (for example `w-fit`) still replaces the default. ([#29769](https://github.com/mastra-ai/mastra/pull/29769))
+
+  `<Input type="time">` now shows a design-system clock icon in every browser and theme, replacing Chromium's native picker icon and picker. The value is typed or stepped with the arrow keys. `DateTimePicker` and the custom range editor in `DateTimeRangePicker` no longer need to hide the native icon themselves.
+
+- Updated dependencies [[`3655736`](https://github.com/mastra-ai/mastra/commit/3655736ec9dc2e1d03d0af3c6be812ccddfc8223), [`2cfa924`](https://github.com/mastra-ai/mastra/commit/2cfa92405b0e0f8b644dd47c4f55abb4dce573c9), [`c0bad48`](https://github.com/mastra-ai/mastra/commit/c0bad48e3a7abef3d8f14fa2c194e09e0f431bba), [`69f481c`](https://github.com/mastra-ai/mastra/commit/69f481cb1e83f67d50cf83dd0baa6c9333609d48), [`2cfa924`](https://github.com/mastra-ai/mastra/commit/2cfa92405b0e0f8b644dd47c4f55abb4dce573c9), [`832fb19`](https://github.com/mastra-ai/mastra/commit/832fb190f72fe8e0fc82e48ade5aaacdd4dbb2f7)]:
+  - @mastra/core@1.83.0-alpha.4
+  - @mastra/ai-sdk@1.12.0-alpha.0
+  - @mastra/client-js@1.60.0-alpha.4
+  - @mastra/react@1.15.0-alpha.4
+
+## 69.0.0-alpha.4
+
+### Minor Changes
+
+- Replaced `ThinkingLevelBars` with `ThinkingLevelIcon`, a single brain filled to the picked level that matches the brains in `ThinkingLevelRamp`. It turns amber for costly levels, stays empty while no level is set, and pulses with `loading`. `ThinkingLevelPicker` and `ThinkingLevelUnavailable` now show it on their button. ([#29853](https://github.com/mastra-ai/mastra/pull/29853))
+
+  ```tsx
+  // Before
+  <ThinkingLevelBars options={options} value={level} loading={loading} />
+
+  // After
+  <ThinkingLevelIcon options={options} value={level} loading={loading} />
+  ```
+
+- Added shared composer pieces: a combined provider and model picker, an attach menu, a status row and grouped action slots. ([#29845](https://github.com/mastra-ai/mastra/pull/29845))
+
+  - `ModelPicker` (`@mastra/playground-ui/domains/llm`) is one trigger for provider and model. It searches across every provider, shows a provider filter row when there is more than one provider, and opens as a swipeable bottom `Drawer` on phones.
+    - Pass raw catalog ids: the picker shows readable names ("claude-opus-4-6" as "Claude Opus 4.6"), sorts each provider newest first by `releaseDate`, and leads every row with its provider logo.
+    - Catalogs of thousands of models stay responsive: providers with `connected: false` sit behind a "+N" button, and search shows the first 50 matches.
+    - `defaultModel` marks the default model. `reset` adds an action at the end of the list, e.g. clearing an override; pass it only while there is something to reset.
+    - `settings` holds controls such as the thinking level, and `addProvider` puts a "+" link beside the search field.
+    - `renderProviderIcon` swaps in your own provider icons, and `openOnSelectedProvider` opens filtered to the selected provider.
+  - `ComposerAttachMenu`: the "+" attach control with Camera (touch devices only), Photos and Files, plus your own `actions` such as "From a URL…". It opens as a menu on desktop and a bottom `Drawer` on phones.
+  - `ComposerStatus`: a right-aligned status row above the composer that hides itself when empty.
+  - `ComposerActionsStart` and `ComposerActionsEnd`: leading and trailing groups for the composer actions row.
+  - `ComposerHeader` `placement="overlay"`: floats the header above the composer so opening it never moves the transcript.
+
+  ```tsx
+  import {
+    Composer,
+    ComposerActions,
+    ComposerActionsEnd,
+    ComposerActionsStart,
+    ComposerAttachMenu,
+    ComposerBox,
+    ComposerHeader,
+    ComposerInput,
+    ComposerStatus,
+  } from '@mastra/playground-ui/components/Composer';
+  import { ModelPicker } from '@mastra/playground-ui/domains/llm';
+
+  <>
+    <ComposerStatus>2 queued</ComposerStatus>
+    <Composer onSubmit={send}>
+      <ComposerHeader placement="overlay" open={reconnecting}>
+        Reconnecting…
+      </ComposerHeader>
+      <ComposerBox>
+        <ComposerInput placeholder="Message the agent" />
+        <ComposerActions>
+          <ComposerActionsStart>
+            <ComposerAttachMenu onFiles={addFiles} accept="image/*" />
+          </ComposerActionsStart>
+          <ComposerActionsEnd>
+            <ModelPicker
+              providers={[{ id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5', releaseDate: '2025-08-07' }] }]}
+              value={{ provider: 'openai', model: 'gpt-5' }}
+              defaultModel={{ provider: 'openai', model: 'gpt-5' }}
+              reset={override ? { label: 'Reset to the default', onClick: clearOverride } : undefined}
+              onValueChange={({ provider, model }) => setModel(provider, model)}
+            />
+            {sendButton}
+          </ComposerActionsEnd>
+        </ComposerActions>
+      </ComposerBox>
+    </Composer>
+  </>;
+  ```
+
+- Redesigned `ThinkingLevelRamp` and made the thinking level controls keep their size while the level loads or can't be picked, so a model picker that holds them no longer jumps. ([#29845](https://github.com/mastra-ai/mastra/pull/29845))
+
+  - `ThinkingLevelRamp` is now a row of brain icons that fill up with each level. A raised pill sits on the picked level and shows its name (amber for costly levels). Click a level to pick it, or drag across the row and the level is saved once you let go. It stays a slider for keyboards and screen readers.
+  - `ThinkingLevelRamp` accepts `value={undefined}` to show a disabled row with no pill. Pass `loading` to pulse it while the level loads, `unavailableReason` to say why no level can be picked, and `reset` for a text button that returns to an inherited level.
+  - Removed `ThinkingLevelSlider`. Use `ThinkingLevelRamp` for an inline control, or `ThinkingLevelPicker` for a compact button that opens the ramp. `ariaLabel` becomes `label`, and `disabled` becomes `value={undefined}` or `unavailableReason`.
+
+  ```tsx
+  // Before
+  <ThinkingLevelSlider options={options} value={level} ariaLabel="Thinking" onChange={setLevel} />
+
+  // After
+  <ThinkingLevelRamp options={options} value={level} label="Thinking" onChange={setLevel} />
+  ```
+
+  ```tsx
+  <ThinkingLevelRamp options={options} value={undefined} label="Thinking" loading onChange={setLevel} />
+
+  <ThinkingLevelRamp
+    options={options}
+    value={level}
+    label="Thinking"
+    reset={{ label: 'Use default', onClick: useDefault }}
+    onChange={setLevel}
+  />
+  ```
+
+- Added in-place renaming for dashboard widget titles. Pass `onTitleChange` to `StatelessWidget` (or `ChartCard`) and plain titles become editable: hover or focus shows a dashed outline, Enter or clicking away saves the trimmed title, and Escape cancels. Titles with a view menu or an expand link stay read-only. Saving the new title is up to you. ([#29751](https://github.com/mastra-ai/mastra/pull/29751))
+
+  ```tsx
+  <StatelessWidget {...widgetProps} onTitleChange={title => saveWidget({ ...widget, title })} />
+  ```
+
+- Changed empty charts to look the same everywhere: the chart keeps its dates but drops its lines and y-axis, under dashed rulers and "No data in this range". Legends stay hidden while a chart loads or has nothing to show, and totals show 0 instead of "—" when the range is empty. ([#29740](https://github.com/mastra-ai/mastra/pull/29740))
+
+  `ChartArea`'s `emptyMessage` is now only for a reason other than an empty range, such as a preview that can't run yet; leave it out for an empty range. The `emptyMessage` option of `timeseries` and `scores` dashboard widgets is deprecated: saved definitions still parse, but every empty chart shows "No data in this range". Table widgets keep their `emptyMessage`.
+
+  ```tsx
+  // Before
+  <ChartArea isEmpty={runs === 0} emptyMessage="No agent runs in this range.">
+    <MetricsLineChart {...chart} />
+  </ChartArea>
+
+  // After
+  <ChartArea isEmpty={runs === 0}>
+    <MetricsLineChart {...chart} />
+  </ChartArea>
+  ```
+
+### Patch Changes
+
+- Thinned the Metrics, Traces, Logs, Tools, Prompts, Experiments, Datasets, Scorers, Workspaces, Settings and Processor icons to the same line weight as every other icon, so they no longer look heavier than the icons beside them. They keep their overall look; Settings and Processor are now outlines instead of solid shapes. The Agent, Workflow and MCP Server icons are unchanged. ([#28868](https://github.com/mastra-ai/mastra/pull/28868))
+
+- Fixed the KPI row on dashboards being narrower than the cards around it when it can be moved, pinned, or turned into an alert. Its move, alert, and pin buttons now float over the top edge of the row instead of sitting beside the figures, so the row lines up with the rest of the dashboard. Like on chart cards, the buttons stay visible while the dashboard is being rearranged or the row is pinned, and otherwise show on hover or keyboard focus. ([#29753](https://github.com/mastra-ai/mastra/pull/29753))
+
+- Fixed filter rows on narrow screens. When the filters and the controls on the right no longer fit on one line, the controls now move to their own line below, and the filter input fills the rest of the first line instead of dropping under the time range. The filter input also shrinks further before wrapping and grows up to 320px on wide screens. ([#29786](https://github.com/mastra-ai/mastra/pull/29786))
+
+- Long Markdown lists now stay fast while a reply streams. `MarkdownRenderer` re-renders only the list item still being written instead of re-parsing the whole list on every chunk. Once the reply finishes, the list renders exactly as before. While it streams, a bold or italic marker the stream left open now closes inside the item being written, instead of spilling the next marker into it or showing as stray text below the list. ([#29596](https://github.com/mastra-ai/mastra/pull/29596))
+
+- Improved resize performance on pages with many metrics charts. Charts that are scrolled out of view are no longer redrawn when their container resizes; they redraw once they scroll back into view, so opening a side panel no longer freezes the page. ([#29726](https://github.com/mastra-ai/mastra/pull/29726))
+
+- Updated dependencies [[`58a66b0`](https://github.com/mastra-ai/mastra/commit/58a66b01d9b08e7b59c27fc3ab68eb90be13c0ed), [`ac2a640`](https://github.com/mastra-ai/mastra/commit/ac2a6401a09e2177555369cff2f7ad15f2cc7286), [`94b1641`](https://github.com/mastra-ai/mastra/commit/94b1641919dd90455131b16cd0572ce28008781b), [`8279c30`](https://github.com/mastra-ai/mastra/commit/8279c3073737dd1c228b5df15416ca4ce7e0c00c), [`224d519`](https://github.com/mastra-ai/mastra/commit/224d51972ac525ef866f232d09d4a911ef4b94bb), [`791cf60`](https://github.com/mastra-ai/mastra/commit/791cf606e91badea097b883949dc717689caa49d), [`bc9d8d4`](https://github.com/mastra-ai/mastra/commit/bc9d8d482cec626ef2107f1cbd5a05febceaa491), [`8a10dfe`](https://github.com/mastra-ai/mastra/commit/8a10dfe648610a6687d1e4ecc10a0a81e3d80c4c), [`d77893a`](https://github.com/mastra-ai/mastra/commit/d77893aed38eefe2dbac21e9fffd872137ee6b92), [`c9140d2`](https://github.com/mastra-ai/mastra/commit/c9140d2d4d16dfd674f163cd0a83e28593969c04), [`791cf60`](https://github.com/mastra-ai/mastra/commit/791cf606e91badea097b883949dc717689caa49d), [`b31cbe2`](https://github.com/mastra-ai/mastra/commit/b31cbe2888f890383629d20c853e21f870dee5a6), [`bfedbfe`](https://github.com/mastra-ai/mastra/commit/bfedbfe5a8e5721cba782efb4652be84e9fecc04), [`c9140d2`](https://github.com/mastra-ai/mastra/commit/c9140d2d4d16dfd674f163cd0a83e28593969c04), [`a836d09`](https://github.com/mastra-ai/mastra/commit/a836d09a43c3c471b5bfced711731355bf26db26), [`4854e36`](https://github.com/mastra-ai/mastra/commit/4854e3641931c984a5b3941371a4f0fa58eafd0e), [`7358ad7`](https://github.com/mastra-ai/mastra/commit/7358ad73a381765572858d520f8170ab59e88514), [`7601d91`](https://github.com/mastra-ai/mastra/commit/7601d91220294b5ef2f489a8606543b0cbccf26f), [`b93d804`](https://github.com/mastra-ai/mastra/commit/b93d804a7a406d834389e686687b06d22ea2e4f1), [`ed1cecb`](https://github.com/mastra-ai/mastra/commit/ed1cecba5c26a73600640f74e9a1c9d322271b23), [`4cd4c46`](https://github.com/mastra-ai/mastra/commit/4cd4c46e546d44c556fce4d731cac03cad4f88c4), [`9e5b108`](https://github.com/mastra-ai/mastra/commit/9e5b1082cbe2454c377b3328cd8a0085e7452d1a), [`b31cbe2`](https://github.com/mastra-ai/mastra/commit/b31cbe2888f890383629d20c853e21f870dee5a6), [`28ddc16`](https://github.com/mastra-ai/mastra/commit/28ddc161a441fdc3ecbdcc1168dee773f1f25243), [`0f496bd`](https://github.com/mastra-ai/mastra/commit/0f496bd3c1cc7f07d2e4ecb3005d480406b3d342), [`de005a4`](https://github.com/mastra-ai/mastra/commit/de005a43d8703d36c5dd25d7ddd1f618ea98bf55)]:
+  - @mastra/core@1.83.0-alpha.3
+  - @mastra/client-js@1.60.0-alpha.3
+  - @mastra/memory@1.41.1-alpha.1
+  - @mastra/react@1.15.0-alpha.3
+  - @mastra/ai-sdk@1.11.3
+
 ## 69.0.0-alpha.3
 
 ### Patch Changes

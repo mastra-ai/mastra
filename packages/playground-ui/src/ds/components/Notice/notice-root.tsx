@@ -1,18 +1,23 @@
-import { FileTextIcon, InfoIcon, LightbulbIcon, OctagonAlertIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 import { Children } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
 import { Button } from '../Button/Button';
 import './notice.css';
+import { IconCircleInfo } from '@/ds/icons/central/IconCircleInfo';
+import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { IconExclamationCircle } from '@/ds/icons/central/IconExclamationCircle';
+import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
+import { IconFileText } from '@/ds/icons/central/IconFileText';
+import { IconLightBulbSimple } from '@/ds/icons/central/IconLightBulbSimple';
 import { cn } from '@/lib/utils';
 
 export type NoticeVariant = 'warning' | 'destructive' | 'success' | 'info' | 'note';
 
 const variantConfig: Record<NoticeVariant, { icon: ReactNode; iconClass: string }> = {
-  success: { icon: <LightbulbIcon />, iconClass: 'text-success-indicator' },
-  destructive: { icon: <OctagonAlertIcon />, iconClass: 'text-destructive-indicator' },
-  warning: { icon: <TriangleAlertIcon />, iconClass: 'text-warning-foreground' },
-  info: { icon: <InfoIcon />, iconClass: 'text-info-indicator' },
-  note: { icon: <FileTextIcon />, iconClass: 'text-muted-foreground' },
+  success: { icon: <IconLightBulbSimple />, iconClass: 'text-success-indicator' },
+  destructive: { icon: <IconExclamationCircle />, iconClass: 'text-destructive-indicator' },
+  warning: { icon: <IconExclamationTriangle />, iconClass: 'text-warning-foreground' },
+  info: { icon: <IconCircleInfo />, iconClass: 'text-info-indicator' },
+  note: { icon: <IconFileText />, iconClass: 'text-muted-foreground' },
 };
 
 function hasContent(content: ReactNode) {
@@ -26,6 +31,10 @@ export interface NoticeRootProps extends Omit<ComponentProps<'div'>, 'title'> {
   action?: ReactNode;
   actionPlacement?: 'below' | 'end';
   onDismiss?: () => void;
+  /** Floats over the page beside other floating controls (a canvas toolbar's pills): the plain card fill and the
+   * overlay shadow, so it reads as one layer with them. Its tone stays in the icon and the ink. By default it sits
+   * in the flow, its fill tinted with its tone. */
+  floating?: boolean;
 }
 
 export function NoticeRoot({
@@ -35,6 +44,7 @@ export function NoticeRoot({
   action,
   actionPlacement = 'below',
   onDismiss,
+  floating = false,
   children,
   className,
   ...props
@@ -50,7 +60,13 @@ export function NoticeRoot({
       data-slot="notice"
       data-tone={variant}
       data-action-placement={actionPlacement}
-      className={cn('relative grid min-w-0 gap-x-3 rounded-lg p-3 text-body-sm', onDismiss && 'pe-11', className)}
+      className={cn(
+        'relative grid min-w-0 gap-x-3 rounded-lg p-3 text-body-sm',
+        // Room for the dismiss button: its 8px end offset, its width and 8px before the text.
+        onDismiss && 'pe-[calc(var(--spacing-control-sm)+--spacing(4))]',
+        floating && 'bg-card shadow-overlay',
+        className,
+      )}
     >
       {(hasTitle || hasMessage || hasAction) && (
         <span
@@ -81,7 +97,7 @@ export function NoticeRoot({
           tooltip="Dismiss notice"
           onClick={onDismiss}
         >
-          <XIcon />
+          <IconCrossMedium />
         </Button>
       )}
     </div>

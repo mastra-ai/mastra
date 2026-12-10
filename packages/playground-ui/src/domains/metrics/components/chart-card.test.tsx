@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ChartCard } from './chart-card';
+import { ChartCard, ChartCardSkeleton, ChartCardTotalSkeleton } from './chart-card';
 
 const views = [
   { value: 'model', label: 'By model' },
@@ -25,11 +25,29 @@ describe('ChartCard', () => {
 
     it('swaps the total for a skeleton while loading', () => {
       render(
-        <ChartCard variant="compact" title="Tokens" total="992K" isLoading>
+        <ChartCardSkeleton variant="compact" title="Tokens">
+          <div />
+        </ChartCardSkeleton>,
+      );
+      expect(screen.getByRole('heading', { name: 'Tokens' })).toBeTruthy();
+      expect(screen.queryByText('992K')).toBeNull();
+    });
+
+    it('keeps the card, its title included, when a skeleton holds the total and the total then lands', () => {
+      const { rerender } = render(
+        <ChartCard variant="compact" title="Tokens" total={<ChartCardTotalSkeleton />}>
           <div />
         </ChartCard>,
       );
+      const heading = screen.getByRole('heading', { name: 'Tokens' });
       expect(screen.queryByText('992K')).toBeNull();
+      rerender(
+        <ChartCard variant="compact" title="Tokens" total="992K">
+          <div />
+        </ChartCard>,
+      );
+      expect(screen.getByText('992K')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Tokens' })).toBe(heading);
     });
   });
 
@@ -72,6 +90,29 @@ describe('ChartCard', () => {
       expect(topBar?.firstElementChild?.contains(trigger)).toBe(true);
       expect(topBar?.lastElementChild?.textContent).toBe('$12');
     });
+
+    it("leaves the card's actions clickable while the menu is open", async () => {
+      const onPin = vi.fn();
+      render(
+        <ChartCard
+          title="Spend by model"
+          titleMenu={{ value: 'model', onValueChange: vi.fn(), options: views }}
+          actions={
+            <button type="button" onClick={onPin}>
+              Pin
+            </button>
+          }
+        >
+          <div />
+        </ChartCard>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Spend by model' }));
+      await screen.findByRole('menuitemradio', { name: 'By provider' });
+      // A modal menu draws a full-screen backdrop that swallows clicks meant for the card's actions.
+      expect(document.querySelector('[role="presentation"][data-base-ui-inert]')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Pin' }));
+      expect(onPin).toHaveBeenCalledOnce();
+    });
   });
 
   it('adds no legend row to a card that passes no toolbar', () => {
@@ -109,9 +150,9 @@ describe('ChartCard', () => {
 
     it('swaps the total for a skeleton while loading, without the change', () => {
       render(
-        <ChartCard variant="hero" title="Spend sum" total="$138.92" change="+71.4%" isLoading>
+        <ChartCardSkeleton variant="hero" title="Spend sum">
           <div />
-        </ChartCard>,
+        </ChartCardSkeleton>,
       );
       expect(screen.queryByText('$138.92')).toBeNull();
       expect(screen.queryByText('+71.4% vs previous')).toBeNull();

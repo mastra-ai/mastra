@@ -1,15 +1,19 @@
-import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
-import { cardRuleGroupSchema, evaluateRuleGroup } from '../rules/rule-group.js';
-import type { RuleFacts, RuleGroup } from '../rules/rule-group.js';
 import {
+  cardRuleGroupSchema,
+  FACTORY_PHASE_TOOLS,
+  evaluateRuleGroup,
   FACTORY_GITHUB_EVENTS,
-  FACTORY_RULE_SOURCES,
   FACTORY_GITLAB_EVENTS,
   FACTORY_INCIDENTIO_EVENTS,
   FACTORY_JIRA_EVENTS,
   FACTORY_LINEAR_EVENTS,
-} from '../rules/types.js';
+  IDENTIFIER_RE,
+  phaseModelSchema,
+} from '@internal/factory-contract';
 import type {
+  FactoryPhaseTool,
+  PhaseModel,
+  BoardPhaseKind,
   FactoryGithubEventName,
   FactoryGithubRuleContext,
   FactoryGitLabEventName,
@@ -21,23 +25,21 @@ import type {
   FactoryLinearEventName,
   FactoryLinearRuleContext,
   FactoryRuleHandler,
-  FactoryRuleSource,
-  FactoryStageRuleContext,
   FactoryToolResultRuleContext,
-} from '../rules/types.js';
+  RuleFacts,
+  RuleGroup,
+} from '@internal/factory-contract';
+import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import {
-  IDENTIFIER_RE,
+  isAgentId,
   isBoardIdentifier,
+  isMiscasedCodeAgentId,
   MAX_ROLE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
   MAX_TOOL_NAME_LENGTH,
   SKILL_NAME_RE,
 } from '../rules/validation.js';
-import { addInstructions, startSkill } from './phase-runner.js';
 import type { BoardTransitionPolicy } from './transition-policy.js';
-
-type BoardPhaseHandlers = Partial<Record<FactoryRuleSource, FactoryRuleHandler<FactoryStageRuleContext>>>;
-type ReadonlyBoardPhaseHandlers = Readonly<BoardPhaseHandlers>;
 
 /** Runs when an agent seated on this board completes the named tool. */
 export type BoardToolResultRuleHandler = FactoryRuleHandler<FactoryToolResultRuleContext>;
@@ -54,8 +56,8 @@ type BoardEventHandlerMap<EventName extends string, Context> = Readonly<
 
 /**
  * How cards on this board react to integration events, keyed by integration then event.
- * Consulted for events bound to a card on this board, after any handler the deployment set
- * explicitly on the integration and before the integration default.
+ * Consulted for events bound to a card on this board, ahead of the integration default: a
+ * decision wins, `null` switches the default off, and no decision leaves the default in force.
  */
 export interface BoardEventRules {
   readonly github?: BoardEventHandlerMap<FactoryGithubEventName, FactoryGithubRuleContext>;
@@ -74,42 +76,38 @@ const BOARD_EVENT_NAMES: Readonly<Record<BoardEventIntegration, readonly string[
   incidentio: FACTORY_INCIDENTIO_EVENTS,
 };
 
-type ReadonlyFactoryBoardRules = Readonly<
-  Record<
-    string,
-    Readonly<
-      Partial<
-        Record<
-          FactoryRuleSource,
-          Readonly<{
-            onEnter?: FactoryRuleHandler<FactoryStageRuleContext>;
-            onExit?: FactoryRuleHandler<FactoryStageRuleContext>;
-          }>
-        >
-      >
-    >
-  >
->;
-
-/**
- * What a phase means to the runtime.
- * - `resting`: nobody is seated; a card waits for a person or an event.
- * - `working`: an agent in the phase's context carries the card; a person's move in arms autonomy.
- * - `terminal`: the card is finished; sessions stop and held resources are released.
- */
-export type BoardPhaseKind = 'resting' | 'working' | 'terminal';
-
-/** The agent Factory runs every phase with. */
+/** The agent Factory runs itself, and the one a phase runs on unless it names another. */
 export const FACTORY_AGENT_ID = CODE_AGENT_ID;
 
 /** The session context a working phase runs in when it names none. */
 export const DEFAULT_PHASE_CONTEXT = 'work';
+/**
+ * Seat review runs sit in. Review skills load only in it, it is the only seat granted the verdict
+ * tool, and its sessions check out code the author wrote, so they never trust that checkout's
+ * instruction files. A runner context, not a phase key: any board's phases may run in it.
+ */
+export const REVIEW_CONTEXT = 'review';
 
 /** Who runs a working phase, and with what. */
 export interface BoardPhaseRunner {
-  /** Must be `code-agent`, the agent Factory runs; omitted means that agent. */
+  /**
+   * The agent that runs the phase; omitted means `code-agent`, the only agent Factory runs.
+   * Another agent is for a host that serves boards on Factory storage and runs the cards itself:
+   * `MastraFactory` refuses a board that names one, since it would never run that phase.
+   */
   readonly agentId?: string;
-  /** Skill started when a card enters the phase from a source with no `onEnter` handler. */
+  /**
+   * What the code agent runs the phase on: one of the packs the project's work-item runs use, by
+   * its id (`{ kind: 'pack', packId }`), or a single model with its thinking level
+   * (`{ kind: 'model', modelId, thinkingLevel }`). A pack is a reference: its models stay in the
+   * set. Omitted, or naming a pack that left the set, means the set's default pack. Ignored on a
+   * phase another agent runs. A pack or a model a person picked for the session wins.
+   */
+  readonly model?: PhaseModel;
+  /**
+   * Skill started when a card enters the phase. Without one, entering a `code-agent` phase starts
+   * no run, and another agent's phase is prompted with the card and the runner's instructions.
+   */
   readonly skill?: string;
   /**
    * The session the phase runs in. Phases naming the same context share one session per card;
@@ -118,11 +116,39 @@ export interface BoardPhaseRunner {
   readonly context?: string;
   /** Appended to every run the phase starts. */
   readonly instructions?: string;
+  /**
+   * Pursue the phase's work as a goal: the run's thread holds `objective` and the agent's goal
+   * judge keeps it working until the objective is met. The judge sees only this text and the
+   * latest messages, so it must say when the work is done.
+   */
+  readonly goal?: BoardPhaseGoal;
+}
+
+/** The objective a phase's runs pursue, judged in-loop until met. */
+export interface BoardPhaseGoal {
+  readonly objective: string;
+  /** Judged turns before the goal pauses for a person; defaults to the agent's setting. */
+  readonly maxRuns?: number;
 }
 
 /**
- * The tool whose successful call ends a working phase. The agent then moves the card itself with
- * `factory_transition_work_item`, to one of the phase's `nextPhases`.
+ * A verdict the session working a phase can report on it, and the phase that verdict sends the
+ * card to. The session reports it with `factory_report_outcome`; Factory moves the card once the
+ * session's run ends.
+ */
+export interface BoardPhaseOutcome<PhaseId extends string = string> {
+  /** What the session reports, e.g. `advance`. */
+  readonly key: string;
+  /** What the outcome means, shown to the session and to people, e.g. "Plan approved". */
+  readonly label: string;
+  /** One of the phase's `nextPhases`. */
+  readonly to: PhaseId;
+}
+
+/**
+ * The tool whose call ends a working phase. A call naming one of the phase's outcomes reports it;
+ * otherwise an approved call reports `approved` and a refused one `refused`. A call that throws
+ * reports nothing. Factory moves the card once the run ends.
  */
 export interface BoardPhaseExitTool {
   readonly id: string;
@@ -133,6 +159,18 @@ export interface BoardPhaseExitTool {
   readonly autoApprove?: boolean;
   /** With `autoApprove`, only cards this matches are approved without a person. */
   readonly autoApproveWhen?: RuleGroup;
+  /**
+   * The outcome the phase reports when the tool's call is approved: it ran and did not refuse.
+   * Without one, the call reports the outcome it names (`exitOutcome`), or an approval reports
+   * nothing and the session reports the outcome with `factory_report_outcome`.
+   */
+  readonly approved?: string;
+  /**
+   * The outcome the phase reports when the call is refused, by the person or rule answering it or
+   * by the tool returning `exitRefused`. Without one, a refusal keeps the card in the phase and the
+   * agent goes on.
+   */
+  readonly refused?: string;
 }
 
 type BoardPhaseBase<PhaseId extends string> = {
@@ -144,22 +182,34 @@ type BoardPhaseBase<PhaseId extends string> = {
   readonly nextPhases?: readonly PhaseId[];
   /** @deprecated List the phase in `nextPhases`. */
   readonly next?: PhaseId;
-  /** Named moves rules can choose by outcome; each target is also an allowed next phase. */
-  readonly outcomes?: Readonly<Record<string, PhaseId>>;
-  readonly onEnter?: ReadonlyBoardPhaseHandlers;
-  readonly onExit?: ReadonlyBoardPhaseHandlers;
+  /**
+   * On a working phase, the outcomes its session may report, each going to one of `nextPhases`.
+   * Without them the session may report one outcome per next phase, keyed by that phase.
+   *
+   * The deprecated map form (`{ approve: 'done' }`), on any phase, only adds its targets to `nextPhases`.
+   */
+  readonly outcomes?: readonly BoardPhaseOutcome[] | Readonly<Record<string, string>>;
+  /** @deprecated Ignored; a phase starts its run from `runner.skill`. */
+  readonly onEnter?: Readonly<Record<string, unknown>>;
+  /** @deprecated Ignored; a phase starts its run from `runner.skill`. */
+  readonly onExit?: Readonly<Record<string, unknown>>;
 };
 
 type WorkingPhaseFields = {
   readonly runner?: BoardPhaseRunner;
   /** @deprecated Use `runner.context`. */
   readonly role?: string;
-  /** Runs start without anyone approving them, even with the project's auto-run off. */
+  /** Runs start without anyone approving them. The board, not a project setting, decides this. */
   readonly autoStart?: boolean;
   /** With `autoStart`, only cards this matches start on their own. */
   readonly autoStartWhen?: RuleGroup;
   /** A bare tool name is shorthand for `{ id }`, with nothing approved on a person's behalf. */
   readonly exitTool?: string | BoardPhaseExitTool;
+  /**
+   * Restricted tools ({@link FACTORY_PHASE_TOOLS}) a session may call while the card is in this
+   * phase. A session working a card in a phase that does not grant one is refused it.
+   */
+  readonly tools?: readonly FactoryPhaseTool[];
 };
 
 type NonWorkingPhaseFields = {
@@ -168,6 +218,7 @@ type NonWorkingPhaseFields = {
   readonly autoStart?: never;
   readonly autoStartWhen?: never;
   readonly exitTool?: never;
+  readonly tools?: never;
 };
 
 /** A phase as a board declares it. */
@@ -181,13 +232,10 @@ type ResolvedPhaseBase<PhaseId extends string> = {
   /** @deprecated Use `name`; kept equal to it for code written against older Factory versions. */
   readonly title: string;
   readonly description?: string;
-  /** Every phase a card may move to from here, including outcome targets. */
+  /** Every phase a card may move to from here. */
   readonly nextPhases: readonly PhaseId[];
   /** @deprecated Use `nextPhases`; set when the phase declared `next`. */
   readonly next?: PhaseId;
-  readonly outcomes?: Readonly<Record<string, PhaseId>>;
-  readonly onEnter?: ReadonlyBoardPhaseHandlers;
-  readonly onExit?: ReadonlyBoardPhaseHandlers;
 };
 
 /**
@@ -203,7 +251,17 @@ export type BoardPhase<PhaseId extends string> =
       readonly role: string;
       readonly autoStart?: boolean;
       readonly autoStartWhen?: RuleGroup;
-      readonly exitTool?: Readonly<{ id: string; autoApprove: boolean; autoApproveWhen?: RuleGroup }>;
+      readonly exitTool?: Readonly<{
+        id: string;
+        autoApprove: boolean;
+        autoApproveWhen?: RuleGroup;
+        /** Unset when no outcome follows from the phase: the session reports one after approval. */
+        approved?: string;
+        refused?: string;
+      }>;
+      readonly tools?: readonly FactoryPhaseTool[];
+      /** The outcomes the phase declares; {@link phaseOutcomes} gives the defaults when unset. */
+      readonly outcomes?: readonly BoardPhaseOutcome[];
     })
   | (ResolvedPhaseBase<PhaseId> & { readonly kind: 'terminal' });
 
@@ -211,15 +269,10 @@ type ResolvedRunner = Extract<BoardPhase<string>, { kind: 'working' }>['runner']
 type ResolvedExitTool = Extract<BoardPhase<string>, { kind: 'working' }>['exitTool'];
 
 export interface BoardTransition<PhaseId extends string> {
-  readonly outcome: string | null;
+  /** Always null: boards no longer name their moves. */
+  readonly outcome: null;
   readonly to: PhaseId;
 }
-
-/**
- * Terminal phases a card moves to when its tracked source (issue or follow-up) closes.
- * `completed` is used when the source was completed, `canceled` when it was canceled or not planned.
- */
-export type BoardSourceClosed<PhaseId extends string> = Readonly<{ completed: PhaseId; canceled: PhaseId }>;
 
 export interface BoardDefinition<BoardId extends string, PhaseId extends string> {
   readonly id: BoardId;
@@ -230,24 +283,21 @@ export interface BoardDefinition<BoardId extends string, PhaseId extends string>
   readonly initialPhase: PhaseId;
   readonly phases: Readonly<Record<PhaseId, BoardPhase<PhaseId>>>;
   readonly transitions: Readonly<Record<PhaseId, readonly BoardTransition<PhaseId>[]>>;
-  readonly rules: ReadonlyFactoryBoardRules;
   /** Tool-result rules keyed by tool name; empty when the board declares none. */
   readonly tools: BoardToolRules;
   /** Integration event handlers for cards on this board; empty when the board declares none. */
   readonly events: BoardEventRules;
   /** @deprecated Express the flow with each phase's `nextPhases` and `exitTool`; still enforced when set. */
   readonly transitionPolicy?: BoardTransitionPolicy;
-  /** Where source-closed rules move a card; absent when the board opts out of auto-closing. */
-  readonly sourceClosed?: BoardSourceClosed<PhaseId>;
   allowsTransition(from: PhaseId, to: PhaseId): boolean;
   /** Declared kind of a phase, or undefined when the board has no such phase. */
   phaseKind(phase: string): BoardPhaseKind | undefined;
   isWorking(phase: string): boolean;
   isTerminal(phase: string): boolean;
   /** Session context of a working phase; undefined for resting/terminal/unknown phases. */
-  roleForPhase(phase: string): string | undefined;
-  /** First working phase, in declaration order, running in `role`'s context. */
-  phaseForRole(role: string): PhaseId | undefined;
+  contextForPhase(phase: string): string | undefined;
+  /** First working phase, in declaration order, whose runner runs in `context`. */
+  phaseForContext(context: string): PhaseId | undefined;
   /**
    * Whether the phase's runs start without anyone approving them, for a card with these facts
    * (`cardRuleFacts`). A phase with a start condition never starts on its own without facts.
@@ -267,7 +317,6 @@ type BoardConfig<BoardId extends string, Phases extends Record<string, BoardPhas
   events?: BoardEventRules;
   /** @deprecated Express the flow with each phase's `nextPhases` and `exitTool`; still enforced when set. */
   transitionPolicy?: BoardTransitionPolicy;
-  sourceClosed?: { completed: keyof Phases & string; canceled: keyof Phases & string };
 };
 
 export class BoardDefinitionError extends Error {
@@ -285,10 +334,27 @@ function validateBoardIdentifier(value: unknown, label: string): void {
 const MAX_NAME_LENGTH = 128;
 const MAX_DESCRIPTION_LENGTH = 2_000;
 const MAX_INSTRUCTIONS_LENGTH = 1_000;
-const RUNNER_KEYS: ReadonlySet<string> = new Set(['agentId', 'skill', 'context', 'instructions']);
-const EXIT_TOOL_KEYS: ReadonlySet<string> = new Set(['id', 'autoApprove', 'autoApproveWhen']);
-const WORKING_ONLY_FIELDS = ['runner', 'autoStart', 'autoStartWhen', 'exitTool'] as const;
-const MOVE_TOOL = 'factory_transition_work_item';
+const MAX_GOAL_OBJECTIVE_LENGTH = 2_000;
+const MAX_GOAL_RUNS = 50;
+const RUNNER_KEYS: ReadonlySet<string> = new Set(['agentId', 'model', 'skill', 'context', 'instructions', 'goal']);
+const GOAL_KEYS: ReadonlySet<string> = new Set(['objective', 'maxRuns']);
+const EXIT_TOOL_KEYS: ReadonlySet<string> = new Set(['id', 'autoApprove', 'autoApproveWhen', 'approved', 'refused']);
+const WORKING_ONLY_FIELDS = ['runner', 'autoStart', 'autoStartWhen', 'exitTool', 'tools'] as const;
+const MOVE_TOOLS = ['factory_transition_work_item', 'factory_report_outcome'];
+
+function resolvePhaseTools(label: string, value: unknown): readonly FactoryPhaseTool[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new BoardDefinitionError(`${label} tools must be a list of tool names.`);
+  for (const tool of value) {
+    if (!(FACTORY_PHASE_TOOLS as readonly unknown[]).includes(tool)) {
+      throw new BoardDefinitionError(
+        `${label} tools: ${String(tool)} is not a tool a phase grants; it grants ${FACTORY_PHASE_TOOLS.join(', ')}.`,
+      );
+    }
+  }
+  const tools = [...new Set(value as FactoryPhaseTool[])];
+  return tools.length ? Object.freeze(tools) : undefined;
+}
 
 /** `name`, falling back to the deprecated `title`; both may be set only to the same text. */
 function resolveName(name: unknown, title: unknown, label: string): string {
@@ -326,7 +392,9 @@ function isContext(value: unknown): value is string {
 function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): ResolvedRunner {
   const runner: unknown = phase.runner ?? {};
   if (!isPlainObject(runner) || Object.keys(runner).some(key => !RUNNER_KEYS.has(key))) {
-    throw new BoardDefinitionError(`Phase "${phaseId}" runner may only set agentId, skill, context and instructions.`);
+    throw new BoardDefinitionError(
+      `Phase "${phaseId}" runner may only set agentId, model, skill, context, instructions and goal.`,
+    );
   }
   const role: unknown = phase.role;
   if (role !== undefined && runner.context !== undefined && role !== runner.context) {
@@ -334,12 +402,23 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
   }
   const context = runner.context ?? role ?? DEFAULT_PHASE_CONTEXT;
   if (!isContext(context)) throw new BoardDefinitionError(`Working phase "${phaseId}" must declare a valid context.`);
+  // Only the id's shape is checked here: which agents exist is the host's to say, per write.
   const agentId = runner.agentId ?? FACTORY_AGENT_ID;
-  if (agentId !== FACTORY_AGENT_ID) {
+  if (!isAgentId(agentId)) {
     throw new BoardDefinitionError(
-      `Phase "${phaseId}" names unknown agent "${String(agentId)}"; Factory runs "${FACTORY_AGENT_ID}".`,
+      isMiscasedCodeAgentId(agentId)
+        ? `Phase "${phaseId}" runner.agentId must be "${FACTORY_AGENT_ID}" in lower case.`
+        : `Phase "${phaseId}" runner.agentId must be an agent id.`,
     );
   }
+  // Only the shape is checked here too: which packs exist changes without the board changing.
+  const parsedModel = runner.model === undefined ? undefined : phaseModelSchema.safeParse(runner.model);
+  if (parsedModel && !parsedModel.success) {
+    throw new BoardDefinitionError(
+      `Phase "${phaseId}" runner.model must be { kind: 'pack', packId } or { kind: 'model', modelId: 'provider/model', thinkingLevel }.`,
+    );
+  }
+  const model = parsedModel?.data;
   const skill = runner.skill;
   if (
     skill !== undefined &&
@@ -352,30 +431,64 @@ function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): Re
     `Phase "${phaseId}" runner.instructions`,
     MAX_INSTRUCTIONS_LENGTH,
   );
+  const goal = resolveGoal(phaseId, runner.goal);
+  if (goal !== undefined && skill === undefined && agentId === FACTORY_AGENT_ID) {
+    throw new BoardDefinitionError(
+      `Phase "${phaseId}" runner.goal needs runner.skill: the skill's run pursues the goal.`,
+    );
+  }
   return Object.freeze({
     agentId,
     context,
+    ...(model !== undefined ? { model: Object.freeze(model) } : {}),
     ...(skill !== undefined ? { skill } : {}),
     ...(instructions !== undefined ? { instructions } : {}),
+    ...(goal !== undefined ? { goal } : {}),
   });
 }
 
-function resolveExitTool(phaseId: string, value: unknown): ResolvedExitTool {
+function resolveGoal(phaseId: string, value: unknown): BoardPhaseGoal | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value) || Object.keys(value).some(key => !GOAL_KEYS.has(key))) {
+    throw new BoardDefinitionError(`Phase "${phaseId}" runner.goal may only set objective and maxRuns.`);
+  }
+  const objective = optionalText(
+    value.objective,
+    `Phase "${phaseId}" runner.goal.objective`,
+    MAX_GOAL_OBJECTIVE_LENGTH,
+  );
+  if (objective === undefined) {
+    throw new BoardDefinitionError(`Phase "${phaseId}" runner.goal must state an objective.`);
+  }
+  const maxRuns = value.maxRuns;
+  if (
+    maxRuns !== undefined &&
+    (typeof maxRuns !== 'number' || !Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > MAX_GOAL_RUNS)
+  ) {
+    throw new BoardDefinitionError(
+      `Phase "${phaseId}" runner.goal.maxRuns must be a whole number from 1 to ${MAX_GOAL_RUNS}.`,
+    );
+  }
+  return Object.freeze({ objective, ...(maxRuns !== undefined ? { maxRuns } : {}) });
+}
+
+function resolveExitTool(
+  phaseId: string,
+  value: unknown,
+): (Omit<NonNullable<ResolvedExitTool>, 'approved'> & { approved?: string }) | undefined {
   if (value === undefined) return undefined;
   const declared = typeof value === 'string' ? { id: value } : value;
   if (!isPlainObject(declared) || Object.keys(declared).some(key => !EXIT_TOOL_KEYS.has(key))) {
     throw new BoardDefinitionError(
-      `Phase "${phaseId}" exitTool must be a tool name or { id, autoApprove, autoApproveWhen }.`,
+      `Phase "${phaseId}" exitTool must be a tool name or { id, autoApprove, autoApproveWhen, approved, refused }.`,
     );
   }
   const { id, autoApprove = false } = declared;
   if (typeof id !== 'string' || id.length === 0 || id.length > MAX_TOOL_NAME_LENGTH || !IDENTIFIER_RE.test(id)) {
     throw new BoardDefinitionError(`Phase "${phaseId}" exitTool has an invalid tool name.`);
   }
-  if (id === MOVE_TOOL) {
-    throw new BoardDefinitionError(
-      `Phase "${phaseId}" cannot end with ${MOVE_TOOL}: that tool already moves the card.`,
-    );
+  if (MOVE_TOOLS.includes(id)) {
+    throw new BoardDefinitionError(`Phase "${phaseId}" cannot end with ${id}: that tool already ends the phase.`);
   }
   if (typeof autoApprove !== 'boolean') {
     throw new BoardDefinitionError(`Phase "${phaseId}" exitTool.autoApprove must be a boolean.`);
@@ -384,7 +497,59 @@ function resolveExitTool(phaseId: string, value: unknown): ResolvedExitTool {
   if (autoApproveWhen && !autoApprove) {
     throw new BoardDefinitionError(`Phase "${phaseId}" exitTool.autoApproveWhen needs autoApprove.`);
   }
-  return Object.freeze({ id, autoApprove, ...(autoApproveWhen ? { autoApproveWhen } : {}) });
+  for (const field of ['approved', 'refused'] as const) {
+    if (declared[field] !== undefined && typeof declared[field] !== 'string') {
+      throw new BoardDefinitionError(`Phase "${phaseId}" exitTool.${field} must be an outcome key.`);
+    }
+  }
+  return {
+    id,
+    autoApprove,
+    ...(autoApproveWhen ? { autoApproveWhen } : {}),
+    ...(declared.approved !== undefined ? { approved: declared.approved as string } : {}),
+    ...(declared.refused !== undefined ? { refused: declared.refused as string } : {}),
+  };
+}
+
+const OUTCOME_KEYS: ReadonlySet<string> = new Set(['key', 'label', 'to']);
+export const MAX_OUTCOMES = 20;
+
+/** A working phase's list of outcomes, each going to one of its next phases; undefined when it lists none. */
+function resolveOutcomes(
+  phaseId: string,
+  phase: BoardPhaseDefinition<string>,
+  nextPhases: readonly string[],
+): readonly BoardPhaseOutcome<string>[] | undefined {
+  const value: unknown = phase.outcomes;
+  if (value === undefined || !Array.isArray(value)) return undefined;
+  const label = `Phase "${phaseId}"`;
+  if (phase.kind !== 'working') {
+    throw new BoardDefinitionError(`${label} is ${phase.kind}; only a working phase lists outcomes.`);
+  }
+  if (value.length === 0 || value.length > MAX_OUTCOMES) {
+    throw new BoardDefinitionError(`${label} outcomes must list 1 to ${MAX_OUTCOMES} outcomes.`);
+  }
+  const keys = new Set<string>();
+  const outcomes = value.map((outcome: unknown) => {
+    if (!isPlainObject(outcome) || Object.keys(outcome).some(key => !OUTCOME_KEYS.has(key))) {
+      throw new BoardDefinitionError(`${label} outcomes may only set key, label and to.`);
+    }
+    validateBoardIdentifier(outcome.key, `${label} outcome key`);
+    const key = outcome.key as string;
+    if (keys.has(key)) throw new BoardDefinitionError(`${label} declares outcome "${key}" more than once.`);
+    keys.add(key);
+    const text = optionalText(outcome.label, `${label} outcome "${key}" label`, MAX_NAME_LENGTH);
+    if (text === undefined) throw new BoardDefinitionError(`${label} outcome "${key}" needs a label.`);
+    const to = outcome.to;
+    // An outcome naming its own phase keeps the card where it is.
+    if (typeof to !== 'string' || (to !== phaseId && !nextPhases.includes(to))) {
+      throw new BoardDefinitionError(
+        `${label} outcome "${key}" goes to "${String(to)}", which is neither the phase itself nor one of its nextPhases (${nextPhases.join(', ') || 'none'}).`,
+      );
+    }
+    return Object.freeze({ key, label: text, to });
+  });
+  return Object.freeze(outcomes);
 }
 
 function validatePhaseSemantics(phaseId: string, phase: BoardPhaseDefinition<string>): void {
@@ -427,25 +592,6 @@ function validateToolRules(tools: unknown): BoardToolRules {
   return Object.freeze(frozen);
 }
 
-function validateSourceClosed(
-  sourceClosed: unknown,
-  phases: Readonly<Record<string, BoardPhaseDefinition<string>>>,
-): BoardSourceClosed<string> | undefined {
-  if (sourceClosed === undefined) return undefined;
-  if (!isPlainObject(sourceClosed)) throw new BoardDefinitionError('Board sourceClosed must be a plain object.');
-  const keys = Object.keys(sourceClosed);
-  if (keys.length !== 2 || !keys.includes('completed') || !keys.includes('canceled')) {
-    throw new BoardDefinitionError('Board sourceClosed must declare exactly completed and canceled.');
-  }
-  for (const key of ['completed', 'canceled'] as const) {
-    const phase = sourceClosed[key];
-    if (typeof phase !== 'string' || !Object.hasOwn(phases, phase) || phases[phase]!.kind !== 'terminal') {
-      throw new BoardDefinitionError(`Board sourceClosed.${key} "${String(phase)}" must name a terminal phase.`);
-    }
-  }
-  return Object.freeze({ completed: sourceClosed.completed as string, canceled: sourceClosed.canceled as string });
-}
-
 function validateEventRules(events: unknown): BoardEventRules {
   if (events === undefined) return Object.freeze({});
   if (!isPlainObject(events)) throw new BoardDefinitionError('Board events must be a plain object.');
@@ -475,23 +621,6 @@ function validateEventRules(events: unknown): BoardEventRules {
   return Object.freeze(frozen) as BoardEventRules;
 }
 
-/** The phase's `onEnter` handlers, with its runner's skill for other sources and its instructions on every run. */
-function phaseEnterHandlers(
-  declared: ReadonlyBoardPhaseHandlers | undefined,
-  runner: ResolvedRunner,
-): ReadonlyBoardPhaseHandlers | undefined {
-  const handlers: BoardPhaseHandlers = { ...declared };
-  if (runner.skill) {
-    for (const source of FACTORY_RULE_SOURCES) handlers[source] ??= startSkill(runner.skill, runner.context);
-  }
-  if (runner.instructions) {
-    for (const source of Object.keys(handlers) as FactoryRuleSource[]) {
-      handlers[source] = addInstructions(handlers[source]!, runner.instructions);
-    }
-  }
-  return Object.keys(handlers).length > 0 ? handlers : undefined;
-}
-
 const warnedBoards = new Set<string>();
 
 type DeclaredBoard = {
@@ -519,6 +648,20 @@ function deprecatedFields(config: DeclaredBoard): string[] {
     if (phase.role !== undefined && phase.runner?.context === undefined) {
       found.push(`phases.${phaseId}.role → runner.context`);
     }
+    if (phase.outcomes !== undefined && !Array.isArray(phase.outcomes)) {
+      found.push(`phases.${phaseId}.outcomes map → nextPhases, or a list of outcomes`);
+    }
+  }
+  return found;
+}
+
+/** Fields a board declaration still passes that Factory no longer reads. */
+function ignoredFields(config: DeclaredBoard): string[] {
+  const found: string[] = [];
+  for (const [phaseId, phase] of Object.entries(config.phases)) {
+    for (const field of ['onEnter', 'onExit'] as const) {
+      if (phase[field] !== undefined) found.push(`phases.${phaseId}.${field}`);
+    }
   }
   return found;
 }
@@ -526,12 +669,19 @@ function deprecatedFields(config: DeclaredBoard): string[] {
 function warnDeprecatedFields(config: DeclaredBoard): void {
   if (warnedBoards.has(config.id)) return;
   const found = deprecatedFields(config);
-  if (found.length === 0) return;
+  const ignored = ignoredFields(config);
+  if (found.length === 0 && ignored.length === 0) return;
   warnedBoards.add(config.id);
-  console.warn(
-    `[Mastra Factory] Board "${config.id}" uses deprecated fields: ${found.join(', ')}. ` +
-      'They still work but will be removed in a future release.',
-  );
+  const warnings: string[] = [];
+  if (found.length > 0) {
+    warnings.push(
+      `uses deprecated fields: ${found.join(', ')}. They still work but will be removed in a future release.`,
+    );
+  }
+  if (ignored.length > 0) {
+    warnings.push(`declares ${ignored.join(', ')}, which are ignored; use runner.skill to start a phase's run.`);
+  }
+  console.warn(`[Mastra Factory] Board "${config.id}" ${warnings.join(' It also ')}`);
 }
 
 /** Marks a board an app declared with the deprecated `defineBoard()`; a copy does not carry it. */
@@ -561,10 +711,7 @@ export function isDefinedBoard(board: object): boolean {
 /** A board declaration as `defineBoard()` takes it, with any phase keys. */
 export type AnyBoardConfig = BoardConfig<string, Record<string, BoardPhaseDefinition<string>>>;
 
-/**
- * The declaration a board was built from. A resolved board's `onEnter` handlers already carry its
- * runner's skill and instructions, so a board with other runner fields is rebuilt from this.
- */
+/** The declaration a board was built from, so a stored definition can reuse its code behaviour. */
 const BOARD_DECLARATION = Symbol('BoardDeclaration');
 
 /** On a board built from a stored definition, the code board that gave it its behaviour. */
@@ -621,23 +768,27 @@ function buildBoard<
     throw new BoardDefinitionError(`Initial phase "${config.initialPhase}" must be a resting phase.`);
   }
   warnDeprecatedFields(config);
-  const sourceClosed = validateSourceClosed(config.sourceClosed, config.phases) as
-    | BoardSourceClosed<PhaseId>
-    | undefined;
+  if ('sourceClosed' in config && config.sourceClosed !== undefined) {
+    throw new BoardDefinitionError(
+      "Board sourceClosed was removed: the project's intake routes move a card when its source closes. " +
+        'Add a route on work_item.closed to the board instead.',
+    );
+  }
 
   const transitions = Object.fromEntries(
     Object.entries(config.phases).map(([phaseId, phase]) => {
-      if (phase.next !== undefined && phase.outcomes) {
-        throw new BoardDefinitionError(`Phase "${phaseId}" cannot define both next and outcomes.`);
-      }
       if (phase.nextPhases !== undefined && !Array.isArray(phase.nextPhases)) {
         throw new BoardDefinitionError(`Phase "${phaseId}" nextPhases must be a list of phases.`);
       }
-      const targets: BoardTransition<string>[] =
-        phase.next !== undefined
-          ? [Object.freeze({ outcome: null, to: phase.next })]
-          : Object.entries(phase.outcomes ?? {}).map(([outcome, to]) => Object.freeze({ outcome, to }));
-      for (const to of phase.nextPhases ?? []) {
+      const targets: BoardTransition<string>[] = [];
+      // A deprecated `outcomes` map still names moves the board allows; a list of outcomes adds none.
+      for (const to of [
+        ...(phase.next !== undefined ? [phase.next] : []),
+        ...(phase.outcomes !== undefined && !Array.isArray(phase.outcomes)
+          ? Object.values(phase.outcomes as Readonly<Record<string, string>>)
+          : []),
+        ...(phase.nextPhases ?? []),
+      ]) {
         if (!targets.some(target => target.to === to)) targets.push(Object.freeze({ outcome: null, to }));
       }
       for (const { to } of targets) {
@@ -649,87 +800,77 @@ function buildBoard<
     }),
   ) as Record<PhaseId, readonly BoardTransition<PhaseId>[]>;
 
-  const phases = Object.freeze(
-    Object.fromEntries(
-      Object.entries(config.phases).map(([phaseId, phase]) => {
-        const label = `Phase "${phaseId}"`;
-        const nextPhases = Object.freeze([
-          ...new Set([...(phase.nextPhases ?? []), ...transitions[phaseId as PhaseId]!.map(({ to }) => to)]),
-        ]);
-        const runner = phase.kind === 'working' ? resolveRunner(phaseId, phase) : undefined;
-        const working = phase.kind === 'working' ? phase : undefined;
-        if (working?.autoStart !== undefined && typeof working.autoStart !== 'boolean') {
-          throw new BoardDefinitionError(`${label} autoStart must be a boolean.`);
+  const resolvedPhases = Object.fromEntries(
+    Object.entries(config.phases).map(([phaseId, phase]) => {
+      const label = `Phase "${phaseId}"`;
+      const nextPhases = Object.freeze([
+        ...new Set([...(phase.nextPhases ?? []), ...transitions[phaseId as PhaseId]!.map(({ to }) => to)]),
+      ]);
+      const runner = phase.kind === 'working' ? resolveRunner(phaseId, phase) : undefined;
+      const working = phase.kind === 'working' ? phase : undefined;
+      if (working?.autoStart !== undefined && typeof working.autoStart !== 'boolean') {
+        throw new BoardDefinitionError(`${label} autoStart must be a boolean.`);
+      }
+      const autoStartWhen = ruleGroup(working?.autoStartWhen, `${label} autoStartWhen`);
+      if (autoStartWhen && working?.autoStart !== true) {
+        throw new BoardDefinitionError(`${label} autoStartWhen needs autoStart.`);
+      }
+      const declaredExit = resolveExitTool(phaseId, working?.exitTool);
+      if (declaredExit && nextPhases.length === 0) {
+        throw new BoardDefinitionError(`${label} exit tool needs a next phase to move the card to.`);
+      }
+      const outcomes = resolveOutcomes(phaseId, phase, nextPhases);
+      let exitTool: ResolvedExitTool;
+      if (declaredExit) {
+        const declaredOutcomes = outcomes ?? nextPhases.filter(to => to !== phaseId).map(to => ({ key: to, to }));
+        const keys = declaredOutcomes.map(({ key }) => key);
+        for (const field of ['approved', 'refused'] as const) {
+          const key = declaredExit[field];
+          if (key !== undefined && !keys.includes(key)) {
+            throw new BoardDefinitionError(
+              `${label} exitTool.${field} "${key}" is not one of its outcomes (${keys.join(', ') || 'none'}).`,
+            );
+          }
         }
-        const autoStartWhen = ruleGroup(working?.autoStartWhen, `${label} autoStartWhen`);
-        if (autoStartWhen && working?.autoStart !== true) {
-          throw new BoardDefinitionError(`${label} autoStartWhen needs autoStart.`);
+        if (declaredExit.approved !== undefined && declaredExit.approved === declaredExit.refused) {
+          throw new BoardDefinitionError(
+            `${label} exitTool reports "${declaredExit.approved}" both when approved and when refused; a refusal needs its own outcome, or none.`,
+          );
         }
-        const exitTool = resolveExitTool(phaseId, working?.exitTool);
-        if (exitTool && nextPhases.length === 0) {
-          throw new BoardDefinitionError(`${label} exit tool needs a next phase to move the card to.`);
-        }
-        const onEnter = runner ? phaseEnterHandlers(phase.onEnter, runner) : phase.onEnter;
-        const name = resolveName(phase.name, phase.title, label);
-        const description = optionalText(phase.description, `${label} description`, MAX_DESCRIPTION_LENGTH);
-        return [
-          phaseId,
-          Object.freeze({
-            name,
-            title: name,
-            ...(description !== undefined ? { description } : {}),
-            kind: phase.kind,
-            nextPhases,
-            ...(phase.next !== undefined ? { next: phase.next } : {}),
-            ...(phase.outcomes ? { outcomes: Object.freeze({ ...phase.outcomes }) } : {}),
-            ...(runner ? { runner, role: runner.context } : {}),
-            ...(working?.autoStart ? { autoStart: true } : {}),
-            ...(autoStartWhen ? { autoStartWhen } : {}),
-            ...(exitTool ? { exitTool } : {}),
-            ...(onEnter ? { onEnter: Object.freeze({ ...onEnter }) } : {}),
-            ...(phase.onExit ? { onExit: Object.freeze({ ...phase.onExit }) } : {}),
-          }),
-        ];
-      }),
-    ),
-  ) as Readonly<Record<PhaseId, BoardPhase<PhaseId>>>;
-  const rules = Object.freeze(
-    Object.fromEntries(
-      (Object.entries(phases) as [PhaseId, BoardPhase<PhaseId>][]).flatMap(([phaseId, phase]) => {
-        const sources = new Set([...Object.keys(phase.onEnter ?? {}), ...Object.keys(phase.onExit ?? {})]);
-        if (sources.size === 0) return [];
-        return [
-          [
-            phaseId,
-            Object.freeze(
-              Object.fromEntries(
-                [...sources].map(source => [
-                  source,
-                  Object.freeze({
-                    ...(phase.onEnter?.[source as FactoryRuleSource]
-                      ? { onEnter: phase.onEnter[source as FactoryRuleSource] }
-                      : {}),
-                    ...(phase.onExit?.[source as FactoryRuleSource]
-                      ? { onExit: phase.onExit[source as FactoryRuleSource] }
-                      : {}),
-                  }),
-                ]),
-              ),
-            ),
-          ],
-        ];
-      }),
-    ),
-  ) as ReadonlyFactoryBoardRules;
+        exitTool = Object.freeze({ ...declaredExit });
+      }
+      const tools = resolvePhaseTools(label, working?.tools);
+      const name = resolveName(phase.name, phase.title, label);
+      const description = optionalText(phase.description, `${label} description`, MAX_DESCRIPTION_LENGTH);
+      return [
+        phaseId,
+        Object.freeze({
+          name,
+          title: name,
+          ...(description !== undefined ? { description } : {}),
+          kind: phase.kind,
+          nextPhases,
+          ...(phase.next !== undefined ? { next: phase.next } : {}),
+          ...(runner ? { runner, role: runner.context } : {}),
+          ...(working?.autoStart ? { autoStart: true } : {}),
+          ...(autoStartWhen ? { autoStartWhen } : {}),
+          ...(exitTool ? { exitTool } : {}),
+          ...(tools ? { tools } : {}),
+          ...(outcomes ? { outcomes } : {}),
+        }),
+      ];
+    }),
+  ) as Record<PhaseId, BoardPhase<PhaseId>>;
+  const phases = Object.freeze(resolvedPhases) as Readonly<Record<PhaseId, BoardPhase<PhaseId>>>;
 
   const kinds = new Map<string, BoardPhaseKind>();
-  const roles = new Map<string, string>();
-  const phaseByRole = new Map<string, PhaseId>();
+  const contexts = new Map<string, string>();
+  const phaseByContext = new Map<string, PhaseId>();
   for (const [phaseId, phase] of Object.entries(phases) as [PhaseId, BoardPhase<PhaseId>][]) {
     kinds.set(phaseId, phase.kind);
     if (phase.kind !== 'working') continue;
-    roles.set(phaseId, phase.runner.context);
-    if (!phaseByRole.has(phase.runner.context)) phaseByRole.set(phase.runner.context, phaseId);
+    contexts.set(phaseId, phase.runner.context);
+    if (!phaseByContext.has(phase.runner.context)) phaseByContext.set(phase.runner.context, phaseId);
   }
 
   const board = {
@@ -740,19 +881,18 @@ function buildBoard<
     initialPhase: config.initialPhase,
     phases,
     transitions: Object.freeze(transitions),
-    rules: Object.freeze(rules),
     tools,
     events,
     ...(config.transitionPolicy ? { transitionPolicy: config.transitionPolicy } : {}),
-    ...(sourceClosed ? { sourceClosed } : {}),
     allowsTransition(from: PhaseId, to: PhaseId) {
+      if (!kinds.has(from) || !kinds.has(to)) return false;
       return from === to || transitions[from]?.some(transition => transition.to === to) === true;
     },
     phaseKind: (phase: string) => kinds.get(phase),
     isWorking: (phase: string) => kinds.get(phase) === 'working',
     isTerminal: (phase: string) => kinds.get(phase) === 'terminal',
-    roleForPhase: (phase: string) => roles.get(phase),
-    phaseForRole: (role: string) => phaseByRole.get(role),
+    contextForPhase: (phase: string) => contexts.get(phase),
+    phaseForContext: (context: string) => phaseByContext.get(context),
     startsAutomatically: (phase: string, facts?: RuleFacts) => {
       const definition = phases[phase as PhaseId] as BoardPhase<PhaseId> | undefined;
       if (definition?.kind !== 'working' || definition.autoStart !== true) return false;

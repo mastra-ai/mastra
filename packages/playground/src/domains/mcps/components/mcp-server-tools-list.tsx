@@ -1,7 +1,7 @@
 import type { McpServerInfo, McpServerTaskSurface, McpToolInfo } from '@mastra/client-js';
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
-import { ListSearch } from '@mastra/playground-ui/components/ListSearch';
+import { SearchInput } from '@mastra/playground-ui/components/SearchInput';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@mastra/playground-ui/components/Tooltip';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
@@ -27,7 +27,7 @@ function ToolTypeIcon({ type }: { type: string }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <span aria-label={known} className="inline-flex text-muted-foreground [&>svg]:size-4">
+        <span aria-label={known} className="inline-flex text-muted-foreground [&>svg]:size-icon-md">
           <Icon />
         </span>
       </TooltipTrigger>
@@ -107,7 +107,14 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
           Available tools
         </Txt>
         <div className="max-w-120 flex-1">
-          <ListSearch onSearch={setSearch} label="Filter tools" placeholder="Filter by name" shortcutDisabled />
+          <SearchInput
+            size="sm"
+            debounceMs={300}
+            className="max-w-120"
+            onValueChange={setSearch}
+            label="Search tools"
+            placeholder="Search by name"
+          />
         </div>
       </div>
 
@@ -118,7 +125,7 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
           <DataList.Top>
             <DataList.TopCell>Name</DataList.TopCell>
             <DataList.TopCell>Description</DataList.TopCell>
-            <DataList.TopCell className="justify-center text-center">Type</DataList.TopCell>
+            <DataList.TopCell align="center">Type</DataList.TopCell>
             {showTasks && <DataList.TopCell>Task</DataList.TopCell>}
           </DataList.Top>
 
@@ -138,7 +145,7 @@ export function McpServerToolsList({ server }: { server: McpServerInfo }) {
                 </span>
               </DataList.NameCell>
               <DataList.DescriptionCell>{tool.description}</DataList.DescriptionCell>
-              <DataList.TextCell className="justify-center text-center">
+              <DataList.TextCell align="center">
                 <ToolTypeIcon type={tool.toolType ?? 'tool'} />
               </DataList.TextCell>
               {showTasks && (

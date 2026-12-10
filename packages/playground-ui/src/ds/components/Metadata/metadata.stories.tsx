@@ -1,11 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Clock, UserRound } from 'lucide-react';
 import { Metadata } from './metadata';
 import { Badge } from '@/ds/components/Badge';
 import { Txt } from '@/ds/components/Txt';
+import { IconClock } from '@/ds/icons/central/IconClock';
+import { IconUser } from '@/ds/icons/central/IconUser';
 
 const meta: Meta<typeof Metadata> = {
-  title: 'Layout/Metadata',
+  title: 'Design System/Layout/Metadata',
   component: Metadata,
   parameters: { layout: 'centered' },
 };
@@ -19,10 +20,10 @@ export const Issue: Story = {
       <Metadata>
         <Metadata.Item>#42</Metadata.Item>
         <Metadata.Item>
-          <UserRound size={12} aria-hidden /> damien
+          <IconUser size={12} aria-hidden /> damien
         </Metadata.Item>
         <Metadata.Item>
-          <Clock size={12} aria-hidden /> 3 hours ago
+          <IconClock size={12} aria-hidden /> 3 hours ago
         </Metadata.Item>
       </Metadata>
     </Txt>
@@ -66,11 +67,34 @@ export const Narrow: Story = {
           </Badge>
         </Metadata.Item>
         <Metadata.Item>
-          <Txt as="span" variant="caption" tone="muted" className="truncate">
+          <Txt as="span" variant="caption" tone="muted" truncate>
             damien-schneider-platform-infrastructure-and-customer-support
           </Txt>
         </Metadata.Item>
       </Metadata>
+    </div>
+  ),
+};
+
+/**
+ * An item takes a `tone` for a failed state. `numeric` keeps counts and durations still as they tick, and
+ * `align="center"` centers wrapped lines under a centered title.
+ */
+export const StatusAndProgress: Story = {
+  render: () => (
+    <div className="flex w-60 flex-col items-center gap-4">
+      <Txt as="span" variant="caption" tone="muted">
+        <Metadata>
+          <Metadata.Item>acme-workspace</Metadata.Item>
+          <Metadata.Item tone="destructive">Reconnect needed</Metadata.Item>
+        </Metadata>
+      </Txt>
+      <Txt as="span" variant="caption" tone="muted">
+        <Metadata align="center" numeric>
+          <Metadata.Item>18 / 240 items finished</Metadata.Item>
+          <Metadata.Item>1m 12s elapsed</Metadata.Item>
+        </Metadata>
+      </Txt>
     </div>
   ),
 };

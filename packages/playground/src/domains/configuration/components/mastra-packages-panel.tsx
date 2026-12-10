@@ -1,11 +1,15 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { CopyButton } from '@mastra/playground-ui/components/CopyButton';
+import { CopyField } from '@mastra/playground-ui/components/CopyField';
 import { ScrollArea } from '@mastra/playground-ui/components/ScrollArea';
 import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconArrowRight } from '@mastra/playground-ui/icons/central/IconArrowRight';
+import { IconCircleCheck } from '@mastra/playground-ui/icons/central/IconCircleCheck';
+import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/IconExclamationTriangle';
+import { IconSquareArrowTopRight } from '@mastra/playground-ui/icons/central/IconSquareArrowTopRight';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { useMastraPackages } from '@mastra/react/hooks/configuration';
-import { ArrowRight, CircleCheck, ExternalLink, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { usePackageUpdates } from '../hooks/use-package-updates';
 import type { PackageUpdateInfo } from '../hooks/use-package-updates';
@@ -45,7 +49,7 @@ export const MastraPackagesPanel = ({ version }: MastraPackagesPanelProps) => {
     <div className="w-[22rem] space-y-2 p-1">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <Txt variant="label" tone="ink" className="tabular-nums">
+          <Txt variant="label" tone="ink" numeric>
             Mastra {version}
           </Txt>
           <UpdateStatus
@@ -69,7 +73,7 @@ export const MastraPackagesPanel = ({ version }: MastraPackagesPanelProps) => {
             aria-label="Changelog"
             render={<a href={RELEASES_URL} target="_blank" rel="noopener noreferrer" />}
           >
-            <ExternalLink />
+            <IconSquareArrowTopRight />
           </Button>
         </div>
       </div>
@@ -110,7 +114,7 @@ function UpdateStatus({
   if (outdatedCount === 0 && deprecatedCount === 0) {
     return (
       <p className="mt-0.5 flex items-center gap-1.5 text-meta text-success-indicator">
-        <CircleCheck className="size-3.5" />
+        <IconCircleCheck className="size-icon-sm" />
         Up to date
       </p>
     );
@@ -128,7 +132,7 @@ function UpdateStatus({
         deprecatedCount > 0 ? 'text-destructive-foreground' : 'text-warning-foreground',
       )}
     >
-      <TriangleAlert className="size-3.5" />
+      <IconExclamationTriangle className="size-icon-sm" />
       {parts.join(', ')}
     </p>
   );
@@ -153,7 +157,7 @@ function PackageRow({ pkg }: { pkg: PackageUpdateInfo }) {
       <span className={cn('font-mono tabular-nums', versionToneClass(pkg))}>{pkg.version}</span>
       {needsUpdate && pkg.latestVersion && (
         <>
-          <ArrowRight aria-label="updates to" className="size-3 text-placeholder" />
+          <IconArrowRight aria-label="updates to" tone="faint" className="size-icon-xs" />
           <span className="font-mono text-foreground tabular-nums">{pkg.latestVersion}</span>
         </>
       )}
@@ -164,7 +168,7 @@ function PackageRow({ pkg }: { pkg: PackageUpdateInfo }) {
 function versionToneClass(pkg: PackageUpdateInfo) {
   if (pkg.isDeprecated) return 'text-destructive-foreground';
   if (pkg.isOutdated) return 'text-warning-foreground';
-  return 'text-placeholder';
+  return 'text-subtle-foreground';
 }
 
 function UpdateCommand({ packages }: { packages: PackageUpdateInfo[] }) {
@@ -197,12 +201,7 @@ function UpdateCommand({ packages }: { packages: PackageUpdateInfo[] }) {
           ))}
         </div>
       </div>
-      <div className="flex items-center gap-1 rounded-lg border border-border bg-fill-subtle py-1 pr-1 pl-2.5">
-        <Txt as="span" variant="meta" font="mono" className="min-w-0 flex-1 truncate" title={command}>
-          {command}
-        </Txt>
-        <CopyButton content={command} tooltip="Copy command" variant="ghost" size="icon-sm" showToast={false} />
-      </div>
+      <CopyField value={command} label="update command" />
     </div>
   );
 }

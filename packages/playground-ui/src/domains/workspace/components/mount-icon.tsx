@@ -1,6 +1,9 @@
 import type { WorkspaceFsListResponse } from '@mastra/client-js';
-import { Cloud, Database, Folder, HardDrive } from 'lucide-react';
 import { AmazonIcon, AzureIcon, GoogleIcon } from '@/ds/icons';
+import { IconCloud } from '@/ds/icons/central/IconCloud';
+import { IconFolder1 } from '@/ds/icons/central/IconFolder1';
+import { IconServer1 } from '@/ds/icons/central/IconServer1';
+import { IconStorage } from '@/ds/icons/central/IconStorage';
 
 export type WorkspaceMount = NonNullable<WorkspaceFsListResponse['entries'][number]['mount']>;
 
@@ -9,30 +12,30 @@ export function MountIcon({ mount }: { mount: WorkspaceMount }) {
   switch (mount.icon || mount.provider) {
     case 'aws-s3':
     case 's3':
-      return <AmazonIcon className="text-foreground" />;
+      return <AmazonIcon />;
     case 'google-cloud':
     case 'google-cloud-storage':
     case 'gcs':
       return <GoogleIcon />;
     case 'azure-blob':
     case 'azure':
-      return <AzureIcon className="text-badge-blue-indicator" />;
+      return <AzureIcon />;
     case 'cloudflare':
     case 'cloudflare-r2':
     case 'r2':
-      return <Cloud className="text-badge-orange-indicator" />;
+      return <IconCloud tone="orange" />;
     case 'neon':
-      return <Cloud className="text-badge-green-indicator" />;
+      return <IconCloud tone="green" />;
     case 'minio':
-      return <HardDrive className="text-badge-red-indicator" />;
+      return <IconStorage tone="red" />;
     case 'database':
-      return <Database className="text-badge-green-indicator" />;
+      return <IconServer1 tone="green" />;
     case 'local':
     case 'folder':
-      return <Folder className="text-badge-amber-indicator" />;
+      return <IconFolder1 tone="amber" />;
     case 'hard-drive':
-      return <HardDrive className="text-muted-foreground" />;
+      return <IconStorage tone="muted" />;
     default:
-      return <Cloud className="text-muted-foreground" />;
+      return <IconCloud tone="muted" />;
   }
 }

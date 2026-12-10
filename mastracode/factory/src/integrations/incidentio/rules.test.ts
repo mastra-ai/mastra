@@ -1,10 +1,11 @@
+import { FACTORY_INCIDENTIO_EVENTS } from '@internal/factory-contract';
+import type { FactoryIncidentioEventName, FactoryIncidentioRuleContext, FactoryRuleItemContext } from '@internal/factory-contract';
 import { describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../../boards/index.js';
 import { createTestBoard } from '../../boards/test-utils.js';
-import type { FactoryIncidentioRuleContext } from '../../rules/types.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
-import { resolveIncidentioRules } from './default-rules.js';
-import type { IncidentioRuleOverrides } from './default-rules.js';
+import { defaultIncidentioRules } from './default-rules.js';
+import type { IncidentioEventRules } from './default-rules.js';
 import { IncidentioRules } from './rules.js';
 
 const issue = {
@@ -23,7 +24,7 @@ const issue = {
   updatedAt: '2026-09-02T12:00:00Z',
 };
 
-async function setup(overrides?: IncidentioRuleOverrides, boards = createBoardRegistry()) {
+async function setup(overrides?: Partial<IncidentioEventRules>, boards = createBoardRegistry()) {
   const seeded = await createFactoryStorageForTests();
   const project = await seeded.projects.create({
     orgId: 'org-1',
@@ -35,22 +36,13 @@ async function setup(overrides?: IncidentioRuleOverrides, boards = createBoardRe
     storage: seeded.workItems,
     configVersion: 'factory-config-v1',
     boards,
-    incidentioRules: resolveIncidentioRules(overrides),
+    incidentioRules: { ...defaultIncidentioRules, ...overrides },
   });
   return { project, service, workItems: seeded.workItems };
 }
 
 describe('IncidentioRules', () => {
-  it.each([
-    { name: 'the bound custom board initial phase', sourceId: 'src-1', board: 'release', stage: 'queued' },
-    { name: 'Work Intake when the source is unbound', sourceId: 'src-2', board: 'work', stage: 'intake' },
-    {
-      name: 'Work Intake when the bound board is not installed',
-      sourceId: 'src-3',
-      board: 'work',
-      stage: 'intake',
-    },
-  ])('routes an observed follow-up to $name', async ({ sourceId, board, stage }) => {
+  it('files an observed follow-up on Work › Intake, where the project\'s intake routes place it', async () => {
     const { project, service, workItems } = await setup(
       undefined,
       createBoardRegistry({ boards: [createTestBoard()] }),
@@ -59,11 +51,10 @@ describe('IncidentioRules', () => {
       orgId: 'org-1',
       userId: 'user-1',
       factoryProjectId: project.id,
-      issues: [{ ...issue, sourceId }],
-      intakeBoards: { 'src-1': 'release', 'src-3': 'hotfix' },
+      issues: [issue],
     });
     expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      { decision: { type: 'upsertLinkedWorkItem', board, stage } },
+      { decision: { type: 'upsertLinkedWorkItem', board: 'work', stage: 'intake' } },
     ]);
   });
 
@@ -162,7 +153,7 @@ describe('IncidentioRules', () => {
   });
 
   it.each(['completed', 'canceled'])(
-    'closes linked follow-ups in state %s with shared audit metadata',
+    "hands linked follow-ups closed in state %s to the project's routes",
     async stateType => {
       const { project, service, workItems } = await setup();
       await workItems.upsert({
@@ -185,17 +176,11 @@ describe('IncidentioRules', () => {
       });
       expect(commit).toHaveBeenCalledWith(
         expect.objectContaining({
-          configVersion: 'factory-config-v1',
-          ingress: {
-            identity: `incidentio:${issue.id}:${issue.updatedAt}`,
-            // Closures must be stored under the close trigger, not the
-            // observation trigger, so trigger-based audit queries stay correct.
-            triggerType: 'incidentio.followUpClosed',
-          },
+          ingress: { identity: `incidentio:${issue.id}:${issue.updatedAt}` },
         }),
       );
       expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-        { decision: { type: 'transition', stage: stateType === 'completed' ? 'done' : 'canceled' } },
+        { decision: { type: 'routeEvent', event: { type: 'work_item.closed', reason: stateType } } },
       ]);
     },
   );
@@ -268,6 +253,85 @@ describe('IncidentioRules', () => {
   });
 });
 
+describe('IncidentioRules on a repeated sweep', () => {
+  const other = { ...issue, id: 'incidentio:follow-up:01HOTHER', title: 'Page the database owner' };
+
+  it('runs no rules for follow-ups the ledger already holds, and runs them again once a follow-up changes', async () => {
+    const { project, service, workItems } = await setup();
+    const ingress = { orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id };
+    await service.ingest({ ...ingress, issues: [issue, other] });
+    const commit = vi.spyOn(workItems, 'commitRuleEvaluation');
+
+    await expect(service.ingest({ ...ingress, issues: [issue, other] })).resolves.toEqual({
+      status: 'replayed',
+      ingested: 2,
+    });
+    expect(commit).not.toHaveBeenCalled();
+
+    await service.ingest({ ...ingress, issues: [issue, { ...other, updatedAt: '2026-09-03T08:00:00Z' }] });
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('still files the next follow-up when one fails, then reports the failure', async () => {
+    const { project, service, workItems } = await setup();
+    vi.spyOn(workItems, 'commitRuleEvaluation').mockRejectedValueOnce(new Error('database unavailable'));
+
+    await expect(
+      service.ingest({ orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id, issues: [issue, other] }),
+    ).rejects.toThrow('database unavailable');
+    expect(await workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
+      { decision: { sourceKey: other.id } },
+    ]);
+  });
+});
+
+describe('IncidentioRules and the shared board list', () => {
+  // The rules find a follow-up's card in the board list the storage caches for every reader in the
+  // process. A rule may write to the card it is handed, so a card leaked from that cache would
+  // corrupt every later read of the board.
+  it('hands every event kind its own copy of the card, leaving the cached board list untouched', async () => {
+    const seen = new Map<FactoryIncidentioEventName, FactoryRuleItemContext[]>();
+    const mutateItem = (event: FactoryIncidentioEventName) => (context: Readonly<FactoryIncidentioRuleContext>) => {
+      if (!context.item) return;
+      seen.set(event, [...(seen.get(event) ?? []), context.item]);
+      context.item.workItem.title = `mutated by ${event}`;
+      context.item.workItem.metadata = { ...context.item.workItem.metadata, mutatedBy: event };
+      if (context.item.metadata) context.item.metadata.mutatedBy = event;
+    };
+    const { project, service, workItems } = await setup(
+      Object.fromEntries(FACTORY_INCIDENTIO_EVENTS.map(event => [event, mutateItem(event)])),
+    );
+    const scope = { orgId: 'org-1', factoryProjectId: project.id };
+    await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: { integrationId: 'incidentio', type: 'issue', externalId: issue.id, url: issue.url },
+        title: 'INC-42: Add database failover alert',
+        stages: ['planning'],
+        sessions: {},
+        metadata: {},
+      },
+    });
+    const deliveries: Array<[FactoryIncidentioEventName, typeof issue]> = [
+      ['followUpObserved', issue],
+      ['followUpClosed', { ...issue, stateType: 'completed', updatedAt: '2026-12-01T00:00:00Z' }],
+    ];
+
+    for (const [event, delivery] of deliveries) {
+      await service.ingest({ orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id, issues: [delivery] });
+      const after = await workItems.listShared(scope);
+      // Factory's own bookkeeping may update the card; the handler's edits to its copy never land.
+      expect(JSON.stringify(after), `${event} wrote to the cached board list`).not.toContain('mutated');
+      const cached = new Set<unknown>(after);
+      expect((seen.get(event) ?? []).some(item => cached.has(item.workItem))).toBe(false);
+    }
+    expect(seen.get('followUpObserved')).toHaveLength(1);
+    expect(seen.get('followUpClosed')).toHaveLength(1);
+  });
+});
+
 describe('incident.io board events', () => {
   it('reports a first sighting as created and a completed or canceled incident.io follow-up as closed for that reason', async () => {
     const seen: Array<{ event: string; boardEvent: unknown }> = [];
@@ -300,7 +364,7 @@ describe('incident.io board events', () => {
     await ingest('canceled', '2026-07-05T00:00:00Z');
 
     expect(seen).toEqual([
-      { event: 'followUpObserved', boardEvent: { type: 'work_item.created' } },
+      { event: 'followUpObserved', boardEvent: { type: 'work_item.opened' } },
       // A later sighting of an open incident.io follow-up is not a status change.
       { event: 'followUpObserved', boardEvent: undefined },
       { event: 'followUpClosed', boardEvent: { type: 'work_item.closed', reason: 'completed' } },

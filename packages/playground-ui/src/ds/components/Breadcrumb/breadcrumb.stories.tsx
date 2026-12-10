@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { CircleCheckIcon, LoaderIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { AgentIcon } from '../../icons/AgentIcon';
 import { DatasetsIcon } from '../../icons/DatasetsIcon';
@@ -13,9 +12,11 @@ import { Header } from '../Header';
 import { Txt } from '../Txt';
 import { Breadcrumb, Crumb } from './Breadcrumb';
 import { crumbSwitcherTriggerProps } from './crumb-switcher';
+import { IconCircleCheck } from '@/ds/icons/central/IconCircleCheck';
+import { IconLoadingCircle } from '@/ds/icons/central/IconLoadingCircle';
 
 const meta: Meta<typeof Breadcrumb> = {
-  title: 'Navigation/Breadcrumb',
+  title: 'Design System/Navigation/Breadcrumb',
   component: Breadcrumb,
   parameters: {
     layout: 'centered',
@@ -135,8 +136,8 @@ const Usage = ({ title, children }: { title: string; children: ReactNode }) => (
     <Txt variant="meta" tone="muted">
       {title}
     </Txt>
-    <Header className="h-10 min-h-10 w-220 gap-2 overflow-hidden px-2">
-      <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden" listClassName="min-w-0">
+    <Header clip className="h-10 min-h-10 w-220">
+      <Breadcrumb label="Breadcrumb" className="flex-1">
         {children}
       </Breadcrumb>
     </Header>
@@ -192,10 +193,10 @@ export const AllAppUsages: Story = {
         <Crumb as="a" to="/experiments" icon={<DatasetsIcon />}>
           Experiments
         </Crumb>
-        <Crumb as="a" to="/experiments/nightly" icon={<CircleCheckIcon className="text-success-indicator" />}>
+        <Crumb as="a" to="/experiments/nightly" icon={<IconCircleCheck tone="success" />}>
           Nightly regression
         </Crumb>
-        <Crumb as="span" isCurrent icon={<LoaderIcon className="animate-spin" />}>
+        <Crumb as="span" isCurrent icon={<IconLoadingCircle spin />}>
           item-0042
         </Crumb>
       </Usage>

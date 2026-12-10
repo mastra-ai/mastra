@@ -1,7 +1,9 @@
 import { useRender } from '@base-ui/react/use-render';
-import { ChevronLeft, ChevronRight, Ellipsis } from 'lucide-react';
 import { cloneElement, isValidElement } from 'react';
 import type { ComponentProps, MouseEvent, ReactElement } from 'react';
+import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
+import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { Icon } from '@/ds/icons/Icon';
 import { controlSizeClasses } from '@/ds/primitives/control-size';
 import { raisedControlSurfaceStyle } from '@/ds/primitives/form-element';
@@ -36,7 +38,7 @@ export function PaginationItem(props: PaginationItemProps) {
 const paginationLinkClass = cn(
   controlSizeClasses.sm,
   focusRing,
-  'relative inline-flex min-w-control-sm cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-muted-foreground tabular-nums',
+  'relative inline-flex min-w-control-sm cursor-pointer items-center justify-center gap-1 rounded-full px-2 text-muted-foreground tabular-nums',
   'aria-disabled:cursor-not-allowed aria-disabled:text-placeholder',
 );
 
@@ -98,7 +100,7 @@ export function PaginationPrevious({ text = 'Prev', ...props }: PaginationPrevio
   return (
     <PaginationLink {...props}>
       <Icon size="sm" aria-hidden>
-        <ChevronLeft />
+        <IconChevronLeftMedium />
       </Icon>
       {text}
     </PaginationLink>
@@ -112,7 +114,7 @@ export function PaginationNext({ text = 'Next', ...props }: PaginationNextProps)
     <PaginationLink {...props}>
       {text}
       <Icon size="sm" aria-hidden>
-        <ChevronRight />
+        <IconChevronRightMedium />
       </Icon>
     </PaginationLink>
   );
@@ -128,7 +130,7 @@ export function PaginationEllipsis({ className, ...props }: PaginationEllipsisPr
       {...props}
     >
       <Icon size="sm" aria-hidden>
-        <Ellipsis />
+        <IconDotGrid1x3Horizontal />
       </Icon>
       <span className="sr-only">More pages</span>
     </span>

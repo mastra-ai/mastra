@@ -1,4 +1,6 @@
 import type { ToolsInput } from '@mastra/core/agent';
+import { resolveWaitUntil } from '@mastra/core/channels';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { InMemoryTaskStore } from '@mastra/server/a2a/store';
@@ -30,22 +32,6 @@ export type { HonoAuthMiddlewareOptions } from './auth-middleware';
 // Browser stream setup (Hono-specific WebSocket implementation)
 export { setupBrowserStream } from './browser-stream';
 export type { HonoBrowserStreamConfig } from './browser-stream';
-
-type HasPermissionFn = (userPerms: string[], required: string) => boolean;
-let _hasPermissionPromise: Promise<HasPermissionFn | undefined> | undefined;
-function loadHasPermission(): Promise<HasPermissionFn | undefined> {
-  if (!_hasPermissionPromise) {
-    _hasPermissionPromise = import('@mastra/core/auth/ee')
-      .then(m => m.hasPermission)
-      .catch(() => {
-        console.error(
-          '[@mastra/hono] Auth features require @mastra/core >= 1.6.0. Please upgrade: npm install @mastra/core@latest',
-        );
-        return undefined;
-      });
-  }
-  return _hasPermissionPromise;
-}
 
 // Export type definitions for Hono app configuration
 export type HonoVariables = {
@@ -133,6 +119,19 @@ function cancelUnreadBodyOnAbort(response: Response, signal: AbortSignal): void 
   }
 }
 
+/**
+ * Releases an adapter-owned body branch that will not be forwarded. `Request.clone()` tees the body, so an unread
+ * branch retains the whole body until GC. Cancelling the unused branch frees it while the forwarded branch streams.
+ *
+ * The cancel is intentionally fire-and-forget: fetch tee cancellation only settles once the sibling branch drains (or
+ * is otherwise consumed), so awaiting it here would stall dispatch. Rejections are swallowed so cancellation failure
+ * cannot turn into an unhandled rejection or replace the route response.
+ */
+function releaseUnreadBody(body: ReadableStream | null | undefined): void {
+  if (!body || body.locked) return;
+  void body.cancel('unused request body clone').catch(() => {});
+}
+
 export type HonoBindings = {};
 
 /**
@@ -156,14 +155,52 @@ export interface HonoApp {
   all(path: string, ...handlers: HonoRouteHandler[]): unknown;
 }
 
+const requestClones = new WeakMap<Request, Request[]>();
+
+/**
+ * Clones a request and keeps the clone alive for as long as the request itself. Node 22 makes a request's body
+ * unreadable once a clone of it is garbage collected, which loses the body for anything that reads the original
+ * later, such as the MCP transport.
+ */
+function cloneRequest(request: Request): Request {
+  const clone = request.clone();
+  const clones = requestClones.get(request);
+  if (clones) clones.push(clone);
+  else requestClones.set(request, [clone]);
+  return clone;
+}
+
 export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context> {
+  private readonly waitUntil?: WaitUntilFn;
+
+  constructor({
+    waitUntil,
+    ...options
+  }: ConstructorParameters<typeof MastraServerBase<HonoApp, HonoRequest, Context>>[0] & {
+    /**
+     * Platform `waitUntil` for runtimes that do not expose it on the request context (Vercel).
+     * When omitted, it is resolved per request from Cloudflare's execution context or Netlify's context.
+     */
+    waitUntil?: WaitUntilFn;
+  }) {
+    super(options);
+    this.waitUntil = waitUntil;
+  }
+
   createContextMiddleware(): MiddlewareHandler {
     return async (c, next) => {
       // Preserve a pristine clone of the request before user middleware runs.
       // `Request.clone()` tees the body stream, so the clone stays readable
       // even after middleware consumes the original (json/text/formData/raw).
-      // Only taken when custom routes exist — the bridge is the sole consumer.
-      if (this.hasCustomRouteHandler && BODY_METHODS.has(c.req.method) && c.req.raw.body) {
+      // Only taken for requests that will actually reach a custom route — the
+      // bridge is the sole consumer — so ordinary routes don't retain a tee
+      // branch (see https://github.com/mastra-ai/mastra/issues/31191).
+      if (
+        this.hasCustomRouteHandler &&
+        BODY_METHODS.has(c.req.method) &&
+        c.req.raw.body &&
+        this.matchCustomRoute(c.req.url, c.req.method)
+      ) {
         c.set(MASTRA_PRISTINE_REQUEST_KEY, c.req.raw.clone());
       }
 
@@ -195,7 +232,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
         // Only parse if content-type is JSON and body is not empty
         if (contentType?.includes('application/json') && contentLength !== '0') {
           try {
-            const body = (await c.req.raw.clone().json()) as { requestContext?: Record<string, any> };
+            const body = (await cloneRequest(c.req.raw).json()) as { requestContext?: Record<string, any> };
             if (body.requestContext) {
               bodyRequestContext = body.requestContext;
             }
@@ -363,7 +400,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
       } else if (contentType.includes('application/json')) {
         // Clone the request to read the body text first
         // This allows us to check if there's actual content before parsing
-        const clonedReq = request.raw.clone();
+        const clonedReq = cloneRequest(request.raw);
         const bodyText = await clonedReq.text();
 
         if (bodyText && bodyText.trim().length > 0) {
@@ -414,6 +451,11 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
     return result;
   }
 
+  /** Adapter `mcpOptions` win; otherwise use `server.mcpOptions` from the Mastra config. */
+  private resolveMcpOptions() {
+    return this.mcpOptions ?? this.mastra.getServer()?.mcpOptions;
+  }
+
   async sendResponse(route: ServerRoute, response: Context, result: unknown, prefix?: string): Promise<any> {
     const resolvedPrefix = prefix ?? this.prefix ?? '';
 
@@ -440,7 +482,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
       const { req, res } = toReqRes(response.req.raw);
 
       // Merge class-level mcpOptions with route-specific options (route takes precedence)
-      const { setRequestAuth, ...options } = { ...this.mcpOptions, ...routeMcpOptions };
+      const { setRequestAuth, ...options } = { ...this.resolveMcpOptions(), ...routeMcpOptions };
 
       // `toReqRes` builds a fresh IncomingMessage, so the principal resolved by
       // auth middleware never reaches the MCP transport unless we bridge it here.
@@ -495,7 +537,7 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
         await applyMcpRequestAuth({
           req,
           requestContext: response.get('requestContext'),
-          setRequestAuth: this.mcpOptions?.setRequestAuth,
+          setRequestAuth: this.resolveMcpOptions()?.setRequestAuth,
         });
 
         return await server.startHonoSSE({
@@ -661,42 +703,23 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
           registeredTools: c.get('registeredTools'),
           taskStore: c.get('taskStore'),
           abortSignal: c.get('abortSignal'),
+          waitUntil: this.waitUntil ?? resolveWaitUntil(c),
           routePrefix: prefix,
           request: c.req.raw, // Standard Request object with headers/cookies
         };
 
-        // Check route permission requirement (EE feature)
-        // Uses convention-based permission derivation: permissions are auto-derived
-        // from route path/method unless explicitly set or route is public
-        const requestContext = c.get('requestContext');
-        // Check if any auth is configured (studio or server) for RBAC
-        const hasAuth = this.mastra.getStudio?.()?.auth || this.mastra.getServer()?.auth;
-        if (hasAuth) {
-          const hasPermission = await loadHasPermission();
-          if (hasPermission) {
-            const userPermissions = requestContext.get('mastra__userPermissions') as string[] | undefined;
-            const permissionError = this.checkRoutePermission(route, userPermissions, hasPermission, requestContext);
-
-            if (permissionError) {
-              return c.json(
-                {
-                  error: permissionError.error,
-                  message: permissionError.message,
-                },
-                permissionError.status as any,
-              );
-            }
-          }
-        }
-
-        // Check FGA authorization (EE feature)
-        const fgaError = await checkRouteFGA(this.mastra, route, c.get('requestContext'), {
-          ...params.urlParams,
-          ...params.queryParams,
-          ...(typeof params.body === 'object' ? params.body : {}),
-        });
-        if (fgaError) {
-          return c.json({ error: fgaError.error, message: fgaError.message }, fgaError.status as any);
+        // Check route permission (RBAC) and FGA authorization (EE features)
+        const authzError = await this.authorizeRoute(
+          route,
+          {
+            ...params.urlParams,
+            ...params.queryParams,
+            ...(typeof params.body === 'object' ? params.body : {}),
+          },
+          c.get('requestContext'),
+        );
+        if (authzError) {
+          return c.json({ error: authzError.error, message: authzError.message }, authzError.status as any);
         }
 
         try {
@@ -735,128 +758,147 @@ export class MastraServer extends MastraServerBase<HonoApp, HonoRequest, Context
     if (!(await this.buildCustomRouteHandler(routes))) return;
 
     for (const route of routes) {
-      const serverRoute: ServerRoute = {
-        method: route.method as any,
-        path: route.path,
-        responseType: 'json',
-        handler: async () => {},
-        requiresAuth: route.requiresAuth,
-        requiresPermission: route.requiresPermission,
-        fga: route.fga,
-      };
-
       const routeHandler: MiddlewareHandler = async (c: Context) => {
-        // Per-route auth check (same pattern as registerRoute)
-        const authError = await this.checkRouteAuth(serverRoute, {
-          path: c.req.path,
-          method: c.req.method,
-          getHeader: name => c.req.header(name),
-          getQuery: name => c.req.query(name),
-          requestContext: c.get('requestContext'),
-          request: c.req.raw,
-          buildAuthorizeContext: () => c,
-        });
+        // The pristine clone is adapter-owned. It is either handed to the custom
+        // handler or released, so an unused tee branch never retains the body
+        // (see https://github.com/mastra-ai/mastra/issues/31191).
+        const originalRequest = c.req.raw;
+        const pristineRequest = (c.get(MASTRA_PRISTINE_REQUEST_KEY) as Request | undefined) ?? originalRequest;
+        const hasPristine = pristineRequest !== originalRequest;
+        let releasePristineBody = hasPristine;
 
-        if (authError) {
-          if (authError.headers) {
-            for (const [key, value] of Object.entries(authError.headers)) {
-              c.header(key, value as string);
-            }
-          }
-          if (authError.error) {
-            return c.json({ error: authError.error }, authError.status as any);
-          }
-        }
-
-        const requestContext = c.get('requestContext');
-        // Check if any auth is configured (studio or server) for RBAC
-        const hasAuth = this.mastra.getStudio?.()?.auth || this.mastra.getServer()?.auth;
-        if (hasAuth) {
-          const hasPermission = await loadHasPermission();
-          if (hasPermission) {
-            const userPermissions = requestContext.get('mastra__userPermissions') as string[] | undefined;
-            const permissionError = this.checkRoutePermission(
-              serverRoute,
-              userPermissions,
-              hasPermission,
-              requestContext,
-            );
-            if (permissionError) {
-              return c.json(
-                { error: permissionError.error, message: permissionError.message },
-                permissionError.status as any,
-              );
-            }
-          }
-        }
-
-        // Use the pristine clone captured by the context middleware (before
-        // user middleware ran) so body reads survive middleware that already
-        // consumed `c.req.raw`.
-        const pristineRequest = (c.get(MASTRA_PRISTINE_REQUEST_KEY) as Request | undefined) ?? c.req.raw;
-
-        // Check FGA authorization (EE feature)
-        let bodyParams: Record<string, unknown> = {};
-        if (getFGAProvider(this.mastra, c.get('requestContext'))) {
-          const contentType = c.req.header('content-type');
-          if (contentType?.includes('application/json')) {
-            try {
-              const body = (await pristineRequest.clone().json()) as unknown;
-              if (body && typeof body === 'object' && !Array.isArray(body)) {
-                bodyParams = body as Record<string, unknown>;
-              }
-            } catch {
-              bodyParams = {};
-            }
-          } else if (
-            contentType?.includes('application/x-www-form-urlencoded') ||
-            contentType?.includes('multipart/form-data')
-          ) {
-            try {
-              bodyParams = Object.fromEntries(await pristineRequest.clone().formData());
-            } catch {
-              bodyParams = {};
-            }
-          }
-        }
-        // Path params last: the custom handler reads them from the URL, so query/body
-        // values must not be able to change which resource FGA checks.
-        const fgaError = await checkRouteFGA(this.mastra, serverRoute, c.get('requestContext'), {
-          ...Object.fromEntries(new URL(c.req.url).searchParams.entries()),
-          ...bodyParams,
-          ...c.req.param(),
-        });
-        if (fgaError) {
-          return c.json({ error: fgaError.error, message: fgaError.message }, fgaError.status as any);
-        }
-
-        const reqHeaders: Record<string, string | string[] | undefined> = {};
-        c.req.raw.headers.forEach((v, k) => {
-          reqHeaders[k] = v;
-        });
-        // Forward the platform execution context (e.g. Cloudflare Workers'
-        // `waitUntil`) so custom route handlers can keep background work alive
-        // after the response. Hono's `executionCtx` getter throws when no
-        // ExecutionContext exists (e.g. Node), so guard the access.
-        let executionCtx: ExecutionContext | undefined;
         try {
-          executionCtx = c.executionCtx;
-        } catch {
-          executionCtx = undefined;
+          // This app's router may pick a different route than the custom-route app (the
+          // app can use another router, and has more routes). Check auth against the
+          // route the custom-route app will actually run for the forwarded URL.
+          const { match, serverRoute, customRouteAuthConfig } = this.resolveCustomRouteAuth(
+            c.req.url,
+            c.req.method,
+            c.req.path,
+            route,
+          );
+
+          // Per-route auth check (same pattern as registerRoute)
+          const authError = await this.checkRouteAuth(serverRoute, {
+            path: c.req.path,
+            method: c.req.method,
+            getHeader: name => c.req.header(name),
+            getQuery: name => c.req.query(name),
+            requestContext: c.get('requestContext'),
+            request: c.req.raw,
+            buildAuthorizeContext: () => c,
+            customRouteAuthConfig,
+          });
+
+          if (authError) {
+            if (authError.headers) {
+              for (const [key, value] of Object.entries(authError.headers)) {
+                c.header(key, value as string);
+              }
+            }
+            if (authError.error) {
+              return c.json({ error: authError.error }, authError.status as any);
+            }
+          }
+
+          const permissionError = this.checkRouteRBAC(serverRoute, c.get('requestContext'));
+          if (permissionError) {
+            return c.json(
+              { error: permissionError.error, message: permissionError.message },
+              permissionError.status as any,
+            );
+          }
+
+          // Check FGA authorization (EE feature)
+          let bodyParams: Record<string, unknown> = {};
+          if (getFGAProvider(this.mastra, c.get('requestContext'))) {
+            const contentType = c.req.header('content-type');
+            if (contentType?.includes('application/json')) {
+              try {
+                const body = (await pristineRequest.clone().json()) as unknown;
+                if (body && typeof body === 'object' && !Array.isArray(body)) {
+                  bodyParams = body as Record<string, unknown>;
+                }
+              } catch {
+                bodyParams = {};
+              }
+            } else if (
+              contentType?.includes('application/x-www-form-urlencoded') ||
+              contentType?.includes('multipart/form-data')
+            ) {
+              try {
+                bodyParams = Object.fromEntries(await pristineRequest.clone().formData());
+              } catch {
+                bodyParams = {};
+              }
+            }
+          }
+          // Path params last: the custom handler reads them from the URL, so query/body
+          // values must not be able to change which resource FGA checks.
+          const fgaError = await checkRouteFGA(this.mastra, serverRoute, c.get('requestContext'), {
+            ...Object.fromEntries(new URL(c.req.url).searchParams.entries()),
+            ...bodyParams,
+            // The dispatched route's params; this app's match may belong to another route.
+            ...(match ? match.params : c.req.param()),
+          });
+          if (fgaError) {
+            return c.json({ error: fgaError.error, message: fgaError.message }, fgaError.status as any);
+          }
+
+          const reqHeaders: Record<string, string | string[] | undefined> = {};
+          c.req.raw.headers.forEach((v, k) => {
+            reqHeaders[k] = v;
+          });
+          // Forward the platform execution context (e.g. Cloudflare Workers'
+          // `waitUntil`) so custom route handlers can keep background work alive
+          // after the response. Hono's `executionCtx` getter throws when no
+          // ExecutionContext exists (e.g. Node), so guard the access.
+          let executionCtx: ExecutionContext | undefined;
+          try {
+            executionCtx = c.executionCtx;
+          } catch {
+            executionCtx = undefined;
+          }
+
+          // Pick the body source once, immediately before dispatch. Forward the
+          // original only while it is completely untouched: once middleware has
+          // consumed or locked it, the pristine clone is the only readable copy.
+          const originalUntouched =
+            originalRequest.body !== null && !originalRequest.bodyUsed && !originalRequest.body.locked;
+          let requestBody: ReadableStream | null;
+          if (!hasPristine) {
+            // No clone was taken (no custom route matched at middleware time).
+            requestBody = originalRequest.body;
+          } else if (originalUntouched) {
+            // The handler owns the original; release the now-unused pristine branch
+            // before dispatch so it stops buffering while the body streams.
+            requestBody = originalRequest.body;
+            releasePristineBody = false;
+            releaseUnreadBody(pristineRequest.body);
+          } else {
+            // Middleware consumed or locked the original: replay from the clone.
+            requestBody = pristineRequest.body;
+            releasePristineBody = false;
+          }
+
+          const response = await this.handleCustomRouteRequest(
+            c.req.url,
+            c.req.method,
+            reqHeaders,
+            requestBody,
+            c.get('requestContext'),
+            c.req.raw.signal,
+            executionCtx,
+          );
+          if (!response) {
+            return c.json({ error: 'Not Found' }, 404);
+          }
+          return response;
+        } finally {
+          // Released on every path that did not transfer the clone: auth/RBAC/FGA
+          // rejection, setup failure, or a throw before dispatch.
+          if (releasePristineBody) releaseUnreadBody(pristineRequest.body);
         }
-        const response = await this.handleCustomRouteRequest(
-          c.req.url,
-          c.req.method,
-          reqHeaders,
-          pristineRequest.body,
-          c.get('requestContext'),
-          c.req.raw.signal,
-          executionCtx,
-        );
-        if (!response) {
-          return c.json({ error: 'Not Found' }, 404);
-        }
-        return response;
       };
 
       const method = route.method.toLowerCase() as 'get' | 'post' | 'put' | 'delete' | 'patch' | 'all';

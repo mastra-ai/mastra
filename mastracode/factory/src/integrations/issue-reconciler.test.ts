@@ -1,20 +1,20 @@
-import { describe, expect, it, vi } from 'vitest';
+import { AUTO_TRIAGED_LABEL } from '@internal/factory-contract';
 
+import { describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { createTestBoard } from '../boards/test-utils.js';
+import { autoStartingBoards, createTestBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
 import type { Intake, IntakeIssueDetail } from '../capabilities/intake.js';
 import { FactoryDecisionDispatcher } from '../rules/dispatcher.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
-import { AUTO_TRIAGED_LABEL } from '../rules/types.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { defaultGithubRules, resolveGithubRules } from './github/default-rules.js';
-import type { GithubRuleOverrides } from './github/default-rules.js';
+import { defaultGithubRules } from './github/default-rules.js';
+import type { GithubEventRules } from './github/default-rules.js';
 import { createGithubIssueReconciler } from './github/issue-reconciler.js';
 import { reconciledIssueRelabeledEvent } from './github/rules.js';
 import type { GithubIssueFetcher, GithubOpenIssueLister, ReconcileIssueState } from './github/rules.js';
 import { createIssueReconciler, EXTERNAL_SOURCE_MISSING_KEY } from './issue-reconciler.js';
-import { resolveLinearRules } from './linear/default-rules.js';
+import { defaultLinearRules } from './linear/default-rules.js';
 import { attachLinearIssueReconciler } from './linear/issue-reconciler.js';
 
 function issue(overrides: Partial<IntakeIssueDetail> = {}): IntakeIssueDetail {
@@ -51,13 +51,18 @@ async function githubSetup(
     fetchIssue?: GithubIssueFetcher;
     listOpenIssues?: GithubOpenIssueLister;
     permission?: string;
-    rules?: GithubRuleOverrides;
+    rules?: Partial<GithubEventRules>;
     board?: string;
     boards?: BoardRegistry;
+    githubSources?: string[];
   } = {},
 ) {
   const seeded = await createFactoryStorageForTests();
   const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Factory' } });
+  await seeded.intake.saveConfig({
+    orgId: project.orgId,
+    config: { github: { enabled: true, sourceIds: input.githubSources ?? [repository.fullName] } },
+  });
   const sourceControl = seeded.sourceControl.forIntegration('github');
   const installation = await sourceControl.installations.upsert({
     orgId: project.orgId,
@@ -83,9 +88,6 @@ async function githubSetup(
     orgId: project.orgId,
     connectionId: connection.id,
     repositoryId: storedRepository.id,
-    createdByUserId: project.createdBy,
-    sandboxProvider: 'local',
-    sandboxWorkdir: '/workspace',
   });
   const workItem = (
     await seeded.workItems.upsert({
@@ -110,13 +112,14 @@ async function githubSetup(
   const permissionLookup = vi.fn().mockResolvedValue(input.permission);
   const reconciler = createGithubIssueReconciler(
     {
-      github: { rules: resolveGithubRules(input.rules), getRepositoryCollaboratorPermission: permissionLookup },
+      github: { rules: { ...defaultGithubRules, ...input.rules }, getRepositoryCollaboratorPermission: permissionLookup },
       sourceControl,
       integrationStorage: seeded.integrations.forIntegration('github'),
       projects: seeded.projects,
       storage: seeded.workItems,
+      intake: seeded.intake,
       configVersion: 'factory-config-v1',
-      boards: input.boards ?? createBoardRegistry(),
+      boards: input.boards ?? createTriageWorkRegistry(),
     },
     input.fetchIssue ?? vi.fn(),
     input.listOpenIssues,
@@ -415,6 +418,40 @@ describe('issue reconcilers', () => {
     expect(await setup.workItems.listDeferredDecisions('org-1', setup.project.id)).toHaveLength(1);
   });
 
+  it('does not look for missed issues on a linked repository that is not selected for intake', async () => {
+    const listOpenIssues = vi
+      .fn()
+      .mockResolvedValue([
+        {
+          ...githubState({ url: 'https://github.com/acme/repo/issues/39' }),
+          number: 39,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+    const setup = await githubSetup({
+      fetchIssue: vi.fn().mockResolvedValue(githubState({ labels: [] })),
+      listOpenIssues,
+      metadata: { labels: [] },
+      githubSources: ['acme/other'],
+    });
+
+    await expect(setup.reconciler([repository])).resolves.toMatchObject({ created: 0, failed: 0 });
+    expect(listOpenIssues).not.toHaveBeenCalled();
+    expect(await setup.workItems.listDeferredDecisions('org-1', setup.project.id)).toEqual([]);
+  });
+
+  it('still reconciles the cards already filed when the intake selection cannot be read', async () => {
+    const listOpenIssues = vi.fn().mockResolvedValue([]);
+    const setup = await githubSetup({
+      fetchIssue: vi.fn().mockResolvedValue(githubState({ state: 'closed', stateReason: 'not_planned' })),
+      listOpenIssues,
+    });
+    vi.spyOn(setup.intake, 'getConfig').mockRejectedValue(new Error('intake down'));
+
+    await expect(setup.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 1 });
+    expect(listOpenIssues).not.toHaveBeenCalled();
+  });
+
   it('replays a stable GitHub close through rules ingress without a direct metadata write', async () => {
     const setup = await githubSetup({
       fetchIssue: vi.fn().mockResolvedValue(githubState({ state: 'closed', stateReason: 'not_planned' })),
@@ -426,7 +463,10 @@ describe('issue reconcilers', () => {
     expect(update).not.toHaveBeenCalled();
     const decisions = await setup.workItems.listDeferredDecisions('org-1', setup.project.id);
     expect(decisions).toHaveLength(1);
-    expect(decisions[0]?.decision).toMatchObject({ type: 'transition', stage: 'canceled' });
+    expect(decisions[0]?.decision).toMatchObject({
+      type: 'routeEvent',
+      event: { type: 'work_item.closed', reason: 'canceled' },
+    });
   });
 
   it('adopts a missing label snapshot without replaying policy', async () => {
@@ -483,17 +523,16 @@ describe('issue reconcilers', () => {
 
     // Dispatch the committed decision and the existing card is relocated onto
     // Planning — the same landing an arrival gets, with no phase rule run for it.
-    const boards = createBoardRegistry();
+    const boards = createTriageWorkRegistry();
     const dispatcher = new FactoryDecisionDispatcher({
       controller: {} as never,
       storage: setup.workItems,
-      boards,
+      boards: autoStartingBoards(boards),
       transitionService: new FactoryTransitionService({
         storage: setup.workItems,
         boards,
         configVersion: 'factory-config-v1',
       }),
-      isAutoRunEnabled: async () => true,
       ownerId: 'reconcile-worker',
     });
     await dispatcher.runOnce(new Date('2030-01-01T00:00:01Z'));
@@ -531,17 +570,16 @@ describe('issue reconcilers', () => {
       { type: 'upsertLinkedWorkItem', board: 'work', stage: 'triage', skipRules: true },
     ]);
 
-    const boards = createBoardRegistry();
+    const boards = createTriageWorkRegistry();
     const dispatcher = new FactoryDecisionDispatcher({
       controller: {} as never,
       storage: setup.workItems,
-      boards,
+      boards: autoStartingBoards(boards),
       transitionService: new FactoryTransitionService({
         storage: setup.workItems,
         boards,
         configVersion: 'factory-config-v1',
       }),
-      isAutoRunEnabled: async () => true,
       ownerId: 'reconcile-worker',
     });
     await dispatcher.runOnce(new Date('2030-01-01T00:00:01Z'));
@@ -657,17 +695,16 @@ describe('issue reconcilers', () => {
       fetchIssue: fetched,
       rules: { issueOpened },
     });
-    const boards = createBoardRegistry();
+    const boards = createTriageWorkRegistry();
     const dispatcher = new FactoryDecisionDispatcher({
       controller: {} as never,
       storage: setup.workItems,
-      boards,
+      boards: autoStartingBoards(boards),
       transitionService: new FactoryTransitionService({
         storage: setup.workItems,
         boards,
         configVersion: 'factory-config-v1',
       }),
-      isAutoRunEnabled: async () => true,
       ownerId: 'reconcile-worker',
     });
     const sweep = async (labels: string[], version: string, tick: string) => {
@@ -686,29 +723,6 @@ describe('issue reconcilers', () => {
     expect(await sweep(['bug', AUTO_TRIAGED_LABEL], '2026-08-03T00:00:00Z', '2030-01-01T00:00:03Z')).toEqual([
       'planning',
     ]);
-  });
-
-  it('uses a replacement handler for reconciled closures without running the default', async () => {
-    const issueClosed = vi.fn(() => undefined);
-    const setup = await githubSetup({
-      rules: { issueClosed },
-      fetchIssue: vi.fn().mockResolvedValue(githubState({ state: 'closed' })),
-    });
-    await expect(setup.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 0 });
-    expect(issueClosed).toHaveBeenCalledOnce();
-    expect(issueClosed).toHaveBeenCalledWith(expect.objectContaining({ event: 'issueClosed' }));
-    expect(await setup.workItems.listDeferredDecisions('org-1', setup.project.id)).toEqual([]);
-  });
-
-  it('disables reconciled closures without breaking bookkeeping or another instance', async () => {
-    const fetchIssue = vi.fn().mockResolvedValue(githubState({ state: 'closed' }));
-    const disabled = await githubSetup({ rules: { issueClosed: null }, fetchIssue });
-    const defaults = await githubSetup({ fetchIssue });
-    await expect(disabled.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 0 });
-    await expect(disabled.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 0 });
-    expect(await disabled.workItems.listDeferredDecisions('org-1', disabled.project.id)).toEqual([]);
-    await expect(defaults.reconciler([repository])).resolves.toMatchObject({ checked: 1, closed: 1, failed: 0 });
-    expect(await defaults.workItems.listDeferredDecisions('org-1', defaults.project.id)).toHaveLength(1);
   });
 
   it('skips terminal GitHub cards and preserves undefined provider metadata', async () => {
@@ -740,7 +754,7 @@ describe('issue reconcilers', () => {
     expect(doneFetch).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['default', 'replacement', 'disabled'] as const)(
+  it.each(['default', 'replacement'] as const)(
     'replays canceled Linear issues with %s instance rules',
     async mode => {
       const seeded = await createFactoryStorageForTests();
@@ -776,20 +790,25 @@ describe('issue reconcilers', () => {
       const reconcile = attachLinearIssueReconciler(
         {
           intake,
-          rules: resolveLinearRules(
-            mode === 'default' ? undefined : { issueClosed: mode === 'disabled' ? null : replacement },
-          ),
+          rules: { ...defaultLinearRules, ...(mode === 'default' ? undefined : { issueClosed: replacement }) },
+          loadConnection: async () => null,
+          getFreshAccessToken: async () => 'token',
         },
         {
-          storage: { projects: seeded.projects },
-          runtime: { configVersion: 'factory-config-v1', workItems: seeded.workItems, boards: createBoardRegistry() },
+          storage: { projects: seeded.projects, intake: seeded.intake },
+          runtime: { configVersion: 'factory-config-v1', workItems: seeded.workItems, boards: createTriageWorkRegistry() },
         } as never,
       );
 
       await expect(reconcile?.()).resolves.toMatchObject({ checked: 1, closed: 1, updated: 0 });
       const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
-      expect(decisions).toHaveLength(mode === 'disabled' ? 0 : 1);
-      if (mode === 'default') expect(decisions[0]?.decision).toMatchObject({ type: 'transition', stage: 'canceled' });
+      expect(decisions).toHaveLength(1);
+      if (mode === 'default') {
+        expect(decisions[0]?.decision).toMatchObject({
+          type: 'routeEvent',
+          event: { type: 'work_item.closed', reason: 'canceled' },
+        });
+      }
       if (mode === 'replacement') {
         expect(replacement).toHaveBeenCalledOnce();
         expect(decisions[0]?.decision).toMatchObject({ type: 'notify', title: 'Closed issue' });

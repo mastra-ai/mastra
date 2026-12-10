@@ -1,11 +1,13 @@
 import { DataList, DataListSkeleton, useDataListKeyboard } from '@mastra/playground-ui/components/DataList';
 import type { DataListSort } from '@mastra/playground-ui/components/DataList';
+import { IconCheckmark2Medium } from '@mastra/playground-ui/icons/central/IconCheckmark2Medium';
+import { IconFileArrowRightIn } from '@mastra/playground-ui/icons/central/IconFileArrowRightIn';
+import { IconFileArrowRightOut } from '@mastra/playground-ui/icons/central/IconFileArrowRightOut';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { sortBy } from '@mastra/playground-ui/sort/sort-by';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { truncateString } from '@mastra/playground-ui/utils/truncate-string';
 import type { ProcessorInfo, ProcessorPhase } from '@mastra/react/hooks/processors';
-import { CheckIcon, FileInput, FileOutput } from 'lucide-react';
 import { useMemo } from 'react';
 
 const phaseKeys: ProcessorPhase[] = ['input', 'inputStep', 'outputStep', 'outputStream', 'outputResult'];
@@ -62,53 +64,58 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
           <DataList.TopCell>Name</DataList.TopCell>
         )}
         <DataList.TopCell>Description</DataList.TopCell>
-        <DataList.TopCellSmart long="Input" short="Input" tooltip="Contains input phase" className="text-center" />
+        <DataList.TopCellSmart long="Input" short="Input" tooltip="Contains input phase" align="center" />
         <DataList.TopCellSmart
           long="Input Step"
           short={
             <>
-              <FileInput /> Step
+              <IconFileArrowRightIn /> Step
             </>
           }
           tooltip="Contains input step phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Step"
           short={
             <>
-              <FileOutput /> Step
+              <IconFileArrowRightOut /> Step
             </>
           }
           tooltip="Contains output step phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Stream"
           short={
             <>
-              <FileOutput /> Stream
+              <IconFileArrowRightOut /> Stream
             </>
           }
           tooltip="Contains output stream phase"
-          className="text-center"
+          align="center"
         />
         <DataList.TopCellSmart
           long="Output Result"
           short={
             <>
-              <FileOutput /> Result
+              <IconFileArrowRightOut /> Result
             </>
           }
           tooltip="Contains output result phase"
-          className="text-center"
+          align="center"
         />
         {onSortChange ? (
-          <DataList.SortableTopCell sortKey="agents" sort={sortFor('agents')} onSortChange={onSortChange} align="end">
+          <DataList.SortableTopCell
+            sortKey="agents"
+            sort={sortFor('agents')}
+            onSortChange={onSortChange}
+            align="center"
+          >
             Used by
           </DataList.SortableTopCell>
         ) : (
-          <DataList.TopCellSmart short="Used by" long="Used by Agents" className="text-center" />
+          <DataList.TopCellSmart short="Used by" long="Used by Agents" align="center" />
         )}
       </DataList.Top>
 
@@ -129,11 +136,11 @@ export function ProcessorsList({ processors, isLoading, search = '', sort, onSor
             <DataList.NameCell>{name}</DataList.NameCell>
             <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
             {phaseKeys.map(key => (
-              <DataList.TextCell key={key} className="text-center">
-                {phaseSet.has(key) && <CheckIcon className="mx-auto size-4" />}
+              <DataList.TextCell key={key} align="center">
+                {phaseSet.has(key) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
               </DataList.TextCell>
             ))}
-            <DataList.TextCell className="text-center">{agentsCount || ''}</DataList.TextCell>
+            <DataList.TextCell align="center">{agentsCount || ''}</DataList.TextCell>
           </DataList.RowLink>
         );
       })}

@@ -4,7 +4,7 @@ import type { CoreMessage } from '@mastra/core/llm';
 
 import { isSystemReminderMessage } from '../../system-reminders';
 import { stripEphemeralAnchorIds } from './anchor-ids';
-import { isTemporalGapMarker, resolveTimeZone } from './date-utils';
+import { getDateTimeFormat, isTemporalGapMarker, resolveTimeZone } from './date-utils';
 import type { Extractor } from './extractor';
 import {
   buildExtractorOutputSections,
@@ -40,6 +40,8 @@ type ObserverFormatOptions = {
   attachmentFilter?: ObserverAttachmentFilter;
   /** Zone message dates and times are written in: the record's `observedTimezone`. Defaults to the process zone. */
   timeZone?: string;
+  /** Render assistant reasoning parts. Defaults to true. */
+  includeReasoning?: boolean;
 };
 
 /**
@@ -666,8 +668,7 @@ const OBSERVER_IMAGE_FILE_EXTENSIONS = new Set([
 
 function formatObserverDate(createdAt: Date | undefined, timeZone: string | undefined): string {
   if (!createdAt) return '';
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
+  const parts = getDateTimeFormat('observer-date', timeZone, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -678,12 +679,11 @@ function formatObserverDate(createdAt: Date | undefined, timeZone: string | unde
 
 function formatObserverTime(createdAt: Date | undefined, timeZone: string | undefined): string {
   return createdAt
-    ? createdAt.toLocaleTimeString('en-US', {
-        timeZone,
+    ? getDateTimeFormat('observer-time', timeZone, {
         hour: 'numeric',
         minute: '2-digit',
         hour12: true,
-      })
+      }).format(createdAt)
     : '';
 }
 
@@ -1300,7 +1300,7 @@ function formatObserverMessage(
       const partType = (part as { type?: string }).type;
       if (partType === 'reasoning') {
         const reasoning = (part as { reasoning?: string }).reasoning;
-        if (!reasoning) {
+        if (!reasoning || options?.includeReasoning === false) {
           return;
         }
         pushLine('Reasoning', maybeTruncate(reasoning, maxLen), partCreatedAt);
@@ -1394,7 +1394,8 @@ export function buildObserverHistoryMessage(messages: MastraDBMessage[], options
 }
 
 /** Truncate a string to maxLen characters, appending a note if truncated. */
-function maybeTruncate(str: string, maxLen?: number): string {
+function maybeTruncate(str: unknown, maxLen?: number): string {
+  if (typeof str !== 'string') return '';
   if (!maxLen || str.length <= maxLen) return str;
   const truncated = safeSlice(str, maxLen);
   const remaining = str.length - truncated.length;
@@ -2269,7 +2270,7 @@ export function extractCurrentTask(observations: string): string | null {
  *
  * This removes:
  * - Non-critical emojis (🟡 and 🟢, keeping only 🔴)
- * - Semantic tags [label, label]
+ * - Ephemeral observation anchor IDs ([O1], [O1-N1])
  * - Arrow indicators (->)
  * - Extra whitespace
  *
@@ -2281,11 +2282,6 @@ export function optimizeObservationsForContext(observations: string): string {
   // Remove 🟡 and 🟢 emojis (keep 🔴 for critical items)
   optimized = optimized.replace(/🟡\s*/g, '');
   optimized = optimized.replace(/🟢\s*/g, '');
-
-  // Remove semantic tags like [label, label] but keep collapsed markers like [72 items collapsed - ID: b1fa]
-  // and markdown link text like [label](url) — the trailing `(?!\()` lookahead keeps the label so the
-  // link survives intact instead of collapsing to a bare, unlabelled URL.
-  optimized = optimized.replace(/\[(?![\d\s]*items collapsed)[^\]]+\](?!\()/g, '');
 
   // Remove arrow indicators
   optimized = optimized.replace(/\s*->\s*/g, ' ');

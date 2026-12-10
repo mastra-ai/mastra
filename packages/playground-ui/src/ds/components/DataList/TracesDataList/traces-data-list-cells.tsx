@@ -1,12 +1,17 @@
-import { CornerDownRightIcon, DatabaseIcon, ListTreeIcon, RouteIcon, SplitIcon } from 'lucide-react';
 import { Fragment } from 'react';
 import type { ComponentType, SVGProps } from 'react';
 import { DataListCell, DataListTextCell } from '../data-list-cells';
+import { formatStopReasonContextValue, getTraceOutcomeBadge } from './trace-outcome';
 import { Badge } from '@/ds/components/Badge';
 import type { BadgeVariant } from '@/ds/components/Badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { AgentIcon } from '@/ds/icons/AgentIcon';
+import { IconArrowCornerDownRight } from '@/ds/icons/central/IconArrowCornerDownRight';
+import { IconArrowSplitUp } from '@/ds/icons/central/IconArrowSplitUp';
+import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
+import { IconDirection1 } from '@/ds/icons/central/IconDirection1';
+import { IconServer1 } from '@/ds/icons/central/IconServer1';
 import { McpServerIcon } from '@/ds/icons/McpServerIcon';
 import { MemoryIcon } from '@/ds/icons/MemoryIcon';
 import { ProcessorIcon } from '@/ds/icons/ProcessorIcon';
@@ -26,15 +31,25 @@ export interface TracesDataListNameCellProps {
   /** When true, the leading level icon is wrapped in a Trace/Subtrace tooltip. Off by default —
    *  only meaningful in branches mode, where rows mix root traces and subtraces. */
   showLevelTooltip?: boolean;
+  /** Wrap a long name onto a second line instead of cutting it off, e.g. a span's `Agent › tool › skill` path. */
+  wrap?: boolean;
 }
 
-export function TracesDataListNameCell({ name, parentSpanId, showLevelTooltip }: TracesDataListNameCellProps) {
+export function TracesDataListNameCell({
+  name,
+  parentSpanId,
+  showLevelTooltip,
+  wrap = false,
+}: TracesDataListNameCellProps) {
   const isRoot = parentSpanId == null;
-  const Icon = isRoot ? ListTreeIcon : CornerDownRightIcon;
+  const Icon = isRoot ? IconCodeTree : IconArrowCornerDownRight;
   const label = isRoot ? 'Trace' : 'Subtrace';
   const icon = (
     <span aria-label={label} className="inline-flex shrink-0">
-      <Icon className={cn('size-4 shrink-0', isRoot ? 'text-muted-foreground' : 'text-placeholder')} aria-hidden />
+      <Icon
+        className={cn('size-4 shrink-0', isRoot ? 'text-muted-foreground' : 'text-subtle-foreground')}
+        aria-hidden
+      />
     </span>
   );
   return (
@@ -47,7 +62,9 @@ export function TracesDataListNameCell({ name, parentSpanId, showLevelTooltip }:
       ) : (
         icon
       )}
-      <span className="min-w-0 truncate">{name || '-'}</span>
+      <span className={cn('min-w-0', wrap ? 'line-clamp-2 break-words whitespace-normal' : 'truncate')}>
+        {name || '-'}
+      </span>
     </DataListCell>
   );
 }
@@ -99,7 +116,7 @@ const ENTITY_TYPE_DISPLAY: Record<string, EntityTypeDisplay> = {
   workflow_step: { label: 'Step', Icon: WorkflowIcon },
   tool: { label: 'Tool', Icon: ToolsIcon },
   scorer: { label: 'Scorer', Icon: ScorersIcon },
-  classifier: { label: 'Classifier', Icon: SplitIcon },
+  classifier: { label: 'Classifier', Icon: IconArrowSplitUp },
   memory: { label: 'Memory', Icon: MemoryIcon },
   mcp_server: { label: 'MCP Server', Icon: McpServerIcon },
   input_processor: { label: 'Processor', Icon: ProcessorIcon },
@@ -107,8 +124,8 @@ const ENTITY_TYPE_DISPLAY: Record<string, EntityTypeDisplay> = {
   output_processor: { label: 'Processor', Icon: ProcessorIcon },
   output_step_processor: { label: 'Processor', Icon: ProcessorIcon },
   tool_result_processor: { label: 'Processor', Icon: ProcessorIcon },
-  rag_ingestion: { label: 'RAG', Icon: DatabaseIcon },
-  trajectory: { label: 'Trajectory', Icon: RouteIcon },
+  rag_ingestion: { label: 'RAG', Icon: IconServer1 },
+  trajectory: { label: 'Trajectory', Icon: IconDirection1 },
 };
 
 export interface TracesDataListTypeCellProps {
@@ -122,7 +139,7 @@ export function TracesDataListTypeCell({ entityType }: TracesDataListTypeCellPro
     <DataListCell className="flex min-w-0 items-center gap-2">
       {display ? (
         <>
-          <display.Icon className="size-3.5 shrink-0 text-placeholder" aria-hidden />
+          <display.Icon className="size-3.5 shrink-0 text-subtle-foreground" aria-hidden />
           <Txt as="span" variant="body-sm" className="min-w-0 truncate">
             {display.label}
           </Txt>
@@ -170,19 +187,6 @@ export function TracesDataListStatusCell({ status }: TracesDataListStatusCellPro
 // OutcomeCell
 // ---------------------------------------------------------------------------
 
-const OUTCOME_CONFIG: Record<string, { label: string; variant: BadgeVariant }> = {
-  success: { label: 'OK', variant: 'success' },
-  error: { label: 'ERR', variant: 'destructive' },
-  abort: { label: 'Abort', variant: 'warning' },
-  interrupted: { label: 'Interrupted', variant: 'warning' },
-  limit: { label: 'Limit', variant: 'orange' },
-  blocked: { label: 'Blocked', variant: 'orange' },
-  suspend: { label: 'Suspend', variant: 'info' },
-  unknown: { label: 'Unknown', variant: 'neutral' },
-};
-
-const formatContextValue = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
-
 export interface TracesDataListOutcomeCellProps {
   outcome?: string | null;
   /** Error-based status, shown when no outcome was recorded. */
@@ -211,7 +215,7 @@ export function TracesDataListOutcomeCell({ outcome, status }: TracesDataListOut
     );
   }
 
-  const config = OUTCOME_CONFIG[outcome.toLowerCase()] ?? { label: outcome, variant: 'neutral' };
+  const config = getTraceOutcomeBadge(outcome);
   return (
     <DataListCell>
       <Badge size="xs" variant={config.variant}>
@@ -257,7 +261,7 @@ export function TracesDataListStopReasonCell({ stopReason, stopReasonContext }: 
             {contextEntries.map(([key, value]) => (
               <Fragment key={key}>
                 <dt>{key}</dt>
-                <dd>{formatContextValue(value)}</dd>
+                <dd>{formatStopReasonContextValue(value)}</dd>
               </Fragment>
             ))}
           </dl>

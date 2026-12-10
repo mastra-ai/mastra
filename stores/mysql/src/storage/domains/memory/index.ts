@@ -3,9 +3,11 @@ import {
   assertActiveObservationsApplied,
   isAppendOnlySince,
   isBufferedChunkCoveredByCursor,
+  isBufferedReflectionUnchangedSince,
   maxObservationCursor,
   planReflectionGenerationText,
   withObservationalMemoryLifecycleColumns,
+  withBufferedReflectionVerified,
 } from '@internal/core/memory';
 import type { UpdateActiveObservationsResult, UpdateBufferedObservationsResult } from '@internal/core/memory';
 
@@ -924,7 +926,7 @@ export class MemoryMySQL extends MemoryStorage {
       const rows = await this.operations.loadMany<ThreadRow>({
         tableName: TABLE_THREADS,
         whereClause,
-        orderBy: `${quoteIdentifier(field, 'column name')} ${direction}`,
+        orderBy: `${quoteIdentifier(field, 'column name')} ${direction}, ${quoteIdentifier('id', 'column name')} ${direction}`,
         offset,
         limit: limitValue,
       });
@@ -1013,16 +1015,31 @@ export class MemoryMySQL extends MemoryStorage {
   }): Promise<StorageThreadType> {
     try {
       return await this.#fenced(fence, 'updateThread', async q => {
-        const existing = await this.#readThread(q, id);
-        if (!existing) {
-          throw new MastraError({
+        const notFound = () =>
+          new MastraError({
             id: createStorageErrorId('MYSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
             domain: ErrorDomain.STORAGE,
             category: ErrorCategory.USER,
             text: `Thread ${id} not found`,
             details: { threadId: id },
           });
+
+        if (metadata === undefined) {
+          // Leave metadata alone: rewriting it from an earlier read would drop a
+          // metadata write that landed in between.
+          const statement = prepareUpdateStatement({
+            tableName: TABLE_THREADS,
+            keys: { id },
+            updates: { ...(title != null ? { title } : {}), updatedAt: new Date() },
+          });
+          await q.execute(statement.sql, statement.args);
+          const thread = await this.#readThread(q, id);
+          if (!thread) throw notFound();
+          return thread;
         }
+
+        const existing = await this.#readThread(q, id);
+        if (!existing) throw notFound();
 
         const mergedMetadata = {
           ...(existing.metadata ?? {}),
@@ -2314,7 +2331,15 @@ export class MemoryMySQL extends MemoryStorage {
         });
         // The text was rewritten (not only appended to) since the snapshot: the reflection is stale.
         if (!plan) return stored;
-        return this.rollOverOMRow(connection, stored.id, plan.observations, plan.tokenCount, input.newRecordId, false);
+        return this.rollOverOMRow(
+          connection,
+          stored.id,
+          plan.observations,
+          plan.tokenCount,
+          input.newRecordId,
+          false,
+          currentRecord.metadata,
+        );
       }, 'createReflectionGeneration');
     } catch (error) {
       rethrowOrWrapOM(error, input.currentRecord.id, 'CREATE_REFLECTION_GENERATION', {
@@ -2761,6 +2786,11 @@ export class MemoryMySQL extends MemoryStorage {
         if (!isAppendOnlySince(stored.activeObservations, currentRecord.activeObservations)) {
           return stored;
         }
+        // The swap must consume the buffer and reflected line count the caller read; another
+        // writer may have extended both since, which the activated text alone cannot reveal.
+        if (!isBufferedReflectionUnchangedSince(stored, currentRecord)) {
+          return stored;
+        }
 
         // Lines 0..reflectedLineCount were reflected on → replaced by bufferedReflection.
         // Lines after reflectedLineCount were added after reflection started → kept as-is.
@@ -2778,7 +2808,15 @@ export class MemoryMySQL extends MemoryStorage {
           input.tokenCount +
           Math.max(0, (stored.observationTokenCount ?? 0) - (currentRecord.observationTokenCount ?? 0));
 
-        return this.rollOverOMRow(connection, stored.id, newObservations, tokenCount, input.newRecordId, true);
+        const successor = await this.rollOverOMRow(
+          connection,
+          stored.id,
+          newObservations,
+          tokenCount,
+          input.newRecordId,
+          true,
+        );
+        return withBufferedReflectionVerified(successor, currentRecord);
       }, 'swapBufferedReflectionToActive');
     } catch (error) {
       rethrowOrWrapOM(error, input.currentRecord.id, 'SWAP_BUFFERED_REFLECTION_TO_ACTIVE');
@@ -2867,10 +2905,13 @@ export class MemoryMySQL extends MemoryStorage {
     tokenCount: number,
     newRecordId: string | undefined,
     clearBufferedReflection: boolean,
+    snapshotMetadata?: Record<string, unknown>,
   ): Promise<ObservationalMemoryRecord> {
     const id = newRecordId ?? globalThis.crypto.randomUUID();
     const nowSql = transformToSqlValue(new Date());
     const c = omCol;
+    // The caller's staged metadata (the durable observation cursor) is newer than the stored copy.
+    const metadataPatch = snapshotMetadata ? JSON.stringify(snapshotMetadata) : null;
     await connection.execute(
       `INSERT INTO ${OM_TABLE_QUOTED} (
         ${c('id')}, ${c('lookupKey')}, ${c('scope')}, ${c('resourceId')}, ${c('threadId')},
@@ -2888,9 +2929,11 @@ export class MemoryMySQL extends MemoryStorage {
         ${c('pendingMessageTokens')}, ${c('totalTokensObserved')}, ?, ${c('bufferedObservationChunks')},
         false, false, ${c('isBufferingObservation')}, false,
         ${c('lastBufferedAtTokens')}, ${c('lastBufferedAtTime')},
-        ${c('observedTimezone')}, ${c('metadata')}, NULL, ?, ?
+        ${c('observedTimezone')},
+        CASE WHEN ? IS NULL THEN ${c('metadata')} ELSE JSON_MERGE_PATCH(COALESCE(${c('metadata')}, '{}'), ?) END,
+        NULL, ?, ?
       FROM ${OM_TABLE_QUOTED} WHERE ${c('id')} = ?`,
-      [id, observations, nowSql, Math.round(tokenCount), nowSql, nowSql, storedId],
+      [id, observations, nowSql, Math.round(tokenCount), metadataPatch, metadataPatch, nowSql, nowSql, storedId],
     );
 
     // Retire the stored record: chunks moved, liveness marker set (never cleared).

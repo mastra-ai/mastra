@@ -1,8 +1,13 @@
+import { addAbortListener } from 'node:events';
+
+/** A Platform access token, or a function that returns a fresh one for each request. */
+export type PlatformAccessToken = string | (() => string | Promise<string>);
+
 export interface PlatformClientOptions {
-  accessToken?: string;
+  /** A token, or a function called before every request so long-lived sandboxes never hold an expired one. */
+  accessToken?: PlatformAccessToken;
   projectId?: string;
   actingUserId?: string;
-  sandboxProvider?: SandboxProvider;
   /**
    * Advisory correlation id for the factory session driving this client.
    * Sent as `x-mastra-session-id` on every proxy request so proxy-side logs
@@ -23,7 +28,8 @@ export interface PlatformRequestOptions extends RequestInit {
   query?: Record<string, string | number | boolean | undefined>;
 }
 
-export type SandboxProvider = 'railway' | 'e2b';
+/** Every Platform sandbox runs on E2B; sandbox, template, and bucket routes live under this prefix. */
+const PROVIDER_PATH = '/e2b';
 
 const DEFAULT_PROXY_URL = 'https://workspaces.mastra.ai';
 const REGIONAL_PROXY_URLS: Record<'us' | 'eu', string> = {
@@ -52,23 +58,12 @@ function resolveProxyUrl(): string {
  */
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 
-export function requireOption(value: string | undefined, name: string): string {
+export function requireOption<T>(value: T | undefined, name: string): T {
   if (!value) throw new Error(`${name} is required`);
   return value;
 }
 
-export function resolveSandboxProvider(value: string | undefined): SandboxProvider {
-  const provider = value?.trim() || 'e2b';
-  if (provider !== 'railway' && provider !== 'e2b') {
-    throw new Error('SANDBOX_PROVIDER must be either "railway" or "e2b"');
-  }
-  return provider;
-}
-
 export function resolvePlatformOptions(options: PlatformClientOptions) {
-  const environmentSandboxProvider = process.env.SANDBOX_PROVIDER?.trim();
-  const configuredSandboxProvider = options.sandboxProvider ?? environmentSandboxProvider;
-
   return {
     accessToken: requireOption(
       options.accessToken ??
@@ -78,7 +73,6 @@ export function resolvePlatformOptions(options: PlatformClientOptions) {
     projectId: requireOption(options.projectId ?? process.env.MASTRA_PROJECT_ID, 'projectId'),
     actingUserId: options.actingUserId?.trim() || undefined,
     proxyUrl: resolveProxyUrl().replace(/\/$/, ''),
-    sandboxProvider: resolveSandboxProvider(configuredSandboxProvider),
     sessionId: options.sessionId,
     threadId: options.threadId,
     fetch: options.fetch ?? fetch,
@@ -134,11 +128,10 @@ export class PlatformApiError extends Error {
 }
 
 export class PlatformClient {
-  readonly accessToken: string;
+  readonly accessToken: PlatformAccessToken;
   readonly projectId: string;
   readonly actingUserId: string | undefined;
   readonly proxyUrl: string;
-  readonly sandboxProvider: SandboxProvider;
   /** Advisory session correlation id — see {@link PlatformClientOptions.sessionId}. */
   readonly sessionId: string | undefined;
   /** Advisory thread correlation id — see {@link PlatformClientOptions.threadId}. */
@@ -151,18 +144,18 @@ export class PlatformClient {
     this.projectId = resolved.projectId;
     this.actingUserId = resolved.actingUserId;
     this.proxyUrl = resolved.proxyUrl;
-    this.sandboxProvider = resolved.sandboxProvider;
     this.sessionId = resolved.sessionId;
     this.threadId = resolved.threadId;
     this.fetch = resolved.fetch;
   }
 
   async request(path: string, options: PlatformRequestOptions = {}): Promise<Response> {
-    return this.requestAtPath(`/${this.sandboxProvider}`, path, options);
+    return this.requestAtPath(PROVIDER_PATH, path, options);
   }
 
-  async requestProvider(path: string, options: PlatformRequestOptions = {}): Promise<Response> {
-    return this.requestAtPath(`/${this.sandboxProvider}`, path, options);
+  /** Calls a project route outside the sandbox provider prefix, e.g. `/browsers`. */
+  async requestProject(path: string, options: PlatformRequestOptions = {}): Promise<Response> {
+    return this.requestAtPath('', path, options);
   }
 
   private async requestAtPath(providerPath: string, path: string, options: PlatformRequestOptions): Promise<Response> {
@@ -171,8 +164,26 @@ export class PlatformClient {
       if (value !== undefined) url.searchParams.set(key, String(value));
     }
 
+    // Long-running routes (exec) supply their own signal instead of the default timeout.
+    const signal = options.signal ?? AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS);
+    signal.throwIfAborted();
+
     const headers = new Headers(options.headers);
-    headers.set('authorization', `Bearer ${this.accessToken}`);
+    const getToken = this.accessToken;
+    let token = getToken;
+    if (typeof getToken === 'function') {
+      let listener: ReturnType<typeof addAbortListener> | undefined;
+      const aborted = new Promise<never>((_, reject) => {
+        listener = addAbortListener(signal, () => reject(signal.reason));
+      });
+      try {
+        token = await Promise.race([aborted, new Promise<string>(resolve => resolve(getToken.call(this)))]);
+      } finally {
+        listener?.[Symbol.dispose]();
+      }
+      signal.throwIfAborted();
+    }
+    headers.set('authorization', `Bearer ${token}`);
     if (this.actingUserId) headers.set('x-acting-user-id', this.actingUserId);
     // Advisory correlation headers — the proxy folds them into its log lines
     // so proxy-side events can be joined back to the calling factory session
@@ -183,9 +194,6 @@ export class PlatformClient {
 
     // Strip our helper-only field so the underlying fetch sees a valid RequestInit.
     const { query: _query, ...fetchOptions } = options;
-    // Apply a default timeout only when the caller didn't already supply an
-    // AbortSignal — long-running routes (exec) provide their own longer signal.
-    const signal = fetchOptions.signal ?? AbortSignal.timeout(DEFAULT_REQUEST_TIMEOUT_MS);
     const response = await this.fetch(url, { ...fetchOptions, headers, signal });
     if (!response.ok) {
       throw new PlatformApiError(response.status, await response.text());

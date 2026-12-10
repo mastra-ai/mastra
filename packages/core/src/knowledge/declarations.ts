@@ -9,6 +9,7 @@
 
 import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
 import { MAX_KNOWLEDGE_PIN_LIST_DEPTH, parseKnowledgePageRef } from '../storage/domains/knowledge/pages';
+import { KNOWLEDGE_SEQUENCE_ITEM_TYPE, MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES } from '../storage/domains/knowledge/schemas';
 import { decodeKnowledgeScopeValue, encodeKnowledgeScopeValue } from './scope-address';
 
 /** @experimental */
@@ -38,6 +39,22 @@ export interface KnowledgeAccessRule {
   role: KnowledgeRole;
 }
 
+/**
+ * Access to one item type ({@link KnowledgeScopeDeclaration.itemTypeAccess}).
+ *
+ * @experimental
+ */
+export interface KnowledgeItemTypeAccess {
+  /**
+   * Start from the scope's own rules (default `true`): a rule here replaces the scope's rule for the
+   * same principal, and principals not named here keep their scope role. `false` starts empty, so
+   * only the principals named here reach items of this type.
+   */
+  inheritAccess?: boolean;
+  /** Rules with the shape of the scope's `access`; `$params` bind the same way. */
+  access: KnowledgeAccessRule[];
+}
+
 /** @experimental */
 export interface KnowledgeScopeDeclaration {
   /** Shown to the model and in UIs. */
@@ -45,10 +62,26 @@ export interface KnowledgeScopeDeclaration {
   /** A short name for the scope type in UIs, e.g. `Organization`. Not shown to the model. */
   displayLabel?: string;
   access?: KnowledgeAccessRule[];
+  /** Opts this agent pattern into binding identities from the running Agent. */
+  mint?: 'run-identity';
   /** Tree placement only; grants nothing. A scope pattern, e.g. `org:$orgId`. */
   belongsTo?: string;
   /** Child scopes created with this scope, at `<address>/<name>`. */
-  children?: Array<{ name: string; description?: string; displayLabel?: string; access?: KnowledgeAccessRule[] }>;
+  children?: Array<{
+    name: string;
+    description?: string;
+    displayLabel?: string;
+    access?: KnowledgeAccessRule[];
+    itemTypeAccess?: Record<string, KnowledgeItemTypeAccess>;
+  }>;
+  /**
+   * Access to sequence items by item type, in sequences whose page lives in this scope, e.g.
+   * `{ refund: { access: [{ principal: 'team:$orgId:finance', role: 'contributor' }] } }`. Each type's
+   * rules have the shape of `access`. Reading or writing any item still needs read on this scope;
+   * a type's rules decide the role on its items from there. Types not listed keep this scope's
+   * access. At most 50 entries.
+   */
+  itemTypeAccess?: Record<string, KnowledgeItemTypeAccess>;
   /** Keyed pages created with this scope; they may nest (`pages` inside a page, same scope). */
   pages?: KnowledgePageTemplate[];
   /**
@@ -194,6 +227,14 @@ export interface CompiledKnowledgeDeclaration {
   /** Set on template children: the parent declaration and the child's name. */
   child?: { parent: CompiledKnowledgeDeclaration; name: string };
   children: CompiledKnowledgeDeclaration[];
+  /** Item type access by type, from `itemTypeAccess`. */
+  itemTypeAccess: Map<string, CompiledKnowledgeItemType>;
+}
+
+/** One `itemTypeAccess` entry: the type's own rules and whether it starts from the scope's rules. */
+export interface CompiledKnowledgeItemType {
+  inheritAccess: boolean;
+  rules: CompiledKnowledgeRule[];
 }
 
 export interface KnowledgeScopeMatch {
@@ -209,7 +250,15 @@ export interface CompiledKnowledgeScopes {
   /** Every declaration, including template children, by key. */
   declarations: Map<string, CompiledKnowledgeDeclaration>;
   /** Concrete-address declarations and their compiled rules, by address. */
-  concrete: Map<string, { declaration: KnowledgeScopeDeclaration; rules: CompiledKnowledgeRule[] }>;
+  concrete: Map<
+    string,
+    {
+      declaration: KnowledgeScopeDeclaration;
+      rules: CompiledKnowledgeRule[];
+      /** Item types this address adds to its pattern's `itemTypeAccess`. */
+      itemTypeAccess: Map<string, CompiledKnowledgeItemType>;
+    }
+  >;
   match(address: string): KnowledgeScopeMatch | null;
 }
 
@@ -243,8 +292,8 @@ function parsePattern(key: string, what: string): KnowledgeScopePattern {
   if (new Set(params).size !== params.length) {
     throw new KnowledgeDeclarationError(`${what} "${key}" repeats a param.`);
   }
-  // A pattern's literals match raw run scopes as written, so an escape in one would let a raw scope
-  // pass for a different decoded value. Concrete addresses and principals are canonical: `%` there is an escape.
+  // Literals are compared as written while param values are decoded, so a `%` in a literal would be
+  // ambiguous. Concrete addresses and principals are canonical: `%` there is an escape.
   if (params.length > 0 && segments.some(segment => 'literal' in segment && segment.literal.includes('%'))) {
     throw new KnowledgeDeclarationError(
       `${what} "${key}" has a literal containing "%"; only params take encoded values.`,
@@ -255,25 +304,26 @@ function parsePattern(key: string, what: string): KnowledgeScopePattern {
 
 /** Binds raw param values from a canonical address; null when it isn't canonical or doesn't fit. */
 export function matchKnowledgePattern(pattern: KnowledgeScopePattern, address: string): Record<string, string> | null {
-  return matchPattern(pattern, address, false);
+  return matchPattern(pattern, address);
 }
 
-function matchPattern(pattern: KnowledgeScopePattern, address: string, raw: boolean): Record<string, string> | null {
+function matchPattern(pattern: KnowledgeScopePattern, address: string): Record<string, string> | null {
   const prefix = `${pattern.type}:`;
   if (!address.startsWith(prefix)) return null;
   const parts = address.slice(prefix.length).split(':');
+  // One segment per param, never more: a value can't hold a raw colon, so `org:x:viewer` is not an
+  // `org:$orgId` address (it would otherwise be `self` there). Colons in ids are encoded as %3A.
+  if (parts.length !== pattern.segments.length) return null;
   const params: Record<string, string> = {};
   for (let i = 0; i < pattern.segments.length; i++) {
     const segment = pattern.segments[i]!;
-    const last = i === pattern.segments.length - 1;
     if ('literal' in segment) {
       if (parts[i] !== segment.literal) return null;
-      if (last && parts.length !== pattern.segments.length) return null;
       continue;
     }
-    const value = last ? parts.slice(i).join(':') : parts[i];
+    const value = parts[i];
     if (!value) return null;
-    const decoded = raw ? value : decodeKnowledgeScopeValue(value, last);
+    const decoded = decodeKnowledgeScopeValue(value);
     if (decoded === null) return null;
     params[segment.param] = decoded;
   }
@@ -281,8 +331,7 @@ function matchPattern(pattern: KnowledgeScopePattern, address: string, raw: bool
 }
 
 /**
- * A canonical address from raw param values. For Knowledge APIs, templates, pins and tools only:
- * NOT for Agent scopes, which always take raw addresses and treat every percent sign literally.
+ * A canonical address from raw param values, the form Knowledge APIs, pins, tools and Agent scopes take.
  * @experimental
  */
 export function knowledgeScopeAddress(pattern: string, params: Record<string, string>): string {
@@ -292,18 +341,20 @@ export function knowledgeScopeAddress(pattern: string, params: Record<string, st
   return bound;
 }
 
-/** Encode raw Agent scopes at Knowledge run startup; never feed the result back into Agent scopes. @internal */
+/**
+ * Agent scopes are canonical addresses, the form Knowledge stores and `encodeKnowledgeScopeId` builds, so
+ * each scope has one spelling: `%` is always an escape and a raw `:`, `/` or `#` inside a value is refused. @internal
+ */
 export function knowledgeRunScopes(compiled: CompiledKnowledgeScopes, scopes: readonly string[]): string[] {
   return [
     ...new Set(
       scopes.map(scope => {
         for (const declaration of compiled.declarations.values()) {
           if (declaration.child) continue;
-          const params = matchPattern(declaration.pattern, scope, true);
-          if (params) return bindKnowledgePattern(declaration.pattern, params)!;
+          if (matchPattern(declaration.pattern, scope)) return scope;
         }
         throw new KnowledgeDeclarationError(
-          `Knowledge run scope "${scope}" does not match a declared scope type. Declare it in Knowledge \`scopes\` (for Memory's resource:/thread: scopes, spread \`...knowledgeMemoryScopes()\`).`,
+          `Knowledge run scope "${scope}" does not match a declared scope type. Declare it in Knowledge \`scopes\` (for Memory's resource:/thread: scopes, spread \`...knowledgeMemoryScopes()\`), and encode ids containing ":", "/", "#" or "%" with encodeKnowledgeScopeId.`,
         );
       }),
     ),
@@ -320,7 +371,7 @@ export function bindKnowledgePattern(pattern: KnowledgeScopePattern, params: Rec
     }
     const value = params[segment.param];
     if (value === undefined || value === '') return null;
-    values.push(encodeKnowledgeScopeValue(value, i === pattern.segments.length - 1));
+    values.push(encodeKnowledgeScopeValue(value));
   }
   return `${pattern.type}:${values.join(':')}`;
 }
@@ -340,7 +391,7 @@ export function knowledgePatternPrefix(pattern: KnowledgeScopePattern, params: R
     const value = params[segment.param];
     if (value === undefined) break;
     if (value === '') return null;
-    prefix += `${encodeKnowledgeScopeValue(value, false)}:`;
+    prefix += `${encodeKnowledgeScopeValue(value)}:`;
   }
   return prefix;
 }
@@ -357,9 +408,7 @@ function patternsOverlap(a: KnowledgeScopePattern, b: KnowledgeScopePattern): bo
     const right = b.segments[i]!;
     if ('literal' in left && 'literal' in right && left.literal !== right.literal) return false;
   }
-  if (a.segments.length === b.segments.length) return true;
-  const shorter = a.segments.length < b.segments.length ? a : b;
-  return 'param' in shorter.segments[shorter.segments.length - 1]!;
+  return a.segments.length === b.segments.length;
 }
 
 /**
@@ -376,6 +425,18 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
 
   for (const [key, declaration] of Object.entries(declarations)) {
     const pattern = parsePattern(key, 'Knowledge scope key');
+    if (declaration.mint !== undefined) {
+      if (declaration.mint !== 'run-identity' || pattern.type !== 'agent' || pattern.params.length === 0) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge scope "${key}" can mint only an agent pattern with mint: 'run-identity'.`,
+        );
+      }
+      for (const param of pattern.params) {
+        if (!['agentId', 'orgId', 'resourceId', 'role', 'teamId'].includes(param)) {
+          throw new KnowledgeDeclarationError(`Knowledge scope "${key}" cannot mint unknown parameter $${param}.`);
+        }
+      }
+    }
     if (pattern.params.length === 0) {
       concreteEntries.push([key, declaration]);
       continue;
@@ -387,12 +448,26 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         `Knowledge scope patterns "${overlap.key}" and "${key}" overlap; patterns of a type must be pairwise disjoint.`,
       );
     }
-    const compiled: CompiledKnowledgeDeclaration = { key, pattern, declaration, rules: [], children: [] };
+    const compiled: CompiledKnowledgeDeclaration = {
+      key,
+      pattern,
+      declaration,
+      rules: [],
+      children: [],
+      itemTypeAccess: new Map(),
+    };
     byType.set(pattern.type, [...existing, compiled]);
     all.set(key, compiled);
   }
 
-  const concrete = new Map<string, { declaration: KnowledgeScopeDeclaration; rules: CompiledKnowledgeRule[] }>();
+  const concrete = new Map<
+    string,
+    {
+      declaration: KnowledgeScopeDeclaration;
+      rules: CompiledKnowledgeRule[];
+      itemTypeAccess: Map<string, CompiledKnowledgeItemType>;
+    }
+  >();
   for (const [address, declaration] of concreteEntries) {
     const pattern = parsePattern(address, 'Knowledge scope key');
     const owner = byType.get(pattern.type)?.find(candidate => matchKnowledgePattern(candidate.pattern, address));
@@ -404,10 +479,10 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
     const unsupported = (['belongsTo', 'children', 'pages'] as const).filter(field => declaration[field] !== undefined);
     if (unsupported.length) {
       throw new KnowledgeDeclarationError(
-        `Knowledge scope "${address}" is an address of "${owner.key}" and can only add displayLabel, description, access, pinnedContext and pinnedContextPriority; declare ${unsupported.join(', ')} on "${owner.key}".`,
+        `Knowledge scope "${address}" is an address of "${owner.key}" and can only add displayLabel, description, access, itemTypeAccess, pinnedContext and pinnedContextPriority; declare ${unsupported.join(', ')} on "${owner.key}".`,
       );
     }
-    concrete.set(address, { declaration, rules: [] });
+    concrete.set(address, { declaration, rules: [], itemTypeAccess: new Map() });
   }
 
   const checkTemplates = (owner: string, templates: KnowledgePageTemplate[] | undefined, under: string) => {
@@ -444,10 +519,16 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
       const childCompiled: CompiledKnowledgeDeclaration = {
         key,
         pattern: compiled.pattern,
-        declaration: { description: child.description, displayLabel: child.displayLabel, access: child.access },
+        declaration: {
+          description: child.description,
+          displayLabel: child.displayLabel,
+          access: child.access,
+          itemTypeAccess: child.itemTypeAccess,
+        },
         rules: [],
         child: { parent: compiled, name: child.name },
         children: [],
+        itemTypeAccess: new Map(),
       };
       compiled.children.push(childCompiled);
       all.set(key, childCompiled);
@@ -585,6 +666,69 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
   };
   for (const compiled of all.values()) {
     if (!compiled.child) checkPins(compiled.key, compiled.declaration.pinnedContext, compiled.pattern.params);
+  }
+
+  const checkItemTypeAccess = (
+    owner: string,
+    itemTypeAccess: unknown,
+    compileTypeRules: (target: string, access: KnowledgeAccessRule[]) => CompiledKnowledgeRule[],
+  ) => {
+    const compiledTypes = new Map<string, CompiledKnowledgeItemType>();
+    if (itemTypeAccess === undefined) return compiledTypes;
+    if (!itemTypeAccess || typeof itemTypeAccess !== 'object' || Array.isArray(itemTypeAccess)) {
+      throw new KnowledgeDeclarationError(
+        `Knowledge itemTypeAccess on "${owner}" must map item types to { access, inheritAccess? }.`,
+      );
+    }
+    const entries = Object.entries(itemTypeAccess as Record<string, unknown>);
+    if (entries.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES) {
+      throw new KnowledgeDeclarationError(
+        `Knowledge itemTypeAccess on "${owner}" list ${entries.length} item types; at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES}.`,
+      );
+    }
+    for (const [type, entry] of entries) {
+      if (!KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type)) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge itemTypeAccess key "${type}" on "${owner}" must be an item type key: lowercase letters, digits, "_" or "-", at most 64.`,
+        );
+      }
+      const { access, inheritAccess } = (entry ?? {}) as Partial<KnowledgeItemTypeAccess>;
+      if (!entry || typeof entry !== 'object' || !Array.isArray(access)) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge itemTypeAccess "${type}" on "${owner}" must be { access: [...], inheritAccess? } with access rules like the scope's.`,
+        );
+      }
+      if (inheritAccess !== undefined && typeof inheritAccess !== 'boolean') {
+        throw new KnowledgeDeclarationError(
+          `Knowledge itemTypeAccess "${type}" on "${owner}" has a non-boolean inheritAccess.`,
+        );
+      }
+      compiledTypes.set(type, {
+        inheritAccess: inheritAccess ?? true,
+        rules: compileTypeRules(`${owner} itemTypeAccess.${type}`, access),
+      });
+    }
+    return compiledTypes;
+  };
+  for (const compiled of all.values()) {
+    compiled.itemTypeAccess = checkItemTypeAccess(compiled.key, compiled.declaration.itemTypeAccess, (target, access) =>
+      compileRules(target, access, compiled.pattern.params, compiled.belongsTo, compiled.pattern.params.length === 0),
+    );
+  }
+  for (const [address, entry] of concrete) {
+    const match = compiledScopes.match(address)!;
+    if (match.compiled.key === address) continue;
+    const added = checkItemTypeAccess(address, entry.declaration.itemTypeAccess, (target, access) =>
+      compileRules(target, access, Object.keys(match.params), undefined, true),
+    );
+    for (const type of added.keys()) {
+      if (match.compiled.itemTypeAccess.has(type)) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge itemTypeAccess "${type}" on "${address}" redefines a type "${match.compiled.key}" already lists; a concrete address may only add types.`,
+        );
+      }
+    }
+    entry.itemTypeAccess = added;
   }
   for (const [address, entry] of concrete) {
     checkPins(address, entry.declaration.pinnedContext, Object.keys(compiledScopes.match(address)!.params));

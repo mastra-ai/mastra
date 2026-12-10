@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ArrowUpRight, Bot, Columns3, Ellipsis } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Badge } from '../Badge';
@@ -18,18 +17,22 @@ import {
 } from '@/ds/components/Drawer/drawer';
 import { DropdownMenu } from '@/ds/components/DropdownMenu/dropdown-menu';
 import { Input } from '@/ds/components/Input/input';
-import { ListSearch } from '@/ds/components/ListSearch/list-search';
 import { PropertyFilterApplied } from '@/ds/components/PropertyFilter/property-filter-applied';
 import { PropertyFilterCreator } from '@/ds/components/PropertyFilter/property-filter-creator';
 import type { PropertyFilterField, PropertyFilterToken } from '@/ds/components/PropertyFilter/types';
+import { SearchInput, listSearchProps } from '@/ds/components/SearchInput';
 import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { Switch } from '@/ds/components/Switch/switch';
 import { Txt } from '@/ds/components/Txt/Txt';
+import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
+import { IconColumns3 } from '@/ds/icons/central/IconColumns3';
+import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
+import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { formatFullNumber } from '@/lib/cost';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Table> = {
-  title: 'DataDisplay/Table',
+  title: 'Design System/DataDisplay/Table',
   component: Table,
   tags: ['!autodocs'],
   parameters: {
@@ -151,13 +154,13 @@ export const WithEntryCell: Story = {
         </Thead>
         <Tbody>
           <Row>
-            <EntryCell name="Customer Support Agent" description="Handles customer inquiries" icon={<Bot />} />
+            <EntryCell name="Customer Support Agent" description="Handles customer inquiries" icon={<IconRobot />} />
             <Cell>
               <Badge variant="success">Online</Badge>
             </Cell>
           </Row>
           <Row>
-            <EntryCell name="Data Analysis Agent" description="Processes analytics data" icon={<Bot />} />
+            <EntryCell name="Data Analysis Agent" description="Processes analytics data" icon={<IconRobot />} />
             <Cell>
               <Badge>Idle</Badge>
             </Cell>
@@ -335,7 +338,7 @@ function formatCreditAmount(value: number) {
 
 function BillingPortalLink() {
   return (
-    <Button variant="link" size="sm" iconEnd={<ArrowUpRight />} render={<a href="#billing-portal" />}>
+    <Button variant="link" size="sm" iconEnd={<IconArrowUpRight />} render={<a href="#billing-portal" />}>
       Open billing portal
     </Button>
   );
@@ -441,7 +444,16 @@ type CreditSearchProps = {
 };
 
 function CreditSearch({ search, onSearch }: CreditSearchProps) {
-  return <ListSearch label="Search credits" placeholder="Search credits" value={search} onSearch={onSearch} />;
+  return (
+    <SearchInput
+      {...listSearchProps}
+      className="max-w-120"
+      label="Search credits"
+      placeholder="Search credits"
+      defaultValue={search}
+      onValueChange={onSearch}
+    />
+  );
 }
 
 export const InsetSearchAndFilter: Story = {
@@ -450,7 +462,7 @@ export const InsetSearchAndFilter: Story = {
     docs: {
       description: {
         story:
-          'ListSearch and a multi-select Combobox in an ActionRow above the table. The caller filters the rows and renders the empty row when nothing matches.',
+          'SearchInput and a multi-select Combobox in an ActionRow above the table. The caller filters the rows and renders the empty row when nothing matches.',
       },
     },
   },
@@ -470,7 +482,7 @@ export const InsetSearchAndFilter: Story = {
           </ActionRow.Start>
           <ActionRow.End>
             <Combobox
-              aria-label="Filter by status"
+              aria-label="Search by status"
               multiple
               options={CREDIT_STATUS_OPTIONS}
               placeholder="Status"
@@ -597,7 +609,7 @@ export const InsetLinkedRows: Story = {
               <Table.Cell align="end">{project.price}</Table.Cell>
               <Table.Cell align="end">
                 <Button variant="ghost" size="icon-sm" aria-label={`More actions for ${project.id}`} tooltip="More">
-                  <Ellipsis />
+                  <IconDotGrid1x3Horizontal />
                 </Button>
               </Table.Cell>
             </Table.Row>
@@ -636,7 +648,8 @@ function AgentBudget({ agent }: { agent: string }) {
       size="sm"
       value={budget}
       onChange={event => setBudget(event.target.value)}
-      className="ml-auto w-20 text-end"
+      align="end"
+      className="ml-auto w-20"
     />
   );
 }
@@ -677,8 +690,8 @@ export const InsetComposition: Story = {
           {AGENT_USAGE.map(usage => (
             <Table.Row key={usage.agent}>
               <Table.Cell>{usage.agent}</Table.Cell>
-              <Table.Cell>
-                <Txt as="p" variant="body-sm" className="min-w-64 whitespace-normal">
+              <Table.Cell wrap>
+                <Txt as="p" variant="body-sm" className="min-w-64">
                   {usage.note}
                 </Txt>
               </Table.Cell>
@@ -861,19 +874,36 @@ export const InsetPagination: Story = {
         <CreditHistoryTitle id="credit-history-pagination" withLink={false} />
         <ActionRow>
           <ActionRow.Start>
-            <ListSearch label="Search credits" placeholder="Search credits" value={search} onSearch={changeSearch} />
+            <SearchInput
+              {...listSearchProps}
+              className="max-w-120"
+              label="Search credits"
+              placeholder="Search credits"
+              defaultValue={search}
+              onValueChange={changeSearch}
+            />
           </ActionRow.Start>
           <ActionRow.End>
             <BillingPortalLink />
           </ActionRow.End>
         </ActionRow>
-        <Table variant="inset" aria-labelledby="credit-history-pagination">
+        <Table
+          variant="inset"
+          aria-labelledby="credit-history-pagination"
+          footer={
+            <Table.Pagination
+              aria-label="Credit history pages"
+              page={page}
+              pageCount={pageCount}
+              onPageChange={setPage}
+            />
+          }
+        >
           <CreditHeader />
           <Table.Body>
             <CreditRows credits={pageCredits} />
           </Table.Body>
         </Table>
-        <Table.Pagination aria-label="Credit history pages" page={page} pageCount={pageCount} onPageChange={setPage} />
       </div>
     );
   },
@@ -893,6 +923,16 @@ export const InsetPaginationManyPages: Story = {
   render: function ManyPages() {
     const [page, setPage] = useState(5);
     return <Table.Pagination page={page} pageCount={MANY_PAGES} onPageChange={setPage} />;
+  },
+};
+
+export const PaginationWithoutTotal: Story = {
+  parameters: {
+    docs: { description: { story: 'A cursor list passes `hasMore`: pages run to the current one, plus the next.' } },
+  },
+  render: function WithoutTotal() {
+    const [page, setPage] = useState(1);
+    return <Table.Pagination page={page} hasMore={page < 4} onPageChange={setPage} />;
   },
 };
 
@@ -970,7 +1010,7 @@ export const InsetColumnPicker: Story = {
             <DropdownMenu>
               <DropdownMenu.Trigger
                 render={
-                  <Button variant="ghost" size="md" icon={<Columns3 />}>
+                  <Button variant="ghost" size="md" icon={<IconColumns3 />}>
                     Columns
                   </Button>
                 }

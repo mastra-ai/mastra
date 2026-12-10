@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { MastraClient } from '@mastra/client-js';
 import type { DashboardWidget, DashboardWidgetView } from '@mastra/client-js';
+import { requestKey, sendRequest } from '@mastra/react/hooks/dashboards';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { olderServerCapabilities } from '../../metrics/components/__tests__/fixtures/trace-aggregate';
 import { renderInMetrics, seedMetrics, serveCapabilities } from '../../metrics/components/__tests__/metrics-msw';
@@ -10,15 +12,13 @@ import type { MetricsScope } from '../../metrics/hooks/use-metrics';
 import { DashboardGridCell } from '../components/dashboard-grid';
 import { DashboardRenderer } from '../components/dashboard-renderer';
 import { StatelessWidget } from '../components/stateless-widget';
-import { useDashboardEnvironment } from '../hooks/use-dashboard-environment';
 import { BUILT_IN_WIDGET_KINDS } from '../kinds';
 import type { DashboardEnvironment } from '../lib/gate';
 import { planWidget } from '../lib/plan-widget';
 import type { ReadyPreparedWidget } from '../lib/plan-widget';
 import { prepareWidget } from '../lib/prepare-widget';
-import { requestKey, sendRequest } from '../lib/requests';
 import type { DashboardRequest, DashboardResult } from '../lib/requests';
-import type { WidgetState } from '../widget-kind';
+import type { DashboardExpand, WidgetState } from '../widget-kind';
 import {
   find,
   metricsWidget,
@@ -31,7 +31,10 @@ import {
   TEST_NOW,
 } from './equality-harness';
 import type { Rendered } from './equality-harness';
+import { DashboardHostWidget } from './fixtures/dashboard-host-widget';
 import { kpisWidget, scoresWidget } from './fixtures/metrics-widgets';
+import { useAggregateDashboardEnvironment } from './fixtures/use-aggregate-dashboard-environment';
+import { MetricsCard, onCardHover } from '@/ds/components/MetricsCard';
 import { server } from '@/test/msw-server';
 import { TEST_BASE_URL } from '@/test/render';
 
@@ -56,7 +59,7 @@ function prepared(widget: DashboardWidget, scope: MetricsScope | undefined): Rea
 async function capturedEnv(scope: MetricsScope | undefined): Promise<DashboardEnvironment> {
   const seen: { env?: DashboardEnvironment } = {};
   function Probe() {
-    seen.env = useDashboardEnvironment();
+    seen.env = useAggregateDashboardEnvironment();
     return null;
   }
   const recorder = recordRequests();
@@ -140,6 +143,7 @@ async function renderRenderer(widget: DashboardWidget, scope: MetricsScope | und
   const recorder = recordRequests();
   const { container } = renderInMetrics(
     <DashboardRenderer
+      renderWidget={widget => <DashboardHostWidget {...widget} />}
       definition={{ schemaVersion: 1, rows: [{ widgets: [widget] }] }}
       scope={scope ? 'org' : 'project'}
     />,
@@ -343,12 +347,11 @@ describe('StatelessWidget on its own', () => {
   it.each([
     ['a chart', metricsWidget('agent-runs')],
     ['the KPI group', kpisWidget],
-  ])('reports the definition of %s with each pin and unpin', (_, definition) => {
-    const onPin = vi.fn();
+  ])("shows the host's actions on %s", (_, definition) => {
     const widget = prepared(definition, undefined);
     const plan = planWidget(widget, env, {});
     if (plan.status !== 'ready') throw new Error('not ready');
-    const renderPinned = (isPinned: boolean) => (
+    render(
       <StatelessWidget
         prepared={widget}
         env={env}
@@ -357,21 +360,103 @@ describe('StatelessWidget on its own', () => {
         results={results(plan.requests.length, { isLoading: true, isRefetching: false, isError: false })}
         onRetry={() => {}}
         scope="project"
-        pin={{ isPinned, onPin, name: 'it' }}
-      />
+        actions={
+          <MetricsCard.Action label="Share it" className={onCardHover}>
+            <span />
+          </MetricsCard.Action>
+        }
+      />,
     );
-    const { rerender } = render(renderPinned(false));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Pin it' }));
-    expect(onPin).toHaveBeenLastCalledWith(widget.widget, true);
+    expect(screen.getByRole('button', { name: 'Share it' })).toBeDefined();
+  });
 
-    rerender(renderPinned(true));
-    fireEvent.click(screen.getByRole('button', { name: 'Unpin it' }));
-    expect(onPin).toHaveBeenLastCalledWith(widget.widget, false);
-    expect(onPin.mock.calls[0]?.[0]).toMatchObject({
-      id: definition.id,
-      kind: definition.kind,
-      views: definition.views,
+  describe("a table's column actions", () => {
+    /** Breakdown by agent at org scope: a name, a project (dimension), figures (values) and % Change. */
+    function renderAgents(columnActions?: (columnId: string) => ReactNode) {
+      const widget = prepared(metricsWidget('breakdown'), SCOPES.org);
+      const view = widget.views.findIndex(v => v.label === 'Breakdown by agent');
+      const plan = planWidget(widget, env, { view });
+      if (plan.status !== 'ready') throw new Error('not ready');
+      render(
+        <StatelessWidget
+          prepared={widget}
+          env={env}
+          state={{ view }}
+          onStateChange={() => {}}
+          // Loading: the real header over skeleton rows.
+          results={results(plan.requests.length, { isLoading: true, isRefetching: false, isError: false })}
+          onRetry={() => {}}
+          scope="org"
+          columnActions={columnActions}
+        />,
+      );
+      return screen.getAllByRole('columnheader');
+    }
+
+    it("shows the host's control in every column's header, for that column", () => {
+      const headers = renderAgents(id => <button type="button" aria-label={`${id} settings`} />);
+      const action = (header: HTMLElement) =>
+        within(header)
+          .queryByRole('button', { name: / settings$/ })
+          ?.getAttribute('aria-label');
+
+      expect(headers.map(action)).toEqual([
+        'name settings',
+        'project settings',
+        'errorRate settings',
+        'p95 settings',
+        'tokens settings',
+        'cost settings',
+        'count settings',
+        'change settings',
+      ]);
+    });
+
+    it('keeps them once the rows load through the real client and React Query', async () => {
+      const recorder = recordRequests();
+      const { container } = renderInMetrics(
+        <DashboardRenderer
+          renderWidget={widget => (
+            <DashboardHostWidget
+              {...widget}
+              columnActions={id => <button type="button" aria-label={`${id} settings`} />}
+            />
+          )}
+          definition={{ schemaVersion: 1, rows: [{ widgets: [metricsWidget('breakdown')] }] }}
+          scope="org"
+        />,
+        { scope: SCOPES.org },
+      );
+      await settle(recorder);
+      recorder.stop();
+      const card = within(find(container, '[data-widget-id="breakdown"]'));
+
+      // Breakdown by project, loaded: real rows, not skeletons.
+      expect(card.getByText('Project p1')).toBeDefined();
+      expect(
+        card.getAllByRole('columnheader').map(header =>
+          within(header)
+            .queryByRole('button', { name: / settings$/ })
+            ?.getAttribute('aria-label'),
+        ),
+      ).toEqual([
+        'name settings',
+        'errorRate settings',
+        'p95 settings',
+        'tokens settings',
+        'cost settings',
+        'count settings',
+        'change settings',
+      ]);
+    });
+
+    it('shows nothing extra without them', () => {
+      const headers = renderAgents();
+      expect(headers).toHaveLength(8);
+      // Each header holds only its label: a sort button, or text when the column doesn't sort.
+      for (const header of headers) expect(within(header).queryAllByRole('button').length).toBeLessThanOrEqual(1);
+      expect(screen.queryAllByRole('button', { name: /settings/ })).toEqual([]);
     });
   });
 
@@ -396,7 +481,11 @@ describe('StatelessWidget on its own', () => {
   });
 
   describe('renaming from the title', () => {
-    function renderRenamable(definition: DashboardWidget, onTitleChange: (title: string) => void) {
+    function renderRenamable(
+      definition: DashboardWidget,
+      onTitleChange: (title: string) => void,
+      expand?: DashboardExpand,
+    ) {
       const widget = prepared(definition, undefined);
       const plan = planWidget(widget, env, {});
       if (plan.status !== 'ready') throw new Error('not ready');
@@ -409,6 +498,7 @@ describe('StatelessWidget on its own', () => {
           results={results(plan.requests.length, { isLoading: true, isRefetching: false, isError: false })}
           onRetry={() => {}}
           scope="project"
+          expand={expand}
           onTitleChange={onTitleChange}
         />,
       );
@@ -428,9 +518,37 @@ describe('StatelessWidget on its own', () => {
       expect(onTitleChange).toHaveBeenCalledWith('Runs this week');
     });
 
-    it('keeps the view menu of a widget with several views', () => {
-      renderRenamable(metricsWidget('agent-runs'), vi.fn());
-      expect(screen.queryByRole('textbox', { name: 'Widget title' })).toBeNull();
+    it('keeps the title of a widget with several views editable, its views as tabs under it', () => {
+      const onTitleChange = vi.fn();
+      renderRenamable(metricsWidget('agent-runs'), onTitleChange);
+      expect(screen.getAllByRole('tab', { hidden: true }).map(t => t.textContent)).toEqual([
+        'Agent runs',
+        'Failure rate',
+      ]);
+      const title = screen.getByRole('textbox', { name: 'Widget title' });
+      expect(title).toHaveProperty('value', 'Agent runs');
+      title.focus();
+      fireEvent.change(title, { target: { value: 'Runs this week' } });
+      fireEvent.keyDown(title, { key: 'Enter' });
+      expect(onTitleChange).toHaveBeenCalledWith('Runs this week');
+    });
+
+    it('keeps the title of a widget that expands editable, and opens the expand page from its action', () => {
+      const onTitleChange = vi.fn();
+      const expand: DashboardExpand = {
+        href: widget => `/query?metric=${widget.id}`,
+        LinkComponent: props => <a {...props} />,
+      };
+      renderRenamable(metricsWidget('token-usage'), onTitleChange, expand);
+
+      const link = screen.getByRole('link', { name: 'Expand Token usage' });
+      expect(link.getAttribute('href')).toBe('/query?metric=token-usage');
+      const title = screen.getByRole('textbox', { name: 'Widget title' });
+      expect(title).toHaveProperty('value', 'Token usage');
+      title.focus();
+      fireEvent.change(title, { target: { value: 'Tokens this week' } });
+      fireEvent.keyDown(title, { key: 'Enter' });
+      expect(onTitleChange).toHaveBeenCalledWith('Tokens this week');
     });
   });
 });
@@ -480,7 +598,7 @@ describe('a widget whose views read different sources', () => {
     it('shows the open metrics view in DashboardRenderer', async () => {
       serveCapabilities(olderServerCapabilities);
       const { root, sent } = await renderRenderer(mixedSourceWidget(), undefined);
-      expect(within(root).getByText('Agent runs')).toBeDefined();
+      expect(within(root).getByRole('tab', { name: 'Agent runs' }).getAttribute('aria-selected')).toBe('true');
       expect(sent.some(r => r.includes('/traces/aggregate'))).toBe(false);
     });
   });
@@ -506,6 +624,7 @@ describe('a widget whose views read different sources', () => {
       const recorder = recordRequests();
       const { container } = renderInMetrics(
         <DashboardRenderer
+          renderWidget={widget => <DashboardHostWidget {...widget} />}
           definition={{ schemaVersion: 1, rows: [{ widgets: [mixedSourceWidget()] }] }}
           scope="project"
         />,

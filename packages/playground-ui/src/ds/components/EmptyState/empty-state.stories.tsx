@@ -1,11 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Inbox } from 'lucide-react';
 import { Button } from '../Button';
 import { EmptyStateIllustration } from './empty-state-illustration';
 import { EmptyState } from './EmptyState';
+import { IconInboxEmpty } from '@/ds/icons/central/IconInboxEmpty';
 
 const meta: Meta<typeof EmptyState> = {
-  title: 'Feedback/EmptyState',
+  title: 'Design System/Feedback/EmptyState',
   component: EmptyState,
   parameters: {
     layout: 'centered',
@@ -55,10 +55,21 @@ export const WithoutAction: Story = {
   },
 };
 
+/** `framed` draws a dashed frame: the spot an empty list's first item will take. */
+export const Framed: Story = {
+  args: {
+    framed: true,
+    iconSlot: null,
+    titleSlot: 'No MCP clients configured yet.',
+    descriptionSlot: 'Add one to get started.',
+    actionSlot: <Button size="sm">Add MCP client</Button>,
+  },
+};
+
 export const CustomHeading: Story = {
   args: {
     as: 'h1',
-    iconSlot: <Inbox />,
+    iconSlot: <IconInboxEmpty />,
     titleSlot: 'Welcome to the App',
     descriptionSlot: 'This is your dashboard. Start by exploring the features.',
     actionSlot: <Button>Get started</Button>,
@@ -118,6 +129,8 @@ const illustrations = [
   ['threads', 'Threads'],
   ['deploys', 'Deploys'],
   ['no-charges', 'Charges'],
+  ['no-alerts', 'Alerts'],
+  ['no-destinations', 'Destinations'],
 ] as const;
 
 export const AllIllustrations: Story = {

@@ -1,34 +1,14 @@
 import type { ReactNode } from 'react';
 
+import { ThinkingLevelIcon } from './thinking-level-icon';
 import { ThinkingLevelRamp } from './thinking-level-ramp';
 import type { ThinkingLevelOption } from './use-thinking-level-stop';
+import { Button } from '@/ds/components/Button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
-
-export interface ThinkingLevelBarsProps<T extends string> {
-  options: readonly ThinkingLevelOption<T>[];
-  value: T | undefined;
-}
-
-export function ThinkingLevelBars<T extends string>({ options, value }: ThinkingLevelBarsProps<T>) {
-  const thinkingOptions = options.filter(option => option.emphasis !== 'muted');
-  const filled = thinkingOptions.findIndex(option => option.value === value) + 1;
-  const barCount = Math.max(thinkingOptions.length, 1);
-  return (
-    <span aria-hidden className="flex h-3 items-end gap-0.5">
-      {Array.from({ length: barCount }, (_, index) => (
-        <span
-          key={index}
-          className={cn('w-[3px] rounded-xs', index < filled ? 'bg-current' : 'bg-current/25')}
-          style={{ height: `${40 + (60 * index) / Math.max(barCount - 1, 1)}%` }}
-        />
-      ))}
-    </span>
-  );
-}
 
 export interface ThinkingLevelUnavailableProps<T extends string> {
   options: readonly ThinkingLevelOption<T>[];
@@ -47,6 +27,8 @@ export function ThinkingLevelUnavailable<T extends string>({
   const levelInEffect = options.find(option => option.value === value)?.label;
   return (
     <Tooltip>
+      {/* The focusable wrapper carries the name and the disabled state so the tooltip stays reachable by
+          keyboard; the button inside is the picker's own trigger box, inert (as `DisabledFeatureButton`). */}
       <TooltipTrigger
         render={
           <span
@@ -54,14 +36,13 @@ export function ThinkingLevelUnavailable<T extends string>({
             tabIndex={0}
             aria-disabled="true"
             aria-label={`${label}: ${levelInEffect ?? 'unavailable'}. ${reason}`}
-            className={cn(
-              'inline-flex h-control-sm shrink-0 cursor-not-allowed items-center rounded-full border border-transparent px-2.5 text-placeholder',
-              focusRing,
-            )}
+            className={cn('inline-flex shrink-0 rounded-full', focusRing)}
           />
         }
       >
-        <ThinkingLevelBars options={options} value={value} />
+        <Button variant="ghost" size="icon-sm" disabled aria-hidden="true" tabIndex={-1}>
+          <ThinkingLevelIcon options={options} value={value} />
+        </Button>
       </TooltipTrigger>
       <TooltipContent side="top" className="max-w-64">
         {reason}
@@ -101,8 +82,14 @@ export function ThinkingLevelPicker<T extends string>({
 
   return (
     <Popover>
-      <PopoverTrigger variant="ghost" size="sm" aria-label={triggerLabel} tooltip={triggerLabel} className="shrink-0">
-        <ThinkingLevelBars options={options} value={value} />
+      <PopoverTrigger
+        variant="ghost"
+        size="icon-sm"
+        aria-label={triggerLabel}
+        tooltip={triggerLabel}
+        className="shrink-0"
+      >
+        <ThinkingLevelIcon options={options} value={value} />
       </PopoverTrigger>
       <PopoverContent align="end" className="flex flex-col gap-3">
         <ThinkingLevelRamp options={options} value={value} label={label} onChange={onChange} />

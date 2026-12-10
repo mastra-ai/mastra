@@ -23,6 +23,7 @@ import { Input } from '@/ds/components/Input';
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/ds/components/InputGroup';
 import { ScrollArea } from '@/ds/components/ScrollArea';
 import { SearchInput } from '@/ds/components/SearchInput';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/ds/components/Select';
 import { Switch } from '@/ds/components/Switch';
 import { Txt } from '@/ds/components/Txt';
 import { SettingsContainer, SettingsFieldsetRow, SettingsRow } from '@/ds/new/settings';
@@ -69,7 +70,7 @@ function PlaygroundDialog({ size, paragraphCount, withDescription, withFooter }:
 }
 
 const meta = {
-  title: 'Feedback/Dialog',
+  title: 'Design System/Feedback/Dialog',
   component: PlaygroundDialog,
   parameters: {
     layout: 'centered',
@@ -233,8 +234,8 @@ export const FlushBody: Story = {
         </DialogHeader>
         <DialogBody flush>
           <div className="grid divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0">
-            <div className="flex flex-col gap-3 p-5">{paragraphs(4)}</div>
-            <div className="flex flex-col gap-3 p-5">{paragraphs(4)}</div>
+            <div className="flex flex-col gap-3 p-4">{paragraphs(4)}</div>
+            <div className="flex flex-col gap-3 p-4">{paragraphs(4)}</div>
           </div>
         </DialogBody>
         <DialogFooter>
@@ -310,7 +311,7 @@ export const FullScreen: Story = {
         </DialogHeader>
         <DialogBody layout="fill" flush>
           <ScrollArea className="min-h-0 flex-1" orientation="both">
-            <pre className="px-5 py-2 text-caption text-foreground">
+            <pre className="px-4 py-2 text-caption text-foreground">
               {Array.from(
                 { length: 120 },
                 (_, index) =>
@@ -335,6 +336,34 @@ export const WithoutFooter: Story = {
   },
 };
 
+export const Centered: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          '`align="center"` on `DialogHeader` and `DialogBody` centers a dialog built around one thing, such as a device code. The header keeps equal room on both sides of the Close button.',
+      },
+    },
+  },
+  render: () => (
+    <Dialog>
+      <DialogTrigger render={<Button>Open dialog</Button>} />
+      <DialogContent size="sm">
+        <DialogHeader align="center">
+          <DialogTitle>Sign in to GitHub</DialogTitle>
+          <DialogDescription>Enter the device code on the provider authorization page.</DialogDescription>
+        </DialogHeader>
+        <DialogBody align="center">
+          <Txt variant="title" font="mono" tone="ink">
+            WDJB-MJHT
+          </Txt>
+          <p>Waiting for you to approve access…</p>
+        </DialogBody>
+      </DialogContent>
+    </Dialog>
+  ),
+};
+
 function PlanColumn({
   name,
   price,
@@ -355,10 +384,10 @@ function PlanColumn({
   return (
     <section
       aria-label={name}
-      className="flex min-w-0 flex-col gap-5 p-4 data-[current=true]:rounded-xl data-[current=true]:bg-fill-subtle"
+      className="flex min-w-0 flex-col gap-4 p-4 data-[current=true]:rounded-xl data-[current=true]:bg-fill-subtle"
       data-current={current}
     >
-      <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
           <Txt as="h3" variant="subheading" tone="ink">
             {name}
@@ -527,7 +556,7 @@ function AddCreditsDialog() {
           <DialogTitle>Add credits</DialogTitle>
         </DialogHeader>
         <DialogBody>
-          <SettingsContainer variant="inset">
+          <SettingsContainer>
             <SettingsRow label="Credits to purchase" description="$1.20 went to vCPU beyond your allowance this month.">
               <InputGroup size="sm" className="w-30">
                 <InputGroupAddon>$</InputGroupAddon>
@@ -564,7 +593,7 @@ function AddCreditsDialog() {
         <DialogFooter>
           <Txt as="p" variant="body-sm" tone="muted" className="mr-auto" aria-live="polite">
             Balance after{' '}
-            <Txt as="span" variant="label" tone="ink" className="tabular-nums">
+            <Txt as="span" variant="label" tone="ink" numeric>
               {formatCost(balanceAfter)}
             </Txt>
           </Txt>
@@ -581,11 +610,66 @@ export const AddCredits: Story = {
     docs: {
       description: {
         story:
-          'A short form dialog, and the one place the inset `SettingsContainer` is meant for: title and Close in the header, stacked settings rows on an inset panel in the body (an amount field, a switch with a badge, and a sentence of two small fields), and a footer whose status sits left of Cancel and the primary action.',
+          'A short form dialog: title and Close in the header, settings rows in a `SettingsContainer` in the body (an amount field, a switch with a badge, and a sentence of two small fields), and a footer whose status sits left of Cancel and the primary action.',
       },
     },
   },
   render: () => <AddCreditsDialog />,
+};
+
+export const SettingsRowsInDialog: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'Settings rows in a default-size dialog: text fields sit beside their label like the select does, and only controls too wide for the row wrap under the label.',
+      },
+    },
+  },
+  render: () => (
+    <Dialog>
+      <DialogTrigger render={<Button>New destination</Button>} />
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>New destination</DialogTitle>
+        </DialogHeader>
+        <DialogBody>
+          <SettingsContainer>
+            <SettingsRow label="Type">
+              <Select defaultValue="email">
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="email">Email</SelectItem>
+                  <SelectItem value="webhook">Webhook</SelectItem>
+                </SelectContent>
+              </Select>
+            </SettingsRow>
+            <SettingsRow label="Name">
+              <Input placeholder="e.g. On-call team" />
+            </SettingsRow>
+            <SettingsRow label="Webhook URL" description="Receives a POST for each alert.">
+              <Input placeholder="https://hooks.example.com/alerts" />
+            </SettingsRow>
+          </SettingsContainer>
+        </DialogBody>
+        <DialogFooter>
+          <DialogCancel>Cancel</DialogCancel>
+          <DialogAction onConfirm={() => {}}>Add destination</DialogAction>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  ),
+  play: async ({ canvas, userEvent, canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body);
+    await userEvent.click(canvas.getByRole('button', { name: 'New destination' }));
+    const name = await waitFor(() => page.getByRole('textbox', { name: 'Name' }));
+    // From `sm` up (below it the dialog is a drawer and rows stack), the field stays beside its label.
+    if (!canvasElement.ownerDocument.defaultView?.matchMedia('(min-width: 40rem)').matches) return;
+    const label = page.getByText('Name', { selector: 'label' });
+    await expect(name.getBoundingClientRect().left).toBeGreaterThan(label.getBoundingClientRect().right);
+  },
 };
 
 export const ResizeWhileOpen: Story = {

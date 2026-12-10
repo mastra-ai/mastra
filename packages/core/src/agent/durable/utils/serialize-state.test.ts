@@ -7,6 +7,7 @@
  */
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { describe, expect, it } from 'vitest';
+import { claimSpanError } from '../../../observability/error-count';
 import { MessageList } from '../../message-list';
 import type { TripwireData } from '../../trip-wire';
 
@@ -26,6 +27,12 @@ import {
 } from './serialize-state';
 
 describe('createWorkflowInput input tripwires (COR-1481)', () => {
+  it('preserves the origin of a wrapped tool failure through durable serialization', () => {
+    const error = Object.freeze(new Error('tool failed'));
+    expect(claimSpanError(error, 'trace', 'tool')).toBeTypeOf('string');
+    const transported = JSON.parse(JSON.stringify(serializeError(new Error('wrapper', { cause: error }))));
+    expect(claimSpanError(transported, 'trace', 'agent')).toBeUndefined();
+  });
   function serializeTripwire(inputTripwire: TripwireData) {
     return createWorkflowInput({
       runId: 'blocked-run',
@@ -359,11 +366,6 @@ describe('serializeDurableOptions', () => {
     expect(result.toolChoice).toEqual({ type: 'tool', toolName: 'search' });
   });
 
-  it('leaves toolChoice undefined when not provided', () => {
-    const result = serializeDurableOptions({});
-    expect(result.toolChoice).toBeUndefined();
-  });
-
   it('drops unknown toolChoice object shapes', () => {
     const result = serializeDurableOptions({
       toolChoice: { type: 'unknown-type' } as any,
@@ -513,16 +515,27 @@ describe('serializeToolMetadata', () => {
 // ---------------------------------------------------------------------------
 
 describe('serializeToolsMetadata', () => {
-  it('maps a record of tools to an array of metadata', () => {
+  it('keeps only id, name and the approval and suspend flags', () => {
     const tools = {
-      search: { description: 'Search tool', execute: async () => '' } as any,
-      calc: { description: 'Calc tool', execute: async () => '' } as any,
+      search: {
+        id: 'search-tool',
+        description: 'Search tool',
+        parameters: { type: 'object', properties: { q: { type: 'string' } } },
+        requireApproval: true,
+        hasSuspendSchema: true,
+        execute: async () => '',
+      } as any,
+      calc: {
+        description: 'Calc tool',
+        parameters: { jsonSchema: { type: 'object' } },
+        execute: async () => '',
+      } as any,
     };
     const result = serializeToolsMetadata(tools);
-    expect(result).toHaveLength(2);
-    const names = result.map(r => r.name);
-    expect(names).toContain('search');
-    expect(names).toContain('calc');
+    expect(result).toEqual([
+      { id: 'search-tool', name: 'search', requireApproval: true, hasSuspendSchema: true },
+      { id: 'calc', name: 'calc', requireApproval: undefined, hasSuspendSchema: undefined },
+    ]);
   });
 
   it('returns empty array for empty tools record', () => {

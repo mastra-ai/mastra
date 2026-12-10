@@ -15,6 +15,7 @@ export type ScenarioName =
   | 'account-rotation'
   | 'account-routing-targeted'
   | 'branch-context-long-name'
+  | 'branch-commands'
   | 'active-signal-followup'
   | 'agent-connections-cross-project'
   | 'agent-connections-expected-reply-watchdog'
@@ -22,12 +23,16 @@ export type ScenarioName =
   | 'agent-connections-notification-signal'
   | 'agents-md-autoload'
   | 'autocomplete-wrapping-navigation'
+  | 'slash-suggestions-prompt-row'
+  | 'always-allow-revoke'
+  | 'yolo-off-save-failure'
   | 'api-key-delete-env'
   | 'api-key-multi-provider-delete'
   | 'api-key-prompt'
   | 'api-key-reopen-stored'
   | 'approval-overlay-focus'
   | 'ask-user-advanced-prompts'
+  | 'ask-user-typed-abort'
   | 'automated-chat'
   | 'automated-chat-unix-pubsub'
   | 'background-adoption-deferred'
@@ -52,14 +57,18 @@ export type ScenarioName =
   | 'browser-wizard-browserbase'
   | 'browser-wizard-export'
   | 'clipboard-image-paste'
+  | 'code-mode-nested-calls'
+  | 'code-mode-paused-calls'
   | 'connect-command'
   | 'commit-attribution-prompt'
+  | 'codex-fast-model-picker'
   | 'custom-config-dir'
   | 'custom-pack-import-overwrite'
   | 'custom-pack-import-rename'
   | 'custom-pack-rename-active'
   | 'custom-provider-delete'
   | 'custom-provider-edit-share-import'
+  | 'custom-provider-endpoint-checks'
   | 'custom-provider-management'
   | 'custom-provider-modal-validation'
   | 'custom-provider-model-selector'
@@ -71,12 +80,15 @@ export type ScenarioName =
   | 'experimental-agent-durable'
   | 'experimental-agent-evented'
   | 'experimental-agent-settings'
+  | 'experimental-code-mode-runtime'
+  | 'experimental-code-mode-settings'
   | 'file-attachment-blocked-retry'
   | 'file-attachment-history-reload'
   | 'file-autocomplete'
   | 'first-run-onboarding'
   | 'github-signals-command'
   | 'schedules-command'
+  | 'schedules-multiline-prompt'
   | 'github-signals-multi-subscribe'
   | 'github-signals-legacy-upgrade'
   | 'github-signals-tool-multi-subscribe'
@@ -112,6 +124,8 @@ export type ScenarioName =
   | 'persistent-goal-reload'
   | 'plugins-local-tool'
   | 'plugins-local-hot-reload'
+  | 'plugins-local-reload-failure'
+  | 'plugins-signal-provider-start-failure'
   | 'plugins-github-install-gh-cli-pnpm-10'
   | 'plugins-github-install-gh-cli-pnpm-11'
   | 'plugins-github-install-missing-corepack'
@@ -125,6 +139,7 @@ export type ScenarioName =
   | 'process-shortcuts'
   | 'provider-history-compat'
   | 'provider-history-rejection-retry'
+  | 'provider-safety-rejection'
   | 'prompt-context-instructions'
   | 'prompt-queue-interleave'
   | 'profile-command'
@@ -168,6 +183,8 @@ export type ScenarioName =
   | 'om-auto-preview-google-api-key'
   | 'om-auto-preview-stored-google-key'
   | 'om-auto-preview-anthropic-only'
+  | 'missing-embedder-headless'
+  | 'missing-embedder-tui'
   | 'om-attachment-observation'
   | 'om-global-settings-persistence'
   | 'om-model-override-reload'
@@ -179,6 +196,8 @@ export type ScenarioName =
   | 'legacy-settings-no-prompt'
   | 'legacy-settings-upgrade'
   | 'preview-lines-settings'
+  | 'theme-live-switch'
+  | 'theme-focus-recheck'
   | 'web-search-provider-settings'
   | 'streaming-preview-height'
   | 'tool-history-parity'
@@ -200,6 +219,7 @@ export type ScenarioName =
   | 'shell-passthrough-configured-settings'
   | 'shell-passthrough-env-override'
   | 'shell-passthrough-long-output'
+  | 'shell-box-streaming-scrollback'
   | 'shell-passthrough-nonpersistent'
   | 'skill-tab-autocomplete'
   | 'skills-command-activation'
@@ -223,6 +243,7 @@ export type ScenarioName =
   | 'task-prompt-context-next-turn'
   | 'resume-locked-thread'
   | 'resume-missing-thread'
+  | 'new-thread-flag'
   | 'thread-history'
   | 'tool-history-reload'
   | 'plugins-streaming-tool-output'
@@ -253,12 +274,20 @@ export type McE2eTerminal = {
   dragText?: (text: string, fromOffset: number, toOffset: number) => Promise<void>;
   /** Texts the app copied through OSC 52, oldest first. */
   clipboardWrites?: () => string[];
+  /** How many times the app cleared the terminal's scrollback (a full redraw of the chat). */
+  scrollbackClears?: () => number;
+  /** Scroll the terminal's own view by `lines` (negative is up), the way a wheel scrolls the scrollback. */
+  scrollViewport?: (lines: number) => void;
   /** Move the mouse (no button held) over the first on-screen occurrence of `text`. */
   hoverText?: (text: string) => void;
   /** Send SGR wheel events at the screen centre. */
   wheel?: (direction: 'up' | 'down', count?: number) => void;
   /** xterm's current mouse tracking mode ('none' when the terminal owns the mouse). */
   mouseTracking?: () => string;
+  /** Switch the terminal to a light or dark background, as an OS appearance change does, with a mode 2031 report if the terminal sends them. */
+  setColorScheme?: (scheme: 'light' | 'dark', backgroundColor: string) => void;
+  /** Report focus-in, as a terminal does when its window comes back to the front. */
+  focus?: () => void;
   resize: (columns: number, rows: number) => void;
   serialize: () => { view: string };
   serializeHistory?: () => { output: string };
@@ -314,6 +343,7 @@ export type McE2eStartMastraCodeAppOptions = {
       | 'inlineQuestions'
       | 'processMemoryDiagnostics'
       | 'resumeThreadId'
+      | 'startNewThread'
       | 'verbose'
     >
   >;
@@ -345,6 +375,8 @@ export type McE2eScenario = {
   entrypoint?: (context: McE2ePrepareContext) => string;
   inProcessApp?: (context: McE2eInProcessAppContext) => Promise<McE2eInProcessApp> | McE2eInProcessApp;
   terminalBackend?: 'subprocess';
+  /** False emulates a terminal without mode 2031 light/dark reports (Zed, Terminal.app). Defaults to true. */
+  terminalSendsColorSchemeReports?: boolean;
   prepare?: (context: McE2ePrepareContext) => Promise<void> | void;
   run: (context: { terminal: McE2eTerminal; runtime: McE2eScenarioRuntime; dbPath: string }) => Promise<void>;
   verifyAimockRequests?: (requests: unknown[]) => void;

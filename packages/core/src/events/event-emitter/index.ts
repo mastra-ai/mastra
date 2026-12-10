@@ -17,7 +17,22 @@ export interface EventEmitterPubSubOptions {
 // is the broker, there is no transport-level redelivery to negotiate. Hoisted
 // to module scope so we don't allocate two new closures per emitted event.
 const NOOP_ACK = async (): Promise<void> => {};
+const LEASE_SWEEP_INTERVAL = 1000;
 
+/**
+ * The default pubsub: delivers events inside the process that published them.
+ * It needs no external service, and nothing it holds outlives the process.
+ *
+ * Evented workflows and evented agents run on it in one process: local
+ * development, tests, and a single server. It is not a transport for running
+ * them on several instances. Each instance has its own emitter, so an event
+ * never reaches another instance, and instances that share one storage each
+ * treat the others' runs as their own to recover. Use a pubsub that redelivers
+ * unacknowledged events for that.
+ *
+ * The leases, consumer groups and nack redelivery here coordinate subscribers
+ * of this one process. They give no guarantee across processes.
+ */
 export class EventEmitterPubSub extends PubSub implements LeaseProvider {
   // EventEmitter dispatches synchronously to listeners, so it can serve both
   // a push consumer (no worker) and a pull-style worker that simply calls
@@ -37,6 +52,19 @@ export class EventEmitterPubSub extends PubSub implements LeaseProvider {
    */
   override get supportsNativeBatching(): boolean {
     return true;
+  }
+
+  /** Every subscriber is a listener on this process's emitter. */
+  override get deliversAcrossProcesses(): boolean {
+    return false;
+  }
+
+  /**
+   * Ack and nack are no-ops here: a message lives only in the process that
+   * published it, so nothing redelivers it once that process stops.
+   */
+  override get redeliversUnacked(): boolean {
+    return false;
   }
 
   private emitter: EventEmitter;
@@ -383,12 +411,20 @@ export class EventEmitterPubSub extends PubSub implements LeaseProvider {
 
   // key → { owner, expiresAt }. In-process so a single Map is enough;
   // there is no other process to race against. The same owner can renew
-  // their own lease; expired entries are reclaimed lazily on the next
-  // acquireLease call.
+  // their own lease. Expired entries are reclaimed when their key is touched
+  // again, and swept every LEASE_SWEEP_INTERVAL acquires so one-shot keys
+  // (such as per-message dedup claims) don't accumulate.
   private leases: Map<string, { owner: string; expiresAt: number }> = new Map();
+  private acquiresSinceSweep = 0;
 
   acquireLease(key: string, owner: string, ttlMs: number): Promise<{ acquired: boolean; owner?: string }> {
     const now = Date.now();
+    if (++this.acquiresSinceSweep >= LEASE_SWEEP_INTERVAL) {
+      this.acquiresSinceSweep = 0;
+      for (const [leaseKey, lease] of this.leases) {
+        if (lease.expiresAt <= now) this.leases.delete(leaseKey);
+      }
+    }
     const existing = this.leases.get(key);
     if (existing && existing.expiresAt > now && existing.owner !== owner) {
       return Promise.resolve({ acquired: false, owner: existing.owner });

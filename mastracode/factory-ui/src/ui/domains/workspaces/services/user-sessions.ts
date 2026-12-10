@@ -4,42 +4,15 @@
  * which resolves its source-control provider; individual-session routes resolve
  * the provider from the durable session row.
  */
-import type { FailedDraft } from '../../chat/services/handoffFiles';
+export {
+  DraftSessionCreateError,
+  isSessionNotFound,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionErrors';
 import { postSourceControlRepositoryOp, readJsonOrThrow } from './http';
 
-export const USER_SESSION_BRANCH_PREFIX = 'user/';
-export const SLACK_SESSION_BRANCH_PREFIX = 'slack/';
+import type { FactoryUserSession } from '@internal/factory-contract';
 
-export interface FactoryUserSessionOwner {
-  id: string;
-  name: string;
-  avatarUrl?: string;
-}
-
-export interface FactoryUserSession {
-  id: string;
-  sessionId: string;
-  projectRepositoryId: string;
-  orgId: string;
-  userId: string;
-  /**
-   * Memory resource the session runs under (the Factory for runs and Slack
-   * sessions, the owner for user sessions). Only the single-session read reports it.
-   */
-  resourceId?: string;
-  owner?: FactoryUserSessionOwner;
-  visibility: 'org' | 'private';
-  title?: string;
-  branch: string;
-  baseBranch: string;
-  sandboxId: string | null;
-  sandboxWorkdir: string | null;
-  materializedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  /** What the viewer may do with this session, computed by the server. */
-  capabilities?: { recreateSandbox: boolean; takeOwnership: boolean; switchModel?: boolean };
-}
+export type { FactoryUserSession, FactoryUserSessionOwner, SessionOwnershipLock } from '@internal/factory-contract';
 
 type FactoryUserSessionPayload = Omit<FactoryUserSession, 'title'> & { title?: string | null };
 
@@ -63,29 +36,12 @@ export async function listUserSessions(
 }
 
 export type CreateUserSessionOptions = (
-  | { branch: string; baseBranch?: string; sessionId?: never; title?: never }
+  | { branch: string; baseBranch?: string; sessionId?: string; title?: never }
   | { sessionId: string; title: string; branch?: never; baseBranch?: never }
 ) & {
   /** Defaults to `org`. A session someone opens for themselves with New session is created `private`. */
   visibility?: 'private' | 'org';
 };
-
-/**
- * A draft's session failed to start after its thread opened. The thread route
- * sends the person back to the draft with what they had picked; the draft's
- * images stay stashed under its id.
- */
-export class DraftSessionCreateError extends Error {
-  constructor(
-    message: string,
-    readonly draft: FailedDraft,
-    readonly draftPath: string,
-    options?: ErrorOptions,
-  ) {
-    super(message, options);
-    this.name = 'DraftSessionCreateError';
-  }
-}
 
 export async function createUserSession(
   baseUrl: string,
@@ -110,11 +66,6 @@ export async function getUserSession(baseUrl: string, sessionId: string): Promis
   return normalizeUserSession(body.session);
 }
 
-/** The server answers a missing session and a teammate's private one with the same 404. */
-export function isSessionNotFound(error: Error): boolean {
-  return 'status' in error && error.status === 404;
-}
-
 export async function deleteUserSession(baseUrl: string, sessionId: string): Promise<void> {
   const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}`, {
     method: 'DELETE',
@@ -137,6 +88,22 @@ export async function recreateSessionSandbox(
   return { recreated: body.recreated === true, aborted: body.aborted === true };
 }
 
+/** Reboot the session's sandbox, keeping its files. A sandbox that was already gone is recreated. */
+export async function restartSessionSandbox(
+  baseUrl: string,
+  sessionId: string,
+): Promise<{ restarted: boolean; recreated: boolean; aborted: boolean }> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/sandbox/restart`, {
+    method: 'POST',
+    credentials: 'include',
+  });
+  const body: { restarted?: boolean; recreated?: boolean; aborted?: boolean; error?: string } = await res
+    .json()
+    .catch(() => ({}));
+  if (!res.ok) throw new Error(body.error ?? `Failed to restart sandbox (${res.status})`);
+  return { restarted: body.restarted === true, recreated: body.recreated === true, aborted: body.aborted === true };
+}
+
 /** Start the session's sandbox without sending it a message. Resolves once it's running. */
 export async function startSessionSandbox(baseUrl: string, sessionId: string): Promise<void> {
   const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/sandbox/start`, {
@@ -156,6 +123,37 @@ export async function regenerateSessionTitle(baseUrl: string, sessionId: string)
   const body: { title?: string; error?: string } = await res.json().catch(() => ({}));
   if (!res.ok || !body.title) throw new Error(body.error ?? `Failed to rename session (${res.status})`);
   return body.title;
+}
+
+/** Store the title a person typed for a session. Resolves to the title as saved. */
+export async function renameSession(baseUrl: string, sessionId: string, title: string): Promise<string> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/title`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ title }),
+  });
+  const body: { title?: string; error?: string } = await res.json().catch(() => ({}));
+  if (!res.ok || !body.title) throw new Error(body.error ?? `Failed to rename session (${res.status})`);
+  return body.title;
+}
+
+/** Approve or decline the tool call a card's phase session waits on. Its owner, an admin, or anyone following the card may. */
+export async function answerParkedApproval(
+  baseUrl: string,
+  sessionId: string,
+  decision: 'approve' | 'decline',
+  toolCallId?: string,
+): Promise<void> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/parked-approval`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ decision, ...(toolCallId ? { toolCallId } : {}) }),
+  });
+  if (res.ok) return;
+  const body: { error?: string } = await res.json().catch(() => ({}));
+  throw new Error(body.error ?? `Failed to answer the approval (${res.status})`);
 }
 
 export type UserSessionVisibility = FactoryUserSession['visibility'];

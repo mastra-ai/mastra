@@ -4,7 +4,9 @@ import { Field, FieldError, FieldLabel } from '@mastra/playground-ui/components/
 import { Form } from '@mastra/playground-ui/components/Form';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { LogoWithoutText } from '@mastra/playground-ui/components/Logo';
+import { Notice } from '@mastra/playground-ui/components/Notice';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { FactoryHalftoneField } from '@mastra/playground-ui/domains/factory/halftone';
 import { GithubIcon } from '@mastra/playground-ui/icons/GithubIcon';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
@@ -18,9 +20,7 @@ import {
   signInWithPassword,
   signUpWithPassword,
 } from '../domains/auth/services/auth';
-import { FactoryHalftoneField } from '../domains/auth/components/FactoryHalftoneField';
 import { AuthPendingSkeleton } from '../domains/auth/components/RootGuards';
-import '../domains/auth/components/sign-in-page.css';
 
 // Browsers can normalize backslashes into cross-origin redirects.
 export function safeReturnTo(raw?: string): string {
@@ -36,34 +36,29 @@ export function safeReturnTo(raw?: string): string {
 
 function CustomDomainAuthError({ hostname }: { hostname: string }) {
   return (
-    <div role="alert" className="border-destructive-edge bg-card rounded-lg border px-4 py-3">
-      <Txt as="h2" variant="subheading" className="text-destructive-foreground">
-        Mastra Platform sign-in isn&apos;t available on custom domains
-      </Txt>
-      <Txt as="p" variant="caption" tone="muted" className="mt-2">
+    <Notice
+      variant="destructive"
+      role="alert"
+      title={<h2>Mastra Platform sign-in isn&apos;t available on custom domains</h2>}
+      action={
+        <>
+          <Notice.Button render={<a href="https://mastra.ai/docs/auth/overview" target="_blank" rel="noreferrer" />}>
+            Auth overview
+          </Notice.Button>
+          <Notice.Button
+            render={<a href="https://mastra.ai/integrations/auth/workos" target="_blank" rel="noreferrer" />}
+          >
+            WorkOS integration
+          </Notice.Button>
+        </>
+      }
+    >
+      <Notice.Message>
         This Factory is served from {hostname}. Mastra Platform authentication only works on Mastra-hosted domains
         (*.mastra.cloud). To use a custom domain, configure your own auth provider, such as WorkOS (WORKOS_API_KEY +
         WORKOS_CLIENT_ID) or Better Auth, and redeploy.
-      </Txt>
-      <Txt as="p" variant="caption" tone="muted" className="mt-3 flex flex-wrap gap-x-3 gap-y-1">
-        <a
-          href="https://mastra.ai/docs/auth/overview"
-          target="_blank"
-          rel="noreferrer"
-          className="text-foreground hover:underline"
-        >
-          Auth overview
-        </a>
-        <a
-          href="https://mastra.ai/integrations/auth/workos"
-          target="_blank"
-          rel="noreferrer"
-          className="text-foreground hover:underline"
-        >
-          WorkOS integration
-        </a>
-      </Txt>
-    </div>
+      </Notice.Message>
+    </Notice>
   );
 }
 
@@ -94,7 +89,7 @@ function CredentialSignInForm({ returnTo, signUpDisabled }: { returnTo: string; 
   };
 
   return (
-    <Form onSubmit={handleSubmit} className="w-full gap-5">
+    <Form onSubmit={handleSubmit} className="w-full gap-4">
       {mode === 'sign-up' ? (
         <Field>
           <FieldLabel>Name</FieldLabel>
@@ -141,8 +136,8 @@ function CredentialSignInForm({ returnTo, signUpDisabled }: { returnTo: string; 
           {error}
         </Txt>
       ) : null}
-      <Button type="submit" variant="primary" size="lg" className="w-full" disabled={pending}>
-        {pending ? 'Please wait…' : mode === 'sign-up' ? 'Create account' : 'Sign in'}
+      <Button type="submit" variant="primary" size="lg" className="w-full" loading={pending}>
+        {mode === 'sign-up' ? 'Create account' : 'Sign in'}
       </Button>
       {!signUpDisabled ? (
         <Button
@@ -183,7 +178,6 @@ export function SignInPage() {
       authError === CUSTOM_DOMAIN_UNSUPPORTED_ERROR ||
       !isPlatformAuthSupportedHost(window.location.hostname));
   const hostedLoginLabel = studioAuth ? 'Sign in with Mastra Platform' : 'Continue with GitHub';
-  const hostedLoginPendingLabel = studioAuth ? 'Opening Mastra Platform…' : 'Opening GitHub…';
 
   // A cached signed-in result may predate the redirect here. Check the cookie
   // again before sending the user back into the protected app.
@@ -196,8 +190,8 @@ export function SignInPage() {
 
   return (
     <main className="bg-background text-foreground min-h-dvh">
-      <div className="mx-auto grid min-h-dvh w-full max-w-7xl grid-cols-1 px-6 sm:px-10 lg:grid-cols-[minmax(380px,0.82fr)_minmax(540px,1.18fr)]">
-        <section className="relative z-3 flex max-w-xl flex-col justify-center py-11 lg:py-17">
+      <div className="mx-auto grid min-h-dvh w-full max-w-7xl grid-cols-1 px-6 sm:px-12 lg:grid-cols-[minmax(380px,0.82fr)_minmax(540px,1.18fr)]">
+        <section className="relative z-3 flex max-w-xl flex-col justify-center py-12 lg:py-16">
           <Txt as="h1" variant="hero" className="max-w-xl text-balance">
             Build with an agent factory
           </Txt>
@@ -206,30 +200,26 @@ export function SignInPage() {
             review.
           </Txt>
 
-          <section aria-label="Authentication" className="mt-10 w-full max-w-md lg:mt-12">
+          <section aria-label="Authentication" className="mt-8 w-full max-w-md lg:mt-12">
             {authError && !customDomainBlocked ? (
-              <div role="alert" className="border-destructive-edge bg-card mb-6 rounded-lg border px-4 py-3">
-                <Txt as="p" variant="subheading" className="text-destructive-foreground">
-                  {accessDenied ? 'Access denied' : 'Sign-in failed'}
-                </Txt>
-                {authErrorDescription ? (
-                  <Txt as="p" variant="caption" tone="muted" className="mt-1">
-                    {authErrorDescription}
-                  </Txt>
-                ) : null}
+              <Notice
+                variant="destructive"
+                role="alert"
+                title={accessDenied ? 'Access denied' : 'Sign-in failed'}
+                className="mb-6"
+              >
+                {authErrorDescription ? <Notice.Message>{authErrorDescription}</Notice.Message> : null}
                 {accessDenied ? (
-                  <Txt as="p" variant="caption" tone="muted" className="mt-1">
-                    Ask an organization admin to add your account, then sign in again.
-                  </Txt>
+                  <Notice.Message>Ask an organization admin to add your account, then sign in again.</Notice.Message>
                 ) : null}
-              </div>
+              </Notice>
             ) : null}
             {auth.isError ? (
               <div role="alert" className="space-y-3">
                 <Txt as="p" variant="body" tone="muted">
                   Unable to check your sign-in status. Check your connection and try again.
                 </Txt>
-                <Button onClick={() => void auth.refetch()} disabled={auth.isFetching}>
+                <Button onClick={() => void auth.refetch()} loading={auth.isFetching}>
                   Try again
                 </Button>
               </div>
@@ -252,18 +242,15 @@ export function SignInPage() {
                 variant="primary"
                 size="lg"
                 className="w-80 max-w-full"
-                disabled={redirecting || auth.isPending}
+                icon={studioAuth ? <LogoWithoutText /> : <GithubIcon />}
+                loading={redirecting}
+                disabled={auth.isPending}
                 onClick={() => {
                   setRedirecting(true);
                   redirectToLogin(baseUrl, returnTo);
                 }}
               >
-                {studioAuth ? (
-                  <LogoWithoutText className="w-4" aria-hidden="true" />
-                ) : (
-                  <GithubIcon aria-hidden="true" />
-                )}
-                {redirecting ? hostedLoginPendingLabel : hostedLoginLabel}
+                {hostedLoginLabel}
               </Button>
             )}
           </section>

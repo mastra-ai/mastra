@@ -1,12 +1,15 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
 import { Button } from '@mastra/playground-ui/components/Button';
+import { DisclosureChevron } from '@mastra/playground-ui/components/DisclosureChevron';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { useBrowserToolCalls } from '@mastra/playground-ui/domains/agents/context/browser-tool-calls-context';
+import { IconCrossMedium } from '@mastra/playground-ui/icons/central/IconCrossMedium';
+import { IconExpand45 } from '@mastra/playground-ui/icons/central/IconExpand45';
+import { IconStudioDisplay } from '@mastra/playground-ui/icons/central/IconStudioDisplay';
 import { raisedSurfaceStyle } from '@mastra/playground-ui/primitives/raised-surface';
 import { controlStateColorTransition, focusRingInset } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHoverInGroup } from '@mastra/playground-ui/primitives/typography';
 import { cn } from '@mastra/playground-ui/utils/cn';
-import { Monitor, ChevronUp, ChevronDown, Maximize2, X } from 'lucide-react';
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useBrowserFrame, useBrowserSession } from '../../context/browser-session-context';
 import { BrowserToolCallItem } from './browser-tool-call-item';
@@ -110,7 +113,7 @@ export function BrowserThumbnail({ agentName = 'Agent' }: BrowserThumbnailProps)
             <img ref={imgRef} alt="Browser preview" className="h-full w-full object-cover" />
           ) : (
             <div className="flex h-full w-full items-center justify-center">
-              <Monitor className="h-5 w-5 text-muted-foreground" />
+              <IconStudioDisplay tone="muted" className="size-icon-lg" />
             </div>
           )}
           {/* Live indicator dot */}
@@ -120,21 +123,21 @@ export function BrowserThumbnail({ agentName = 'Agent' }: BrowserThumbnailProps)
         {/* Info section */}
         <div className="min-w-0 flex-1 text-left">
           <div className="flex items-center gap-2">
-            <Txt as="span" variant="subheading" tone="ink" className="truncate">
+            <Txt as="span" variant="subheading" tone="ink" truncate>
               {agentName}&apos;s browser
             </Txt>
             <Badge variant={isLive ? 'success' : 'neutral'} size="sm" indicator={isLive ? 'pulse' : 'dot'}>
               {isLive ? 'Live' : 'Idle'}
             </Badge>
           </div>
-          <Txt variant="caption" tone="muted" className="mt-0.5 truncate">
+          <Txt variant="caption" tone="muted" truncate className="mt-0.5">
             {displayUrl}
           </Txt>
         </div>
 
         {/* Expand/collapse indicator */}
         <div className={cn('shrink-0', quietTextHoverInGroup, controlStateColorTransition)}>
-          {isExpanded ? <ChevronDown className="h-5 w-5" /> : <ChevronUp className="h-5 w-5" />}
+          <DisclosureChevron direction="up" open={isExpanded} className="size-icon-lg" />
         </div>
       </button>
 
@@ -147,23 +150,11 @@ export function BrowserThumbnail({ agentName = 'Agent' }: BrowserThumbnailProps)
               <BrowserViewFrame className="w-full" />
               {/* Control buttons overlay */}
               <div className="absolute top-2 right-2 flex gap-1">
-                <Button
-                  variant="default"
-                  size="icon-sm"
-                  tooltip="Center view"
-                  onClick={handleOpenModal}
-                  className="bg-sidebar/80 backdrop-blur-sm"
-                >
-                  <Maximize2 className="h-3.5 w-3.5" />
+                <Button variant="default" size="icon-sm" tooltip="Center view" onClick={handleOpenModal}>
+                  <IconExpand45 />
                 </Button>
-                <Button
-                  variant="default"
-                  size="icon-sm"
-                  tooltip="Close browser"
-                  onClick={handleClose}
-                  className="bg-sidebar/80 backdrop-blur-sm"
-                >
-                  <X className="h-3.5 w-3.5" />
+                <Button variant="default" size="icon-sm" tooltip="Close browser" onClick={handleClose}>
+                  <IconCrossMedium />
                 </Button>
               </div>
             </div>

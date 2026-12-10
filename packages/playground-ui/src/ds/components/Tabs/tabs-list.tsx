@@ -1,12 +1,13 @@
 import { Tabs as BaseTabs } from '@base-ui/react/tabs';
 import { cva } from 'class-variance-authority';
 import type { VariantProps } from 'class-variance-authority';
-import { ChevronDown, X } from 'lucide-react';
 import { Fragment, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DropdownMenu } from '../DropdownMenu/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../Tooltip/tooltip';
 import { TabListContext, TabsContext } from './tabs-context';
 import type { TabMeasurement } from './tabs-context';
+import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
+import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { controlHeight } from '@/ds/primitives/control-size';
 import { transitions } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
@@ -37,7 +38,19 @@ export type TabListProps = Omit<TabListVariantsProps, 'variant'> & {
   size?: TabListSize;
   variant?: TabListVariant | null;
   style?: React.CSSProperties;
+  /**
+   * What happens to tabs that don't fit: `scroll` (default) scrolls the list; `menu` folds them into a
+   * "+N" menu after the last tab that fits, keeping the open one in the row. Contained tabs always fold.
+   */
+  overflow?: 'scroll' | 'menu';
+  /** The active pill jumps to the picked tab instead of sliding, for a panel that swaps at once under it. */
+  instant?: boolean;
+  /** Backs the pill track with the page's background, for tabs that float over a canvas or graph. */
+  floating?: boolean;
 };
+
+/** The overflow menu's close button size, which a closable row also reads to keep room for it. */
+const overflowCloseSize = '[--overflow-close:calc(var(--spacing)*6)]';
 
 /** The active pill sits inside the track's inset: 2px on the rung-sized track, 4px when contained. */
 function indicatorHeightClass(variant: TabListVariant, contained: boolean) {
@@ -45,7 +58,17 @@ function indicatorHeightClass(variant: TabListVariant, contained: boolean) {
   return contained ? 'h-[calc(100%-0.5rem)]' : 'h-[calc(100%-0.25rem)]';
 }
 
-export const TabList = ({ children, className, variant, size = 'md', sticky, style }: TabListProps) => {
+export const TabList = ({
+  children,
+  className,
+  variant,
+  size = 'md',
+  sticky,
+  style,
+  overflow = 'scroll',
+  instant = false,
+  floating = false,
+}: TabListProps) => {
   const resolvedVariant = variant ?? 'pill';
   const tabs = useContext(TabsContext);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -79,26 +102,32 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
     [],
   );
   const contained = tabs?.appearance === 'contained';
+  const folds = contained || overflow === 'menu';
   const pillTrack = resolvedVariant === 'pill' && !contained;
   const indicatorHeight = indicatorHeightClass(resolvedVariant, contained);
   useLayoutEffect(() => {
     const viewport = scrollRef.current;
-    if (!viewport || !contained) return;
+    if (!viewport || !folds) return;
     const measure = () => setAvailable(viewport.clientWidth);
     measure();
     if (!('ResizeObserver' in globalThis)) return;
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [contained]);
-  const gap = contained ? 4 : 0;
-  const frameReserve = contained ? 30 : 0;
+  }, [folds]);
+  // Space between tabs, and around them, that folding has to count: the inset frame's, a pill
+  // track's `gap-1` and 2px inset on each side, or ghost pills' `gap-0.5`. Once some fold, the "+N"
+  // menu needs room: 48px pinned in contained tabs; elsewhere the `sm` trigger, 58px for "+1" and up to
+  // 68px for a two-digit count, plus the `gap-1` before it.
+  const gap = contained || pillTrack ? 4 : resolvedVariant === 'pill-ghost' ? 2 : 0;
+  const frameReserve = contained ? 30 : pillTrack ? 4 : 0;
+  const menuReserve = contained ? 48 : 72;
   const hiddenValues = useMemo(() => {
     const hidden = new Set<string>();
-    if (!contained || available === null) return hidden;
+    if (!folds || available === null) return hidden;
     const tabTotal = measurements.reduce((sum, tab) => sum + tab.width, 0) + gap * Math.max(measurements.length - 1, 0);
     if (tabTotal + frameReserve <= available) return hidden;
-    let remaining = available - frameReserve - 48;
+    let remaining = available - frameReserve - menuReserve;
     const active = measurements.find(tab => tab.value === tabs?.value);
     if (active) remaining -= active.width + gap;
     let full = false;
@@ -110,7 +139,7 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
       } else remaining -= tab.width + gap;
     }
     return hidden;
-  }, [contained, available, measurements, gap, frameReserve, tabs?.value]);
+  }, [folds, available, measurements, gap, frameReserve, menuReserve, tabs?.value]);
   const hiddenTabs = measurements.filter(tab => hiddenValues.has(tab.value));
   const overflowX = measurements
     .filter(tab => !hiddenValues.has(tab.value))
@@ -174,7 +203,12 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
         <div
           ref={scrollRef}
           data-slot="tabs-list-scroll"
-          className={cn('relative w-full overflow-x-auto', sticky && 'sticky top-0 z-10 bg-background')}
+          className={cn(
+            'relative w-full',
+            // Outside contained tabs, the "+N" menu follows the list in the row.
+            folds && !contained ? 'flex items-center gap-1' : 'overflow-x-auto',
+            sticky && 'sticky top-0 z-10 bg-background',
+          )}
         >
           <BaseTabs.List
             data-slot="tabs-list"
@@ -187,6 +221,11 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
               // A filled pill track is the control: its outer box takes the rung (like SegmentedControl),
               // and the tabs fill it inside the 2px inset.
               pillTrack && cn(controlHeight[size], 'items-stretch p-0.5'),
+              // An opaque base under the track's translucent fill, so what it floats over doesn't show through.
+              floating &&
+                (resolvedVariant === 'pill'
+                  ? 'bg-background bg-[linear-gradient(var(--fill-subtle),var(--fill-subtle))]'
+                  : 'bg-background'),
               className,
             )}
             style={style}
@@ -197,7 +236,9 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
                 'absolute top-1/2 left-0 z-0 rounded-full bg-[var(--tab-indicator-color,var(--fill-hover))]',
                 indicatorHeight,
                 'w-[var(--active-tab-width)]',
-                'transition-[width,transform] duration-200 ease-in-out motion-reduce:transition-none',
+                instant
+                  ? 'transition-none'
+                  : 'transition-[width,transform] duration-200 ease-in-out motion-reduce:transition-none',
               )}
               data-slot="tabs-indicator"
               style={{ transform: 'translateY(var(--tabs-indicator-y, -50%)) translateX(var(--active-tab-left))' }}
@@ -230,7 +271,7 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
                     }
                   >
                     <span className="sr-only">Close {tab.label}</span>
-                    <X aria-hidden="true" className="size-3" />
+                    <IconCrossMedium aria-hidden="true" className="size-icon-xs" />
                   </TooltipTrigger>
                   <TooltipContent>Close {tab.label}</TooltipContent>
                 </Tooltip>
@@ -240,8 +281,8 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
           {hiddenTabs.length > 0 && (
             <div
               data-slot="tabs-overflow"
-              style={{ transform: `translateX(${overflowX}px)` }}
-              className="tabs-overflow"
+              style={contained ? { transform: `translateX(${overflowX}px)` } : undefined}
+              className={contained ? 'tabs-overflow' : undefined}
             >
               <DropdownMenu>
                 <DropdownMenu.Trigger
@@ -251,7 +292,7 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
                   className="tabular-nums"
                 >
                   +{hiddenTabs.length}
-                  <ChevronDown aria-hidden="true" className="size-3" />
+                  <IconChevronDownMedium aria-hidden="true" className="size-icon-xs" />
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content>
                   {hiddenTabs.map((tab, index) => (
@@ -259,7 +300,12 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
                       <DropdownMenu.Item
                         data-slot="tabs-overflow-tab"
                         disabled={tab.disabled}
-                        className={tab.onClose ? 'pr-9' : undefined}
+                        // Room for the close button laid over the row's end: its size, plus its 4px margin and 8px of gap.
+                        className={
+                          tab.onClose
+                            ? cn(overflowCloseSize, 'pr-[calc(var(--overflow-close)+--spacing(3))]')
+                            : undefined
+                        }
                         style={{ gridArea: `${index + 1} / 1` }}
                         onClick={() => {
                           tabs?.select(tab.value);
@@ -274,14 +320,17 @@ export const TabList = ({ children, className, variant, size = 'md', sticky, sty
                             render={
                               <DropdownMenu.Item
                                 data-slot="tabs-overflow-close"
-                                className="pointer-events-none z-10 m-1 size-6 self-center justify-self-end p-0 opacity-0 hover:text-destructive-foreground data-[highlighted]:text-destructive-foreground"
+                                className={cn(
+                                  overflowCloseSize,
+                                  'pointer-events-none z-10 m-1 size-(--overflow-close) self-center justify-self-end p-0 opacity-0 hover:text-destructive-foreground data-[highlighted]:text-destructive-foreground',
+                                )}
                                 style={{ gridArea: `${index + 1} / 1` }}
                                 onClick={tab.onClose}
                               />
                             }
                           >
                             <span className="sr-only">Close {tab.label}</span>
-                            <X aria-hidden="true" className="size-3" />
+                            <IconCrossMedium aria-hidden="true" className="size-icon-xs" />
                           </TooltipTrigger>
                           <TooltipContent side="right">Close {tab.label}</TooltipContent>
                         </Tooltip>

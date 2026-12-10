@@ -1,11 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect, within } from 'storybook/test';
 
 import { LogoWithoutText } from '../Logo/MastraLogo';
 
 import { BrandLoader } from './brand-loader';
 
 const meta: Meta<typeof BrandLoader> = {
-  title: 'Elements/BrandLoader',
+  title: 'Design System/Elements/BrandLoader',
   component: BrandLoader,
   parameters: {
     layout: 'centered',
@@ -65,14 +66,14 @@ const SIZE_PX = { sm: 24, md: 32, lg: 40 } as const;
 export const SuperposedOnLogo: Story = {
   parameters: { layout: 'centered' },
   render: () => (
-    <div className="flex flex-col items-center gap-10">
+    <div className="flex flex-col items-center gap-8">
       {(['sm', 'md', 'lg'] as const).map(size => (
         <div key={size} className="flex flex-col items-center gap-2">
           <span className="text-caption text-muted-foreground">
             size=&quot;{size}&quot; · {SIZE_PX[size]}px (per-size stroke)
           </span>
           <div className="relative" style={{ width: SIZE_PX[size], aspectRatio: '34 / 21' }}>
-            <LogoWithoutText className="absolute inset-0 size-full text-destructive-edge" aria-hidden />
+            <LogoWithoutText tone="red" className="absolute inset-0 size-full" aria-hidden />
             <div className="absolute inset-0">
               <BrandLoader size={size} aria-label={`BrandLoader overlay ${size}`} className="size-full" />
             </div>
@@ -83,7 +84,7 @@ export const SuperposedOnLogo: Story = {
         <div key={px} className="flex flex-col items-center gap-2">
           <span className="text-caption text-muted-foreground">{px}px (uses lg stroke via className)</span>
           <div className="relative" style={{ width: px, aspectRatio: '34 / 21' }}>
-            <LogoWithoutText className="absolute inset-0 size-full text-destructive-edge" aria-hidden />
+            <LogoWithoutText tone="red" className="absolute inset-0 size-full" aria-hidden />
             <div className="absolute inset-0">
               <BrandLoader aria-label="BrandLoader overlay" className="size-full" />
             </div>
@@ -94,17 +95,30 @@ export const SuperposedOnLogo: Story = {
   ),
 };
 
+export const Fill: Story = {
+  parameters: { layout: 'fullscreen' },
+  render: () => (
+    <div className="h-120 border border-dashed border-border">
+      <BrandLoader fill />
+    </div>
+  ),
+};
+
 /**
- * Renders the `BrandLoader` centered in a full-viewport container to preview
- * the brand moment as it appears on app boot.
+ * `fill="screen"` centers it in the window, as on app boot.
  */
 export const FullHeightPage: Story = {
   parameters: {
     layout: 'fullscreen',
   },
   render: () => (
-    <div className="flex h-screen w-screen items-center justify-center bg-sidebar">
-      <BrandLoader size="lg" aria-label="Loading app" />
+    <div className="bg-sidebar">
+      <BrandLoader fill="screen" aria-label="Loading app" />
     </div>
   ),
+  play: async ({ canvasElement }) => {
+    const loader = within(canvasElement).getByRole('status', { name: 'Loading app' }).getBoundingClientRect();
+    await expect(loader.top + loader.height / 2).toBeCloseTo(window.innerHeight / 2, 0);
+    await expect(loader.left + loader.width / 2).toBeCloseTo(document.documentElement.clientWidth / 2, 0);
+  },
 };

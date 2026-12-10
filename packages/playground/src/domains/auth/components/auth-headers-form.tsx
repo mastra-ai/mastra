@@ -1,8 +1,8 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Form } from '@mastra/playground-ui/components/Form';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
+import { IconFloppyDisk1 } from '@mastra/playground-ui/icons/central/IconFloppyDisk1';
 import { toast } from '@mastra/playground-ui/utils/toast';
-import { SaveIcon } from 'lucide-react';
 import { useState } from 'react';
 import type { HeaderListFormItem } from '@/domains/configuration/components/header-list-form';
 import { HeaderListForm } from '@/domains/configuration/components/header-list-form';
@@ -48,14 +48,16 @@ export const AuthHeadersForm = () => {
 
   return (
     <TooltipProvider delayDuration={0}>
-      <Form onSubmit={handleSubmit} className="w-full max-w-md gap-6 text-left">
-        <HeaderListForm headers={headers} onAddHeader={handleAddHeader} onRemoveHeader={handleRemoveHeader} />
+      {/* The blocked screen centres its text; the form's labels and rows read from the start. */}
+      <div className="w-full max-w-md text-left">
+        <Form onSubmit={handleSubmit}>
+          <HeaderListForm headers={headers} onAddHeader={handleAddHeader} onRemoveHeader={handleRemoveHeader} />
 
-        <Button type="submit" className="ml-auto">
-          <SaveIcon />
-          Save headers
-        </Button>
-      </Form>
+          <Button icon={<IconFloppyDisk1 />} type="submit" className="ml-auto">
+            Save headers
+          </Button>
+        </Form>
+      </div>
     </TooltipProvider>
   );
 };

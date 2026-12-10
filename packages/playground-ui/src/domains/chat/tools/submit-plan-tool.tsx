@@ -1,5 +1,4 @@
 import { useAgentPlan } from '@mastra/react/hooks/agents';
-import { Check, MessageSquareText, X } from 'lucide-react';
 import { useState } from 'react';
 import type { MessageMetadata } from '@/domains/chat';
 import { useToolCall } from '@/domains/chat/context/tool-call-context';
@@ -22,6 +21,9 @@ import { Button } from '@/ds/components/Button';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { Textarea } from '@/ds/components/Textarea';
 import { Txt } from '@/ds/components/Txt';
+import { IconChatBubble7 } from '@/ds/icons/central/IconChatBubble7';
+import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
+import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 
 export interface SubmitPlanToolProps {
   /** Omitted for read-only history (e.g. traces): submitted plans still render, pending ones can't be answered. */
@@ -128,12 +130,12 @@ function SubmittedPlanCard({ plan }: { plan: SubmittedPlan }) {
             <PlanExpandButton variant="ghost" />
           </div>
           {plan.feedback ? (
-            <div className="mt-5 space-y-3">
-              <div role="separator" aria-orientation="horizontal" className="-mx-5 h-px bg-border/40" />
-              <Txt as="p" variant="label" tone="muted" className="pt-1">
+            <div className="mt-4 space-y-3">
+              <div role="separator" aria-orientation="horizontal" className="-mx-4 h-px bg-border/40" />
+              <Txt as="p" variant="label" tone="muted">
                 Requested changes
               </Txt>
-              <Txt as="p" variant="body-sm" tone="ink" className="whitespace-pre-wrap">
+              <Txt as="p" variant="body-sm" tone="ink" wrap="pre">
                 {plan.feedback}
               </Txt>
             </div>
@@ -165,7 +167,7 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
   const trimmedFeedback = feedback.trim();
 
   const resume = (action: 'approved' | 'rejected', feedback?: string) => {
-    approveToolcall(toolCallId, {
+    void approveToolcall(toolCallId, {
       action,
       ...(feedback ? { feedback } : {}),
       path,
@@ -206,11 +208,11 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
             {isRequestingChanges ? null : (
               <div data-slot="plan-decisions" className="ml-auto flex flex-wrap items-center justify-end gap-2">
                 <Button
-                  icon={<X />}
+                  icon={<IconCrossMedium />}
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="shrink-0 whitespace-nowrap"
+                  className="shrink-0"
                   aria-label="Reject the plan"
                   disabled={controlsDisabled}
                   onClick={() => resume('rejected')}
@@ -218,11 +220,11 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
                   Reject
                 </Button>
                 <Button
-                  icon={<MessageSquareText />}
+                  icon={<IconChatBubble7 />}
                   type="button"
                   size="sm"
                   variant="ghost"
-                  className="shrink-0 whitespace-nowrap"
+                  className="shrink-0"
                   aria-expanded={isRequestingChanges}
                   disabled={controlsDisabled}
                   onClick={() => setIsRequestingChanges(true)}
@@ -230,12 +232,12 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
                   Request changes
                 </Button>
                 <Button
-                  icon={<Check />}
+                  icon={<IconCheckmark2Medium />}
                   type="button"
                   size="sm"
                   variant="primary"
                   aria-label="Approve the plan"
-                  className="shrink-0 whitespace-nowrap"
+                  className="shrink-0"
                   disabled={controlsDisabled}
                   onClick={() => resume('approved')}
                 >
@@ -246,13 +248,13 @@ function PendingPlanCard({ agentId, agentVersionId, requestContext, toolCallId, 
           </div>
           {isRequestingChanges ? (
             <form
-              className="mt-5 space-y-3"
+              className="mt-4 space-y-3"
               onSubmit={event => {
                 event.preventDefault();
                 if (trimmedFeedback) resume('rejected', trimmedFeedback);
               }}
             >
-              <div role="separator" aria-orientation="horizontal" className="-mx-5 h-px bg-border/40" />
+              <div role="separator" aria-orientation="horizontal" className="-mx-4 h-px bg-border/40" />
               <Textarea
                 aria-label="Requested changes"
                 placeholder="Describe what should change in the plan"

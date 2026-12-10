@@ -3,12 +3,13 @@ import type { MastraDBMessage, MessageList } from '../../agent';
 import { filterMessagesForPersistence } from '../../agent/filter-messages-for-persistence';
 import { noteThreadMessagesSaved } from '../../agent/thread-saves';
 import { loadMessageHistory, parseMemoryRequestContext } from '../../memory';
+import type { StorageThreadType } from '../../memory';
 import { getMemoryTokenBoundary, isAfterMemoryTokenBoundary } from '../../memory/message-history-config';
 import { SpanType } from '../../observability';
 import type { ObservabilityContext, MemoryOperationAttributes } from '../../observability';
 import { MASTRA_CONTINUATION_TOOL_CALL_IDS_KEY } from '../../request-context';
 import type { RequestContext } from '../../request-context';
-import type { MemoryStorage } from '../../storage';
+import type { MemoryStorage, StorageListMessagesInput, StorageListMessagesOutput } from '../../storage';
 
 // Bounds the newest-first scan for continuation tool-call messages that fall outside the history window.
 const CONTINUATION_SCAN_PAGE_SIZE = 100;
@@ -22,6 +23,15 @@ export interface MessageHistoryOptions {
   lastMessages?: number | false;
   tokenLimit?: { maxTokens: number; atMaxRemoveTokens: number };
   tokenCounter?: { countMessage(message: MastraDBMessage): number | Promise<number> };
+  /** @internal Memory-level reader used to preserve logical history semantics. */
+  listMessages?: (input: StorageListMessagesInput) => Promise<StorageListMessagesOutput>;
+  /** @internal Framework persistence hook used to preserve Memory-level mutation guarantees. */
+  persistMessages?: (
+    input: { messages: MastraDBMessage[]; thread?: StorageThreadType; skipVectors?: boolean },
+    generatedMessageIds: readonly string[],
+  ) => Promise<{ messages: MastraDBMessage[] }>;
+  /** @internal Whether the persistence hook atomically creates a supplied missing thread. */
+  persistMessagesCreatesThread?: boolean;
 }
 
 /**
@@ -66,12 +76,18 @@ export class MessageHistory implements Processor {
   private lastMessages?: number | false;
   private tokenLimit?: MessageHistoryOptions['tokenLimit'];
   private tokenCounter?: MessageHistoryOptions['tokenCounter'];
+  private listMessagesHook?: MessageHistoryOptions['listMessages'];
+  private persistMessagesHook?: MessageHistoryOptions['persistMessages'];
+  private persistMessagesCreatesThread: boolean;
 
   constructor(options: MessageHistoryOptions) {
     this.storage = options.storage;
     this.lastMessages = options.lastMessages;
     this.tokenLimit = options.tokenLimit;
     this.tokenCounter = options.tokenCounter;
+    this.listMessagesHook = options.listMessages;
+    this.persistMessagesHook = options.persistMessages;
+    this.persistMessagesCreatesThread = options.persistMessagesCreatesThread ?? false;
   }
 
   /**
@@ -131,7 +147,7 @@ export class MessageHistory implements Processor {
     const loadedIds = new Set(loaded.map(msg => msg.id));
     const found: MastraDBMessage[] = [];
     for (let page = 0; page < CONTINUATION_SCAN_MAX_PAGES && missing.size > 0; page++) {
-      const { messages, hasMore } = await this.storage.listMessages({
+      const { messages, hasMore } = await (this.listMessagesHook ?? (input => this.storage.listMessages(input)))({
         threadId,
         resourceId,
         page,
@@ -229,11 +245,12 @@ export class MessageHistory implements Processor {
           atMaxRemoveTokens: this.tokenLimit.atMaxRemoveTokens,
           tokenCounter: this.tokenCounter,
           includeOverflow: true,
+          listMessages: this.listMessagesHook,
         });
         return [...result.overflow, ...result.messages].reverse();
       }
 
-      const result = await this.storage.listMessages({
+      const result = await (this.listMessagesHook ?? (input => this.storage.listMessages(input)))({
         threadId,
         resourceId,
         page: 0,
@@ -270,9 +287,7 @@ export class MessageHistory implements Processor {
     // input copy onto the stored message so memory remains the authoritative base.
     const chronologicalMessages = filteredMessages.reverse();
 
-    for (const msg of chronologicalMessages) {
-      messageList.add(msg, 'memory');
-    }
+    messageList.add(chronologicalMessages, 'memory');
 
     span?.update({ attributes: { messageCount: chronologicalMessages.length } });
 
@@ -312,16 +327,19 @@ export class MessageHistory implements Processor {
     // providerMetadata. Persisting it untransformed would leak the raw
     // payload to storage whenever this save lands after the redacting
     // save-queue flush (last-writer-wins on the message id).
-    const messagesToSave = persistenceMessageList.transformMessagesForTranscript([...newInput, ...newOutput]);
+    // Stored messages OM marked for resave (their token counts changed) go back with them.
+    const resaveIds = new Set(persistenceMessageList.getMessagesToResave().map(message => message.id));
+    const newIds = new Set([...newInput, ...newOutput].map(message => message.id));
+    const resaved = persistenceMessageList.get.all
+      .db()
+      .filter(message => resaveIds.has(message.id) && !newIds.has(message.id));
+    const messagesToSave = persistenceMessageList.transformMessagesForTranscript([
+      ...newInput,
+      ...newOutput,
+      ...resaved,
+    ]);
 
     if (messagesToSave.length === 0) {
-      return messageList;
-    }
-
-    // Don't persist an input-only failed turn: if the provider errored before
-    // producing any output, saving the user message would orphan it in history.
-    // A run that accepted the input before failing (e.g. cut off by its total deadline) keeps it.
-    if (result?.finishReason === 'error' && newOutput.length === 0 && !result.inputAccepted) {
       return messageList;
     }
 
@@ -329,9 +347,12 @@ export class MessageHistory implements Processor {
     const span = this.memorySpan(observabilityContext);
     span?.update({ attributes: { messageCount: messagesToSave.length } });
 
-    await this.persistMessages({ messages: messagesToSave, threadId, resourceId });
-    // add extra 1ms latency to make sure the next generate has not the same input
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await this.persistMessages({
+      messages: messagesToSave,
+      generatedMessageIds: newOutput.map(message => message.id),
+      threadId,
+      resourceId,
+    });
 
     return messageList;
   }
@@ -343,8 +364,13 @@ export class MessageHistory implements Processor {
    * This method can be called externally by other processors (e.g., ObservationalMemory)
    * that need to save messages incrementally.
    */
-  async persistMessages(args: { messages: MastraDBMessage[]; threadId: string; resourceId?: string }): Promise<void> {
-    const { messages, threadId, resourceId } = args;
+  async persistMessages(args: {
+    messages: MastraDBMessage[];
+    generatedMessageIds?: readonly string[];
+    threadId: string;
+    resourceId?: string;
+  }): Promise<void> {
+    const { messages, generatedMessageIds = [], threadId, resourceId } = args;
 
     if (messages.length === 0) {
       return;
@@ -362,21 +388,29 @@ export class MessageHistory implements Processor {
     // Nothing to write when it already exists: re-writing the row we just read
     // would clobber a title generated concurrently with this save.
     const thread = await this.storage.getThreadById({ threadId });
-    if (!thread) {
-      // Auto-create thread if it doesn't exist
-      await this.storage.saveThread({
-        thread: {
+    const threadToCreate = thread
+      ? undefined
+      : {
           id: threadId,
           resourceId: resourceId || threadId,
           title: '',
           metadata: {},
           createdAt: new Date(),
           updatedAt: new Date(),
-        },
-      });
+        };
+
+    const persistedIds = new Set(filtered.map(message => message.id));
+    const persistedGeneratedIds = generatedMessageIds.filter(messageId => persistedIds.has(messageId));
+    if (this.persistMessagesHook && (persistedGeneratedIds.length > 0 || this.persistMessagesCreatesThread)) {
+      await this.persistMessagesHook({ messages: filtered, thread: threadToCreate }, persistedGeneratedIds);
+      return;
     }
 
-    // Persist messages after thread is guaranteed to exist
+    if (threadToCreate) await this.storage.saveThread({ thread: threadToCreate });
+    if (this.persistMessagesHook) {
+      await this.persistMessagesHook({ messages: filtered }, persistedGeneratedIds);
+      return;
+    }
     await this.storage.saveMessages({ messages: filtered });
     noteThreadMessagesSaved({ threadId, resourceId, savedAt });
   }

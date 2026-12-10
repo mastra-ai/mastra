@@ -8,22 +8,26 @@ import { PgFactoryStorage } from '@mastra/pg';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { projectModelPacksOf } from '../boards/board-model-packs.js';
 import { compileBoardDefinition } from '../boards/define-board.js';
-import { ProjectBoardCache } from '../boards/project-boards.js';
+import { ownReviewBoard, ProjectBoardCache } from '../boards/project-boards.js';
+import type { ProjectAgents } from '../boards/project-boards.js';
 import { createBoardRegistry } from '../boards/registry.js';
 import type { InstalledBoard } from '../boards/registry.js';
+import { reviewBoard } from '../boards/review.js';
 import { boardDefinitionOf } from '../boards/stored-board.js';
+import { workSeedWithTriage } from '../boards/work-seeds.js';
 import { workBoard } from '../boards/work.js';
 import { AuditStorage } from '../storage/domains/audit/base.js';
 import { AuditDomain } from '../storage/domains/audit/domain.js';
 import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { StoredPhaseInput } from '../storage/domains/boards/base.js';
-import { WorkItemCommentsStorage } from '../storage/domains/comments/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { QueueHealthStorage } from '../storage/domains/queue-health/base.js';
 import { SourceControlStorage } from '../storage/domains/source-control/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { BoardRoutes } from './boards.js';
+import { FACTORY_ROUTE_CONTRACTS } from './contracts.js';
 import { ProjectRoutes } from './projects.js';
 import type { RouteAuth } from './route.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
@@ -84,7 +88,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       workItems: storage.registerDomain(new WorkItemsStorage()),
       boards: storage.registerDomain(new StoredBoardsStorage()),
       audit: storage.registerDomain(new AuditStorage()),
-      comments: storage.registerDomain(new WorkItemCommentsStorage()),
       queueHealth: storage.registerDomain(new QueueHealthStorage()),
       sourceControl: storage.registerDomain(new SourceControlStorage()),
     };
@@ -99,15 +102,30 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
   function replica(
     domains: Client,
     orgId: string,
-    options: { auth?: RouteAuth; clock?: { now: number }; release?: InstalledBoard | null } = {},
+    options: {
+      auth?: RouteAuth;
+      clock?: { now: number };
+      release?: InstalledBoard | null;
+      /** The agents each project has, as a host that runs them resolves them. */
+      agents?: ProjectAgents['list'];
+    } = {},
   ) {
     const clock = options.clock ?? { now: 0 };
+    const codeRegistry = createBoardRegistry({
+      boards: options.release === null ? [] : [options.release ?? releaseBoard()],
+    });
+    // As MastraFactory wires it: cards on a board of the project's own under `review` stay on it.
+    domains.workItems.useOwnReviewBoard(ownReviewBoard(codeRegistry));
     const cache = new ProjectBoardCache({
-      codeRegistry: createBoardRegistry({
-        boards: options.release === null ? [] : [options.release ?? releaseBoard()],
-      }),
+      codeRegistry,
       storage: domains.boards,
       projects: domains.projects,
+      // As MastraFactory wires it: a project still using the retired Review board keeps it.
+      reviewBoardInUse: scope => domains.workItems.reviewBoardInUse(scope),
+      releaseReviewCards: (ops, scope) => domains.workItems.releaseReviewCards(ops, scope, { open: 'move' }),
+      ...(options.agents ? { projectAgents: { list: options.agents } } : {}),
+      // As MastraFactory wires it: a phase names a pack of the set the project's runs route on.
+      projectModelPacks: projectModelPacksOf(domains.projects),
       recheckMs: RECHECK_MS,
       now: () => clock.now,
       warn: () => {},
@@ -135,9 +153,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
         projects: domains.projects,
         workItems: domains.workItems,
         boardRegistry: cache,
-        comments: domains.comments,
         queueHealth: domains.queueHealth,
-        liveSessions: { isRunning: () => false, parked: () => undefined, parkedIn: () => [] } as never,
+        liveSessions: { parked: () => undefined, parkedIn: () => [] } as never,
       }).routes(),
       ...new ProjectRoutes({
         auth,
@@ -207,12 +224,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     return (response.body.boards as Array<Record<string, any>>).find(board => board.id === key);
   }
 
-  it('refuses creating over a built-in or app board, deleting the Work board, and changing the legacy Review board, and stores nothing else', async () => {
+  it('refuses creating over a built-in or app board and deleting the Work board, and stores nothing else', async () => {
     const { a, scope, base, replicaA } = await setup();
     const refused = (key: string, message: string) => ({ status: 409, body: { error: 'code_board', message } });
     const deleteMessage = (key: string) =>
       `Board "${key}" is defined in code and can't be deleted; reset it to its default instead.`;
     const createMessage = (key: string) => `Board "${key}" is defined in code and can't be created over here.`;
+    // The project's first load stores its Work and app boards.
+    await getBoard(replicaA.send, base, 'work');
 
     expect(await replicaA.send('DELETE', `${base}/work?expectedRevision=1`)).toEqual(
       refused('work', deleteMessage('work')),
@@ -223,25 +242,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect(await replicaA.send('POST', base, { ...bugsBoard, key: 'work' })).toEqual(
       refused('work', createMessage('work')),
     );
-    expect(await replicaA.send('POST', base, { ...bugsBoard, key: 'review' })).toEqual(
-      refused('review', createMessage('review')),
-    );
-    const review = await getBoard(replicaA.send, base, 'review');
-    const reviewChanged = `Board "review" is defined in code and can't be changed here.`;
-    expect(
-      await replicaA.send('PATCH', `${base}/review`, { name: 'Renamed', phases: review.phases, expectedRevision: 1 }),
-    ).toEqual(refused('review', reviewChanged));
-    expect(await replicaA.send('POST', `${base}/review/reset`, { expectedRevision: 1 })).toEqual(
-      refused('review', reviewChanged),
-    );
-
     // The project's first load stored its Work and app boards; no refusal wrote anything.
     expect((await a.boards.list(scope)).map(row => [row.key, row.revision])).toEqual([
       ['work', 1],
       ['release', 1],
     ]);
     expect((await catalogBoard(replicaA.send, base, 'work'))!.name).toBe('Work');
-    expect((await catalogBoard(replicaA.send, base, 'review'))!.editable).toBe(false);
+    expect(await catalogBoard(replicaA.send, base, 'review')).toBeUndefined();
   });
 
   it("deletes an app board like the project's own boards, and doesn't store it again on a later load or restart", async () => {
@@ -255,7 +262,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const restarted = replica(a, orgId);
     for (const send of [replicaA.send, restarted.send]) {
       const catalog = await send('GET', base);
-      expect((catalog.body.boards as Array<{ id: string }>).map(board => board.id)).toEqual(['work', 'review']);
+      expect((catalog.body.boards as Array<{ id: string }>).map(board => board.id)).toEqual(['work']);
       expect(catalog.body.problems).toBeUndefined();
       expect(await send('GET', `${base}/release`)).toMatchObject({ status: 404, body: { error: 'board_not_found' } });
     }
@@ -322,7 +329,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect((await a.boards.list(scope)).map(row => row.key)).toEqual(['work', 'release']);
   });
 
-  it('lists the Work and app boards as editable, the legacy Review board as read-only, and boards the project created as editable', async () => {
+  it('lists the Work and app boards and the boards the project created, all editable', async () => {
     const { base, replicaA } = await setup();
     expect((await replicaA.send('POST', base, bugsBoard)).status).toBe(201);
     const catalog = await replicaA.send('GET', base);
@@ -330,15 +337,20 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       (catalog.body.boards as Array<Record<string, unknown>>).map(board => [board.id, board.source, board.editable]),
     ).toEqual([
       ['work', 'builtin', true],
-      ['review', 'builtin', false],
       ['release', 'app', true],
       ['bugs', 'stored', true],
     ]);
   });
 
-  it('returns the Work and app boards the project stored, editable at revision 1, and the Review board read-only', async () => {
-    const { a, scope, base, replicaA } = await setup();
+  it('returns the Work and app boards a new project stored, editable at revision 1, and no Review board', async () => {
+    const { a, orgId, replicaA } = await setup();
+    const created = await replicaA.send('POST', '/web/factory/projects', { name: 'Shipyard' });
+    expect(created.status).toBe(201);
+    const scope = { orgId, factoryProjectId: created.body.project.id as string };
+    const base = `/web/factory/projects/${scope.factoryProjectId}/boards`;
     const work = await getBoard(replicaA.send, base, 'work');
+    // A project created now gets today's Work: no Triage.
+    expect(work.phases.map(phase => phase.key)).not.toContain('triage');
     const { description, ...definition } = boardDefinitionOf(workBoard);
     // Stored rows spell unset phase fields as null.
     expect(work).toMatchObject({
@@ -356,10 +368,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const version = await a.boards.readVersion(scope);
     await getBoard(replicaA.send, base, 'work');
     expect(await a.boards.readVersion(scope)).toBe(version);
-    expect(await getBoard(replicaA.send, base, 'review')).toMatchObject({
-      revision: null,
-      source: 'builtin',
-      editable: false,
+    expect(await replicaA.send('GET', `${base}/review`)).toMatchObject({
+      status: 404,
+      body: { error: 'board_not_found' },
     });
     expect(work.phases.map(phase => [phase.key, phase.name, phase.kind])).toEqual(
       Object.entries(workBoard.phases).map(([key, phase]) => [key, phase.name, phase.kind]),
@@ -375,24 +386,43 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       editable: true,
       revision: 1,
     });
-    // What the code behaviour holds fixed, so an editor can show it read-only.
+    // What the code behaviour holds fixed, so an editor can show it read-only: only the moves Work's
+    // code makes. Runners and exit tools are plain stored fields, so nothing locks them.
     const read = await replicaA.send('GET', `${base}/work`);
     expect(read.body).toMatchObject({
       canEdit: true,
       board: {
         codeBehaviour: {
-          intake: {
-            handlers: false,
-            exitToolId: null,
-            requiredNextPhases: ['triage', 'planning', 'pr-review', 'done', 'canceled'],
-          },
-          triage: { handlers: true, exitToolId: null },
-          planning: { handlers: true, exitToolId: 'submit_plan' },
-          'pr-review': { handlers: true, exitToolId: null },
-          canceled: { handlers: false, exitToolId: null },
+          intake: { requiredNextPhases: ['planning', 'pr-review', 'done', 'canceled'] },
+          planning: { requiredNextPhases: ['execute', 'intake', 'done', 'canceled'] },
+          'pr-review': { requiredNextPhases: ['intake', 'planning', 'execute', 'done', 'canceled'] },
+          canceled: { requiredNextPhases: ['intake', 'pr-review'] },
         },
       },
     });
+    for (const locks of Object.values(read.body.board.codeBehaviour as Record<string, object>)) {
+      expect(Object.keys(locks)).toEqual(['requiredNextPhases']);
+    }
+  });
+
+  it('stores Work with Triage, as Factory always did, for a project created before new projects dropped it', async () => {
+    // setup() stores the project directly, as older releases did: no creation route ran for it.
+    const { a, scope, base, replicaA } = await setup();
+    const work = await getBoard(replicaA.send, base, 'work');
+    const { description, ...definition } = workSeedWithTriage();
+    expect(work).toMatchObject({
+      ...definition,
+      description: description ?? null,
+      revision: 1,
+      source: 'builtin',
+      editable: true,
+      problems: [],
+    });
+    expect(work.phases.find(phase => phase.key === 'triage')).toMatchObject({
+      kind: 'working',
+      runner: { skill: 'factory-triage', context: 'triage' },
+    });
+    expect((await a.boards.get(scope, 'work'))!.createdBy).toBe('factory');
   });
 
   it("lets an admin edit the Work board's automation, which another replica serves after the recheck window", async () => {
@@ -464,46 +494,67 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const cases = [
       {
         ...editPhase(work, 'planning', () => undefined),
+        // A phase's outcomes follow its moves, so the ones into Planning go too.
         phases: editPhase(work, 'planning', () => undefined).phases.map(phase => ({
           ...phase,
           nextPhases: phase.nextPhases?.filter(next => next !== 'planning'),
+          ...(phase.outcomes ? { outcomes: phase.outcomes.filter(outcome => outcome.to !== 'planning') } : {}),
         })),
       },
-      editPhase(work, 'triage', phase => ({ ...phase, runner: { ...phase.runner, context: 'work' } })),
-      editPhase(work, 'planning', phase => ({ ...phase, exitTool: { id: 'finish_plan', autoApprove: false } })),
       editPhase(work, 'planning', phase => ({
         ...phase,
+        // The exit tool's next phase must be one of nextPhases, so its approval reports another outcome.
+        exitTool: { id: 'submit_plan', autoApprove: false, approved: 'rest' },
         nextPhases: phase.nextPhases?.filter(next => next !== 'execute'),
+        outcomes: phase.outcomes?.filter(outcome => outcome.to !== 'execute'),
       })),
-      editPhase(work, 'execute', phase => ({ ...phase, exitTool: { id: 'finish_build', autoApprove: false } })),
+      editPhase(work, 'done', phase => ({ ...phase, kind: 'resting' })),
     ];
     const messages = [
       /"planning" has code behaviour on board "work"; it can't be removed\./,
-      /keep runner\.context/,
-      /waits for exit tool "submit_plan"; keep exitTool\.id\./,
       /moves cards from it to "execute"; keep it in nextPhases\./,
-      /move cards on without an exit tool; leave exitTool unset\./,
+      /Phase "done" must stay terminal; its code behaviour depends on it\./,
     ];
     for (const [index, body] of cases.entries()) {
       const response = await replicaA.send('PATCH', `${base}/work`, body);
       expect(response.status).toBe(422);
-      expect(response.body.error).toBe('code_behaviour');
+      expect(response.body.error, JSON.stringify(response.body)).toBe('code_behaviour');
       expect(response.body.message).toMatch(messages[index]!);
       expect(response.body.conflicts).toContainEqual(expect.stringMatching(messages[index]!));
     }
     // Removing Planning also drops the moves code makes into it.
     const removal = await replicaA.send('PATCH', `${base}/work`, cases[0]);
     expect(removal.body.conflicts).toContainEqual(
-      'Phase "triage": Factory\'s code moves cards from it to "planning"; keep it in nextPhases.',
+      'Phase "intake": Factory\'s code moves cards from it to "planning"; keep it in nextPhases.',
     );
-    const both = editPhase({ ...cases[1]!, revision: 1 }, 'planning', phase => ({
-      ...phase,
-      exitTool: { id: 'finish_plan', autoApprove: false },
-    }));
+    const both = editPhase({ ...cases[1]!, revision: 1 }, 'done', phase => ({ ...phase, kind: 'resting' }));
     expect((await replicaA.send('PATCH', `${base}/work`, both)).body.conflicts).toHaveLength(2);
 
     expect(await a.boards.get(scope, 'work')).toMatchObject({ revision: 1 });
     expect(await a.boards.readVersion(scope)).toBe(version);
+  });
+
+  it("lets an admin change Work's runners and exit tools, which no code handler holds any more", async () => {
+    const { a, scope, base, replicaA } = await setup();
+    const edits: Array<[string, (phase: StoredPhaseInput) => StoredPhaseInput]> = [
+      ['triage', phase => ({ ...phase, runner: { ...phase.runner, context: 'work' } })],
+      ['planning', phase => ({ ...phase, exitTool: { id: 'finish_plan', autoApprove: false } })],
+      ['execute', phase => ({ ...phase, exitTool: { id: 'finish_build', autoApprove: false, approved: 'review' } })],
+    ];
+    for (const [index, [key, edit]] of edits.entries()) {
+      // Each edit starts from the board as the previous one saved it.
+      const work = await getBoard(replicaA.send, base, 'work');
+      const saved = await replicaA.send('PATCH', `${base}/work`, {
+        ...editPhase(work, key, edit),
+        expectedRevision: index + 1,
+      });
+      expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    }
+    const stored = (await a.boards.get(scope, 'work'))!;
+    expect(stored.revision).toBe(edits.length + 1);
+    expect(stored.phases.find(phase => phase.key === 'triage')!.runner).toMatchObject({ context: 'work' });
+    expect(stored.phases.find(phase => phase.key === 'planning')!.exitTool).toMatchObject({ id: 'finish_plan' });
+    expect(stored.phases.find(phase => phase.key === 'execute')!.exitTool).toMatchObject({ id: 'finish_build' });
   });
 
   it("serves an app board's row as the project's own board once the app stops defining it", async () => {
@@ -552,7 +603,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect(reset.status).toBe(200);
     // Reset rewrites the row at the next revision; it never deletes it.
     expect(reset.body.board).toMatchObject({ revision: 3 });
-    expect(reset.body.board.phases).toMatchObject(boardDefinitionOf(workBoard).phases);
+    // setup()'s project predates new projects' Work, so reset restores Work as it stored it: with Triage.
+    expect(reset.body.board.phases).toMatchObject(workSeedWithTriage().phases);
     expect((await catalogBoard(replicaA.send, base, 'work'))!.phases.find((p: any) => p.id === 'planning').name).toBe(
       'Planning',
     );
@@ -581,6 +633,25 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect((await replicaA.send('POST', `${base}/nope/reset`, { expectedRevision: 1 })).status).toBe(404);
     const trail = await a.audit.list({ orgId, actions: ['factory.board.reset'] });
     expect(trail.events.map(event => event.action)).toEqual(['factory.board.reset']);
+  });
+
+  it("resets a new project's edited Work board to today's Work, without Triage", async () => {
+    const { replicaA } = await setup();
+    const created = await replicaA.send('POST', '/web/factory/projects', { name: 'New' });
+    const base = `/web/factory/projects/${created.body.project.id}/boards`;
+    const work = await getBoard(replicaA.send, base, 'work');
+    const edited = await replicaA.send(
+      'PATCH',
+      `${base}/work`,
+      editPhase(work, 'planning', phase => ({ ...phase, name: 'Plan it' })),
+    );
+    expect(edited.status).toBe(200);
+
+    const reset = await replicaA.send('POST', `${base}/work/reset`, { expectedRevision: 2 });
+
+    expect(reset.status).toBe(200);
+    expect(reset.body.board.phases).toMatchObject(boardDefinitionOf(workBoard).phases);
+    expect(reset.body.board.phases.map((phase: { key: string }) => phase.key)).not.toContain('triage');
   });
 
   it("keeps an edited app board when the app's code changes, and reset writes the app's current definition at the next revision", async () => {
@@ -778,6 +849,161 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     expect(await catalogBoard(replicaA.send, base, 'broken')).toBeUndefined();
   });
 
+  it("stores a phase's outcomes, lists them in the catalog, and refuses one going to a phase it cannot move to", async () => {
+    const { base, replicaA } = await setup();
+    const phases = (to: string) => [
+      { key: 'backlog', name: 'Backlog', kind: 'resting' as const, nextPhases: ['build'] },
+      {
+        key: 'build',
+        name: 'Build',
+        kind: 'working' as const,
+        runner: { context: 'work' },
+        nextPhases: ['done'],
+        outcomes: [{ key: 'ship', label: 'Ready to ship', to }],
+      },
+      { key: 'done', name: 'Done', kind: 'terminal' as const },
+    ];
+
+    const refused = await replicaA.send('POST', base, { key: 'shipping', name: 'Shipping', phases: phases('backlog') });
+    expect(refused).toEqual({
+      status: 422,
+      body: {
+        error: 'invalid_board',
+        message:
+          'Phase "build" outcome "ship" goes to "backlog", which is neither the phase itself nor one of its nextPhases (done).',
+      },
+    });
+    expect(await catalogBoard(replicaA.send, base, 'shipping')).toBeUndefined();
+
+    expect(
+      (await replicaA.send('POST', base, { key: 'shipping', name: 'Shipping', phases: phases('done') })).status,
+    ).toBe(201);
+    const catalog = await catalogBoard(replicaA.send, base, 'shipping');
+    expect(catalog?.phases.find((phase: { id: string }) => phase.id === 'build')?.outcomes).toEqual([
+      { key: 'ship', label: 'Ready to ship', to: 'done' },
+    ]);
+  });
+
+  it("lists a project's agents, and stores a board only in a project that has the agent it names", async () => {
+    const { a, orgId, scope, base } = await setup();
+    const other = await a.projects.create({ orgId, userId: ADMIN, input: { name: 'Globex' } });
+    const otherBase = `/web/factory/projects/${other.id}/boards`;
+    const host = replica(a, orgId, {
+      agents: async project =>
+        project.factoryProjectId === scope.factoryProjectId ? [{ id: 'support-agent', name: 'Support' }] : [],
+    });
+    const supportBugs = {
+      ...bugsBoard,
+      phases: bugsBoard.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', agentId: 'support-agent' } } : phase,
+      ),
+    };
+
+    const refused = await host.send('POST', otherBase, supportBugs);
+    expect(refused.status).toBe(422);
+    expect(refused.body).toEqual({
+      error: 'unknown_agent',
+      message: "Board 'bugs' phase 'fixing' runs on agent 'support-agent', but this project has no such agent.",
+    });
+    expect((await host.send('GET', otherBase)).body.agents).toEqual([{ id: 'code-agent', name: 'Code agent' }]);
+
+    expect((await host.send('POST', base, supportBugs)).status).toBe(201);
+    const catalog = (await host.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);
+    expect(catalog.agents).toEqual([
+      { id: 'code-agent', name: 'Code agent' },
+      { id: 'support-agent', name: 'Support' },
+    ]);
+    const fixing = (await catalogBoard(host.send, base, 'bugs'))!.phases.find(
+      (phase: { id: string }) => phase.id === 'fixing',
+    );
+    expect(fixing).toMatchObject({ agentId: 'support-agent', context: 'work' });
+    expect((await getBoard(host.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      agentId: 'support-agent',
+    });
+  });
+
+  it("lists the Factory's model packs and the pack each phase names, the same for every member", async () => {
+    const { a, orgId, scope, base, replicaA } = await setup();
+    const pack = (id: string, name: string, modelId: string) => ({
+      id,
+      name,
+      models: [{ modelId, thinkingLevel: 'medium' as const }],
+    });
+    const strong = pack('strong', 'Strong', 'anthropic/claude-opus-4-6');
+    const cheap = pack('cheap', 'Cheap', 'deepseek/deepseek-flash');
+    await a.projects.update({
+      orgId,
+      id: scope.factoryProjectId,
+      input: { modelPackSet: { modelPacks: [strong, cheap], defaultModelPackId: strong.id } },
+    });
+    const onModel = (model: Record<string, unknown>) => ({
+      ...bugsBoard,
+      phases: bugsBoard.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', model } } : phase,
+      ),
+    });
+    const onPack = (packId: string) => onModel({ kind: 'pack', packId });
+
+    const refused = await replicaA.send('POST', base, onPack('retired'));
+    expect(refused.status).toBe(422);
+    expect(refused.body).toEqual({
+      error: 'unknown_model_pack',
+      message:
+        "Board 'bugs' phase 'fixing' names model pack 'retired', which this project doesn't have: its runs use the default pack.",
+    });
+
+    expect((await replicaA.send('POST', base, onPack(cheap.id))).status).toBe(201);
+    const catalog = (await replicaA.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);
+    // The packs carry their models, so the phase picker can show what each runs.
+    expect(catalog.modelPacks).toEqual([strong, cheap]);
+    expect(catalog.defaultModelPackId).toBe('strong');
+    const phases = (await catalogBoard(replicaA.send, base, 'bugs'))!.phases as Array<Record<string, unknown>>;
+    expect(phases.find(phase => phase.id === 'fixing')).toMatchObject({
+      model: { kind: 'pack', packId: 'cheap' },
+      context: 'work',
+    });
+    // A phase that names none runs on the default pack, and says nothing.
+    expect(phases.every(phase => phase.id === 'fixing' || !('model' in phase))).toBe(true);
+    expect((await getBoard(replicaA.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      model: { kind: 'pack', packId: 'cheap' },
+    });
+
+    // A phase on a single model keeps it and its thinking level, unchecked against the packs.
+    const flash = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'low' };
+    const edit = (board: { name: string; phases: unknown[] }, expectedRevision: number) => ({
+      name: board.name,
+      phases: board.phases,
+      expectedRevision,
+    });
+    const flashed = await replicaA.send('PATCH', `${base}/bugs`, edit(onModel(flash), 1));
+    expect(flashed.status).toBe(200);
+    expect((await getBoard(replicaA.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      model: flash,
+    });
+    expect(
+      (await replicaA.send('POST', base, { ...onModel({ kind: 'model', modelId: 'flash' }), key: 'chores' })).body,
+    ).toMatchObject({ error: 'invalid_board', message: expect.stringContaining('runner.model') });
+    const packed = await replicaA.send('PATCH', `${base}/bugs`, edit(onPack(cheap.id), 2));
+    expect(packed.status).toBe(200);
+    expect((await replicaA.send('GET', base, undefined, MEMBER)).body).toEqual(catalog);
+
+    // Runs that use each person's own packs follow no phase pack: the board lists none and flags the phase.
+    await a.projects.update({ orgId, id: scope.factoryProjectId, input: { modelScope: 'user' } });
+    replicaA.clock.now += RECHECK_MS;
+    const personal = (await replicaA.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(personal)).toEqual(personal);
+    expect(personal.modelPacks).toEqual([]);
+    expect(personal.defaultModelPackId).toBeNull();
+    expect((personal.boards as Array<Record<string, any>>).find(board => board.id === 'bugs')?.problems).toEqual([
+      "Board 'bugs' phase 'fixing' names model pack 'cheap', which this project doesn't have: its runs use the default pack.",
+    ]);
+  });
+
   it('refuses a runner skill that does not exist, and warns about a review skill outside review', async () => {
     const { base, replicaA } = await setup();
     const withSkill = (skill: string) => ({
@@ -839,6 +1065,241 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       bugsBoard.phases.map(phase => (phase.key === 'fixing' ? { ...phase, name: 'Patching' } : phase)),
     );
     expect(renamed.status).toBe(200);
+  });
+
+  const cardsOf = async (send: ReturnType<typeof replica>['send'], projectId: string) =>
+    (await send('GET', `/web/factory/projects/${projectId}/work-items`)).body.workItems as Array<
+      Record<string, unknown>
+    >;
+
+  describe('the retired Review board', () => {
+    const pullRequestCard = (stage: string) => ({
+      title: 'PR 17',
+      board: 'review',
+      stages: [stage],
+      externalSource: { integrationId: 'github', type: 'pull-request' as const, externalId: 'github-pr:17' },
+    });
+
+    it('serves it, read-only, to a project that still has an open card on it, and lists the card there', async () => {
+      const { a, scope, base, replicaA } = await setup();
+      const { item } = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequestCard('review') });
+
+      const catalog = await replicaA.send('GET', base);
+      expect(
+        (catalog.body.boards as Array<Record<string, unknown>>).map(board => [board.id, board.source, board.editable]),
+      ).toEqual([
+        ['work', 'builtin', true],
+        ['release', 'app', true],
+        ['review', 'builtin', false],
+      ]);
+      const cards = await replicaA.send('GET', `/web/factory/projects/${scope.factoryProjectId}/work-items`);
+      expect(cards).toMatchObject({
+        status: 200,
+        body: { workItems: [{ id: item.id, board: 'review', stages: ['review'] }] },
+      });
+      expect((await a.boards.list(scope)).map(row => row.key)).toEqual(['work', 'release']);
+    });
+
+    it('refuses a board under its key while a card on it is still open, and leaves board and card as they were', async () => {
+      const { a, scope, base, replicaA } = await setup();
+      const { item } = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequestCard('review') });
+
+      expect(await replicaA.send('POST', base, { ...bugsBoard, key: 'review' })).toEqual({
+        status: 409,
+        body: {
+          error: 'board_in_use',
+          message:
+            'The retired Review board still has 1 open card; move or finish it before a board takes the key "review".',
+          cards: 1,
+        },
+      });
+      expect(await catalogBoard(replicaA.send, base, 'review')).toMatchObject({ source: 'builtin', editable: false });
+      expect(await cardsOf(replicaA.send, scope.factoryProjectId)).toMatchObject([
+        { id: item.id, board: 'review', stages: ['review'] },
+      ]);
+    });
+
+    it('keeps its finished cards on Work when the project creates a board under its key, which starts empty', async () => {
+      const { a, scope, base, replicaA } = await setup();
+      // Finished while Review was still in use, so its row is stored on `review`.
+      const { item } = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequestCard('review') });
+      await a.workItems.update({ orgId: scope.orgId, id: item.id, userId: ADMIN, patch: { stages: ['done'] } });
+
+      const created = await replicaA.send('POST', base, { ...bugsBoard, key: 'review' });
+
+      expect(created.status).toBe(201);
+      expect(await cardsOf(replicaA.send, scope.factoryProjectId)).toMatchObject([
+        { id: item.id, board: 'work', stages: ['done'] },
+      ]);
+      // No card is the new board's: it can be deleted again.
+      expect((await replicaA.send('DELETE', `${base}/review?expectedRevision=1`)).status).toBe(204);
+    });
+
+    it('does the same when the row an earlier release seeded is edited into a board of the project', async () => {
+      const { a, scope, base, replicaA } = await setup();
+      await a.boards.insertIfMissing(scope, boardDefinitionOf(reviewBoard), 'factory');
+      const open = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequestCard('review') });
+      const edit = { name: 'Bugs', phases: bugsBoard.phases, expectedRevision: 1 };
+
+      expect(await replicaA.send('PATCH', `${base}/review`, edit)).toMatchObject({
+        status: 409,
+        body: { error: 'board_in_use', cards: 1 },
+      });
+      await a.workItems.update({ orgId: scope.orgId, id: open.item.id, userId: ADMIN, patch: { stages: ['done'] } });
+      expect((await replicaA.send('PATCH', `${base}/review`, edit)).status).toBe(200);
+
+      expect(await catalogBoard(replicaA.send, base, 'review')).toMatchObject({ name: 'Bugs', source: 'stored' });
+      expect(await cardsOf(replicaA.send, scope.factoryProjectId)).toMatchObject([
+        { id: open.item.id, board: 'work', stages: ['done'] },
+      ]);
+    });
+
+    it('lets the project create a board under its key over the row an earlier release seeded', async () => {
+      const { a, scope, base, replicaA } = await setup();
+      await a.boards.insertIfMissing(scope, boardDefinitionOf(reviewBoard), 'factory');
+      const open = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequestCard('review') });
+      const board = { ...bugsBoard, key: 'review' };
+
+      expect(await replicaA.send('POST', base, board)).toMatchObject({
+        status: 409,
+        body: { error: 'board_in_use', cards: 1 },
+      });
+      await a.workItems.update({ orgId: scope.orgId, id: open.item.id, userId: ADMIN, patch: { stages: ['done'] } });
+      const created = await replicaA.send('POST', base, board);
+
+      expect(created).toMatchObject({
+        status: 201,
+        body: { board: { key: 'review', name: 'Bugs', source: 'stored' } },
+      });
+      expect(await catalogBoard(replicaA.send, base, 'review')).toMatchObject({ name: 'Bugs', source: 'stored' });
+      expect(await a.boards.get(scope, 'review')).toMatchObject({ updatedBy: ADMIN, revision: 2 });
+      expect(await cardsOf(replicaA.send, scope.factoryProjectId)).toMatchObject([
+        { id: open.item.id, board: 'work', stages: ['done'] },
+      ]);
+      // The board is the project's now, so its key is taken.
+      expect(await replicaA.send('POST', base, board)).toMatchObject({ status: 409, body: { error: 'board_exists' } });
+    });
+
+    it('stays hidden, with no problem reported, where an earlier release left its seeded row untouched', async () => {
+      const { a, scope, base, replicaA } = await setup();
+      // The earlier release stored Work beside it, and Factory adds Work only to a project with no boards.
+      await replicaA.send('GET', base);
+      await a.boards.insertIfMissing(scope, boardDefinitionOf(reviewBoard), 'factory');
+      const { item } = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequestCard('done') });
+
+      const catalog = await replicaA.send('GET', base);
+      expect((catalog.body.boards as Array<{ id: string }>).map(board => board.id)).toEqual(['work', 'release']);
+      expect(catalog.body.problems ?? []).toEqual([]);
+      const cards = await replicaA.send('GET', `/web/factory/projects/${scope.factoryProjectId}/work-items`);
+      expect(cards.body.workItems).toMatchObject([{ id: item.id, board: 'work', stages: ['done'] }]);
+    });
+
+    it('serves it to no project whose cards there are all finished, and shows those cards on Work', async () => {
+      const { a, scope, base, replicaA } = await setup();
+      const { item } = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequestCard('done') });
+
+      expect(await replicaA.send('GET', `${base}/review`)).toMatchObject({
+        status: 404,
+        body: { error: 'board_not_found' },
+      });
+      const cards = await replicaA.send('GET', `/web/factory/projects/${scope.factoryProjectId}/work-items`);
+      expect(cards).toMatchObject({
+        status: 200,
+        body: { workItems: [{ id: item.id, board: 'work', stages: ['done'] }] },
+      });
+    });
+  });
+
+  describe('a board under the key `review`', () => {
+    it('is created, listed and holds its own cards like any other board, and its key is taken once', async () => {
+      const { a, scope, base, replicaA } = await setup();
+
+      const created = await replicaA.send('POST', base, { ...bugsBoard, key: 'review', name: 'Code review' });
+      expect(created).toMatchObject({ status: 201, body: { board: { key: 'review', revision: 1, source: 'stored' } } });
+      expect(await catalogBoard(replicaA.send, base, 'review')).toMatchObject({
+        name: 'Code review',
+        source: 'stored',
+        editable: true,
+      });
+      // Its only card is finished: the board has no open card, and the card is still its own.
+      const { item } = await a.workItems.upsert({
+        ...scope,
+        userId: ADMIN,
+        input: { title: 'Crash', board: 'review', stages: ['fixed'] },
+      });
+      expect(await cardsOf(replicaA.send, scope.factoryProjectId)).toMatchObject([
+        { id: item.id, board: 'review', stages: ['fixed'] },
+      ]);
+
+      expect(await replicaA.send('POST', base, { ...bugsBoard, key: 'review' })).toEqual({
+        status: 409,
+        body: { error: 'board_exists', message: 'Board "review" already exists in this project.' },
+      });
+      const renamed = await replicaA.send('PATCH', `${base}/review`, {
+        name: 'Reviews',
+        phases: bugsBoard.phases,
+        expectedRevision: 1,
+      });
+      expect(renamed).toMatchObject({ status: 200, body: { board: { name: 'Reviews', revision: 2 } } });
+      expect(await replicaA.send('DELETE', `${base}/review?expectedRevision=2`)).toMatchObject({
+        status: 409,
+        body: { error: 'board_in_use', cards: 1 },
+      });
+    });
+
+    const appReview = () =>
+      compileBoardDefinition({
+        id: 'review',
+        name: 'Design review',
+        initialPhase: 'queued',
+        phases: {
+          queued: { name: 'Queued', kind: 'resting', nextPhases: ['approved'] },
+          approved: { name: 'Approved', kind: 'terminal' },
+        },
+      });
+    const pullRequest = (number: number, stage: string) => ({
+      title: `PR ${number}`,
+      board: 'review',
+      stages: [stage],
+      externalSource: {
+        integrationId: 'github',
+        type: 'pull-request' as const,
+        externalId: `github-pr:${number}`,
+      },
+    });
+
+    it.each([
+      ['a project with no board under the key', false],
+      ['a project still holding the row an earlier release seeded', true],
+    ])(
+      'is served from the app that defines it in %s, holding its own cards and none the retired Review board left',
+      async (_name, seeded) => {
+        const { a, orgId, scope, base } = await setup();
+        if (seeded) await a.boards.insertIfMissing(scope, boardDefinitionOf(reviewBoard), 'factory');
+        const finished = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequest(1, 'done') });
+        const open = await a.workItems.upsert({ ...scope, userId: ADMIN, input: pullRequest(2, 'review') });
+        const { send } = replica(a, orgId, { release: appReview() });
+
+        expect(await catalogBoard(send, base, 'review')).toMatchObject({
+          name: 'Design review',
+          source: 'app',
+          editable: true,
+        });
+        const { item } = await a.workItems.upsert({
+          ...scope,
+          userId: ADMIN,
+          input: { title: 'Logo', board: 'review', stages: ['approved'] },
+        });
+        const cards = await cardsOf(send, scope.factoryProjectId);
+        expect(cards.map(card => [card.id, card.board, card.stages]).sort()).toEqual(
+          [
+            [finished.item.id, 'work', ['done']],
+            [open.item.id, 'work', ['pr-review']],
+            [item.id, 'review', ['approved']],
+          ].sort(),
+        );
+      },
+    );
   });
 
   it('refuses deleting a board that still has cards', async () => {

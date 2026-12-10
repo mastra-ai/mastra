@@ -1,10 +1,10 @@
-import { Pin } from 'lucide-react';
 import { useState } from 'react';
 import { KnowledgePageLink } from './knowledge-links';
 import type { PinnedKnowledge, PinnedRow } from './pinned-knowledge-data';
 import { ActivityItem } from '@/ds/components/ai/activity';
 import { Badge } from '@/ds/components/Badge';
 import { Txt } from '@/ds/components/Txt';
+import { IconPin } from '@/ds/icons/central/IconPin';
 
 const CHANGE_MARK = { add: '+', change: '~', remove: '−' } as const;
 const CHANGE_LABEL = { add: 'Added', change: 'Changed', remove: 'Removed' } as const;
@@ -18,6 +18,29 @@ function summary({ mode, rows }: PinnedKnowledge): string {
     .join(' ');
 }
 
+/**
+ * Pages a listing names: its `- ` entries plus the count in its closing "…and N more" line.
+ * Core ends a listing cut short with a bare "…and more", so the count is then only a lower bound.
+ */
+function listedPageCount(text: string): { count: number; atLeast: boolean } {
+  const lines = text.split('\n').map(line => line.trim());
+  const listed = lines.filter(line => line.startsWith('- ')).length;
+  const more = lines.map(line => /^…and (\d+) more/.exec(line)?.[1]).find(Boolean);
+  return {
+    count: listed + (more ? Number(more) : 0),
+    atLeast: lines.some(line => line.startsWith('…and more')),
+  };
+}
+
+function toggleLabel(row: PinnedRow, open: boolean): string {
+  if (!row.listOf) return open ? 'Hide text' : 'Text';
+  if (open) return 'Hide pages';
+  const { count, atLeast } = listedPageCount(row.text ?? '');
+  if (count === 0) return 'Show pages';
+  if (atLeast) return `Show ${count}+ pages`;
+  return count === 1 ? 'Show 1 page' : `Show ${count} pages`;
+}
+
 function PinnedRowItem({ row }: { row: PinnedRow }) {
   const [open, setOpen] = useState(false);
   const removed = row.change === 'remove';
@@ -27,19 +50,24 @@ function PinnedRowItem({ row }: { row: PinnedRow }) {
         {row.change ? (
           <span
             aria-label={CHANGE_LABEL[row.change]}
-            className={`w-3 shrink-0 text-center ${removed ? 'text-muted-foreground' : 'text-foreground'}`}
+            className={`w-4 shrink-0 text-center ${removed ? 'text-muted-foreground' : 'text-foreground'}`}
           >
             <Txt as="span" variant="label">
               {CHANGE_MARK[row.change]}
             </Txt>
           </span>
         ) : null}
-        <Txt as="span" variant="label" className={`min-w-0 truncate ${removed ? 'line-through opacity-70' : ''}`}>
-          <KnowledgePageLink pageId={row.listOf ?? row.id}>{row.name ?? 'A pinned page'}</KnowledgePageLink>
+        <Txt as="span" variant="label" truncate className="min-w-0">
+          <KnowledgePageLink
+            pageId={row.listOf ?? row.id}
+            className={removed ? 'min-w-0 truncate text-muted-foreground line-through' : undefined}
+          >
+            {row.name ?? 'A pinned page'}
+          </KnowledgePageLink>
         </Txt>
         {row.listOf ? <Badge size="xs">Listing</Badge> : null}
         {row.scope ? (
-          <Txt as="span" variant="meta" tone="muted" className="truncate">
+          <Txt as="span" variant="meta" tone="muted" truncate>
             {row.scope}
           </Txt>
         ) : null}
@@ -51,7 +79,8 @@ function PinnedRowItem({ row }: { row: PinnedRow }) {
             onClick={() => setOpen(value => !value)}
           >
             <Txt as="span" variant="meta">
-              {open ? (row.listOf ? 'Hide pages' : 'Hide text') : row.listOf ? 'Pages' : 'Text'}
+              {toggleLabel(row, open)}
+              {row.listOf ? <span aria-hidden>{open ? ' ▴' : ' ▾'}</span> : null}
             </Txt>
           </button>
         ) : null}
@@ -60,7 +89,8 @@ function PinnedRowItem({ row }: { row: PinnedRow }) {
         <Txt
           variant="caption"
           tone="muted"
-          className="ml-5 break-words whitespace-pre-wrap"
+          wrap="pre"
+          className="ml-6"
           data-testid={row.listOf ? 'pinned-knowledge-listing' : undefined}
         >
           {row.text}
@@ -78,7 +108,7 @@ export function PinnedKnowledgeActivity({ pinned, defaultOpen }: { pinned: Pinne
   const label = pinned.mode === 'snapshot' ? 'Pinned knowledge' : 'Pinned knowledge updated';
   return (
     <ActivityItem
-      icon={<Pin className="text-badge-amber-indicator" aria-hidden />}
+      icon={<IconPin tone="amber" aria-hidden />}
       label={label}
       detail={summary(pinned)}
       badges={<Badge size="xs">{pinned.mode}</Badge>}

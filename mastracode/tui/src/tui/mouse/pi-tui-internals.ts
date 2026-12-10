@@ -11,8 +11,6 @@ import type {
   OverlayOptions,
   SelectItem,
   SelectList,
-  SettingItem,
-  SettingsList,
   TUI,
 } from '@earendil-works/pi-tui';
 
@@ -47,17 +45,6 @@ interface SelectListInternals {
   maxVisible: number;
 }
 
-interface SettingsListInternals {
-  items: SettingItem[];
-  filteredItems: SettingItem[];
-  selectedIndex: number;
-  maxVisible: number;
-  searchEnabled: boolean;
-  searchInput: Input | undefined;
-  submenuComponent: Component | null;
-  activateItem(): void;
-}
-
 /** One wrapped row of the editor's layout: a slice of a logical line. */
 export interface EditorVisualLine {
   logicalLine: number;
@@ -77,6 +64,14 @@ interface EditorInternals {
   /** Grapheme segmentation that keeps paste markers as one segment. */
   segment(text: string, mode: 'grapheme' | 'word'): Iterable<{ segment: string; index: number }>;
   setCursorCol(col: number): void;
+  /** Cursor movement the editor's own ↑↓←→, Home/End and word keys use. */
+  moveCursor(deltaLine: number, deltaCol: number): void;
+  moveToLineStart(): void;
+  moveToLineEnd(): void;
+  moveWordBackwards(): void;
+  moveWordForwards(): void;
+  isOnFirstVisualLine(): boolean;
+  isOnLastVisualLine(): boolean;
   pushUndoSnapshot(): void;
   expandPasteMarkers(text: string): string;
 }
@@ -91,10 +86,6 @@ export function boxPadding(box: Box): BoxInternals {
 
 export function selectListInternals(list: SelectList): SelectListInternals {
   return list as unknown as SelectListInternals;
-}
-
-export function settingsListInternals(list: SettingsList): SettingsListInternals {
-  return list as unknown as SettingsListInternals;
 }
 
 export function editorInternals(editor: Editor): EditorInternals {

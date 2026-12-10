@@ -1,118 +1,40 @@
+import type { TraceQueryTrace } from '@mastra/core/storage';
 import { memo, useMemo } from 'react';
 import type { ReactNode } from 'react';
-import { useTracesListSource } from '../../hooks/use-traces-list-source';
-import { hasTraceColumn } from '../../trace-list-columns';
-import { buildTracesLegacyFilters, buildTracesQueryRequest, DEFAULT_TRACES_SORT } from './traces-explorer-actions';
+import { toTracesListViewTraces } from '../traces-list-view-adapter';
 import type { TracesSort } from './traces-explorer-actions';
-import {
-  TracesListContext,
-  TracesListFetchingContext,
-  useTraceUsageColumns,
-  useTracesConfig,
-  useTracesFilters,
-} from './traces-explorer-context';
+import { TracesListContext, useTraceUsageColumns, useTracesConfig } from './traces-explorer-context';
 import type { TracesListContextValue } from './traces-explorer-context';
+import { resolveTracesSort } from './traces-explorer-support';
 
 type TracesListProviderProps = {
+  traces?: TraceQueryTrace[];
   sort: TracesSort;
   onSortChange: (next: TracesSort) => void;
   children: ReactNode;
 };
 
 /**
- * Owns the list query and its poll clock. Its own memoized component so a poll tick re-renders
- * only list consumers, and a selection change doesn't re-run the list query hooks.
+ * Hands the host's traces to the parts, as list rows. Its own memoized component so a list refresh re-renders
+ * only list consumers, and a selection change doesn't hand them a fresh value.
  */
 export const TracesListProvider = memo(function TracesListProvider({
+  traces,
   sort: hostSort,
   onSortChange,
   children,
 }: TracesListProviderProps) {
-  const {
-    withQueryTrace,
-    withRootDuration,
-    withTimeToFirstChunk,
-    withTimeToFirstToken,
-    withTimeToFirstChunkSort,
-    withTimeToFirstTokenSort,
-    withOutcomeFields,
-    withDeltaPolling,
-    isCapabilitiesLoading,
-  } = useTracesConfig();
-  const { filters, dateFrom, dateTo } = useTracesFilters();
+  const { withTimeToFirstChunkSort, withTimeToFirstTokenSort } = useTracesConfig();
   const { displayedPreferences } = useTraceUsageColumns();
-  // A TTFC/TTFT sort the store can't run, or on a column that isn't shown, lists newest first instead.
-  // The host keeps its raw value, like filters the server can't query.
-  const sortable =
-    hostSort.field === 'startedAt' ||
-    (hostSort.field === 'timeToFirstChunkMs' &&
-      withTimeToFirstChunkSort &&
-      hasTraceColumn(displayedPreferences, 'timeToFirstChunk')) ||
-    (hostSort.field === 'timeToFirstTokenMs' &&
-      withTimeToFirstTokenSort &&
-      hasTraceColumn(displayedPreferences, 'timeToFirstToken'));
-  const sort = sortable ? hostSort : DEFAULT_TRACES_SORT;
-  const list = useTracesListSource({
-    rolling: !dateTo,
-    query: now =>
-      buildTracesQueryRequest({
-        filters,
-        dateFrom,
-        dateTo,
-        withRootDuration,
-        withTimeToFirstChunk,
-        withTimeToFirstToken,
-        withOutcomeFields,
-        now,
-      }),
-    orderBy: [sort],
-    withQueryTrace,
-    withDeltaPolling,
-    enabled: !isCapabilitiesLoading,
-    legacyFilters: buildTracesLegacyFilters({ filters, dateFrom, dateTo }),
-  });
-
-  const {
-    rows,
-    isLoading,
-    isFetchingNextPage,
-    hasNextPage,
-    setEndOfListElement,
-    error,
-    refetch,
-    isFetching,
-    autoRefetch,
-  } = list;
-  const value = useMemo<TracesListContextValue>(
-    () => ({
-      rows,
-      isLoading,
-      isFetchingNextPage,
-      hasNextPage,
-      setEndOfListElement,
-      error,
-      refetch,
-      autoRefetch,
-      sort,
-      onSortChange,
-    }),
-    [
-      rows,
-      isLoading,
-      isFetchingNextPage,
-      hasNextPage,
-      setEndOfListElement,
-      error,
-      refetch,
-      autoRefetch,
-      sort,
-      onSortChange,
-    ],
+  const sort = resolveTracesSort(
+    hostSort,
+    { withTimeToFirstChunkSort, withTimeToFirstTokenSort },
+    displayedPreferences,
   );
 
-  return (
-    <TracesListContext.Provider value={value}>
-      <TracesListFetchingContext.Provider value={isFetching}>{children}</TracesListFetchingContext.Provider>
-    </TracesListContext.Provider>
-  );
+  // Memoized for identity: each row keeps its object until the list loads new traces.
+  const rows = useMemo(() => traces && toTracesListViewTraces(traces), [traces]);
+  const value = useMemo<TracesListContextValue>(() => ({ rows, sort, onSortChange }), [rows, sort, onSortChange]);
+
+  return <TracesListContext.Provider value={value}>{children}</TracesListContext.Provider>;
 });

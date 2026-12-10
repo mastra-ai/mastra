@@ -12,6 +12,7 @@ import {
   resolveSpanQueryCost,
 } from './span-query';
 import type { SpanQueryCostMetric, SpanQueryRow } from './span-query';
+import { threadQueryRequestSchema } from './thread-query';
 import {
   parseTraceQueryRequest,
   TRACE_QUERY_FIELD_REGISTRY,
@@ -180,6 +181,42 @@ describe('span query contract', () => {
   ])('preserves the planner issue for invalid span predicate %j', (predicate, code) => {
     expect(() => planSpanQuery({ timeRange, where: predicate })).toThrowError(
       expect.objectContaining({ issues: expect.arrayContaining([expect.objectContaining({ code })]) }),
+    );
+  });
+
+  it('accepts metadata predicates only when the host opts in', () => {
+    const where = {
+      op: 'or',
+      args: [
+        { op: 'eq', left: { path: 'metadata.customer' }, right: { literal: 'acme' } },
+        { op: 'not', arg: { op: 'exists', path: 'metadata.tier' } },
+      ],
+    };
+    expect(planSpanQuery({ timeRange, where }, { allowMetadataPredicates: true }).where).toEqual({
+      type: 'boolean',
+      operator: 'or',
+      args: [
+        { type: 'comparison', field: 'metadata.customer', operator: 'eq', value: 'acme' },
+        { type: 'not', arg: { type: 'presence', field: 'metadata.tier', operator: 'exists' } },
+      ],
+    });
+    expect(() => planSpanQuery({ timeRange, where })).toThrowError(
+      expect.objectContaining({
+        issues: [
+          expect.objectContaining({ code: 'field_not_allowed', path: ['where', 'args', 0, 'left', 'path'] }),
+          expect.objectContaining({ code: 'field_not_allowed', path: ['where', 'args', 1, 'arg', 'path'] }),
+        ],
+      }),
+    );
+  });
+
+  it.each(['metadata.', 'metadata.a.b'])('rejects the invalid metadata key %s like trace queries', path => {
+    const where = { op: 'eq', left: { path }, right: { literal: 'a' } };
+    expect(() => planSpanQuery({ timeRange, where }, { allowMetadataPredicates: true })).toThrowError(
+      expect.objectContaining({ issues: [expect.objectContaining({ code: 'invalid_metadata_key' })] }),
+    );
+    expect(() => planTraceQuery({ timeRange, where })).toThrowError(
+      expect.objectContaining({ issues: [expect.objectContaining({ code: 'invalid_metadata_key' })] }),
     );
   });
 
@@ -366,11 +403,20 @@ describe('span cursor ownership', () => {
           sortValue,
         });
       }
-      const timestampCursor = encodeSpanQueryCursor(plan, values);
+      const timestampCursor = Buffer.from(
+        JSON.stringify({ version: 1, result: 'spans', binding: plan.binding, values }),
+      ).toString('base64url');
       expect(() => planSpanQuery({ ...request, page: { after: timestampCursor } }, options)).toThrowError(
         expect.objectContaining<Partial<TraceQueryCursorError>>({ code: 'TRACE_QUERY_CURSOR_MALFORMED' }),
       );
-      const numericCursor = encodeSpanQueryCursor(initial, { ...values, sortValue: 250 });
+      const numericCursor = Buffer.from(
+        JSON.stringify({
+          version: 1,
+          result: 'spans',
+          binding: initial.binding,
+          values: { ...values, sortValue: 250 },
+        }),
+      ).toString('base64url');
       expect(() => planSpanQuery({ timeRange, where, page: { after: numericCursor } }, options)).toThrowError(
         expect.objectContaining<Partial<TraceQueryCursorError>>({ code: 'TRACE_QUERY_CURSOR_MALFORMED' }),
       );
@@ -502,5 +548,85 @@ describe('bounded result contract', () => {
         .success,
     ).toBe(true);
     expect(spanQueryResponseSchema.safeParse({ spans: [], page: { next: null } }).success).toBe(true);
+  });
+});
+
+describe.each(['model', 'provider'] as const)('span %s ordering', field => {
+  const request = { timeRange, orderBy: [{ field, direction: 'asc' as const }] };
+  const options = { allowSpanModelProviderOrdering: true, scope };
+
+  it('requires a supporting host and keeps string ordering out of trace queries', () => {
+    expect(() => planSpanQuery(request)).toThrow();
+    expect(planSpanQuery(request, options).orderBy.field).toBe(field);
+    expect(() => parseTraceQueryRequest(request)).toThrow();
+    expect(threadQueryRequestSchema.safeParse({ ...request, timeRange: { traces: timeRange } }).success).toBe(false);
+  });
+
+  it.each(['GPT-5', 'claude/sonnet', '', 'é', '\u{10400}', '2026-10-01T12:00:00+01:00', null])(
+    'preserves the exact string or missing boundary %s',
+    sortValue => {
+      const plan = planSpanQuery(request, options);
+      const after = encodeSpanQueryCursor(plan, { ...identity, sortValue });
+      expect(planSpanQuery({ ...request, page: { after } }, options).cursor?.sortValue).toBe(sortValue);
+    },
+  );
+
+  it('rejects changed fields, directions, filters, authorization and scope', () => {
+    const plan = planSpanQuery(request, options);
+    const after = encodeSpanQueryCursor(plan, { ...identity, sortValue: 'gpt-5' });
+    for (const change of [
+      { orderBy: [{ field: field === 'model' ? 'provider' : 'model', direction: 'asc' }] },
+      { orderBy: [{ field, direction: 'desc' }] },
+      { where },
+    ]) {
+      expect(() => planSpanQuery({ ...request, ...change, page: { after } }, options)).toThrow(
+        'The cursor does not match the query',
+      );
+    }
+    for (const change of [{ scope: { organizationId: 'other' } }, { authorizationBinding: 'other' }]) {
+      expect(() => planSpanQuery({ ...request, page: { after } }, { ...options, ...change })).toThrow(
+        'The cursor does not match the query',
+      );
+    }
+    const malformed = Buffer.from(
+      JSON.stringify({ version: 1, result: 'spans', binding: plan.binding, values: { ...identity, sortValue: 42 } }),
+    ).toString('base64url');
+    expect(() => planSpanQuery({ ...request, page: { after: malformed } }, options)).toThrow(TraceQueryCursorError);
+  });
+});
+
+describe('span duration ordering', () => {
+  const request = { timeRange, orderBy: [{ field: 'durationMs', direction: 'desc' }] };
+  it('keeps duration ordering opt-in so older hosts cannot forward it to unsupported stores', () => {
+    expect(() => planSpanQuery(request)).toThrow();
+    const plan = planSpanQuery(request, { allowSpanDurationOrdering: true });
+    expect(plan.orderBy).toEqual({ field: 'durationMs', direction: 'desc' });
+    expect(() => parseTraceQueryRequest(request)).toThrow();
+  });
+
+  it('walks a numeric duration cursor and rejects changed queries and invalid boundaries', () => {
+    const options = { allowSpanDurationOrdering: true, scope };
+    const plan = planSpanQuery(request, options);
+    const after = encodeSpanQueryCursor(plan, { ...identity, sortValue: 1000 });
+    expect(planSpanQuery({ ...request, page: { after } }, options).cursor?.sortValue).toBe(1000);
+    for (const change of [
+      { orderBy: [{ field: 'durationMs', direction: 'asc' }] },
+      { orderBy: [{ field: 'endedAt', direction: 'desc' }] },
+      { where },
+    ]) {
+      expect(() => planSpanQuery({ ...request, ...change, page: { after } }, options)).toThrow(
+        'The cursor does not match the query',
+      );
+    }
+    expect(() =>
+      planSpanQuery({ ...request, page: { after } }, { ...options, scope: { organizationId: 'other' } }),
+    ).toThrow('The cursor does not match the query');
+    for (const sortValue of [null, -1, '2026-10-01T12:00:00Z']) {
+      const malformed = Buffer.from(
+        JSON.stringify({ version: 1, result: 'spans', binding: plan.binding, values: { ...identity, sortValue } }),
+      ).toString('base64url');
+      expect(() => planSpanQuery({ ...request, page: { after: malformed } }, options)).toThrow(TraceQueryCursorError);
+      expect(() => encodeSpanQueryCursor(plan, { ...identity, sortValue })).toThrow();
+    }
   });
 });

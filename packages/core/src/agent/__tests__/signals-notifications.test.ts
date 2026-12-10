@@ -7,6 +7,7 @@ import { MAX_NOTIFICATION_DELIVERY_ATTEMPTS } from '../../notifications/delivery
 import { dispatchDueNotifications } from '../../notifications/dispatcher';
 import { InMemoryNotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
+import { RequestContext } from '../../request-context';
 import { MastraCompositeStore } from '../../storage/base';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable';
@@ -78,6 +79,39 @@ describe('Agent signals: state and notification signals', () => {
         }),
       }),
     );
+  });
+
+  // The request context still holds a copy of a thread someone deleted: the copy does not show the
+  // thread was never stored, so saving it would bring the thread back.
+  it('does not recreate a deleted thread from the copy in the request context', async () => {
+    const memory = new MockMemory();
+    const thread = await memory.createThread({
+      threadId: 'deleted-thread',
+      resourceId: 'state-user',
+      title: 'Before delete',
+    });
+    await memory.deleteThread('deleted-thread');
+    const requestContext = new RequestContext();
+    requestContext.set('MastraMemory', { thread, resourceId: 'state-user' });
+    const agent = new Agent({
+      id: 'state-agent',
+      name: 'State Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('state response'),
+      memory,
+    });
+
+    const result = await agent.sendStateSignal(
+      { id: 'browser', cacheKey: 'browser:v1', mode: 'snapshot', contents: 'Browser is open' },
+      {
+        resourceId: 'state-user',
+        threadId: 'deleted-thread',
+        ifIdle: { behavior: 'persist', streamOptions: { requestContext } },
+      },
+    );
+    if (!result.skipped) await result.accepted.catch(() => undefined);
+
+    expect(await memory.getThreadById({ threadId: 'deleted-thread' })).toBeNull();
   });
 
   it('sends notifications from a registered durable agent fork', async () => {
@@ -263,6 +297,51 @@ describe('Agent signals: state and notification signals', () => {
     for (const target of targets) {
       expect(target).not.toHaveProperty('scopes');
       expect(target.ifIdle?.requireClaimedOwner).toBeUndefined();
+    }
+    sendSignalSpy.mockRestore();
+  });
+
+  it('keeps a persist-only send from waking the thread when its delivery is deferred past a busy run', async () => {
+    const notifications = new InMemoryNotificationsStorage();
+    const storage = new MastraCompositeStore({ id: 'notification-storage', domains: { notifications } });
+    const agent = new Agent({
+      id: 'notification-agent',
+      name: 'Notification Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('notification response'),
+      notifications: {
+        // The thread is busy with a run, so delivery waits until after it ends.
+        deliveryPolicy: {
+          decide: () => ({ action: 'defer' as const, deliverAt: new Date(Date.now() + 60_000) }),
+        },
+      },
+    });
+    const mastra = new Mastra({ agents: { notificationAgent: agent }, storage, logger: false });
+
+    const sent = await agent.sendNotificationSignal(
+      { source: 'factory', kind: 'rule-message', priority: 'high', summary: 'New commits on pull request #17.' },
+      {
+        resourceId: 'notification-user',
+        threadId: 'notification-thread',
+        ifIdle: { behavior: 'persist' },
+      },
+    );
+    // The record remembers the send never bought a wake.
+    expect(sent.record.metadata).toEqual({ __mastraNotificationRouting: { idleBehavior: 'persist' } });
+
+    await notifications.updateNotification({
+      id: sent.record.id,
+      threadId: 'notification-thread',
+      deliverAt: new Date(0),
+    });
+    const sendSignalSpy = vi.spyOn(agentThreadStreamRuntime, 'sendSignal');
+    await dispatchDueNotifications({ mastra, storage: notifications, now: new Date(1) });
+
+    const targets = sendSignalSpy.mock.calls.map(call => call[2]);
+    expect(targets.length).toBeGreaterThan(0);
+    // The run ended and the deferred delivery goes out — persisted, never a wake.
+    for (const target of targets) {
+      expect(target.ifIdle?.behavior).toBe('persist');
     }
     sendSignalSpy.mockRestore();
   });
@@ -566,6 +645,93 @@ describe('Agent signals: state and notification signals', () => {
       expect(sendSignal).toHaveBeenCalledTimes(MAX_NOTIFICATION_DELIVERY_ATTEMPTS);
     } finally {
       sendSignal.mockRestore();
+    }
+  });
+
+  it('defers an immediate notification whose signal is blocked, without counting a delivery attempt', async () => {
+    const notifications = new InMemoryNotificationsStorage();
+    const storage = new MastraCompositeStore({ id: 'blocked-notification-storage', domains: { notifications } });
+    const agent = new Agent({
+      id: 'blocked-notification-agent',
+      name: 'Blocked Notification Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('unused'),
+    });
+    const mastra = new Mastra({ agents: { blockedNotificationAgent: agent }, storage, logger: false });
+    const ensureDispatch = vi.spyOn(mastra, '__ensureNotificationDispatchReady').mockResolvedValue(undefined as any);
+    const sendSignal = vi.spyOn(agentThreadStreamRuntime, 'sendSignal').mockImplementation(
+      (_agent, signal) =>
+        ({
+          accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+          signal,
+        }) as any,
+    );
+
+    try {
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'ci-status', priority: 'urgent', summary: 'Blocked notification' },
+        { resourceId: 'notification-user', threadId: 'notification-thread' },
+      );
+
+      const stored = await notifications.getNotification({ threadId: 'notification-thread', id: result.record.id });
+      expect(stored).toMatchObject({ status: 'pending' });
+      expect(stored?.deliveredSignalId).toBeUndefined();
+      expect(stored?.deliveryAttempts ?? 0).toBe(0);
+      expect(stored?.lastDeliveryError).toBeUndefined();
+      // The thread was not reachable: the record stays due so the dispatcher retries it.
+      expect(stored?.deliverAt).toBeInstanceOf(Date);
+      expect(ensureDispatch).toHaveBeenCalled();
+      await expect(notifications.listDueNotifications({ now: new Date(Date.now() + 1000) })).resolves.toMatchObject([
+        { id: result.record.id },
+      ]);
+    } finally {
+      sendSignal.mockRestore();
+      ensureDispatch.mockRestore();
+    }
+  });
+
+  it('keeps a notification summary due when its signal is blocked, without counting a delivery attempt', async () => {
+    const notifications = new InMemoryNotificationsStorage();
+    const storage = new MastraCompositeStore({ id: 'blocked-summary-storage', domains: { notifications } });
+    const agent = new Agent({
+      id: 'blocked-summary-agent',
+      name: 'Blocked Summary Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('unused'),
+      notifications: {
+        deliveryPolicy: {
+          decide: ({ now }) => ({ action: 'summarize', summaryAt: now, reason: 'test-summary-now' }),
+        },
+      },
+    });
+    const mastra = new Mastra({ agents: { blockedSummaryAgent: agent }, storage, logger: false });
+    const ensureDispatch = vi.spyOn(mastra, '__ensureNotificationDispatchReady').mockResolvedValue(undefined as any);
+    const sendSignal = vi.spyOn(agentThreadStreamRuntime, 'sendSignal').mockImplementation(
+      (_agent, signal) =>
+        ({
+          accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+          signal,
+        }) as any,
+    );
+
+    try {
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'ci-status', priority: 'medium', summary: 'Blocked summary' },
+        { resourceId: 'summary-user', threadId: 'summary-thread' },
+      );
+
+      const stored = await notifications.getNotification({ threadId: 'summary-thread', id: result.record.id });
+      expect(stored).toMatchObject({ status: 'pending' });
+      expect(stored?.summarySignalId).toBeUndefined();
+      expect(stored?.deliveryAttempts ?? 0).toBe(0);
+      expect(stored?.summaryAt).toBeInstanceOf(Date);
+      expect(ensureDispatch).toHaveBeenCalled();
+      await expect(notifications.listDueNotifications({ now: new Date(Date.now() + 1000) })).resolves.toMatchObject([
+        { id: result.record.id },
+      ]);
+    } finally {
+      sendSignal.mockRestore();
+      ensureDispatch.mockRestore();
     }
   });
 

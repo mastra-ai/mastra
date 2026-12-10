@@ -30,9 +30,17 @@ export type {
   MiddlewareHandler,
   DescribeRouteOptions,
   ServerConfig,
+  ServerConfigInput,
+  ApiRouteInput,
+  ServerMCPConfig,
+  ServerMCPPrimitiveFilter,
+  ServerMCPOAuthConfig,
+  ServerMCPCardConfig,
+  MastraMCPToolset,
 } from './types';
 export {
   MastraAuthProvider,
+  normalizeMastraUser,
   isSSOProvider,
   isSessionProvider,
   isUserProvider,
@@ -43,6 +51,7 @@ export {
 } from './auth';
 export type {
   IMastraAuthProvider,
+  MastraAuthOAuthMetadata,
   MastraAuthProviderOptions,
   AuthInitContext,
   IAuthHttpHandler,
@@ -53,8 +62,8 @@ export type {
   ISSOProvider,
   IUserProvider,
 } from './auth';
-export type { HonoRequestLike, MastraAuthRequest } from './request-types';
-export { getRequestHeader, getWebRequest } from './request-types';
+export type { HonoRequestLike, MastraAuthRequest } from '@internal/auth/types';
+export { getRequestHeader, getWebRequest } from '@internal/auth/types';
 export { CompositeAuth } from './composite-auth';
 export { MastraServerBase } from './base';
 export { SimpleAuth } from './simple-auth';

@@ -1,15 +1,9 @@
-import { Box, Editor, SelectList, SettingsList, Text, TUI } from '@earendil-works/pi-tui';
+import { Box, Editor, SelectList, Text, TUI } from '@earendil-works/pi-tui';
 import type { Terminal } from '@earendil-works/pi-tui';
 import { describe, expect, it } from 'vitest';
 
-import { getEditorTheme, getSelectListTheme, getSettingsListTheme } from '../theme.js';
-import {
-  boxPadding,
-  editorInternals,
-  selectListInternals,
-  settingsListInternals,
-  tuiInternals,
-} from './pi-tui-internals.js';
+import { getEditorTheme, getSelectListTheme } from '../theme.js';
+import { boxPadding, editorInternals, selectListInternals, tuiInternals } from './pi-tui-internals.js';
 
 /**
  * Upgrade guard: mouse support reads pi-tui private state. These run against the real pinned pi-tui
@@ -108,6 +102,29 @@ describe('pi-tui internals used by mouse support', () => {
     expect(editor.getText()).toBe('hello world');
   });
 
+  it('editor exposes the cursor movement its arrow, Home/End and word keys use, for Shift+key selection', () => {
+    const editor = createEditor();
+    editor.setText('one two\nthree');
+    editor.render(80);
+    const internals = editorInternals(editor);
+    const cursor = () => [internals.state.cursorLine, internals.state.cursorCol];
+
+    expect(internals.isOnLastVisualLine()).toBe(true);
+    internals.moveToLineStart();
+    expect(cursor()).toEqual([1, 0]);
+    internals.moveCursor(-1, 0);
+    expect(cursor()).toEqual([0, 0]);
+    expect(internals.isOnFirstVisualLine()).toBe(true);
+    internals.moveCursor(0, 1);
+    expect(cursor()).toEqual([0, 1]);
+    internals.moveWordForwards();
+    expect(cursor()).toEqual([0, 3]);
+    internals.moveToLineEnd();
+    expect(cursor()).toEqual([0, 7]);
+    internals.moveWordBackwards();
+    expect(cursor()).toEqual([0, 4]);
+  });
+
   it('editor keeps lastAction and onChange as writable fields', () => {
     const editor = createEditor();
     const internals = editorInternals(editor);
@@ -136,7 +153,7 @@ describe('pi-tui internals used by mouse support', () => {
     expect(typeof layout.col).toBe('number');
   });
 
-  it('Box, SelectList and SettingsList expose the fields used for hit-testing', () => {
+  it('Box and SelectList expose the fields used for hit-testing', () => {
     expect(boxPadding(new Box(4, 2))).toMatchObject({ paddingX: 4, paddingY: 2 });
 
     const items = [
@@ -145,20 +162,5 @@ describe('pi-tui internals used by mouse support', () => {
     ];
     const list = selectListInternals(new SelectList(items, 7, getSelectListTheme()));
     expect(list).toMatchObject({ filteredItems: items, selectedIndex: 0, maxVisible: 7 });
-
-    const settings = settingsListInternals(
-      new SettingsList(
-        [{ id: 'mode', label: 'Mode', currentValue: 'x', values: ['x', 'y'] }],
-        5,
-        getSettingsListTheme(),
-        () => {},
-        () => {},
-      ),
-    );
-    expect(settings).toMatchObject({ selectedIndex: 0, maxVisible: 5, searchEnabled: false, submenuComponent: null });
-    expect(settings.items).toHaveLength(1);
-    expect(settings.filteredItems).toHaveLength(1);
-    settings.activateItem();
-    expect(settings.items[0]!.currentValue).toBe('y');
   });
 });

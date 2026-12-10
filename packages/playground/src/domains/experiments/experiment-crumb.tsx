@@ -1,8 +1,8 @@
 import { Metadata } from '@mastra/playground-ui/components/Metadata';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { ExperimentStatusIcon } from '@mastra/playground-ui/domains/experiments/components/experiment-stats';
 import { useDatasetExperiment, useExperiment } from '@mastra/react/hooks/datasets';
 import { useParams } from 'react-router';
-import { ExperimentStatusIcon } from '@/domains/experiments/components/experiment-stats';
 
 const useCurrentExperiment = () => {
   const { experimentId } = useParams<{ experimentId: string }>();
@@ -54,7 +54,7 @@ export function ExperimentCrumbItemCount() {
   const count = `${totalItems} ${totalItems === 1 ? 'item' : 'items'}`;
 
   return (
-    <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+    <Txt as="span" variant="caption" tone="muted" numeric>
       <Metadata>
         <Metadata.Item>{count}</Metadata.Item>
         {failedCount > 0 && <Metadata.Item>{failedCount} errored</Metadata.Item>}

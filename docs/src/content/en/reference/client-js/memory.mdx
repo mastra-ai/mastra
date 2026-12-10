@@ -45,7 +45,7 @@ const thread = mastraClient.getMemoryThread({ threadId: 'thread-id', agentId: 'a
 
 ## Thread methods
 
-### Get Thread Details
+### Get thread details
 
 Retrieve details about a specific thread:
 
@@ -53,7 +53,7 @@ Retrieve details about a specific thread:
 const details = await thread.get()
 ```
 
-### Update Thread
+### Update thread
 
 Update thread properties:
 
@@ -65,7 +65,7 @@ const updated = await thread.update({
 })
 ```
 
-### Delete Thread
+### Delete thread
 
 Delete a thread and its messages:
 
@@ -73,7 +73,7 @@ Delete a thread and its messages:
 await thread.delete()
 ```
 
-### Clone Thread
+### Clone thread
 
 Create a copy of a thread with all its messages:
 
@@ -112,9 +112,73 @@ The clone response includes:
 - `thread`: The newly created cloned thread with clone metadata
 - `clonedMessages`: Array of the cloned messages with new IDs
 
+### Create a shared-history branch
+
+Create a child thread at an inclusive message boundary. `agentId` is required either when you call `getMemoryThread()` or in the method parameters.
+
+```typescript
+const source = mastraClient.getMemoryThread({
+  threadId: 'conversation-1',
+  agentId: 'agent-1',
+})
+
+const { thread: child, branch } = await source.branch({
+  branchPointMessageId: 'message-3',
+  title: 'Alternative answer',
+  metadata: { reason: 'regenerate' },
+})
+```
+
+The request doesn't accept a destination ID or resource ID, so Mastra generates `child.id`. The response contains the sanitized child thread and:
+
+```typescript
+{
+  parentThreadId: string
+  branchPointMessageId: string
+  branchPointCreatedAt: Date
+  branchCreatedAt: Date
+}
+```
+
+Unlike `clone()`, `branch()` doesn't copy inherited message rows or embeddings. See [`Memory.branchThread()`](/reference/memory/branchThread) for fork and derived-memory behavior.
+
+### Get the parent
+
+```typescript
+const parent = await mastraClient
+  .getMemoryThread({ threadId: child.id, agentId: 'agent-1' })
+  .getParent()
+```
+
+`getParent()` returns the direct parent thread or `null` for a root thread. You can pass `{ agentId, requestContext }` to override or supplement the values supplied to `getMemoryThread()`.
+
+### List direct branches
+
+```typescript
+const result = await source.listBranches({
+  page: 0,
+  perPage: 20,
+})
+
+console.log(result.branches)
+console.log(result.total, result.hasMore)
+```
+
+`perPage` accepts a positive number or `false`. Use `{ page: 0, perPage: false }` to return all accessible direct children. Each entry has the same `{ thread, branch }` shape returned by `branch()`.
+
+### Get branch history
+
+```typescript
+const { history } = await mastraClient
+  .getMemoryThread({ threadId: child.id, agentId: 'agent-1' })
+  .getBranchHistory()
+```
+
+`history` is ordered from the root to the selected thread. The root entry has `branch: null`. Later entries contain the public branch metadata shown above. The server authorizes the selected thread and every ancestor at read time.
+
 ## Message operations
 
-### Save Messages
+### Save messages
 
 Save messages to memory:
 
@@ -138,7 +202,7 @@ const result = await mastraClient.saveMessageToMemory({
 console.log(result.messages)
 ```
 
-### Retrieve Thread Messages
+### Retrieve thread messages
 
 Get messages associated with a memory thread:
 
@@ -175,7 +239,7 @@ const result = await thread.listMessages({
 
 Metadata filters match shallow scalar values only: `string`, finite `number`, `boolean`, and `null`. Every key-value pair must match with AND semantics. `null` matches only keys explicitly set to `null`. Metadata keys must start with a letter or underscore and contain only alphanumeric or underscore characters. The limit is 128 characters. Reserved prototype keys such as `__proto__`, `constructor`, and `prototype` aren't allowed. Performance depends on the server storage backend, and arbitrary metadata filters may scan candidate messages.
 
-### Delete Messages
+### Delete messages
 
 Delete one or more messages from a thread:
 
@@ -193,7 +257,7 @@ const result = await thread.deleteMessages(['message-1', 'message-2', 'message-3
 
 Working memory allows agents to maintain persistent information about users across interactions. It can be scoped to either a specific thread or across all threads for a resource (user).
 
-### Get Working Memory
+### Get working Memory
 
 Retrieve the current working memory for a thread:
 
@@ -207,12 +271,12 @@ const workingMemory = await mastraClient.getWorkingMemory({
 
 The response includes:
 
-- `workingMemory`: The current working memory content (a string or `null`). When using a JSON or schema-based working memory template, the content is a JSON-encoded string
+- `workingMemory`: The current working memory content as a string, or `null`. Schema-based working memory is a JSON-encoded string.
 - `source`: Whether the memory is from `"thread"` or `"resource"` scope
 - `workingMemoryTemplate`: The template used for working memory (if configured)
 - `threadExists`: Whether the thread exists
 
-### Update Working Memory
+### Update working Memory
 
 Update the working memory content for a thread:
 
@@ -245,7 +309,7 @@ await mastraClient.updateWorkingMemory({
 })
 ```
 
-### Get Memory Status
+### Get Memory status
 
 Check the status of the memory system:
 

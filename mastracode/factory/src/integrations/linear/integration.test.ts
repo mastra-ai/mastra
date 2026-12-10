@@ -42,27 +42,20 @@ afterEach(() => {
 });
 
 describe('LinearIntegration capability surface', () => {
-  it('owns isolated immutable rules with defaults and constructor overrides', () => {
-    const handler = vi.fn();
-    const rules = { issueObserved: handler, issueClosed: null };
-    const first = new LinearIntegration({ clientId: 'client', clientSecret: 'secret', rules });
-    rules.issueObserved = vi.fn();
-    expect(first.rules.issueObserved).toBe(handler);
-    expect(first.rules.issueClosed).toBeNull();
-    expect(Object.isFrozen(first.rules)).toBe(true);
-    expect(integration().rules).toEqual(defaultLinearRules);
+  it('requests issue updates and comments without broad write access when authorizing Linear', () => {
+    const url = new URL(integration().buildAuthorizeUrl('state', 'https://factory.example/oauth/callback'));
+    expect(new Set(url.searchParams.get('scope')?.split(','))).toEqual(
+      new Set(['read', 'comments:create', 'issues:create']),
+    );
+    expect(url.searchParams.get('prompt')).toBe('consent');
   });
 
-  it('validates rules at construction', () => {
-    expect(
-      () =>
-        new LinearIntegration({
-          clientId: 'client',
-          clientSecret: 'secret',
-          // @ts-expect-error Validate JavaScript configuration at the boundary.
-          rules: { issueObserved: false },
-        }),
-    ).toThrow(/must be a function/);
+  it('rejects the removed rules option', () => {
+    expect(() => new LinearIntegration({ clientId: 'client', clientSecret: 'secret', rules: {} } as never)).toThrow("LinearIntegration: 'rules' was removed.");
+  });
+
+  it('runs the built-in rules', () => {
+    expect(integration().rules).toBe(defaultLinearRules);
   });
 
   it('normalizes Linear issues through the shared Intake contract', async () => {
@@ -788,16 +781,6 @@ describe('LinearIntegration workers', () => {
     expect(linear.workers(context).map(worker => worker.name)).toEqual(['linear-issue-reconcile']);
   });
 
-  it('uses the issue reconcile switch before the legacy switch', () => {
-    vi.stubEnv('MASTRACODE_LINEAR_RECONCILE_ENABLED', 'false');
-    vi.stubEnv('MASTRACODE_LINEAR_ISSUE_RECONCILE_ENABLED', 'true');
-    const linear = integration() as unknown as {
-      workers(ctx: unknown): Array<{ name: string }>;
-    };
-
-    expect(linear.workers(context).map(worker => worker.name)).toEqual(['linear-issue-reconcile']);
-  });
-
   it('uses the issue reconcile interval before the legacy interval and falls back when invalid', () => {
     vi.stubEnv('MASTRACODE_LINEAR_RECONCILE_INTERVAL_MS', '120000');
     vi.stubEnv('MASTRACODE_LINEAR_ISSUE_RECONCILE_INTERVAL_MS', '60000');
@@ -815,26 +798,13 @@ describe('LinearIntegration workers', () => {
     );
   });
 
-  it('falls back from an invalid issue reconcile switch and warns', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it('keeps sweeping on a server that still sets the old off switches', () => {
     vi.stubEnv('MASTRACODE_LINEAR_RECONCILE_ENABLED', 'false');
-    vi.stubEnv('MASTRACODE_LINEAR_ISSUE_RECONCILE_ENABLED', 'yes');
-    const linear = integration() as unknown as {
-      workers(ctx: unknown): Array<{ name: string }>;
-    };
-
-    expect(linear.workers(context)).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(
-      '[Linear reconciliation] MASTRACODE_LINEAR_ISSUE_RECONCILE_ENABLED must be true or false; received "yes".',
-    );
-  });
-
-  it('does not register when issue reconciliation is disabled', () => {
     vi.stubEnv('MASTRACODE_LINEAR_ISSUE_RECONCILE_ENABLED', 'false');
     const linear = integration() as unknown as {
       workers(ctx: unknown): Array<{ name: string }>;
     };
 
-    expect(linear.workers(context)).toEqual([]);
+    expect(linear.workers(context).map(worker => worker.name)).toEqual(['linear-issue-reconcile']);
   });
 });

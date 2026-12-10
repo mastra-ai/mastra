@@ -277,7 +277,11 @@ export interface AgentControllerRequestOptions {
 
 /** Options for subscribing to an agent controller session's event stream. */
 export interface SubscribeAgentControllerSessionOptions {
-  /** Set to false to omit full display_state_changed snapshots, including the initial snapshot. Defaults to true. */
+  /**
+   * Set to false to omit `display_state_changed` snapshots, including the initial one. The stream then opens
+   * with the session's current state as events: `message_start` for the message being streamed, and the latest
+   * `om_status`. Defaults to true.
+   */
   displayState?: boolean;
   /** Called for each event received over the stream. */
   onEvent: (event: AgentControllerEvent) => void;
@@ -747,13 +751,14 @@ export class AgentControllerSession extends BaseResource {
   }
 
   /**
-   * Resume a suspended interactive tool (`tool_suspended`). The resume shape
-   * depends on the tool: a string (or string[]) for `ask_user`, "Yes"/"No" for
-   * `request_access`, and a {@link PlanResume} for `submit_plan`.
+   * Resume a suspended tool (`tool_suspended`) with any JSON value; the server passes it to the tool
+   * as is. The shape depends on the tool: a string (or string[]) for `ask_user`, "Yes"/"No" for
+   * `request_access`, a {@link PlanResume} for `submit_plan`, and for any other tool a value
+   * matching the `resumeSchema` it suspended with.
    */
   async respondToToolSuspension(
     toolCallId: string,
-    resumeData: string | string[] | PlanResume,
+    resumeData: unknown,
     options?: AgentControllerRequestOptions,
   ): Promise<AgentControllerCommandAck> {
     const requestContext = parseClientRequestContext(options?.requestContext);
@@ -1014,7 +1019,10 @@ export class AgentControllerSession extends BaseResource {
   // Permissions
   // ---------------------------------------------------------------------------
 
-  /** Get the current permission rules (per-category and per-tool policies). */
+  /**
+   * Get the current permission rules (per-category and per-tool policies), plus
+   * the "Always allow" grants that apply to the session's current thread.
+   */
   async getPermissions(): Promise<PermissionRules> {
     return this.request(`${this.base()}/permissions`);
   }
@@ -1033,6 +1041,18 @@ export class AgentControllerSession extends BaseResource {
       method: 'PUT',
       body: { toolName, policy },
     });
+  }
+
+  /**
+   * Remove an "Always allow" grant for a tool category from the session's
+   * current thread. Resolves `revoked: false` when the thread had no such grant.
+   */
+  async revokeCategoryGrant(category: ToolCategory): Promise<{ revoked: boolean }> {
+    const { revoked } = await this.request<{ ok: true; revoked: boolean }>(
+      `${this.base()}/permissions/grants/categories/${encodeURIComponent(category)}`,
+      { method: 'DELETE' },
+    );
+    return { revoked };
   }
 
   /**

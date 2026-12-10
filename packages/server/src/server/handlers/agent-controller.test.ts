@@ -1,14 +1,21 @@
+import { createHash } from 'node:crypto';
+
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Workspace } from '@mastra/core/workspace';
+import { Memory } from '@mastra/memory';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 
 import { MASTRA_USER_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
+import { parseRouteQueryParams } from '../server-adapter';
+import { redactStreamChunk } from '../server-adapter/redact';
+import { serializeStreamChunk } from '../server-adapter/serialize';
 import {
   LIST_AGENT_CONTROLLERS_ROUTE,
   CREATE_AGENT_CONTROLLER_SESSION_ROUTE,
@@ -37,16 +44,28 @@ import {
   GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE,
   GET_AGENT_CONTROLLER_GOAL_ROUTE,
   GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
+  SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE,
+  SET_AGENT_CONTROLLER_GOAL_ROUTE,
+  UPDATE_AGENT_CONTROLLER_GOAL_ROUTE,
+  CLEAR_AGENT_CONTROLLER_GOAL_ROUTE,
+  SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,
+  SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
+  REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
 } from './agent-controller';
 
 function makeAgent(id = 'test-agent') {
   return new Agent({ id, name: id, instructions: 'test', model: {} as any });
 }
 
-function makeControllerOn(storage: InMemoryStore) {
+/**
+ * Builds the `code` controller on the given storage.
+ * @param memory The controller's memory, static or a dynamic factory. Omit it for a controller without memory.
+ */
+function makeControllerOn(storage: InMemoryStore, memory?: ConstructorParameters<typeof AgentController>[0]['memory']) {
   return new AgentController({
     id: 'code',
     storage,
+    memory,
     workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),
     modes: [
       { id: 'build', name: 'Build', default: true, agent: makeAgent() },
@@ -320,6 +339,35 @@ describe('agent-controller routes', () => {
     });
   });
 
+  describe('"Always allow" grants', () => {
+    it("lists the current thread's category grants and revokes them by category", async () => {
+      const created = (await CREATE_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        resourceId: 'grant-user',
+      } as any)) as { threadId: string };
+      const session = await mastra.getAgentController('code')!.getSession('grant-user');
+      session!.grantCategory('edit', created.threadId);
+      const address = { mastra, controllerId: 'code', sessionId: 'grant-user' } as any;
+
+      expect(await GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE.handler(address)).toMatchObject({
+        grants: { categories: ['edit'], tools: [] },
+      });
+
+      expect(await REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE.handler({ ...address, category: 'edit' })).toEqual({
+        ok: true,
+        revoked: true,
+      });
+      expect(await GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE.handler(address)).toMatchObject({
+        grants: { categories: [], tools: [] },
+      });
+      expect(await REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE.handler({ ...address, category: 'edit' })).toEqual({
+        ok: true,
+        revoked: false,
+      });
+    });
+  });
+
   describe('read-only session routes', () => {
     it('require read permission', () => {
       for (const route of [
@@ -354,6 +402,40 @@ describe('agent-controller routes', () => {
         expect.objectContaining({ resourceId: 'lost-resource', resumeOnly: true, requestContext: undefined }),
       );
       expect(state.threadId).toBe('lost-thread');
+    });
+
+    it('rebuilds a session named after its first thread with the settings it changed on another thread', async () => {
+      const storage = new InMemoryStore();
+      const before = makeControllerOn(storage);
+      await before.init();
+      // Many sessions share one resource; each starts on a thread named after itself.
+      const other = await before.createSession({
+        resourceId: 'shared',
+        id: 'other',
+        ownerId: before.id,
+        threadId: 'other',
+      });
+      const session = await before.createSession({
+        resourceId: 'shared',
+        id: 'sess',
+        ownerId: before.id,
+        threadId: 'sess',
+      });
+      await session.thread.create();
+      await session.state.set({ yolo: false } as any);
+      await other.thread.create();
+
+      const controller = makeControllerOn(storage);
+      const restarted = new Mastra({ agentControllers: { code: controller }, storage });
+      const state = (await GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE.handler({
+        mastra: restarted,
+        controllerId: 'code',
+        sessionId: 'sess',
+      } as any)) as { threadId: string };
+
+      // It resumes on its own thread, as before; that thread holds the session's settings.
+      expect(state.threadId).toBe('sess');
+      expect((await controller.getSession('sess'))?.state.get()).toMatchObject({ yolo: false });
     });
 
     it('returns 404 instead of starting a session that was never created', async () => {
@@ -1196,6 +1278,52 @@ describe('agent-controller routes', () => {
       expect([first.value, second.value]).toEqual([{ type: 'agent_start' }, { type: 'agent_end' }]);
     });
 
+    it('opens a displayState=false stream on the message in flight, then streams its deltas', async () => {
+      const controller = mastra.getAgentController('code')!;
+      await controller.init();
+      const session = await controller.createSession({
+        resourceId: 'user-late-no-snapshots',
+        id: 'user-late-no-snapshots',
+        ownerId: 'code',
+      });
+      const message = {
+        id: 'assistant-in-flight',
+        role: 'assistant',
+        createdAt: new Date('2026-01-02T03:04:05.000Z'),
+        content: { format: 2, parts: [{ type: 'text', text: '' }] },
+      } as any;
+      session.emit({ type: 'agent_start' });
+      session.emit({ type: 'message_start', message });
+      session.emit({ type: 'message_update', id: message.id, event: { type: 'text-delta', delta: 'so far' } });
+
+      const stream = (await STREAM_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'user-late-no-snapshots',
+        displayState: false,
+        abortSignal: new AbortController().signal,
+      } as any)) as ReadableStream<unknown>;
+      const reader = stream.getReader();
+      session.emit({ type: 'message_update', id: message.id, event: { type: 'text-delta', delta: ' and on' } });
+      const frames: any[] = [];
+      while (frames.length < 2) {
+        const { value } = await reader.read();
+        if (value && typeof value === 'object') frames.push(value);
+      }
+      await reader.cancel();
+
+      expect(frames).toEqual([
+        {
+          type: 'message_start',
+          message: expect.objectContaining({
+            id: 'assistant-in-flight',
+            content: expect.objectContaining({ parts: [{ type: 'text', text: 'so far' }] }),
+          }),
+        },
+        { type: 'message_update', id: 'assistant-in-flight', event: { type: 'text-delta', delta: ' and on' } },
+      ]);
+    });
+
     // The adapter can hand the route a signal that aborted while earlier middleware ran. Without checking
     // `aborted` up front the session subscription and its 25 s heartbeat stay alive until something cancels the
     // stream, which a client that already left never does. (#28480)
@@ -1220,7 +1348,8 @@ describe('agent-controller routes', () => {
       const frames: unknown[] = [];
       for (let next = await reader.read(); !next.done; next = await reader.read()) frames.push(next.value);
 
-      expect(frames.map(frame => (frame as { type: string }).type)).toEqual(['display_state_changed']);
+      // Frames still waiting for a client that is gone are discarded with it.
+      expect(frames).toEqual([]);
     });
 
     it('still sends live display state changes by default', async () => {
@@ -1557,6 +1686,471 @@ describe('agent-controller routes', () => {
       expect(wire.displayState.pendingApprovals['call-2']).toMatchObject({
         toolName: 'edit_file',
         args: { path: 'b.ts' },
+      });
+    });
+
+    describe('display-state frames on the wire', () => {
+      async function openStream(sessionId: string) {
+        const stream = (await STREAM_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+          mastra,
+          controllerId: 'code',
+          sessionId,
+          abortSignal: new AbortController().signal,
+        } as any)) as ReadableStream<unknown>;
+        return stream.getReader();
+      }
+
+      /**
+       * Drain a stream the way a server adapter writes it (redact, serialize, then
+       * parsed back as a client sees it), through the snapshot that follows `agent_end`.
+       */
+      async function readWire(reader: ReadableStreamDefaultReader<unknown>): Promise<any[]> {
+        const frames: any[] = [];
+        let ended = false;
+        for (let next = await reader.read(); !next.done; next = await reader.read()) {
+          if (typeof next.value === 'string') continue;
+          const serialized = serializeStreamChunk(redactStreamChunk(next.value as any));
+          if (!serialized.ok) throw serialized.error;
+          const frame = JSON.parse(serialized.json);
+          frames.push(frame);
+          if (ended && frame.type === 'display_state_changed') break;
+          if (frame.type === 'agent_end') ended = true;
+        }
+        await reader.cancel();
+        return frames;
+      }
+
+      /** The display state a client renders right after the `nth` frame of `type`. */
+      function displayAfter(frames: any[], type: string, nth = 0) {
+        let seen = -1;
+        for (let i = 0; i < frames.length; i++) {
+          if (frames[i].type === type && ++seen === nth) {
+            return frames.slice(i + 1).find(frame => frame.type === 'display_state_changed')!.displayState;
+          }
+        }
+        throw new Error(`no ${type} frame #${nth}`);
+      }
+
+      // A client that reads slower than the session emits has frames queued in
+      // its stream. The reducer keeps updating the live display state in place
+      // (tool status and results, input buffers, file operations), so a queued
+      // frame must carry the state from when it was emitted, not a later one.
+      it('a slow client still sees each step of a turn, not the state from after later steps', async () => {
+        const controller = mastra.getAgentController('code')!;
+        await controller.init();
+        const session = await controller.createSession({ resourceId: 'user-slow', id: 'user-slow', ownerId: 'code' });
+        const reader = await openStream('user-slow');
+
+        session.emit({ type: 'agent_start' });
+        session.emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'write_file', args: { path: 'a.ts' } });
+        session.emit({
+          type: 'message_start',
+          message: {
+            id: 'assistant-slow',
+            role: 'assistant',
+            createdAt: new Date('2026-01-02T03:04:05.000Z'),
+            content: {
+              format: 2,
+              parts: [
+                { type: 'text', text: '' },
+                {
+                  type: 'tool-invocation',
+                  toolInvocation: {
+                    state: 'call',
+                    toolCallId: 'call-1',
+                    toolName: 'write_file',
+                    args: { path: 'a.ts' },
+                  },
+                },
+              ],
+            },
+          } as any,
+        });
+        session.emit({ type: 'tool_end', toolCallId: 'call-1', result: { written: true }, isError: false });
+        session.emit({ type: 'tool_input_start', toolCallId: 'call-2', toolName: 'write_file' });
+        session.emit({ type: 'tool_input_delta', toolCallId: 'call-2', argsTextDelta: '{"path":' });
+        session.emit({ type: 'tool_input_end', toolCallId: 'call-2' });
+        session.emit({ type: 'tool_start', toolCallId: 'call-2', toolName: 'write_file', args: { path: 'a.ts' } });
+        session.emit({ type: 'tool_end', toolCallId: 'call-2', result: { written: true }, isError: false });
+        session.emit({ type: 'agent_end', reason: 'complete' });
+
+        const frames = await readWire(reader);
+
+        expect(displayAfter(frames, 'tool_start').activeTools['call-1']).toEqual({
+          name: 'write_file',
+          args: { path: 'a.ts' },
+          status: 'running',
+        });
+        expect(displayAfter(frames, 'message_start').currentMessage).toEqual({
+          id: 'assistant-slow',
+          role: 'assistant',
+          createdAt: '2026-01-02T03:04:05.000Z',
+          content: {
+            format: 2,
+            parts: [
+              { type: 'text', text: '' },
+              {
+                type: 'tool-invocation',
+                toolInvocation: { state: 'call', toolCallId: 'call-1', toolName: 'write_file', args: { path: 'a.ts' } },
+              },
+            ],
+          },
+        });
+        const afterFirstWrite = displayAfter(frames, 'tool_end');
+        expect(afterFirstWrite.activeTools['call-1']).toMatchObject({ status: 'completed', result: { written: true } });
+        expect(afterFirstWrite.modifiedFiles['a.ts'].operations).toEqual(['write_file']);
+        expect(displayAfter(frames, 'tool_input_start').toolInputBuffers['call-2']).toEqual({
+          text: '',
+          toolName: 'write_file',
+        });
+        expect(displayAfter(frames, 'tool_input_delta').toolInputBuffers['call-2'].text).toBe('{"path":');
+        expect(displayAfter(frames, 'tool_end', 1).modifiedFiles['a.ts'].operations).toEqual([
+          'write_file',
+          'write_file',
+        ]);
+        expect(displayAfter(frames, 'agent_end').isRunning).toBe(false);
+      });
+
+      it('every client of a session gets the same frames, and only that session state', async () => {
+        const controller = mastra.getAgentController('code')!;
+        await controller.init();
+        const sessionA = await controller.createSession({
+          resourceId: 'user-fan-a',
+          id: 'user-fan-a',
+          ownerId: 'code',
+        });
+        const sessionB = await controller.createSession({
+          resourceId: 'user-fan-b',
+          id: 'user-fan-b',
+          ownerId: 'code',
+        });
+        const readersA = [await openStream('user-fan-a'), await openStream('user-fan-a')];
+        const readerB = await openStream('user-fan-b');
+
+        for (const [session, tool] of [
+          [sessionA, 'read_file'],
+          [sessionB, 'grep'],
+        ] as const) {
+          session.emit({ type: 'agent_start' });
+          session.emit({ type: 'tool_start', toolCallId: 'call-1', toolName: tool, args: { query: tool } });
+          session.emit({ type: 'tool_end', toolCallId: 'call-1', result: `${tool} output`, isError: false });
+          session.emit({ type: 'agent_end', reason: 'complete' });
+        }
+
+        const [framesA1, framesA2, framesB] = await Promise.all([...readersA, readerB].map(readWire));
+
+        expect(framesA2).toEqual(framesA1);
+        expect(displayAfter(framesA1, 'tool_end').activeTools['call-1']).toMatchObject({
+          name: 'read_file',
+          result: 'read_file output',
+        });
+        expect(displayAfter(framesB, 'tool_end').activeTools['call-1']).toMatchObject({
+          name: 'grep',
+          result: 'grep output',
+        });
+      });
+
+      // Tool results are often parsed JSON from files or web pages, which can
+      // carry an own `__proto__` key; the client must still receive it.
+      it('a tool result with a __proto__ key reaches the client unchanged', async () => {
+        const controller = mastra.getAgentController('code')!;
+        await controller.init();
+        const session = await controller.createSession({ resourceId: 'user-proto', id: 'user-proto', ownerId: 'code' });
+        const reader = await openStream('user-proto');
+
+        const resultJson = '{"before":1,"__proto__":{"injected":true},"after":2}';
+        session.emit({ type: 'agent_start' });
+        session.emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'read_json', args: { path: 'a.json' } });
+        session.emit({ type: 'tool_end', toolCallId: 'call-1', result: JSON.parse(resultJson), isError: false });
+        session.emit({ type: 'agent_end', reason: 'complete' });
+
+        const frames = await readWire(reader);
+        const toolEnd = frames.findIndex(frame => frame.type === 'tool_end');
+        const snapshot = frames.slice(toolEnd + 1).find(frame => frame.type === 'display_state_changed')!;
+        const wire = serializeStreamChunk(snapshot);
+        expect(wire.ok && wire.json).toContain(`"result":${resultJson}`);
+      });
+
+      // `JSON.stringify` unwraps boxed numbers, strings and booleans, so the
+      // display snapshot must agree with the `tool_end` event before it.
+      it('a tool result holding boxed primitives reads the same in the event and the display state', async () => {
+        const controller = mastra.getAgentController('code')!;
+        await controller.init();
+        const session = await controller.createSession({ resourceId: 'user-boxed', id: 'user-boxed', ownerId: 'code' });
+        const reader = await openStream('user-boxed');
+
+        const result = { count: new Number(7), label: new String('seven'), done: new Boolean(false) };
+        session.emit({ type: 'agent_start' });
+        session.emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'count', args: {} });
+        session.emit({ type: 'tool_end', toolCallId: 'call-1', result, isError: false });
+        session.emit({ type: 'agent_end', reason: 'complete' });
+
+        const frames = await readWire(reader);
+        const toolEnd = frames.find(frame => frame.type === 'tool_end')!;
+        expect(toolEnd.result).toEqual({ count: 7, label: 'seven', done: false });
+        expect(displayAfter(frames, 'tool_end').activeTools['call-1'].result).toEqual(toolEnd.result);
+      });
+
+      it('re-emitting a held display_state_changed event sends the state as it is now', async () => {
+        const controller = mastra.getAgentController('code')!;
+        await controller.init();
+        const session = await controller.createSession({ resourceId: 'user-held', id: 'user-held', ownerId: 'code' });
+        // Both clients keep up, so every snapshot reaches them.
+        const wires = Promise.all([await openStream('user-held'), await openStream('user-held')].map(readWire));
+
+        session.emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'write_file', args: { path: 'a.ts' } });
+        session.emit({ type: 'tool_end', toolCallId: 'call-1', result: 'ok', isError: false });
+        const held = { type: 'display_state_changed', displayState: session.displayState.get() } as const;
+        session.emit(held);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        session.displayState.clearModifiedFiles();
+        session.emit(held);
+        session.emit({ type: 'agent_end', reason: 'complete' });
+
+        for (const frames of await wires) {
+          const snapshots = frames.filter(frame => frame.type === 'display_state_changed');
+          // Seed, tool_start, tool_end, the held event twice, agent_end.
+          expect(snapshots.map(frame => Object.keys(frame.displayState.modifiedFiles))).toEqual([
+            [],
+            [],
+            ['a.ts'],
+            ['a.ts'],
+            [],
+            [],
+          ]);
+        }
+      });
+    });
+
+    // A tab whose client reads slower than the session emits (a laptop asleep,
+    // a bad network, a dead connection not yet detected, or a server too busy to
+    // write) used to hold every frame in memory, each snapshot a full copy of the
+    // display state. Frames now wait in a backlog the route bounds.
+    describe('a client that reads slower than the session emits', () => {
+      // Real runs emit over many event-loop turns, not in one synchronous loop.
+      const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+      const wire = (frame: unknown) => {
+        const serialized = serializeStreamChunk(redactStreamChunk(frame as any));
+        if (!serialized.ok) throw serialized.error;
+        return serialized.json;
+      };
+
+      async function openSession(id: string) {
+        const controller = mastra.getAgentController('code')!;
+        await controller.init();
+        const session = await controller.createSession({ resourceId: id, id, ownerId: 'code' });
+        const open = async () => {
+          const stream = (await STREAM_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+            mastra,
+            controllerId: 'code',
+            sessionId: id,
+            abortSignal: new AbortController().signal,
+          } as any)) as ReadableStream<unknown>;
+          return stream.getReader();
+        };
+        return { session, open };
+      }
+
+      function recordMetrics() {
+        const emitted: { name: string; value: number; labels?: Record<string, string> }[] = [];
+        vi.spyOn(mastra, 'metrics', 'get').mockReturnValue({
+          emit: (name: string, value: number, labels?: Record<string, string>) => emitted.push({ name, value, labels }),
+        } as any);
+        return emitted;
+      }
+
+      it('a tab that stops reading holds one snapshot, not one per update, and still gets every event in order', async () => {
+        const { session, open } = await openSession('user-stalled');
+        const metrics = recordMetrics();
+        const reader = await open();
+        let snapshotsSent = 1; // the seed
+        session.subscribe(event => {
+          if (event.type === 'display_state_changed') snapshotsSent++;
+        });
+
+        const emitted: string[] = [];
+        for (let i = 0; i < 500; i++) {
+          session.emit({
+            type: 'tool_start',
+            toolCallId: `call-${i}`,
+            toolName: 'read_file',
+            args: { path: `${i}.ts` },
+          });
+          session.emit({ type: 'tool_end', toolCallId: `call-${i}`, result: `contents of ${i}.ts`, isError: false });
+          emitted.push(`tool_start:call-${i}`, `tool_end:call-${i}`);
+          await nextTurn();
+        }
+
+        // The tab wakes up and reads everything it was sent.
+        const frames: any[] = [];
+        let last: any;
+        do {
+          const { done, value } = await reader.read();
+          expect(done).toBe(false);
+          last = value;
+          if (typeof last !== 'string') frames.push(last);
+        } while (
+          !(
+            last?.type === 'display_state_changed' &&
+            frames.some(f => f.type === 'tool_end' && f.toolCallId === 'call-499')
+          )
+        );
+        await reader.cancel();
+
+        const snapshots = frames.filter(frame => frame.type === 'display_state_changed');
+        // Only the snapshots of the last turn were still waiting, not one per update.
+        expect(snapshots.length).toBeLessThanOrEqual(2);
+        expect(
+          frames.filter(frame => frame.type.startsWith('tool_')).map(frame => `${frame.type}:${frame.toolCallId}`),
+        ).toEqual(emitted);
+        // The last snapshot is the state now, as a tab connecting now is seeded with it.
+        const fresh = await open();
+        const seed = (await fresh.read()).value;
+        await fresh.cancel();
+        expect(wire(frames.at(-1))).toBe(wire(seed));
+        expect(metrics).toContainEqual({
+          name: 'mastra_agent_controller_sse_snapshots_dropped_total',
+          value: snapshotsSent - snapshots.length,
+          labels: { controllerId: 'code' },
+        });
+      });
+
+      it('a tab that keeps up gets every frame the session sent, byte for byte', async () => {
+        const { session, open } = await openSession('user-keeps-up');
+        const reader = await open();
+
+        // What the route sent before it bounded the backlog: every event as it
+        // was dispatched, display-state Maps as records.
+        const wireEvent = (event: any) =>
+          event.type === 'display_state_changed'
+            ? {
+                ...event,
+                displayState: Object.fromEntries(
+                  Object.entries(event.displayState).map(([key, value]) => [
+                    key,
+                    value instanceof Map ? Object.fromEntries(value) : value,
+                  ]),
+                ),
+              }
+            : event;
+        const expected = [wire(wireEvent({ type: 'display_state_changed', displayState: session.displayState.get() }))];
+        session.subscribe(event => {
+          expected.push(wire(wireEvent(event)));
+        });
+
+        const received: string[] = [];
+        const reading = (async () => {
+          for (let next = await reader.read(); !next.done; next = await reader.read()) {
+            if (typeof next.value !== 'string') received.push(wire(next.value));
+          }
+        })();
+
+        // A turn with streamed text and, in single synchronous bursts, a tool
+        // call that starts and ends and a run that ends with its message.
+        const message = {
+          id: 'assistant-1',
+          role: 'assistant',
+          createdAt: new Date('2026-01-02T03:04:05.000Z'),
+          content: { format: 2, parts: [{ type: 'text', text: '' }] },
+        } as any;
+        session.emit({ type: 'agent_start' });
+        session.emit({ type: 'message_start', message });
+        for (let i = 0; i < 20; i++) {
+          session.emit({ type: 'message_update', id: message.id, event: { type: 'text-delta', delta: `word ${i} ` } });
+          await new Promise(resolve => setTimeout(resolve, i % 4 === 0 ? 20 : 0));
+        }
+        session.emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'grep', args: { query: 'needle' } });
+        session.emit({ type: 'tool_end', toolCallId: 'call-1', result: { matches: 3 }, isError: false });
+        await nextTurn();
+        session.emit({ type: 'message_end', id: message.id });
+        session.emit({ type: 'agent_end', reason: 'complete' });
+        await new Promise(resolve => setTimeout(resolve, 30));
+        await reader.cancel();
+        await reading;
+
+        const hash = (frames: string[]) => createHash('sha256').update(frames.join('\n')).digest('hex');
+        expect(received).toHaveLength(expected.length);
+        expect(hash(received)).toBe(hash(expected));
+      });
+
+      it('a tab too far behind is closed, and its reconnect starts from the current state', async () => {
+        const { session, open } = await openSession('user-far-behind');
+        const metrics = recordMetrics();
+        const reader = await open();
+
+        // A long run the tab never reads: 5,200 events, none of which are dropped.
+        for (let i = 0; i < 2_600; i++) {
+          session.emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'bash', args: { step: i } });
+          session.emit({ type: 'tool_end', toolCallId: 'call-1', result: `step ${i}`, isError: false });
+          await nextTurn();
+        }
+
+        // The backlog was discarded and the stream ended, so the client reconnects.
+        expect(await reader.read()).toEqual({ done: true, value: undefined });
+        expect(metrics).toContainEqual({
+          name: 'mastra_agent_controller_sse_slow_client_closes_total',
+          value: 1,
+          labels: { controllerId: 'code', reason: 'max_pending' },
+        });
+
+        session.emit({ type: 'tool_start', toolCallId: 'call-2', toolName: 'bash', args: { step: 'after' } });
+        const reconnected = await open();
+        const seed = (await reconnected.read()).value as any;
+        await reconnected.cancel();
+        expect(seed.type).toBe('display_state_changed');
+        expect(seed.displayState.activeTools['call-1']).toMatchObject({ status: 'completed', result: 'step 2599' });
+        expect(seed.displayState.activeTools['call-2']).toMatchObject({ status: 'running' });
+      });
+
+      it('a tab that stopped reading over a minute ago is closed even when the session goes quiet', async () => {
+        const { session, open } = await openSession('user-asleep');
+        const metrics = recordMetrics();
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+          const reader = await open();
+          session.emit({ type: 'agent_start' });
+
+          // Heartbeats find the same frames still waiting at 25 s and 50 s.
+          vi.advanceTimersByTime(50_000);
+          expect(metrics).toEqual([]);
+          vi.advanceTimersByTime(25_000);
+
+          expect(metrics).toContainEqual({
+            name: 'mastra_agent_controller_sse_slow_client_closes_total',
+            value: 1,
+            labels: { controllerId: 'code', reason: 'max_wait' },
+          });
+          expect(await reader.read()).toEqual({ done: true, value: undefined });
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      // The age cap measures the oldest frame still waiting. A snapshot that a
+      // newer one replaced must not count once the frames before it are read.
+      it('a tab that is still reading is not closed for a snapshot that was replaced', async () => {
+        const { session, open } = await openSession('user-reading-slowly');
+        const metrics = recordMetrics();
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+          const reader = await open();
+          expect(((await reader.read()).value as any).type).toBe('display_state_changed');
+          session.emit({ type: 'agent_start' });
+          await nextTurn();
+          vi.advanceTimersByTime(50_000);
+          // Its snapshot replaces the one queued with agent_start 50 s ago.
+          session.emit({ type: 'tool_start', toolCallId: 'call-1', toolName: 'bash', args: {} });
+          expect(((await reader.read()).value as any).type).toBe('agent_start');
+
+          // What is waiting now has waited 25 s.
+          vi.advanceTimersByTime(25_000);
+
+          expect(metrics.filter(m => m.name === 'mastra_agent_controller_sse_slow_client_closes_total')).toEqual([]);
+          expect(((await reader.read()).value as any).type).toBe('tool_start');
+          await reader.cancel();
+        } finally {
+          vi.useRealTimers();
+        }
       });
     });
   });
@@ -1976,6 +2570,247 @@ describe('agent-controller routes', () => {
     });
   });
 
+  // A thread opened in the Factory UI drew newest-first once the route read through
+  // `Memory.recall`, which returns oldest-first whatever `orderBy` asked for and hides
+  // system-reminder signals, so a full page came back short and read as the top of history.
+  describe('LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE order and paging', () => {
+    const resourceId = 'order-user';
+    const threadId = 'order-thread';
+    const ids = ['m1', 'm2', 'm3-reminder', 'm4', 'm5', 'm6a', 'm6b'];
+    const minute = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n));
+
+    type ListedPage = { messages: string[]; total: number; page: number; perPage: number | false; hasMore: boolean };
+
+    /**
+     * Lists a thread's messages the way an HTTP request does: the query arrives as strings
+     * and goes through the route's query schema before the handler sees it.
+     */
+    function lister(mastra: Mastra, listedThreadId: string) {
+      return async (query: Record<string, string>): Promise<ListedPage> => {
+        const parsed = await parseRouteQueryParams(LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE as any, query);
+        const res = (await LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE.handler({
+          ...parsed,
+          mastra,
+          controllerId: 'code',
+          sessionId: resourceId,
+          threadId: listedThreadId,
+          requestContext: new RequestContext(),
+        } as any)) as Omit<ListedPage, 'messages'> & { messages: { id: string }[] };
+        return { ...res, messages: res.messages.map(message => message.id) };
+      };
+    }
+
+    const json = (value: unknown) => JSON.stringify(value);
+
+    /**
+     * Seeds messages a minute apart, the third a temporal-gap system reminder and the last two
+     * sharing a `createdAt`, on a controller that either reads through a real `Memory` or reads
+     * its store directly.
+     */
+    async function setup(withMemory: boolean) {
+      const storage = new InMemoryStore();
+      const controller = makeControllerOn(storage, withMemory ? new Memory({ storage }) : undefined);
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      const store = await storage.getStore('memory');
+      await store!.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'order',
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+      await store!.saveMessages({
+        messages: ids.map((id, index) => {
+          const createdAt = minute(Math.min(index + 1, 6));
+          if (id === 'm3-reminder') {
+            return {
+              id,
+              role: 'signal',
+              threadId,
+              resourceId,
+              createdAt,
+              content: {
+                format: 2,
+                parts: [
+                  {
+                    type: 'data-signal',
+                    data: { id, type: 'reactive', tagName: 'system-reminder', contents: '2 hours later' },
+                  },
+                ],
+                metadata: { signal: { id, type: 'reactive', tagName: 'system-reminder' } },
+              },
+            };
+          }
+          return {
+            id,
+            role: index % 2 === 0 ? 'user' : 'assistant',
+            threadId,
+            resourceId,
+            createdAt,
+            content: { format: 2, parts: [{ type: 'text', text: id }] },
+          };
+        }) as any,
+      });
+      return mastra;
+    }
+
+    it.each([
+      { name: 'memory', withMemory: true },
+      { name: 'direct store read', withMemory: false },
+    ])('returns the same pages and order as before branching ($name)', async ({ withMemory }) => {
+      const list = lister(await setup(withMemory), threadId);
+      const asc = json({ field: 'createdAt', direction: 'ASC' });
+      const desc = json({ field: 'createdAt', direction: 'DESC' });
+      // InMemoryStore keeps insertion order inside a `createdAt` tie in both directions.
+      const newestFirst = ['m6a', 'm6b', 'm5', 'm4', 'm3-reminder', 'm2', 'm1'];
+
+      // `listMessages(threadId, 3)` sends `limit=3`: the newest three, oldest first, signals
+      // included. The tie group comes back reversed, as the store read always returned it.
+      expect(await list({ limit: '3' })).toEqual({
+        messages: ['m5', 'm6b', 'm6a'],
+        total: 7,
+        page: 0,
+        perPage: 3,
+        hasMore: true,
+      });
+      expect(await list({ limit: '3', page: '1' })).toEqual({
+        messages: ['m2', 'm3-reminder', 'm4'],
+        total: 7,
+        page: 1,
+        perPage: 3,
+        hasMore: true,
+      });
+
+      // Explicit orderBy is honored in both directions, ties included.
+      expect(await list({ perPage: 'false', orderBy: asc })).toEqual({
+        messages: ['m1', 'm2', 'm3-reminder', 'm4', 'm5', 'm6a', 'm6b'],
+        total: 7,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      expect(await list({ perPage: '2', page: '0', orderBy: desc })).toEqual({
+        messages: ['m6a', 'm6b'],
+        total: 7,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+      expect(await list({ perPage: '2', page: '2', orderBy: desc })).toEqual({
+        messages: ['m3-reminder', 'm2'],
+        total: 7,
+        page: 2,
+        perPage: 2,
+        hasMore: true,
+      });
+
+      // A date range narrows the page and the count.
+      const range = json({ dateRange: { start: minute(2).toISOString(), end: minute(4).toISOString() } });
+      expect(await list({ perPage: '2', orderBy: desc, filter: range })).toEqual({
+        messages: ['m4', 'm3-reminder'],
+        total: 3,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+
+      // Included messages, with their context, join the page.
+      const include = json([{ id: 'm2', withPreviousMessages: 1 }]);
+      expect(await list({ perPage: '1', orderBy: desc, include })).toMatchObject({
+        messages: ['m6a', 'm2', 'm1'],
+        total: 7,
+        page: 0,
+        perPage: 1,
+      });
+
+      // Without orderBy the route has always returned newest first. `listMessages(threadId)`
+      // sends `perPage=false`; a request with no `perPage` gets the store's page of 40.
+      expect(await list({ perPage: '2' })).toMatchObject({ messages: ['m6a', 'm6b'], total: 7, hasMore: true });
+      expect(await list({ perPage: 'false' })).toEqual({
+        messages: newestFirst,
+        total: 7,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      expect(await list({})).toEqual({ messages: newestFirst, total: 7, page: 0, perPage: 40, hasMore: false });
+    });
+
+    // Memory only: without a memory the route refuses branch threads, since the direct store
+    // read cannot see the history a branch inherits.
+    it('pages a branch thread through the history it inherits, in the same order', async () => {
+      const storage = new InMemoryStore();
+      const memory = new Memory({ storage });
+      const controller = makeControllerOn(storage, memory);
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      await memory.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'order',
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+      await memory.saveMessages({
+        messages: ['m1', 'm2', 'm3'].map((id, index) => ({
+          id,
+          role: index % 2 === 0 ? 'user' : 'assistant',
+          threadId,
+          resourceId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, index + 1)),
+          content: { format: 2, parts: [{ type: 'text', text: id }] },
+        })) as any,
+      });
+      const { thread: branch } = await memory.branchThread({ threadId, branchPointMessageId: 'm2' });
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'b3',
+            role: 'user',
+            threadId: branch.id,
+            resourceId,
+            createdAt: new Date(Date.UTC(2026, 0, 1, 0, 10)),
+            content: { format: 2, parts: [{ type: 'text', text: 'b3' }] },
+          },
+        ] as any,
+      });
+
+      const list = lister(mastra, branch.id);
+      const desc = json({ field: 'createdAt', direction: 'DESC' });
+
+      expect(await list({ limit: '2' })).toEqual({
+        messages: ['m2', 'b3'],
+        total: 3,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+      expect(await list({ perPage: '2', page: '1', orderBy: desc })).toEqual({
+        messages: ['m1'],
+        total: 3,
+        page: 1,
+        perPage: 2,
+        hasMore: false,
+      });
+      expect(await list({ perPage: 'false', orderBy: json({ field: 'createdAt', direction: 'ASC' }) })).toEqual({
+        messages: ['m1', 'm2', 'b3'],
+        total: 3,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      // An inherited message can be included; one past the branch point is not on this branch.
+      expect(
+        (await list({ perPage: '1', orderBy: desc, include: json([{ id: 'm1' }, { id: 'm3' }]) })).messages,
+      ).toEqual(['b3', 'm1']);
+    });
+  });
+
   describe('SWITCH_AGENT_CONTROLLER_MODE_ROUTE', () => {
     it('switches the active mode', async () => {
       await CREATE_AGENT_CONTROLLER_SESSION_ROUTE.handler({
@@ -2102,6 +2937,8 @@ describe('agent-controller routes', () => {
         .getAgentController('code')!
         .createSession({ resourceId: 'user-limit', id: 'user-limit', ownerId: 'code' });
       for (let i = 0; i < 4; i++) await session.thread.create({ title: `t${i}` });
+      const memory = (await mastra.getStorage()!.getStore('memory'))!;
+      const listThreads = vi.spyOn(memory, 'listThreads');
 
       const res = (await LIST_AGENT_CONTROLLER_THREADS_ROUTE.handler({
         mastra,
@@ -2118,6 +2955,28 @@ describe('agent-controller routes', () => {
       );
       const times = res.threads.map(t => Date.parse(t.updatedAt!));
       expect(times[0]).toBeGreaterThanOrEqual(times[1]!);
+      // In-memory storage scans once instead of materializing the whole map for each page.
+      expect(listThreads).toHaveBeenCalledTimes(1);
+      expect(listThreads.mock.calls[0]?.[0]).toMatchObject({
+        perPage: false,
+        orderBy: { field: 'updatedAt', direction: 'DESC' },
+      });
+
+      const fractional = (await LIST_AGENT_CONTROLLER_THREADS_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'user-limit',
+        limit: 1.2,
+      } as any)) as { threads: { id: string }[] };
+      expect(fractional.threads.length).toBe(1);
+
+      const subOne = (await LIST_AGENT_CONTROLLER_THREADS_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'user-limit',
+        limit: 0.2,
+      } as any)) as { threads: { id: string }[] };
+      expect(subOne.threads).toEqual([]);
     });
 
     it('scopes the result to `tags` so worktrees sharing a resourceId stay isolated', async () => {
@@ -2162,6 +3021,52 @@ describe('agent-controller routes', () => {
         sessionId: 'user-wt',
       } as any)) as { threads: unknown[] };
       expect(all.threads.length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('drops threads hidden by the branch-aware memory when listing', async () => {
+      // A resource can hold threads the caller may not branch-read: pending
+      // branches and branches whose ancestors are inaccessible. The list route
+      // must filter them out through the same branch authorization used for
+      // single-thread reads, not just page the raw resource.
+      await CREATE_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        resourceId: 'user-branch',
+      } as any);
+      const session = await mastra.getAgentController('code')!.createSession({ resourceId: 'user-branch' });
+      await session.thread.create({ title: 'visible' });
+      const hidden = await session.thread.create({ title: 'pending-branch' });
+
+      const controller = mastra.getAgentController('code')!;
+      const visible = (await controller.queryThreads({ resourceId: 'user-branch' })).filter(
+        thread => thread.id !== hidden.id,
+      );
+      const fakeMemory = {
+        supportsThreadBranching: true,
+        __mastraInspectThreadBranchState: async (threadId: string) =>
+          threadId === hidden.id
+            ? { state: 'pending' as const, hasReadyDescendants: false }
+            : { state: 'ordinary' as const, hasReadyDescendants: false },
+        __mastraGetThreadBranchAuthorizationCandidates: async (threadId: string) => [{ id: threadId }],
+        // An unreachable history is how a hidden branch surfaces: the walkback
+        // does not end at the thread itself, so the read is refused.
+        getBranchHistory: async ({ threadId }: { threadId: string }) => ({
+          history:
+            threadId === hidden.id
+              ? []
+              : [{ thread: visible.find(thread => thread.id === threadId) ?? { id: threadId } }],
+        }),
+      };
+      (controller as any).resolveMemoryForRequestContext = async () => fakeMemory;
+
+      const res = (await LIST_AGENT_CONTROLLER_THREADS_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'user-branch',
+      } as any)) as { threads: { id: string }[] };
+      expect(res.threads.map(thread => thread.id)).toContain(visible[0]!.id);
+      expect(res.threads.map(thread => thread.id)).not.toContain(hidden.id);
+      delete (controller as any).resolveMemoryForRequestContext;
     });
 
     it('keeps persisted session preferences out of a thread\u2019s tags', async () => {
@@ -2308,8 +3213,10 @@ describe('agent-controller routes', () => {
       }
     });
 
-    it('lists active runs controller-wide without creating a session', async () => {
+    it('lists authorized active runs controller-wide without creating a session', async () => {
       const controller = mastra.getAgentController('code')!;
+      const memory = await mastra.getStorage()!.getStore('memory');
+      await memory!.saveThread({ thread: { id: 'thread-a', resourceId: 'workspace-a', title: 'Active run' } });
       const createSession = vi.spyOn(controller, 'createSession');
       const spy = vi
         .spyOn(Agent.prototype, 'listActiveThreadRuns')
@@ -2326,6 +3233,190 @@ describe('agent-controller routes', () => {
         spy.mockRestore();
         createSession.mockRestore();
       }
+    });
+  });
+
+  describe('session routes with a memory factory that needs the caller', () => {
+    const missingUserError = 'Memory factory needs an authenticated user';
+    const user = { id: 'user-memory-factory' };
+
+    /**
+     * Starts one session on a controller whose memory factory throws without a `user`, as a factory that
+     * prepares per-user model credentials does.
+     */
+    async function setup() {
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const seenUsers: unknown[] = [];
+      const controller = makeControllerOn(storage, ({ requestContext }) => {
+        const caller = requestContext.get('user');
+        seenUsers.push(caller);
+        if (!caller) throw new Error(missingUserError);
+        return memory;
+      });
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      await controller.init();
+      const session = await controller.createSession({
+        id: 'caller-session',
+        resourceId: 'caller-resource',
+        ownerId: controller.id,
+        requestContext: makeCallerContext(),
+      });
+      seenUsers.length = 0;
+      return { mastra, controller, session, seenUsers };
+    }
+
+    /** Builds the request context an authenticated request carries. */
+    function makeCallerContext() {
+      const requestContext = new RequestContext();
+      requestContext.set('user', user);
+      return requestContext;
+    }
+
+    const ok = { value: { ok: true } };
+
+    it.each([
+      {
+        name: 'GET session state',
+        route: GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE,
+        body: {},
+        expected: {
+          value: expect.objectContaining({
+            sessionId: 'caller-session',
+            resourceId: 'caller-resource',
+            threadId: expect.any(String),
+          }),
+        },
+      },
+      {
+        name: 'GET permissions',
+        route: GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
+        body: {},
+        expected: { value: { categories: {}, tools: {}, grants: { categories: [], tools: [] } } },
+      },
+      {
+        name: 'GET om',
+        route: GET_AGENT_CONTROLLER_OM_RECORD_ROUTE,
+        body: {},
+        expected: { value: { record: undefined } },
+      },
+      { name: 'GET goal', route: GET_AGENT_CONTROLLER_GOAL_ROUTE, body: {}, expected: { value: { goal: undefined } } },
+      { name: 'POST abort', route: ABORT_AGENT_CONTROLLER_SESSION_ROUTE, body: {}, expected: ok },
+      {
+        name: 'POST tool-approval',
+        route: AGENT_CONTROLLER_TOOL_APPROVAL_ROUTE,
+        body: { toolCallId: 'call-1', approved: true },
+        expected: { value: { ok: false, reason: 'not_pending' } },
+      },
+      {
+        name: 'POST tool-suspension',
+        route: AGENT_CONTROLLER_TOOL_SUSPENSION_ROUTE,
+        body: { toolCallId: 'call-1', resumeData: 'yes' },
+        expected: { value: { ok: false, reason: 'no_pending_suspension' } },
+      },
+      {
+        name: 'POST steer',
+        route: STEER_AGENT_CONTROLLER_SESSION_ROUTE,
+        body: { message: 'steer' },
+        expected: ok,
+        background: 'steer',
+      },
+      {
+        name: 'POST follow-up',
+        route: FOLLOW_UP_AGENT_CONTROLLER_SESSION_ROUTE,
+        body: { message: 'follow up' },
+        expected: ok,
+        background: 'followUp',
+      },
+      { name: 'POST mode', route: SWITCH_AGENT_CONTROLLER_MODE_ROUTE, body: { modeId: 'plan' }, expected: ok },
+      {
+        name: 'POST model',
+        route: SWITCH_AGENT_CONTROLLER_MODEL_ROUTE,
+        body: { modelId: 'openai/gpt-4o' },
+        expected: ok,
+      },
+      {
+        name: 'POST notifications',
+        route: SEND_AGENT_CONTROLLER_NOTIFICATION_ROUTE,
+        body: { source: 'ci', kind: 'build', summary: 'done' },
+        expected: { value: expect.objectContaining({ decision: 'deliver', notificationId: expect.any(String) }) },
+      },
+      {
+        name: 'POST resource',
+        route: SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE,
+        body: { newResourceId: 'caller-resource-2' },
+        expected: ok,
+      },
+      {
+        name: 'POST goal',
+        route: SET_AGENT_CONTROLLER_GOAL_ROUTE,
+        body: { objective: 'ship it' },
+        expected: { value: { goal: expect.objectContaining({ objective: 'ship it', status: 'active' }) } },
+      },
+      {
+        name: 'PUT goal',
+        route: UPDATE_AGENT_CONTROLLER_GOAL_ROUTE,
+        body: { maxRuns: 2 },
+        expected: { value: { goal: undefined } },
+      },
+      { name: 'DELETE goal', route: CLEAR_AGENT_CONTROLLER_GOAL_ROUTE, body: {}, expected: ok },
+      {
+        name: 'PUT permissions/category',
+        route: SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,
+        body: { category: 'edit', policy: 'allow' },
+        expected: ok,
+      },
+      {
+        name: 'PUT permissions/tool',
+        route: SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
+        body: { toolName: 'view', policy: 'allow' },
+        expected: ok,
+      },
+      {
+        name: 'DELETE permissions/grants/categories',
+        route: REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
+        body: { category: 'edit' },
+        expected: { value: { ok: true, revoked: false } },
+      },
+    ] as const)('$name hands the memory factory the caller', async ({ route, body, expected, ...row }) => {
+      const { mastra, controller, session, seenUsers } = await setup();
+      const accessCheck = vi.spyOn(controller, 'resolveSessionMemory');
+      const background = 'background' in row ? vi.spyOn(session, row.background) : undefined;
+
+      const outcome = await (route.handler as (input: unknown) => Promise<unknown>)({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'caller-session',
+        requestContext: makeCallerContext(),
+        ...body,
+      }).then(
+        value => ({ value }),
+        (error: Error) => ({ error: error.message }),
+      );
+      // Acked work keeps running after the response and may resolve memory again.
+      await Promise.allSettled(background?.mock.results.map(result => result.value) ?? []);
+
+      expect(outcome).toEqual(expected);
+      // The run a route starts afterwards also reaches the factory with the user, so check the access check itself.
+      expect(accessCheck.mock.calls[0]?.[1]?.get('user')).toBe(user);
+      expect(seenUsers).toContain(user);
+      expect(seenUsers).not.toContain(undefined);
+    });
+
+    // Listing threads resolves memory through the session's thread store, which resolves it once per session
+    // without a caller context.
+    it.fails('GET resources lists the known resources for a caller whose memory factory needs the user', async () => {
+      const { mastra, seenUsers } = await setup();
+
+      const res = await GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'caller-session',
+        requestContext: makeCallerContext(),
+      } as any);
+
+      expect(res).toEqual({ resourceIds: ['caller-resource'] });
+      expect(seenUsers).not.toContain(undefined);
     });
   });
 

@@ -1,10 +1,11 @@
 {
   "name": "@mastra/evals",
-  "version": "1.10.11",
+  "version": "1.10.14",
   "description": "",
   "type": "module",
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.d.*ts.map"
   ],
   "homepage": "https://mastra.ai",
   "repository": {
@@ -78,6 +79,16 @@
         "default": "./dist/vitest/setup.cjs"
       }
     },
+    "./vitest/reporter": {
+      "import": {
+        "types": "./dist/vitest/reporter.d.ts",
+        "default": "./dist/vitest/reporter.js"
+      },
+      "require": {
+        "types": "./dist/vitest/reporter.d.ts",
+        "default": "./dist/vitest/reporter.cjs"
+      }
+    },
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -93,7 +104,7 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "compromise": "^14.19.0",
+    "compromise": "^14.20.0",
     "keyword-extractor": "^0.0.28",
     "sentiment": "^5.0.2",
     "string-similarity": "^4.0.4"

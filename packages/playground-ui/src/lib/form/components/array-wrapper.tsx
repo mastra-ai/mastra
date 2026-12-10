@@ -1,9 +1,10 @@
 import type { ArrayWrapperProps } from '@autoform/react';
-import { Brackets, Plus } from 'lucide-react';
 import { Children, useContext, useRef } from 'react';
 import { ArrayAddButtonContext, FormReadOnlyContext } from '../field-context';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
+import { IconBrackets1 } from '@/ds/icons/central/IconBrackets1';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 
 export function ArrayWrapper({ label, children, onAddItem }: ArrayWrapperProps) {
   const readOnly = useContext(FormReadOnlyContext);
@@ -12,12 +13,15 @@ export function ArrayWrapper({ label, children, onAddItem }: ArrayWrapperProps) 
   return (
     <div className="min-w-0">
       <div className="mb-2 flex items-center justify-between gap-2">
-        <Txt as="h3" variant="caption" tone="muted" className="flex items-center gap-1.5">
-          <Brackets aria-hidden className="size-3.5" />
-          {label} <span className="tabular-nums">{count}</span>
-        </Txt>
+        <h3 className="flex items-center gap-1.5">
+          <IconBrackets1 aria-hidden tone="muted" className="size-icon-sm" />
+          <Txt as="span" variant="caption" tone="muted" numeric>
+            {label} {count}
+          </Txt>
+        </h3>
         {!readOnly && (
           <Button
+            icon={<IconPlusMedium />}
             ref={addButtonRef}
             type="button"
             variant="ghost"
@@ -25,15 +29,16 @@ export function ArrayWrapper({ label, children, onAddItem }: ArrayWrapperProps) 
             aria-label={`Add ${label} item`}
             onClick={onAddItem}
           >
-            <Plus />
             Add item
           </Button>
         )}
       </div>
       {count === 0 ? (
-        <Txt as="p" variant="caption" tone="muted" className="py-2">
-          No items added
-        </Txt>
+        <div className="py-2">
+          <Txt as="p" variant="caption" tone="muted">
+            No items added
+          </Txt>
+        </div>
       ) : (
         <ArrayAddButtonContext value={addButtonRef}>
           <div className="flex flex-col gap-2">{children}</div>

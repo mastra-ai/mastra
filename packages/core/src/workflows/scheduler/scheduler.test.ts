@@ -98,6 +98,90 @@ describe('Scheduler', () => {
     expect(events[0]!.data).toMatchObject({ workflowId: 'wf-test', resourceId: 'tenant-1' });
   });
 
+  it('fires a one-off schedule once and marks it completed', async () => {
+    const { store } = makeStore();
+    const pubsub = new EventEmitterPubSub();
+    const { events } = captureWorkflowsTopic(pubsub);
+    const scheduler = new Scheduler({ schedulesStore: store, pubsub });
+
+    const past = Date.now() - 5_000;
+    await store.createSchedule({
+      id: 'sched-once',
+      target: { type: 'workflow', workflowId: 'wf-test' },
+      cron: '',
+      runAt: past,
+      status: 'active',
+      nextFireAt: past,
+      createdAt: past,
+      updatedAt: past,
+    });
+
+    await scheduler.tick();
+    await scheduler.tick();
+
+    expect(events).toHaveLength(1);
+    const row = await store.getSchedule('sched-once');
+    expect(row!.status).toBe('completed');
+    expect(row!.lastRunId).toBe(events[0]!.runId);
+  });
+
+  it('flags agent-schedule.fire events from one-off schedules with oneOff', async () => {
+    const { store } = makeStore();
+    const pubsub = new EventEmitterPubSub();
+    const events: Event[] = [];
+    void pubsub.subscribe(TOPIC_AGENT_SCHEDULES, async event => {
+      events.push(event);
+    });
+    const scheduler = new Scheduler({ schedulesStore: store, pubsub });
+
+    const past = Date.now() - 5_000;
+    for (const [id, oneOff] of [
+      ['agent-once', true],
+      ['agent-cron', false],
+    ] as const) {
+      await store.createSchedule({
+        id,
+        target: { type: 'agent', agentId: 'a1', prompt: 'hi' } as any,
+        cron: oneOff ? '' : '0 0 1 1 *',
+        ...(oneOff ? { runAt: past } : {}),
+        status: 'active',
+        nextFireAt: past,
+        createdAt: past,
+        updatedAt: past,
+      });
+    }
+
+    await scheduler.tick();
+
+    const byId = Object.fromEntries(events.map(e => [(e.data as any).scheduleId, e.data as any]));
+    expect(byId['agent-once'].oneOff).toBe(true);
+    expect(byId['agent-cron'].oneOff).toBeUndefined();
+  });
+
+  it('completes a bounded cron schedule when the next occurrence is past endAt', async () => {
+    const { store } = makeStore();
+    const pubsub = new EventEmitterPubSub();
+    const { events } = captureWorkflowsTopic(pubsub);
+    const scheduler = new Scheduler({ schedulesStore: store, pubsub });
+
+    const past = Date.now() - 5_000;
+    await store.createSchedule({
+      id: 'sched-bounded',
+      target: { type: 'workflow', workflowId: 'wf-test' },
+      cron: '0 0 1 1 *',
+      endAt: Date.now() + 60_000,
+      status: 'active',
+      nextFireAt: past,
+      createdAt: past,
+      updatedAt: past,
+    });
+
+    await scheduler.tick();
+
+    expect(events).toHaveLength(1);
+    expect((await store.getSchedule('sched-bounded'))!.status).toBe('completed');
+  });
+
   it('fires the final occurrence of a year-pinned cron once and marks it completed', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-23T10:00:01Z'));
@@ -376,6 +460,7 @@ describe('Scheduler', () => {
             ? { type: 'workflow', workflowId: 'wf-test' }
             : { type: 'agent', agentId: 'agent-test', prompt: 'hello' },
         cron: '0 0 10 23 9 * 2026',
+        timezone: 'UTC',
         status: 'active',
         nextFireAt: fireAt,
         createdAt: fireAt,
@@ -806,6 +891,62 @@ describe('Scheduler', () => {
     expect(await store.getSchedule('sched-ghost')).toBeNull();
     expect(events).toHaveLength(0);
 
+    await scheduler.stop();
+  });
+
+  it('leaves tenant schedules to the external tick, never deleting a root row with the same id', async () => {
+    const { store } = makeStore();
+    const pubsub = new EventEmitterPubSub();
+    const { events } = captureWorkflowsTopic(pubsub);
+    const scheduler = new Scheduler({
+      schedulesStore: store,
+      pubsub,
+      config: { tickIntervalMs: 60_000, isTargetReady: () => false, missesBeforeDelete: 1 },
+    });
+    const past = Date.now() - 5_000;
+    const future = Date.now() + 3_600_000;
+    const row = {
+      target: { type: 'workflow' as const, workflowId: 'wf-missing' },
+      cron: '0 0 1 1 *',
+      status: 'active' as const,
+      createdAt: past,
+      updatedAt: past,
+    };
+    await store.createSchedule({ ...row, id: 'daily', nextFireAt: future });
+    const tenant = store.forTenant('t1');
+    await tenant.createSchedule({ ...row, id: 'daily', nextFireAt: past });
+
+    await scheduler.start();
+    await scheduler.tick();
+    expect(await store.getSchedule('daily')).not.toBeNull();
+    expect(await tenant.getSchedule('daily')).toMatchObject({ nextFireAt: past });
+    expect(events).toHaveLength(0);
+    await scheduler.stop();
+  });
+
+  it('fills its batch with unscoped rows even when an earlier tenant row is due', async () => {
+    const { store } = makeStore();
+    const pubsub = new EventEmitterPubSub();
+    const scheduler = new Scheduler({
+      schedulesStore: store,
+      pubsub,
+      config: { tickIntervalMs: 60_000, batchSize: 1, isTargetReady: () => false, missesBeforeDelete: 1 },
+    });
+    const row = {
+      target: { type: 'workflow' as const, workflowId: 'wf-missing' },
+      cron: '0 0 1 1 *',
+      status: 'active' as const,
+      createdAt: Date.now() - 10_000,
+      updatedAt: Date.now() - 10_000,
+    };
+    await store.forTenant('t1').createSchedule({ ...row, id: 'tenant-first', nextFireAt: Date.now() - 10_000 });
+    await store.createSchedule({ ...row, id: 'root-later', nextFireAt: Date.now() - 5_000 });
+
+    await scheduler.start();
+    await scheduler.tick();
+    // The root row reached the scheduler (its missing target got it removed); the tenant row stays for the external tick.
+    expect(await store.getSchedule('root-later')).toBeNull();
+    expect(await store.forTenant('t1').getSchedule('tenant-first')).not.toBeNull();
     await scheduler.stop();
   });
 

@@ -19,7 +19,11 @@
  * @experimental Knowledge APIs are experimental and may change without notice.
  */
 
-import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
+import {
+  knowledgePageKeyProblem,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
+} from '@internal/core/knowledge-compat';
 import { estimateTokenCount } from 'tokenx';
 
 /**
@@ -85,7 +89,28 @@ export type KnowledgeReadScope =
       addresses: string[];
       prefixes: KnowledgeScopePrefix[];
       children: KnowledgeScopeChildren[];
+      /**
+       * Sequence item types this read hides, by the home scope of the item's sequence page. Core
+       * fills it from scope `itemTypeAccess` and `sensitive` item types; every store applies it in the
+       * same query as the read, before any limit. Untyped items are never hidden by type.
+       */
+      hiddenItemTypes?: KnowledgeHiddenItemTypes[];
     };
+
+/**
+ * Item types hidden in home scopes of one declaration: in every scope of `declaration`, or only the
+ * `only` addresses when set, except scopes whose address is in `except.addresses`, starts with one of
+ * `except.prefixes`, or whose tree parent is in `except.parentIds`. Matching is exact and
+ * case-sensitive, as for read prefixes.
+ *
+ * @experimental
+ */
+export interface KnowledgeHiddenItemTypes {
+  declaration: string;
+  types: string[];
+  only?: string[];
+  except?: { addresses: string[]; prefixes: string[]; parentIds: string[] };
+}
 
 /**
  * A topic or entity. A scope is a page marked as a boundary (`isScope`, with an `address`). Every
@@ -216,6 +241,11 @@ export interface KnowledgePageBodyLink {
   ref: string;
   /** The page the ref resolved to, or `null` while it names no page. */
   toPageId: string | null;
+  /**
+   * The timeline item a `<page>@<item>` ref resolved to, on the timeline `toPageId`; `null` or left
+   * out for every other ref. The id is kept as written: `ref` is a match key and may be lower-cased.
+   */
+  toItemId?: string | null;
   /** How many times the body links this ref (at least 1). */
   count: number;
 }
@@ -241,6 +271,53 @@ export interface KnowledgePageLinkEdge {
 }
 
 /**
+ * One end of a link: a page, or an item on the timeline `pageId` when `itemId` is set.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkEnd {
+  pageId: string;
+  itemId: string | null;
+}
+
+/**
+ * One resolved link touching a timeline item: from a page body (`from.itemId` is `null`) or an item
+ * body, to a page or an item.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkEdge {
+  from: KnowledgeItemLinkEnd;
+  to: KnowledgeItemLinkEnd;
+  /** How many times the source body links the target (at least 1). */
+  count: number;
+}
+
+/**
+ * One direction of one item's links in a {@link KnowledgePageStore.listItemLinkWindow} read.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkPage {
+  edges: KnowledgeItemLinkEdge[];
+  /** More readable edges follow the last one; pass its other end as `after` to read them. */
+  more: boolean;
+}
+
+/**
+ * The links in and out of one item.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkWindowItem {
+  itemId: string;
+  /** Links to the item, by `from` (page bodies first within a page). */
+  in: KnowledgeItemLinkPage;
+  /** Links from the item's body, by `to` (page targets first within a page). */
+  out: KnowledgeItemLinkPage;
+}
+
+/**
  * Per-page link totals: how many distinct other pages link to it (`in`) and it links to (`out`).
  *
  * @experimental
@@ -252,15 +329,19 @@ export interface KnowledgePageLinkCounts {
 
 /**
  * The key a `[[ref]]` is matched by when core looks for links a new or moved page now resolves:
- * `scope#key/key` refs as written (trimmed), every other ref (id, address, name) by
- * {@link canonicalKnowledgeName}. Core computes both sides with this function; a key collision only
- * makes core re-resolve a source page, never links it wrongly.
+ * `scope#key/key` refs as written with empty path segments dropped, every other ref (id, address, name) by
+ * {@link canonicalKnowledgeName}. A `<page>@<item>` ref that resolved to an item keys by core's own
+ * item key instead, so two spellings of a case-sensitive item id stay two links. Core computes both
+ * sides with this function; a key collision only makes core re-resolve a source page, never links it wrongly.
  *
  * @experimental
  */
 export function knowledgeLinkRefKey(ref: string): string {
   const trimmed = ref.trim();
-  return trimmed.includes('#') ? trimmed : canonicalKnowledgeName(trimmed);
+  const hash = trimmed.indexOf('#');
+  // A path keys by its clean form, as the resolver reads it: `#/a//b@I` and `#a/b@I` name the same target.
+  if (hash >= 0) return `${trimmed.slice(0, hash)}#${knowledgePagePath(trimmed.slice(hash + 1)).join('/')}`;
+  return canonicalKnowledgeName(trimmed);
 }
 
 /** A pin as listed, with its page's name. */
@@ -283,13 +364,36 @@ export const MAX_KNOWLEDGE_PAGE_DEPTH = 10;
  *
  * @experimental
  */
-export const MAX_KNOWLEDGE_MOVE_PAGES = 500;
+export const MAX_KNOWLEDGE_MOVE_PAGES = 10_000;
+
+/**
+ * Most pages one delete with children may remove (the page and everything under it). They go in
+ * transactions of {@link MAX_KNOWLEDGE_DELETE_CHUNK_PAGES} pages, deepest first, where the store has them.
+ *
+ * @experimental
+ */
+export const MAX_KNOWLEDGE_DELETE_PAGES = 10_000;
+
+/**
+ * Most pages one transaction of a delete with children removes, which bounds how long it holds its
+ * locks.
+ *
+ * @experimental
+ */
+export const MAX_KNOWLEDGE_DELETE_CHUNK_PAGES = 1_000;
 
 /** @experimental */
 export const MAX_KNOWLEDGE_PAGE_LIST_LIMIT = 100;
 
 /** Most edges one {@link KnowledgePageStore.listPageLinks} call returns. @experimental */
 export const MAX_KNOWLEDGE_PAGE_LINKS = 10_000;
+export {
+  compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
+  knowledgeItemLinkWindowShare,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
+} from '@internal/core/knowledge-compat';
 
 /** Distinct `[[refs]]` core indexes per page body; further refs stay plain text. @experimental */
 export const MAX_KNOWLEDGE_PAGE_BODY_LINKS = 1_000;
@@ -340,6 +444,8 @@ export function assertKnowledgeNoteTextWithinBound(text: string): void {
     );
   }
 }
+
+export { KnowledgeInvalidCursorError, KnowledgeInvalidSearchError } from '@internal/core/knowledge-compat';
 
 /** @experimental */
 export class KnowledgeMoveTooLargeError extends Error {
@@ -432,6 +538,33 @@ export function knowledgeScopeReadable(
   if (read.addresses.includes(address)) return true;
   if (read.prefixes.some(entry => entry.declaration === declaration && address.startsWith(entry.prefix))) return true;
   return read.children.some(entry => entry.declaration === declaration && entry.parentId === parentId);
+}
+
+/**
+ * Whether `read` hides an item of `type` whose sequence page's home scope is `scope`. The reference
+ * for what stores filter in SQL.
+ *
+ * @experimental
+ */
+export function knowledgeItemTypeHidden(
+  scope: Pick<KnowledgePage, 'address' | 'declaration' | 'parentId'>,
+  type: string | null | undefined,
+  read: KnowledgeReadScope,
+): boolean {
+  if (read === 'all' || !type || !read.hiddenItemTypes?.length) return false;
+  const { address, declaration, parentId } = scope;
+  return read.hiddenItemTypes.some(
+    entry =>
+      entry.declaration === declaration &&
+      entry.types.includes(type) &&
+      (!entry.only || (address != null && entry.only.includes(address))) &&
+      !(
+        (address != null &&
+          (entry.except?.addresses.includes(address) ||
+            entry.except?.prefixes.some(prefix => address.startsWith(prefix)))) ||
+        (parentId != null && entry.except?.parentIds.includes(parentId))
+      ),
+  );
 }
 
 const POSITION_DIGITS = '0123456789abcdefghijklmnopqrstuvwxyz';
@@ -592,6 +725,12 @@ export interface MoveKnowledgePageInput {
   parentId: string;
   /** Defaults to after the last sibling. */
   position?: string;
+  /**
+   * A new key for the page, checked like a created page's key and unique among its new siblings.
+   * Its descendants keep their own keys, so their key paths follow it. Check
+   * `supportsPageRekey` first: stores without it ignore the key.
+   */
+  key?: string;
   provenance: KnowledgeProvenance;
 }
 
@@ -615,6 +754,80 @@ export interface AddKnowledgeNoteInput {
   mentions: string[];
   provenance: KnowledgeProvenance;
 }
+
+/**
+ * One write in {@link KnowledgeStorage.applyPageWrites}, with everything the matching single write
+ * would work out for itself (scope, depth, position, ids) already decided by the caller, so the store
+ * applies it without reading. `scopeId` is the page's scope as of input order (a store may group
+ * the statements, so the stored scope can differ when its statement runs); `expectedVersion` is the
+ * page's version as of input order, counting earlier writes to it in the same batch.
+ *
+ * @experimental
+ */
+export type KnowledgePageWrite =
+  | {
+      op: 'create';
+      id: string;
+      scopeId: string;
+      parentId: string;
+      key?: string;
+      name: string;
+      description?: string;
+      body?: string;
+      position: string;
+      depth: number;
+      provenance: KnowledgeProvenance;
+    }
+  | {
+      op: 'update';
+      id: string;
+      scopeId: string;
+      expectedVersion: number;
+      name?: string;
+      /** Empty string clears it. */
+      description?: string;
+      body?: string;
+      provenance: KnowledgeProvenance;
+    }
+  | {
+      /**
+       * Moves the page under `parentId`, and its subtree (deleted rows included) with it, as
+       * {@link KnowledgePageStore.movePage}: descendants keep their depth relative to it and take its scope.
+       */
+      op: 'move';
+      id: string;
+      fromScopeId: string;
+      expectedVersion: number;
+      parentId: string;
+      scopeId: string;
+      depth: number;
+      position: string;
+      /** A new key, as {@link MoveKnowledgePageInput.key}. */
+      key?: string;
+      provenance: KnowledgeProvenance;
+    }
+  | { op: 'delete'; id: string; scopeId: string; expectedVersion: number; deletedBy: string }
+  | {
+      op: 'add-note';
+      id: string;
+      pageId: string;
+      scopeId: string;
+      text: string;
+      when?: Date;
+      /** Non-empty; scope page ids. */
+      stampScopeIds: string[];
+      mentions: string[];
+      provenance: KnowledgeProvenance;
+    }
+  | {
+      op: 'remove-note';
+      id: string;
+      pageId: string;
+      scopeId: string;
+      deletedBy: string;
+      provenance: KnowledgeProvenance;
+    }
+  | { op: 'replace-links'; pageId: string; links: KnowledgePageBodyLink[] };
 
 /** @experimental */
 export interface SearchKnowledgePagesInput {
@@ -643,7 +856,9 @@ export type KnowledgePageActivityAction =
   | 'note-removed'
   | 'note-restored'
   | 'pin-added'
-  | 'pin-removed';
+  | 'pin-removed'
+  /** An item of the page's sequence was written or removed (one event per write call). */
+  | 'sequence-updated';
 
 /** @experimental */
 export interface KnowledgePageActivityEvent {
@@ -655,6 +870,33 @@ export interface KnowledgePageActivityEvent {
   noteId?: string;
   provenance: KnowledgeProvenance;
   createdAt: Date;
+  /**
+   * Set on events from oldest-first reads (`order: 'asc'`): this event's place in the feed, an
+   * opaque string. Pass it as `after` to continue from here.
+   */
+  position?: string;
+}
+
+/** @experimental */
+export interface KnowledgePageActivityInput {
+  read: KnowledgeReadScope;
+  scopeId?: string;
+  pageId?: string;
+  cursor?: string;
+  limit?: number;
+  /** Events at or after this time (dated mode). */
+  since?: Date;
+  /** Events before this time (dated mode). */
+  until?: Date;
+  /** Events strictly older than this one in dated `(createdAt, id)` order (dated mode). */
+  before?: { createdAt: Date; id: string };
+  /**
+   * `asc` reads oldest first in the store's commit-safe feed order (on stores reporting
+   * `supportsActivityAscending`). Defaults to `desc`.
+   */
+  order?: 'desc' | 'asc';
+  /** Events after this `position` from an earlier oldest-first read. Only with `order: 'asc'`. */
+  after?: string;
 }
 
 /** @experimental */
@@ -788,6 +1030,45 @@ export interface KnowledgePageStore {
     kinds?: KnowledgePageLinkKind[];
     limit?: number;
   }): Promise<KnowledgePageLinkEdge[]>;
+  /**
+   * The links in and out of `itemIds`, items on the timeline `pageId`, a bounded window for showing
+   * them beside the items. Links come from page bodies and item bodies. A link is listed only while
+   * both its ends are live and readable under `read`: the pages, their scopes, and each item end with
+   * its stamps. A link to a removed or hidden item is never shown as a link to its page.
+   *
+   * Items come back in `itemIds` order, each once; unknown, removed or unreadable items are left out.
+   * Each item gets an equal share of `limit` per direction, `floor(limit / itemIds.length)` and at
+   * least 1, so one busy item never hides the others. Edges are one per (from, to), ordered by the
+   * other end's `pageId`, then `itemId` (`null` first); `after` maps an item to the other end of the
+   * last edge it read in each direction, to continue after it. Every call re-checks access.
+   *
+   * Refuses an empty `itemIds`, more than {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS}, and a `limit`
+   * that is not a positive integer up to {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES} (the default).
+   */
+  listItemLinkWindow(input: {
+    pageId: string;
+    itemIds: string[];
+    read: KnowledgeReadScope;
+    limit?: number;
+    after?: Record<string, { in?: KnowledgeItemLinkEnd; out?: KnowledgeItemLinkEnd }>;
+  }): Promise<KnowledgeItemLinkWindowItem[]>;
+  /**
+   * The timeline items whose bodies link the page `pageId` itself (not one of its items), one edge
+   * per item, ordered by `from` (`pageId`, then `itemId`), after `after` when given. A link is listed
+   * only while the target page, the item, its timeline page and their scopes are live and readable
+   * under `read`, the item's stamps included. `more` says readable edges follow the last one.
+   * Items on `pageId`'s own timeline are listed too: the item is the source, though
+   * {@link listPageLinks} drops the timeline's edge to itself.
+   *
+   * Refuses a `limit` that is not a positive integer up to
+   * {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES} (the default).
+   */
+  listItemLinksTo(input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+    limit?: number;
+    after?: KnowledgeItemLinkEnd;
+  }): Promise<KnowledgeItemLinkPage>;
   /** Readable live ordinary pages, optionally in one scope and by name prefix, by name then id. */
   listPages(input: {
     read: KnowledgeReadScope;
@@ -856,7 +1137,14 @@ export interface KnowledgePageStore {
    * and the limit. The query is split on whitespace into lowercased, deduplicated words (an empty
    * query returns nothing); each word matches as a case-insensitive substring. A page hits when at
    * least one word appears in its name, description or body; a note hits when at least one word
-   * appears in its text. Scope pages are never returned. Pages are ranked by how many query words they contain (anywhere in the name, description or body), then by points (each matched word earns 3 if it is in the name, else 2 if in the description, else 1 if in the body). Results: pages whose canonical name contains the whole query (trimmed, lowercased, whitespace runs collapsed to one space), then the other page hits, each group most words matched first, then highest points, then newest `updatedAt`, then id ascending; then notes (most query words first, then newest `updatedAt`, then id descending), truncated to `limit`. No quoting or operators.
+   * appears in its text. Scope pages are never returned. Pages and notes are ranked together in one
+   * list: pages whose canonical name contains the whole query (trimmed, lowercased, whitespace runs
+   * collapsed to one space) first, then every other hit by score, where each matched word adds its
+   * rarity weight (its BM25 inverse document frequency over the readable pages and visible notes in
+   * the searched scopes, times 1000, rounded, at least 1; a rare word outweighs common ones); then most
+   * words matched; then points (each matched word earns 3 if it is in the name, else 2 if in the
+   * description, else 1 if in the body or a note's text); then newest `updatedAt`; then pages before
+   * notes; then id ascending. Truncated to `limit`. No quoting or operators.
    */
   searchPages(input: SearchKnowledgePagesInput): Promise<KnowledgePageSearchHit[]>;
   /**
@@ -867,14 +1155,34 @@ export interface KnowledgePageStore {
    * mention's page scope readable). The log never reveals a hidden page's or note's id, author or
    * source thread. `scopeId` on an event is the home scope after the change (the target for a move or
    * merge); the `scopeId` filter matches the page's current home scope.
+   *
+   * `since` (inclusive), `until` (exclusive) and `before` put the read in dated mode, only on stores
+   * reporting `supportsActivityDateRange`: events are ordered by `createdAt` then `id`, both newest
+   * first, the bounds apply before the limit, and `before` returns only events strictly older than
+   * that event in this order. `before` can't be combined with `cursor`. Without any of them the
+   * store's existing order and cursor are unchanged.
+   *
+   * `order: 'asc'`, only on stores reporting `supportsActivityAscending`, reads oldest first in a
+   * commit-safe order: an event never appears behind a position a reader already holds, even when
+   * its write committed after later-stamped ones. Each event carries a `position`; `after` returns
+   * only events past that position, so a reader can store the last position it handled and continue
+   * from it later without missing or repeating events. One exception: events of a page or note that
+   * becomes readable later (a page moved into the read scope, a note restamped or restored into view)
+   * keep their original positions, so they can sit behind a position the reader already holds and
+   * aren't returned after it. The move, restamp or restore itself is logged as a new event past that
+   * position (for a subtree move, one event for the moved root), so a reader sees it and can read
+   * that page's earlier changes newest first. The order is the store's own feed order, not
+   * `createdAt` (`since`/`until` still filter by `createdAt`), and it isn't always the order writes
+   * committed in: PostgreSQL orders by transaction id (taken at a transaction's first write) and holds back events until every earlier
+   * transaction has ended, so a write that started first comes first even if it committed last. `after` needs `order: 'asc'` and can't be combined with `cursor`;
+   * `before` can't be used with `order: 'asc'`. Invalid combinations and malformed positions throw
+   * a `RangeError`, and so do `order: 'asc'` and `after` on a store that doesn't report the
+   * capability. A store can also refuse a position it no longer recognises (for example after its
+   * feed was rebuilt by a database restore) with a `RangeError`; restart from `since` then.
    */
-  listPageActivity(input: {
-    read: KnowledgeReadScope;
-    scopeId?: string;
-    pageId?: string;
-    cursor?: string;
-    limit?: number;
-  }): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }>;
+  listPageActivity(
+    input: KnowledgePageActivityInput,
+  ): Promise<{ events: KnowledgePageActivityEvent[]; nextCursor?: string }>;
 
   // Pins
   /**

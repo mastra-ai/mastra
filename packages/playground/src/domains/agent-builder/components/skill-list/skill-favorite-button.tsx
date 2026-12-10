@@ -1,8 +1,8 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconStar } from '@mastra/playground-ui/icons/central/IconStar';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { useAuthCapabilities, isAuthenticated } from '@mastra/react/hooks/auth';
-import { Star } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import { useBuilderAgentFeatures } from '@/domains/agent-builder';
 import { useToggleStoredSkillFavorite } from '@/domains/agent-builder/hooks/use-stored-skill-favorite';
@@ -16,11 +16,6 @@ export interface SkillFavoriteButtonProps {
   /** Show the count badge next to the icon. Defaults to true. */
   showCount?: boolean;
 }
-
-const iconSizes = {
-  sm: 14,
-  md: 16,
-} as const;
 
 /**
  * Toggles the favorite state for a stored skill. Mirrors the agent-list
@@ -51,6 +46,7 @@ export const SkillFavoriteButton = ({
 
   return (
     <Button
+      icon={<IconStar filled={isFavorited} tone={isFavorited ? 'amber' : undefined} />}
       type="button"
       variant="default"
       size={size}
@@ -64,16 +60,10 @@ export const SkillFavoriteButton = ({
         if (!signedIn) return;
         toggle.mutate({ favorited: !isFavorited });
       }}
-      className={cn(
-        'shrink-0',
-        signedIn ? 'cursor-pointer' : 'cursor-not-allowed',
-        isFavorited && '[&_svg]:text-badge-amber-indicator',
-        className,
-      )}
+      className={cn('shrink-0', className)}
     >
-      <Star size={iconSizes[size]} className={cn('shrink-0', isFavorited && 'fill-current')} aria-hidden />
       {showCount && (
-        <Txt as="span" variant="label" className="whitespace-nowrap">
+        <Txt as="span" variant="label" wrap="nowrap">
           {hasCount ? (
             <>
               <span className="tabular-nums">{favoriteCount}</span> {countLabel}

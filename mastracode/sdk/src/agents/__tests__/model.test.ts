@@ -742,6 +742,55 @@ describe('resolveModel', () => {
         );
       },
     );
+
+    // COR-1702: a server that runs a later step of a run resolves the model again, from the
+    // session level as the thread holds it by then.
+    it('given a run that started thinking at high, when another server resolves its model after the level changed, then it still thinks at high', () => {
+      mockAuthStorageInstance.get.mockReturnValue({
+        type: 'oauth',
+        access: 'openai-oauth-access-token',
+        refresh: 'openai-oauth-refresh-token',
+        expires: Date.now() + 60_000,
+      });
+      /**
+       * A request of a run whose pins hold `saved`, on a session that thinks at `level` now. The
+       * request was built when the session thought at `levelWhenBuilt`.
+       */
+      const request = (level: string, saved: Record<string, unknown>, levelWhenBuilt = level) => {
+        const values = new Map<string, unknown>();
+        values.set('controller', {
+          session: { modelId: 'openai/gpt-5.2' },
+          state: { thinkingLevel: levelWhenBuilt },
+          getState: () => ({ thinkingLevel: level }),
+          runPins: {
+            get: (key: string) => saved[key],
+            set: (key: string, value: unknown) => {
+              saved[key] = value;
+            },
+          },
+        });
+        return {
+          get: (key: string) => values.get(key),
+          set: (key: string, value: unknown) => values.set(key, value),
+        } as any;
+      };
+      const levelsSent = () =>
+        openaiCodexProvider.mock.calls.map(call => (call[1] as { thinkingLevel?: string }).thinkingLevel);
+      openaiCodexProvider.mockClear();
+
+      const saved: Record<string, unknown> = {};
+      getDynamicModel({ requestContext: request('high', saved) }, undefined, { pinThinkingLevel: true });
+      // The other server gets the run's pins as a JSON copy, after the user lowered the level.
+      getDynamicModel({ requestContext: request('low', JSON.parse(JSON.stringify(saved))) }, undefined, {
+        pinThinkingLevel: true,
+      });
+      // The next run has no pins yet and takes the new level, also when its request was built
+      // while the session still thought at high and waited in a queue since.
+      getDynamicModel({ requestContext: request('low', {}) }, undefined, { pinThinkingLevel: true });
+      getDynamicModel({ requestContext: request('low', {}, 'high') }, undefined, { pinThinkingLevel: true });
+
+      expect(levelsSent()).toEqual(['high', 'high', 'low', 'low']);
+    });
   });
 
   describe('moonshotai/* models', () => {
@@ -846,6 +895,18 @@ describe('resolveModel', () => {
       });
     });
 
+    it('keeps the controller header handoff unchanged for opencode-go models', () => {
+      const result = resolveModel('opencode-go/deepseek-v4.1-flash', {
+        requestContext: makeRequestContext({ threadId: 'thread-123', resourceId: 'resource-456' }),
+      }) as Record<string, unknown>;
+
+      expect(result.__provider).toBe('model-router');
+      expect(result.headers).toEqual({
+        'x-thread-id': 'thread-123',
+        'x-resource-id': 'resource-456',
+      });
+    });
+
     it('normalizes legacy mastracode/-prefixed custom provider ids at resolution time (#20799)', () => {
       mockLoadSettings.mockReturnValue({
         customProviders: [
@@ -864,7 +925,9 @@ describe('resolveModel', () => {
       expect(result.__provider).toBe('custom-openai-compatible');
       expect(result.modelId).toBe('reasoner-v1');
       expect(result.url).toBe('https://llm.acme.dev/v1');
-      expect(result.apiKey).toBe('acme-secret');
+      // The key travels in `headers`, written last, never as the provider's `apiKey` option.
+      expect(result.apiKey).toBeUndefined();
+      expect(result.headers).toEqual({ Authorization: 'Bearer acme-secret' });
     });
 
     it('leaves mastracode/-prefixed ids alone when the segment is not a configured custom provider', () => {
@@ -899,10 +962,11 @@ describe('resolveModel', () => {
       expect(result.__provider).toBe('custom-openai-compatible');
       expect(result.modelId).toBe('reasoner-v1');
       expect(result.url).toBe('https://llm.acme.dev/v1');
-      expect(result.apiKey).toBe('acme-secret');
+      expect(result.apiKey).toBeUndefined();
       expect(result.headers).toEqual({
         'x-thread-id': 'thread-123',
         'x-resource-id': 'resource-456',
+        Authorization: 'Bearer acme-secret',
       });
     });
   });
@@ -1094,6 +1158,23 @@ describe('resolveModel', () => {
         baseUrl: 'https://gateway-api.mastra.ai',
       });
       expect(ModelRouterLanguageModel).not.toHaveBeenCalled();
+    });
+
+    it("routes a Factory tenant's mastra-prefixed model with the tenant's own gateway key", () => {
+      setCredentialStoreProvider(() => ({
+        allowEnvironmentFallback: false,
+        reload() {},
+        get: () => undefined,
+        getStoredApiKey: (providerId: string) => (providerId === 'mastra-gateway' ? 'msk_tenant_key' : undefined),
+        getApiKey: async () => undefined,
+      }));
+      const requestContext = makeRequestContext();
+      requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+
+      const result = resolveModel('mastra/anthropic/claude-sonnet-4', { requestContext }) as Record<string, unknown>;
+
+      expect(result.__provider).toBe('mastra-gateway-delegate');
+      expect(result.args).toMatchObject({ providerId: 'anthropic', apiKey: 'msk_tenant_key' });
     });
 
     it('routes explicit mastra-prefixed anthropic OAuth model through custom gateway middleware', () => {

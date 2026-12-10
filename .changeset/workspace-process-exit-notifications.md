@@ -2,22 +2,21 @@
 '@mastra/core': minor
 ---
 
-Added exit notifications for workspace commands the agent is no longer waiting on. When a command started with `execute_command` and `background: true` exits, the agent that started it gets a notification with the exit code and the last lines of output, and an idle thread is woken by it. The agent no longer has to poll `get_process_output`.
+Added two opt-in settings to `execute_command` so a long command no longer has to block the agent.
 
-Foreground commands no longer block the agent indefinitely. A foreground command still running after 30 seconds moves to the background: the tool returns the output so far and the PID, the command keeps running, and the agent is notified when it exits.
+- `foregroundDetachMs`: a foreground command still running after this many milliseconds moves to the background. The tool returns the output so far and the PID, the command keeps running, and the agent can follow it with `get_process_output`.
+- `backgroundProcesses.notifyOnExit`: when a command the agent is no longer waiting on exits, the agent that started it gets a notification with the exit code and the last lines of output, and an idle thread is woken by it. Needs the `notifications` storage domain. Killed processes send nothing.
 
-`get_process_output` now takes `waitSeconds` (1 to 300) instead of `wait: true`, so waiting on a process that never exits no longer hangs the agent. When the wait runs out, or the run is cancelled, the tool returns the output so far and the process keeps running. Waits never go past `foregroundDetachMs`.
+Both are off by default, so nothing changes unless you set them.
 
 ```ts
 const workspace = new Workspace({
   sandbox,
   tools: {
     [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: {
-      foregroundDetachMs: 10 * 60_000, // or false to always wait
-      backgroundProcesses: { notifyOnExit: false }, // turn off exit notifications
+      foregroundDetachMs: 30_000,
+      backgroundProcesses: { notifyOnExit: true },
     },
   },
 });
 ```
-
-Notifications need the `notifications` storage domain and are skipped for processes that were killed.

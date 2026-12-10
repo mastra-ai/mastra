@@ -1,36 +1,45 @@
 import type { GetScorerResponse } from '@mastra/client-js';
-import { useTriggerScorer } from '@mastra/react/hooks/scores';
-import { InfoIcon } from 'lucide-react';
+import type { useTriggerScorer } from '@mastra/react/hooks/scores';
 import { useState } from 'react';
 import { Combobox } from '@/ds/components/Combobox';
 import { DialogAction, DialogBody, DialogCancel, DialogDescription, DialogFooter } from '@/ds/components/Dialog';
 import { Notice } from '@/ds/components/Notice';
 import { TextAndIcon } from '@/ds/components/Text';
+import { IconCircleInfo } from '@/ds/icons/central/IconCircleInfo';
 import { toast } from '@/utils/toast';
+
+/** What starts a scorer on a span: the variables of `useTriggerScorer`, so hosts keep the same fetch contract. */
+export type TriggerScorerArgs = Parameters<ReturnType<typeof useTriggerScorer>['mutateAsync']>[0];
 
 export interface SpanScoringProps {
   traceId?: string;
   spanId?: string;
   entityType?: string;
   isTopLevelSpan?: boolean;
-  scorers?: Record<string, GetScorerResponse>;
-  isLoadingScorers?: boolean;
+  /**
+   * The scorers the host listed (`listScorers`). While it loads them it renders `TracePanel.ScorerPickerSkeleton`
+   * instead, and `TracePanel.ScorerPickerError` when that failed.
+   */
+  scorers: Record<string, GetScorerResponse>;
+  /** Starts the picked scorer; resolve once it started, reject when it could not. */
+  onTriggerScorer: (args: TriggerScorerArgs) => Promise<unknown>;
   onSuccess?: () => void;
 }
 
+/** Picks a scorer and starts it on the span through `onTriggerScorer`. Never fetches. */
 export function SpanScoring({
   traceId,
   spanId,
   entityType,
   isTopLevelSpan,
   scorers,
-  isLoadingScorers,
+  onTriggerScorer,
   onSuccess,
 }: SpanScoringProps) {
   const [selectedScorer, setSelectedScorer] = useState<string | null>(null);
-  const { mutate: triggerScorer, isPending } = useTriggerScorer();
+  const [isPending, setIsPending] = useState(false);
 
-  let scorerList = Object.entries(scorers || {}).flatMap(([key, scorer]) =>
+  let scorerList = Object.entries(scorers).flatMap(([key, scorer]) =>
     scorer
       ? [
           {
@@ -50,40 +59,26 @@ export function SpanScoring({
     scorerList = scorerList.filter(scorer => scorer.type !== 'agent');
   }
 
-  const isWaiting = isPending || isLoadingScorers;
-
-  const handleStartScoring = () => {
-    if (selectedScorer && traceId) {
-      triggerScorer(
-        { scorerName: selectedScorer, traceId, spanId },
-        {
-          onSuccess: () => {
-            toast.info('Scorer triggered', {
-              description: 'Results will appear once scoring completes.',
-            });
-            onSuccess?.();
-          },
-        },
-      );
+  const handleStartScoring = async () => {
+    if (!selectedScorer || !traceId) return;
+    setIsPending(true);
+    try {
+      await onTriggerScorer({ scorerName: selectedScorer, traceId, spanId });
+    } catch {
+      toast.error('Could not start the scorer. Please try again.');
+      return;
+    } finally {
+      setIsPending(false);
     }
+    toast.info('Scorer triggered', {
+      description: 'Results will appear once scoring completes.',
+    });
+    onSuccess?.();
   };
 
   const selectedScorerDescription = scorerList.find(s => s.id === selectedScorer)?.description || '';
 
-  if (scorers === undefined && !isLoadingScorers) {
-    return (
-      <>
-        <DialogBody>
-          <Notice variant="destructive">Failed to load scorers.</Notice>
-        </DialogBody>
-        <DialogFooter>
-          <DialogCancel>Cancel</DialogCancel>
-        </DialogFooter>
-      </>
-    );
-  }
-
-  if (!isLoadingScorers && scorerList.length === 0) {
+  if (scorerList.length === 0) {
     return (
       <>
         <DialogBody>
@@ -111,18 +106,18 @@ export function SpanScoring({
           onValueChange={setSelectedScorer}
           value={selectedScorer || ''}
           className="w-full"
-          disabled={isWaiting}
+          disabled={isPending}
         />
         {selectedScorerDescription && (
           <TextAndIcon>
-            <InfoIcon /> {selectedScorerDescription}
+            <IconCircleInfo /> {selectedScorerDescription}
           </TextAndIcon>
         )}
       </DialogBody>
       <DialogFooter>
         <DialogCancel disabled={isPending}>Cancel</DialogCancel>
-        <DialogAction disabled={!selectedScorer || isWaiting} onConfirm={handleStartScoring}>
-          {isPending ? 'Starting...' : 'Start scoring'}
+        <DialogAction disabled={!selectedScorer || isPending} onConfirm={handleStartScoring} loading={isPending}>
+          Start scoring
         </DialogAction>
       </DialogFooter>
     </>

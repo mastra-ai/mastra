@@ -13,8 +13,10 @@ export type Event = {
    * seen: a newer execution has taken the run over.
    */
   generation?: number;
+  /** Iteration index for durable agent execution boundary events. */
+  stepIndex?: number;
   /**
-   * Position of this event in its topic's log.
+   * Index of this event in its topic's log.
    *
    * Allocated when the event is appended to the shared cache (see
    * `MastraServerCache.listPushIndexed`), so a subscriber can resume from an
@@ -93,6 +95,8 @@ export interface SubscribeOptions {
    * When not set, behaves as fan-out (all subscribers get every message).
    */
   group?: string;
+  /** Event types exempt from the delivery-attempt cap on grouped Redis/Valkey Streams subscriptions. */
+  uncappedEventTypes?: readonly string[];
   /**
    * Where a newly created subscription should begin reading.
    * Defaults to 'earliest'. Existing consumer groups keep their checkpoint.
@@ -128,7 +132,9 @@ export type EventCallback = (
   /**
    * Renews the delivery's lease/visibility so the broker does not redeliver
    * the event while its handler is still running. Omitted by backends that
-   * cannot extend a delivery.
+   * cannot extend a delivery. Resolves `false` once the broker has handed the
+   * delivery to another consumer, so the handler can stop work that consumer
+   * now does.
    */
-  extend?: () => Promise<void>,
+  extend?: () => Promise<boolean | void>,
 ) => void | Promise<void>;

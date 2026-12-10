@@ -1,4 +1,3 @@
-import { Trash2 } from 'lucide-react';
 import type { Ref } from 'react';
 
 import { AnnotationNumber } from './annotation-number';
@@ -6,6 +5,7 @@ import type { ChatAnnotation } from './chat-annotations';
 import { Button } from '@/ds/components/Button';
 import { Textarea } from '@/ds/components/Textarea';
 import { Txt } from '@/ds/components/Txt';
+import { TrashIcon } from '@/ds/icons/TrashIcon';
 
 export interface AnnotationCommentCardProps {
   annotation: ChatAnnotation;
@@ -25,7 +25,7 @@ export function AnnotationCommentCard({
   onDone,
 }: AnnotationCommentCardProps) {
   return (
-    <div data-slot="annotation-comment-card" className="flex flex-col gap-2.5">
+    <div data-slot="annotation-comment-card" className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <AnnotationNumber>{number}</AnnotationNumber>
         <Txt as="span" variant="label" className="flex-1">
@@ -39,10 +39,10 @@ export function AnnotationCommentCard({
           tooltip={`Remove annotation ${number}`}
           onClick={onRemove}
         >
-          <Trash2 />
+          <TrashIcon />
         </Button>
       </div>
-      <blockquote className="line-clamp-3 border-l-2 border-info-indicator ps-2.5 text-body-sm whitespace-pre-line text-muted-foreground">
+      <blockquote className="line-clamp-3 border-l-2 border-info-indicator ps-2 text-body-sm whitespace-pre-line text-muted-foreground">
         {annotation.text}
       </blockquote>
       <Textarea

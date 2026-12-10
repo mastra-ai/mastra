@@ -4,7 +4,7 @@ import { BorderColors, Colors } from './colors';
 import { FoundationPage, FoundationSection, Specimen, SpecimenGroup } from './foundations-layout';
 
 const meta: Meta = {
-  title: 'Foundations/Surface',
+  title: 'Design System/Foundations/Surface',
   parameters: {
     layout: 'fullscreen',
     docs: {
@@ -46,14 +46,23 @@ const filledDestructiveLadder: { token: FillToken; use: string }[] = [
 ];
 
 const fieldSurfaceTokens = [
+  { token: 'field-on-page', use: 'Field fill on the page' },
   { token: 'field-on-surface', use: 'Field fill inside a raised surface' },
-  { token: 'field-rim', use: 'Field edge on the canvas' },
+  { token: 'field-on-nested', use: 'Field fill on a box inside a card' },
+  { token: 'field-hover', use: 'Tint of a hovered field' },
+  { token: 'field-hover-on-page', use: 'Hover tint on the page' },
+  { token: 'field-hover-on-surface', use: 'Hover tint inside a card, overlay or dialog' },
+  { token: 'field-open', use: 'Tint of a field with its menu open' },
+  { token: 'field-open-on-page', use: 'Open tint on the page' },
+  { token: 'field-open-on-surface', use: 'Open tint inside a card, overlay or dialog' },
+  { token: 'field-rim', use: 'Field edge' },
   { token: 'field-rim-focus', use: 'Focused field edge' },
-  { token: 'field-rim-on-surface', use: 'Field edge inside a raised surface' },
+  { token: 'control-rim', use: 'Edge of a control made of segments' },
 ];
 
 const boundaryLadder: { token: BoundaryToken; use: string }[] = [
   { token: 'border', use: 'Rim of a filled control, divider' },
+  { token: 'separator', use: 'Line between rows of the same kind' },
   { token: 'border-strong', use: 'Edge of a transparent control at rest' },
   { token: 'border-hover', use: 'Hover on either of those' },
   { token: 'border-focus', use: 'Focus, at 3:1 against its fill' },
@@ -65,8 +74,8 @@ const overlayWashes: { token: FillToken; use: string }[] = [
 ];
 
 const tintValues = [
-  { theme: 'Dark', value: '100%', use: 'Light catching a dark surface' },
-  { theme: 'Light', value: '20.5%', use: 'Shade landing on a light one' },
+  { theme: 'Dark', value: '97.02%', use: 'Light catching a dark surface' },
+  { theme: 'Light', value: '22.64%', use: 'Shade landing on a light one' },
 ];
 
 const FillLadderRow = ({ onSidebar = false }: { onSidebar?: boolean }) => (
@@ -84,9 +93,9 @@ const FilledLadderRow = ({ ladder }: { ladder: { token: FillToken; use: string }
     {ladder.map(rung => (
       <Specimen key={rung.token} name={`--${rung.token}`} note={rung.use}>
         <div className="relative h-16 overflow-hidden rounded-md">
-          <Txt variant="body-sm" className="absolute inset-0 flex items-center justify-center">
-            Behind
-          </Txt>
+          <div className="absolute inset-0 flex items-center justify-center">
+            <Txt variant="body-sm">Behind</Txt>
+          </div>
           <div
             role="img"
             aria-label={`${rung.token} fill`}
@@ -126,7 +135,7 @@ export const SurfaceFoundations: Story = {
       title="Surface foundations"
       description="A fill is the body of anything raised above its parent surface; a boundary is its 1px edge. Those rungs are alphas, so the same rung holds on any surface — read both ladders twice below, once on the canvas and once on the sidebar. The opaque ladder is the exception, and is shown once: a control that carries its own colour must read the same everywhere by covering what is under it."
       aside={
-        <Txt variant="meta" font="mono" tone="muted" className="uppercase">
+        <Txt variant="eyebrow" font="mono" tone="muted">
           Mode / {context.globals.theme === 'light' ? 'Light' : 'Dark'}
         </Txt>
       }
@@ -182,11 +191,9 @@ export const SurfaceFoundations: Story = {
             <Specimen key={token} name={`--${token}`} note={use}>
               <div
                 role="img"
-                aria-label={`--${token} ${token === 'field-on-surface' ? 'fill' : 'edge'}`}
-                className={token === 'field-on-surface' ? 'h-16 rounded-md' : 'h-16 rounded-md border'}
-                style={
-                  token === 'field-on-surface' ? { background: `var(--${token})` } : { borderColor: `var(--${token})` }
-                }
+                aria-label={`--${token} ${token.includes('rim') ? 'edge' : 'fill'}`}
+                className={token.includes('rim') ? 'h-16 rounded-md border' : 'h-16 rounded-md'}
+                style={token.includes('rim') ? { borderColor: `var(--${token})` } : { background: `var(--${token})` }}
               />
             </Specimen>
           ))}
@@ -231,15 +238,16 @@ export const SurfaceFoundations: Story = {
           </SpecimenGroup>
           <SpecimenGroup label="In a menu">
             <div className="flex flex-col rounded-xl bg-popover p-1 shadow-overlay">
-              <Txt variant="body-sm" className="rounded-md px-3 py-1.5">
-                Rest
-              </Txt>
-              <Txt variant="body-sm" className="rounded-md bg-surface-overlay-soft px-3 py-1.5">
-                Hovered
-              </Txt>
-              <Txt variant="body-sm" className="rounded-md bg-surface-overlay-strong px-3 py-1.5">
-                Selected
-              </Txt>
+              {/* Specimen rows: each paints its wash token, the point of this group. */}
+              <div className="rounded-md px-3 py-1.5">
+                <Txt variant="body-sm">Rest</Txt>
+              </div>
+              <div className="rounded-md bg-surface-overlay-soft px-3 py-1.5">
+                <Txt variant="body-sm">Hovered</Txt>
+              </div>
+              <div className="rounded-md bg-surface-overlay-strong px-3 py-1.5">
+                <Txt variant="body-sm">Selected</Txt>
+              </div>
             </div>
           </SpecimenGroup>
         </div>
@@ -295,13 +303,16 @@ export const SurfaceFoundations: Story = {
         description="The shared edge for app frames, cards and panels. border-surface-rim and shadow-rim use the same token. Raised and overlay recipes compose it with other effects."
       >
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Specimen name="--overlay-rim" note="Edge of a menu, popover or dialog">
+            <div role="img" aria-label="overlay-rim edge" className="h-20 rounded-md border border-(--overlay-rim)" />
+          </Specimen>
           <Specimen name="--surface-rim" note="border-surface-rim — isolated 1px edge">
             <div role="img" aria-label="surface-rim edge" className="h-20 rounded-md border border-surface-rim" />
           </Specimen>
           <Specimen name="Inset rim only" note="shadow-rim — same color, inside the box">
             <div role="img" aria-label="surface-rim inset edge" className="h-20 rounded-md shadow-rim" />
           </Specimen>
-          <Specimen name="Raised composition" note="Card fill + lip + rim + drops">
+          <Specimen name="Raised composition" note="Card fill + rim + drops">
             <div className="h-20 rounded-md bg-card shadow-raised" />
           </Specimen>
           <Specimen name="Focused rim comparison" note="Raised composition with --border-focus replacing its rim">

@@ -8,24 +8,38 @@ import type {
   MetricEvent,
   ScoreEvent,
   FeedbackEvent,
+  FeedbackReplacementEvent,
+  FeedbackReviewStatusEvent,
 } from '@mastra/core/observability';
 import { fetchWithRetry } from '@mastra/core/utils';
 import { AuthFailureCooldown, fetchWithAuthFailureHandling, isAuthFailureError } from './auth-failure-cooldown';
 import { BaseExporter } from './base';
 import type { BaseExporterConfig } from './base';
+import { KeyedQueue } from './keyed-queue';
 import { PlatformByteBatcher, resolveByteBatchingConfig } from './platform-byte-batcher';
 import type { PlatformByteBatchingConfig, PlatformByteBatchingStats } from './platform-byte-batcher';
+import { publishResolvedRecord } from './platform-resolved-record';
 import { withSpanPreviews } from './span-previews';
 export type { PlatformByteBatchingConfig, PlatformByteBatchingStats } from './platform-byte-batcher';
 
 export interface MastraPlatformExporterConfig extends BaseExporterConfig {
   maxBatchSize?: number; // Default: 1000 spans
   maxBatchWaitMs?: number; // Default: 5000ms
-  maxRetries?: number; // Default: 3
+  maxRetries?: number; // Collector batch retries. Default: 3
   /** Opt into UTF-8 JSON byte flush thresholds and upload concurrency control. */
   byteBatching?: PlatformByteBatchingConfig;
 
-  accessToken?: string; // Mastra Observability access token (from env or config)
+  /**
+   * Mastra Observability access token.
+   *
+   * A string is read once at construction, falling back to
+   * `MASTRA_PLATFORM_ACCESS_TOKEN` / `MASTRA_CLOUD_ACCESS_TOKEN` when omitted and
+   * `resolveFromEnv` is true. A getter is called before every request, including
+   * each retry, and is not cached by the exporter — the caller owns caching and
+   * expiry. A getter that throws or returns an empty string drops that upload
+   * and does not disable the exporter.
+   */
+  accessToken?: string | (() => string | Promise<string>);
   projectId?: string; // Project ID for project-scoped collector routes
   /**
    * When false, `accessToken`, `projectId` and the traces endpoint are taken
@@ -258,6 +272,13 @@ type MastraPlatformSpanRecord = AnyExportedSpan & {
 type MastraPlatformLogRecord = LogEvent['log'];
 type MastraPlatformMetricRecord = MetricEvent['metric'];
 type MastraPlatformScoreRecord = ScoreEvent['score'];
+class AccessTokenUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super('MastraPlatformExporter access token unavailable', { cause });
+    this.name = 'AccessTokenUnavailableError';
+  }
+}
+
 type MastraPlatformFeedbackRecord = FeedbackEvent['feedback'];
 
 type ResolvedPlatformConfig = {
@@ -266,7 +287,7 @@ type ResolvedPlatformConfig = {
   maxBatchSize: number;
   maxBatchWaitMs: number;
   maxRetries: number;
-  accessToken: string;
+  projectId?: string;
   tracesEndpoint: string;
   logsEndpoint: string;
   metricsEndpoint: string;
@@ -282,12 +303,16 @@ export class MastraPlatformExporter extends BaseExporter {
   private buffer: MastraPlatformBuffer;
   private flushTimer: NodeJS.Timeout | null = null;
   private inFlightFlushes = new Set<Promise<void>>();
+  private pendingRecords = new Set<Promise<void>>();
+  private readonly feedbackUpdates = new KeyedQueue();
   private quotaPaused = false;
   private quotaProbeTimer: NodeJS.Timeout | null = null;
   private quotaProbeIntervalSeconds = DEFAULT_QUOTA_PROBE_INTERVAL_SECONDS;
   private shuttingDown = false;
   private byteBatcher?: PlatformByteBatcher<PlatformSignal>;
   private byteUploadTimeoutMs?: number;
+  /** Static token, or a getter invoked before every request. Not cached. */
+  #accessToken: string | (() => string | Promise<string>) = '';
 
   constructor(config: MastraPlatformExporterConfig = {}) {
     super(config);
@@ -297,9 +322,18 @@ export class MastraPlatformExporter extends BaseExporter {
     }
 
     const resolveFromEnv = config.resolveFromEnv ?? true;
+    const configuredToken = config.accessToken;
+    // A getter means the host will supply a token per request. Do not fall back
+    // to the environment, and do not disable the exporter when no string is set.
+    const tokenGetter = typeof configuredToken === 'function' ? configuredToken : undefined;
     const accessToken =
-      config.accessToken ||
-      (resolveFromEnv ? process.env.MASTRA_PLATFORM_ACCESS_TOKEN || process.env.MASTRA_CLOUD_ACCESS_TOKEN : undefined);
+      typeof configuredToken === 'function'
+        ? undefined
+        : configuredToken ||
+          (resolveFromEnv
+            ? process.env.MASTRA_PLATFORM_ACCESS_TOKEN || process.env.MASTRA_CLOUD_ACCESS_TOKEN
+            : undefined);
+    this.#accessToken = tokenGetter ?? accessToken ?? '';
     // Treat an empty MASTRA_PROJECT_ID as unset so deployments that always
     // export the variable (e.g. CI templates) don't have to special-case it.
     const envProjectId =
@@ -309,7 +343,7 @@ export class MastraPlatformExporter extends BaseExporter {
       throw createInvalidProjectIdError(rawProjectId);
     }
     const projectId = rawProjectId;
-    if (!accessToken) {
+    if (!tokenGetter && !accessToken) {
       this.setDisabled('MASTRA_PLATFORM_ACCESS_TOKEN environment variable not set.', 'debug');
     }
 
@@ -352,7 +386,7 @@ export class MastraPlatformExporter extends BaseExporter {
       maxBatchSize: config.maxBatchSize ?? 1000,
       maxBatchWaitMs: config.maxBatchWaitMs ?? 5000,
       maxRetries: config.maxRetries ?? 3,
-      accessToken: accessToken || '',
+      projectId,
       tracesEndpoint,
       logsEndpoint: resolveConfiguredSignalEndpoint('logs', config.logsEndpoint),
       metricsEndpoint: resolveConfiguredSignalEndpoint('metrics', config.metricsEndpoint),
@@ -429,7 +463,12 @@ export class MastraPlatformExporter extends BaseExporter {
   }
 
   async onScoreEvent(event: ScoreEvent): Promise<void> {
-    if (this.isDisabled) {
+    if (this.isDisabled || this.shuttingDown) {
+      return;
+    }
+
+    if (event.score.correlationContext == null) {
+      this.enqueueResolvedRecord('score', event.score);
       return;
     }
 
@@ -442,7 +481,12 @@ export class MastraPlatformExporter extends BaseExporter {
   }
 
   async onFeedbackEvent(event: FeedbackEvent): Promise<void> {
-    if (this.isDisabled) {
+    if (this.isDisabled || this.shuttingDown) {
+      return;
+    }
+
+    if (event.feedback.correlationContext == null) {
+      this.enqueueResolvedRecord('feedback', event.feedback);
       return;
     }
 
@@ -452,6 +496,90 @@ export class MastraPlatformExporter extends BaseExporter {
 
     this.addFeedbackToBuffer(event);
     await this.handleBufferedEvent();
+  }
+
+  onFeedbackReplacementEvent(event: FeedbackReplacementEvent): void {
+    if (this.isDisabled || this.shuttingDown) return;
+    if (!event.feedback.feedbackId?.trim()) {
+      this.logger.warn('Dropping feedback replacement: feedbackId is required');
+      return;
+    }
+    this.enqueueResolvedRecord('feedback', event.feedback, event.feedback.feedbackId);
+  }
+
+  onFeedbackReviewStatusEvent(event: FeedbackReviewStatusEvent): void {
+    if (this.isDisabled || this.shuttingDown) return;
+    const { feedbackId, reviewStatus } = event.feedback;
+    if (!feedbackId?.trim() || !['needs-review', 'reviewed'].includes(reviewStatus)) {
+      this.logger.warn('Dropping feedback review update: feedbackId and reviewStatus are required');
+      return;
+    }
+    const url = new URL(
+      `/api/observability/feedback/${encodeURIComponent(feedbackId)}/review-status`,
+      this.platformConfig.feedbackEndpoint,
+    );
+    this.enqueueInteractiveWrite('feedback', url, JSON.stringify({ reviewStatus }), 'PATCH', feedbackId);
+  }
+
+  private enqueueResolvedRecord(
+    kind: 'score' | 'feedback',
+    record: MastraPlatformScoreRecord | MastraPlatformFeedbackRecord,
+    replacementId?: string,
+  ): void {
+    if (!record.traceId?.trim()) {
+      this.logger.warn(`Dropping ${kind}: context resolution requires traceId`);
+      return;
+    }
+
+    let body: string;
+    try {
+      // Snapshot once: caller mutations and retries must not change identity or timestamp.
+      body = JSON.stringify({ [kind]: record });
+    } catch (error) {
+      this.logger.warn(`Dropping unserializable ${kind}`, { error });
+      return;
+    }
+    const collectorEndpoint =
+      kind === 'score' ? this.platformConfig.scoresEndpoint : this.platformConfig.feedbackEndpoint;
+    const url = new URL(`/api/observability/${kind === 'score' ? 'scores' : 'feedback'}`, collectorEndpoint);
+    if (replacementId !== undefined) url.pathname += `/${encodeURIComponent(replacementId)}`;
+    this.enqueueInteractiveWrite(kind, url, body, replacementId !== undefined ? 'PUT' : 'POST', replacementId);
+  }
+
+  private enqueueInteractiveWrite(
+    kind: 'score' | 'feedback',
+    url: URL,
+    body: string,
+    method: 'POST' | 'PUT' | 'PATCH',
+    feedbackId?: string,
+  ): void {
+    const collectorEndpoint =
+      kind === 'score' ? this.platformConfig.scoresEndpoint : this.platformConfig.feedbackEndpoint;
+    // Full endpoint overrides take precedence over projectId for collector batches too.
+    const projectId =
+      new URL(collectorEndpoint).pathname.match(/\/projects\/([^/]+)\/ai\//)?.[1] ?? this.platformConfig.projectId;
+
+    // Send buffered traces promptly, without making this request wait for collector
+    // uploads or recursively waiting for itself through public flush().
+    void this.flushBatches().catch(error => this.logger.warn('Failed to flush buffered telemetry', { error }));
+    const send = () =>
+      publishResolvedRecord(
+        url,
+        body,
+        async () => ({
+          Authorization: `Bearer ${await this.#token()}`,
+          'Content-Type': 'application/json',
+          ...(projectId ? { 'X-Mastra-Project-Id': projectId } : {}),
+        }),
+        method,
+      );
+    // PUT and PATCH have different paths but update the same feedback. Keep their
+    // retries ahead of later edits for that ID; unrelated records remain independent.
+    const delivery = feedbackId !== undefined ? this.feedbackUpdates.enqueue(feedbackId, send) : send();
+    const pending = delivery
+      .catch(error => this.logger.warn(`Dropping ${kind} after Platform delivery failed`, { error }))
+      .finally(() => this.pendingRecords.delete(pending));
+    this.pendingRecords.add(pending);
   }
 
   private addToBuffer(event: TracingEvent): void {
@@ -682,12 +810,34 @@ export class MastraPlatformExporter extends BaseExporter {
   /**
    * Uploads a signal batch to the configured Mastra Observability API using fetchWithRetry.
    */
-  private buildPublishHeaders(): Record<string, string> {
+  private async buildPublishHeaders(): Promise<Record<string, string>> {
+    const token = await this.#token();
     return {
-      Authorization: `Bearer ${this.platformConfig.accessToken}`,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
       [OBSERVABILITY_CAPABILITIES_HEADER]: QUOTA_PAUSE_CAPABILITY,
     };
+  }
+
+  /**
+   * Resolves the configured token. A getter is invoked on every call and its
+   * result is not stored. An empty result or a throw becomes
+   * {@link AccessTokenUnavailableError} so the upload is dropped without
+   * disabling the exporter.
+   */
+  async #token(): Promise<string> {
+    try {
+      const value = typeof this.#accessToken === 'function' ? await this.#accessToken() : this.#accessToken;
+      if (typeof value !== 'string' || value.length === 0) {
+        throw new Error('MastraPlatformExporter accessToken getter returned an empty token');
+      }
+      return value;
+    } catch (error) {
+      if (error instanceof AccessTokenUnavailableError) {
+        throw error;
+      }
+      throw new AccessTokenUnavailableError(error);
+    }
   }
 
   private buildPublishBody<T>(signal: PlatformSignal, records: T[]): string {
@@ -709,7 +859,7 @@ export class MastraPlatformExporter extends BaseExporter {
 
     const options: RequestInit = {
       method: 'POST',
-      headers: this.buildPublishHeaders(),
+      headers: await this.buildPublishHeaders(),
       body,
       ...(this.byteUploadTimeoutMs ? { signal: AbortSignal.timeout(this.byteUploadTimeoutMs) } : {}),
     };
@@ -818,7 +968,7 @@ export class MastraPlatformExporter extends BaseExporter {
         this.platformConfig.tracesEndpoint,
         {
           method: 'POST',
-          headers: this.buildPublishHeaders(),
+          headers: await this.buildPublishHeaders(),
           body: this.buildPublishBody('traces', []),
         },
         1,
@@ -846,8 +996,10 @@ export class MastraPlatformExporter extends BaseExporter {
       }
 
       this.quotaProbeIntervalSeconds = parseQuotaRetryAfterSeconds(response);
-    } catch {
-      if (quotaResponse) {
+    } catch (error) {
+      if (error instanceof AccessTokenUnavailableError) {
+        this.logger.warn('Skipping quota probe: access token unavailable', { error });
+      } else if (quotaResponse) {
         // Still exhausted (402); honor the collector's updated probe hint.
         this.quotaProbeIntervalSeconds = parseQuotaRetryAfterSeconds(quotaResponse);
       }
@@ -869,6 +1021,14 @@ export class MastraPlatformExporter extends BaseExporter {
       await this.uploadBody(signal, body);
       this.authFailureCooldown.reset();
     } catch (error) {
+      if (error instanceof AccessTokenUnavailableError) {
+        this.logger.warn('Dropping byte batch: access token unavailable', {
+          signal,
+          droppedBatchSize: count,
+          error,
+        });
+        return;
+      }
       if (isAuthFailureError(error)) {
         this.authFailureCooldown.recordFailure({
           status: error.status,
@@ -898,6 +1058,15 @@ export class MastraPlatformExporter extends BaseExporter {
       await this.batchUpload(signal, records);
       return { signal, succeeded: true };
     } catch (error) {
+      if (error instanceof AccessTokenUnavailableError) {
+        this.logger.warn('Dropping batch: access token unavailable', {
+          signal,
+          droppedBatchSize: records.length,
+          error,
+        });
+        return { signal, succeeded: false };
+      }
+
       if (isAuthFailureError(error)) {
         return { signal, succeeded: false, authFailureStatus: error.status };
       }
@@ -937,6 +1106,19 @@ export class MastraPlatformExporter extends BaseExporter {
    * are exported before the runtime instance is terminated.
    */
   async flush(): Promise<void> {
+    if (this.isDisabled) return;
+    do {
+      await this.flushBatches();
+      await Promise.allSettled([...this.pendingRecords]);
+    } while (
+      this.pendingRecords.size > 0 ||
+      this.buffer.totalSize > 0 ||
+      this.inFlightFlushes.size > 0 ||
+      (this.byteBatcher?.getStats().pendingBytes ?? 0) > 0
+    );
+  }
+
+  private async flushBatches(): Promise<void> {
     if (this.isDisabled) {
       return;
     }

@@ -2,9 +2,14 @@ import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { Context, MiddlewareHandler } from 'hono';
 
+import { factoryAccess } from '../access.js';
+import { READ_ONLY_REFUSAL, factoryAccessSubject, getFactoryAuthUser } from '../auth.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
+import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
+import { FACTORY_SESSION_NOTIFICATION_SOURCE } from '../tools/deliver.js';
+import { UUID_PATTERN } from './contracts.js';
 import type { RouteAuth } from './route.js';
 
 /**
@@ -28,12 +33,20 @@ export function canViewSourceControlSession(
   return session.visibility !== 'private' || session.userId === viewer.userId;
 }
 
-/** A teammate steers a shared session; only its owner changes the model and thinking level its turns run on. */
-export function canSwitchSessionModel(
-  session: Pick<SourceControlSession, 'userId'>,
+/**
+ * A teammate steers a shared session; only its owner changes the model and thinking level its turns run on.
+ * A session the Factory owns has no person to ask, so an org admin, who already sets the Factory's
+ * default model, changes it instead. The choice stays on that session's thread.
+ */
+export async function canSwitchSessionModel(
+  c: Context,
+  auth: Pick<RouteAuth, 'isOrganizationAdmin'>,
+  session: Pick<SourceControlSession, 'orgId' | 'userId'>,
   viewer: { userId: string },
-): boolean {
-  return session.userId === viewer.userId;
+): Promise<boolean> {
+  if (session.userId === viewer.userId) return true;
+  if (!isFactoryPrincipalId(session.userId)) return false;
+  return auth.isOrganizationAdmin(c, session.orgId);
 }
 
 /** The controller reads the guard needs to find which resource a session runs on. */
@@ -44,7 +57,9 @@ export interface SessionResourceLookup {
 
 type Viewer = { orgId?: string; userId: string };
 
-const SESSION_PATH = /\/agent-controller\/[^/]+\/sessions\/([^/]+)/;
+const FACTORY_PROJECT_ID = new RegExp(UUID_PATTERN);
+
+export const SESSION_PATH = /\/agent-controller\/[^/]+\/sessions\/([^/]+)/;
 const CREATE_SESSION_PATH = /\/agent-controller\/[^/]+\/sessions\/?$/;
 const SET_RESOURCE_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/resource\/?$/;
 const OM_CONFIG_PATH = /^\/web\/config\/om(\/|$)/;
@@ -52,6 +67,8 @@ const MEMORY_PATH = /^\/api\/memory(\/|$)/;
 const ACTIVE_RUNS_PATH = /\/agent-controller\/[^/]+\/active-runs\/?$/;
 const SWITCH_MODEL_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/model\/?$/;
 const SET_STATE_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/state\/?$/;
+const SESSION_MODEL_PATH = /^\/web\/config\/session-model\/?$/;
+const SESSION_NOTIFICATIONS_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/notifications\/?$/;
 
 /** A form field as the server adapter reads it: JSON when it parses, else the raw text. */
 function parseFormField(value: string): unknown {
@@ -88,6 +105,7 @@ async function bodyField(c: Context, field: string): Promise<string | undefined>
 async function switchesModel(c: Context): Promise<boolean> {
   const { method, path } = c.req;
   if (method === 'POST' && SWITCH_MODEL_PATH.test(path)) return true;
+  if (method === 'PUT' && SESSION_MODEL_PATH.test(path)) return true;
   if (method !== 'PUT' || !SET_STATE_PATH.test(path)) return false;
   const state = await bodyValue(c, 'state');
   return typeof state === 'object' && state !== null && 'thinkingLevel' in state;
@@ -120,7 +138,7 @@ async function addressed(c: Context): Promise<{ sessionIds: string[]; resourceId
     const target = method === 'POST' && SET_RESOURCE_PATH.test(path) ? await bodyField(c, 'newResourceId') : undefined;
     return { sessionIds: [sessionId], resourceIds: target ? [target] : [] };
   }
-  if (method === 'POST' && CREATE_SESSION_PATH.test(path)) {
+  if ((method === 'POST' && CREATE_SESSION_PATH.test(path)) || (method === 'PUT' && SESSION_MODEL_PATH.test(path))) {
     // Get-or-create: without a `sessionId` the session is addressed by its resourceId.
     const [sessionId, resourceId] = await Promise.all([bodyField(c, 'sessionId'), bodyField(c, 'resourceId')]);
     const id = sessionId ?? resourceId;
@@ -154,7 +172,8 @@ async function addressed(c: Context): Promise<{ sessionIds: string[]; resourceId
  * the authorized resource, or the caller's own user id when none is named. The
  * controller-wide active-runs list drops runs on unreachable resources.
  * Denials answer 404 so ids do not leak existence. A teammate who can see a
- * session but tries to change its model or thinking level gets 403. With auth
+ * session but tries to change its model or thinking level gets 403, unless the
+ * Factory owns it and they are an org admin. With auth
  * disabled there is no tenant to protect and everything passes through.
  */
 export function createSessionAccessGuard({
@@ -173,7 +192,8 @@ export function createSessionAccessGuard({
     if (resourceId === viewer.userId) return true;
     const session = await sessions.getBySessionId(resourceId);
     if (session) return canViewSourceControlSession(session, viewer);
-    if (!viewer.orgId) return false;
+    // What is left is a Factory id or another person's user id, and only a Factory id is a uuid.
+    if (!viewer.orgId || !FACTORY_PROJECT_ID.test(resourceId)) return false;
     return (await projects.get({ orgId: viewer.orgId, id: resourceId })) !== null;
   };
 
@@ -197,6 +217,12 @@ export function createSessionAccessGuard({
   return async (c, next) => {
     if (!auth.enabled()) return next();
     const ctx = c as unknown as Context;
+    // A read-scoped key only reads: it watches a session through the session's
+    // GET routes, which resume one without starting a conversation. Opening one
+    // can start a session, a thread, or switch the shared session's thread.
+    if (ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && isReadScopedKey(ctx)) {
+      return c.json(READ_ONLY_REFUSAL, 403);
+    }
     const target = await addressed(ctx);
     if (!target) return c.json({ error: 'The query and body must name the same session' }, 400);
     const isMemory = MEMORY_PATH.test(ctx.req.path);
@@ -215,8 +241,11 @@ export function createSessionAccessGuard({
     if (await switchesModel(ctx)) {
       for (const sessionId of target.sessionIds) {
         const session = await sessions.getBySessionId(sessionId);
-        if (session && !canSwitchSessionModel(session, viewer)) {
-          return c.json({ error: 'Only the session’s owner can change its model' }, 403);
+        if (session && !(await canSwitchSessionModel(ctx, auth, session, viewer))) {
+          const error = isFactoryPrincipalId(session.userId)
+            ? 'Only an organization admin can change the model of a session the Factory owns'
+            : 'Only the session’s owner can change its model';
+          return c.json({ error }, 403);
         }
       }
     }
@@ -234,6 +263,34 @@ export function createSessionAccessGuard({
   };
 }
 
+/** A Platform API key whose scope lets it read the Factory but not change it. */
+function isReadScopedKey(c: Context): boolean {
+  const user = getFactoryAuthUser(c);
+  if (!user?.apiKeyPermissions) return false;
+  return factoryAccess(factoryAccessSubject(user)) === 'read';
+}
+
+/**
+ * Keeps `factory-session` notifications to Factory's messaging tools. The rate
+ * check and the reply tool trust the sender attributes and rate slots on those
+ * records, and the agent controller's notifications route would otherwise let
+ * anyone who can reach a session write them with any values. That route takes
+ * `source` as sent, without trimming or case folding, and the stores match it
+ * exactly, so an exact comparison refuses every record the rate check would
+ * read. Installed with and without auth: the source is reserved either way.
+ */
+export function createReservedNotificationSourceGuard(): MiddlewareHandler {
+  return async (c, next) => {
+    const ctx = c as unknown as Context;
+    if (ctx.req.method !== 'POST' || !SESSION_NOTIFICATIONS_PATH.test(ctx.req.path)) return next();
+    if ((await bodyValue(ctx, 'source')) !== FACTORY_SESSION_NOTIFICATION_SOURCE) return next();
+    return c.json(
+      { error: `Only Factory's messaging tools can send ${FACTORY_SESSION_NOTIFICATION_SOURCE} notifications` },
+      403,
+    );
+  };
+}
+
 /** Drops runs on resources the caller cannot reach from the controller-wide active-runs list. */
 async function filterActiveRuns(c: Context, canReach: (resourceId: string) => Promise<boolean>): Promise<void> {
   if (!c.res.ok) return;
@@ -245,8 +302,20 @@ async function filterActiveRuns(c: Context, canReach: (resourceId: string) => Pr
   const resourceIds = [
     ...new Set(body.runs.flatMap(run => (typeof run.resourceId === 'string' ? [run.resourceId] : []))),
   ];
-  const reachable = new Map(await Promise.all(resourceIds.map(async id => [id, await canReach(id)] as const)));
-  const runs = body.runs.filter(run => typeof run.resourceId !== 'string' || reachable.get(run.resourceId));
+  // A resource whose check fails is treated as unreachable, so one run cannot fail the whole list.
+  const checks = await Promise.allSettled(resourceIds.map(id => canReach(id)));
+  checks.forEach((check, index) => {
+    if (check.status === 'rejected') {
+      console.warn('[Factory Sessions] Could not check access to an active run resource; hiding its runs', {
+        resourceId: resourceIds[index],
+        error: check.reason,
+      });
+    }
+  });
+  const reachable = new Set(
+    resourceIds.filter((_, index) => checks[index]!.status === 'fulfilled' && checks[index]!.value),
+  );
+  const runs = body.runs.filter(run => typeof run.resourceId !== 'string' || reachable.has(run.resourceId));
   if (runs.length === body.runs.length) return;
   const headers = new Headers(c.res.headers);
   headers.delete('content-length');

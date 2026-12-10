@@ -34,8 +34,9 @@ import type {
 } from '@mastra/core/observability';
 import { getNestedValue, setNestedValue } from '@mastra/core/utils';
 import { ObservabilityBus } from '../bus';
-import type { ObservabilityInstanceConfig } from '../config';
-import { SamplingStrategyType } from '../config';
+import type { ObservabilityHandler } from '../bus/route-event';
+import type { ObservabilityInstanceConfig, ResolvedObservabilityInstanceConfig } from '../config';
+import { SamplingStrategyType, resolveSamplingStrategy } from '../config';
 import { LoggerContextImpl } from '../context/logger';
 import { MetricsContextImpl } from '../context/metrics';
 import { resolveExportedSpanId } from '../ids';
@@ -45,7 +46,16 @@ import { resolveModelId } from '../model-id';
 import { BaseSpan, NoOpSpan } from '../spans';
 import { isPlainRecord, mergeMetadata, stripUndefined } from '../spans/metadata';
 import { addUsageStats } from '../usage';
-import { isMastraBuiltInStorageExporter, isMastraPlatformDeployment } from './platform-policy';
+import { isMastraDeprecatedStorageExporter, shouldSkipStorageExporterOnPlatform } from './platform-policy';
+
+/** What the token and cost metrics of a MODEL_GENERATION span need, kept for spans that are not exported. */
+type GenerationUsage = {
+  usage: UsageStats;
+  provider?: string;
+  model?: string;
+  usageIncomplete?: boolean;
+  serviceTier?: string;
+};
 
 function hasMetadataKey(metadata: unknown, key: string): boolean {
   if (!metadata || typeof metadata !== 'object') {
@@ -85,7 +95,7 @@ function injectEnvironmentMetadata(
  * Abstract base class for all Observability implementations in Mastra.
  */
 export abstract class BaseObservabilityInstance extends MastraBase implements ObservabilityInstance {
-  protected config: ObservabilityInstanceConfig;
+  protected config: ResolvedObservabilityInstanceConfig;
 
   /**
    * Unified event bus for all observability signals.
@@ -105,6 +115,10 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    */
   #mastraEnvironment?: string;
 
+  // Construction happens before Mastra installs the application logger.
+  #pendingStorageExporterWarnings = new Set<ObservabilityExporter>();
+  #hasApplicationLogger = false;
+
   /**
    * For excluded MODEL_GENERATION spans whose constructor clears `attributes`,
    * we stash the lightweight provider/model from creation options so
@@ -116,16 +130,17 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     super({ component: RegisteredLogger.OBSERVABILITY, name: config.serviceName });
 
     const exporters = config.exporters ?? [];
-    const effectiveExporters = isMastraPlatformDeployment()
-      ? exporters.filter(exporter => !isMastraBuiltInStorageExporter(exporter))
-      : exporters;
+    const effectiveExporters = exporters.filter(
+      exporter => !shouldSkipStorageExporterOnPlatform(exporter, config.retainStorageExporterOnPlatform),
+    );
 
     // Apply defaults for optional fields
     this.config = {
       serviceName: config.serviceName,
       name: config.name,
-      sampling: config.sampling ?? { type: SamplingStrategyType.ALWAYS },
+      sampling: config.sampling ? resolveSamplingStrategy(config.sampling) : { type: SamplingStrategyType.ALWAYS },
       exporters: effectiveExporters,
+      retainStorageExporterOnPlatform: config.retainStorageExporterOnPlatform ?? false,
       spanOutputProcessors: config.spanOutputProcessors ?? [],
       bridge: config.bridge ?? undefined,
       includeInternalSpans: config.includeInternalSpans ?? false,
@@ -135,6 +150,12 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       serializationOptions: config.serializationOptions,
       logging: config.logging,
     };
+
+    for (const exporter of exporters) {
+      if (!effectiveExporters.includes(exporter)) {
+        this.warnStorageExporterSkipped(exporter);
+      }
+    }
 
     // Initialize cardinality filter for metrics (uses user config or defaults)
     this.cardinalityFilter = new CardinalityFilter(config.cardinality);
@@ -165,6 +186,11 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    */
   __setLogger(logger: IMastraLogger) {
     super.__setLogger(logger);
+    this.#hasApplicationLogger = true;
+    for (const exporter of this.#pendingStorageExporterWarnings) {
+      this.warnStorageExporterSkipped(exporter);
+    }
+    this.#pendingStorageExporterWarnings.clear();
 
     // Propagate logger to all exporters that support it
     this.exporters.forEach(exporter => {
@@ -369,6 +395,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       entityType: cached.entityType,
       entityId: cached.entityId,
       entityName: cached.entityName,
+      tags: cached.tags,
       tracingPolicy: cached.isInternal ? { internal: InternalSpans.ALL } : undefined,
       traceState: this.rebuildTraceState(cached),
     });
@@ -376,6 +403,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     // The rebuilt span has no live parent, so restore the lineage computed before export
     if (span instanceof BaseSpan) {
       span.restoreEntityLineage(cached);
+      span.restoreErrorCount(cached);
+      span.requestContext = cached.requestContext;
     }
 
     // Rebuilding an existing completed segment must not reopen its outcome.
@@ -428,7 +457,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   /**
    * Get current configuration
    */
-  getConfig(): Readonly<ObservabilityInstanceConfig> {
+  getConfig(): Readonly<ResolvedObservabilityInstanceConfig> {
     return { ...this.config };
   }
 
@@ -459,17 +488,30 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     return [...this.exporters];
   }
 
+  private warnStorageExporterSkipped(exporter: ObservabilityExporter): void {
+    if (!this.#hasApplicationLogger) {
+      this.#pendingStorageExporterWarnings.add(exporter);
+      return;
+    }
+    this.logger.warn(
+      isMastraDeprecatedStorageExporter(exporter)
+        ? 'Deprecated DefaultExporter skipped on Mastra Platform. Use MastraStorageExporter with retainStorageExporterOnPlatform: true for remote storage export.'
+        : 'Storage exporter skipped on Mastra Platform. Set retainStorageExporterOnPlatform: true on this observability config to allow remote storage export.',
+      {
+        exporterName: exporter.name,
+        serviceName: this.config.serviceName,
+        instanceName: this.config.name,
+      },
+    );
+  }
+
   /**
    * Register an additional exporter at runtime.
    * Adds to both the bus (for event routing) and the config (for getExporters).
    */
   registerExporter(exporter: ObservabilityExporter): void {
-    if (isMastraPlatformDeployment() && isMastraBuiltInStorageExporter(exporter)) {
-      this.logger.warn('Storage exporter registration skipped on Mastra Platform', {
-        exporterName: exporter.name,
-        serviceName: this.config.serviceName,
-        instanceName: this.config.name,
-      });
+    if (shouldSkipStorageExporterOnPlatform(exporter, this.config.retainStorageExporterOnPlatform)) {
+      this.warnStorageExporterSkipped(exporter);
       return;
     }
 
@@ -542,7 +584,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     }
 
     const correlationContext = span?.getCorrelationContext?.() ?? this.buildFallbackCorrelationContext();
-    const metadata: Record<string, unknown> | undefined = span?.metadata ? structuredClone(span.metadata) : undefined;
+    // Pass metadata through untouched: LoggerContextImpl snapshots it in its
+    // constructor, so cloning here would deep-copy span metadata twice.
+    const metadata: Record<string, unknown> | undefined = span?.metadata;
 
     return new LoggerContextImpl({
       traceId: span?.traceId,
@@ -564,7 +608,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    */
   getMetricsContext(span?: AnySpan): MetricsContext {
     const correlationContext = span?.getCorrelationContext?.() ?? this.buildFallbackCorrelationContext();
-    const metadata: Record<string, unknown> | undefined = span?.metadata ? structuredClone(span.metadata) : undefined;
+    // Pass metadata through untouched: MetricsContextImpl snapshots it in its
+    // constructor, so cloning here would deep-copy span metadata twice.
+    const metadata: Record<string, unknown> | undefined = span?.metadata;
 
     return new MetricsContextImpl({
       traceId: span?.traceId,
@@ -590,8 +636,12 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * Internal hook used by RecordedTrace/RecordedSpan hydration to route
    * non-tracing annotation events back through the normal exporter pipeline.
    */
-  __emitRecordedEvent(event: ObservabilityEvent): void {
-    this.emitObservabilityEvent(event);
+  __emitRecordedEvent(event: ObservabilityEvent, shouldHandle?: (handler: ObservabilityHandler) => boolean): void {
+    if (shouldHandle) {
+      this.observabilityBus.emit(event, shouldHandle);
+    } else {
+      this.emitObservabilityEvent(event);
+    }
   }
 
   /**
@@ -705,8 +755,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     const configuredKeys = this.config.requestContextKeys ?? [];
     const additionalKeys = tracingOptions?.requestContextKeys ?? [];
 
-    // Merge: configured + additional
-    const allKeys = [...configuredKeys, ...additionalKeys];
+    // Merge: configured + additional. A resume passes the saved trace state's keys back in, which
+    // already hold the configured ones.
+    const allKeys = [...new Set([...configuredKeys, ...additionalKeys])];
 
     const hideInput = tracingOptions?.hideInput;
     const hideOutput = tracingOptions?.hideOutput;
@@ -881,10 +932,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * Emits any auto-extracted metrics while the live span tree is still available,
    * then routes the exported tracing event through the ObservabilityBus.
    */
-  protected emitSpanEnded(
-    span: AnySpan,
-    excludedModelUsage?: { usage: UsageStats; provider?: string; model?: string; usageIncomplete?: boolean },
-  ): void {
+  protected emitSpanEnded(span: AnySpan, excludedModelUsage?: GenerationUsage): void {
     let processedSpan: AnySpan | undefined;
     let spanWasProcessed = false;
 
@@ -903,9 +951,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
           if (excludedModelUsage && !processedAttrs?.usage) {
             emitTokenMetricsForUsage(
               excludedModelUsage.usage,
-              excludedModelUsage.provider,
-              excludedModelUsage.model,
-              excludedModelUsage.usageIncomplete,
+              excludedModelUsage,
               this.getMetricsContext(processedSpan),
             );
           }
@@ -967,9 +1013,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   private captureModelUsageRollup<TType extends SpanType>(
     span: Span<TType>,
     endOptions: EndSpanOptions<TType> | undefined,
-  ):
-    | { ancestor: AnySpan; usage: UsageStats; provider?: string; model?: string; usageIncomplete?: boolean }
-    | undefined {
+  ): (GenerationUsage & { ancestor: AnySpan }) | undefined {
     if (span.type !== SpanType.MODEL_GENERATION) return undefined;
     // If the span itself will be exported, the existing auto-extract pipeline
     // emits its metrics; nothing to roll up.
@@ -990,8 +1034,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     const provider = endAttrs?.provider ?? liveAttrs?.provider;
     const model = resolveModelId(endAttrs?.responseModel, endAttrs?.model, liveAttrs?.responseModel, liveAttrs?.model);
     const usageIncomplete = endAttrs?.usageIncomplete ?? liveAttrs?.usageIncomplete;
+    const serviceTier = endAttrs?.serviceTier ?? liveAttrs?.serviceTier;
 
-    return { ancestor, usage, provider, model, usageIncomplete };
+    return { ancestor, usage, provider, model, usageIncomplete, serviceTier };
   }
 
   /**
@@ -1004,7 +1049,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   private captureExcludedModelUsage<TType extends SpanType>(
     span: Span<TType>,
     endOptions: EndSpanOptions<TType> | undefined,
-  ): { usage: UsageStats; provider?: string; model?: string; usageIncomplete?: boolean } | undefined {
+  ): GenerationUsage | undefined {
     if (span.type !== SpanType.MODEL_GENERATION) return undefined;
     if (span.isInternal) return undefined;
     if (!this.config.excludeSpanTypes?.includes(SpanType.MODEL_GENERATION)) return undefined;
@@ -1026,8 +1071,9 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
       stashed?.model,
     );
     const usageIncomplete = endAttrs?.usageIncomplete ?? liveAttrs?.usageIncomplete;
+    const serviceTier = endAttrs?.serviceTier ?? liveAttrs?.serviceTier;
 
-    return { usage, provider, model, usageIncomplete };
+    return { usage, provider, model, usageIncomplete, serviceTier };
   }
 
   /**
@@ -1036,14 +1082,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
    * ancestor's metrics context so cost / token labels point at the visible
    * span instead of the hidden agent that incurred them.
    */
-  private applyUsageRollup(target: {
-    ancestor: AnySpan;
-    usage: UsageStats;
-    provider?: string;
-    model?: string;
-    usageIncomplete?: boolean;
-  }): void {
-    const { ancestor, usage, provider, model, usageIncomplete } = target;
+  private applyUsageRollup(target: GenerationUsage & { ancestor: AnySpan }): void {
+    const { ancestor, usage } = target;
 
     // Mutate the live ancestor's attributes directly. BaseSpan's constructor
     // guarantees `attributes` is always at least `{}` (see spans/base.ts),
@@ -1053,7 +1093,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     attrs.internalUsage = addUsageStats(attrs.internalUsage, usage);
 
     try {
-      emitTokenMetricsForUsage(usage, provider, model, usageIncomplete, this.getMetricsContext(ancestor));
+      emitTokenMetricsForUsage(usage, target, this.getMetricsContext(ancestor));
     } catch (err) {
       this.logger.error('[Observability] Usage rollup metric emission error:', err);
     }
@@ -1171,23 +1211,26 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     // Phase 1: Shutdown the ObservabilityBus first (flushes remaining events, clears subscribers)
     await this.observabilityBus.shutdown();
 
-    // Phase 2: Shutdown exporters, processors, and bridge after bus has flushed
-    const shutdownPromises: Promise<void>[] = [
-      ...this.exporters.map(e => e.shutdown()),
-      ...this.spanOutputProcessors.map(p => p.shutdown()),
-    ];
-    if (this.config.bridge) {
-      shutdownPromises.push(this.config.bridge.shutdown());
-    }
-    if (shutdownPromises.length > 0) {
-      const results = await Promise.allSettled(shutdownPromises);
-      for (const result of results) {
-        if (result.status === 'rejected') {
-          this.logger.error(`[Observability] Component shutdown failed [name=${this.name}]:`, result.reason);
-        }
-      }
-    }
+    // Phase 2: Shutdown exporters, processors, and bridge after bus has flushed. An exporter can
+    // report drops while it shuts down, so the handlers of those reports get and flush them first.
+    const handlers = [...this.exporters, ...(this.config.bridge ? [this.config.bridge] : [])];
+    const dropHandlers = handlers.filter(h => h.onDroppedEvent);
+    const others = [...handlers.filter(h => !h.onDroppedEvent), ...this.spanOutputProcessors];
+    await this.settleShutdownSteps(others.map(c => c.shutdown()));
+    await this.observabilityBus.drainPendingHandlers();
+    await this.settleShutdownSteps(dropHandlers.map(h => h.flush()));
+    await this.settleShutdownSteps(dropHandlers.map(h => h.shutdown()));
+    await this.observabilityBus.drainPendingHandlers();
 
     this.logger.info(`[Observability] Shutdown completed [name=${this.name}]`);
+  }
+
+  private async settleShutdownSteps(steps: Promise<void>[]): Promise<void> {
+    const results = await Promise.allSettled(steps);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        this.logger.error(`[Observability] Component shutdown failed [name=${this.name}]:`, result.reason);
+      }
+    }
   }
 }

@@ -1,7 +1,3 @@
-import { useMastraClient } from '@mastra/react';
-import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
-import { createTraceQueryValuesResolver, useEntityNames, useEnvironments } from '@mastra/react/hooks/traces';
-import type { TraceQueryDiscoveryTimeRange } from '@mastra/react/hooks/traces';
 import { useCallback, useMemo } from 'react';
 import {
   filterBarExpressionToTraceFilters,
@@ -10,11 +6,9 @@ import {
 } from '../../traces/trace-filters';
 import type { TraceFilterGroup, TraceFilterToken } from '../../traces/trace-query-filters';
 import type { TraceDatePreset } from '../../traces/types';
-import { createSpanFilterBarFields } from '../span-filters';
 import { isFilterBarGroup } from '@/ds/components/FilterBar';
-import type { FilterBarExpression, FilterBarField, FilterBarItem } from '@/ds/components/FilterBar';
+import type { FilterBarExpression, FilterBarItem } from '@/ds/components/FilterBar';
 import {
-  FILTER_BAR_TIME_RANGE_FIELD,
   FILTER_BAR_TIME_RANGE_FIELD_ID,
   FILTER_BAR_TIME_RANGE_ITEM,
 } from '@/ds/components/FilterBar/filter-bar-time-range';
@@ -28,58 +22,6 @@ export const SPAN_TIME_RANGE_PRESETS: readonly TraceDatePreset[] = [
   'last-30d',
   'custom',
 ];
-
-const NO_SUGGESTIONS: string[] = [];
-
-export type UseSpansFilterBarFieldsOptions = {
-  /** Window the value suggestions are looked up in. */
-  timeRange: TraceQueryDiscoveryTimeRange;
-};
-
-/**
- * The fields the spans filter bar offers: the time range plus the fields `querySpans()` accepts.
- * Context, model and outcome fields and streaming timings are only included when the store declares them.
- */
-export function useSpansFilterBarFields({ timeRange }: UseSpansFilterBarFieldsOptions): FilterBarField[] {
-  const client = useMastraClient();
-  const { data: capabilities } = useObservabilityCapabilities();
-  const withContextFields = capabilities?.capabilities.spanQueryContextFields ?? false;
-  const withTimeToFirstChunk = capabilities?.capabilities.traceQueryTimeToFirstChunk ?? false;
-  const withTimeToFirstToken = capabilities?.capabilities.traceQueryTimeToFirstToken ?? false;
-  const withOutcomeFields = capabilities?.capabilities.spanQueryOutcomeFields ?? false;
-  const withModelFields = capabilities?.capabilities.spanQueryModelFields ?? false;
-  const { data: entityNames = NO_SUGGESTIONS } = useEntityNames();
-  const { data: environments = NO_SUGGESTIONS } = useEnvironments();
-
-  // Memoized for correctness: static suggestion lists become the value editor's Combobox
-  // `items`, which loops if handed a new array on every render.
-  return useMemo(
-    () => [
-      FILTER_BAR_TIME_RANGE_FIELD,
-      ...createSpanFilterBarFields({
-        withContextFields,
-        withTimeToFirstChunk,
-        withTimeToFirstToken,
-        withOutcomeFields,
-        withModelFields,
-        entityNames,
-        environments,
-        valueSuggestions: path => createTraceQueryValuesResolver(client, timeRange, 'spans', path),
-      }),
-    ],
-    [
-      withContextFields,
-      withTimeToFirstChunk,
-      withTimeToFirstToken,
-      withOutcomeFields,
-      withModelFields,
-      entityNames,
-      environments,
-      client,
-      timeRange,
-    ],
-  );
-}
 
 export type UseSpansFilterBarOptions = {
   tokens: TraceFilterToken[];
@@ -101,7 +43,10 @@ export function useSpansFilterBar({ tokens, groups, onFiltersChange }: UseSpansF
 
   const filterBarValue = useMemo<FilterBarExpression>(() => {
     const groupsExpression = traceFiltersToFilterBarExpression([], groups);
-    return { ...groupsExpression, nodes: [FILTER_BAR_TIME_RANGE_ITEM, ...items, ...groupsExpression.nodes] };
+    return {
+      ...groupsExpression,
+      nodes: [FILTER_BAR_TIME_RANGE_ITEM, ...items, ...groupsExpression.nodes],
+    };
   }, [items, groups]);
 
   const onFilterBarChange = useCallback(
@@ -122,7 +67,10 @@ export function useSpansFilterBar({ tokens, groups, onFiltersChange }: UseSpansF
       const withoutField = items.filter(item => item.fieldId !== fieldId);
       const item: FilterBarItem = { id: `${fieldId}:${value}`, fieldId, operatorId: 'is', value };
       const groupNodes = filterBarValue.nodes.filter(isFilterBarGroup);
-      onFilterBarChange({ ...filterBarValue, nodes: [...withoutField, item, ...groupNodes] });
+      onFilterBarChange({
+        ...filterBarValue,
+        nodes: [...withoutField, item, ...groupNodes],
+      });
     },
     [items, filterBarValue, onFilterBarChange],
   );

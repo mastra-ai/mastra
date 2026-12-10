@@ -13,6 +13,7 @@ import type { ObservabilityEntrypoint } from '../observability/types/core';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
 import type { MastraCompositeStore } from '../storage/base';
+import type { PublicThreadBranchMetadata } from '../storage/types';
 import type { GoalEvaluationPayload, IsTaskCompletePayload } from '../stream/types';
 import type { DynamicArgument } from '../types';
 import type { Workspace, WorkspaceStatus } from '../workspace';
@@ -225,8 +226,26 @@ export type BuiltinToolId =
   | 'task_check'
   | 'subagent';
 
-/** Process-local listener notified after AgentController materializes a live session. */
-export type AgentControllerSessionCreatedListener<TState = {}> = (session: Session<TState>) => void | Promise<void>;
+/**
+ * Process-local listener notified after AgentController materializes a live
+ * session, or rebuilds one for a durable step when registered with
+ * `workerRestore`.
+ */
+export type AgentControllerSessionCreatedListener<TState = {}> = (
+  session: Session<TState>,
+  info: AgentControllerSessionCreatedInfo,
+) => void | Promise<void>;
+
+/** Second argument of an {@link AgentControllerSessionCreatedListener}. */
+export interface AgentControllerSessionCreatedInfo {
+  /**
+   * `false` when `createSession()` built a live session. `true` when a durable
+   * step rebuilt the session from its run binding, which only reaches
+   * listeners registered with `workerRestore`. A restored session starts from
+   * `initialState`, is not live, and never reaches `onSessionDeleted()`.
+   */
+  restored: boolean;
+}
 
 /** Options for {@link AgentController.onSessionCreated}. */
 export interface AgentControllerSessionCreatedOptions {
@@ -238,6 +257,22 @@ export interface AgentControllerSessionCreatedOptions {
    * caller awaiting that session's creation.
    */
   blocking?: boolean;
+  /**
+   * Also run this listener when a durable step rebuilds the session, for
+   * example on a worker or after the step's request context was copied
+   * through a pubsub. The rebuilt session starts from `initialState`, so a
+   * listener that restores state from storage makes that state visible to tool
+   * hooks and tools for the step. The listener receives `{ restored: true }`
+   * for a rebuilt session. Restore listeners are awaited in registration order
+   * regardless of `blocking`, and failures are logged, never thrown. With a
+   * pubsub that delivers across processes and a workflows store that supports
+   * run fencing (the Postgres store does), each server rebuilds the session
+   * once per run segment: once when it first runs a step of the run, and again
+   * after the run suspends and resumes or another server takes it over. With
+   * other setups it can be rebuilt on every step. The step waits for restore
+   * listeners, so keep their work bounded. Defaults to `false`.
+   */
+  workerRestore?: boolean;
 }
 
 /** Process-local listener notified after AgentController tears down a live session. */
@@ -289,6 +324,13 @@ export interface AgentControllerConfig<TState = {}> {
 
   /** Default mode to enter when a thread has no persisted mode. */
   defaultModeId?: string;
+
+  /**
+   * Maximum number of steps for controller-managed agent runs.
+   * Applied to initial execution and every resumed continuation.
+   * @default 1000
+   */
+  maxSteps?: number;
 
   instructions?: string;
 
@@ -360,6 +402,32 @@ export interface AgentControllerConfig<TState = {}> {
    * via each gateway's `resolveAuth()` / env-var configuration.
    */
   gateways?: MastraModelGatewayInterface[];
+
+  /**
+   * Whether the model catalog and auth checks also consult the router's
+   * default gateways, which read provider credentials from the process
+   * environment. Set to `false` when only `gateways` may be used.
+   * @default true
+   */
+  includeDefaultGateways?: boolean;
+
+  /**
+   * Whether runs add automatic provider-side fallback models for the selected
+   * model, such as retrying a blocked `claude-fable-5` turn on
+   * `claude-opus-4-8`. Set to `false` when only the agent's own model may run.
+   * @default true
+   */
+  modelFallbacks?: boolean;
+
+  /**
+   * Whether backing agents are registered on the controller's Mastra, which
+   * lists them in `listAgents()` and lets the generic `/agents` server routes
+   * run them outside the controller. Set to `false` so they only run through
+   * this controller. Unregistered agents don't take the Mastra instance's
+   * `durable` defaults, and deferred notification delivery can't resolve them.
+   * @default true
+   */
+  registerAgents?: boolean;
 
   /**
    * Observational Memory configuration defaults.
@@ -533,6 +601,15 @@ export interface AgentControllerThread {
   updatedAt: Date;
   tokenUsage?: TokenUsage;
   metadata?: Record<string, unknown>;
+}
+
+/**
+ * A branched thread plus its public branch (fork-point) metadata. Returned when
+ * a session branches a thread and when listing a thread's direct branches.
+ */
+export interface AgentControllerBranch {
+  thread: AgentControllerThread;
+  branch: PublicThreadBranchMetadata;
 }
 
 // =============================================================================
@@ -850,7 +927,11 @@ export type AgentControllerEvent =
   | {
       type: 'agent_end';
       reason?: 'complete' | 'aborted' | 'error' | 'suspended';
-      /** Why an aborted run stopped, when the abort said: `'thread-lease-lost'` when another run holds its thread lease. */
+      /**
+       * Why an aborted run stopped, when the abort said: `'thread-lease-lost'` when another run holds its thread
+       * lease, `'memory-failure'` when an observational-memory observer or reflector failure stopped it (the
+       * failure is emitted as an `error` event just before).
+       */
       abortReason?: string;
     }
   | { type: 'message_start'; message: MastraDBMessage }
@@ -935,7 +1016,13 @@ export type AgentControllerEvent =
           error?: string;
         }
     ))
-  | { type: 'usage_update'; usage: TokenUsage }
+  | {
+      type: 'usage_update';
+      /** This step's usage. */
+      usage: TokenUsage;
+      /** The active thread's running total after this step. Absent from servers that predate it. */
+      total?: TokenUsage;
+    }
   | { type: 'info'; message: string }
   | {
       type: 'error';
@@ -1129,7 +1216,10 @@ export interface AgentControllerRequestSession<TState = unknown> {
   ownerId: string;
   /** Currently-selected mode ID */
   modeId: string;
-  /** Currently-selected model ID ('' when none selected yet) */
+  /**
+   * Selected model ID ('' when none selected yet). For a request that belongs to a run, this is
+   * the model selected when the run started: a switch made during the run applies from the next run.
+   */
   modelId: string;
   /**
    * Live session-owned controller state accessors.
@@ -1202,4 +1292,18 @@ export interface AgentControllerRequestContext<TState = unknown> {
 
   /** Get the configured subagent model ID for a specific agent type */
   getSubagentModelId?: (params?: { agentType?: string }) => string | null;
+
+  /**
+   * Values resolved once for the run this request belongs to. A server that runs a later step of
+   * the run, or resumes it, reads back what was set here, so a setting changed while the run is in
+   * progress cannot give its steps different answers. `set` stores the value's JSON copy and throws
+   * for a value that has none. Pins are saved with the run only when set before its first step, for
+   * example from the agent's `model` function. Another run that starts from this run's request
+   * context, such as a woken thread or a subagent run, gets pins of its own. Absent when the request
+   * is not tied to a run, and for runs started before pins were recorded.
+   */
+  runPins?: {
+    get: (key: string) => unknown;
+    set: (key: string, value: unknown) => void;
+  };
 }

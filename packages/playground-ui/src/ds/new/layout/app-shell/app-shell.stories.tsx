@@ -1,15 +1,20 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Bot, Search, Settings, Workflow } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { PageHeader } from '../page-header';
 import { AppShell } from './app-shell';
 import { MainCard } from './main-card';
 import { Breadcrumb, Crumb } from '@/ds/components/Breadcrumb';
+import { Button } from '@/ds/components/Button';
 import { LogoWithoutText } from '@/ds/components/Logo';
 import { PageLayout } from '@/ds/components/PageLayout';
 import { Sidebar, SidebarProvider } from '@/ds/components/Sidebar';
 import { TooltipProvider } from '@/ds/components/Tooltip';
+import { Txt } from '@/ds/components/Txt';
+import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
+import { IconRobot } from '@/ds/icons/central/IconRobot';
+import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
+import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/lib/utils';
 
@@ -22,13 +27,13 @@ function DemoSidebar() {
       </Sidebar.Header>
       <Sidebar.Nav>
         <Sidebar.NavList>
-          <Sidebar.NavLink link={{ name: 'Agents', url: '#agents', icon: <Bot /> }} isActive />
-          <Sidebar.NavLink link={{ name: 'Workflows', url: '#workflows', icon: <Workflow /> }} />
+          <Sidebar.NavLink link={{ name: 'Agents', url: '#agents', icon: <IconRobot /> }} isActive />
+          <Sidebar.NavLink link={{ name: 'Workflows', url: '#workflows', icon: <WorkflowIcon /> }} />
         </Sidebar.NavList>
       </Sidebar.Nav>
       <Sidebar.Footer>
         <Sidebar.NavList>
-          <Sidebar.NavLink link={{ name: 'Settings', url: '#settings', icon: <Settings /> }} />
+          <Sidebar.NavLink link={{ name: 'Settings', url: '#settings', icon: <IconSettingsGear5 /> }} />
         </Sidebar.NavList>
       </Sidebar.Footer>
     </Sidebar>
@@ -43,15 +48,36 @@ function MobileHeader() {
         <span className="text-subheading text-foreground">Workspace</span>
       </span>
       <button type="button" aria-label="Search">
-        <Search className="size-5" />
+        <IconMagnifyingGlass className="size-5" />
       </button>
     </div>
   );
 }
 
+function InstallBanner() {
+  return (
+    <div className="flex items-center gap-3 border-b border-border bg-card px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <Txt tone="ink" as="p" variant="subheading">
+          Install app
+        </Txt>
+        <Txt tone="muted" as="p" variant="caption" truncate>
+          Get faster access from your home screen
+        </Txt>
+      </div>
+      <Button variant="ghost" size="sm" className="shrink-0">
+        Not now
+      </Button>
+      <Button variant="primary" size="sm" className="shrink-0">
+        Install
+      </Button>
+    </div>
+  );
+}
+
 const crumbs = (
-  <Breadcrumb label="Breadcrumb" className="min-w-0 flex-1 overflow-hidden" listClassName="min-w-0">
-    <Crumb as="span" isCurrent icon={<Bot />}>
+  <Breadcrumb label="Breadcrumb" className="flex-1">
+    <Crumb as="span" isCurrent icon={<IconRobot />}>
       Research agent
     </Crumb>
   </Breadcrumb>
@@ -59,11 +85,11 @@ const crumbs = (
 
 function MainContent({ withHeader = true }: { withHeader?: boolean }) {
   return (
-    <PageLayout breadcrumbs={withHeader ? crumbs : undefined}>
-      <div className="grid gap-4">
+    <PageLayout variant="page" breadcrumbs={withHeader ? crumbs : undefined}>
+      <div className="grid gap-6">
         <PageHeader>
           <PageHeader.Icon>
-            <Bot />
+            <IconRobot />
           </PageHeader.Icon>
           <PageHeader.Title>Research agent</PageHeader.Title>
           <PageHeader.Description>Configuration and recent activity.</PageHeader.Description>
@@ -96,7 +122,7 @@ function FrameWithPanel({ children }: { children: ReactNode }) {
 }
 
 const meta = {
-  title: 'Layout/AppShell',
+  title: 'Design System/Layout/AppShell',
   component: AppShell,
   parameters: { layout: 'fullscreen' },
   args: { children: null },
@@ -145,12 +171,45 @@ export const CollapsedSidebar: Story = {
 };
 
 export const Mobile: Story = {
-  parameters: { viewport: { defaultViewport: 'mobile1' } },
+  parameters: {
+    viewport: { defaultViewport: 'mobile1' },
+    docs: {
+      description: {
+        story:
+          'Below `lg` the sidebar sits under the page. Swipe the page right or tap the menu button to slide the page aside; swipe left, tap the tinted strip, or press Escape to close.',
+      },
+    },
+  },
   render: () => (
     <TooltipProvider>
       <SidebarProvider>
         <div className="h-dvh w-dvw bg-sidebar font-body">
           <AppShell sidebar={<DemoSidebar />} mobileHeader={<MobileHeader />}>
+            <MainCard>
+              <MainContent />
+            </MainCard>
+          </AppShell>
+        </div>
+      </SidebarProvider>
+    </TooltipProvider>
+  ),
+};
+
+export const MobileWithBanner: Story = {
+  parameters: {
+    viewport: { defaultViewport: 'mobile1' },
+    docs: {
+      description: {
+        story:
+          'Rows passed to `banner` sit above the sidebar and the page. The sidebar opens below them, and they fade while it is open because their buttons are out of reach until it closes.',
+      },
+    },
+  },
+  render: () => (
+    <TooltipProvider>
+      <SidebarProvider>
+        <div className="h-dvh w-dvw bg-sidebar font-body">
+          <AppShell banner={<InstallBanner />} sidebar={<DemoSidebar />} mobileHeader={<MobileHeader />}>
             <MainCard>
               <MainContent />
             </MainCard>

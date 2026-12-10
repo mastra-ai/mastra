@@ -1,4 +1,3 @@
-import { ChevronLeft } from 'lucide-react';
 import { useTraceInsight } from './hooks';
 import { signalLabel } from './signal-formatting';
 import type { TraceInsightResponse } from './types';
@@ -6,6 +5,7 @@ import { useTraceIntelligence } from './use-trace-intelligence';
 import { Button } from '@/ds/components/Button';
 import { Metadata } from '@/ds/components/Metadata';
 import { Txt } from '@/ds/components/Txt';
+import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
 import { TraceIcon } from '@/ds/icons/TraceIcon';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { textStyle } from '@/ds/primitives/text';
@@ -23,7 +23,7 @@ export function TraceInsightView({ traceId, onBack }: TraceInsightViewProps) {
   return (
     <div className="grid content-start gap-6">
       <div className="flex items-center justify-between gap-3">
-        <Button icon={<ChevronLeft />} size="sm" onClick={onBack}>
+        <Button icon={<IconChevronLeftMedium />} size="sm" onClick={onBack}>
           Back to examples
         </Button>
         <Button icon={<TraceIcon />} render={<LinkComponent href={getTraceHref(traceId)} />} size="sm">
@@ -31,7 +31,7 @@ export function TraceInsightView({ traceId, onBack }: TraceInsightViewProps) {
         </Button>
       </div>
       {insightQuery.isPending && <Txt tone="muted">Loading trace insight…</Txt>}
-      {insightQuery.isError && <Txt className="text-destructive-foreground">Unable to load the trace insight.</Txt>}
+      {insightQuery.isError && <Txt tone="destructive">Unable to load the trace insight.</Txt>}
       {insightQuery.data && <TraceInsightBody insight={insightQuery.data} />}
     </div>
   );
@@ -79,9 +79,9 @@ function ObservationItem({ observation }: { observation: string }) {
   return (
     <li className={`rounded-md p-3 ${OBSERVATION_SEVERITY_CARD[severity ?? 'info']}`}>
       {kind !== undefined && (
-        <Txt variant="meta" tone="muted" className="uppercase">
+        <Txt variant="eyebrow" tone="muted">
           <Metadata>
-            {severity === 'problem' && <Metadata.Item className="text-destructive-foreground">problem</Metadata.Item>}
+            {severity === 'problem' && <Metadata.Item tone="destructive">problem</Metadata.Item>}
             <Metadata.Item>{kind}</Metadata.Item>
           </Metadata>
         </Txt>
@@ -114,7 +114,9 @@ function TraceInsightBody({ insight }: { insight: TraceInsightResponse }) {
             </dl>
           )}
           {insight.summary.degenerate === true && (
-            <Txt className="mt-4 text-destructive-foreground">This trace was flagged as degenerate or looping.</Txt>
+            <Txt tone="destructive" className="mt-4">
+              This trace was flagged as degenerate or looping.
+            </Txt>
           )}
           {insight.summary.observations.length > 0 && (
             <>

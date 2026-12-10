@@ -8,9 +8,11 @@ import { Input } from '@mastra/playground-ui/components/Input';
 import { Notice } from '@mastra/playground-ui/components/Notice';
 import { RelativeTimestamp } from '@mastra/playground-ui/components/RelativeTimestamp';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconCircleCheck } from '@mastra/playground-ui/icons/central/IconCircleCheck';
+import { IconMaintenance } from '@mastra/playground-ui/icons/central/IconMaintenance';
+import { IconUser } from '@mastra/playground-ui/icons/central/IconUser';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { hueAccentColor } from '@mastra/playground-ui/utils/colors';
-import { CheckCircleIcon, UserIcon, WrenchIcon } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type { FormEvent, SyntheticEvent } from 'react';
 import { useSearchParams } from 'react-router';
@@ -93,7 +95,7 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
       {
         id: 'status',
         label: 'Status',
-        icon: CheckCircleIcon,
+        icon: IconCircleCheck,
         color: hueAccentColor('orange'),
         operators: ['is'],
         strict: true,
@@ -102,7 +104,7 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
       {
         id: 'surface',
         label: 'Surface',
-        icon: WrenchIcon,
+        icon: IconMaintenance,
         color: hueAccentColor('blue'),
         operators: ['is'],
         strict: true,
@@ -111,7 +113,7 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
       {
         id: 'client',
         label: 'Client',
-        icon: UserIcon,
+        icon: IconUser,
         color: hueAccentColor('purple'),
         operators: ['is'],
         suggestions: clients.map(([value, label]) => ({ value, label })),
@@ -183,8 +185,8 @@ export function McpServerTasksList({ server }: { server: McpServerInfo }) {
 
       {hasNextPage && (
         <div className="flex items-center gap-3">
-          <Button variant="default" size="sm" onClick={() => fetchNextPage()} disabled={isFetchingNextPage}>
-            {isFetchingNextPage ? 'Loading…' : 'Load more'}
+          <Button variant="default" size="sm" onClick={() => fetchNextPage()} loading={isFetchingNextPage}>
+            Load more
           </Button>
           <Txt variant="caption" tone="muted">
             Showing the {tasks.length} most recent {filtered ? 'matching ' : ''}tasks.
@@ -226,32 +228,33 @@ function McpTaskRow({
           <McpTaskStatusBadge status={task.status} />
         </DataList.Cell>
         <DataList.CreatedCell timestamp={task.createdAt} preset="day-time-seconds" />
-        <DataList.Cell className="text-muted-foreground">
+        <DataList.Cell>
           <RelativeTimestamp value={task.lastUpdatedAt} />
         </DataList.Cell>
-        <DataList.Cell className="text-muted-foreground">
-          {task.expiresAt ? <RelativeTimestamp value={task.expiresAt} /> : 'never'}
-        </DataList.Cell>
+        <DataList.Cell>{task.expiresAt ? <RelativeTimestamp value={task.expiresAt} /> : 'never'}</DataList.Cell>
         <DataList.TextCell>{Object.keys(task.inputRequests ?? {}).length || '—'}</DataList.TextCell>
-        <DataList.TextCell font="mono" className="text-muted-foreground">
-          {shortTaskKey(task.taskKey)}
-        </DataList.TextCell>
+        <DataList.TextCell font="mono">{shortTaskKey(task.taskKey)}</DataList.TextCell>
       </DataList.RowLink>
-      <DataList.Cell className="pr-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="w-full justify-start font-mono"
-          tooltip="Show only this client's tasks"
-          aria-label={`Show only tasks from client ${clientName(task)}`}
-          onClick={event => {
-            event.stopPropagation();
-            onFilterClient();
-          }}
-        >
-          {clientName(task)}
-        </Button>
+      <DataList.Cell>
+        <span className="pr-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            align="start"
+            className="w-full"
+            tooltip="Show only this client's tasks"
+            aria-label={`Show only tasks from client ${clientName(task)}`}
+            onClick={event => {
+              event.stopPropagation();
+              onFilterClient();
+            }}
+          >
+            <Txt as="span" variant="label" font="mono">
+              {clientName(task)}
+            </Txt>
+          </Button>
+        </span>
       </DataList.Cell>
     </DataList.RowWrapper>
   );
@@ -287,13 +290,14 @@ function FindTaskById({ serverId }: { serverId: string }) {
         placeholder="MCP task id"
         aria-label="MCP task id"
         aria-invalid={find.isError || undefined}
-        className="w-56 font-mono"
+        font="mono"
+        className="w-56"
       />
-      <Button type="submit" size="sm" variant="default" disabled={!taskId.trim() || find.isPending}>
+      <Button type="submit" size="sm" variant="default" disabled={!taskId.trim()} loading={find.isPending}>
         Find
       </Button>
       {find.isError && (
-        <Txt variant="caption" role="status" className="text-destructive-foreground">
+        <Txt variant="caption" role="status" tone="destructive">
           No task with that id.
         </Txt>
       )}

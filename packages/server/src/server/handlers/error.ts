@@ -58,6 +58,7 @@ const RUN_CLAIM_CONFLICT_CODES = new Set([
   'AGENT_RUN_ID_ALREADY_CLAIMED',
   'WORKFLOW_RUN_NOT_SUSPENDED',
   'AGENT_RESUME_RUN_NOT_SUSPENDED',
+  'AGENT_RESUME_ABORTED_RUN',
   'WORKFLOW_TIME_TRAVEL_ALREADY_CLAIMED',
   'WORKFLOW_TIME_TRAVEL_RUN_RUNNING',
 ]);
@@ -86,6 +87,22 @@ function isDurableRunConflictError(error: unknown): error is Error {
   return error instanceof Error && typeof id === 'string' && DURABLE_RUN_CONFLICT_CODES.has(id);
 }
 
+// Storage refused a save of a workflow run because another instance took the run over.
+const RUN_FENCE_CONFLICT_CODE = 'STORAGE_RUN_FENCE_CONFLICT';
+
+/** The run named by the run fence conflict in `error` or its cause chain, if there is one. */
+export function runFenceConflictRunId(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current && typeof current === 'object'; depth++) {
+    const { id, code, details, cause } = current as { id?: unknown; code?: unknown; details?: any; cause?: unknown };
+    if ((id === RUN_FENCE_CONFLICT_CODE || code === RUN_FENCE_CONFLICT_CODE) && typeof details?.runId === 'string') {
+      return details.runId;
+    }
+    current = cause;
+  }
+  return undefined;
+}
+
 const FEEDBACK_REVIEW_STATUS_CONFLICT_CODE = 'OBSERVABILITY_UPDATE_FEEDBACK_REVIEW_STATUS_CONFLICT';
 
 function isFeedbackReviewStatusConflictError(error: unknown): error is Error {
@@ -102,6 +119,17 @@ function isObservabilityStorageNotImplementedError(error: unknown): error is Err
   const id = error && typeof error === 'object' && 'id' in error ? error.id : undefined;
   return typeof id === 'string' && id.startsWith('OBSERVABILITY_STORAGE_') && id.endsWith('_NOT_IMPLEMENTED');
 }
+
+// Thread-branch refusals are a caller problem, not a server fault: branching unsupported is a
+// missing capability (501, logged as a warning by adapters), a bad request or an unknown thread
+// are the usual 400/404, and corrupt lineage or a lost concurrent mutation is a 409.
+const THREAD_BRANCH_ERROR_STATUSES = {
+  BRANCHING_UNSUPPORTED: 501,
+  BRANCH_INVALID_REQUEST: 400,
+  BRANCH_NOT_FOUND: 404,
+  BRANCH_LINEAGE_CORRUPT: 409,
+  BRANCH_MUTATION_CONFLICT: 409,
+} as const satisfies Record<string, StatusCode>;
 
 /**
  * Structural check for ZodError instances.
@@ -182,6 +210,21 @@ export function handleError(error: unknown, defaultMessage: string): never {
     });
   }
 
+  // Another instance took the run over while this request drove it. The storage error names that
+  // instance's claim, which the caller can't use, so it isn't passed on.
+  const fencedRunId = runFenceConflictRunId(error);
+  if (fencedRunId !== undefined) {
+    const message = `Workflow run "${fencedRunId}" is now driven by another instance. Read the run for its current state.`;
+    throw new HTTPException(409, {
+      res: new Response(JSON.stringify({ error: message, code: RUN_FENCE_CONFLICT_CODE }), {
+        status: 409,
+        headers: { 'content-type': 'application/json' },
+      }),
+      message,
+      cause: error,
+    });
+  }
+
   // The feedback row changed under a review-status update, so the caller re-reads and retries;
   // that is a conflict, not a broken store.
   if (isFeedbackReviewStatusConflictError(error)) {
@@ -192,7 +235,13 @@ export function handleError(error: unknown, defaultMessage: string): never {
     });
   }
 
-  if (isSchemaValidationError(error)) {
+  // A Knowledge list cursor the store cannot decode, or a search word over the length cap, is a
+  // bad request, not a store fault.
+  if (
+    isSchemaValidationError(error) ||
+    (error instanceof Error &&
+      (error.name === 'KnowledgeInvalidCursorError' || error.name === 'KnowledgeInvalidSearchError'))
+  ) {
     throw new HTTPException(400, {
       message: error.message,
       stack: error.stack,
@@ -210,6 +259,17 @@ export function handleError(error: unknown, defaultMessage: string): never {
     throw new HTTPException(501, {
       message: error.message,
       stack: error.stack,
+      cause: error,
+    });
+  }
+
+  const branchCode = error && typeof error === 'object' ? (error as { id?: unknown }).id : undefined;
+  if (typeof branchCode === 'string' && branchCode in THREAD_BRANCH_ERROR_STATUSES) {
+    const status = THREAD_BRANCH_ERROR_STATUSES[branchCode as keyof typeof THREAD_BRANCH_ERROR_STATUSES];
+    const message = error instanceof Error ? error.message : defaultMessage;
+    throw new HTTPException(status, {
+      res: Response.json({ error: { code: branchCode, message } }, { status }),
+      message,
       cause: error,
     });
   }

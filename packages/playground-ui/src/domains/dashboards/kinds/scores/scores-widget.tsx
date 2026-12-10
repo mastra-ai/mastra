@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+import { CardUpdating } from '../../../metrics/components/card-updating';
 import { ChartArea } from '../../../metrics/components/chart-area';
 import { ChartCard } from '../../../metrics/components/chart-card';
 import { ChartCardError } from '../../../metrics/components/chart-card-error';
@@ -5,11 +7,11 @@ import { BUCKET_AXIS } from '../../../metrics/lib/chart-axis';
 import { CHART_COLORS } from '../../../metrics/lib/chart-colors';
 import { bucketPlan, intervalHours } from '../../../metrics/lib/metrics-buckets';
 import { PendingChartCard } from '../../components/widget-chrome';
+import { ExpandAction } from '../../components/widget-controls';
+import { viewName, viewTitle } from '../../hooks/use-widget-views';
 import { alertAction, pendingHeading, withAction } from '../../lib/alert-actions';
-import { viewTitle } from '../../lib/chrome';
 import type { ViewHeading } from '../../lib/chrome';
 import { FORMATTERS } from '../../lib/format';
-import { pinActions } from '../../lib/pin-actions';
 import type { DashboardPageContext, DashboardResult } from '../../lib/requests';
 import { scorersOf, shapeScores } from '../../lib/scores';
 import type { ResolvedView, WidgetKindProps } from '../../widget-kind';
@@ -33,40 +35,51 @@ export function ScoresWidget({
   discovered,
   results,
   onRetry,
+  sessionExpired,
   expand,
   dragHandle,
   onTitleChange,
-  pin,
+  actions,
   alert,
 }: WidgetKindProps<ScoresOptions>) {
   const [view] = views;
-  // Scores show their first view only, so the title is plain or, with somewhere to expand to, a link.
-  const heading = {
-    ...viewTitle(widget, [view], 0, () => {}, expand),
-    dragHandle,
-    onTitleChange,
-    ...pinActions(pin),
-  };
-  // The card, and its pin, stay while the view waits, so a pinned widget can still be unpinned.
+  // Scores show their first view only, so the title is plain; with somewhere to expand to, an action links there.
+  const title = viewTitle(widget, [view], 0, () => {}, expand);
+  const name = viewName(title, [view], 0);
+  const expandHref = expand?.href(widget);
+  const heading = withAction(
+    { ...title, dragHandle, onTitleChange, actions },
+    expand && expandHref && <ExpandAction title={title.title} href={expandHref} LinkComponent={expand.LinkComponent} />,
+  );
+  // The card, and the host's actions, stay while the view waits, so e.g. a pinned widget can still be unpinned.
   if (gate.status === 'pending')
-    return <PendingChartCard gate={gate.gate} heading={pendingHeading(heading, gate.gate, alert, widget, view)} />;
+    return (
+      <PendingChartCard gate={gate.gate} heading={pendingHeading(heading, gate.gate, alert, widget, view, name)} />
+    );
   return (
     <ScoresView
       heading={withAction(
         heading,
         // The scorers' means over the range: what the card's lines average to.
-        alertAction(alert, widget, view, {
-          page: gate.page,
-          values: [
-            { label: view.label?.trim() || widget.title?.trim() || 'Scores', value: { query: view.options.average } },
-          ],
-        }),
+        alertAction(
+          alert,
+          widget,
+          view,
+          {
+            page: gate.page,
+            values: [
+              { label: view.label?.trim() || widget.title?.trim() || 'Scores', value: { query: view.options.average } },
+            ],
+          },
+          name,
+        ),
       )}
       view={view}
       page={gate.page}
       discovered={discovered}
       results={results}
       onRetry={onRetry}
+      sessionExpired={sessionExpired}
     />
   );
 }
@@ -78,6 +91,7 @@ function ScoresView({
   discovered,
   results,
   onRetry,
+  sessionExpired,
 }: {
   heading: ViewHeading;
   view: ResolvedView<ScoresOptions>;
@@ -85,6 +99,7 @@ function ScoresView({
   discovered: (DashboardResult | undefined)[];
   results: (DashboardResult | undefined)[];
   onRetry: () => void;
+  sessionExpired?: ReactNode;
 }) {
   const { options } = view;
   const { interval } = bucketPlan(page.window.start, page.window.end);
@@ -97,10 +112,13 @@ function ScoresView({
   const all = [...discovered, ...results].filter(r => r !== undefined);
   const failed = all.filter(r => r.isError);
   if (failed.length > 0) {
+    // The loaded card's tree, so the card (and its drag handle) stays mounted when a retry lands.
     return (
-      <ChartCard {...heading}>
-        <ChartCardError error={failed[0]?.error} onRetry={onRetry} />
-      </ChartCard>
+      <CardUpdating updating={false}>
+        <ChartCard {...heading}>
+          <ChartCardError error={failed[0]?.error} onRetry={onRetry} sessionExpired={sessionExpired} />
+        </ChartCard>
+      </CardUpdating>
     );
   }
 
@@ -119,20 +137,22 @@ function ScoresView({
   }));
 
   return (
-    <ChartCard {...heading} isUpdating={all.some(r => r.isRefetching)}>
-      <ChartArea isEmpty={!isLoading && lines.length === 0}>
-        <MetricsLineChart
-          lineStyle="thin"
-          data={isLoading ? [] : buckets}
-          series={series}
-          height="fill"
-          yDomain={[0, 1]}
-          valueFormatter={FORMATTERS.score.value}
-          axisFormatter={FORMATTERS.score.axis}
-          isLoading={isLoading}
-          {...BUCKET_AXIS}
-        />
-      </ChartArea>
-    </ChartCard>
+    <CardUpdating updating={all.some(r => r.isRefetching)}>
+      <ChartCard {...heading}>
+        <ChartArea isEmpty={!isLoading && lines.length === 0}>
+          <MetricsLineChart
+            lineStyle="thin"
+            data={isLoading ? [] : buckets}
+            series={series}
+            height="fill"
+            yDomain={[0, 1]}
+            valueFormatter={FORMATTERS.score.value}
+            axisFormatter={FORMATTERS.score.axis}
+            isLoading={isLoading}
+            {...BUCKET_AXIS}
+          />
+        </ChartArea>
+      </ChartCard>
+    </CardUpdating>
   );
 }

@@ -1,11 +1,13 @@
 import { Agent } from '@mastra/core/agent';
+import { hasPermission } from '@mastra/core/auth/ee';
 import { MastraError } from '@mastra/core/error';
 import { coreFeatures } from '@mastra/core/features';
 import { resolveModelConfig } from '@mastra/core/llm';
-import { RequestContext } from '@mastra/core/request-context';
+import type { Mastra } from '@mastra/core/mastra';
+import { RequestContext, withoutLiveRequestKeys } from '@mastra/core/request-context';
 import type { DatasetItemSource, DatasetItemToolMock, TargetType } from '@mastra/core/storage';
 import { z } from 'zod';
-import { isReservedRequestContextKey } from '../constants';
+import { MASTRA_AUTH_MODE_KEY, isReservedRequestContextKey } from '../constants';
 import { HTTPException } from '../http-exception';
 import type { StatusCode } from '../http-exception';
 import { successResponseSchema } from '../schemas/common';
@@ -57,6 +59,7 @@ import {
   submitExperimentResultBodySchema,
 } from '../schemas/datasets';
 import { createRoute } from '../server-adapter/routes/route-builder';
+import { getCallerPermissions } from './authorship';
 import { handleError } from './error';
 
 // Result rows don't store targetType; attach the parent experiment's so clients can narrow `output`.
@@ -74,6 +77,46 @@ function withTargetType<T extends { output: unknown }>(
   targetType: TargetType | null | undefined,
 ): Omit<T, 'output'> & TypedResultOutput {
   return { ...result, targetType: targetType ?? null } as Omit<T, 'output'> & TypedResultOutput;
+}
+
+/**
+ * An agent-controller target runs a controller session, which the agent controller routes
+ * gate on `agent-controller:execute`. As with route permissions, no auth or no RBAC provider means allowed.
+ */
+async function assertCanExecuteAgentController(
+  mastra: Mastra,
+  requestContext: RequestContext | Record<string, unknown> | undefined,
+  controllerId: string,
+) {
+  const context: RequestContext =
+    requestContext instanceof RequestContext
+      ? requestContext
+      : new RequestContext(Object.entries(requestContext ?? {}));
+  const studio = context.get(MASTRA_AUTH_MODE_KEY) === 'studio';
+  if (mastra.getStudio?.()?.auth || mastra.getServer()?.auth) {
+    const rbac = studio ? (mastra.getStudio?.()?.rbac ?? mastra.getServer()?.rbac) : mastra.getServer()?.rbac;
+    if (rbac && !hasPermission(getCallerPermissions(context), 'agent-controller:execute')) {
+      throw new HTTPException(403, { message: 'Missing required permission: agent-controller:execute' });
+    }
+  }
+  // The session checks the server FGA provider itself; a Studio caller's provider is only checked by routes.
+  const studioFga = studio ? mastra.getStudio?.()?.fga : undefined;
+  const user = context.get('user');
+  // The session's own check names the controller by its id, which can differ from its registration key.
+  const resourceId = mastra.getAgentController(controllerId)?.id ?? controllerId;
+  if (
+    studioFga &&
+    user &&
+    !(await studioFga.check(user, {
+      resource: { type: 'agent-controller', id: resourceId },
+      permission: 'agent-controller:execute',
+      context: { resourceId, requestContext: context },
+    }))
+  ) {
+    throw new HTTPException(403, {
+      message: `FGA authorization denied: cannot agent-controller:execute on agent-controller:${resourceId}`,
+    });
+  }
 }
 
 // ============================================================================
@@ -102,6 +145,22 @@ function assertExperimentDeletionAvailable(): void {
 }
 
 /**
+ * `compareExperiments` only applies organizationId/projectId when core advertises
+ * `experiment-comparison-tenancy`. The server peer range still allows older cores
+ * that accept the arguments and ignore them, which would return another tenant's
+ * results. Scoped requests fail closed on those cores. Unscoped comparison is unchanged.
+ */
+function assertScopedExperimentComparisonAvailable(organizationId?: string, projectId?: string): void {
+  if (typeof organizationId !== 'string' && typeof projectId !== 'string') return;
+  if (!coreFeatures.has('experiment-comparison-tenancy')) {
+    throw new HTTPException(501, {
+      message:
+        'Scoped experiment comparison requires a newer @mastra/core that enforces organizationId and projectId. Upgrade @mastra/core alongside @mastra/server.',
+    });
+  }
+}
+
+/**
  * Recovers the caller-provided request context for a dataset item.
  *
  * Server adapters overwrite the body's `requestContext` field with the live
@@ -109,13 +168,16 @@ function assertExperimentDeletionAvailable(): void {
  * merging the body's entries into it. Persisting that live instance as item
  * data stores internal server state and fails JSON/BSON serialization, so
  * convert it back to the plain caller-provided entries (reserved `mastra__*`
- * keys excluded) before it reaches storage.
+ * keys and the `user`/`userPermissions`/`userRoles` aliases auth writes
+ * excluded) before it reaches storage.
  */
 function toItemRequestContext(
   requestContext: Record<string, unknown> | RequestContext | undefined,
 ): Record<string, unknown> | undefined {
   if (!(requestContext instanceof RequestContext)) return requestContext;
-  const entries = Object.entries(requestContext.toJSON()).filter(([key]) => !isReservedRequestContextKey(key));
+  const entries = Object.entries(withoutLiveRequestKeys(requestContext.toJSON())).filter(
+    ([key]) => !isReservedRequestContextKey(key),
+  );
   return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
@@ -160,6 +222,8 @@ function getHttpStatusForMastraError(errorId: string): number {
     case 'EXPERIMENT_HAS_TARGET':
     case 'EXPERIMENT_HAS_NO_TARGET':
     case 'EXPERIMENT_INVALID_TARGET':
+    case 'EXPERIMENT_NOT_DURABLE':
+    case 'EXPERIMENT_SCORER_NOT_FOUND':
       return 400;
     case 'EXPERIMENT_TARGET_NOT_FOUND':
       return 404;
@@ -880,7 +944,7 @@ export const TRIGGER_EXPERIMENT_ROUTE = createRoute({
   responseSchema: experimentSummaryResponseSchema,
   summary: 'Trigger or create an experiment',
   description:
-    'By default triggers a new experiment on the dataset against the specified target: returns immediately with pending status and execution happens in background. With start: false, creates the experiment without running it so the caller can drive the loop (run-item for targeted experiments, result submission for target-less ones). Create-only requests are idempotent on a caller-supplied id.',
+    'By default triggers a new experiment on the dataset against the specified target: returns immediately with pending status and execution happens in background. With durable: true it starts as a durable evented workflow instead, which runs wherever the Mastra pubsub events are handled. With start: false, creates the experiment without running it so the caller can drive the loop (run-item for targeted experiments, result submission for target-less ones). Create-only requests are idempotent on a caller-supplied id.',
   tags: ['Datasets'],
   requiresAuth: true,
   handler: async ({ mastra, datasetId, ...params }) => {
@@ -899,6 +963,9 @@ export const TRIGGER_EXPERIMENT_ROUTE = createRoute({
         agentVersion,
         agentModel,
         maxConcurrency,
+        itemTimeout,
+        maxRetries,
+        durable,
         provenance,
         grouping,
         requestContext: rawRequestContext,
@@ -916,6 +983,9 @@ export const TRIGGER_EXPERIMENT_ROUTE = createRoute({
         agentVersion?: string;
         agentModel?: { provider: string; modelId: string };
         maxConcurrency?: number;
+        itemTimeout?: number;
+        maxRetries?: number;
+        durable?: boolean;
         provenance?: {
           source?: string;
           sourceId?: string;
@@ -963,6 +1033,13 @@ export const TRIGGER_EXPERIMENT_ROUTE = createRoute({
       if (!targetType || !targetId) {
         throw new HTTPException(400, { message: 'targetType and targetId are required to start an experiment' });
       }
+      if (targetType === 'agent-controller') await assertCanExecuteAgentController(mastra, rawRequestContext, targetId);
+      // Older cores ignore `durable` and would run the experiment in this process instead.
+      if (durable && typeof mastra.__ensureExperimentWorkflow !== 'function') {
+        throw new HTTPException(400, {
+          message: 'durable experiments need a newer @mastra/core; upgrade it together with @mastra/server',
+        });
+      }
       const result = await ds.startExperimentAsync({
         targetType,
         targetId,
@@ -974,10 +1051,13 @@ export const TRIGGER_EXPERIMENT_ROUTE = createRoute({
         agentVersion,
         agentModel: agentModel ? `${agentModel.provider}/${agentModel.modelId}` : undefined,
         maxConcurrency,
+        itemTimeout,
+        maxRetries,
         provenance,
         grouping,
         requestContext,
         versions,
+        durable,
       });
       // Return shape matching experimentSummaryResponseSchema
       return {
@@ -986,7 +1066,8 @@ export const TRIGGER_EXPERIMENT_ROUTE = createRoute({
         totalItems: result.totalItems ?? 0,
         succeededCount: 0,
         failedCount: 0,
-        startedAt: new Date(),
+        // A durable run starts when something handles its first event.
+        startedAt: durable ? null : new Date(),
         completedAt: null,
         results: [],
       };
@@ -1014,16 +1095,28 @@ export const RUN_EXPERIMENT_ITEM_ROUTE = createRoute({
   handler: async ({ mastra, datasetId, experimentId, itemId, ...params }) => {
     assertDatasetsAvailable();
     try {
-      const { attempt, requestContext: rawRequestContext } = params as {
+      const {
+        attempt,
+        agentModel,
+        requestContext: rawRequestContext,
+      } = params as {
         attempt?: number;
+        agentModel?: { provider: string; modelId: string };
         requestContext?: Record<string, unknown> | RequestContext;
       };
       const requestContext = rawRequestContext instanceof RequestContext ? rawRequestContext.all : rawRequestContext;
       const ds = await mastra.datasets.get({ id: datasetId });
-      const [run, experiment] = await Promise.all([
-        ds.runExperimentItem({ experimentId, itemId, attempt, requestContext }),
-        ds.getExperiment({ experimentId }),
-      ]);
+      const experiment = await ds.getExperiment({ experimentId });
+      if (experiment?.targetType === 'agent-controller' && experiment.targetId) {
+        await assertCanExecuteAgentController(mastra, rawRequestContext, experiment.targetId);
+      }
+      const run = await ds.runExperimentItem({
+        experimentId,
+        itemId,
+        attempt,
+        requestContext,
+        agentModel: agentModel ? `${agentModel.provider}/${agentModel.modelId}` : undefined,
+      });
       return { ...run, result: withTargetType(run.result, experiment?.targetType) };
     } catch (error) {
       if (error instanceof MastraError) {
@@ -1219,7 +1312,7 @@ export const LIST_EXPERIMENT_RESULTS_ROUTE = createRoute({
   handler: async ({ mastra, datasetId, experimentId, ...params }) => {
     assertDatasetsAvailable();
     try {
-      const { page, perPage, tags, orderBy } = params;
+      const { page, perPage, tags, status, orderBy } = params;
       const ds = await mastra.datasets.get({ id: datasetId });
       // Validate experiment belongs to dataset
       const run = await ds.getExperiment({ experimentId });
@@ -1231,6 +1324,7 @@ export const LIST_EXPERIMENT_RESULTS_ROUTE = createRoute({
         page: page ?? 0,
         perPage: perPage ?? 10,
         ...(tags !== undefined ? { tags } : {}),
+        ...(status !== undefined ? { status } : {}),
         orderBy,
       });
       return {
@@ -1303,18 +1397,22 @@ export const COMPARE_EXPERIMENTS_ROUTE = createRoute({
   path: '/datasets/:datasetId/compare',
   responseType: 'json',
   pathParamSchema: datasetIdPathParams,
+  queryParamSchema: tenancyQuerySchema,
   bodySchema: compareExperimentsBodySchema,
   responseSchema: comparisonResponseSchema,
   summary: 'Compare two to ten experiments',
   description: 'Compares two to ten experiments item by item against a baseline experiment',
   tags: ['Datasets'],
   requiresAuth: true,
-  handler: async ({ mastra, datasetId, experimentIds, baselineId }) => {
+  handler: async ({ mastra, datasetId, experimentIds, baselineId, ...params }) => {
     assertDatasetsAvailable();
+    const { organizationId, projectId } = params as { organizationId?: string; projectId?: string };
+    // Before any read: an older core would compare by id and ignore this scope.
+    assertScopedExperimentComparisonAvailable(organizationId, projectId);
     try {
       // Validate dataset exists
-      await mastra.datasets.get({ id: datasetId });
-      return await mastra.datasets.compareExperiments({ experimentIds, baselineId });
+      await mastra.datasets.get({ id: datasetId, organizationId, projectId });
+      return await mastra.datasets.compareExperiments({ experimentIds, baselineId, organizationId, projectId });
     } catch (error) {
       if (error instanceof MastraError) {
         throw new HTTPException(getHttpStatusForMastraError(error.id) as StatusCode, { message: error.message });

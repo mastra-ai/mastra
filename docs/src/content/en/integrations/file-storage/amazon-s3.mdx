@@ -233,9 +233,17 @@ Tigris uses virtual-hosted-style addressing, so `forcePathStyle` must be set to 
   {
     name: 'readOnly',
     type: 'boolean',
-    description: 'When true, all write operations are blocked',
+    description:
+      'When true, workspace write tools are disabled and sandbox mounts are read-only. Direct calls such as `writeFile()` on the filesystem are not blocked.',
     isOptional: true,
     defaultValue: 'false',
+  },
+  {
+    name: 'owner',
+    type: '{ uid: number; gid: number }',
+    description:
+      "Owner of the files inside a FUSE mount when this filesystem is mounted in a sandbox, as numeric uid and gid. Set it when sandbox commands run as a user other than the one that mounts, so that user can read and write the mounted files. When unset, the sandbox probes the default user's uid and gid.",
+    isOptional: true,
   },
 ]}
 />

@@ -1,4 +1,3 @@
-import { ExternalLink } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type {
   McpInputAction,
@@ -13,6 +12,7 @@ import { Button } from '@/ds/components/Button';
 import { CodeEditor } from '@/ds/components/CodeEditor';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
+import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
 import { DynamicForm } from '@/lib/form/dynamic-form';
 import { jsonSchemaToZodRuntime } from '@/lib/form/json-schema-to-zod-runtime';
 
@@ -149,37 +149,39 @@ export function McpInputRequestTool({
       <AskUserLabel>
         {payload.serverName} needs input to continue {payload.toolName}
       </AskUserLabel>
-      <AskUserBody className="flex flex-col gap-4">
-        {notice && <Notice variant="info">{notice}</Notice>}
-        {tooLarge ? (
-          <>
-            <Txt tone="muted">{payload.serverName} sent more than Studio can show here.</Txt>
-            {!readOnly && (
-              <div className="flex gap-2">
-                <Button type="button" variant="ghost" disabled={isSubmitting || answers.size > 0} onClick={cancelAll}>
-                  Cancel
-                </Button>
-              </div>
-            )}
-          </>
-        ) : (
-          Object.entries(payload.requests).map(([key, request]) => (
-            <InputRequest
-              key={key}
-              requestKey={key}
-              request={request}
-              answered={answers.get(key)?.action}
-              disabled={readOnly || isSubmitting || answers.has(key)}
-              readOnly={readOnly}
-              onAnswer={response => answer(key, response)}
-            />
-          ))
-        )}
-        {error && (
-          <Notice variant="destructive" role="alert">
-            {error}
-          </Notice>
-        )}
+      <AskUserBody>
+        <div className="flex flex-col gap-4">
+          {notice && <Notice variant="info">{notice}</Notice>}
+          {tooLarge ? (
+            <>
+              <Txt tone="muted">{payload.serverName} sent more than Studio can show here.</Txt>
+              {!readOnly && (
+                <div className="flex gap-2">
+                  <Button type="button" variant="ghost" disabled={isSubmitting || answers.size > 0} onClick={cancelAll}>
+                    Cancel
+                  </Button>
+                </div>
+              )}
+            </>
+          ) : (
+            Object.entries(payload.requests).map(([key, request]) => (
+              <InputRequest
+                key={key}
+                requestKey={key}
+                request={request}
+                answered={answers.get(key)?.action}
+                disabled={readOnly || isSubmitting || answers.has(key)}
+                readOnly={readOnly}
+                onAnswer={response => answer(key, response)}
+              />
+            ))
+          )}
+          {error && (
+            <Notice variant="destructive" role="alert">
+              {error}
+            </Notice>
+          )}
+        </div>
       </AskUserBody>
     </AskUserContainer>
   );
@@ -242,7 +244,7 @@ function InputRequest({
           <Button
             variant="link"
             render={<a href={view.url} target="_blank" rel="noopener noreferrer" />}
-            iconEnd={<ExternalLink />}
+            iconEnd={<IconSquareArrowTopRight />}
           >
             Open link
           </Button>

@@ -35,11 +35,10 @@ class GitcrawlSetupProgress extends Box {
   private _focused = false;
 
   constructor(
-    private title: string,
     private command: string,
     private onCancel: () => void,
   ) {
-    super(2, 1);
+    super(0, 0);
     this.rebuild();
   }
 
@@ -69,9 +68,7 @@ class GitcrawlSetupProgress extends Box {
 
   private rebuild(): void {
     this.clear();
-    this.addChild(new Text(this.title, 0, 0));
     this.addChild(new Text(this.command, 0, 0));
-    this.addChild(new Text('Press Esc to cancel.', 0, 0));
     this.addChild(new Spacer(1));
     const output = this.lines.length > 0 ? this.lines : ['Waiting for Homebrew output...'];
     for (const line of output) {
@@ -96,11 +93,11 @@ function runGitcrawlSetupCommand(
       overlay.hide();
       callback();
     };
-    const progress = new GitcrawlSetupProgress(title, command, () => {
+    const progress = new GitcrawlSetupProgress(command, () => {
       child.kill('SIGTERM');
       finish(() => reject(new Error(`${title} cancelled`)));
     });
-    const overlay = showModalOverlay(tui, progress, { maxHeight: '50%' });
+    const overlay = showModalOverlay(tui, progress, { title });
     overlay.focus();
 
     child.stdout.on('data', chunk => {
@@ -188,7 +185,10 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
     thinkingLevel: (state?.thinkingLevel ?? globalSettings.preferences.thinkingLevel) as string,
     currentModelId: ctx.state.session.model.get() ?? '',
     escapeAsCancel: ctx.state.editor.escapeEnabled,
-    mouse: { dialogs: globalSettings.preferences.mouseDialogs, input: globalSettings.preferences.mouseInput },
+    mouse: {
+      dialogs: globalSettings.preferences.mouseDialogs ?? false,
+      input: globalSettings.preferences.mouseInput ?? false,
+    },
     previewLines: globalSettings.preferences.previewLines,
     storageBackend: globalSettings.storage.backend,
     pgConnectionString: globalSettings.storage.pg?.connectionString ?? '',
@@ -207,6 +207,7 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
       (globalSettings.preferences.webSearchProvider === 'parallel' && !process.env.PARALLEL_API_KEY)
         ? 'auto'
         : globalSettings.preferences.webSearchProvider,
+    experimentalCodeMode: globalSettings.experimentalCodeMode ?? false,
     tavilyKeyAvailable: !!process.env.TAVILY_API_KEY,
     parallelKeyAvailable: !!process.env.PARALLEL_API_KEY,
   };
@@ -218,7 +219,11 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         ctx.showInfo(`Notifications: ${mode}`);
       },
       onYoloChange: async enabled => {
-        await ctx.state.session.state.set({ yolo: enabled } as any);
+        try {
+          await ctx.state.session.state.set({ yolo: enabled } as any);
+        } catch (error) {
+          ctx.showError(error instanceof Error ? error.message : String(error));
+        }
       },
       onThinkingLevelChange: async level => {
         // Global default only — session overrides are managed via /think.
@@ -310,6 +315,12 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
         saveSettings(current);
         ctx.showInfo(`Web search provider: ${provider}`);
       },
+      onExperimentalCodeModeChange: enabled => {
+        const current = loadSettings();
+        current.experimentalCodeMode = enabled;
+        saveSettings(current);
+        ctx.showInfo(`Experimental Code Mode: ${enabled ? 'on' : 'off'} (restart required)`);
+      },
       onApiKeys: () => {
         ctx.state.ui.hideOverlay();
         resolve();
@@ -321,7 +332,7 @@ export async function handleSettingsCommand(ctx: SlashCommandContext): Promise<v
       },
     });
 
-    showModalOverlay(ctx.state.ui, settings, { maxHeight: '75%' });
+    showModalOverlay(ctx.state.ui, settings, { title: 'Settings' });
     settings.focused = true;
   });
 }

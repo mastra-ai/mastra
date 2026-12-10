@@ -1052,6 +1052,57 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         expect(newRecord.scope).toBe(input.scope);
       });
 
+      it("carries the caller's staged metadata over the stored metadata into the new generation", async () => {
+        const input = createSampleOMInput();
+        const now = new Date();
+        const storedOnly = { existing: true };
+        // Metadata can only be seeded through the optional raw insert.
+        try {
+          await memoryStorage.insertObservationalMemoryRecord({
+            id: randomUUID(),
+            scope: input.scope,
+            threadId: input.threadId,
+            resourceId: input.resourceId,
+            createdAt: now,
+            updatedAt: now,
+            lastObservedAt: now,
+            originType: 'initial',
+            generationCount: 0,
+            activeObservations: 'Initial observations',
+            totalTokensObserved: 0,
+            observationTokenCount: 100,
+            pendingMessageTokens: 0,
+            isReflecting: false,
+            isObserving: false,
+            isBufferingObservation: false,
+            isBufferingReflection: false,
+            lastBufferedAtTokens: 0,
+            lastBufferedAtTime: null,
+            config: {},
+            metadata: storedOnly,
+          });
+        } catch (error) {
+          if ((error as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') return;
+          throw error;
+        }
+        const current = await memoryStorage.getObservationalMemory(input.threadId, input.resourceId);
+        expect(current!.metadata).toEqual(storedOnly);
+        const staged = { cursor: { lastObservedAt: '2026-01-01T00:00:00.000Z', messageIds: ['observed'] } };
+
+        // The snapshot carries only the staged key, so a store that replaced the
+        // stored metadata with the snapshot's would lose `existing`.
+        const newRecord = await memoryStorage.createReflectionGeneration({
+          currentRecord: { ...current!, metadata: staged },
+          reflection: 'Condensed reflection',
+          tokenCount: 50,
+        });
+
+        expect(newRecord.metadata).toEqual({ ...storedOnly, ...staged });
+        const stored = await memoryStorage.getObservationalMemory(input.threadId, input.resourceId);
+        expect(stored!.id).toBe(newRecord.id);
+        expect(stored!.metadata).toEqual({ ...storedOnly, ...staged });
+      });
+
       it('should carry over lastObservedAt from current record', async () => {
         const input = createSampleOMInput();
         const initial = await memoryStorage.initializeObservationalMemory(input);
@@ -1957,6 +2008,9 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         });
 
         expect(next.id).toBe(newRecordId);
+        // The swap checked the snapshot's buffer in the same atomic step and says so.
+        expect(next.bufferedReflectionVerified).toBe(true);
+        expect((await head(input)).bufferedReflectionVerified).toBeUndefined();
         expect(next.activeObservations).toContain('- condensed');
         expect(next.activeObservations).toContain('- activated');
         expect(next.activeObservations).not.toContain('- L1');
@@ -1966,7 +2020,65 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
 
         const again = await memoryStorage.swapBufferedReflectionToActive({ currentRecord: stale, tokenCount: 7 });
         expect(again.id).toBe(newRecordId);
+        expect(again.bufferedReflectionVerified).toBeUndefined();
         expect(await rows(input)).toHaveLength(2);
+      });
+
+      // Another process extends the buffered reflection after this caller read it. The extension
+      // repeats the unreflected tail and moves the reflected line count past it, so the activated
+      // text would be the same either way; only the stored buffer tells them apart. (#27262)
+      it('C5b: buffered reflection swap activates nothing when the buffer was extended after the snapshot', async () => {
+        const input = createSampleOMInput();
+        const record = await memoryStorage.initializeObservationalMemory(input);
+        await memoryStorage.commitActiveObservations({
+          id: record.id,
+          observations: '- L1\n- L2',
+          tokenCount: 10,
+          lastObservedAt: at(0),
+        });
+        await memoryStorage.updateBufferedReflection({
+          id: record.id,
+          reflection: '- condensed',
+          tokenCount: 3,
+          inputTokenCount: 5,
+          reflectedObservationLineCount: 1,
+        });
+        const stale = await snapshot(input);
+        await memoryStorage.updateBufferedReflection({
+          id: record.id,
+          reflection: '- L2',
+          tokenCount: 2,
+          inputTokenCount: 5,
+          reflectedObservationLineCount: 2,
+        });
+
+        const newRecordId = randomUUID();
+        const returned = await memoryStorage.swapBufferedReflectionToActive({
+          currentRecord: stale,
+          tokenCount: 7,
+          newRecordId,
+        });
+
+        expect(returned.id).toBe(record.id);
+        expect(returned.bufferedReflectionVerified).toBeUndefined();
+        expect(await rows(input)).toHaveLength(1);
+        expect(await head(input)).toMatchObject({
+          id: record.id,
+          activeObservations: '- L1\n- L2',
+          bufferedReflection: '- condensed\n\n- L2',
+          reflectedObservationLineCount: 2,
+        });
+
+        // A caller that read the extended buffer activates it.
+        const current = await snapshot(input);
+        const next = await memoryStorage.swapBufferedReflectionToActive({
+          currentRecord: current,
+          tokenCount: 7,
+          newRecordId,
+        });
+        expect(next.id).toBe(newRecordId);
+        expect(next.bufferedReflectionVerified).toBe(true);
+        expect(next.activeObservations).toBe('- condensed\n\n- L2');
       });
 
       it('C6: appends land on the head, dedupe by cycleId, skip covered retries, and never move lastBufferedAtTime back', async () => {
@@ -2350,7 +2462,7 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
             metadata: { origin: 'c17' },
           });
         } catch (error) {
-          if (String(error).includes('is not implemented by this storage adapter')) return;
+          if ((error as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') return;
           throw error;
         }
         await memoryStorage.createReflectionGeneration({
@@ -2405,7 +2517,7 @@ export function createObservationalMemoryTest({ storage }: { storage: MastraStor
         try {
           await memoryStorage.insertObservationalMemoryRecord(duplicate(`b-${randomUUID()}`, at(2000)));
         } catch (error) {
-          if (String(error).includes('is not implemented by this storage adapter')) return;
+          if ((error as { id?: string })?.id === 'MASTRA_STORAGE_OBSERVATIONAL_MEMORY_NOT_SUPPORTED') return;
           throw error;
         }
         const earliest = duplicate(`c-${randomUUID()}`, at(1000));

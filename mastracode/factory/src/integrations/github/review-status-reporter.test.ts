@@ -105,6 +105,71 @@ describe('createGithubReviewStatusReporter', () => {
     expect(comments[0]!.body).not.toContain('Reviewed');
   });
 
+  it('shows the verdict that covered a queued re-review, which never started a run of its own', async () => {
+    const { report, comments } = setup(
+      card({ reviewVerdict: 'request changes', reviewedHeadSha: REVIEWED, reviewedAt: '2026-11-05T10:03:00Z' }),
+    );
+    await report(event('queued'));
+    expect(comments[0]!.body).toContain('Review queued');
+
+    const requestedAt = event('queued').requestedAt;
+    await report(event('completed', { startedAt: requestedAt, endedAt: new Date('2026-11-05T10:03:00Z') }));
+    expect(comments).toHaveLength(1);
+    expect(comments[0]!.body).toContain('Review complete: changes requested');
+    expect(comments[0]!.body).toContain(
+      `<sub>Reviewed [\`bbbbbbb\`](https://github.com/acme/app/commit/${REVIEWED}) · took 4m 0s</sub>`,
+    );
+  });
+
+  it("never shows the card's review of another pull request as this one's", async () => {
+    const review = (changeRequestNumber: number) => ({
+      outcome: 'approve',
+      label: 'Approved',
+      to: 'review',
+      reason: 'Looks right',
+      context: 'review',
+      sentBack: false,
+      at: '2026-11-05T10:03:00Z',
+      headSha: REVIEWED,
+      changeRequestNumber,
+    });
+    const { report, comments } = setup(card({ outcomeRecords: { review: review(8) } }));
+    await report(event('reviewing', { startedAt }));
+    await report(event('completed', { endedAt: new Date('2026-11-05T10:04:00Z') }));
+    expect(comments[0]!.body).toContain('Review finished');
+    expect(comments[0]!.body).not.toContain('bbbbbbb');
+
+    const own = setup(card({ outcomeRecords: { review: review(7) } }));
+    await own.report(event('reviewing', { startedAt }));
+    await own.report(event('completed', { endedAt: new Date('2026-11-05T10:04:00Z') }));
+    expect(own.comments[0]!.body).toContain('Review complete: approved');
+  });
+
+  it('reports on the pull request attached to an issue card', async () => {
+    const issue = {
+      id: 'item-1',
+      externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:3' },
+      workItem: {
+        metadata: { githubRepositoryId: 42, githubIssueNumber: 3 },
+        sources: [
+          { integrationId: 'github', sourceType: 'issue', externalId: 'issue:github-issue:3', metadata: {} },
+          {
+            integrationId: 'github',
+            sourceType: 'pull-request',
+            externalId: 'pull-request:github-pr:7',
+            state: 'open',
+            metadata: { githubRepositoryId: 42, githubPullRequestNumber: 7 },
+          },
+        ],
+      },
+      metadata: { pullRequestHeadSha: HEAD, openPullRequestNumber: 7 },
+    };
+    const { report, comments, versionControl } = setup(issue as never);
+    await report(event('reviewing', { startedAt }));
+    expect(versionControl.createComment).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '7' }));
+    expect(comments[0]!.body).toContain('Shipyard is reviewing this pull request');
+  });
+
   it('skips cards that are not GitHub pull requests and swallows provider errors', async () => {
     const issue = setup(card({}, 'issue'));
     await issue.report(event('queued'));

@@ -1,5 +1,10 @@
 import { RequestContext } from '@mastra/core/request-context';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  __clearSessionEnvironmentsForTests,
+  peekSessionEnvironment,
+  recordSessionEnvironment,
+} from '../../session/environment-state-processor.js';
 import type { GithubIntegration } from './integration.js';
 
 const mocks = vi.hoisted(() => ({
@@ -285,7 +290,7 @@ describe('GitHub subscription entry points', () => {
     const inject = vi.fn();
     await expect(refreshGithubToken(refreshableRequestContext(inject), githubStub)).resolves.toBeUndefined();
 
-    expect(inject).toHaveBeenCalledWith('ghp_org_pat');
+    expect(inject).toHaveBeenCalledWith('ghp_org_pat', true);
     expect(mocks.getRepositoryAccess).not.toHaveBeenCalled();
   });
 
@@ -297,7 +302,7 @@ describe('GitHub subscription entry points', () => {
 
     await expect(refreshGithubToken(requestContext, githubStub)).resolves.toBeUndefined();
 
-    expect(inject).toHaveBeenCalledWith('ghp_reviewer');
+    expect(inject).toHaveBeenCalledWith('ghp_reviewer', true);
   });
 
   it('falls back from an absent reviewer PAT to the worker PAT', async () => {
@@ -308,7 +313,7 @@ describe('GitHub subscription entry points', () => {
 
     await expect(refreshGithubToken(requestContext, githubStub)).resolves.toBeUndefined();
 
-    expect(inject).toHaveBeenCalledWith('ghp_worker');
+    expect(inject).toHaveBeenCalledWith('ghp_worker', true);
     expect(mocks.getRepositoryAccess).not.toHaveBeenCalled();
   });
 
@@ -384,7 +389,9 @@ describe('GitHub subscription entry points', () => {
         'explicit-tool',
         githubStub,
       ),
-    ).rejects.toThrow('Pull request https://github.com/other/repo/pull/123 is not in a repository linked to this Factory.');
+    ).rejects.toThrow(
+      'Pull request https://github.com/other/repo/pull/123 is not in a repository linked to this Factory.',
+    );
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await expect(
@@ -418,6 +425,19 @@ describe('GitHub subscription entry points', () => {
 
   it('auto-subscribes a gh pr create URL in another environment repository and records the row', async () => {
     const requestContext = authenticatedRequestContext({ factoryProjectId: 'resource-1' });
+    recordSessionEnvironment('session-1', {
+      workingDirectory: '/home/user',
+      repositories: [
+        {
+          slug: 'mastra-ai/docs',
+          dir: '/home/user/docs',
+          branch: 'factory/issue-1',
+          defaultBranch: 'main',
+          setupStatus: 'skipped',
+        },
+      ],
+    });
+    onTestFinished(() => __clearSessionEnvironmentsForTests());
     await expect(
       subscribeCurrentSessionToPullRequest(
         requestContext,
@@ -448,6 +468,10 @@ describe('GitHub subscription entry points', () => {
       changeRequestUrl: 'https://github.com/mastra-ai/docs/pull/7',
       fallbackBranch: 'factory/issue-1',
     });
+    // The agent is told before the next boot reads the row back.
+    expect(peekSessionEnvironment('session-1')?.repositories[0]?.changeRequestUrl).toBe(
+      'https://github.com/mastra-ai/docs/pull/7',
+    );
   });
 
   it('subscribes to an unrelated pull request without touching the session repository row', async () => {
@@ -557,6 +581,34 @@ describe('GitHub subscription entry points', () => {
       issueNumber: 7,
       body: '<!-- mastra-factory-triage -->\nPending',
     });
+  });
+
+  it('ends the triage comment with one link to the publishing session', async () => {
+    vi.stubEnv('MASTRACODE_PUBLIC_URL', 'https://factory.example.test/');
+    try {
+      const footer =
+        '<!-- mastra-factory-session -->\n<sub>[Factory session](https://factory.example.test/factories/resource-1/workspaces/session-1/threads/thread-1)</sub>\n';
+      const stale = '<!-- mastra-factory-session -->\n<sub>[Factory session](https://old.example.test/x)</sub>\n';
+      for (const body of [
+        '<!-- mastra-factory-triage -->\nFinal',
+        `<!-- mastra-factory-triage -->\nFinal\n\n${stale}`,
+        `<!-- mastra-factory-triage -->\nFinal\n\n${footer}`,
+      ]) {
+        mocks.upsertTriageComment.mockClear();
+        await upsertFactoryTriageComment(authenticatedRequestContext(), { issueNumber: 7, body }, githubStub);
+        expect(mocks.upsertTriageComment).toHaveBeenCalledWith(
+          expect.objectContaining({ body: `<!-- mastra-factory-triage -->\nFinal\n\n${footer}` }),
+        );
+      }
+      const quoted =
+        '<!-- mastra-factory-triage -->\nThe footer marker is `<!-- mastra-factory-session -->`.\n\nDetails';
+      await upsertFactoryTriageComment(authenticatedRequestContext(), { issueNumber: 7, body: quoted }, githubStub);
+      expect(mocks.upsertTriageComment).toHaveBeenLastCalledWith(
+        expect.objectContaining({ body: `${quoted}\n\n${footer}` }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('exposes the triage upsert only in authenticated repository sessions and rejects unmarked bodies', () => {

@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 
-import { CommandsApiProcessManager } from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle } from '@internal/workspace';
 import { AuthenticationError, TimeoutError } from 'e2b';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -79,6 +81,7 @@ class HostVm {
 
   run(command: string, opts: Listener & { stdin?: boolean; cwd?: string; envs?: Record<string, string> }, jwt = '') {
     const child = spawn('sh', ['-c', command], {
+      cwd: opts.cwd,
       env: { ...process.env, ...opts.envs },
       stdio: [opts.stdin === false ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
@@ -134,9 +137,9 @@ function json(body: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' }, ...init });
 }
 
-function e2bLease(jwt = 'envd-token-1', provider = 'e2b') {
+function e2bLease(jwt = 'envd-token-1') {
   return json({
-    provider,
+    provider: 'e2b',
     sandboxId: 'sbx_1',
     providerResourceId: 'e2b_sbx_1',
     jwt,
@@ -158,7 +161,6 @@ describe('PlatformSandbox.processes', () => {
   let vm: HostVm;
 
   beforeEach(() => {
-    vi.stubEnv('SANDBOX_PROVIDER', 'e2b');
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     vm = new HostVm();
   });
@@ -171,7 +173,7 @@ describe('PlatformSandbox.processes', () => {
   function makeSandbox(
     fetchMock: ReturnType<typeof vi.fn>,
     commandsFor: (jwt: string) => CommandsApi = jwt => vm.commandsFor(jwt),
-    options: { timeout?: number } = {},
+    options: { timeout?: number; workingDirectory?: string } = {},
   ) {
     const leases: string[] = [];
     const sandbox = new PlatformSandbox({
@@ -194,6 +196,30 @@ describe('PlatformSandbox.processes', () => {
   const rotateLease = (sandbox: PlatformSandbox) => {
     (sandbox as unknown as { _lease: unknown })._lease = null;
   };
+
+  it('runs a background process from a cwd relative to the working directory, and fails cleanly when it is missing', async () => {
+    const workdir = realpathSync(mkdtempSync(join(tmpdir(), 'workdir-')));
+    // Named after the unique temp dir, so no host directory can shadow the fallback.
+    const repo = basename(workdir);
+    mkdirSync(join(workdir, repo));
+    try {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease());
+      const { sandbox } = makeSandbox(fetchMock, undefined, { workingDirectory: workdir });
+
+      const inRepo = await sandbox.processes!.spawn('pwd', { cwd: `/${repo}` });
+      await inRepo.wait();
+      expect(inRepo.exitCode).toBe(0);
+      expect(inRepo.stdout.trim()).toBe(join(workdir, repo));
+
+      const missing = await sandbox.processes!.spawn('echo ran', { cwd: 'nope' });
+      await missing.wait();
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stdout).toBe('');
+      expect(missing.stderr.trim()).toBe(`Working directory not found: ${join(workdir, 'nope')}`);
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  });
 
   it('streams output while a process runs, stops it, and lists what is running', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease());
@@ -220,6 +246,29 @@ describe('PlatformSandbox.processes', () => {
 
     expect(fetchMock.mock.calls.filter(isLeaseCall)).toHaveLength(1);
     expect(leases).toEqual(['envd-token-1']);
+  });
+
+  it('reports a running process as stopped once the sandbox restarts', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(created())
+      .mockResolvedValueOnce(e2bLease())
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const { sandbox } = makeSandbox(fetchMock);
+
+    const handle = await sandbox.processes!.spawn('sleep 30');
+    expect(handle.exitCode).toBeUndefined();
+    const waiting = handle.wait();
+
+    // The reboot drops the process without its stream ever reporting an exit.
+    await sandbox.restart();
+
+    await expect(waiting).resolves.toMatchObject({ success: false, exitCode: 1 });
+
+    const read = await sandbox.processes!.get(handle.pid);
+    expect(read?.exitCode).toBe(1);
+    expect(read?.stderr).toContain('The sandbox restarted, which stopped this process.');
+    await expect(read!.whenExited()).resolves.toBeUndefined();
   });
 
   it('attaches to a process it did not start', async () => {
@@ -420,18 +469,5 @@ describe('PlatformSandbox.processes', () => {
     failKill = true;
     await expect(attached!.kill()).rejects.toThrow('socket hang up');
     expect(vm.calls.filter(call => call.endsWith(' kill'))).toHaveLength(1);
-  });
-
-  it('keeps the exec-backed manager on a Railway sandbox', async () => {
-    vi.stubEnv('SANDBOX_PROVIDER', 'railway');
-    const { sandbox } = makeSandbox(vi.fn().mockResolvedValue(created()));
-    const exec = vi
-      .spyOn(sandbox, 'executeCommand')
-      .mockResolvedValue({ success: true, exitCode: 0, stdout: 'ok\n', stderr: '', executionTimeMs: 1 });
-
-    expect(sandbox.processes).not.toBeInstanceOf(CommandsApiProcessManager);
-    const handle = await sandbox.processes!.spawn('echo ok');
-    expect((await handle.wait()).stdout).toBe('ok\n');
-    expect(exec).toHaveBeenCalledWith('echo ok', undefined, expect.any(Object));
   });
 });

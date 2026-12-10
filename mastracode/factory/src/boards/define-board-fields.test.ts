@@ -1,11 +1,10 @@
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { FactoryStageRuleContext, RuleGroup } from '@internal/factory-contract';
 
-import type { RuleGroup } from '../rules/rule-group.js';
-import type { FactoryStageRuleContext } from '../rules/types.js';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import { cardRuleFacts } from './card-facts.js';
 import { BoardDefinitionError, defineBoard } from './define-board.js';
-import { reviewBoard } from './review.js';
+import { phaseRunDecision } from './phase-runner.js';
 import { workBoard } from './work.js';
 
 const LOW_EFFORT: RuleGroup = {
@@ -63,8 +62,8 @@ describe('defineBoard phase fields', () => {
       });
       expect(board.allowsTransition('backlog', 'build')).toBe(true);
       expect(board.allowsTransition('backlog', 'done')).toBe(false);
-      expect(board.roleForPhase('build')).toBe('review');
-      expect(board.phaseForRole('review')).toBe('build');
+      expect(board.contextForPhase('build')).toBe('review');
+      expect(board.phaseForContext('review')).toBe('build');
     }
     expect(current.transitions).toEqual(legacy.transitions);
     expect(legacy.phases.backlog.next).toBe('build');
@@ -80,8 +79,12 @@ describe('defineBoard phase fields', () => {
   it('accepts a defined board phase back as a declaration, as fixtures that extend a board do', () => {
     const copy = defineBoard({ id: 'copy', name: 'Copy', initialPhase: 'intake', phases: workBoard.phases });
     expect(copy.transitions).toEqual(workBoard.transitions);
-    expect(copy.phases.review).toMatchObject({ kind: 'working', runner: { context: 'work' } });
-    expect(copy.phases.review).toMatchObject({ role: 'work' });
+    expect(copy.phases['pr-review']).toMatchObject({
+      kind: 'working',
+      runner: { context: 'review' },
+      outcomes: workBoard.phases['pr-review'].outcomes,
+    });
+    expect(copy.phases['pr-review']).toMatchObject({ role: 'review' });
   });
 
   it('lists each next phase once when several outcomes lead to it', () => {
@@ -97,12 +100,65 @@ describe('defineBoard phase fields', () => {
     expect(board.phases.backlog.nextPhases).toEqual(['done']);
   });
 
+  it("keeps a working phase's outcomes, each going to one of its next phases, and rejects any that cannot", () => {
+    const outcomes = [
+      { key: 'ship', label: 'Ready to ship', to: 'done' },
+      { key: 'back', label: 'Needs more work', to: 'backlog' },
+    ];
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
+      build: { name: 'Build', kind: 'working', nextPhases: ['done', 'backlog'], outcomes },
+      done: { name: 'Done', kind: 'terminal' },
+    });
+    expect(board.phases.build).toMatchObject({ outcomes, nextPhases: ['done', 'backlog'] });
+
+    const build = (fields: Record<string, unknown>) =>
+      release({
+        backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
+        build: { name: 'Build', kind: 'working', nextPhases: ['done'], ...fields },
+        done: { name: 'Done', kind: 'terminal' },
+      });
+    expect(() => build({ outcomes: [{ key: 'back', label: 'Back', to: 'backlog' }] })).toThrow(
+      new BoardDefinitionError(
+        'Phase "build" outcome "back" goes to "backlog", which is neither the phase itself nor one of its nextPhases (done).',
+      ),
+    );
+    expect(() =>
+      build({
+        outcomes: [
+          { key: 'ship', label: 'Ship', to: 'done' },
+          { key: 'ship', label: 'Ship again', to: 'done' },
+        ],
+      }),
+    ).toThrow(new BoardDefinitionError('Phase "build" declares outcome "ship" more than once.'));
+    expect(() => build({ outcomes: [{ key: 'ship', to: 'done' }] })).toThrow(
+      new BoardDefinitionError('Phase "build" outcome "ship" needs a label.'),
+    );
+    expect(() => build({ outcomes: [{ key: 'ship', label: 'Ship', to: 'done', move: true }] })).toThrow(
+      new BoardDefinitionError('Phase "build" outcomes may only set key, label and to.'),
+    );
+    expect(() => build({ outcomes: [] })).toThrow(
+      new BoardDefinitionError('Phase "build" outcomes must list 1 to 20 outcomes.'),
+    );
+    expect(() =>
+      release({
+        backlog: {
+          name: 'Backlog',
+          kind: 'resting',
+          nextPhases: ['done'],
+          outcomes: [{ key: 'ship', label: 'Ship', to: 'done' }],
+        },
+        done: { name: 'Done', kind: 'terminal' },
+      }),
+    ).toThrow(new BoardDefinitionError('Phase "backlog" is resting; only a working phase lists outcomes.'));
+  });
+
   it('runs a working phase in the work context unless it names one, and rejects conflicting names', () => {
     const board = release({
       backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
       build: { name: 'Build', kind: 'working' },
     });
-    expect(board.roleForPhase('build')).toBe('work');
+    expect(board.contextForPhase('build')).toBe('work');
     expect(() =>
       release({
         backlog: { name: 'Backlog', kind: 'resting' },
@@ -115,12 +171,72 @@ describe('defineBoard phase fields', () => {
     expect(() => release({ backlog: { kind: 'resting' } })).toThrow(
       new BoardDefinitionError('Phase "backlog" must declare a name.'),
     );
+    for (const agentId of ['not an id', '', 'x'.repeat(65), 7]) {
+      expect(() =>
+        release({
+          backlog: { name: 'Backlog', kind: 'resting' },
+          build: { name: 'Build', kind: 'working', runner: { agentId } },
+        }),
+      ).toThrow(new BoardDefinitionError('Phase "build" runner.agentId must be an agent id.'));
+    }
+    // In another case it would pass for a second agent beside Factory's own.
     expect(() =>
       release({
         backlog: { name: 'Backlog', kind: 'resting' },
-        build: { name: 'Build', kind: 'working', runner: { agentId: 'other-agent' } },
+        build: { name: 'Build', kind: 'working', runner: { agentId: 'Code-Agent' } },
       }),
-    ).toThrow(/names unknown agent "other-agent"; Factory runs "code-agent"/);
+    ).toThrow(new BoardDefinitionError('Phase "build" runner.agentId must be "code-agent" in lower case.'));
+  });
+
+  it('lets a phase name an agent the host runs, by any valid id', () => {
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting' },
+      triage: { name: 'Triage', kind: 'working', runner: { agentId: 'support-agent' } },
+      audit: { name: 'Audit', kind: 'working', runner: { agentId: '3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f' } },
+      build: { name: 'Build', kind: 'working', runner: { skill: 'ship' } },
+    });
+
+    expect(board.phases.triage.runner?.agentId).toBe('support-agent');
+    expect(board.phases.audit.runner?.agentId).toBe('3f2a9c1e-7b4d-4e8a-9c2f-1a2b3c4d5e6f');
+    expect(board.phases.build.runner?.agentId).toBe('code-agent');
+  });
+
+  it('lets a phase name the pack or the model its runs route on, and keeps a phase without one unnamed', () => {
+    const pack = { kind: 'pack', packId: '5b1f6f0e-6f0c-4f55-9d3b-0c8a5f1f2a11' } as const;
+    const model = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'high' } as const;
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting' },
+      triage: { name: 'Triage', kind: 'working', runner: { model: pack } },
+      review: { name: 'Review', kind: 'working', runner: { model } },
+      build: { name: 'Build', kind: 'working', runner: { skill: 'ship' } },
+    });
+
+    expect(board.phases.triage.runner?.model).toEqual(pack);
+    expect(board.phases.review.runner?.model).toEqual(model);
+    expect(board.phases.build.runner).not.toHaveProperty('model');
+  });
+
+  it('refuses a runner.model no session could run on', () => {
+    for (const model of [
+      { kind: 'pack', packId: 'two words' },
+      { kind: 'pack', packId: 'x'.repeat(65) },
+      { kind: 'model', modelId: 'flash', thinkingLevel: 'low' },
+      { kind: 'model', modelId: 'deepseek/deepseek-flash' },
+      { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'loud' },
+      { kind: 'pack', packId: 'cheap', modelId: 'deepseek/deepseek-flash' },
+      'cheap',
+    ]) {
+      expect(() =>
+        release({
+          backlog: { name: 'Backlog', kind: 'resting' },
+          build: { name: 'Build', kind: 'working', runner: { model } as never },
+        }),
+      ).toThrow(
+        new BoardDefinitionError(
+          `Phase "build" runner.model must be { kind: 'pack', packId } or { kind: 'model', modelId: 'provider/model', thinkingLevel }.`,
+        ),
+      );
+    }
   });
 
   it('keeps working-phase fields off resting and terminal phases', () => {
@@ -198,6 +314,7 @@ describe('defineBoard phase fields', () => {
       },
       done: { name: 'Done', kind: 'terminal' },
     });
+    // With no approved named, nothing is picked for it: the call names its outcome, or the session reports one.
     expect(board.phases.planning.exitTool).toEqual({
       id: 'submit_plan',
       autoApprove: true,
@@ -205,7 +322,7 @@ describe('defineBoard phase fields', () => {
     });
     expect(board.phases.building.exitTool).toEqual({ id: 'ship_it', autoApprove: false });
 
-    // The exit tool does not move the card; the agent does, with factory_transition_work_item.
+    // The exit tool adds no rule that moves the card: its success is the phase's outcome, applied when the run ends.
     expect(board.tools).toEqual({});
     expect(board.phases.planning.nextPhases).toEqual(['building', 'backlog']);
   });
@@ -240,7 +357,7 @@ describe('defineBoard phase fields', () => {
         backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['moving'] },
         moving: { name: 'Moving', kind: 'working', exitTool: 'factory_transition_work_item', nextPhases: ['backlog'] },
       }),
-    ).toThrow('Phase "moving" cannot end with factory_transition_work_item: that tool already moves the card.');
+    ).toThrow('Phase "moving" cannot end with factory_transition_work_item: that tool already ends the phase.');
     expect(() =>
       release({
         backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['one'] },
@@ -254,37 +371,123 @@ describe('defineBoard phase fields', () => {
     ).toThrow('Phase "one" exitTool.autoApproveWhen needs autoApprove.');
   });
 
-  it('starts the runner skill for sources without a handler and adds instructions to every run', async () => {
+  it('refuses an exit tool that names a next phase: the agent or a tool moves the card', () => {
+    expect(() =>
+      release({
+        backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['planning'] },
+        planning: {
+          name: 'Planning',
+          kind: 'working',
+          exitTool: { id: 'submit_plan', next: 'building' },
+          nextPhases: ['building', 'backlog'],
+        },
+        building: { name: 'Building', kind: 'working', nextPhases: ['backlog'] },
+      }),
+    ).toThrow(
+      'Phase "planning" exitTool must be a tool name or { id, autoApprove, autoApproveWhen, approved, refused }.',
+    );
+  });
+
+  it('lets an outcome keep the card in its own phase, and moves nowhere new for it', () => {
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['check'] },
+      check: {
+        name: 'Check',
+        kind: 'working',
+        runner: { context: 'review' },
+        nextPhases: ['backlog'],
+        outcomes: [
+          { key: 'approve', label: 'Approved', to: 'check' },
+          { key: 'request-changes', label: 'Changes requested', to: 'backlog' },
+        ],
+      },
+    });
+    expect(board.phases.check.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'backlog' },
+    ]);
+    expect(board.phases.check.nextPhases).toEqual(['backlog']);
+  });
+
+  it('lets a runner pursue its work as a goal, carried on the run it starts', async () => {
+    const board = release({
+      backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
+      build: {
+        name: 'Build',
+        kind: 'working',
+        runner: { context: 'release', skill: 'release-notes', goal: { objective: 'Notes are published.', maxRuns: 5 } },
+      },
+    });
+    expect(board.phases.build).toMatchObject({
+      runner: { goal: { objective: 'Notes are published.', maxRuns: 5 } },
+    });
+    expect(phaseRunDecision(board, 'build', stageContext('build'))).toMatchObject({
+      skillName: 'release-notes',
+      goal: { objective: 'Notes are published.', maxRuns: 5 },
+    });
+
+    const withGoal = (goal: unknown) => () =>
+      release({
+        backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
+        build: { name: 'Build', kind: 'working', runner: { skill: 'release-notes', goal: goal as never } },
+      });
+    expect(withGoal({})).toThrow('Phase "build" runner.goal must state an objective.');
+    expect(withGoal({ objective: ' ' })).toThrow('runner.goal.objective must be non-empty text of at most 2000');
+    expect(withGoal({ objective: 'x'.repeat(2001) })).toThrow('runner.goal.objective must be non-empty text');
+    expect(withGoal({ objective: 'Ship.', maxRuns: 0 })).toThrow('must be a whole number from 1 to 50.');
+    expect(withGoal({ objective: 'Ship.', maxRuns: 51 })).toThrow('must be a whole number from 1 to 50.');
+    expect(withGoal({ objective: 'Ship.', maxRuns: 2.5 })).toThrow('must be a whole number from 1 to 50.');
+    expect(withGoal({ objective: 'Ship.', judge: 'x' })).toThrow('runner.goal may only set objective and maxRuns.');
+    // A goal is pursued by the skill's run: without a skill, nothing would start to pursue it.
+    expect(() =>
+      release({
+        backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
+        build: { name: 'Build', kind: 'working', runner: { goal: { objective: 'Ship.' } } },
+      }),
+    ).toThrow('Phase "build" runner.goal needs runner.skill');
+    // A host agent is prompted rather than started on a skill, so its prompt run pursues the goal.
+    const hosted = release({
+      backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
+      build: { name: 'Build', kind: 'working', runner: { agentId: 'support-agent', goal: { objective: 'Ship.' } } },
+    });
+    expect(hosted.phases.build.runner?.goal).toEqual({ objective: 'Ship.' });
+  });
+
+  it('starts the runner skill with its instructions for every source, ignoring a declared onEnter', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const onEnter = vi.fn(() => ({
+      type: 'invokeSkill',
+      idempotencyKey: 'manual',
+      role: 'release',
+      prompt: 'Ship it.',
+    }));
     const board = release({
       backlog: { name: 'Backlog', kind: 'resting', nextPhases: ['build'] },
       build: {
         name: 'Build',
         kind: 'working',
         runner: { context: 'release', skill: 'release-notes', instructions: 'Keep it short.' },
-        onEnter: {
-          manual: () => ({ type: 'invokeSkill', idempotencyKey: 'manual', role: 'release', prompt: 'Ship it.' }),
-        },
+        onEnter: { manual: onEnter },
       },
     });
 
-    expect(await board.rules.build!.issue!.onEnter!(stageContext('build'))).toEqual({
+    const expected = {
       type: 'invokeSkill',
-      idempotencyKey: 'ingress-1:release-notes',
+      idempotencyKey: 'ingress-1:build:release-notes',
       role: 'release',
       skillName: 'release-notes',
       arguments: 'Work item (https://github.test/acme/repo/issues/7)\n\nKeep it short.',
       // Entering from another phase, the skill starts even when that phase's agent made the move.
       startsAfterOwnMove: true,
-    });
-    expect(await board.rules.build!.manual!.onEnter!(stageContext('build'))).toMatchObject({
-      prompt: 'Ship it.\n\nKeep it short.',
-    });
+    };
+    expect(phaseRunDecision(board, 'build', stageContext('build'))).toEqual(expected);
+    expect(phaseRunDecision(board, 'build', { ...stageContext('build'), source: 'manual' })).toEqual(expected);
+    expect(onEnter).not.toHaveBeenCalled();
 
-    // Declaring the defined phase again, as a board that extends this one does, keeps one copy.
+    // Declaring the defined phase again, as a board that extends this one does, starts the same run.
     const again = release({ backlog: board.phases.backlog, build: board.phases.build });
-    expect(await again.rules.build!.manual!.onEnter!(stageContext('build'))).toMatchObject({
-      prompt: 'Ship it.\n\nKeep it short.',
-    });
+    expect(phaseRunDecision(again, 'build', stageContext('build'))).toEqual(expected);
     expect(() =>
       release({
         backlog: { name: 'Backlog', kind: 'resting' },
@@ -302,20 +505,33 @@ describe('defineBoard phase fields', () => {
       initialPhase: 'backlog',
       phases: {
         backlog: { title: 'Backlog', kind: 'resting', next: 'build' },
-        build: { title: 'Build', kind: 'working', role: 'publisher', outcomes: { done: 'done' } },
+        build: {
+          title: 'Build',
+          kind: 'working',
+          role: 'publisher',
+          outcomes: { done: 'done' },
+          onEnter: { issue: () => undefined },
+          onExit: { issue: () => undefined },
+        },
         done: { title: 'Done', kind: 'terminal' },
       },
     } as const;
 
-    defineBoard(legacy);
+    const board = defineBoard(legacy);
     defineBoard(legacy);
 
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]![0]).toBe(
       '[Mastra Factory] Board "legacy-release" uses deprecated fields: title → name, phases.backlog.title → name, ' +
         'phases.backlog.next → nextPhases, phases.build.title → name, phases.build.role → runner.context, ' +
-        'phases.done.title → name. They still work but will be removed in a future release.',
+        'phases.build.outcomes map → nextPhases, or a list of outcomes, phases.done.title → name. They still work but will be removed in a ' +
+        'future release. It also declares phases.build.onEnter, phases.build.onExit, which are ignored; use ' +
+        "runner.skill to start a phase's run.",
     );
+    // The outcome's target stays an allowed move; the handlers are not kept on the board.
+    expect(board.phases.build.nextPhases).toEqual(['done']);
+    expect(board.phases.build).not.toHaveProperty('onEnter');
+    expect(board.phases.build).not.toHaveProperty('onExit');
   });
 
   it('warns once per board that a transition policy is deprecated, and still keeps the policy', () => {
@@ -360,13 +576,12 @@ describe('defineBoard phase fields', () => {
           name: 'Build',
           kind: 'working',
           runner: { context: 'publisher' },
-          outcomes: { done: 'done' },
+          nextPhases: ['done'],
         },
         done: { name: 'Done', kind: 'terminal' },
       },
     });
     defineBoard({ id: 'work-again', name: 'Work', initialPhase: 'intake', phases: workBoard.phases });
-    defineBoard({ id: 'review-again', name: 'Review', initialPhase: 'intake', phases: reviewBoard.phases });
 
     expect(warn).not.toHaveBeenCalled();
   });
@@ -415,7 +630,6 @@ describe('defineBoard phase fields', () => {
     vi.resetModules();
 
     await import('./work.js');
-    await import('./review.js');
 
     expect(warn).not.toHaveBeenCalled();
   });

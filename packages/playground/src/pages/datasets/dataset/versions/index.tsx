@@ -1,150 +1,120 @@
-import { Button } from '@mastra/playground-ui/components/Button';
-import { Column, Columns } from '@mastra/playground-ui/components/Columns';
-import { MainHeader } from '@mastra/playground-ui/components/MainHeader';
-import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
-import { TextAndIcon } from '@mastra/playground-ui/components/Text';
-import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
-import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
-import { useDataset, useDatasetItems } from '@mastra/react/hooks/datasets';
-import { ArrowLeft, ScaleIcon, HistoryIcon } from 'lucide-react';
-import { useMemo } from 'react';
-import { useParams, useSearchParams, useNavigate, Link } from 'react-router';
+import {
+  DatasetCompareVersionToolbar,
+  DatasetCompareVersionToolbarError,
+  DatasetCompareVersionToolbarSkeleton,
+  DatasetCompareVersionsList,
+  DatasetCompareVersionsListSkeleton,
+  DatasetVersionsPageLayout,
+  LoadError,
+} from '@mastra/playground-ui/domains/datasets';
+import { useAllDatasetVersions, useDataset, useDatasetItems } from '@mastra/react/hooks/datasets';
+import { useParams, useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
-import { DatasetCompareVersionToolbar, DatasetCompareVersionsList } from '@/domains/datasets';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { datasetCrumb, navCrumb } from '@/domains/navigation/crumbs';
 
 const crumbs = [navCrumb('/datasets'), datasetCrumb, { id: 'dataset-versions', label: 'Versions' }];
 
+/** The version numbers of `?ids=a,b`, ignoring anything that isn't a version. */
+const parseVersionIds = (value: string | null) =>
+  value
+    ?.split(',')
+    .map(Number)
+    .filter(n => !isNaN(n) && n > 0) ?? [];
+
+/** The header: it loads the dataset to name it. */
+function VersionsHeader({ datasetId, versionCount }: { datasetId: string; versionCount: number }) {
+  const { data: dataset, isPending } = useDataset({ datasetId });
+  const datasetHref = `/datasets/${datasetId}`;
+  if (isPending) return <DatasetVersionsPageLayout.HeaderSkeleton datasetHref={datasetHref} />;
+  return (
+    <DatasetVersionsPageLayout.Header
+      datasetName={dataset?.name || datasetId.slice(0, 8)}
+      versionCount={versionCount}
+      datasetHref={datasetHref}
+    />
+  );
+}
+
+/** The version pickers: they load the dataset's versions. */
+function VersionsToolbar({ datasetId, versionA, versionB }: { datasetId: string; versionA: number; versionB: number }) {
+  const [, setSearchParams] = useSearchParams();
+  const { data: versions, isPending, error, refetch } = useAllDatasetVersions({ datasetId });
+  if (isPending) return <DatasetCompareVersionToolbarSkeleton />;
+  // A later page that fails keeps the versions loaded before it.
+  if (error && !versions) return <DatasetCompareVersionToolbarError onRetry={() => void refetch()} />;
+  if (!versions) return null;
+  return (
+    <DatasetCompareVersionToolbar
+      versions={versions}
+      versionA={String(versionA)}
+      versionB={String(versionB)}
+      onVersionChange={(nextA, nextB) =>
+        setSearchParams(
+          prev => {
+            const params = new URLSearchParams(prev);
+            params.set('ids', `${nextA},${nextB}`);
+            return params;
+          },
+          { replace: true },
+        )
+      }
+    />
+  );
+}
+
+/** The compared items: it loads both versions' items and picks the list's state. */
+function VersionsList({ datasetId, versionA, versionB }: { datasetId: string; versionA: number; versionB: number }) {
+  const itemsA = useDatasetItems({ datasetId, version: versionA });
+  const itemsB = useDatasetItems({ datasetId, version: versionB });
+
+  if (itemsA.isPending || itemsB.isPending) return <DatasetCompareVersionsListSkeleton />;
+  // Only a failed first page: once loaded, the items stay through a failed refetch.
+  if (itemsA.isLoadingError || itemsB.isLoadingError) {
+    const error = itemsA.error ?? itemsB.error;
+    return (
+      <LoadError
+        error={error}
+        resource="datasets"
+        title="Failed to load items"
+        variant="fill"
+        sessionExpired={<StudioSessionExpired variant="fill" />}
+      />
+    );
+  }
+  return (
+    <DatasetCompareVersionsList versionA={versionA} versionB={versionB} itemsA={itemsA.data} itemsB={itemsB.data} />
+  );
+}
+
+function DatasetVersionsRoute({ datasetId }: { datasetId: string }) {
+  const [searchParams] = useSearchParams();
+  const breadcrumbs = <PageBreadcrumbs crumbs={crumbs} />;
+  const versionNumbers = parseVersionIds(searchParams.get('ids'));
+  const [versionA, versionB] = versionNumbers;
+
+  if (versionA === undefined || versionB === undefined) {
+    return (
+      <DatasetVersionsPageLayout breadcrumbs={breadcrumbs}>
+        <DatasetVersionsPageLayout.PickTwo />
+      </DatasetVersionsPageLayout>
+    );
+  }
+  return (
+    <DatasetVersionsPageLayout
+      breadcrumbs={breadcrumbs}
+      header={<VersionsHeader datasetId={datasetId} versionCount={versionNumbers.length} />}
+      toolbar={<VersionsToolbar datasetId={datasetId} versionA={versionA} versionB={versionB} />}
+    >
+      <VersionsList datasetId={datasetId} versionA={versionA} versionB={versionB} />
+    </DatasetVersionsPageLayout>
+  );
+}
+
 function DatasetCompareVersionsPage() {
   const { datasetId } = useParams<{ datasetId: string }>();
-  const [searchParams] = useSearchParams();
-  const versionNumbers =
-    searchParams
-      .get('ids')
-      ?.split(',')
-      .map(Number)
-      .filter(n => !isNaN(n) && n > 0) ?? [];
-  const navigate = useNavigate();
-  const { data: dataset, error } = useDataset({
-    datasetId: datasetId ?? '',
-    queryOptions: { enabled: Boolean(datasetId) },
-  });
-
-  const versionA = useDatasetItems({
-    datasetId: datasetId ?? '',
-    search: undefined,
-    version: versionNumbers[0] ?? null,
-    queryOptions: { enabled: Boolean(datasetId) },
-  });
-  const versionB = useDatasetItems({
-    datasetId: datasetId ?? '',
-    search: undefined,
-    version: versionNumbers[1] ?? null,
-    queryOptions: { enabled: Boolean(datasetId) },
-  });
-
-  const itemsA = useMemo(() => versionA.data ?? [], [versionA.data]);
-  const itemsB = useMemo(() => versionB.data ?? [], [versionB.data]);
-
-  // Merged items ordered by createdAt (union of both versions, deduplicated)
-  const allItems = useMemo(() => {
-    const seen = new Map<string, { id: string; createdAt: Date }>();
-    for (const item of [...itemsA, ...itemsB]) {
-      if (!seen.has(item.id)) {
-        seen.set(item.id, { id: item.id, createdAt: new Date(item.createdAt) });
-      }
-    }
-    return [...seen.values()].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-  }, [itemsA, itemsB]);
-
-  // Lookup maps to resolve each item's version in A and B
-  const itemsAMap = useMemo(() => new Map(itemsA.map(i => [i.id, i])), [itemsA]);
-  const itemsBMap = useMemo(() => new Map(itemsB.map(i => [i.id, i])), [itemsB]);
-
-  if (error && is401UnauthorizedError(error)) {
-    return (
-      <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Versions</h1>
-        <SessionExpired variant="fill" />
-      </PageLayout>
-    );
-  }
-
-  if (error && is403ForbiddenError(error)) {
-    return (
-      <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Versions</h1>
-        <PermissionDenied variant="fill" resource="datasets" />
-      </PageLayout>
-    );
-  }
-
-  if (!datasetId || versionNumbers.length < 2) {
-    return (
-      <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-        <h1 className="sr-only">Versions</h1>
-        <div className="grid h-full min-w-min content-start items-start overflow-x-auto overflow-y-auto">
-          <div className="py-5 text-center text-muted-foreground">
-            <p>Select at least two versions to compare.</p>
-          </div>
-        </div>
-      </PageLayout>
-    );
-  }
-
-  const handleVersionChange = (newA: string, newB: string) => {
-    void navigate(`/datasets/${datasetId}/versions?ids=${newA},${newB}`, {
-      replace: true,
-    });
-  };
-
-  return (
-    <PageLayout variant="fit" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
-      <h1 className="sr-only">Versions</h1>
-      <div className="h-full overflow-hidden px-[3vw] pb-4">
-        <div className="mx-auto grid h-full max-w-[140rem] grid-rows-[auto_1fr] gap-4">
-          <MainHeader>
-            <MainHeader.Column>
-              <MainHeader.Title>
-                <ScaleIcon /> Compare Dataset Versions
-              </MainHeader.Title>
-              <MainHeader.Description>
-                <TextAndIcon>
-                  <HistoryIcon /> Comparing {versionNumbers.length} versions of{' '}
-                  {dataset?.name || datasetId?.slice(0, 8)}
-                </TextAndIcon>
-              </MainHeader.Description>
-            </MainHeader.Column>
-            <MainHeader.Column>
-              <Button render={<Link to={`/datasets/${datasetId}`} />} icon={<ArrowLeft />}>
-                Back to dataset
-              </Button>
-            </MainHeader.Column>
-          </MainHeader>
-
-          <Columns>
-            <Column>
-              <DatasetCompareVersionToolbar
-                datasetId={datasetId}
-                versionA={String(versionNumbers[0])}
-                versionB={String(versionNumbers[1])}
-                onVersionChange={handleVersionChange}
-              />
-              <DatasetCompareVersionsList
-                datasetId={datasetId}
-                versionA={versionNumbers[0]}
-                versionB={versionNumbers[1]}
-                allItems={allItems}
-                itemsAMap={itemsAMap}
-                itemsBMap={itemsBMap}
-              />
-            </Column>
-          </Columns>
-        </div>
-      </div>
-    </PageLayout>
-  );
+  if (!datasetId) return null;
+  return <DatasetVersionsRoute datasetId={datasetId} />;
 }
 
 export { DatasetCompareVersionsPage };

@@ -1,16 +1,16 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { queryOptions, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 
 import { useApiConfig } from '../api/config';
 import { queryKeys } from '../api/keys';
 import {
   connectInstallation,
-  createFactoryProject,
   deleteFactoryProject,
   isGitLabRepository,
   linkRepository,
   listFactoryProjects,
   unlinkRepository,
+  updateFactoryProject,
 } from '../ui/domains/workspaces/services/github';
 import type {
   FactoryProject,
@@ -64,33 +64,22 @@ export function useFactoryQuery(factoryId: string | undefined) {
   });
 }
 
-export function useCreateFactoryMutation() {
-  const { baseUrl } = useApiConfig();
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({ name, description }: { name: string; description?: string }) =>
-      createFactoryProject(baseUrl, name, description),
-    onSuccess: () => refetchFactories(queryClient),
-  });
-}
-
-/** @deprecated Use useCreateFactoryMutation. */
-export const useAddFactoryMutation = useCreateFactoryMutation;
-
 // Link lands first so the list refreshes even if the intake write fails; the link is idempotent, so retry is safe.
 export function useLinkRepositoryMutation() {
   const { baseUrl } = useApiConfig();
   const queryClient = useQueryClient();
-  const saveGithubSelection = useSaveIntakeSelectionMutation('github');
   const saveGitlabSelection = useSaveIntakeSelectionMutation('gitlab');
   return useMutation({
     mutationFn: async ({
       factoryProjectId,
       repo,
+      selectIntake = true,
       onLinked,
     }: {
       factoryProjectId: string;
       repo: SourceControlRepository;
+      /** Callers whose own switch decides the selection (onboarding's Work step) link with this off. */
+      selectIntake?: boolean;
       onLinked?: (linked: LinkedRepositoryPayload) => Promise<void>;
     }) => {
       const gitlab = isGitLabRepository(repo);
@@ -101,19 +90,20 @@ export function useLinkRepositoryMutation() {
         linkableRepo.installationStorageId,
         gitlab ? 'gitlab' : 'github',
       );
-      const linked = await linkRepository(baseUrl, factoryProjectId, connectionId, linkableRepo);
+      const linked = await linkRepository(baseUrl, factoryProjectId, connectionId, linkableRepo, selectIntake);
       await onLinked?.(linked);
       // Refresh the list alongside the intake write and wait for both, so the row
       // goes straight from "Linking…" to linked instead of flashing "Link" first.
-      const refreshed = invalidateFactoryRepositories(queryClient, factoryProjectId);
+      const refreshed = Promise.all([
+        invalidateFactoryRepositories(queryClient, factoryProjectId),
+        queryClient.invalidateQueries({ queryKey: queryKeys.intakeConfig() }),
+      ]);
       try {
-        const config = await fetchIntakeConfig(baseUrl);
-        if (gitlab) {
+        // The server selects a GitHub repository with the link; a GitLab project is selected here.
+        if (selectIntake && gitlab) {
+          const config = await fetchIntakeConfig(baseUrl);
           const gitlabSelection = selectIntakeSource(config.gitlab, repo.id);
           if (gitlabSelection !== config.gitlab) await saveGitlabSelection.mutateAsync(gitlabSelection);
-        } else {
-          const githubSelection = selectIntakeSource(config.github, repo.fullName);
-          if (githubSelection !== config.github) await saveGithubSelection.mutateAsync(githubSelection);
         }
       } finally {
         await refreshed;
@@ -136,6 +126,50 @@ export function useUnlinkRepositoryMutation() {
     }) => unlinkRepository(baseUrl, factoryProjectId, projectRepositoryId),
     onSuccess: (_data, { factoryProjectId }) => invalidateFactoryRepositories(queryClient, factoryProjectId),
   });
+}
+
+const renameFactoryMutationKey = (factoryProjectId: string | undefined) =>
+  ['factory', 'project', factoryProjectId ?? null, 'rename'] as const;
+
+export function useRenameFactoryMutation(factoryProjectId?: string) {
+  const { baseUrl } = useApiConfig();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationKey: factoryProjectId ? renameFactoryMutationKey(factoryProjectId) : undefined,
+    mutationFn: ({ factoryProjectId: targetId, name }: { factoryProjectId: string; name: string }) =>
+      updateFactoryProject(baseUrl, targetId, { name }),
+    onSuccess: (updated, { factoryProjectId: targetId }) => {
+      queryClient.setQueryData<FactoryProject[]>(queryKeys.factories(), current =>
+        current?.map(factory => (factory.id === targetId ? { ...factory, name: updated.name } : factory)),
+      );
+      invalidateFactories(queryClient);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.factoryProject(targetId) });
+    },
+  });
+}
+
+export function useFactoryRenameState(factoryProjectId: string | undefined) {
+  const states = useMutationState({
+    filters: {
+      mutationKey: renameFactoryMutationKey(factoryProjectId),
+      exact: true,
+    },
+    select: mutation => ({
+      status: mutation.state.status,
+      errorMessage:
+        mutation.state.status === 'error'
+          ? mutation.state.error instanceof Error
+            ? mutation.state.error.message
+            : 'Failed to rename Factory'
+          : undefined,
+    }),
+  });
+  const pending = states.some(state => state.status === 'pending');
+  const latest = states.at(-1);
+  return {
+    pending,
+    error: !pending && latest?.status === 'error' ? latest.errorMessage : undefined,
+  };
 }
 
 export function useDeleteFactoryMutation() {

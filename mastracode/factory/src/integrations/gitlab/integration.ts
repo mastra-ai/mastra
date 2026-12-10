@@ -1,6 +1,7 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
+import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
 
 import type { IntegrationConnection } from '../../capabilities/connection.js';
 import type {
@@ -19,6 +20,7 @@ import type {
   UpdateIntakeIssueInput,
 } from '../../capabilities/intake.js';
 import type { RouteAuth } from '../../routes/route.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../storage/domains/integrations/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
@@ -32,11 +34,12 @@ import {
   GitLabApiClient,
   GitLabApiError,
 } from './api.js';
-import type { GitLabIssue, GitLabNote, GitLabProject } from './api.js';
-import { resolveGitLabRules } from './default-rules.js';
-import type { GitLabEventRules, GitLabRuleOverrides } from './default-rules.js';
+import type { GitLabIssue, GitLabMergeRequest, GitLabNote, GitLabProject } from './api.js';
+import { defaultGitLabRules } from './default-rules.js';
+import type { GitLabEventRules } from './default-rules.js';
+import { gitlabIntakeLookup } from './intake-lookup.js';
 import { attachGitLabReconciler } from './reconciler.js';
-import { gitlabReconciliationEnabled, gitlabReconciliationInterval } from './reconciliation-config.js';
+import { gitlabReconciliationInterval } from './reconciliation-config.js';
 import { buildGitLabRoutes, ingestLinkedGitLabRepositoryBacklog } from './routes.js';
 import { attachGitLabRules } from './rules.js';
 import {
@@ -115,10 +118,12 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
   #auth: RouteAuth | undefined;
   #ingestFactoryEvent: ReturnType<typeof attachGitLabRules>;
   readonly #orgIdByResourceId = new Map<string, string | null>();
+  // A connection keeps the GitLab user it was made with, so its identity is read once.
+  readonly #currentUsernames = new Map<string, Promise<string>>();
   readonly rules: GitLabEventRules;
 
-  constructor(rules?: GitLabRuleOverrides) {
-    this.rules = resolveGitLabRules(rules);
+  constructor() {
+    this.rules = defaultGitLabRules;
   }
 
   readonly intake: Intake = {
@@ -130,6 +135,13 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
     createComment: input => this.#createComment(input),
     updateIssue: input => this.#updateIssue(input),
   };
+  readonly intakeLookup: IntakeItemLookup = gitlabIntakeLookup({
+    sourceControl: () => this.#sourceControl,
+    readWorkItem: (connectionId, projectId, kind, iid) => this.readWorkItem(connectionId, projectId, kind, iid),
+    getProjectMemberAccessLevel: (connectionId, projectId, username) =>
+      this.getProjectMemberAccessLevel(connectionId, projectId, username),
+    resolveConnection: (storedConnectionId, host) => this.resolveActiveConnectionForHost(storedConnectionId, host),
+  });
   readonly versionControl = buildGitLabVersionControl({
     contextForConnection: connection => this.#versionControlContext(connection),
     contextForStoredInstallation: (connection, host) => this.#versionControlContextForInstallation(connection, host),
@@ -250,9 +262,27 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
     kind: 'issue' | 'merge_request',
     iid: number,
   ): Promise<string | undefined> {
+    return (await this.readWorkItem(connectionId, projectId, kind, iid)).author?.username;
+  }
+
+  async readWorkItem(
+    connectionId: string,
+    projectId: string,
+    kind: 'issue' | 'merge_request',
+    iid: number,
+  ): Promise<GitLabIssue | GitLabMergeRequest> {
     const api = (await this.contextById(connectionId)).api;
-    const item = kind === 'issue' ? await api.getIssue(projectId, iid) : await api.getMergeRequest(projectId, iid);
-    return item.author?.username;
+    return kind === 'issue' ? api.getIssue(projectId, iid) : api.getMergeRequest(projectId, iid);
+  }
+
+  async getCurrentUsername(connectionId: string): Promise<string | undefined> {
+    let username = this.#currentUsernames.get(connectionId);
+    if (!username) {
+      username = (async () => (await (await this.contextById(connectionId)).api.getCurrentUser()).username)();
+      this.#currentUsernames.set(connectionId, username);
+      username.catch(() => this.#currentUsernames.delete(connectionId));
+    }
+    return username;
   }
 
   async isProjectMemberTrustedForSource(sourceId: string, username: string): Promise<boolean> {
@@ -341,7 +371,6 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
   }
 
   workers(ctx: IntegrationContext): MastraWorker[] {
-    if (!gitlabReconciliationEnabled()) return [];
     const reconcile = attachGitLabReconciler(this, ctx);
     if (!reconcile) return [];
     const intervalMs = gitlabReconciliationInterval();
@@ -361,7 +390,6 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
       auth: ctx.auth,
       intake: ctx.storage?.intake,
       emitAudit: ctx.hooks?.emitAudit,
-      sandbox: ctx.sandbox,
       webhookSecret: this.webhookSecret,
       ingestFactoryEvent,
       ...(ctx.controller ? { controller: ctx.controller } : {}),
@@ -420,7 +448,14 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
       const [direct] = await this.activeContexts();
       if (direct && normalizeGitLabHost(host) === normalizeGitLabHost(direct.host)) return direct;
     }
+    const connectionId = connectionIdFromConnection(connection);
+    if (connectionId && host) return this.contextByIdForLinkedHost(connectionId, host);
     return this.#versionControlContext(connection);
+  }
+
+  /** The context for a connection a stored repository link says belongs to `host`. */
+  protected contextByIdForLinkedHost(connectionId: string, _host: string): Promise<GitLabConnectionContext> {
+    return this.contextById(connectionId);
   }
   async #contextForReference(reference: GitLabSourceReference): Promise<GitLabConnectionContext> {
     if (reference.connectionId) return this.contextById(reference.connectionId);
@@ -486,13 +521,21 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
   async #listSources(): Promise<IntakeSource[]> {
     const sources = new Map<string, IntakeSource>();
     for (const context of await this.activeContexts()) {
-      for (let page = 1; ; page++) {
-        const projects = await context.api.listProjects({ page });
-        for (const project of projects) {
-          const source = this.#toIntakeSource(context, project);
-          if (!sources.has(source.id)) sources.set(source.id, source);
+      const listed: IntakeSource[] = [];
+      try {
+        for (let page = 1; ; page++) {
+          const projects = await context.api.listProjects({ page });
+          listed.push(...projects.map(project => this.#toIntakeSource(context, project)));
+          if (projects.length < GITLAB_PROJECTS_PAGE_SIZE) break;
         }
-        if (projects.length < GITLAB_PROJECTS_PAGE_SIZE) break;
+      } catch (error) {
+        // A connection that moved to another instance mid-listing is left out,
+        // as it is once the connection list refreshes; its pages so far are discarded.
+        if (error instanceof GitLabApiError && error.status === 409) continue;
+        throw error;
+      }
+      for (const source of listed) {
+        if (!sources.has(source.id)) sources.set(source.id, source);
       }
     }
     return [...sources.values()];
@@ -703,7 +746,6 @@ export abstract class GitLabIntegrationBase implements FactoryIntegration {
 export type GitLabAccessTokenType = 'personal' | 'group';
 
 export interface GitLabIntegrationConfig {
-  rules?: GitLabRuleOverrides;
   accessToken?: string;
   /** Defaults to `personal`; both token types authenticate identically but have different resource reach. */
   accessTokenType?: GitLabAccessTokenType;
@@ -722,7 +764,8 @@ export class GitLabIntegration extends GitLabIntegrationBase {
   readonly #context: GitLabConnectionContext;
 
   constructor(config: GitLabIntegrationConfig = {}) {
-    super(config.rules);
+    assertNoRuleOverrides('GitLabIntegration', config);
+    super();
     const accessToken = config.accessToken?.trim() || process.env.GITLAB_ACCESS_TOKEN?.trim();
     if (!accessToken) {
       throw new Error('GitLabIntegration: missing required GITLAB_ACCESS_TOKEN.');

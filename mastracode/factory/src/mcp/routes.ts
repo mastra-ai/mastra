@@ -9,9 +9,7 @@ import { toFetchResponse, toReqRes } from 'fetch-to-node';
 import type { Context } from 'hono';
 import { z } from 'zod';
 
-import { getFactoryAuthUser } from '../auth.js';
 import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
-import type { RouteAuth } from '../routes/route.js';
 import { ensureFactorySourceSession, FactorySourceSessionResolutionError } from '../session/factory-session.js';
 import { auditActorProfile } from '../storage/domains/audit/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -19,10 +17,15 @@ import type { SourceControlStorageHandle } from '../storage/domains/source-contr
 import { FACTORY_TOOL_ANNOTATIONS } from '../tools/annotations.js';
 import { createFactoryTools } from '../tools/index.js';
 import type { FactoryToolDependencies, FactoryToolScope } from '../tools/index.js';
+import { cardFacts } from '../work-items/card-facts.js';
+import { matchesSearch, searchTerms } from '../work-items/search-terms.js';
 import { propagateClientDisconnect } from './disconnect.js';
 import { factoryActivityEvent } from './events.js';
+import type { McpCaller, McpTokenVerifier } from './token.js';
 
-export const FACTORY_MCP_PATH = '/web/factory/projects/:projectId/mcp';
+export const FACTORY_MCP_PATH = '/api/mcp';
+/** Where the endpoint was served before `/api/mcp`. It redirects there, so connected clients keep working. */
+export const LEGACY_FACTORY_MCP_PATH = '/mcp';
 const PROTECTED_RESOURCE_PREFIX = '/.well-known/oauth-protected-resource';
 
 /**
@@ -40,6 +43,12 @@ export interface FactoryMcpConfig {
    * `MASTRA_FACTORY_MCP_AUTHORIZATION_SERVER` env var, then to Mastra Platform's
    * AuthKit when the Factory uses Platform auth. The endpoint isn't served
    * without one, since clients would have nowhere to sign in.
+   *
+   * Each server must issue JWT access tokens bound to this endpoint with RFC 8707
+   * Resource Indicators: `aud` set to `<publicUrl>/api/mcp`. Tokens without that
+   * audience are refused. Signing keys come from the `jwks_uri` in the server's
+   * `/.well-known/oauth-authorization-server` metadata (RFC 8414), or its
+   * `/.well-known/openid-configuration` when that answers 404.
    */
   authorizationServers?: string[];
 }
@@ -58,7 +67,7 @@ const FACTORY_MCP_INSTRUCTIONS = [
   'Every call runs as the signed-in user. When the Factory has a repository, session tools act from a private connector session of theirs.',
 ].join(' ');
 
-/** Mastra Platform's WorkOS AuthKit, which issues tokens Platform's `/auth/verify` accepts. */
+/** Mastra Platform's WorkOS AuthKit, where Platform users sign in. */
 export const PLATFORM_MCP_AUTHORIZATION_SERVER = 'https://auth-kit.mastra.ai';
 
 export function resolveMcpAuthorizationServers(
@@ -74,10 +83,21 @@ export function resolveMcpAuthorizationServers(
 }
 
 export interface FactoryMcpRoutesDeps {
-  auth: RouteAuth;
+  /** Resolves a bearer token issued for this endpoint to its caller; `null` when it isn't one. */
+  verifyAccessToken: McpTokenVerifier;
+  /**
+   * Resolves a token the Factory's other routes accept, such as a Platform API
+   * key, for clients set up with a static `Authorization` header instead of OAuth.
+   */
+  authenticateBearer?: (token: string, request: Request) => Promise<McpCaller | null>;
   publicOrigin: string;
   authorizationServers: string[];
-  projects: Pick<FactoryProjectsStorage, 'get'>;
+  /**
+   * The organization the deployment is pinned to, when it is. Other routes
+   * refuse anyone outside it; this endpoint refuses tokens for another org.
+   */
+  organizationId?: string;
+  projects: Pick<FactoryProjectsStorage, 'list'>;
   /** Source-control handles a connector session can be filed under, tried in order. */
   sourceControls: readonly SourceControlStorageHandle[];
   tools: FactoryToolDependencies;
@@ -97,10 +117,12 @@ export function connectorSessionId(orgId: string, userId: string, factoryProject
  */
 async function ensureConnectorSession(
   deps: FactoryMcpRoutesDeps,
-  args: { orgId: string; userId: string; factoryProjectId: string },
+  args: { orgId: string; userId: string; factoryProjectId: string; readOnly: boolean },
 ): Promise<{ sessionId: string; persisted: boolean }> {
   const sessionId = connectorSessionId(args.orgId, args.userId, args.factoryProjectId);
   if (await deps.tools.sessions.getBySessionId(sessionId)) return { sessionId, persisted: true };
+  // Filing the session is a change; a read-only caller's lookups need none.
+  if (args.readOnly) return { sessionId, persisted: false };
   for (const sourceControl of deps.sourceControls) {
     try {
       await ensureFactorySourceSession({
@@ -138,16 +160,18 @@ function createSearchFetchTools(
     search: createTool({
       id: 'search',
       description:
-        'Search this Factory’s work items by title or id. Returns matching items with ids to pass to `fetch`.',
-      inputSchema: z.object({ query: z.string().describe('Words to look for in work item titles.') }),
+        'Search this Factory’s work items as its board does: by words of the title, a number, a key, an id or a branch, or the link of an issue or pull request. Returns matching items with ids to pass to `fetch`.',
+      inputSchema: z.object({
+        query: z
+          .string()
+          .describe('Words to look for, or a pasted link to an issue, a pull request or a Factory card.'),
+      }),
       execute: async ({ query }) => {
-        const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-        const items = await deps.tools.workItems.list(project);
+        const terms = searchTerms(query);
+        const items = await deps.tools.workItems.listShared(project);
         const results = items
-          .filter(item => {
-            const haystack = `${item.id} ${item.title}`.toLowerCase();
-            return terms.every(term => haystack.includes(term));
-          })
+          // The board's search, with what it computed of each card.
+          .filter(item => matchesSearch(cardFacts(item).search, terms))
           .slice(0, 20)
           .map(item => ({
             id: item.id,
@@ -180,7 +204,7 @@ function createSearchFetchTools(
 export function createFactoryMcpTools(
   scope: FactoryToolScope,
   deps: FactoryMcpRoutesDeps,
-  options: { persistedSession?: boolean } = {},
+  options: { persistedSession?: boolean; readOnly?: boolean } = {},
 ): Record<string, Tool<any, any, any, any>> {
   const factoryTools = createFactoryTools({ scope, deps: deps.tools }) as Record<string, Tool<any, any, any, any>>;
   const tools: Record<string, Tool<any, any, any, any>> = {};
@@ -193,43 +217,79 @@ export function createFactoryMcpTools(
   Object.assign(tools, createSearchFetchTools(scope, deps, factoryTools.factory_inspect_work_item));
   for (const [name, tool] of Object.entries(tools)) {
     const annotations = FACTORY_TOOL_ANNOTATIONS[name];
+    // A read-only caller gets the lookups alone, so writes are neither listed nor callable.
+    if (options.readOnly && !annotations?.readOnlyHint) {
+      delete tools[name];
+      continue;
+    }
     if (annotations) tool.mcp = { ...tool.mcp, annotations };
   }
   return tools;
 }
 
-function resourceMetadataUrl(deps: FactoryMcpRoutesDeps, mcpPath: string): string {
-  return `${deps.publicOrigin}${PROTECTED_RESOURCE_PREFIX}${mcpPath}`;
+/** The endpoint's public URL: the audience its access tokens must name. */
+export function factoryMcpResource(publicOrigin: string): string {
+  return `${publicOrigin}${FACTORY_MCP_PATH}`;
 }
 
-function unauthorized(deps: FactoryMcpRoutesDeps, mcpPath: string, error = 'unauthorized'): Response {
-  return new Response(JSON.stringify({ error }), {
+/**
+ * Every audience the endpoint accepts: its URL, and the `/mcp` URL it had
+ * before, whose tokens clients that signed in then still hold.
+ */
+export function factoryMcpResources(publicOrigin: string): string[] {
+  return [factoryMcpResource(publicOrigin), `${publicOrigin}${LEGACY_FACTORY_MCP_PATH}`];
+}
+
+/** A permanent redirect that keeps the method, body and query, so MCP clients follow it. */
+function redirectTo(path: string) {
+  return (c: unknown) => {
+    const url = new URL((c as Context).req.url);
+    return new Response(null, { status: 308, headers: { Location: `${path}${url.search}` } });
+  };
+}
+
+function unauthorized(deps: FactoryMcpRoutesDeps, invalidToken: boolean): Response {
+  const metadata = `resource_metadata="${deps.publicOrigin}${PROTECTED_RESOURCE_PREFIX}${FACTORY_MCP_PATH}"`;
+  return new Response(JSON.stringify({ error: invalidToken ? 'invalid_token' : 'unauthorized' }), {
     status: 401,
     headers: {
       'Content-Type': 'application/json',
-      'WWW-Authenticate': `Bearer resource_metadata="${resourceMetadataUrl(deps, mcpPath)}"`,
+      'WWW-Authenticate': invalidToken ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`,
     },
   });
 }
 
 async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Response> {
-  const factoryProjectId = c.req.param('projectId') ?? '';
   const mcpPath = new URL(c.req.url).pathname;
 
-  await deps.auth.ensureUser(c);
-  const tenant = deps.auth.tenant(c);
-  if (!tenant) return unauthorized(deps, mcpPath);
+  const token = /^Bearer\s+(.+)$/i.exec(c.req.header('Authorization') ?? '')?.[1]?.trim();
+  const tenant = token
+    ? ((await deps.verifyAccessToken(token)) ?? (await deps.authenticateBearer?.(token, c.req.raw)) ?? null)
+    : null;
+  if (!tenant) return unauthorized(deps, Boolean(token));
   if (!tenant.orgId) return c.json({ error: 'organization_required' }, 403);
+  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
+  if (deps.organizationId && tenant.orgId !== deps.organizationId) {
+    return c.json({ error: 'organization_forbidden' }, 403);
+  }
 
-  const project = await deps.projects.get({ orgId: tenant.orgId, id: factoryProjectId });
+  // The endpoint URL names no project, so it serves the org's first one:
+  // an organization has one Factory project, and extra ones are deprecated.
+  const projects = await deps.projects.list({ orgId: tenant.orgId });
+  const project = projects.reduce<(typeof projects)[number] | undefined>(
+    (first, next) => (!first || next.createdAt < first.createdAt ? next : first),
+    undefined,
+  );
   if (!project) return c.json({ error: 'not_found' }, 404);
+  const factoryProjectId = project.id;
 
   const { sessionId, persisted } = await ensureConnectorSession(deps, {
     orgId: tenant.orgId,
     userId: tenant.userId,
     factoryProjectId,
+    readOnly: tenant.access === 'read',
   });
-  const actorProfile = auditActorProfile(getFactoryAuthUser(c));
+  const actorProfile = auditActorProfile(tenant.profile);
   const scope: FactoryToolScope = {
     orgId: tenant.orgId,
     factoryProjectId,
@@ -252,7 +312,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     instructions: FACTORY_MCP_INSTRUCTIONS,
     // VS Code and Cursor still open with 2025-era `initialize`; serve them statelessly.
     legacy: 'stateless',
-    tools: createFactoryMcpTools(scope, deps, { persistedSession: persisted }),
+    tools: createFactoryMcpTools(scope, deps, { persistedSession: persisted, readOnly: tenant.access === 'read' }),
     events: {
       'factory.activity': factoryActivityEvent({
         orgId: tenant.orgId,
@@ -284,29 +344,42 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
 }
 
 /**
- * The Factory's MCP endpoint: Streamable HTTP at
- * `/web/factory/projects/:projectId/mcp`, plus its RFC 9728 protected-resource
- * metadata. Callers sign in with OAuth through the Factory's auth provider and
- * get the tools a web UI session would, under the same permissions.
+ * The Factory's MCP endpoint: Streamable HTTP at `/api/mcp`, in place of the
+ * framework's built-in server, plus its RFC 9728 protected-resource metadata at
+ * the path-suffixed well-known URL. The old `/mcp` URLs redirect here. Callers
+ * sign in with OAuth and present a token issued for this URL; they get the
+ * tools a web UI session would.
  */
 export function buildFactoryMcpRoutes(deps: FactoryMcpRoutesDeps): ApiRoute[] {
   const handler = (c: unknown) => handleMcp(deps, c as Context);
+  const metadata = {
+    resource: factoryMcpResource(deps.publicOrigin),
+    authorization_servers: deps.authorizationServers,
+    bearer_methods_supported: ['header'],
+    resource_name: 'Mastra Factory',
+  };
   return [
-    ...(['POST', 'GET', 'DELETE'] as const).map(method =>
-      registerApiRoute(FACTORY_MCP_PATH, { method, requiresAuth: false, handler }),
-    ),
+    // Under the framework's reserved `/api` prefix: Factory serves this in place of the built-in MCP server.
+    ...(['POST', 'GET', 'DELETE'] as const).map(method => ({
+      ...registerApiRoute(FACTORY_MCP_PATH, { method, requiresAuth: false, handler }),
+      _mastraInternal: true as const,
+    })),
     registerApiRoute(`${PROTECTED_RESOURCE_PREFIX}${FACTORY_MCP_PATH}`, {
       method: 'GET',
       requiresAuth: false,
-      handler: c => {
-        const mcpPath = new URL(c.req.url).pathname.slice(PROTECTED_RESOURCE_PREFIX.length);
-        return c.json({
-          resource: `${deps.publicOrigin}${mcpPath}`,
-          authorization_servers: deps.authorizationServers,
-          bearer_methods_supported: ['header'],
-          resource_name: 'Mastra Factory',
-        });
-      },
+      handler: c => c.json(metadata),
+    }),
+    ...(['POST', 'GET', 'DELETE'] as const).map(method =>
+      registerApiRoute(LEGACY_FACTORY_MCP_PATH, {
+        method,
+        requiresAuth: false,
+        handler: redirectTo(FACTORY_MCP_PATH),
+      }),
+    ),
+    registerApiRoute(`${PROTECTED_RESOURCE_PREFIX}${LEGACY_FACTORY_MCP_PATH}`, {
+      method: 'GET',
+      requiresAuth: false,
+      handler: redirectTo(`${PROTECTED_RESOURCE_PREFIX}${FACTORY_MCP_PATH}`),
     }),
   ];
 }

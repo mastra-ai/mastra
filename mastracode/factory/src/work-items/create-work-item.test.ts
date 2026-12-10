@@ -2,16 +2,17 @@ import { randomUUID } from 'node:crypto';
 
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage } from '@mastra/pg';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { createBoardRegistry, defineBoard } from '../boards/index.js';
+import { DispatcherBoardEngine } from '../board-engine/engine.js';
+import { boardRegistryOf, createBoardRegistry, defineBoard } from '../boards/index.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
 import { StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { StoredIntakeRouteInput } from '../storage/domains/boards/base.js';
 import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { CreateWorkItemInput } from '../storage/domains/work-items/base.js';
-import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { asProjectWithDerivedIntakeOrder, createFactoryStorageForTests } from '../storage/test-utils.js';
 import { createFactoryWorkItem } from './create-work-item.js';
 import type { CreateFactoryWorkItemArgs, CreateFactoryWorkItemResult } from './create-work-item.js';
 
@@ -31,11 +32,11 @@ async function setup(routes: StoredIntakeRouteInput[] = []) {
     configVersion: 'cards-v1',
     boards,
   });
-  const create = (input: CreateWorkItemInput, { withRoutes = true } = {}) =>
+  const create = (input: CreateWorkItemInput, { withRoutes = true }: { withRoutes?: boolean } = {}) =>
     createFactoryWorkItem({
       workItems: seed.workItems,
       boards,
-      transitionService,
+      boardEngine: new DispatcherBoardEngine({ transitionService, workItems: seed.workItems, boards }),
       audit: async () => {},
       orgId: 'org-1',
       userId: 'user-1',
@@ -61,6 +62,21 @@ describe('createFactoryWorkItem with intake routes', () => {
     expect(created.item).toMatchObject({ board: 'work', stages: ['planning'] });
     expect(created.item.stageHistory.map(entry => entry.stage)).toEqual(['intake', 'planning']);
     expect(created.item.metadata).toMatchObject({ labels: ['docs'], intakeRouteId: expect.any(String) });
+  });
+
+  it("files a card into a phase Intake can't move to when the route names it", async () => {
+    // Work's Intake doesn't move cards to Building, but a rule's target is the admin's design.
+    const toBuilding: StoredIntakeRouteInput = {
+      name: 'Docs straight to Building',
+      when: DOCS,
+      target: { boardKey: 'work', phaseKey: 'execute' },
+    };
+    const { create } = await setup([toBuilding]);
+    const created = await create({ title: 'Write the guide', metadata: { labels: ['docs'] } });
+    expect(created.status).toBe('created');
+    if (created.status !== 'created') return;
+    expect(created.item).toMatchObject({ board: 'work', stages: ['execute'] });
+    expect(created.item.stageHistory.map(entry => entry.stage)).toEqual(['intake', 'execute']);
   });
 
   it("doesn't count the route's move as the person's consent to start work", async () => {
@@ -92,16 +108,6 @@ describe('createFactoryWorkItem with intake routes', () => {
     });
   });
 
-  it('places nothing without a routes reader', async () => {
-    const { create } = await setup([toPlanning]);
-    expect(
-      await create({ title: 'Write the guide', metadata: { labels: ['docs'] } }, { withRoutes: false }),
-    ).toMatchObject({
-      status: 'created',
-      item: { board: 'work', stages: ['intake'] },
-    });
-  });
-
   it('files a trusted pull request in Work › PR review by the default route, and an outside one in Intake', async () => {
     const { create } = await setup();
     const pullRequest = (externalId: string, authorTrusted: boolean) =>
@@ -123,6 +129,101 @@ describe('createFactoryWorkItem with intake routes', () => {
       status: 'created',
       item: { board: 'work', stages: ['intake'] },
     });
+  });
+});
+
+/** A board that isn't Work, so nothing can reach it by naming a default. */
+const deskBoard = defineBoard({
+  id: 'desk',
+  name: 'Desk',
+  initialPhase: 'inbox',
+  phases: {
+    inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['triage', 'done'] },
+    triage: { name: 'Triage', kind: 'resting', nextPhases: ['done'] },
+    done: { name: 'Done', kind: 'terminal' },
+  },
+});
+
+describe('createFactoryWorkItem on a project without a Work board', () => {
+  /** A project with only the Desk board and none of the seeded rules. */
+  async function setupDesk(
+    routes: StoredIntakeRouteInput[],
+    { withRules = true, age = 'new' }: { withRules?: boolean; age?: 'new' | 'older' } = {},
+  ) {
+    const seed = await createFactoryStorageForTests();
+    const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Desk' } });
+    const scope = { orgId: 'org-1', factoryProjectId: project.id };
+    if (age === 'older') await asProjectWithDerivedIntakeOrder(seed.storage, scope);
+    for (const seeded of (await seed.boards.listIntakeRoutes(scope)).toReversed()) {
+      await seed.boards.deleteIntakeRoute(scope, seeded.id, { expectedRevision: seeded.revision });
+    }
+    for (const route of routes) await seed.boards.createIntakeRoute(scope, route, 'admin');
+    const boards = boardRegistryOf([deskBoard]);
+    const transitionService = new FactoryTransitionService({ storage: seed.workItems, configVersion: 'v1', boards });
+    const create = (input: CreateWorkItemInput) =>
+      createFactoryWorkItem({
+        workItems: seed.workItems,
+        boards,
+        boardEngine: new DispatcherBoardEngine({ transitionService, workItems: seed.workItems, boards }),
+        audit: async () => {},
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: project.id,
+        input,
+        ...(withRules ? { intakeRoutes: seed.boards } : {}),
+      });
+    return { create, seed, scope };
+  }
+  const docsToTriage: StoredIntakeRouteInput = {
+    name: 'Docs to triage',
+    when: DOCS,
+    target: { boardKey: 'desk', phaseKey: 'triage' },
+  };
+
+  it("files a card the board's rules match on that board, without any board named Work", async () => {
+    const { create, scope } = await setupDesk([docsToTriage]);
+    const created = await create({ title: 'Write the guide', metadata: { labels: ['docs'] } });
+    expect(created).toMatchObject({ status: 'created', item: { board: 'desk', stages: ['triage'] } });
+  });
+
+  it.each(['new', 'older'] as const)('asks for the board of a card no rule takes on a %s project', async age => {
+    const { create, seed, scope } = await setupDesk([docsToTriage], { age });
+    expect(await create({ title: 'Flaky build', metadata: { labels: ['bug'] } })).toMatchObject({
+      status: 'refused',
+      code: 'intake_board_required',
+    });
+    expect(await seed.workItems.list(scope)).toEqual([]);
+  });
+
+  it('lets the rules pick the board of a card that names only its stages', async () => {
+    const { create } = await setupDesk([docsToTriage]);
+    expect(await create({ title: 'Guide', stages: ['inbox'], metadata: { labels: ['docs'] } })).toMatchObject({
+      status: 'created',
+      item: { board: 'desk', stages: ['inbox'] },
+    });
+    expect(await create({ title: 'Bug', stages: ['inbox'] })).toMatchObject({
+      status: 'refused',
+      code: 'intake_board_required',
+    });
+  });
+
+  it('refuses a card without a board while the intake rules are unavailable, rather than guess one', async () => {
+    const { create, seed, scope } = await setupDesk([docsToTriage], { withRules: false });
+    expect(await create({ title: 'Write the guide', metadata: { labels: ['docs'] } })).toMatchObject({
+      status: 'refused',
+      code: 'intake_board_required',
+    });
+    expect(await seed.workItems.list(scope)).toEqual([]);
+    expect(await create({ title: 'Write the guide', board: 'desk' })).toMatchObject({ status: 'created' });
+  });
+
+  it('files nothing when reading the intake rules fails', async () => {
+    const { create, seed, scope } = await setupDesk([docsToTriage]);
+    vi.spyOn(seed.boards, 'listIntakeRoutes').mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(create({ title: 'Write the guide', metadata: { labels: ['docs'] } })).rejects.toThrow(
+      'storage unavailable',
+    );
+    expect(await seed.workItems.list(scope)).toEqual([]);
   });
 });
 
@@ -158,6 +259,27 @@ const closingBoard = defineBoard({
   },
 });
 
+describe('createFactoryWorkItem card numbers', () => {
+  it('numbers cards filed by hand in sequence, and leaves cards from an issue to their issue number', async () => {
+    const { create } = await setup();
+    const first = await create({ title: 'First' });
+    const second = await create({ title: 'Second', metadata: { repository: 'mastra-ai/mastra' } });
+    const synced = await create({
+      title: 'From an issue',
+      externalSource: { integrationId: 'github', type: 'issue', externalId: 'issue-7' },
+      metadata: { number: 7 },
+    });
+    expect(first).toMatchObject({ status: 'created', item: { metadata: { cardNumber: 1 } } });
+    expect(second).toMatchObject({
+      status: 'created',
+      item: { metadata: { cardNumber: 2, repository: 'mastra-ai/mastra' } },
+    });
+    expect(synced.status).toBe('created');
+    if (synced.status !== 'created') return;
+    expect(synced.item.metadata?.cardNumber).toBeUndefined();
+  });
+});
+
 /**
  * The steps of a create, after its upsert, that a concurrent create for the
  * same source can land before (or, for `entered`, just after the first phase's entry).
@@ -185,16 +307,27 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         await intakeRoutes.createIntakeRoute({ orgId, factoryProjectId: project.id }, route, 'admin');
       }
       const boards = createBoardRegistry({ boards: [gatedBoard, closingBoard] });
+      // The boards these rules target are asked first, ahead of Work's catch-all.
+      const first = routes.map(route => route.target.boardKey);
+      await intakeRoutes.setIntakeOrder(
+        { orgId, factoryProjectId: project.id },
+        [...new Set([...first, ...boards.keys()])],
+        { boards: [...boards.keys()] },
+      );
       const service = new FactoryTransitionService({ storage: workItems, configVersion: 'test', boards });
       const create = (
         input: CreateWorkItemInput,
         // `null` files with Factory transitions unavailable.
-        transitionService: CreateFactoryWorkItemArgs['transitionService'] | null = service,
+        boardEngine: CreateFactoryWorkItemArgs['boardEngine'] | null = new DispatcherBoardEngine({
+          transitionService: service,
+          workItems,
+          boards,
+        }),
       ): Promise<CreateFactoryWorkItemResult> =>
         createFactoryWorkItem({
           workItems,
           boards,
-          transitionService: transitionService ?? undefined,
+          boardEngine: boardEngine ?? undefined,
           audit: async () => {},
           intakeRoutes,
           ...scope,
@@ -239,8 +372,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           if (step === 'rollback') await interleave();
           return remove(args);
         };
-        const transitionService: CreateFactoryWorkItemArgs['transitionService'] = {
-          transition: async request => {
+        const boardEngine: CreateFactoryWorkItemArgs['boardEngine'] = {
+          requestMove: async request => {
             const at = request.ingress.identity.endsWith(':intake-route') ? 'route-move' : 'initial-entry';
             if (at === step) await interleave();
             const transitioned = await service.transition(request);
@@ -248,7 +381,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             return transitioned;
           },
         };
-        const result = await create(first, transitions ? transitionService : null).finally(() => {
+        const result = await create(first, transitions ? boardEngine : null).finally(() => {
           workItems.update = update;
           workItems.delete = remove;
         });

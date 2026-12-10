@@ -6,7 +6,7 @@ import { FoundationPage, FoundationSection, Specimen } from './foundations-layou
 import { cn } from '@/lib/utils';
 
 const meta: Meta = {
-  title: 'Foundations/Typography',
+  title: 'Design System/Foundations/Typography',
   parameters: {
     layout: 'fullscreen',
   },
@@ -98,7 +98,7 @@ const RoleRow = ({ role, font = 'body' }: { role: TextRole; font?: 'body' | 'mon
       <Txt variant="meta" font="mono" tone="faint">
         {applied}
       </Txt>
-      <Txt ref={measure} variant={role} font={font} className="min-w-0 truncate">
+      <Txt ref={measure} variant={role} font={font} truncate className="min-w-0">
         {font === 'mono' ? monoSamples[role] : samples[role]}
       </Txt>
     </div>
@@ -127,7 +127,7 @@ const FamilySpecimen = ({ token, use, className, sample }: (typeof families)[num
         <p ref={measure} className={cn('min-w-0 truncate text-title text-foreground', className)}>
           {sample}
         </p>
-        <Txt variant="meta" font="mono" tone="faint" className="min-w-0 truncate" title={stack}>
+        <Txt variant="meta" font="mono" tone="faint" truncate className="min-w-0" title={stack}>
           {stack}
         </Txt>
       </div>
@@ -147,7 +147,7 @@ export const TypographyFoundations: Story = {
     >
       <FoundationSection
         label="Typeface"
-        description="Three roles, three tokens. The package defaults them to system stacks so it carries no font licence; a product overrides the tokens in its own CSS and every text role follows — Studio points display and body at Mona Sans and mono at Commit Mono, which is what renders below. There is no serif family: display is a role, not a typeface."
+        description="Three roles, three tokens. They default to system stacks; the package's fonts.css points display and body at Mona Sans and mono at Commit Mono, which is what renders below, and every text role follows. There is no serif family: display is a role, not a typeface."
       >
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {families.map(family => (

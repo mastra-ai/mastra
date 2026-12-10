@@ -1,7 +1,16 @@
-import { RequestContext } from '@mastra/core/request-context';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-const providerRegistryMock: Record<string, unknown> = {};
+import type { ProcessAPIErrorArgs, Processor, StreamErrorRetryProcessorOptions } from '@mastra/core/processors';
+import { RequestContext } from '@mastra/core/request-context';
+import { InMemoryStore } from '@mastra/core/storage';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const providerRegistryMock = vi.hoisted((): Record<string, unknown> => ({}));
 const mastraCodeGatewayMock = {
   id: 'mastracode',
   name: 'MastraCode Gateway',
@@ -14,6 +23,11 @@ const createMastraCodeGatewayMock = vi.fn(() => mastraCodeGatewayMock);
 const mastraCodeCatalogProviderMock = vi.fn();
 const createMastraCodeModelCatalogProviderMock = vi.fn(() => mastraCodeCatalogProviderMock);
 const resolveModelMock = vi.fn();
+const requestModelRouteMock = vi.fn((): { entries: { modelId: string }[]; modelId: string | undefined } => ({
+  entries: [],
+  modelId: undefined,
+}));
+const resolveProviderWebSearchRouteMock = vi.fn((_modelId: string | undefined): string | undefined => undefined);
 const knowledgeScopeTreeMock = vi.fn(async () => ({
   identityKey: 'identity-key',
   defaultLevel: 'resource' as const,
@@ -25,9 +39,7 @@ const knowledgeScopeTreeMock = vi.fn(async () => ({
 }));
 const createKnowledgeInspectorMock = vi.fn(async () => ({ getScopeTree: knowledgeScopeTreeMock }));
 const durableAgentMock = { kind: 'durable' };
-const eventedAgentMock = { kind: 'evented' };
 const createDurableAgentMock = vi.fn(() => durableAgentMock);
-const createEventedAgentMock = vi.fn(() => eventedAgentMock);
 
 vi.mock('../knowledge-inspector.js', () => ({
   createKnowledgeInspector: createKnowledgeInspectorMock,
@@ -65,9 +77,7 @@ vi.mock('@mastra/core/coding-agent', () => ({
 
 vi.mock('@mastra/core/agent/durable', () => ({
   createDurableAgent: createDurableAgentMock,
-  createEventedAgent: createEventedAgentMock,
-  isDurableAgent: (agent: unknown) => agent === durableAgentMock || agent === eventedAgentMock,
-  isEventedAgent: (agent: unknown) => agent === eventedAgentMock,
+  isDurableAgent: (agent: unknown) => agent === durableAgentMock,
 }));
 
 const agentConstructorMock = vi.fn();
@@ -76,10 +86,10 @@ const agentConstructorMock = vi.fn();
  * Both processor lanes are functions so plugin contributions can change without
  * rebuilding the agent — call them to read the array the next request would get.
  */
-function resolveInputProcessors(): Array<{ id?: string }> {
+async function resolveInputProcessors(): Promise<Array<{ id?: string }>> {
   const config = agentConstructorMock.mock.calls[0]?.[0] as { inputProcessors?: unknown } | undefined;
   expect(typeof config?.inputProcessors).toBe('function');
-  return (config!.inputProcessors as (args: { requestContext: RequestContext }) => Array<{ id?: string }>)({
+  return (config!.inputProcessors as (args: { requestContext: RequestContext }) => Promise<Array<{ id?: string }>>)({
     requestContext: new RequestContext(),
   });
 }
@@ -116,6 +126,7 @@ const controllerSetThreadSettingMock = vi.fn();
 const controllerSetThreadSettingOnMock = vi.fn();
 const controllerEmitMock = vi.fn();
 const controllerGetSessionMock = vi.fn();
+const controllerResolveToolApprovalMock = vi.fn((_toolName: string, _scope?: unknown) => 'ask');
 let createdSessionMock: any;
 const createMcpManagerMock = vi.fn();
 const hookManagerConstructorMock = vi.fn();
@@ -253,7 +264,13 @@ vi.mock('@mastra/core/agent-controller', async importOriginal => ({
         subagents: { model: { get: () => undefined } },
         getWorkspace: () => undefined,
         getThreadScope: () => ({}),
+        machinery: {
+          buildToolsets: vi.fn(async () => ({})),
+          resolveModeActiveTools: vi.fn(() => undefined),
+        },
         emit: (event: unknown) => controllerEmitMock(event),
+        resolveToolApproval: (toolName: string, scope?: unknown) => controllerResolveToolApprovalMock(toolName, scope),
+        __restoreCategoryGrants: vi.fn(),
         state: {
           get: () => controllerStateMock,
           set: (state: unknown) => controllerSetStateMock(state),
@@ -290,6 +307,13 @@ const streamErrorRetryProcessorConstructorMock = vi.fn();
 const agentsMdInjectorConstructorMock = vi.fn();
 
 vi.mock('@mastra/core/processors', () => ({
+  AnthropicCacheProcessor: class {
+    readonly id = 'anthropic-cache';
+    processInputStep() {}
+    processLLMRequest() {
+      return { prompt: [{ role: 'system', content: 'marked' }] };
+    }
+  },
   AgentsMDInjector: class {
     readonly id = 'agents-md-injector';
     constructor(options?: unknown) {
@@ -336,7 +360,13 @@ vi.mock('../agents/model.js', () => ({
   createMastraCodeModelCatalogProvider: createMastraCodeModelCatalogProviderMock,
   getDynamicModel: vi.fn(),
   getGoalJudgeModel: vi.fn(),
+  pinnedRunThinkingLevel: vi.fn(),
+  prepareProviderWebSearchRoute: vi.fn(() => undefined),
+  requestModelRoute: requestModelRouteMock,
   resolveModel: resolveModelMock,
+  resolveProviderWebSearchRoute: resolveProviderWebSearchRouteMock,
+  resolveRunHostModelRoute: vi.fn(),
+  runStartThinkingState: vi.fn((controller?: { state?: unknown }) => controller?.state),
 }));
 
 vi.mock('../agents/tools.js', () => ({
@@ -347,6 +377,7 @@ vi.mock('../agents/tools.js', () => ({
 vi.mock('../agents/workspace.js', () => ({
   getDynamicWorkspace: getDynamicWorkspaceMock,
   getGoalJudgeTools: vi.fn(),
+  mastraCodeSkillsProcessor: vi.fn(() => undefined),
 }));
 
 vi.mock('../workflows/register-primitives.js', () => ({
@@ -461,6 +492,12 @@ vi.mock('../providers/xai.js', () => ({
 
 vi.mock('../tools/index.js', () => ({
   defaultTools: {},
+  // Keep the real host tool: it is a plain `createTool` object, and the controller config test
+  // asserts its registered identity rather than its behaviour.
+  createSubmitPlanTool: (options?: { plansDir?: string }) => ({
+    id: 'submit_plan',
+    createSubmitPlanOptions: options,
+  }),
 }));
 
 vi.mock('../schema.js', () => ({
@@ -490,7 +527,9 @@ vi.mock('../utils/project.js', () => ({
   getResourceIdOverride: getResourceIdOverrideMock,
 }));
 
-const createStorageMock = vi.fn((): { storage: unknown; backend?: string } => ({ storage: {} }));
+const createStorageMock = vi.fn((): { storage: unknown; backend?: string } => ({
+  storage: new InMemoryStore({ id: 'code-sdk-test' }),
+}));
 const createVectorStoreMock = vi.fn(() => ({}));
 
 vi.mock('../utils/storage-factory.js', () => ({
@@ -505,10 +544,136 @@ vi.mock('../utils/signals-pubsub.js', async importOriginal => ({
   createSignalsPubSub: createSignalsPubSubMock,
 }));
 
+const resolveSignalsSocketRootMock = vi.fn(() => '/run/user/1000/mc');
+
+vi.mock('../utils/signals-socket-root.js', () => ({
+  resolveSignalsSocketRoot: resolveSignalsSocketRootMock,
+}));
+
 vi.mock('../utils/thread-lock.js', () => ({
   acquireThreadLock: vi.fn(),
   releaseThreadLock: vi.fn(),
 }));
+
+const sse = (frame: Record<string, unknown>) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`;
+const OUTPUT_FRAME = {
+  type: 'response.output_text.delta',
+  content_index: 0,
+  delta: 'Partial output.',
+  item_id: 'msg-1',
+  logprobs: [],
+  output_index: 0,
+  sequence_number: 1,
+};
+
+/**
+ * Serves one OpenAI Responses request from a local server and returns the error
+ * the real `@ai-sdk/openai` provider raises for it, so the error lane sees the
+ * shapes it gets in production.
+ */
+async function openAIResponsesFailure(respond: (res: ServerResponse) => void): Promise<unknown> {
+  const server = createServer((_req, res) => respond(res));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { createOpenAI } = await import('@ai-sdk/openai');
+    const { port } = server.address() as AddressInfo;
+    const openai = createOpenAI({ apiKey: 'test-key', baseURL: `http://127.0.0.1:${port}/v1` });
+    try {
+      const { stream } = await openai.responses('gpt-5.4').doStream({
+        prompt: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+      });
+      for await (const chunk of stream) {
+        if (chunk.type === 'error') return chunk.error;
+      }
+    } catch (error) {
+      return error;
+    }
+    throw new Error('Expected the response stream to fail');
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+/**
+ * Runs one model step's error through Mastra Code's default error lane the way
+ * core's agentic loop does: the lane is the configured `errorProcessors` with the
+ * Agent's stability defaults resolved in, every retry goes through
+ * `ProcessorRunner.runProcessAPIError` with the shared retry count, and the loop
+ * stops when no processor retries or the shared `maxProcessorRetries` is spent.
+ * Retry delays are zeroed; matchers and budgets are the configured ones.
+ * Returns the id of the processor that asked for each retry.
+ */
+async function runDefaultErrorLane(error: unknown, writer = { custom: vi.fn(async () => {}) }): Promise<string[]> {
+  const core = await vi.importActual<typeof import('@mastra/core/processors')>('@mastra/core/processors');
+  const { Agent, MessageList } = await vi.importActual<typeof import('@mastra/core/agent')>('@mastra/core/agent');
+  const { createMastraCode } = await import('../index.js');
+  await createMastraCode();
+
+  const config = agentConstructorMock.mock.calls
+    .map(call => call[0] as { errorProcessors?: Processor[]; maxProcessorRetries?: number } | undefined)
+    .find(candidate => candidate?.errorProcessors?.some(processor => processor.id === 'stream-error-retry-processor'))!;
+  const retryOptions = streamErrorRetryProcessorConstructorMock.mock.calls[0]![0] as StreamErrorRetryProcessorOptions;
+  // This file mocks the core processors; put the real ones back in their configured slots.
+  const real: Record<string, () => Processor> = {
+    'provider-history-compat': () => new core.ProviderHistoryCompat(),
+    'cyber-refusal-handler': () => new core.CyberRefusalHandler(),
+    'stream-error-retry-processor': () =>
+      new core.StreamErrorRetryProcessor({
+        ...retryOptions,
+        matchers: retryOptions.matchers!.map(entry => (typeof entry === 'function' ? entry : { ...entry, delayMs: 0 })),
+      }),
+  };
+  const configured = config.errorProcessors!.map(processor => real[processor.id]?.() ?? processor);
+  const agent = new Agent({
+    id: 'lane',
+    name: 'lane',
+    instructions: '',
+    model: 'openai/gpt-5.4',
+    errorProcessors: configured,
+  });
+  const lane = (await agent.listErrorProcessors(new RequestContext())) as Processor[];
+
+  const owners: string[] = [];
+  const errorProcessors = lane.map(processor => {
+    const processAPIError = processor.processAPIError?.bind(processor);
+    if (!processAPIError) return processor;
+    return Object.assign(Object.create(processor) as Processor, {
+      processAPIError: async (args: ProcessAPIErrorArgs) => {
+        const result = await processAPIError(args);
+        if (result?.retry) owners.push(processor.id);
+        return result;
+      },
+    });
+  });
+  const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), trackException: vi.fn() };
+  const runner = new core.ProcessorRunner({
+    inputProcessors: [],
+    outputProcessors: [],
+    errorProcessors,
+    logger: logger as any,
+    agentName: 'lane',
+  });
+  const messageList = new MessageList();
+  let messageId = 0;
+  for (let retryCount = 0; retryCount < config.maxProcessorRetries!; retryCount++) {
+    const { retry } = await runner.runProcessAPIError({
+      error,
+      messages: [],
+      messageList,
+      stepNumber: 0,
+      steps: [],
+      retryCount,
+      requestContext: new RequestContext(),
+      writer,
+      rotateResponseMessageId: () => `msg-${++messageId}`,
+    });
+    if (!retry) break;
+  }
+  // A processor that throws is logged and skipped by the runner; none should.
+  expect(logger.error).not.toHaveBeenCalled();
+  return owners;
+}
 
 describe('createMastraCode', () => {
   beforeEach(() => {
@@ -525,7 +690,7 @@ describe('createMastraCode', () => {
     mastraCodeGatewayMock.getApiKey.mockClear();
     mastraCodeGatewayMock.resolveLanguageModel.mockClear();
     createStorageMock.mockReset();
-    createStorageMock.mockReturnValue({ storage: {}, backend: 'memory' });
+    createStorageMock.mockReturnValue({ storage: new InMemoryStore({ id: 'code-sdk-test' }), backend: 'memory' });
     createVectorStoreMock.mockReset();
     createVectorStoreMock.mockReturnValue({});
     getDynamicMemoryMock.mockReset();
@@ -564,13 +729,14 @@ describe('createMastraCode', () => {
     });
     controllerStateMock = { cavemanObservations: false };
     controllerThreadMetadataMock = undefined;
+    controllerResolveToolApprovalMock.mockReset();
+    controllerResolveToolApprovalMock.mockImplementation(() => 'ask');
     controllerModeMock = 'build';
     controllerModelMock = 'anthropic/claude-opus-4-6';
     loadSettingsMock.mockReset();
     loadSettingsMock.mockReturnValue(createMockSettings());
     agentConstructorMock.mockReset();
     createDurableAgentMock.mockClear();
-    createEventedAgentMock.mockClear();
     controllerConstructorMock.mockReset();
     controllerOnSessionCreatedMock.mockReset();
     controllerOnSessionDeletedMock.mockReset();
@@ -590,6 +756,7 @@ describe('createMastraCode', () => {
     delete process.env.MASTRA_GATEWAY_API_KEY;
     delete process.env.MASTRA_GATEWAY_URL;
     delete process.env.MASTRACODE_EXPERIMENTAL_AGENT;
+    delete process.env.MASTRACODE_EVENTED_STORAGE_VERSION;
   });
 
   it('keeps the plain coding agent when the experiment is disabled', async () => {
@@ -597,7 +764,6 @@ describe('createMastraCode', () => {
     const result = await createMastraCodeAgentController();
 
     expect(createDurableAgentMock).not.toHaveBeenCalled();
-    expect(createEventedAgentMock).not.toHaveBeenCalled();
     expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(result.codeAgent);
     expect(result).not.toHaveProperty('validateExperimentalAgent');
   }, 15_000);
@@ -683,27 +849,42 @@ describe('createMastraCode', () => {
     }
   });
 
-  it.each([
-    ['durable', createDurableAgentMock, durableAgentMock],
-    ['evented', createEventedAgentMock, eventedAgentMock],
-  ] as const)('wraps the coding agent with the %s implementation', async (selection, factory, wrapper) => {
-    loadSettingsMock.mockReturnValue({ ...createMockSettings(), experimentalAgent: selection });
+  it('wraps the coding agent with the durable implementation', async () => {
+    loadSettingsMock.mockReturnValue({ ...createMockSettings(), experimentalAgent: 'durable' });
     const { createMastraCodeAgentController } = await import('../index.js');
     const result = await createMastraCodeAgentController();
 
-    expect(factory).toHaveBeenCalledWith({ agent: expect.any(Object) });
-    expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(wrapper);
-    expect(result.codeAgent).toBe(wrapper);
+    expect(createDurableAgentMock).toHaveBeenCalledWith({ agent: expect.any(Object) });
+    expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(durableAgentMock);
+    expect(result.codeAgent).toBe(durableAgentMock);
   });
 
   it('lets the environment override the persisted selection', async () => {
     process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'evented';
     loadSettingsMock.mockReturnValue({ ...createMockSettings(), experimentalAgent: 'durable' });
     const { createMastraCodeAgentController } = await import('../index.js');
+    const result = await createMastraCodeAgentController();
+
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 2 });
+    expect(controllerConstructorMock.mock.calls[0]![0].agent).toBe(result.codeAgent);
+    expect(createDurableAgentMock).not.toHaveBeenCalled();
+  });
+
+  it('runs evented on workflow storage version 1 when MASTRACODE_EVENTED_STORAGE_VERSION=1', async () => {
+    process.env.MASTRACODE_EXPERIMENTAL_AGENT = 'evented';
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = '1';
+    const { createMastraCodeAgentController } = await import('../index.js');
     await createMastraCodeAgentController();
 
-    expect(createEventedAgentMock).toHaveBeenCalledOnce();
-    expect(createDurableAgentMock).not.toHaveBeenCalled();
+    expect(codeAgentConfig().durable).toEqual({ executionEngine: 'evented', storageVersion: 1 });
+  });
+
+  it('ignores MASTRACODE_EVENTED_STORAGE_VERSION when evented is not selected', async () => {
+    process.env.MASTRACODE_EVENTED_STORAGE_VERSION = 'not-a-version';
+    const { createMastraCodeAgentController } = await import('../index.js');
+    await createMastraCodeAgentController();
+
+    expect(codeAgentConfig().durable).toBeUndefined();
   });
 
   it('omits background task infrastructure unless background tools are enabled', async () => {
@@ -728,7 +909,7 @@ describe('createMastraCode', () => {
     const { createMastraCode } = await import('../index.js');
 
     await createMastraCode({ disablePlugins: true });
-    expect(resolveInputProcessors().map(processor => processor.id)).not.toContain('background-work-signals');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).not.toContain('background-work-signals');
 
     agentConstructorMock.mockClear();
     loadSettingsMock.mockReturnValue({
@@ -737,7 +918,7 @@ describe('createMastraCode', () => {
     });
 
     await createMastraCode({ disablePlugins: true });
-    expect(resolveInputProcessors().map(processor => processor.id)).toContain('background-work-signals');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toContain('background-work-signals');
   });
 
   it('forwards observability to the server-owned Mastra when it exports somewhere', async () => {
@@ -931,6 +1112,33 @@ describe('createMastraCode', () => {
     expect(controllerConstructorMock.mock.calls[0]![0].disableBuiltinTools).toEqual(['submit_plan']);
   });
 
+  it('registers the host submit_plan tool through the controller tools config', async () => {
+    const { createMastraCode } = await import('../index.js');
+    await createMastraCode({ plansDir: '.artifacts/plans' });
+
+    // The host tool replaces the filesystem-free builtin, which is disabled on the controller
+    // rather than left registered for the toolset merge to drop by name.
+    const controllerTools = controllerConstructorMock.mock.calls[0]![0].tools as Record<string, { id?: string }>;
+    expect(Object.keys(controllerTools)).toEqual(['submit_plan']);
+    expect(controllerTools.submit_plan?.id).toBe('submit_plan');
+    expect(controllerTools.submit_plan).toHaveProperty('createSubmitPlanOptions', { plansDir: '.artifacts/plans' });
+    expect(controllerConstructorMock.mock.calls[0]![0].disableBuiltinTools).toEqual(['submit_plan']);
+  }, 30_000);
+
+  it('keeps the configured disabled builtins beside the disabled submit_plan', async () => {
+    const { createMastraCode } = await import('../index.js');
+    await createMastraCode({ disableBuiltinTools: ['task_write'] });
+
+    expect(controllerConstructorMock.mock.calls[0]![0].disableBuiltinTools).toEqual(['task_write', 'submit_plan']);
+    expect(controllerConstructorMock.mock.calls[0]![0].tools).toBeDefined();
+  }, 30_000);
+
+  it('does not register the host submit_plan tool when the builtin is disabled', async () => {
+    const { createMastraCode } = await import('../index.js');
+    await createMastraCode({ disableBuiltinTools: ['submit_plan'] });
+    expect(controllerConstructorMock.mock.calls[0]![0].tools).toBeUndefined();
+  }, 30_000);
+
   it('removes disabled task tools from the task signal provider', async () => {
     const { TaskSignalProvider } = await import('@mastra/core/signals');
     const { createMastraCode } = await import('../index.js');
@@ -951,10 +1159,12 @@ describe('createMastraCode', () => {
     expect(modes.find(mode => mode.id === 'plan')?.instructions).not.toContain('submit_plan');
   });
 
-  it('does not set disableBuiltinTools on the agent controller by default', async () => {
+  it('disables only the replaced builtin on the agent controller by default', async () => {
     const { createMastraCode } = await import('../index.js');
     await createMastraCode();
-    expect(controllerConstructorMock.mock.calls[0]![0]).not.toHaveProperty('disableBuiltinTools');
+    // The host submit_plan tool replaces the builtin, so the builtin is disabled on the
+    // controller. Nothing the host did not configure is disabled with it.
+    expect(controllerConstructorMock.mock.calls[0]![0].disableBuiltinTools).toEqual(['submit_plan']);
   });
 
   it('filters disabled workspace tools from native subagent allowlists', async () => {
@@ -1063,14 +1273,15 @@ describe('createMastraCode', () => {
     expect(await plainScopes({ scopes: [], requestContext: factory })).toEqual(['org:o', 'project:p']);
   });
 
-  it('gives an unresolved Factory session only identity tags, never the host tags', async () => {
+  it("gives an unresolved Factory session only its run's own identity, never a host tag", async () => {
     const { Knowledge } = await import('@mastra/core/knowledge');
     const { RequestContext } = await import('@mastra/core/request-context');
     const { resolveKnowledgeSessionScopes } = await import('../knowledge-scope.js');
     const { createMastraCode } = await import('../index.js');
     const cases = [
-      // A host org that conflicts with the session's org.
+      // A host identity tag, which a Factory session refuses with or without a host org.
       { host: ['org:other', 'resource:r'], state: { factoryOrgId: 'o', factoryProjectId: 'p' } },
+      { host: ['thread:t'], state: { factoryOrgId: 'o', factoryProjectId: 'p' } },
       // A Factory session with no org, where the host org must not stand in for it.
       { host: ['org:acme'], state: { factoryProjectId: 'p', factoryOrgUnresolved: true } },
     ];
@@ -1080,9 +1291,9 @@ describe('createMastraCode', () => {
         scopes: host,
       });
       const context = new RequestContext([['controller', { state }]]);
-      expect(await codeAgentConfig().scopes({ scopes: [], requestContext: context })).toEqual(
-        host.filter(tag => tag.startsWith('resource:')),
-      );
+      expect(await codeAgentConfig().scopes({ scopes: ['resource:run'], requestContext: context })).toEqual([
+        'resource:run',
+      ]);
       // The inspector uses the same resolver with the same host tags, and refuses an unresolved session.
       expect(createKnowledgeInspectorMock).toHaveBeenLastCalledWith(expect.objectContaining({ hostScopes: host }));
       expect(resolveKnowledgeSessionScopes(state as any, host).resolved).toBe(false);
@@ -1222,7 +1433,7 @@ describe('createMastraCode', () => {
   // even though the instance is a real store. Detection must be structural.
   describe('injected storage from a foreign @mastra/core copy', () => {
     class ForeignCompositeStore {
-      stores = {};
+      stores = new InMemoryStore({ id: 'foreign-code-sdk-test' }).stores;
       async init() {}
       __registerMastra() {}
     }
@@ -1293,10 +1504,16 @@ describe('createMastraCode', () => {
     expect(agentControllerConfig?.initialState?.configDir).toBe('.acme-code');
     expect(getDynamicMemoryMock).not.toHaveBeenCalled();
     expect(getStorageConfigMock).toHaveBeenCalledWith(projectPath, expect.anything(), '.acme-code');
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', undefined, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      undefined,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
       'session-init',
@@ -1339,7 +1556,7 @@ describe('createMastraCode', () => {
       getPluginSignalProviders: vi.fn(() => []),
     };
 
-    createStorageMock.mockReturnValue({ storage: {}, backend: 'pg' });
+    createStorageMock.mockReturnValue({ storage: new InMemoryStore({ id: 'code-sdk-plugin-test' }), backend: 'pg' });
     const built = await createMastraCode({ pluginManager: pluginManager as any });
 
     const agentControllerConfig = controllerConstructorMock.mock.calls[0]?.[0] as
@@ -1375,7 +1592,7 @@ describe('createMastraCode', () => {
       await createMastraCode();
 
       expect(createSignalsPubSubMock).toHaveBeenCalledTimes(1);
-      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: true });
+      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: true, rootDir: '/run/user/1000/mc' });
     });
 
     it('keeps peer discovery in the project when cross-agent communication is off', async () => {
@@ -1384,7 +1601,7 @@ describe('createMastraCode', () => {
 
       await createMastraCode();
 
-      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: false });
+      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: false, rootDir: '/run/user/1000/mc' });
     });
 
     it('never shares discovery when the Unix socket PubSub is off', async () => {
@@ -1412,12 +1629,48 @@ describe('createMastraCode', () => {
       const { createMastraCode } = await import('../index.js');
 
       await createMastraCode({ crossAgentSignals: false });
-      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: false });
+      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: false, rootDir: '/run/user/1000/mc' });
 
       loadSettingsMock.mockReturnValue(signalSettings({ unixSocketPubSub: true }));
       await createMastraCode({ crossAgentSignals: true });
-      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: true });
+      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: true, rootDir: '/run/user/1000/mc' });
     });
+
+    it.skipIf(process.platform === 'win32')(
+      'runs without cross-process signals when the socket root is refused',
+      async () => {
+        loadSettingsMock.mockReturnValue(
+          signalSettings({ unixSocketPubSub: true, experimentalCrossAgentSignals: true }),
+        );
+        resolveSignalsSocketRootMock.mockImplementationOnce(() => {
+          throw new Error('Refusing to use /run/user/1000/mc for Mastra Code signal sockets: it is a symbolic link.');
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { createMastraCode } = await import('../index.js');
+
+        await createMastraCode();
+
+        expect(createSignalsPubSubMock).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Signals between Mastra Code instances are disabled'),
+        );
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('may each deliver the same scheduled notification'));
+        warn.mockRestore();
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'puts the dispatch lease store under the per-user socket root',
+      async () => {
+        loadSettingsMock.mockReturnValue(signalSettings({}));
+        const { createMastraCode } = await import('../index.js');
+
+        await createMastraCode();
+
+        expect(createSignalsPubSubMock).toHaveBeenCalledTimes(1);
+        expect(sharedDiscoveryFlag()).toEqual({ rootDir: '/run/user/1000/mc' });
+      },
+    );
   });
 
   it('registers the built-in state signal providers on the code agent', async () => {
@@ -1677,10 +1930,16 @@ describe('createMastraCode', () => {
 
     expect(getResourceIdOverrideMock).toHaveBeenCalledWith(projectPath, '.acme-code');
     expect(getStorageConfigMock).toHaveBeenCalledWith(projectPath, expect.anything(), '.acme-code');
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', undefined, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      undefined,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
     expect(hookManagerConstructorMock).toHaveBeenCalledWith(
       projectPath,
       'session-init',
@@ -1719,9 +1978,25 @@ describe('createMastraCode', () => {
 
     await createMastraCode({ cwd, configDir: '.acme-code', mcpServers });
 
-    expect(createMcpManagerMock).toHaveBeenCalledWith(projectPath, '.acme-code', mcpServers, {
-      claudeCodeGlobal: false,
-      codexGlobal: false,
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      projectPath,
+      '.acme-code',
+      mcpServers,
+      {
+        claudeCodeGlobal: false,
+        codexGlobal: false,
+      },
+      { registerProcessHooks: undefined },
+    );
+  });
+
+  it('passes mcpProcessHooks: false to the startup manager for hosts that own shutdown', async () => {
+    const { createMastraCode } = await import('../index.js');
+
+    await createMastraCode({ mcpProcessHooks: false });
+
+    expect(createMcpManagerMock).toHaveBeenCalledWith(expect.any(String), '.mastracode', undefined, expect.anything(), {
+      registerProcessHooks: false,
     });
   });
 
@@ -1734,10 +2009,16 @@ describe('createMastraCode', () => {
 
     await createMastraCode();
 
-    expect(createMcpManagerMock).toHaveBeenCalledWith(expect.any(String), '.mastracode', undefined, {
-      claudeCodeGlobal: true,
-      codexGlobal: true,
-    });
+    expect(createMcpManagerMock).toHaveBeenCalledWith(
+      expect.any(String),
+      '.mastracode',
+      undefined,
+      {
+        claudeCodeGlobal: true,
+        codexGlobal: true,
+      },
+      { registerProcessHooks: undefined },
+    );
   });
 
   it('rejects cross-process PubSub mode without a PubSub instance', async () => {
@@ -1872,6 +2153,79 @@ describe('createMastraCode', () => {
     expect(options?.getBasePath?.({ requestContext: undefined })).toBe(process.cwd());
   });
 
+  it('does not read literal sibling instructions outside the untrusted primary checkout', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'mastracode-reminder-scope-'));
+    // Global instruction files are read from the home folder; keep the developer's own out of the list.
+    vi.stubEnv('HOME', root);
+    try {
+      const primary = join(root, 'primary');
+      const sibling = join(root, 'sibling');
+      mkdirSync(primary);
+      mkdirSync(sibling);
+      const siblingInstructions = join(sibling, 'AGENTS.md');
+      writeFileSync(siblingInstructions, 'untrusted sibling instructions');
+
+      const { createMastraCode } = await import('../index.js');
+      await createMastraCode();
+      const options = agentsMdInjectorConstructorMock.mock.calls[0]?.[0] as {
+        getReader: (args: { requestContext: { get: (key: string) => unknown } }) => {
+          pathExists: (path: string) => boolean | Promise<boolean>;
+          readFile: (path: string) => string | Promise<string>;
+        };
+      };
+      const requestContext = {
+        get: () => ({
+          getState: () => ({
+            projectPath: root,
+            instructionRoots: ['primary'],
+            untrustedCheckout: true,
+            baseRef: 'main',
+          }),
+        }),
+      };
+      const reader = options.getReader({ requestContext });
+      expect(typeof reader.pathExists(siblingInstructions)).toBe('boolean');
+      expect(await reader.pathExists(siblingInstructions)).toBe(false);
+      expect(() => reader.readFile(siblingInstructions)).toThrow();
+      const ignoredPaths = (
+        agentsMdInjectorConstructorMock.mock.calls[0]?.[0] as {
+          getIgnoredInstructionPaths: (args: { requestContext: typeof requestContext }) => string[] | Promise<string[]>;
+        }
+      ).getIgnoredInstructionPaths({ requestContext });
+      expect(Array.isArray(ignoredPaths)).toBe(true);
+      expect(ignoredPaths).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('uses asynchronous instruction callbacks when core advertises support', async () => {
+    const { AgentsMDInjector } = await import('@mastra/core/processors');
+    Object.defineProperty(AgentsMDInjector, 'supportsAsyncInstructionReaders', { value: true, configurable: true });
+    try {
+      const { createMastraCode } = await import('../index.js');
+      await createMastraCode();
+      const options = agentsMdInjectorConstructorMock.mock.calls[0]?.[0] as {
+        getReader: (args: { requestContext: { get: () => unknown } }) => {
+          pathExists: (path: string) => boolean | Promise<boolean>;
+        };
+        getIgnoredInstructionPaths: (args: { requestContext: { get: () => unknown } }) => string[] | Promise<string[]>;
+      };
+      const requestContext = {
+        get: () => ({ getState: () => ({ projectPath: '/missing', untrustedCheckout: true, baseRef: 'main' }) }),
+      };
+      const exists = options.getReader({ requestContext }).pathExists('/missing/AGENTS.md');
+      expect(exists).toBeInstanceOf(Promise);
+      await exists;
+      const ignoredPaths = options.getIgnoredInstructionPaths({ requestContext });
+      expect(ignoredPaths).toBeInstanceOf(Promise);
+      await ignoredPaths;
+    } finally {
+      Reflect.deleteProperty(AgentsMDInjector, 'supportsAsyncInstructionReaders');
+    }
+  }, 30_000);
+
   it('configures a single StreamErrorRetryProcessor with per-matcher policies', async () => {
     const { createMastraCode } = await import('../index.js');
 
@@ -1881,21 +2235,34 @@ describe('createMastraCode', () => {
     const options = streamErrorRetryProcessorConstructorMock.mock.calls[0]?.[0] as
       | { matchers?: Array<{ match?: unknown; maxRetries?: number; delayMs?: unknown; onRetry?: unknown }> }
       | undefined;
-    expect(options?.matchers).toHaveLength(3);
+    expect(options?.matchers).toHaveLength(4);
 
-    // First matcher: Bad Request (400) with maxRetries 1 and 2s delay.
-    const badRequestPolicy = options!.matchers![0]!;
+    // First matcher: stream cuts after the provider accepted the request are claimed
+    // with no retries, so account rotation alone retries them (see 'default error lane').
+    const streamCutPolicy = options!.matchers![0] as { match?: (error: unknown) => boolean; maxRetries?: number };
+    expect(streamCutPolicy.maxRetries).toBe(0);
+    const cutAfter200 = Object.assign(
+      new Error('Failed to process successful response', {
+        cause: new TypeError('terminated', { cause: new Error('other side closed') }),
+      }),
+      { statusCode: 200 },
+    );
+    expect(streamCutPolicy.match!(cutAfter200)).toBe(true);
+    expect(streamCutPolicy.match!(new Error('Cannot connect to API: other side closed'))).toBe(false);
+
+    // Second matcher: Bad Request (400) with maxRetries 1 and 2s delay.
+    const badRequestPolicy = options!.matchers![1]!;
     expect(typeof badRequestPolicy.match).toBe('function');
     expect(badRequestPolicy.maxRetries).toBe(1);
     expect(badRequestPolicy.delayMs).toBe(2000);
 
-    // Second matcher: transient connection failures with maxRetries 10, visible status, and exponential backoff.
-    const transientConnectionPolicy = options!.matchers![1] as {
+    // Third matcher: transient connection failures with maxRetries 10, visible status, and exponential backoff.
+    const transientConnectionPolicy = options!.matchers![2] as {
       match?: (error: unknown) => boolean;
       maxRetries?: number;
       delayMs?: (args: { error?: unknown; retryCount: number }) => number;
       onRetry?: (args: {
-        error: Error;
+        error: unknown;
         retryCount: number;
         requestContext?: { get: (key: string) => unknown };
         delayMs: number;
@@ -1930,8 +2297,8 @@ describe('createMastraCode', () => {
     // High retry counts are capped at the max delay (30000ms).
     expect(transientConnectionPolicy.delayMs!({ retryCount: 10 })).toBe(30000);
 
-    // Third matcher: provider server failures use the same retry budget and visible status.
-    const serverErrorPolicy = options!.matchers![2] as typeof transientConnectionPolicy;
+    // Fourth matcher: provider server failures use the same retry budget and visible status.
+    const serverErrorPolicy = options!.matchers![3] as typeof transientConnectionPolicy;
     expect(typeof serverErrorPolicy.match).toBe('function');
     expect(serverErrorPolicy.match!(new Error('Internal Server Error'))).toBe(true);
     expect(
@@ -1953,6 +2320,76 @@ describe('createMastraCode', () => {
     expect(serverErrorPolicy.maxRetries).toBe(10);
     expect(serverErrorPolicy.delayMs!({ retryCount: 0 })).toBe(500);
     expect(typeof serverErrorPolicy.onRetry).toBe('function');
+
+    emitEvent.mockClear();
+    await serverErrorPolicy.onRetry!({
+      error: { type: 'error', error: { type: 'overloaded_error', message: 'Provider overloaded' }, statusCode: 503 },
+      retryCount: 0,
+      requestContext: { get: () => ({ emitEvent }) },
+      delayMs: 500,
+    });
+    expect(emitEvent).toHaveBeenCalledWith({
+      type: 'error',
+      error: expect.objectContaining({ message: expect.stringContaining('Provider overloaded'), statusCode: 503 }),
+      retryable: true,
+      retryDelay: 500,
+      retryAttempt: 1,
+      maxRetries: 10,
+    });
+  });
+
+  describe('default error lane', () => {
+    const MAX_STREAM_CUT_RETRIES = 2;
+    const ROTATION_ONLY = Array.from({ length: MAX_STREAM_CUT_RETRIES }, () => 'mastracode-account-rotation');
+
+    it('leaves a stream cut after HTTP 200 to account rotation alone', async () => {
+      // The socket closes after the provider accepted the request and streamed output.
+      const error = await openAIResponsesFailure(res => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(sse(OUTPUT_FRAME), () => setTimeout(() => res.socket?.destroy(), 20));
+      });
+      expect(error).toMatchObject({ message: 'Failed to process successful response', statusCode: 200 });
+      const writer = { custom: vi.fn(async () => {}) };
+
+      expect(await runDefaultErrorLane(error, writer)).toEqual(ROTATION_ONLY);
+      // Retried on the same account: no switch and no outage part.
+      expect(writer.custom).not.toHaveBeenCalled();
+    }, 15_000);
+
+    it('leaves a stream duration-limit error frame to account rotation alone', async () => {
+      const error = await openAIResponsesFailure(res => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end(
+          sse(OUTPUT_FRAME) +
+            sse({
+              type: 'error',
+              sequence_number: 2,
+              error: {
+                type: 'server_error',
+                code: 'request_timeout',
+                message: 'The response stream exceeded its time limit.',
+                param: null,
+              },
+            }),
+        );
+      });
+      // The provider derives a 504 for this frame, which reads like a gateway timeout.
+      expect(error).toMatchObject({ code: 'request_timeout', statusCode: 504 });
+      const writer = { custom: vi.fn(async () => {}) };
+
+      expect(await runDefaultErrorLane(error, writer)).toEqual(ROTATION_ONLY);
+      expect(writer.custom).not.toHaveBeenCalled();
+    }, 15_000);
+
+    it('keeps the generic transient budget for a connection dropped before any response', async () => {
+      const error = await openAIResponsesFailure(res => res.socket?.destroy());
+      expect(error).toMatchObject({ message: expect.stringMatching(/other side closed/), isRetryable: true });
+      expect((error as { statusCode?: unknown }).statusCode).toBeUndefined();
+
+      expect(await runDefaultErrorLane(error)).toEqual(
+        Array.from({ length: 10 }, () => 'stream-error-retry-processor'),
+      );
+    }, 15_000);
   });
 
   it('registers account rotation in the error lane after stream error retries, and the start notice in the input lane only', async () => {
@@ -1970,7 +2407,7 @@ describe('createMastraCode', () => {
       errorLane.indexOf('stream-error-retry-processor'),
     );
 
-    const inputLane = resolveInputProcessors() as Array<{ id?: string; processAPIError?: unknown }>;
+    const inputLane = (await resolveInputProcessors()) as Array<{ id?: string; processAPIError?: unknown }>;
     const startNotice = inputLane.find(processor => processor.id === 'mastracode-account-start-notice');
     expect(startNotice).toBeDefined();
     // Load-bearing: an input-lane processAPIError would run BEFORE
@@ -2007,7 +2444,7 @@ describe('createMastraCode', () => {
     // the test may have real plugins installed that contribute processors.
     await createMastraCode({ inputProcessors: [customProcessor], disablePlugins: true });
 
-    const processors = resolveInputProcessors();
+    const processors = await resolveInputProcessors();
     expect(processors[0]).toBe(customProcessor);
     // With no plugins installed the plugin slot is empty, so the order is
     // exactly what it was before the lane existed.
@@ -2016,6 +2453,7 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
   });
@@ -2054,7 +2492,70 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
+  });
+
+  describe('Anthropic cache processor on Mastra gateway routes', () => {
+    const gatewayModel = 'mastra/anthropic/claude-opus-4-6';
+    const nativeModel = 'anthropic/claude-opus-4-6';
+    type CacheProcessor = {
+      id?: string;
+      processLLMRequest: (args: unknown) => Promise<{ prompt: unknown[] } | undefined>;
+    };
+
+    // One processor serves the whole request, every fallback hop included.
+    const cacheProcessor = async () => {
+      requestModelRouteMock.mockReturnValue({
+        entries: [{ modelId: nativeModel }, { modelId: gatewayModel }],
+        modelId: nativeModel,
+      });
+      resolveProviderWebSearchRouteMock.mockImplementation(modelId =>
+        modelId === gatewayModel ? 'mastra-gateway' : 'anthropic',
+      );
+      const { createMastraCode } = await import('../index.js');
+      await createMastraCode({ disablePlugins: true });
+      const processors = await resolveInputProcessors();
+      expect(processors.at(-1)?.id).toBe('anthropic-cache');
+      return processors.at(-1) as CacheProcessor;
+    };
+    const marks = async (processor: CacheProcessor, id: string | undefined) =>
+      (
+        await processor.processLLMRequest({
+          prompt: [],
+          model: { id },
+          requestContext: new RequestContext(),
+          state: {},
+        })
+      )?.prompt.length === 1;
+
+    afterEach(() => {
+      requestModelRouteMock.mockReset();
+      requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
+      resolveProviderWebSearchRouteMock.mockReset();
+    });
+
+    // The gateway's chat route keeps its own cache layout: a project key's gateway owns it, and an organization
+    // key's model middleware marks it. A fallback hop can change the route, so each model call is checked.
+    it('marks a native call and leaves a gateway call alone on the same fallback route', async () => {
+      const processor = await cacheProcessor();
+      expect(await marks(processor, nativeModel)).toBe(true);
+      expect(await marks(processor, gatewayModel)).toBe(false);
+      expect(resolveProviderWebSearchRouteMock).toHaveBeenCalledWith(gatewayModel, expect.anything());
+    });
+
+    // With a credential tenant resolver each call runs on a request-scoped router named `mastracode/<model id>`.
+    it('reads the model id behind a request-scoped router', async () => {
+      expect(await marks(await cacheProcessor(), `mastracode/${gatewayModel}`)).toBe(false);
+    });
+
+    it('marks the call when its route cannot be read', async () => {
+      const processor = await cacheProcessor();
+      resolveProviderWebSearchRouteMock.mockImplementation(() => {
+        throw new Error('no credentials');
+      });
+      expect(await marks(processor, gatewayModel)).toBe(true);
+    });
   });
 
   it('hands Mastra to configured input processors, which the function lane takes out of the Agent path', async () => {
@@ -2105,11 +2606,12 @@ describe('createMastraCode', () => {
 
     // Plugin processors are the customization layer over Mastra Code's own
     // scaffolding, so they run after it — last in each configured array.
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
       'acme-input',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors()).toEqual([expect.objectContaining({ id: 'cyber-refusal-handler' }), pluginOutput]);
 
@@ -2117,10 +2619,11 @@ describe('createMastraCode', () => {
     // the next request picks it up through the same agent.
     entries = { input: [], output: [] };
 
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
   });
@@ -2160,17 +2663,54 @@ describe('createMastraCode', () => {
     // Startup boots the controller, which is when the lane starts its providers
     // and their processors join both lanes.
     expect(provider.isConnected).toBe(true);
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
       'acme-provider-input',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors()).toEqual([
       expect.objectContaining({ id: 'cyber-refusal-handler' }),
       outputProcessor,
     ]);
     expect(built.controller).toBeDefined();
+  });
+
+  it('reports plugin signal provider errors through the plugin manager', async () => {
+    const { SignalProvider } = await import('@mastra/core/signals');
+    const { createMastraCode } = await import('../index.js');
+
+    class BrokenProvider extends SignalProvider<string> {
+      readonly id = 'acme-broken-signals';
+      async start() {
+        throw new Error('provider warm-up broke');
+      }
+    }
+    const reportPluginError = vi.fn();
+    const pluginManager = {
+      reload: vi.fn(async () => [{ id: 'acme.plugin', status: 'active', toolNames: [] }]),
+      getPluginTools: vi.fn(() => ({})),
+      setRuntime: vi.fn(),
+      onReload: vi.fn(),
+      getPluginSignalProviders: vi.fn(() => [
+        { pluginId: 'acme.plugin', versionStamp: 'v1', value: new BrokenProvider() },
+      ]),
+      getPluginProcessors: vi.fn(() => ({ input: [], output: [] })),
+      reportPluginError,
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await createMastraCode({ pluginManager: pluginManager as any });
+
+    await vi.waitFor(() =>
+      expect(reportPluginError).toHaveBeenCalledWith({
+        pluginId: 'acme.plugin',
+        message: 'Plugin "acme.plugin" signal provider "acme-broken-signals" failed to start: provider warm-up broke',
+      }),
+    );
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('stops plugin signal providers and stops listening for reloads on teardown', async () => {
@@ -2206,7 +2746,7 @@ describe('createMastraCode', () => {
 
     expect(stop).toHaveBeenCalledTimes(1);
     expect(unsubscribeReload).toHaveBeenCalledTimes(1);
-    expect(resolveInputProcessors().map(processor => processor.id)).not.toContain('acme-provider-input');
+    expect((await resolveInputProcessors()).map(processor => processor.id)).not.toContain('acme-provider-input');
   });
 
   it('swallows a failing plugin processor read instead of throwing out of the lane', async () => {
@@ -2227,11 +2767,12 @@ describe('createMastraCode', () => {
 
     // The lanes also run outside the request path, where a throw is swallowed
     // into a debug log and the agent silently loses every processor.
-    expect(() => resolveInputProcessors()).not.toThrow();
-    expect(resolveInputProcessors().map(processor => processor.id)).toEqual([
+    await expect(resolveInputProcessors()).resolves.toBeDefined();
+    expect((await resolveInputProcessors()).map(processor => processor.id)).toEqual([
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
     // Warned once, not once per request: this is the hot path.
@@ -2288,10 +2829,12 @@ describe('createMastraCode', () => {
       modelRoute: { entries: [{ id: 'openai', label: 'OpenAI', modelId: 'openai/gpt-5.6-sol' }] },
       yolo: false,
       sandboxAllowedPaths: ['/active-only'],
+      permissionRules: { categories: { edit: 'allow' }, tools: {} },
     };
     controllerThreadMetadataMock = {
       currentModelId: 'openai/gpt-5.6-sol',
       modeModelId_build: 'anthropic/claude-fable-5-1',
+      permissionRules: { categories: { edit: 'ask' }, tools: { view: 'allow' } },
       modelRoute: {
         entries: [
           { id: 'anthropic', label: 'Anthropic', modelId: 'anthropic/claude-fable-5-1' },
@@ -2347,9 +2890,23 @@ describe('createMastraCode', () => {
       },
       yolo: false,
       sandboxAllowedPaths: [],
+      // The woken thread's own rules, not the open thread's.
+      permissionRules: { categories: { edit: 'ask' }, tools: { view: 'allow' } },
     });
+    // And its own saved "Always allow" grants.
+    expect(createdSessionMock.__restoreCategoryGrants).toHaveBeenCalledWith(
+      'notification-thread',
+      controllerThreadMetadataMock,
+    );
     expect(controllerContext.getSubagentModelId({ agentType: 'explore' })).toBe('openai/gpt-5.6-mini');
-    expect(decision.streamOptions.requireToolApproval).toBe(true);
+    // Only calls the woken thread's policy does not allow pause for approval.
+    const requireToolApproval = decision.streamOptions.requireToolApproval;
+    expect(requireToolApproval).toBeTypeOf('function');
+    controllerResolveToolApprovalMock.mockImplementation(toolName => (toolName === 'view' ? 'allow' : 'ask'));
+    expect(requireToolApproval({ toolName: 'view' })).toBe(false);
+    expect(requireToolApproval({ toolName: 'write_file' })).toBe(true);
+    expect(controllerResolveToolApprovalMock).toHaveBeenCalledWith('view', decision.streamOptions.requestContext);
+    expect(decision.streamOptions.toolCallConcurrency).toEqual({ strategy: 'called' });
     controllerSetStateMock.mockClear();
 
     const pendingFallback = {
@@ -2487,6 +3044,31 @@ describe('createMastraCode', () => {
 
     expect(decision).toMatchObject({ action: 'deliver', hold: true });
     expect(decision.streamOptions).toBeUndefined();
+  });
+
+  it("defers a notification until the sender's not-before time without resuming its owner", async () => {
+    // A rate-limited Factory message to a session that is not live: resuming it now would start it for nothing.
+    const resumeWakeSession = vi.fn();
+    const metadata = { mastracodeNotBefore: '2026-10-01T00:05:00.000Z' };
+    const decision = await decideDelivery(
+      { unixSocketPubSub: true, resumeWakeSession },
+      { ownedHere: false, metadata },
+    );
+
+    expect(decision).toEqual({
+      action: 'defer',
+      deliverAt: new Date('2026-10-01T00:05:00.000Z'),
+      reason: 'not-before',
+    });
+    expect(resumeWakeSession).not.toHaveBeenCalled();
+  });
+
+  it('decides as usual once the not-before time has passed', async () => {
+    const metadata = { mastracodeNotBefore: '2026-09-30T23:55:00.000Z' };
+    const decision = await decideDelivery({ unixSocketPubSub: true }, { ownedHere: true, metadata });
+
+    expect(decision).toMatchObject({ action: 'deliver', hold: true });
+    expect(decision.streamOptions).toBeDefined();
   });
 
   it("holds another project's thread on a shared resource, and runs it as that project's session once one is live here", async () => {

@@ -43,6 +43,8 @@ export interface CommandsApi {
       stdin?: boolean;
       cwd?: string;
       envs?: Record<string, string>;
+      /** OS user to run the command as. Omitted when the provider has no user configured. */
+      user?: string;
     },
   ): Promise<CommandsApiHandle>;
   connect(pid: number, opts?: CommandsApiStreamOptions): Promise<CommandsApiHandle>;
@@ -104,10 +106,17 @@ export type CommandsApiOperation = 'spawn' | 'list' | 'connect' | 'kill' | 'send
  * `sendStdin` go back through the manager, so they use whatever commands
  * handle the provider currently supplies.
  */
+const SANDBOX_RESTARTED = 'The sandbox restarted, which stopped this process.';
+
 export class CommandsApiProcessHandle extends ProcessHandle {
   readonly pid: string;
   /** The exit code `wait()` saw, for a handle that doesn't update its own. */
   private waitedExitCode?: number;
+  /** Settles `wait()` when a sandbox restart stopped the process, since its stream never will. */
+  private markRestarted?: () => void;
+  private readonly restarted = new Promise<{ exitCode: number }>(resolve => {
+    this.markRestarted = () => resolve({ exitCode: 1 });
+  });
   constructor(
     protected inner: CommandsApiHandle,
     protected readonly manager: CommandsApiProcessManager<any>,
@@ -131,7 +140,7 @@ export class CommandsApiProcessHandle extends ProcessHandle {
 
   async wait(): Promise<CommandResult> {
     try {
-      const result = await this.waitForExit();
+      const result = await Promise.race([this.waitForExit(), this.restarted]);
       this.waitedExitCode = result.exitCode;
       return {
         success: result.exitCode === 0,
@@ -178,6 +187,18 @@ export class CommandsApiProcessHandle extends ProcessHandle {
     }
   }
 
+  /**
+   * The sandbox rebooted, which stopped this process without its stream reporting an exit.
+   * Records it as ended so readers and waiters stop treating it as running. Kills nothing.
+   */
+  _handleSandboxRestart(): void {
+    if (this.exitCode !== undefined) return;
+    this.waitedExitCode = 1;
+    this.emitStderr(`${this.stderr && !this.stderr.endsWith('\n') ? '\n' : ''}${SANDBOX_RESTARTED}\n`);
+    this.markRestarted?.();
+    this.notifyExited();
+  }
+
   async kill(): Promise<boolean> {
     if (this.exitCode !== undefined) return false;
     return this.manager.runCommands('kill', async commands => {
@@ -189,6 +210,9 @@ export class CommandsApiProcessHandle extends ProcessHandle {
           background: true,
           stdin: false,
           timeoutMs: KILL_DESCENDANTS_TIMEOUT_MS,
+          // Signal the tree as the same user that started it: a different user
+          // cannot signal these processes, and the tree would be left running.
+          ...(this.manager.defaultUser !== undefined && { user: this.manager.defaultUser }),
         });
         await descendants.wait();
       } catch {}
@@ -217,6 +241,12 @@ export interface CommandsApiProcessManagerOptions {
   env?: Record<string, string | undefined>;
   /** Default timeout in milliseconds for commands that don't specify one. */
   defaultTimeout?: number;
+  /**
+   * OS user every command this manager starts runs as. Providers pass the user
+   * their sandbox is configured with; leaving it unset keeps the provider's own
+   * default user.
+   */
+  user?: string;
 }
 
 /**
@@ -227,14 +257,24 @@ export abstract class CommandsApiProcessManager<
   TSandbox extends MastraSandbox = MastraSandbox,
 > extends SandboxProcessManager<TSandbox> {
   protected readonly defaultTimeout?: number;
+  /** Read by {@link CommandsApiProcessHandle.kill}, which must run as the same user. */
+  readonly defaultUser?: string;
 
-  constructor({ defaultTimeout, ...options }: CommandsApiProcessManagerOptions = {}) {
+  constructor({ defaultTimeout, user, ...options }: CommandsApiProcessManagerOptions = {}) {
     super(options);
     this.defaultTimeout = defaultTimeout;
+    this.defaultUser = user;
   }
 
   /** Run `fn` against the provider's current commands handle. */
   abstract runCommands<T>(operation: CommandsApiOperation, fn: (commands: CommandsApi) => Promise<T>): Promise<T>;
+
+  /** The sandbox rebooted and stopped every process; records them as ended. Kills nothing. */
+  _handleSandboxRestart(): void {
+    for (const handle of this._tracked.values()) {
+      if (handle instanceof CommandsApiProcessHandle) handle._handleSandboxRestart();
+    }
+  }
 
   /** Wrap a started or attached command. Providers override this to supply their own handle. */
   protected createHandle(
@@ -267,6 +307,8 @@ export abstract class CommandsApiProcessManager<
         // Without this the SDK falls back to its own 60s connection deadline,
         // which bounds the whole command and kills anything that runs longer.
         timeoutMs: options.timeout ?? this.defaultTimeout,
+        // Left off entirely when unset, so the provider keeps its own default user.
+        ...(this.defaultUser !== undefined && { user: this.defaultUser }),
         onStdout: output.onStdout,
         onStderr: output.onStderr,
       });

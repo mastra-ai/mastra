@@ -1,6 +1,6 @@
 import type { GetObservabilityCapabilitiesResponse, QuerySpansInput, QuerySpansResult } from '@mastra/client-js';
-import { OBSERVABILITY_LIST_REFETCH_INTERVAL_MS } from '@mastra/playground-ui/domains/observability/list-polling';
 import type { CollapsiblePanelHandle } from '@mastra/playground-ui/resize/collapsible-panel';
+import { OBSERVABILITY_LIST_REFETCH_INTERVAL_MS } from '@mastra/react/hooks/observability';
 import { focusManager } from '@tanstack/react-query';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
@@ -203,6 +203,47 @@ describe('Spans page', () => {
     });
   });
 
+  describe('when the server predates the capabilities endpoint', () => {
+    it('says the store does not support span queries, without querying spans', async () => {
+      const requests = setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
+      server.use(http.get(CAPABILITIES_URL, () => HttpResponse.json({ error: 'Not Found' }, { status: 404 })));
+
+      renderPage();
+
+      expect(await screen.findByText('Query spans capability not activated')).toBeTruthy();
+      expect(requests).toHaveLength(0);
+    });
+  });
+
+  describe('when the capabilities request fails', () => {
+    it('says the capabilities could not be loaded, not that the store lacks span queries', async () => {
+      setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
+      server.use(http.get(CAPABILITIES_URL, () => HttpResponse.json({ error: 'boom' }, { status: 500 })));
+
+      renderPage();
+
+      expect(await screen.findByText('Could not load storage capabilities')).toBeTruthy();
+      expect(screen.queryByText('Query spans capability not activated')).toBeNull();
+    });
+
+    it('lists the spans once a retry succeeds', async () => {
+      setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
+      let failing = true;
+      server.use(
+        http.get(CAPABILITIES_URL, () =>
+          failing ? HttpResponse.json({ error: 'boom' }, { status: 500 }) : HttpResponse.json(spanQueryCapabilities),
+        ),
+      );
+
+      renderPage();
+      await screen.findByText('Could not load storage capabilities');
+      failing = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('agent run: weather')).toBeTruthy();
+    });
+  });
+
   describe('while the storage capabilities are loading', () => {
     it('shows the Traces breadcrumb and a placeholder for the Traces/Spans switch below it', async () => {
       setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
@@ -226,19 +267,6 @@ describe('Spans page', () => {
   });
 
   describe('when the observability store supports span queries', () => {
-    it('keeps the Traces breadcrumb in the header, with the Traces/Spans switch below it', async () => {
-      setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
-
-      renderPage();
-
-      const views = await screen.findByRole('navigation', { name: 'Observability views' });
-      const breadcrumb = screen.getByRole('navigation', { name: 'Breadcrumb' });
-      expect(within(breadcrumb).getByText('Traces')).toBeTruthy();
-      expect(breadcrumb.closest('header')).not.toBeNull();
-      expect(views.closest('header')).toBeNull();
-      expect(views.closest('main')).toBeNull();
-    });
-
     it('leaves Spans out of the breadcrumb, since the switch already shows it', async () => {
       setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
 
@@ -256,17 +284,6 @@ describe('Spans page', () => {
 
       const filterInput = await screen.findByPlaceholderText('Filter spans');
       expect(filterInput.closest('main')).not.toBeNull();
-    });
-
-    it('shows each view with its icon', async () => {
-      setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
-
-      renderPage();
-
-      const views = await screen.findByRole('navigation', { name: 'Observability views' });
-      for (const tab of within(views).getAllByRole('tab')) {
-        expect(tab.querySelector('svg')).not.toBeNull();
-      }
     });
 
     it('marks Spans as the current view', async () => {
@@ -300,29 +317,6 @@ describe('Spans page', () => {
       fireEvent.click(views.getByRole('tab', { name: 'Traces' }));
 
       await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/traces'));
-    });
-  });
-
-  describe('when the store does not return thread rows', () => {
-    it('does not offer the Threads view', async () => {
-      setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
-
-      renderPage();
-
-      const views = within(await screen.findByRole('navigation', { name: 'Observability views' }));
-      expect(views.queryByRole('tab', { name: 'Threads' })).toBeNull();
-    });
-  });
-
-  describe('when Threads is clicked in the view switch', () => {
-    it('navigates to the threads page', async () => {
-      setSpansHandlers(spanAndThreadRowsCapabilities, { first: spansFirstPage });
-
-      renderPage();
-      const views = within(await screen.findByRole('navigation', { name: 'Observability views' }));
-      fireEvent.click(await views.findByRole('tab', { name: 'Threads' }));
-
-      await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/threads'));
     });
   });
 
@@ -635,6 +629,75 @@ describe('Spans page', () => {
 
       await new Promise(resolve => setTimeout(resolve, 50));
       expect(requests).toHaveLength(requestsAfterLastPage);
+    });
+  });
+
+  describe('when the next page fails', () => {
+    const { intersect } = useMockIntersectionObserver();
+
+    it('keeps the loaded spans, and loads the page on "Try again"', async () => {
+      let failNextPage = true;
+      setSpansHandlers(spanQueryCapabilities, { first: spansFirstPage });
+      server.use(
+        http.post(SPANS_QUERY_URL, async ({ request }) => {
+          const body: QuerySpansInput = await request.clone().json();
+          if (body.page?.after !== SPANS_PAGE_TWO_CURSOR) return;
+          if (failNextPage) return HttpResponse.json({ error: 'Storage timed out' }, { status: 500 });
+          return HttpResponse.json(spansLastPage);
+        }),
+      );
+
+      renderPage();
+      await screen.findByText('agent run: weather');
+      act(() => intersect(true));
+
+      expect((await screen.findByRole('alert')).textContent).toContain('Could not load more spans.');
+      expect(screen.getByText('agent run: weather')).toBeTruthy();
+
+      failNextPage = false;
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('workflow run: onboarding')).toBeTruthy();
+      expect(screen.getByText('agent run: weather')).toBeTruthy();
+    });
+  });
+
+  describe('when the end of the list scrolls into view while the list refreshes', () => {
+    const { intersect } = useMockIntersectionObserver();
+
+    it('waits for the refresh, then appends the next page', async () => {
+      const requests = setSpansHandlers(spanQueryCapabilities, {
+        first: spansFirstPage,
+        byCursor: { [SPANS_PAGE_TWO_CURSOR]: spansLastPage },
+      });
+      let release = () => {};
+      const refreshHeld = new Promise<void>(resolve => (release = resolve));
+      let refreshing = false;
+      // Holds the first page while it refreshes; every other request falls through to the handlers above.
+      server.use(
+        http.post(SPANS_QUERY_URL, async ({ request }) => {
+          const body: QuerySpansInput = await request.clone().json();
+          if (refreshing && !body.page?.after) await refreshHeld;
+        }),
+      );
+
+      const { queryClient } = renderPage();
+      await screen.findByText('agent run: weather');
+      refreshing = true;
+      void queryClient.invalidateQueries({ type: 'active' });
+      await waitFor(() => expect(queryClient.isFetching()).toBeGreaterThan(0));
+
+      act(() => intersect(true));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      // A next-page request now would cancel the refresh and leave its rows stale.
+      expect(requests.filter(request => request.page?.after)).toEqual([]);
+
+      release();
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      act(() => intersect(true));
+
+      expect(await screen.findByText('workflow run: onboarding')).toBeTruthy();
+      expect(requests.at(-1)?.page).toEqual({ limit: 25, after: SPANS_PAGE_TWO_CURSOR });
     });
   });
 

@@ -12,6 +12,7 @@ import {
   renderIntakeSection,
   openSourcePicker,
   closeSourcePicker,
+  openSource,
 } from './fixtures';
 
 describe('IntakeSection gitlab', () => {
@@ -32,7 +33,6 @@ describe('IntakeSection gitlab', () => {
                   listedRepository('gitlab-link', 'acme/app', {
                     integrationId: 'gitlab',
                     branch: 'main',
-                    sandboxWorkdir: '~/app',
                   }),
                 ],
               },
@@ -43,10 +43,9 @@ describe('IntakeSection gitlab', () => {
 
       renderIntakeSection();
 
-      const githubSection = await screen.findByRole('region', { name: 'GitHub' });
+      const githubSection = await openSource('GitHub');
       expect(await within(githubSection).findByText('No linked repositories yet')).toBeInTheDocument();
       expect(within(githubSection).queryByRole('button', { name: 'Add acme/app' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('region', { name: 'GitHub routing' })).not.toBeInTheDocument();
       await openSourcePicker('GitLab projects');
       const gitlabProjects = await screen.findByRole('group', { name: 'GitLab projects' });
       expect(within(gitlabProjects).getByRole('button', { name: 'Add acme/app' })).toBeInTheDocument();
@@ -60,9 +59,7 @@ describe('IntakeSection gitlab', () => {
 
       renderIntakeSection();
 
-      expect(
-        await within(await screen.findByRole('region', { name: 'GitLab' })).findByText('acme'),
-      ).toBeInTheDocument();
+      expect(await within(await openSource('GitLab')).findByText('acme')).toBeInTheDocument();
       await openSourcePicker('GitLab projects');
       const projects = await screen.findByRole('group', { name: 'GitLab projects' });
       await userEvent.click(within(projects).getByRole('button', { name: 'Add acme/app' }));
@@ -75,8 +72,6 @@ describe('IntakeSection gitlab', () => {
 
       await userEvent.click(await screen.findByLabelText('Factory for acme/app'));
       await userEvent.click(await screen.findByRole('option', { name: 'Acme Web' }));
-      await userEvent.click(await screen.findByLabelText('Board for acme/app'));
-      await userEvent.click(await screen.findByRole('option', { name: 'Work' }));
 
       await waitFor(() =>
         expect(savedBindings).toEqual([
@@ -84,7 +79,6 @@ describe('IntakeSection gitlab', () => {
             integrationId: 'gitlab',
             sourceId: 'gitlab-project:encoded',
             factoryProjectId: 'fp-1',
-            board: 'work',
           },
         ]),
       );

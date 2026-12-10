@@ -28,6 +28,8 @@ const workspace = new Workspace({
   bm25: true,
   autoIndexPaths: ['docs'],
 })
+
+await workspace.init()
 ```
 
 ## Constructor parameters
@@ -101,7 +103,7 @@ const workspace = new Workspace({
     name: 'autoIndexPaths',
     type: 'string[]',
     description:
-      "Paths or glob patterns to auto-index on init(). Supports glob patterns like '**/*.md' for selective indexing.",
+      "Paths or glob patterns such as '**/*.md' to index when you await `workspace.init()`. See [auto-indexing](/docs/sandbox/search#auto-indexing).",
     isOptional: true,
   },
   {
@@ -727,6 +729,37 @@ workspace.clearSandboxCache()
 
 **Returns:** `void`
 
+## Use workspace tools without an agent
+
+Call `await createWorkspaceTools(workspace)` to get the tools that the workspace configuration enables. The returned object uses workspace tool IDs as keys by default. A configured `name` becomes the key for that tool.
+
+For tools whose configuration depends on the request, pass `createWorkspaceTools(workspace, { workspace, requestContext })`. If a filesystem or sandbox resolver needs that context, also pass it to `execute(input, { requestContext })`.
+
+The agent runtime enforces `requireApproval`. When you invoke `execute()` directly, enforce any required approvals in your application before calling the tool.
+
+This example runs `node -p "process.cwd()"` in a local sandbox and prints the sandbox's working directory. The command works on macOS, Linux, and Windows.
+
+```typescript
+import {
+  createWorkspaceTools,
+  LocalSandbox,
+  Workspace,
+  WORKSPACE_TOOLS,
+} from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  sandbox: new LocalSandbox({ workingDirectory: './workspace' }),
+})
+
+const tools = await createWorkspaceTools(workspace)
+const result = await tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND].execute({
+  command: 'node -p "process.cwd()"',
+})
+console.log(result)
+
+await workspace.destroy()
+```
+
 ## Agent tools
 
 A workspace provides tools to agents based on what's configured.
@@ -793,8 +826,9 @@ Added when a sandbox is configured:
 | Tool | Description |
 | - | - |
 | `mastra_workspace_execute_command` | Execute a shell command. Returns stdout, stderr, and exit code. When the sandbox has a process manager, accepts `background: true` to spawn a long-running process and return a PID. |
-| `mastra_workspace_get_process_output` | Get stdout, stderr, and status of a background process by PID. Accepts `tail` to limit output lines and `waitSeconds` to wait up to that many seconds (max 300) for the process to exit, returning the output so far if it's still running. Only available when the sandbox has a process manager. |
+| `mastra_workspace_get_process_output` | Get stdout, stderr, and status of a background process by PID. Accepts `tail` to limit output lines and `waitSeconds` (1 to 300) to wait for the exit. When the wait runs out first, returns the output so far and says the process is still running. Only available when the sandbox has a process manager. |
 | `mastra_workspace_kill_process` | Kill a background process by PID. Returns the last 50 lines of output. Only available when the sandbox has a process manager. |
+| `mastra_workspace_restart_sandbox` | Reboot a sandbox that stopped answering, keeping its files. With `recreate: true`, replace it with a fresh one instead. Only available when the sandbox implements `restart()`. See [Recover a sandbox that stopped responding](/docs/sandbox/overview#recover-a-sandbox-that-stopped-responding). |
 
 With a static sandbox, capability checks (`executeCommand`, `processes`) decide which tool variants are exposed. With a [runtime-defined sandbox](/docs/sandbox/overview#sandboxes-per-user-or-thread), all sandbox tools are registered and the runtime throws a clear error if the resolved sandbox doesn't implement a requested capability.
 
@@ -815,19 +849,21 @@ The `execute_command` tool accepts these options:
           {
             name: 'onStdout',
             type: '(data: string, meta: BackgroundProcessMeta) => void',
-            description: 'Callback for stdout chunks from background processes.',
+            description:
+              'Callback for stdout chunks from background processes. Meta includes pid, toolCallId, agentId, threadId, resourceId, and runId of the call that started the process.',
             isOptional: true,
           },
           {
             name: 'onStderr',
             type: '(data: string, meta: BackgroundProcessMeta) => void',
-            description: 'Callback for stderr chunks from background processes.',
+            description: 'Callback for stderr chunks from background processes. Meta matches onStdout.',
             isOptional: true,
           },
           {
             name: 'onExit',
             type: '(meta: BackgroundProcessExitMeta) => void',
-            description: 'Callback when a background process exits. Meta includes pid, exitCode, stdout, and stderr.',
+            description:
+              'Callback when a background process exits. Meta includes the onStdout fields plus exitCode, stdout, stderr, and killedByAbort (true when the abort signal killed the process, false for a normal exit or kill_process).',
             isOptional: true,
           },
           {
@@ -843,7 +879,7 @@ The `execute_command` tool accepts these options:
             description:
               'Sends the agent that started a background process a notification when the process exits, with its exit code and the last lines of its output. An idle thread is woken by it. Needs the `notifications` storage domain. Processes that were killed send nothing.',
             isOptional: true,
-            defaultValue: 'true',
+            defaultValue: 'false',
           },
         ],
       },
@@ -853,9 +889,8 @@ The `execute_command` tool accepts these options:
     name: 'foregroundDetachMs',
     type: 'number | false',
     description:
-      'How long, in milliseconds, a foreground command can run before it moves to the background. The tool returns the output so far and the PID, the command keeps running, and the agent is notified when it exits. Applies to sandboxes with a process manager. Set to `false` to wait for every foreground command to finish.',
+      'How long, in milliseconds, a foreground command can run before it moves to the background. The tool returns the output so far and the PID, and the command keeps running. Applies to sandboxes with a process manager. When unset or `false`, every foreground command is waited on.',
     isOptional: true,
-    defaultValue: '30000',
   },
   {
     name: 'requireDescription',
@@ -899,7 +934,7 @@ Added when skills are configured:
 | Tool | Description |
 | - | - |
 | `skill` | Activate a skill by name or path. Returns the skill's full instructions, references, scripts, and assets. |
-| `skill_search` | Search across skill content. Accepts an optional list of skill names to filter and a `topK` parameter. |
+| `skill_search` | Search skill names, descriptions, and content. Accepts an optional list of skill names to filter and a `topK` parameter. |
 | `skill_read` | Read a specific file (reference, script, or asset) from a skill directory. |
 
 When multiple skills share the same name, `list()` returns all of them. `get()` with a name applies tie-breaking (local > managed > external). If two skills share the same name and source type, `get()` throws an error. Pass a skill's full path to `get()` to bypass tie-breaking. See [Skills with the same name](/docs/sandbox/skills#same-named-skills) for details.

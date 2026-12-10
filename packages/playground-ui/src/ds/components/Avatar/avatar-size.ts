@@ -1,14 +1,15 @@
 import { createContext } from 'react';
 
-// `inline` sits next to caption or body text, e.g. in a table row.
-export type AvatarSize = 'xs' | 'inline' | 'sm' | 'md' | 'lg' | 'control';
+// `inline` sits next to caption or body text, e.g. in a table row. `xl` (64px) is a profile's hero avatar.
+export type AvatarSize = 'xs' | 'inline' | 'sm' | 'md' | 'lg' | 'xl' | 'control';
 
 export const avatarSizeClasses: Record<AvatarSize, string> = {
-  xs: 'size-icon-xs',
-  inline: 'size-icon-md',
+  xs: 'size-avatar-xs',
+  inline: 'size-avatar-inline',
   sm: 'size-avatar-sm',
   md: 'size-avatar-md',
   lg: 'size-avatar-lg',
+  xl: 'size-16',
   control: 'size-control-md',
 };
 
@@ -18,6 +19,7 @@ export const avatarTextClasses: Record<AvatarSize, string> = {
   sm: 'text-caption',
   md: 'text-body-sm',
   lg: 'text-body',
+  xl: 'text-display',
   control: 'text-body-sm',
 };
 
@@ -27,6 +29,7 @@ export const avatarIconClasses: Record<AvatarSize, string> = {
   sm: '[&>svg]:size-icon-xs',
   md: '[&>svg]:size-icon-sm',
   lg: '[&>svg]:size-icon-sm',
+  xl: '[&>svg]:size-icon-lg',
   control: '[&>svg]:size-icon-sm',
 };
 

@@ -1,16 +1,20 @@
-import { Ellipsis, Eye, Pencil, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ComposerAttachmentContext } from './composer-attachment-context';
 import { Button } from '@/ds/components/Button/Button';
 import { ContextMenu } from '@/ds/components/ContextMenu/context-menu';
+import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
+import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
+import { IconPencil } from '@/ds/icons/central/IconPencil';
 import { raisedSurfaceStyle, surfaceStateLayerStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/utils/cn';
 
 // Dark attachments need a fill above the muted composer. Light attachments keep
 // the white card material and use the shared rim and shadow for elevation.
-// Both stay opaque so the sleeve controls cannot show through the cover.
-const attachmentSurfaceStyle = cn(raisedSurfaceStyle, 'dark:bg-linear-to-b dark:from-fill dark:to-fill');
+// Both stay opaque so the sleeve controls cannot show through the cover. The dark
+// fill sits in `--surface-tint`, so the state layer's hover image stacks under it.
+const attachmentSurfaceStyle = cn(raisedSurfaceStyle, 'dark:[--surface-tint:var(--fill)]');
 
 export interface ComposerAttachmentProps {
   name: string;
@@ -91,13 +95,18 @@ export function ComposerAttachment({
         ref={triggerRef}
         data-slot="composer-attachment"
         title={name}
-        className={cn(
-          attachmentSurfaceStyle,
-          'group/attachment relative h-17 shrink-0 rounded-(--attachment-radius) [--attachment-radius:var(--radius-xl)] [--attachment-thumbnail-size:--spacing(15)]',
-          // Concentric corners: the inner radius is the outer radius minus its inset.
-          '[--attachment-action-inset:--spacing(1)] [--attachment-action-radius:max(0px,calc(var(--attachment-radius)-var(--attachment-action-inset)))] [--attachment-action-width:--spacing(9)] [--attachment-sleeve-width:calc(var(--attachment-action-width)+2*var(--attachment-action-inset))]',
-          variant === 'inline' ? 'w-72' : 'w-66',
-        )}
+        // The trigger is only the region a right-click or long press opens the menu on; the card is this element.
+        render={
+          <div
+            className={cn(
+              attachmentSurfaceStyle,
+              'group/attachment relative h-17 shrink-0 rounded-(--attachment-radius) [--attachment-radius:var(--radius-xl)] [--attachment-thumbnail-size:--spacing(15)]',
+              // Concentric corners: the inner radius is the outer radius minus its inset.
+              '[--attachment-action-inset:--spacing(1)] [--attachment-action-radius:max(0px,calc(var(--attachment-radius)-var(--attachment-action-inset)))] [--attachment-action-width:--spacing(9)] [--attachment-sleeve-width:calc(var(--attachment-action-width)+2*var(--attachment-action-inset))]',
+              variant === 'inline' ? 'w-72' : 'w-66',
+            )}
+          />
+        }
         onClickCapture={event => {
           // Releasing a long press must not also activate the underlying file.
           if (menuOpen && !actionSelected.current) {
@@ -121,12 +130,13 @@ export function ComposerAttachment({
             surfaceStateLayerStyle,
             'absolute inset-0 z-10 flex min-w-0 items-center overflow-hidden rounded-[inherit]',
             'motion-safe:transition-[right,border-radius] motion-safe:duration-normal motion-safe:ease-out-custom',
-            'group-focus-within/attachment:right-(--attachment-sleeve-width) group-data-popup-open/attachment:right-(--attachment-sleeve-width) group-[:hover]/attachment:right-(--attachment-sleeve-width)',
+            // The cover slides aside for the actions on a wide screen with a mouse; on a phone or a touch screen it
+            // stays put and makes room for them inside.
+            'sm:not-pointer-coarse:group-focus-within/attachment:right-(--attachment-sleeve-width) sm:not-pointer-coarse:group-data-popup-open/attachment:right-(--attachment-sleeve-width) sm:not-pointer-coarse:group-[:hover]/attachment:right-(--attachment-sleeve-width)',
             // Tighten the facing edge so two large curves do not widen the visible gutter.
-            'group-focus-within/attachment:rounded-r-(--attachment-action-inset) group-data-popup-open/attachment:rounded-r-(--attachment-action-inset) group-[:hover]/attachment:rounded-r-(--attachment-action-inset)',
-            'max-sm:rounded-r-[inherit]! pointer-coarse:rounded-r-[inherit]!',
-            'max-sm:right-0! max-sm:pr-[calc(--spacing(11)+2*var(--attachment-action-inset))]',
-            'pointer-coarse:right-0! pointer-coarse:pr-[calc(--spacing(11)+2*var(--attachment-action-inset))]',
+            'sm:not-pointer-coarse:group-focus-within/attachment:rounded-r-(--attachment-action-inset) sm:not-pointer-coarse:group-data-popup-open/attachment:rounded-r-(--attachment-action-inset) sm:not-pointer-coarse:group-[:hover]/attachment:rounded-r-(--attachment-action-inset)',
+            'max-sm:pr-[calc(--spacing(11)+2*var(--attachment-action-inset))]',
+            'pointer-coarse:pr-[calc(--spacing(11)+2*var(--attachment-action-inset))]',
           )}
         >
           <ComposerAttachmentContext.Provider value={name}>{children}</ComposerAttachmentContext.Provider>
@@ -146,24 +156,24 @@ export function ComposerAttachment({
             type="button"
             variant="destructive-ghost"
             size="icon-sm"
-            className="h-auto w-full flex-1 rounded-(--attachment-action-radius)"
+            className="h-auto w-full flex-1 [--button-radius:var(--attachment-action-radius)]"
             onClick={onRemove}
             aria-label={`Remove ${name}`}
             title={`Remove ${name}`}
           >
-            <X />
+            <IconCrossMedium />
           </Button>
           {onEdit && (
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
-              className="h-auto w-full flex-1 rounded-(--attachment-action-radius)"
+              className="h-auto w-full flex-1 [--button-radius:var(--attachment-action-radius)]"
               onClick={onEdit}
               aria-label={`Edit ${name}`}
               title={`Edit ${name}`}
             >
-              <Pencil />
+              <IconPencil />
             </Button>
           )}
         </div>
@@ -171,31 +181,31 @@ export function ComposerAttachment({
           type="button"
           variant="ghost"
           size="icon-sm"
-          className="absolute inset-y-(--attachment-action-inset) right-(--attachment-action-inset) z-20 hidden h-auto w-11 rounded-(--attachment-action-radius) max-sm:flex pointer-coarse:flex"
+          className="absolute inset-y-(--attachment-action-inset) right-(--attachment-action-inset) z-20 h-auto w-11 [--button-radius:var(--attachment-action-radius)] sm:not-pointer-coarse:hidden"
           aria-label={`Actions for ${name}`}
           aria-haspopup="menu"
           aria-expanded={menuOpen}
           onClick={event => openMenu(event.currentTarget)}
         >
-          <Ellipsis />
+          <IconDotGrid1x3Horizontal />
         </Button>
       </ContextMenu.Trigger>
       <ContextMenu.Content ref={menuContentRef} anchor={menuAnchor} collisionPadding={8} finalFocus={returnFocus}>
         {onPreview && (
           <ContextMenu.Item className="min-h-11" onSelect={() => runMenuAction(onPreview)}>
-            <Eye />
+            <IconEyeOpen />
             <span>Preview</span>
           </ContextMenu.Item>
         )}
         {onEdit && (
           <ContextMenu.Item className="min-h-11" onSelect={() => runMenuAction(onEdit)}>
-            <Pencil />
+            <IconPencil />
             <span>Edit</span>
           </ContextMenu.Item>
         )}
         {(onPreview || onEdit) && <ContextMenu.Separator />}
         <ContextMenu.Item className="min-h-11" variant="destructive" onSelect={() => runMenuAction(onRemove)}>
-          <X />
+          <IconCrossMedium />
           <span>Remove</span>
         </ContextMenu.Item>
       </ContextMenu.Content>

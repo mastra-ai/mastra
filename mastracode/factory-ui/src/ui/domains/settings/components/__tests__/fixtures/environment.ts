@@ -1,5 +1,5 @@
+import type { EnvironmentBuild } from '@mastra/playground-ui/components/EnvironmentBuild';
 import type {
-  FactoryEnvironmentBuild,
   FactoryEnvironmentBuildTriggers,
   FactoryEnvironmentPayload,
   FactoryEnvironmentRepository,
@@ -21,7 +21,6 @@ export function environmentRepository(
     teardownCommand: null,
     lastBuildStatus: 'unbuilt',
     lastBuildError: null,
-    lastBuiltAt: null,
     ...overrides,
   };
 }
@@ -96,7 +95,7 @@ export function e2bEnvironment(overrides: Partial<FactoryEnvironmentPayload> = {
   });
 }
 
-export function buildHistory(): FactoryEnvironmentBuild[] {
+export function buildHistory(): EnvironmentBuild[] {
   return [
     {
       buildId: 'tpl-1:bld-2',
@@ -104,8 +103,6 @@ export function buildHistory(): FactoryEnvironmentBuild[] {
       templateId: 'tpl-1',
       startedAt: '2026-10-08T10:00:00Z',
       finishedAt: '2026-10-08T10:03:00Z',
-      error: 'pnpm install exited with 1',
-      logs: ['Step 3/7 RUN pnpm install', 'ERR_PNPM_FETCH 404'],
     },
     {
       buildId: 'tpl-1:bld-1',

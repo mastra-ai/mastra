@@ -1,5 +1,5 @@
 import type { DashboardQuery, DashboardWidget, DashboardWidgetView } from '@mastra/client-js';
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import type { z } from 'zod/v4';
 import type { ChartCardProps } from '../metrics/components/chart-card';
 import type { DashboardScope, OnDashboardDrilldown } from './lib/definition';
@@ -24,8 +24,11 @@ export type WidgetKindProps<Options> = {
   dragHandle?: MetricsCardDragHandleProps;
   /** Renames the widget from its title; see `StatelessWidgetProps['onTitleChange']`. */
   onTitleChange?: (title: string) => void;
-  /** The widget's pin button, shown with its card's actions: the host can pin widgets. */
-  pin?: WidgetPin;
+  /**
+   * The host's buttons, after the card's own (drilldown, alert): `MetricsCard.Action`s, each deciding
+   * whether it waits for the card's hover (e.g. `onCardHover`) or stays in view.
+   */
+  actions?: ReactNode;
   /** The card's Create alert button, for the open view: the host can turn views into alerts. */
   alert?: DashboardAlert;
   /** Whether the widget's queries can run on the page, and their page context once they can. */
@@ -34,6 +37,13 @@ export type WidgetKindProps<Options> = {
   comparisonLabel: string;
   /** Display name for a project id, when the page spans several projects. */
   projectLabel?: (projectId: string) => string;
+  /**
+   * The host's control beside each column header of a table, called with the column's id, e.g. a
+   * widget editor's column settings in its preview. Return `undefined` to leave a column without one.
+   * Each control needs an accessible name that names its column; see
+   * `MetricsTableColumn.headerActions`. Other kinds ignore it.
+   */
+  columnActions?: (columnId: string) => ReactNode;
   /** What the user picked on the widget, held by the host. */
   state: WidgetState;
   /** Called with the whole next state when the user picks a view, sorts, or compares. */
@@ -44,6 +54,8 @@ export type WidgetKindProps<Options> = {
   results: (DashboardResult | undefined)[];
   /** Asks the host to send the failed requests again. */
   onRetry: () => void;
+  /** Shown in place of a failed request's error when the session expired (a 401), e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 };
 
 /** What a card's Create alert button watches: its open view, with the page's filters applied. */
@@ -110,19 +122,10 @@ export type WidgetPlanContext<Options> = {
 /** A kind's requests, in the order its answers come back; `undefined` slots aren't sent. */
 export type WidgetRequests = (DashboardRequest | undefined)[];
 
-/** A widget's pinned state, as the host holds it, and the call that asks the host to change it. */
-export type WidgetPin = {
-  isPinned: boolean;
-  /** Called with the state the user asked for. */
-  onPin: (isPinned: boolean) => void;
-  /** The widget's name in the button's label ("Pin Agent runs"), so each card's button is told apart. */
-  name: string;
-};
-
 /**
  * Where a chart widget expands to (a host's query page), as the Gateway Overview's cards do: the card
- * shows its title with an expand icon linking there, in place of its views menu, on its first view.
- * `href` returns `undefined` for a widget with nowhere to go; that card keeps its menu.
+ * gets an expand action linking there, and shows its first view under its title, without its view
+ * tabs. `href` returns `undefined` for a widget with nowhere to go; that card keeps its tabs.
  */
 export type DashboardExpand = {
   href: (widget: DashboardWidget) => string | undefined;
@@ -130,10 +133,11 @@ export type DashboardExpand = {
 };
 
 /**
- * One kind of widget, self-contained: the renderer only looks it up by name, checks each view's
- * options against `optionsSchema`, sends what `discover` then `requests` plan, and renders
- * `component` with the answers. A kind planning neither sends nothing; its component may still fetch
- * on its own (`ViewGate`, `useDashboardRequests`), but then only `DashboardRenderer` can host it.
+ * One kind of widget, self-contained: the renderer only looks it up by name and checks each view's
+ * options against `optionsSchema`. The host sends what `discover` then `requests` plan (with
+ * `useDashboardResults` from `@mastra/react/hooks/dashboards`) and renders `component` with the
+ * answers through `StatelessWidget`, from `DashboardRenderer`'s `renderWidget`. A kind planning
+ * neither sends nothing; the host's own component for it loads what it needs.
  */
 export type WidgetKind<Options = unknown> = {
   kind: string;

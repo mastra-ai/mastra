@@ -91,12 +91,24 @@ describe('ACP runtime factory', () => {
     expect(subagents?.map(agent => agent.id)).toEqual(['explore', 'plan', 'execute']);
   });
 
+  it('tells the agent that plan approval does not start a goal', async () => {
+    vi.mocked(createMastraCode).mockResolvedValueOnce(bootResult() as never);
+    await createAcpSession({ cwd: '/project', mcpServers: [] });
+    expect(createMastraCode).toHaveBeenLastCalledWith(expect.objectContaining({ planApprovalStartsGoal: false }));
+  });
+
   it('preserves co-author configuration when booting a session', async () => {
     const boot = bootResult();
     vi.mocked(createMastraCode).mockResolvedValueOnce(boot as never);
     const coAuthor = { name: 'ACP Test', email: 'acp@example.com' };
     await createAcpSession({ cwd: '/project', mcpServers: [] }, { coAuthor });
     expect(createMastraCode).toHaveBeenLastCalledWith(expect.objectContaining({ coAuthor }));
+  });
+  it('leaves process signals to the ACP server instead of the MCP client', async () => {
+    const boot = bootResult();
+    vi.mocked(createMastraCode).mockResolvedValueOnce(boot as never);
+    await createAcpSession({ cwd: '/project', mcpServers: [] });
+    expect(createMastraCode).toHaveBeenLastCalledWith(expect.objectContaining({ mcpProcessHooks: false }));
   });
   it('boots in the requested cwd with client MCP servers and uses the wired session', async () => {
     const boot = bootResult();

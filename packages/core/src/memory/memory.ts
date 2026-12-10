@@ -18,22 +18,33 @@ import type {
 } from '../processors';
 import { isProcessorWorkflow, TokenLimiterProcessor } from '../processors';
 import { MemoryInputFilter, MessageHistory, WorkingMemory, SemanticRecall } from '../processors/memory';
+import type { WorkingMemoryInstructionArgs } from '../processors/memory';
 import { assertEmbeddingDimension } from '../processors/memory/embedding-dimension';
 import type { RequestContext } from '../request-context';
 import type {
   MastraCompositeStore,
   StorageListMessagesInput,
+  StorageListMessagesOutput,
   StorageListThreadsInput,
   StorageListThreadsOutput,
   StorageCloneThreadInput,
   StorageCloneThreadOutput,
   StorageCopyThreadOutput,
+  BranchThreadInput,
+  BranchThreadOutput,
+  GetThreadBranchInput,
+  ListThreadBranchesInput,
+  ListThreadBranchesOutput,
+  ThreadBranchHistoryOutput,
 } from '../storage';
 import { augmentWithInit } from '../storage/storageWithInit';
 import type { ToolAction } from '../tools';
 import type { IdGeneratorContext } from '../types';
 import { deepMerge } from '../utils';
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from '../vector';
+
+import { assertNoReservedThreadBranchMetadata, createThreadBranchError } from './branching';
+import { persistGeneratedMessages, persistMessagesWithThreadCreation } from './internal';
 import {
   advanceMemoryTokenBoundary,
   getMemoryTokenBoundary,
@@ -41,7 +52,6 @@ import {
 } from './message-history-config';
 import { checkThreadFGA } from './thread-fga';
 import type { CheckThreadFGAOptions } from './thread-fga';
-
 import type {
   SharedMemoryConfig,
   StorageThreadType,
@@ -54,6 +64,9 @@ import type {
   SerializedMemoryConfig,
   SerializedObservationalMemoryConfig,
   ObservationalMemoryOptions,
+  ObservationalMemorySettings,
+  GetObservationalMemoryRecordsInput,
+  ObservationalMemoryRecords,
 } from './types';
 import { isObservationalMemoryEnabled } from './types';
 
@@ -123,6 +136,11 @@ export { filterSystemReminderMessages, isSystemReminderMessage } from './system-
  * - Handles memory processors to manipulate messages before they are sent to the LLM
  */
 export abstract class MastraMemory extends MastraBase {
+  /** Whether this memory implementation supports shared-history thread branching. */
+  get supportsThreadBranching(): boolean {
+    return false;
+  }
+
   /**
    * Unique identifier for the memory instance.
    * If not provided, defaults to a static name 'default-memory'.
@@ -140,6 +158,12 @@ export abstract class MastraMemory extends MastraBase {
   protected threadConfig: MemoryConfigInternal = { ...memoryDefaultOptions };
   private readonly hasExplicitLastMessages: boolean;
   #mastra?: Mastra;
+  #agentName?: string;
+  /**
+   * Set once more than one agent has resolved this memory. A shared memory has no
+   * single owner, so its missing-storage diagnostic omits the agent name.
+   */
+  #agentNameShared = false;
 
   constructor(config: { id?: string; name: string } & SharedMemoryConfig) {
     super({ component: 'MEMORY', name: config.name });
@@ -251,6 +275,23 @@ https://mastra.ai/en/docs/memory/semantic-recall`,
    */
   __registerMastra(mastra: Mastra): void {
     this.#mastra = mastra;
+    // Lets `mastra.shutdown()` wait for this memory's background work before it closes storage.
+    mastra.__trackMemoryInUse?.(this);
+  }
+
+  /**
+   * Internal method used by an Agent to record that it resolved this memory, so
+   * missing-storage diagnostics can name the agent when the memory has no
+   * attached Mastra instance. When several agents share one memory the name is
+   * left out, since the failing access cannot be attributed to a single agent.
+   * @internal
+   */
+  __registerAgent(agentName: string): void {
+    if (this.#agentName === undefined) {
+      this.#agentName = agentName;
+    } else if (this.#agentName !== agentName) {
+      this.#agentNameShared = true;
+    }
   }
 
   /**
@@ -275,8 +316,14 @@ https://mastra.ai/en/docs/memory/semantic-recall`,
 
   get storage() {
     if (!this._storage) {
+      const agentLabel =
+        !this.#mastra && this.#agentName !== undefined && !this.#agentNameShared ? `[Agent:${this.#agentName}] ` : '';
       throw new Error(
-        `Memory requires a storage provider to function. Add a storage configuration to Memory or to your Mastra instance.
+        `${agentLabel}Memory requires a storage provider to function. Add a storage configuration to Memory or to your Mastra instance.${
+          this.#mastra
+            ? ''
+            : ' If this memory belongs to an agent that should inherit storage from Mastra, register the agent with that Mastra instance (for example, via mastra.addAgent(agent)). Standalone agents must configure storage directly on Memory.'
+        }
 
 https://mastra.ai/en/docs/memory/overview`,
       );
@@ -382,6 +429,17 @@ https://mastra.ai/en/docs/memory/overview`,
    */
   protected get isSelfEmbedding(): boolean {
     return !this.embedder && this.vector?.isSelfEmbedding === true;
+  }
+
+  /**
+   * `semanticRecall.maxChunkChars` from this instance's own options. Per-request memory options
+   * can't change it: they arrive from API callers, and a tiny value would cost one embedding and
+   * one vector row per character. Chunk boundaries also decide row ids, so they must stay fixed
+   * for an index.
+   */
+  protected get configuredMaxChunkChars(): number | undefined {
+    const semanticRecall = this.threadConfig.semanticRecall;
+    return typeof semanticRecall === 'object' ? semanticRecall.maxChunkChars : undefined;
   }
 
   protected getEmbeddingIndexName(dimensions?: number): string {
@@ -538,6 +596,41 @@ https://mastra.ai/en/docs/memory/overview`,
   }): Promise<StorageThreadType>;
 
   /**
+   * Updates a thread's metadata from its latest stored state. `update` receives the latest thread
+   * and returns the metadata patch, or `undefined` to skip the write. The patch is merged shallowly
+   * at the top level, as the storage adapters do.
+   *
+   * The default reads the thread with {@link getThreadById} and saves it whole with
+   * {@link saveThread}. It works for any memory, including one that keeps its threads behind an
+   * API, but it is not atomic: a write made between the read and the save is lost. A memory whose
+   * threads live in its storage overrides this to use the storage's `updateThreadMetadata`.
+   *
+   * @returns The saved thread, the unchanged thread when `update` skipped, or `null` when the thread
+   * does not exist (or belongs to another `resourceId`).
+   * @experimental
+   */
+  async updateThreadMetadata({
+    threadId,
+    resourceId,
+    update,
+    memoryConfig,
+  }: {
+    threadId: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    memoryConfig?: MemoryConfigInternal;
+  }): Promise<StorageThreadType | null> {
+    const thread = await this.getThreadById({ threadId });
+    if (!thread || (resourceId !== undefined && thread.resourceId !== resourceId)) return null;
+    const patch = update(thread);
+    if (!patch) return thread;
+    return this.saveThread({
+      thread: { ...thread, metadata: { ...thread.metadata, ...patch }, updatedAt: new Date() },
+      memoryConfig,
+    });
+  }
+
+  /**
    * Saves messages to a thread
    * @param messages - Array of messages to save
    * @returns Promise resolving to the saved messages
@@ -546,7 +639,45 @@ https://mastra.ai/en/docs/memory/overview`,
     messages: MastraDBMessage[];
     memoryConfig?: MemoryConfig | undefined;
     observabilityContext?: Partial<ObservabilityContext>;
+    /**
+     * The run's record of messages already written to the semantic recall index, from
+     * `MessageList.getEmbeddedMessages()`. Messages recorded with the same text are not embedded
+     * again, and newly embedded ones are added. Agent runs pass it through the save queue;
+     * direct callers omit it.
+     *
+     * @internal
+     */
+    embeddedMessages?: Map<string, string>;
   }): Promise<{ messages: MastraDBMessage[]; usage?: { tokens: number } }>;
+
+  /** @internal Framework-owned generated-message persistence hook. */
+  protected __mastraPersistGeneratedMessages(
+    args: {
+      messages: MastraDBMessage[];
+      memoryConfig?: MemoryConfig | undefined;
+      observabilityContext?: Partial<ObservabilityContext>;
+      /** @internal See `MastraMemory.saveMessages`. */
+      embeddedMessages?: Map<string, string>;
+      thread?: StorageThreadType;
+      requireThreadCreation?: boolean;
+      skipVectors?: boolean;
+    },
+    _generatedMessageIds: readonly string[],
+  ): Promise<{ messages: MastraDBMessage[]; usage?: { tokens: number } }> {
+    if (args.requireThreadCreation) {
+      throw createThreadBranchError(
+        'BRANCHING_UNSUPPORTED',
+        `Atomic thread creation is not supported by this memory implementation (${this.constructor.name}).`,
+      );
+    }
+    const {
+      thread: _thread,
+      requireThreadCreation: _requireThreadCreation,
+      skipVectors: _skipVectors,
+      ...saveArgs
+    } = args;
+    return this.saveMessages(saveArgs);
+  }
 
   /**
    * Retrieves messages for a specific thread with optional semantic recall
@@ -596,6 +727,8 @@ https://mastra.ai/en/docs/memory/overview`,
     memoryConfig?: MemoryConfigInternal;
     saveThread?: boolean;
   }): Promise<StorageThreadType> {
+    assertNoReservedThreadBranchMetadata(metadata);
+
     const thread: StorageThreadType = {
       id:
         threadId ||
@@ -729,6 +862,14 @@ https://mastra.ai/en/docs/memory/overview`,
     memoryConfig?: MemoryConfigInternal;
   }): Promise<WorkingMemoryTemplate | null>;
 
+  /**
+   * Renders the working memory instruction that the `WorkingMemory` input processor adds to an agent's
+   * system prompt. Return `undefined` to use the processor's built-in instruction, or an empty string to add none.
+   */
+  getWorkingMemoryInstruction(_args: WorkingMemoryInstructionArgs): string | undefined {
+    return undefined;
+  }
+
   abstract updateWorkingMemory({
     threadId,
     resourceId,
@@ -782,6 +923,20 @@ https://mastra.ai/en/docs/memory/overview`,
   }): Promise<{ success: boolean; reason: string }>;
 
   protected createMemoryTokenCounter(): { countMessage(message: MastraDBMessage): number } | undefined {
+    return undefined;
+  }
+
+  protected getMessageHistoryReader():
+    | ((input: StorageListMessagesInput) => Promise<StorageListMessagesOutput>)
+    | undefined {
+    return undefined;
+  }
+
+  protected getSemanticRecallMessageRetriever(
+    _semanticRecall: MemoryConfigInternal['semanticRecall'],
+  ):
+    | ((args: { query: string; threadId: string; resourceId?: string }) => Promise<MastraDBMessage[] | undefined>)
+    | undefined {
     return undefined;
   }
 
@@ -875,6 +1030,7 @@ https://mastra.ai/en/docs/memory/overview`,
               'version' in effectiveConfig.workingMemory &&
               effectiveConfig.workingMemory.version === 'vnext',
             templateProvider: this,
+            instructionProvider: this,
             readOnly: effectiveConfig.readOnly,
             agentManaged:
               typeof effectiveConfig.workingMemory === 'object'
@@ -912,6 +1068,7 @@ https://mastra.ai/en/docs/memory/overview`,
                     atMaxRemoveTokens: lastMessages.atMaxRemoveTokens!,
                   },
             tokenCounter: messageTokenCounter,
+            listMessages: this.getMessageHistoryReader(),
           }),
         );
       }
@@ -957,15 +1114,19 @@ https://mastra.ai/en/docs/memory/overview`,
         const indexName = this.getEmbeddingIndexName(embeddingDimension);
 
         processors.push(
-          new SemanticRecall({
-            storage: memoryStore,
-            vector: this.vector,
-            embedder: this.embedder,
-            embedderOptions: this.embedderOptions,
-            embeddingDimension: this.embeddingDimension,
-            indexName,
-            ...semanticConfig,
-          }),
+          new SemanticRecall(
+            {
+              storage: memoryStore,
+              vector: this.vector,
+              embedder: this.embedder,
+              embedderOptions: this.embedderOptions,
+              embeddingDimension: this.embeddingDimension,
+              indexName,
+              ...semanticConfig,
+              maxChunkChars: this.configuredMaxChunkChars,
+            },
+            this.getSemanticRecallMessageRetriever(effectiveConfig.semanticRecall),
+          ),
         );
       }
     }
@@ -1108,6 +1269,7 @@ https://mastra.ai/en/docs/memory/overview`,
             embeddingDimension: this.embeddingDimension,
             indexName,
             ...semanticRecallConfig,
+            maxChunkChars: this.configuredMaxChunkChars,
           }),
         );
       }
@@ -1131,6 +1293,12 @@ https://mastra.ai/en/docs/memory/overview`,
         configuredProcessors.some(p => !isProcessorWorkflow(p) && p.id === 'observational-memory') ||
         isObservationalMemoryEnabled(effectiveConfig.observationalMemory);
 
+      // SemanticRecall's output step embeds the turn's messages, so the history
+      // save skips vectors only when that processor is in the pipeline.
+      const semanticRecallWritesVectors = [...configuredProcessors, ...processors].some(
+        p => !isProcessorWorkflow(p) && p.id === 'semantic-recall',
+      );
+
       // Skip MessageHistory output processor if ObservationalMemory handles message saving
       if (!hasMessageHistory && !hasObservationalMemory) {
         processors.push(
@@ -1144,6 +1312,18 @@ https://mastra.ai/en/docs/memory/overview`,
                     maxTokens: lastMessages.maxTokens,
                     atMaxRemoveTokens: lastMessages.atMaxRemoveTokens!,
                   },
+            listMessages: this.getMessageHistoryReader(),
+            ...(this.supportsThreadBranching
+              ? {
+                  persistMessages: (input, generatedMessageIds) =>
+                    persistMessagesWithThreadCreation(
+                      this,
+                      { ...input, skipVectors: semanticRecallWritesVectors },
+                      generatedMessageIds,
+                    ),
+                  persistMessagesCreatesThread: true,
+                }
+              : {}),
           }),
         );
       }
@@ -1159,12 +1339,110 @@ https://mastra.ai/en/docs/memory/overview`,
     observabilityContext?: Partial<ObservabilityContext>,
   ): Promise<void>;
 
+  async branchThread(_input: BranchThreadInput): Promise<BranchThreadOutput> {
+    throw createThreadBranchError(
+      'BRANCHING_UNSUPPORTED',
+      `Thread branching is not supported by this memory implementation (${this.constructor.name}).`,
+    );
+  }
+
+  /** @internal Reports physical branch visibility without exposing lineage metadata publicly. */
+  protected async __mastraInspectThreadBranchState(threadId: string): Promise<{
+    state: 'absent' | 'ordinary' | 'pending' | 'ready';
+    hasReadyDescendants: boolean;
+  }> {
+    if (this.supportsThreadBranching) {
+      throw createThreadBranchError(
+        'BRANCHING_UNSUPPORTED',
+        `Thread branching requires physical branch-state inspection (${this.constructor.name}).`,
+      );
+    }
+    const thread = await this.getThreadById({ threadId });
+    return { state: thread ? 'ordinary' : 'absent', hasReadyDescendants: false };
+  }
+
+  /** @internal Returns raw relationship candidates so transports can authorize before strict lineage validation. */
+  protected async __mastraGetThreadBranchAuthorizationCandidates(
+    threadId: string,
+    _direction: 'ancestors' | 'children' | 'descendants',
+  ): Promise<Array<{ id: string; resourceId?: string }>> {
+    if (this.supportsThreadBranching) {
+      throw createThreadBranchError(
+        'BRANCHING_UNSUPPORTED',
+        `Thread branching requires pre-validation authorization support (${this.constructor.name}).`,
+      );
+    }
+    const thread = await this.getThreadById({ threadId });
+    return thread ? [{ id: thread.id, resourceId: thread.resourceId }] : [];
+  }
+
+  /** @internal Trusted transport hook for authorizing a generated destination before branch persistence. */
+  protected __mastraBranchThreadWithGeneratedId(
+    _input: BranchThreadInput & { generatedThreadId: string },
+  ): Promise<BranchThreadOutput> {
+    throw createThreadBranchError(
+      'BRANCHING_UNSUPPORTED',
+      `Thread branching is not supported by this memory implementation (${this.constructor.name}).`,
+    );
+  }
+
+  async getParentThread(_input: GetThreadBranchInput): Promise<StorageThreadType | null> {
+    throw createThreadBranchError(
+      'BRANCHING_UNSUPPORTED',
+      `Thread branching is not supported by this memory implementation (${this.constructor.name}).`,
+    );
+  }
+
+  async listBranches(_input: ListThreadBranchesInput): Promise<ListThreadBranchesOutput> {
+    throw createThreadBranchError(
+      'BRANCHING_UNSUPPORTED',
+      `Thread branching is not supported by this memory implementation (${this.constructor.name}).`,
+    );
+  }
+
+  async getBranchHistory(_input: GetThreadBranchInput): Promise<ThreadBranchHistoryOutput> {
+    throw createThreadBranchError(
+      'BRANCHING_UNSUPPORTED',
+      `Thread branching is not supported by this memory implementation (${this.constructor.name}).`,
+    );
+  }
+
   /**
    * Clones a thread with all its messages to a new thread
    * @param args - Clone parameters including source thread ID and optional filtering options
    * @returns Promise resolving to the cloned thread and copied messages
    */
   abstract cloneThread(args: StorageCloneThreadInput): Promise<StorageCloneThreadOutput>;
+
+  /**
+   * Observational Memory settings for memory implementations that run Observational Memory
+   * themselves rather than through an `observational-memory` processor (for example a hosted
+   * backend). Returns `undefined` when this memory does not provide them.
+   */
+  async getObservationalMemoryConfig(_args: {
+    requestContext?: RequestContext;
+  }): Promise<ObservationalMemorySettings | undefined> {
+    return undefined;
+  }
+
+  /**
+   * Reads the current Observational Memory record and its history for memory implementations
+   * that report settings through `getObservationalMemoryConfig`. Callers must check thread
+   * access first. Returns `undefined` when this memory does not provide them.
+   */
+  async getObservationalMemoryRecords(
+    _args: GetObservationalMemoryRecordsInput,
+  ): Promise<ObservationalMemoryRecords | undefined> {
+    return undefined;
+  }
+
+  /** Waits for hosted buffering after thread access has been checked. Undefined means unsupported. */
+  async waitForObservationalMemoryBuffering(_args: {
+    threadId: string;
+    resourceId: string;
+  }): Promise<Pick<ObservationalMemoryRecords, 'record'> | undefined> {
+    return undefined;
+  }
 
   /**
    * Copies a thread and its messages to a new thread without returning the message
@@ -1295,6 +1573,7 @@ https://mastra.ai/en/docs/memory/overview`,
         blockAfter: obs.blockAfter,
         previousObserverTokens: obs.previousObserverTokens,
         observeAttachments: obs.observeAttachments,
+        observeReasoning: obs.observeReasoning,
         maxRetries: obs.maxRetries,
         failurePolicy: obs.failurePolicy,
       };

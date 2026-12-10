@@ -322,6 +322,20 @@ function readFrames(socket: net.Socket, onFrame: (frame: any) => void, maxFrameB
   });
 }
 
+/**
+ * Delivers events between processes on one host over a Unix domain socket. One
+ * process is elected broker and the others connect to it; when the broker
+ * exits, the rest elect a new one. Leases are files next to the socket.
+ *
+ * It carries streams, signals and thread leases between local processes, such
+ * as several Mastra Code sessions on one machine.
+ *
+ * It is not a transport for evented workflows or evented agents spread over
+ * several processes. The broker is one of those processes and keeps no list of
+ * the events each consumer holds, so the step a stopped process was running is
+ * never handed to another one. Use a pubsub that redelivers unacknowledged
+ * events for that.
+ */
 export class UnixSocketPubSub extends PubSub implements LeaseProvider {
   readonly socketPath: string;
   readonly #leaseDirectory: string;
@@ -394,6 +408,14 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
 
   override get supportedModes(): ReadonlyArray<PubSubDeliveryMode> {
     return ['push'];
+  }
+
+  /**
+   * A nack redelivers only to the subscriber that nacked. The broker keeps no
+   * pending list across processes, so a message a dead process held is lost.
+   */
+  override get redeliversUnacked(): boolean {
+    return false;
   }
 
   get isBroker(): boolean {
@@ -548,7 +570,11 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     }
 
     const group = options?.group;
-    const hadMembership = this.#hasLocalMembership(topic, group);
+    // A subscription that is mid-unsubscribe no longer holds the broker
+    // membership, so it must not stop this one from subscribing.
+    const hadMembership = [...subscriptions.values()].some(
+      s => s.group === group && !this.#leavingSubscriptions.has(s),
+    );
     const wasConnected = Boolean(this.#clientSocket && !this.#clientSocket.destroyed);
     subscriptions.set(cb, { callback: cb, group });
     this.#subscriptions.set(topic, subscriptions);
@@ -831,7 +857,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
     while (true) {
       throwIfAborted();
       if (!(await recoveryStillExists())) {
-        await rm(ownerDirectory, { recursive: true, force: true });
+        await this.#removeLeaseRecoveryOwners(ownerDirectory);
         return false;
       }
       let ownerNames: string[];
@@ -856,7 +882,7 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
       }
 
       if (!(await recoveryStillExists())) {
-        await rm(ownerDirectory, { recursive: true, force: true });
+        await this.#removeLeaseRecoveryOwners(ownerDirectory);
         return false;
       }
       const nextGeneration = latestName ? Number(latestName.slice(0, -5)) + 1 : 0;
@@ -931,7 +957,17 @@ export class UnixSocketPubSub extends PubSub implements LeaseProvider {
 
   async #removeLeaseMutationRecovery(recoveryPath: string): Promise<void> {
     await unlink(recoveryPath).catch(() => {});
-    await rm(`${recoveryPath}.owners`, { recursive: true, force: true });
+    await this.#removeLeaseRecoveryOwners(`${recoveryPath}.owners`);
+  }
+
+  /**
+   * A contender that saw the marker before it was unlinked can still be writing an owner candidate here.
+   * Leave the directory to it: its next marker check fails and it removes the directory itself.
+   */
+  async #removeLeaseRecoveryOwners(ownerDirectory: string): Promise<void> {
+    await rm(ownerDirectory, { recursive: true, force: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY') throw error;
+    });
   }
 
   /** Releases this holder's immutable lock generation after any earlier recovery has completed. */

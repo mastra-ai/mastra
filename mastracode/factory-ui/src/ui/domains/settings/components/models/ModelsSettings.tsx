@@ -1,20 +1,19 @@
-import { SettingsContainer } from '@mastra/playground-ui/new/settings';
+import { FactorySettingsHostContext, ModelsSection } from '@mastra/playground-ui/domains/factory';
 
-import { CustomProvidersSection } from '../CustomProvidersSection';
-import { SettingsSubsection } from '../SettingsSubsection';
 import { VoiceInputSettings } from '../voice/VoiceInputSettings';
 import { ModelRoutingSection } from './routing/ModelRoutingSection';
 
 export function ModelsSettings({ factoryId }: { factoryId: string }) {
   return (
-    <div className="flex flex-col gap-8">
-      <ModelRoutingSection factoryId={factoryId} />
-      <VoiceInputSettings factoryId={factoryId} />
-      <SettingsSubsection scope="org" title="Custom providers">
-        <SettingsContainer className="p-4">
-          <CustomProvidersSection />
-        </SettingsContainer>
-      </SettingsSubsection>
-    </div>
+    <FactorySettingsHostContext.Provider
+      value={{
+        models: {
+          routing: <ModelRoutingSection factoryId={factoryId} />,
+          voice: <VoiceInputSettings key={factoryId} factoryId={factoryId} />,
+        },
+      }}
+    >
+      <ModelsSection />
+    </FactorySettingsHostContext.Provider>
   );
 }

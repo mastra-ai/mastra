@@ -1,0 +1,290 @@
+import type {
+  InstalledBoardInfo,
+  IntakeDryRunResponse,
+  IntakeOrderResponse,
+  IntakeRerouteApplyResponse,
+  IntakeRerouteResponse,
+  IntakeRouteListResponse,
+  IntakeSkippedResponse,
+} from '@mastra/client-js';
+import type { ReactNode } from 'react';
+import {
+  AddRuleRow,
+  BoardSettingsTabs,
+  BoardStatsRow,
+  CanvasFrame,
+  CanvasToolbar,
+  INTAKE_ORDER_ANCHOR,
+  IntakeOrderList,
+  IntakeOrderStatus,
+  IntakeReorderButtons,
+  NewRuleRow,
+  OrderBoardCard,
+  OrderCardHeader,
+  SourceLinks,
+  StackLink,
+  TestInput,
+  UnsavedPill,
+  phaseName,
+  readCanvasFocus,
+  useBoardSettingsHost,
+} from '..';
+import type { BoardStats, CanvasFocus, RuleEvent } from '..';
+
+import { orderLines } from './order-lines';
+import { RoutingOrderRuleList } from './routing-order-rule-list';
+import { RoutingRerouteNotice } from './routing-reroute-notice';
+import { RoutingSourcesColumn } from './routing-sources-column';
+import { useOrderDraft } from './use-order-draft';
+import { Notice } from '@/ds/components/Notice';
+import { Txt } from '@/ds/components/Txt';
+
+export interface RoutingPageProps {
+  boardId: string;
+  /** The order intake asks the project's boards in. */
+  order: IntakeOrderResponse;
+  /** The project's boards, from the catalog. */
+  boards: readonly InstalledBoardInfo[];
+  /** The project's rules; absent when they couldn't be read, so the boards list none and the page says so. */
+  rules: IntakeRouteListResponse | undefined;
+  /** What the saved rules filed in the last 30 days; absent, no counts show. */
+  dryRun?: IntakeDryRunResponse;
+  /** What the rules skipped in the last 30 days; absent, no rule shows skips. */
+  skipped?: IntakeSkippedResponse;
+  /** The cards the current rules would now file elsewhere; absent, nothing offers to move them. */
+  reroute?: IntakeRerouteResponse;
+  /** What no board took, under the order: `RoutingNotRoutedCard` or one of its parts. */
+  notRouted: ReactNode;
+  /** The side panel for the focused rule, new rule or test (`readCanvasFocus`), which the host renders. */
+  focusPanel?: ReactNode;
+  /** Saves the intake order, the board keys first to last. */
+  onSaveOrder: (boardKeys: string[]) => Promise<unknown>;
+  /** Moves the cards `reroute` lists to the board they now belong on. */
+  onApplyReroute: () => Promise<IntakeRerouteApplyResponse>;
+}
+
+/**
+ * A board's routing: where new issues and pull requests come from, the order boards are asked in with each board's
+ * rules for them, and what no board took. Mount it with a `key` per project: an unsaved order belongs to one.
+ */
+function RoutingPageRoot({
+  boardId,
+  order,
+  boards,
+  rules,
+  dryRun,
+  skipped,
+  reroute,
+  notRouted,
+  focusPanel,
+  onSaveOrder,
+  onApplyReroute,
+}: RoutingPageProps) {
+  const host = useBoardSettingsHost();
+  const focus = readCanvasFocus(host.searchParams);
+  const go = (next?: CanvasFocus) => host.navigate(host.routingHref(boardId, { focus: next }));
+
+  const draft = useOrderDraft(order, onSaveOrder);
+  const { lines, filedByEvent } = orderLines({ rules: rules?.intakeRoutes, dryRun, skipped, boardKeys: draft.shown });
+
+  const canEditRules = rules?.canEdit ?? false;
+  const names = new Map(order.boards.map(board => [board.boardKey, board.name]));
+  const stats = boardStats(dryRun, boardId);
+  const newRule = focus && 'newRule' in focus ? focus.newRule : undefined;
+  const newRuleBoard = newRule && (newRule.board ?? boardId);
+
+  return (
+    <RoutingLayout
+      boardId={boardId}
+      focusPanel={focusPanel}
+      filed={filedByEvent}
+      unsaved={
+        order.canEdit &&
+        draft.changed && (
+          <UnsavedPill
+            label="Order not saved"
+            saveLabel="Save order"
+            saving={draft.saving}
+            onSave={draft.save}
+            onDiscard={draft.discard}
+          />
+        )
+      }
+    >
+      {!rules && <Notice variant="warning">Rules didn’t load.</Notice>}
+      <RoutingRerouteNotice preview={reroute} canEdit={canEditRules} boardNames={names} onApply={onApplyReroute} />
+      <IntakeOrderStatus order={order} changed={draft.changed} />
+      {!draft.saved.includes(boardId) && (
+        <Notice variant="info">Not in the intake order: new issues and pull requests never reach this board.</Notice>
+      )}
+
+      {/* The order, then what no board took: each card linked to the one before it. */}
+      <div data-link-order className="flex flex-col">
+        <IntakeOrderList
+          boards={draft.shown}
+          movable={draft.movable}
+          onMove={draft.move}
+          renderBoard={(boardKey, { index, dragging }) => {
+            const current = boardKey === boardId;
+            const name = names.get(boardKey) ?? boardKey;
+            const board = boards.find(entry => entry.id === boardKey);
+            return (
+              <OrderBoardCard
+                name={name}
+                current={current}
+                dragging={dragging}
+                header={
+                  <OrderCardHeader
+                    name={name}
+                    current={current}
+                    place={index + 1}
+                    grip={draft.movable}
+                    dragging={dragging}
+                    routingHref={host.routingHref(boardKey)}
+                    rulesHref={host.configHref(boardKey)}
+                    LinkComponent={host.LinkComponent}
+                  >
+                    {draft.sortable && (
+                      <IntakeReorderButtons
+                        earlier={draft.movable && index > 0}
+                        later={draft.movable && index < draft.shown.length - 1}
+                        onMove={by => draft.move(index, index + by)}
+                      />
+                    )}
+                  </OrderCardHeader>
+                }
+              >
+                <RoutingOrderRuleList
+                  name={name}
+                  lines={lines?.get(boardKey)}
+                  board={board}
+                  last={index === draft.shown.length - 1}
+                  onOpenRule={routeId => go({ rule: routeId })}
+                >
+                  {newRule && newRuleBoard === boardKey && (
+                    <NewRuleRow phase={newRule.into && phaseName(board, newRule.into)} />
+                  )}
+                  {current && stats && <BoardStatsRow stats={stats} />}
+                  {current && canEditRules && newRuleBoard !== boardKey && (
+                    <AddRuleRow onAdd={() => go({ newRule: { board: boardKey } })} />
+                  )}
+                </RoutingOrderRuleList>
+              </OrderBoardCard>
+            );
+          }}
+        />
+        {draft.shown.length > 0 && <StackLink />}
+        {notRouted}
+      </div>
+    </RoutingLayout>
+  );
+}
+
+/** The routing page's frame: tabs, the focused panel, the test input, the sources and the intake order's column. */
+function RoutingLayout({
+  boardId,
+  focusPanel,
+  filed,
+  unsaved,
+  children,
+}: {
+  boardId: string;
+  focusPanel: ReactNode;
+  /** Cards filed per trigger in the last 30 days; absent, the sources show no counts. */
+  filed?: ReadonlyMap<RuleEvent, number>;
+  /** The unsaved order's bar. */
+  unsaved?: ReactNode;
+  children: ReactNode;
+}) {
+  const host = useBoardSettingsHost();
+  const focus = readCanvasFocus(host.searchParams);
+  const go = (next?: CanvasFocus) => host.navigate(host.routingHref(boardId, { focus: next }));
+  const testSubject = focus && 'test' in focus ? focus.test : undefined;
+
+  return (
+    <CanvasFrame
+      label="Routing"
+      tabs={<BoardSettingsTabs boardId={boardId} active="routing" />}
+      panel={focus ? { content: focusPanel, onClose: () => go() } : undefined}
+      bar={
+        <>
+          {unsaved}
+          <CanvasToolbar>
+            <TestInput key={testSubject} defaultValue={testSubject} onTest={subject => go({ test: subject })} />
+          </CanvasToolbar>
+        </>
+      }
+    >
+      <div className="relative mx-auto flex w-max items-start gap-16 max-sm:w-full max-sm:flex-col max-sm:gap-8">
+        <RoutingSourcesColumn filed={filed} />
+
+        <section
+          id={INTAKE_ORDER_ANCHOR}
+          aria-label="Intake order"
+          className="flex w-115 shrink-0 scroll-mt-4 flex-col gap-3 max-sm:w-full"
+        >
+          <Txt as="h2" variant="column" tone="muted" className="my-0.5">
+            Intake order
+          </Txt>
+          {children}
+        </section>
+        <SourceLinks />
+      </div>
+    </CanvasFrame>
+  );
+}
+
+/** The routing page while the intake order and the rules load, with what no board took under it. */
+function RoutingPageSkeleton({
+  boardId,
+  notRouted,
+  focusPanel,
+}: {
+  boardId: string;
+  notRouted: ReactNode;
+  focusPanel?: ReactNode;
+}) {
+  return (
+    <RoutingLayout boardId={boardId} focusPanel={focusPanel}>
+      <div data-link-order className="flex flex-col">
+        {notRouted}
+      </div>
+    </RoutingLayout>
+  );
+}
+
+/** The routing page when the intake order didn't load, with what no board took under it. */
+function RoutingPageError({
+  boardId,
+  notRouted,
+  focusPanel,
+}: {
+  boardId: string;
+  notRouted: ReactNode;
+  focusPanel?: ReactNode;
+}) {
+  return (
+    <RoutingLayout boardId={boardId} focusPanel={focusPanel}>
+      <Notice variant="destructive">The intake order didn’t load.</Notice>
+      <div data-link-order className="flex flex-col">
+        {notRouted}
+      </div>
+    </RoutingLayout>
+  );
+}
+
+export const RoutingPage = Object.assign(RoutingPageRoot, {
+  Skeleton: RoutingPageSkeleton,
+  Error: RoutingPageError,
+});
+
+/** How the board fared in the dry run; undefined until it has run or when the board isn't in it. */
+function boardStats(dryRun: IntakeDryRunResponse | undefined, boardKey: string): BoardStats | undefined {
+  const run = dryRun?.boards.find(board => board.boardKey === boardKey);
+  if (!dryRun || !run) return undefined;
+  return {
+    sampled: dryRun.sampled,
+    takes: run.takes.length,
+    lost: run.lostTo.reduce((sum, entry) => sum + entry.keys.length, 0),
+  };
+}

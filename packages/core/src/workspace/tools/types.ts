@@ -149,6 +149,14 @@ export interface WorkspaceToolConfig {
 export interface BackgroundProcessMeta {
   pid: string;
   toolCallId?: string;
+  /** Agent that started the process, when it was started from an agent run. */
+  agentId?: string;
+  /** Memory thread of the run that started the process, if any. */
+  threadId?: string;
+  /** Memory resource of the run that started the process, if any. */
+  resourceId?: string;
+  /** Run that started the process. */
+  runId?: string;
 }
 
 /** Metadata passed to the onExit callback. */
@@ -160,11 +168,20 @@ export interface BackgroundProcessExitMeta extends BackgroundProcessMeta {
   stderrTruncated?: boolean;
   stdoutDroppedBytes?: number;
   stderrDroppedBytes?: number;
+  /**
+   * True when the process was killed because the abort signal fired (for example the user
+   * cancelled the run). False for normal exits and for `kill_process`.
+   */
+  killedByAbort?: boolean;
 }
 
 /**
  * Configuration for background process lifecycle callbacks.
  * Used by execute_command when `background: true`.
+ *
+ * `onStdout`, `onStderr` and `onExit` run in the process that spawned the
+ * command. If that process exits or restarts before the command ends, they
+ * never fire, even when the command keeps running in a remote sandbox.
  */
 export interface BackgroundProcessConfig {
   /** Callback for stdout chunks from the background process. */
@@ -184,7 +201,7 @@ export interface BackgroundProcessConfig {
   /**
    * Send the agent a notification when a background process exits on its own, with its
    * exit code and the tail of its output. An idle thread is woken by it. Needs the
-   * `notifications` storage domain; skipped when the process was killed. Default: true.
+   * `notifications` storage domain; skipped when the process was killed. Default: false.
    */
   notifyOnExit?: boolean;
 }
@@ -203,8 +220,9 @@ export interface ExecuteCommandToolConfig extends WorkspaceToolConfig {
   /**
    * How long (ms) a foreground command may block the agent before it moves to the
    * background: the tool returns the output so far and the PID, the command keeps
-   * running, and the agent is notified when it exits (see `notifyOnExit`). Only
-   * applies to sandboxes with a process manager. `false` disables it. Default: 300 000.
+   * running, and the agent can follow it with `get_process_output`, or is notified when
+   * it exits (see `notifyOnExit`). Only applies to sandboxes with a process manager.
+   * Unset or `false` waits for every foreground command.
    */
   foregroundDetachMs?: number | false;
   /**

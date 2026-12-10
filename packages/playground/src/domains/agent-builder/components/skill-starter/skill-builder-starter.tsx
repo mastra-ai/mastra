@@ -1,14 +1,17 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Form } from '@mastra/playground-ui/components/Form';
-import { Spinner } from '@mastra/playground-ui/components/Spinner';
 import { Textarea } from '@mastra/playground-ui/components/Textarea';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { IconArrowUp } from '@mastra/playground-ui/icons/central/IconArrowUp';
+import { IconBook } from '@mastra/playground-ui/icons/central/IconBook';
+import { IconFileText } from '@mastra/playground-ui/icons/central/IconFileText';
+import { IconGraduateCap } from '@mastra/playground-ui/icons/central/IconGraduateCap';
+import { IconMaintenance } from '@mastra/playground-ui/icons/central/IconMaintenance';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover, quietTextHoverInGroup } from '@mastra/playground-ui/primitives/typography';
 import { cn } from '@mastra/playground-ui/utils/cn';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useStoredWorkspaces } from '@mastra/react/hooks/workspace';
-import { ArrowUpIcon, BookOpen, FileText, GraduationCap, Wrench } from 'lucide-react';
 import { nanoid } from 'nanoid';
 import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
@@ -19,25 +22,25 @@ import { useDefaultVisibility } from '@/domains/auth/hooks/use-default-visibilit
 const EXAMPLES = [
   {
     title: 'Code reviewer',
-    icon: Wrench,
+    icon: IconMaintenance,
     prompt:
       'Build a skill that reviews TypeScript code for type-safety issues, missing tests, and inconsistent patterns. Leave concrete suggestions with examples.',
   },
   {
     title: 'Doc summarizer',
-    icon: FileText,
+    icon: IconFileText,
     prompt:
       'Build a skill that summarizes long technical documents into a one-page brief with the key points, action items, and open questions.',
   },
   {
     title: 'Onboarding tutor',
-    icon: GraduationCap,
+    icon: IconGraduateCap,
     prompt:
       'Build a skill that onboards new engineers to a codebase. Explain the architecture, point to the right docs, and answer questions in plain English with code examples.',
   },
   {
     title: 'Research notes',
-    icon: BookOpen,
+    icon: IconBook,
     prompt:
       'Build a skill that turns messy research notes into structured findings with sources, methodology, and a tl;dr at the top.',
   },
@@ -113,48 +116,42 @@ export const SkillBuilderStarter = () => {
   return (
     <div className="starter-aurora flex min-h-full flex-col items-center justify-center bg-sidebar px-4 py-16">
       <div className="relative z-10 flex w-full max-w-3xl flex-col gap-6">
-        <Txt font="display" as="h1" variant="title" tone="ink" className="starter-heading text-center">
-          What skill do you want to build?
-        </Txt>
+        <div className="starter-heading">
+          <Txt font="display" as="h1" variant="title" tone="ink" align="center">
+            What skill do you want to build?
+          </Txt>
+        </div>
 
-        <Form onSubmit={handleSubmit}>
-          <div
-            className="starter-prompt rounded-2xl border border-border bg-background transition-colors duration-normal ease-out-custom focus-within:border-muted-foreground"
-            style={{ viewTransitionName: 'skill-chat-composer' }}
-          >
+        <div className="starter-prompt">
+          <Form variant="prompt" onSubmit={handleSubmit} style={{ viewTransitionName: 'skill-chat-composer' }}>
             <Textarea
               ref={textareaRef}
               testId="skill-builder-starter-input"
-              size="md"
-              variant="unstyled"
+              size="lg"
+              variant="prompt"
               placeholder="Describe the skill you want to build"
               value={message}
               onChange={e => setMessage(e.target.value)}
               onKeyDown={handleKeyDown}
               disabled={isCreating}
-              className="min-h-[112px] resize-none px-5 py-4 text-body outline-none placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none"
+              className="min-h-[112px]"
               rows={3}
             />
-            <div className="flex items-center justify-end px-3 pb-2.5">
+            <div className="flex items-center justify-end px-3 pb-3">
               <Button
                 type="submit"
                 variant="default"
                 size="icon-md"
                 tooltip="Start building"
-                disabled={trimmed.length === 0 || isCreating}
+                disabled={trimmed.length === 0}
                 data-testid="skill-builder-starter-submit"
+                loading={isCreating}
               >
-                {isCreating ? (
-                  <span data-testid="skill-builder-starter-submit-spinner">
-                    <Spinner />
-                  </span>
-                ) : (
-                  <ArrowUpIcon />
-                )}
+                <IconArrowUp />
               </Button>
             </div>
-          </div>
-        </Form>
+          </Form>
+        </div>
 
         <div className="flex flex-wrap justify-center gap-2">
           {EXAMPLES.map((example, i) => {

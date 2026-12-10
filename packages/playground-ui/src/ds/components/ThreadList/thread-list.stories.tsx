@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { EllipsisVerticalIcon, PlusIcon } from 'lucide-react';
 import { useState } from 'react';
 
 import { DropdownMenu } from '../DropdownMenu/dropdown-menu';
+import { Txt } from '../Txt';
 import {
   ThreadList,
   ThreadListEmpty,
@@ -11,6 +11,8 @@ import {
   ThreadListNewItem,
   ThreadListSeparator,
 } from './thread-list';
+import { IconDotGrid1x3Vertical } from '@/ds/icons/central/IconDotGrid1x3Vertical';
+import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 
 const initialThreads = [
   'Compare vector databases for semantic search',
@@ -20,7 +22,7 @@ const initialThreads = [
 ];
 
 const meta: Meta<typeof ThreadList> = {
-  title: 'Navigation/ThreadList',
+  title: 'Design System/Navigation/ThreadList',
   component: ThreadList,
   parameters: { layout: 'centered' },
 };
@@ -36,7 +38,7 @@ function ThreadListPreview({ embedded = false }: { embedded?: boolean }) {
     <div className="h-96 w-80">
       <ThreadList embedded={embedded}>
         <ThreadListNewItem render={<a href="#new" />}>
-          <PlusIcon />
+          <IconPlusMedium />
           New thread
         </ThreadListNewItem>
         <ThreadListSeparator />
@@ -84,6 +86,30 @@ export const Empty: Story = {
   ),
 };
 
+/** `multiline`: an item that stacks a name over its status and time grows with its content. */
+export const Multiline: Story = {
+  render: () => (
+    <div className="h-96 w-80">
+      <ThreadList>
+        <ThreadListItems>
+          {initialThreads.map((thread, index) => (
+            <ThreadListItem key={thread} isActive={index === 0} multiline>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <Txt as="span" variant="column" tone="ink" truncate>
+                  {thread}
+                </Txt>
+                <Txt as="span" variant="meta" tone="muted">
+                  {index + 2} hours ago
+                </Txt>
+              </span>
+            </ThreadListItem>
+          ))}
+        </ThreadListItems>
+      </ThreadList>
+    </div>
+  ),
+};
+
 export const WithActions: Story = {
   render: () => (
     <div className="h-96 w-80">
@@ -95,7 +121,7 @@ export const WithActions: Story = {
               actions={
                 <DropdownMenu>
                   <DropdownMenu.Trigger aria-label={`Actions for ${thread}`}>
-                    <EllipsisVerticalIcon />
+                    <IconDotGrid1x3Vertical />
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Content align="end">
                     <DropdownMenu.Item>Rename</DropdownMenu.Item>

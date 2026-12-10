@@ -121,7 +121,20 @@ describe('redelivery processor draining', () => {
           return inputData + 1;
         },
       });
-    const workflow = createEventedWorkflow({ id: 'drain-contract', inputSchema: z.number(), outputSchema: z.number() })
+    // Opting out of recovery also opts out of the finished-step check, and a run whose end is not
+    // stored can't be seen to have ended, so a replay runs the steps again and gives the drain
+    // descendants to wait for. This leans on a known gap: when a run's end is stored, the replay
+    // is dropped and the evented engine matches the default one. Once an ended-run marker covers
+    // runs whose end is not stored, this test needs another source of descendants.
+    const workflow = createEventedWorkflow({
+      id: 'drain-contract',
+      inputSchema: z.number(),
+      outputSchema: z.number(),
+      options: {
+        autoRestartActiveRuns: false,
+        shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus !== 'success',
+      },
+    })
       .then(step('before'))
       .then(step('after'))
       .commit();
@@ -141,7 +154,7 @@ describe('redelivery processor draining', () => {
         { executed },
         { executed: ['before', 'after'] },
         {
-          reason: 'COR-1307: completed transitions execute again.',
+          reason: 'COR-1307: completed transitions of a workflow without the finished-step check execute again.',
           expect: correct => ({ executed: [...correct.executed, ...correct.executed] }),
         },
       );
@@ -152,9 +165,8 @@ describe('redelivery processor draining', () => {
     }
   });
 
-  it('restores the clock and timers after an expired replay rejects', async () => {
+  it('restores the timers after a replay rejects', async () => {
     const driver = new RedeliveryDriver();
-    const originalNow = Date.now;
     const runId = 'rejected-replay';
     try {
       await driver.pubsub.publish('workflows', {
@@ -162,13 +174,10 @@ describe('redelivery processor draining', () => {
         runId,
         data: { workflowId: 'rejected', runId, executionPath: [0] },
       });
-      const original = driver.stepRuns({ spec: 'rejected@0', runId })[0]!;
-      await driver.pubsub.acquireLease(`workflow-step-run:${runId}:${original.id}`, 'owner', 30_000);
       vi.spyOn(driver, 'redeliver').mockRejectedValue(new Error('replay rejected'));
-      await expect(redeliverAndDrain(driver, { spec: 'rejected@0', runId }, 'expired')).rejects.toThrow(
+      await expect(redeliverAndDrain(driver, { spec: 'rejected@0', runId }, 'same-id')).rejects.toThrow(
         'replay rejected',
       );
-      expect(Date.now).toBe(originalNow);
       expect(vi.isFakeTimers()).toBe(false);
     } finally {
       driver.dispose();

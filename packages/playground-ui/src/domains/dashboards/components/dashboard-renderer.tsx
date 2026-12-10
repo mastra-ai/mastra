@@ -4,22 +4,32 @@ import {
   dashboardDefinitionEnvelopeSchema,
   migrateDashboardDefinition,
 } from '@mastra/core/storage/dashboards';
+import type { ReactNode } from 'react';
 import { useMetrics } from '../../metrics/hooks/use-metrics';
 import { BUILT_IN_WIDGET_KINDS } from '../kinds';
 import type { DashboardScope, OnDashboardDrilldown } from '../lib/definition';
 import { describeIssue, prepareWidget } from '../lib/prepare-widget';
 import type { PreparedWidget, StoredWidget } from '../lib/prepare-widget';
 import type { AnyWidgetKind, DashboardAlert, DashboardExpand } from '../widget-kind';
-import { ConnectedWidget } from './connected-widget';
 import { DashboardGrid, DashboardGridCell, DashboardGridRow } from './dashboard-grid';
 import type { DashboardSpan } from './dashboard-grid';
+import { DashboardWidgetSlot } from './dashboard-widget-slot';
+import type { DashboardWidgetSlotProps } from './dashboard-widget-slot';
 import { WidgetError } from './widget-error';
 import { ErrorBoundary } from '@/ds/components/ErrorBoundary';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import type { MetricsCardDragHandleProps } from '@/ds/components/MetricsCard';
 
+export type { DashboardWidgetSlotProps } from './dashboard-widget-slot';
+
 export type DashboardRendererProps = {
   definition: DashboardDefinition;
+  /**
+   * Draws one widget that parsed and shows at the page's scope. The host holds the widget's picks,
+   * plans its requests with `planWidget`, sends them (`useDashboardResults` from
+   * `@mastra/react/hooks/dashboards`), and renders `StatelessWidget` with the answers.
+   */
+  renderWidget: (widget: DashboardWidgetSlotProps) => ReactNode;
   /** Which widgets, views and columns show: `org` spans several projects, `project` is one. */
   scope: DashboardScope;
   /** Opens a drilldown; each host routes to its own Traces or Logs page. */
@@ -40,21 +50,15 @@ export type DashboardRendererProps = {
    * failed, so there is nothing checked to alert on.
    */
   alert?: DashboardAlert;
+  /**
+   * The host's buttons on each widget's card, after the card's own: `MetricsCard.Action`s, each
+   * deciding whether it waits for the card's hover (e.g. `onCardHover`) or stays in view.
+   * Called with the widget as it renders, so only for widgets that parsed; a parsed widget that later
+   * throws keeps them on its error card. No host buttons without it.
+   */
+  widgetActions?: (widget: DashboardWidget) => ReactNode;
   className?: string;
-} & DashboardPinProps;
-
-/** Both or neither: a host that pins widgets says which are pinned, so a pinned one can be unpinned. */
-type DashboardPinProps =
-  | {
-      /**
-       * Pins or unpins a widget, called with the widget and the state the user asked for. The host
-       * owns that state and passes it back through `isPinned`. No pin buttons without it.
-       */
-      onPin: (widget: DashboardWidget, isPinned: boolean) => void;
-      /** Whether the host has a widget pinned, by widget id. */
-      isPinned: (widgetId: string) => boolean;
-    }
-  | { onPin?: never; isPinned?: never };
+};
 
 /** Whether a stored widget's `span` is one the grid lays out. */
 const isDashboardSpan = (span: unknown): span is DashboardSpan => DASHBOARD_WIDGET_SPANS.some(s => s === span);
@@ -66,18 +70,19 @@ const spanOf = (widget: StoredWidget) => (isDashboardSpan(widget.span) ? widget.
 
 /**
  * Lays a dashboard definition out on a 12-column grid inside the page's `MetricsProvider`, which
- * owns the range and filters. Each widget is checked and rendered on its own: one that fails to
- * parse, query or render shows its own error, and the rest of the dashboard still renders.
+ * owns the range and filters. Each widget is checked on its own and drawn by the host's
+ * `renderWidget`: one that fails to parse, query or render shows its own error, and the rest of the
+ * dashboard still renders.
  */
 export function DashboardRenderer({
   definition,
+  renderWidget,
   scope,
   onDrilldown,
   expand,
   kinds = [],
   dragHandle,
-  onPin,
-  isPinned,
+  widgetActions,
   alert,
   className,
 }: DashboardRendererProps) {
@@ -111,30 +116,25 @@ export function DashboardRenderer({
             // Unparsed, the title may be anything; the error card shows it only when it's text.
             const heading = { id: widget.id, title: typeof widget.title === 'string' ? widget.title : undefined };
             const handle = dragHandle?.(widget.id);
-            // Only a widget that parsed can be pinned: the host gets the widget as it renders.
-            const pin =
-              onPin && prepared.ok
-                ? { isPinned: isPinned(widget.id), onPin, name: prepared.widget.title?.trim() || 'widget' }
-                : undefined;
-            const errorPin =
-              pin && prepared.ok ? { ...pin, onPin: (next: boolean) => pin.onPin(prepared.widget, next) } : undefined;
+            const actions = prepared.ok ? widgetActions?.(prepared.widget) : undefined;
             return (
               <DashboardGridCell key={widget.id} id={widget.id} span={spanOf(widget)}>
                 <ErrorBoundary
                   resetKeys={[pageKey, JSON.stringify(widget)]}
                   variant="inline"
                   fallback={({ error }) => (
-                    <WidgetError widget={heading} message={error.message} dragHandle={handle} pin={errorPin} />
+                    <WidgetError widget={heading} message={error.message} dragHandle={handle} actions={actions} />
                   )}
                 >
                   {prepared.ok ? (
-                    <ConnectedWidget
+                    <DashboardWidgetSlot
+                      renderWidget={renderWidget}
                       prepared={prepared}
                       scope={scope}
                       onDrilldown={onDrilldown}
                       expand={expand}
                       dragHandle={handle}
-                      pin={pin}
+                      actions={actions}
                       alert={handle ? undefined : alert}
                     />
                   ) : (
