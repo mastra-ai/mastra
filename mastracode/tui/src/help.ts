@@ -1,39 +1,66 @@
 import { formatHeadlessUsageSections } from '@mastra/code-sdk/headless/index';
+import { ACP_OPTIONS, optionFlag, TUI_OPTIONS } from './cli-options.js';
+import type { CliOption } from './cli-options.js';
+import { COMMANDS, describeCommand, isHelpArg } from './commands.js';
+import { RESUME_USAGE } from './resume-command.js';
 
 /** True when argv asks for the top-level usage text (`--help` or `-h`). */
 export function isHelpRequest(argv: string[]): boolean {
-  return argv.slice(2).some(arg => arg === '--help' || arg === '-h');
+  return argv.slice(2).some(isHelpArg);
+}
+
+interface Row {
+  label: string;
+  help: string;
+}
+
+/** Rows as an indented two-column block, the help column aligned three spaces after the widest label. */
+function renderRows(rows: readonly Row[]): string {
+  const width = Math.max(...rows.map(row => row.label.length)) + 3;
+  return rows.map(({ label, help }) => `  ${label.padEnd(width)}${help}`).join('\n');
+}
+
+function optionRows(options: Record<string, CliOption>): Row[] {
+  return Object.values(options).map(option => ({
+    label: option.placeholder ? `${optionFlag(option)} ${option.placeholder}` : optionFlag(option),
+    help: option.help,
+  }));
 }
 
 /**
- * The `mastracode --help` text. It lists every way to start Mastra Code (the
- * interactive TUI, a resumed thread, a headless run and the ACP server) and the
- * subcommands, then the headless options, so no mode is missing from it.
+ * The `mastracode --help` text: every way to start Mastra Code, the commands from
+ * `COMMANDS`, the options from `TUI_OPTIONS` and `ACP_OPTIONS`, then the headless options.
  */
 export function formatCliUsage(): string {
+  const acp = `${optionFlag(ACP_OPTIONS.acp)} [${optionFlag(ACP_OPTIONS.dangerousAutoApprove)}]`;
+  const usage = renderRows([
+    { label: 'mastracode [options]', help: 'Start the interactive TUI' },
+    { label: `mastracode ${RESUME_USAGE}`, help: 'Resume a thread in the interactive TUI' },
+    { label: 'mastracode --prompt <text> [options]', help: 'Run one task headless (no TUI) and exit' },
+    { label: `mastracode ${acp}`, help: 'Run as an Agent Client Protocol (ACP) server' },
+    { label: 'mastracode <command> [args]', help: 'Run one of the commands below' },
+  ]);
+  const commands = renderRows(
+    COMMANDS.map(command => ({
+      label: [command.name, command.args].filter(Boolean).join(' '),
+      help: describeCommand(command),
+    })),
+  );
+
   return `
 Usage:
-  mastracode [options]                          Start the interactive TUI
-  mastracode resume <thread-id>                 Resume a thread in the interactive TUI
-  mastracode --prompt <text> [options]          Run one task headless (no TUI) and exit
-  mastracode --acp [--dangerous-auto-approve]   Run as an Agent Client Protocol (ACP) server
-  mastracode <command> [args]                   Run one of the commands below
+${usage}
 
 Commands:
-  login [--provider <id>]            Sign in to a model provider or save an API key
-  update                             Install the latest version (alias: upgrade)
-  prune [--vacuum] [--keep-memory]   Prune old data from storage
-  plugin scaffold <dir>              Create a plugin in <dir>
+${commands}
+
+  Run mastracode <command> --help for a command's usage.
 
 Interactive TUI options:
-  --new                         Start a new thread instead of resuming the latest one
-  --pack <id>                   Activate a mode pack (headless runs accept it too)
-  --tui-prompt <text>           Send <text> as the first message, also when a thread is resumed
-  --tui-initial-prompt <text>   Send <text> as the first message only when a new thread starts
+${renderRows(optionRows(TUI_OPTIONS))}
 
 ACP server options:
-  --acp                         Serve ACP over stdin and stdout, for editors and other ACP clients
-  --dangerous-auto-approve      With --acp, approve tool permission requests without asking the client
+${renderRows(optionRows(ACP_OPTIONS))}
 
 ${formatHeadlessUsageSections()}`;
 }

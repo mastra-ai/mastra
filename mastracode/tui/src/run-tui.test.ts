@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createMastraCode = vi.hoisted(() => vi.fn());
@@ -18,6 +19,8 @@ vi.mock('./tui/commands/theme.js', () => ({
 }));
 
 const { runTui } = await import('./run-tui.js');
+const { ACP_OPTIONS, TUI_OPTIONS } = await import('./cli-options.js');
+const { COMMANDS, describeCommand } = await import('./commands.js');
 
 const originalArgv = process.argv;
 const originalIsTTY = process.stdin.isTTY;
@@ -30,6 +33,30 @@ async function bootConfig(options?: Parameters<typeof runTui>[0]) {
   void runTui(options);
   await vi.waitFor(() => expect(createMastraCode).toHaveBeenCalledTimes(1));
   return createMastraCode.mock.calls[0]![0] as Record<string, unknown>;
+}
+
+/** Collects what reaches stdout, from process.stdout.write and from console.log. */
+function captureStdout() {
+  const chunks: string[] = [];
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown, ...rest: unknown[]) => {
+    chunks.push(String(chunk));
+    const callback = rest.find(arg => typeof arg === 'function') as (() => void) | undefined;
+    callback?.();
+    return true;
+  }) as typeof process.stdout.write);
+  const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    chunks.push(`${args.join(' ')}\n`);
+  });
+  return {
+    text: () => chunks.join(''),
+    clear: () => {
+      chunks.length = 0;
+    },
+    restore: () => {
+      write.mockRestore();
+      log.mockRestore();
+    },
+  };
 }
 
 describe('runTui', () => {
@@ -93,29 +120,71 @@ describe('runTui', () => {
     expect(config).toMatchObject({ createInitialThread: false, resumeLatestThread: false });
   });
 
-  it('lists every startup mode in --help, not only the headless options', async () => {
-    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  it('lists every startup mode, command and option in --help', async () => {
+    const stdout = captureStdout();
     try {
-      for (const argv of [['--help'], ['-h'], ['--acp', '--help']]) {
+      // `resume --help` used to resume a thread named "--help".
+      for (const argv of [['--help'], ['-h'], ['--acp', '--help'], ['resume', '--help']]) {
         createMastraCode.mockReset();
-        stdout.mockClear();
         process.argv = ['node', 'mastracode', ...argv];
 
         await runTui();
 
-        const text = stdout.mock.calls.map(([chunk]) => String(chunk)).join('');
+        const text = stdout.text();
+        const lines = text.split('\n');
+        const listed = (label: string, help: string) =>
+          lines.some(line => line.startsWith(`  ${label}`) && line.endsWith(help));
         expect(text).toContain('mastracode --acp [--dangerous-auto-approve]');
         expect(text).toContain('mastracode resume <thread-id>');
         expect(text).toContain('mastracode --prompt <text> [options]');
-        expect(text).toMatch(/^ {2}login \[--provider <id>\]/m);
-        expect(text).toMatch(/^ {2}--dangerous-auto-approve +With --acp,/m);
+        for (const command of COMMANDS) {
+          expect(listed(command.name, describeCommand(command)), command.name).toBe(true);
+        }
+        for (const option of [...Object.values(TUI_OPTIONS), ...Object.values(ACP_OPTIONS)]) {
+          expect(listed(`--${option.key}`, option.help), option.key).toBe(true);
+        }
         expect(text).toContain('Headless (non-interactive) mode options:');
         expect(text).toMatch(/^ {2}--output, -o /m);
         expect(createMastraCode).not.toHaveBeenCalled();
         expect(process.exitCode).toBeUndefined();
+        stdout.clear();
       }
     } finally {
-      stdout.mockRestore();
+      stdout.restore();
+    }
+  });
+
+  it('explains each command with `mastracode <command> --help` instead of running it', async () => {
+    const stdout = captureStdout();
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const plugin = COMMANDS.find(command => command.name === 'plugin')!;
+    const cases = [
+      ...COMMANDS.flatMap(command =>
+        [command.name, ...(command.aliases ?? [])].map(word => ({ command, argv: [word] })),
+      ),
+      // Used to scaffold a plugin into a directory named "--help".
+      { command: plugin, argv: ['plugin', 'scaffold'] },
+    ];
+    try {
+      for (const { command, argv } of cases) {
+        createMastraCode.mockReset();
+        process.argv = ['node', 'mastracode', ...argv, '--help'];
+
+        await runTui();
+
+        // The usage line `mastracode --help` lists, also where the command prints its own help.
+        expect(stdout.text(), argv.join(' ')).toContain(
+          `mastracode ${[command.name, command.args].filter(Boolean).join(' ')}`,
+        );
+        expect(exit).toHaveBeenLastCalledWith(0);
+        expect(createMastraCode).not.toHaveBeenCalled();
+        stdout.clear();
+      }
+      expect(fs.existsSync('--help')).toBe(false);
+    } finally {
+      fs.rmSync('--help', { recursive: true, force: true });
+      exit.mockRestore();
+      stdout.restore();
     }
   });
 
