@@ -17,9 +17,13 @@
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "qwen3-235b:web": [
+    "deepseek-v4-flash:web": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "z-ai-glm-5-3-flash": [
@@ -28,13 +32,9 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash:web": [
+    "qwen3-235b:web": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }
