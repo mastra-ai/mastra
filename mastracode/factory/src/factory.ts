@@ -2461,6 +2461,7 @@ export class MastraFactory {
                     'factory-sandbox-tools',
                     createFactorySandboxTools(scope, {
                       sessions: sourceControlSessions,
+                      restartSandbox: input => sessionRetirement.restartSessionSandbox(input),
                       resetSandbox: input => sessionRetirement.resetSessionSandbox(input),
                       findSandbox: async ({ sourceControl, orgId, sessionId }) => {
                         const session = await sourceControl.sessions.getBySessionId(sessionId);
