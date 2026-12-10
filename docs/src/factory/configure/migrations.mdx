@@ -106,7 +106,7 @@ The `--dry-run` option here is unrelated to `MASTRA_FACTORY_WORK_ITEM_SPLIT=dry-
 | `3` | Another run holds the lease. This run changed nothing. |
 | `64` | The arguments weren't understood. The command prints its usage. |
 
-Error output names rows by ID at most and replaces any connection URL with `<redacted url>`.
+Error output replaces connection URLs with `<redacted url>` and nothing else. A migration's error message can include values from the rows it was changing, so treat the output as you would the database.
 
 ## Run migrations during a deploy
 

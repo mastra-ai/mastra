@@ -136,7 +136,7 @@ Returns: `Promise<number>`, one of the following exit codes:
 | `3` | Another run holds the lease. This run changed nothing. |
 | `64` | Unknown argument, both `--status` and `--dry-run`, or a malformed `--project`. `migrate()` isn't called. |
 
-Output replaces connection URLs with `<redacted url>`. Error messages from a migration are printed as they were raised.
+Output replaces connection URLs with `<redacted url>`. The journal keeps the first 1,000 characters of a migration's error message, so a long message is cut short. Messages can include values from the rows a migration was changing.
 
 ## `MigrationRunReport`
 
