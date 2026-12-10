@@ -779,7 +779,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['stopWhen']",
     isOptional: true,
     description:
-      'Predicate or composition that ends the agentic loop early. If it throws, `fullStream` rejects without emitting a `step-finish` or `error` chunk. Durable transports preserve the error name and message, but not its stack, cause, or subclass identity. The closure rides on the in-process run registry; cross-process resumes degrade to `maxSteps` only.',
+      "Predicate or composition that ends the agentic loop early. If it throws, `fullStream` rejects without emitting a `step-finish` or `error` chunk. Durable transports preserve the error name and message, but not its stack, cause, or subclass identity. Set in the agent's `defaultOptions`, it applies on every process that runs the run's steps. Passed to the call, it lives only in the process that started the run, so steps on another process stop at `maxSteps`.",
   },
   {
     name: 'system',
@@ -792,7 +792,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: 'boolean | ((args: { toolName: string; args: unknown; requestContext: RequestContext; workspace?: string }) => boolean | Promise<boolean>)',
     isOptional: true,
     description:
-      'Require approval for tool calls. Pass `true` or `false` to gate all or none, or a function for per-call policy. Function-form policies live on the in-process run registry; cross-process resumes fall back to a `true` shadow.',
+      "Require approval for tool calls. Pass `true` or `false` to gate all or none, or a function for per-call policy. A function set in the agent's `defaultOptions` applies on every process. A function passed to the call lives only in the process that started the run, so steps on another process require approval for every tool call.",
   },
   {
     name: 'autoResumeSuspendedTools',
@@ -863,14 +863,14 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['transform']",
     isOptional: true,
     description:
-      'Per-invocation tool payload transform policy. The `transformToolPayload` closure lives on the in-process run registry; only the JSON-safe `targets` shadow is serialized. Recovery after a process restart cannot restore the closure. For crash-survivable transcript transforms, configure `transform.transcript` on the tool with `createTool()` so the durable worker can re-resolve it from the registered tool.',
+      "Per-invocation tool payload transform policy. A policy set in the agent's `defaultOptions` applies on every process. For one passed to the call, only the JSON-safe `targets` are serialized, so steps on another process can't run its `transformToolPayload`. For crash-survivable transcript transforms, configure `transform.transcript` on the tool with `createTool()` so the durable worker can re-resolve it from the registered tool.",
   },
   {
     name: 'prepareStep',
     type: "AgentExecutionOptions['prepareStep']",
     isOptional: true,
     description:
-      'Per-step preparation hook invoked as a `PrepareStepProcessor` at the start of every iteration. Closure-only — stored on the in-process run registry. Cross-process resumes lose the hook.',
+      "Per-step preparation hook invoked as a `PrepareStepProcessor` at the start of every iteration. Set in the agent's `defaultOptions`, it runs on every process. Passed to the call, it lives only in the process that started the run, so steps on another process skip it.",
   },
   {
     name: 'isTaskComplete',
