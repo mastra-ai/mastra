@@ -41,18 +41,13 @@
     "zai/GLM-5.2"
   ],
   "reasoning": {
-    "Qwen/Qwen3.8-27B": [
+    "deepseek-ai/DeepSeek-V4.1-Flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
+    "google/gemma-4-31b-it": [
       {
         "type": "toggle"
       }
@@ -67,12 +62,17 @@
         "type": "toggle"
       }
     ],
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
+      {
+        "type": "toggle"
+      }
+    ],
     "nvidia/Nemotron-3.5-Lightning-30B-A3B": [
       {
         "type": "toggle"
       }
     ],
-    "moonshotai/Kimi-K2.6": [
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
       {
         "type": "toggle"
       }
@@ -83,9 +83,10 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "zai/GLM-5.2": [
+    "zai-org/GLM-5.3": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "zai-org/GLM-5.3-Flash": [
@@ -94,19 +95,18 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "zai-org/GLM-5.3": [
+    "Qwen/Qwen3.8-27B": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "deepseek-ai/DeepSeek-V4.1-Flash": [
+    "zai/GLM-5.2": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "type": "toggle"
       }
     ],
-    "google/gemma-4-31b-it": [
+    "moonshotai/Kimi-K2.6": [
       {
         "type": "toggle"
       }
