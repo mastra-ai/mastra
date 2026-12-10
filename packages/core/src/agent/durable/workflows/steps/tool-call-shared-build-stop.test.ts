@@ -29,12 +29,22 @@ import {
   EXECUTION_SUPERSEDED_ERROR_ID,
 } from '../../execution-fence';
 import { ExecutionOwnershipGuard } from '../../execution-ownership-guard';
-import {
-  __coldBuildsSettledForTests,
-  DURABLE_CONTEXT_SEGMENT_KEY,
-  getRunRegistryEntry,
-  globalRunRegistry,
-} from '../../run-registry';
+import { DURABLE_CONTEXT_SEGMENT_KEY, getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
+
+/** The builds `shareColdBuild` started, whatever became of the steps that wait for them. */
+const startedBuilds = vi.hoisted(() => [] as Promise<unknown>[]);
+
+vi.mock('../../run-registry', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../run-registry')>();
+  return {
+    ...actual,
+    shareColdBuild: ((...args: Parameters<typeof actual.shareColdBuild>) => {
+      const shared = actual.shareColdBuild(...args);
+      if (shared.started) startedBuilds.push(shared.started);
+      return shared;
+    }) as typeof actual.shareColdBuild,
+  };
+});
 import { createDurableToolCallStep } from './tool-call';
 
 const AGENT_ID = 'shared-build-stop-agent';
@@ -128,6 +138,7 @@ const aborted = { result: TOOL_ABORT_NOTICE, aborted: true };
 
 afterEach(() => {
   globalRunRegistry.clear();
+  startedBuilds.length = 0;
 });
 
 describe('tool steps waiting for a shared rebuild on a server new to the run', () => {
@@ -149,10 +160,8 @@ describe('tool steps waiting for a shared rebuild on a server new to the run', (
       // The rebuild now finishes. Every step that wanted it is gone, so it installs nothing: a step of the
       // next segment on this server must rebuild for its own caller, not find these tools.
       run.worker.state.gate.resolve();
-      await Promise.race([
-        __coldBuildsSettledForTests(run.runId, run.worker.mastra),
-        failAfter(5000, 'the rebuild never finished'),
-      ]);
+      expect(startedBuilds).toHaveLength(1);
+      await Promise.race([startedBuilds[0], failAfter(5000, 'the rebuild never finished')]);
       expect(run.worker.state.builds).toBe(1);
       const entry = getRunRegistryEntry(run.runId, run.worker.mastra);
       expect(entry?.tools?.lookup).toBeUndefined();
