@@ -144,17 +144,19 @@ test('a call the install says to send again later is sent again after the wait i
   const sandbox = sandboxOn(fake);
   await sandbox._start();
   const pause = fake.pause.bind(fake);
-  let refusals = 1;
+  const sent: number[] = [];
   fake.pause = async id => {
-    if (refusals > 0) {
-      refusals -= 1;
-      throw apiError('not_ready', 'not_ready', 5);
+    sent.push(Date.now());
+    if (sent.length === 1) {
+      throw apiError('not_ready', 'not_ready', 300);
     }
     return pause(id);
   };
 
   await sandbox._stop();
 
+  assert.equal(sent.length, 2);
+  assert.ok(sent[1]! - sent[0]! >= 290, `sent again after ${sent[1]! - sent[0]!} ms`);
   assert.equal(fake.sandboxesById.get(sandbox.sandboxId!)!.phase, 'paused');
 });
 

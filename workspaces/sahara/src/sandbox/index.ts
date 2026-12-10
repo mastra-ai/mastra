@@ -163,7 +163,7 @@ export interface SaharaSandboxOptions extends Omit<MastraSandboxOptions, 'proces
  * @example
  * ```typescript
  * import { Workspace } from "@mastra/core/workspace";
- * import { SaharaSandbox } from "@usedetail/sahara-mastra";
+ * import { SaharaSandbox } from "@mastra/sahara";
  *
  * const sandbox = new SaharaSandbox({ id: "project-42", pauseAfterMs: 10 * 60_000 });
  * const workspace = new Workspace({ sandbox, filesystem: sandbox.filesystem });
@@ -728,7 +728,7 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
 
   /** A path in the sandbox: an absolute one as it is, a relative one from the working directory. */
   resolve(path: string): string {
-    return path.startsWith('/') ? posix.normalize(path) : posix.resolve(this.workingDirectory ?? '/root', path);
+    return path.startsWith('/') ? posix.normalize(path) : posix.resolve('/', this.workingDirectory ?? '/root', path);
   }
 
   // ---------------------------------------------------------------------------
@@ -755,13 +755,19 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
     let onceMore = true;
     for (;;) {
       try {
-        return await call(id);
+        return await within(call(id), deadline);
       } catch (error) {
         const after = againAfter(error);
-        if (after === undefined || (deadline !== undefined && Date.now() >= deadline)) {
+        if (after === undefined || error instanceof ReadyTimeoutError) {
           throw error;
         }
-        const sandbox = await this.#read(id);
+        // The install's delay holds whatever the sandbox's phase: the next
+        // call goes no sooner, and not at all when the deadline comes first.
+        const retryAt = Date.now() + after;
+        if (deadline !== undefined && retryAt >= deadline) {
+          throw error;
+        }
+        const sandbox = await within(this.#read(id), deadline, error);
         if (sandbox === undefined || GONE.has(sandbox.phase) || sandbox.diagnosis?.cause === 'start_failing') {
           throw error;
         }
@@ -779,9 +785,14 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
         if (sandbox.phase === 'pending' || sandbox.phase === 'starting') {
           // On its way to a host: wait until it runs, rather than ask again
           // and again meanwhile.
-          await this.client.sandbox(id, { readyWithinMs: stepWithin(deadline) });
-        } else if (after > 0) {
-          await sleep(deadline === undefined ? after : Math.min(after, Math.max(0, deadline - Date.now())));
+          await within(this.client.sandbox(id, { readyWithinMs: stepWithin(deadline) }), deadline, error);
+        }
+        const wait = retryAt - Date.now();
+        if (wait > 0) {
+          await sleep(wait);
+        }
+        if (deadline !== undefined && Date.now() >= deadline) {
+          throw error;
         }
       }
     }
@@ -812,6 +823,11 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
       this.logger.debug(`${LOG_PREFIX} ${this.#sandboxId} is gone; starting another`);
       this.#stopHeartbeat();
       this.#sandboxId = undefined;
+      // A call made by the start in flight (its onStart hook) cannot wait for
+      // that start: fail it, so the start settles and a later call starts again.
+      if (this._startPromise !== undefined) {
+        throw error;
+      }
       this.status = 'stopped';
       this.#retrying = true;
       try {
@@ -832,16 +848,23 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
    * until the sandbox runs again. A status read resumes nothing.
    */
   async #resumeSandbox(sandboxId: string): Promise<Sandbox> {
+    let refused: ApiError | undefined;
     try {
       await this.reach(id => this.client.listFiles(id, '/', { depth: 0 }), sandboxId);
     } catch (error) {
-      // An answer from the guest, whatever it says, is one from a sandbox that
-      // runs; what the sandbox is now is read below.
+      // An answer from the guest, whatever it says, may be one from a sandbox
+      // that runs; what the sandbox is now is read below.
       if (!(error instanceof ApiError)) {
         throw error;
       }
+      refused = error;
     }
-    return this.#ready(sandboxId);
+    const sandbox = await this.#ready(sandboxId);
+    // Still paused: the wake was refused, not answered by a running guest.
+    if (refused !== undefined && sandbox.phase === 'paused') {
+      throw refused;
+    }
+    return sandbox;
   }
 
   /**
@@ -976,6 +999,29 @@ function newer(a: Snapshot, b: Snapshot): boolean {
 }
 
 /** One step of a wait that ends at `deadline`, or of one with no end. */
+/** `readyTimeoutMs` ran out while a call to the sandbox was pending. */
+class ReadyTimeoutError extends Error {}
+
+/**
+ * Settle with `promise`, or reject once `deadline` passes: with `late` when
+ * given, else a {@link ReadyTimeoutError}. The pending call is left to settle
+ * on its own.
+ */
+function within<T>(promise: Promise<T>, deadline: number | undefined, late?: unknown): Promise<T> {
+  if (deadline === undefined) {
+    return promise;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(late ?? new ReadyTimeoutError(`${LOG_PREFIX} no answer within readyTimeoutMs`)),
+      Math.max(0, deadline - Date.now()),
+    );
+  });
+  promise.catch(() => {});
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+
 function stepWithin(deadline: number | undefined): number {
   return deadline === undefined ? STEP_MS : Math.max(0, Math.min(STEP_MS, deadline - Date.now()));
 }

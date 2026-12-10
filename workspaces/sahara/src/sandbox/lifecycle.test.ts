@@ -432,3 +432,15 @@ test('the working directory is made once, when the sandbox is made, and not on a
   const lines = [...fake.commandsById.values()].map(command => [command.run.shell, command.run.cwd]);
   assert.deepEqual(lines, [["mkdir -p -- '/work'", '/']]);
 });
+
+test('a relative path is resolved in the guest, from a relative working directory too', async () => {
+  const fake = install();
+  const sandbox = sandboxOn(fake, { workingDirectory: 'work' });
+  await sandbox._start();
+
+  await sandbox.writeFiles!([{ path: 'note.txt', content: 'hi' }]).catch(() => {});
+
+  const writes = fake.calls.filter(call => call.startsWith('write '));
+  assert.ok(writes.length > 0 && writes.every(call => call.includes('/work/')), writes.join('; '));
+  assert.ok(!writes.some(call => call.includes(process.cwd())), writes.join('; '));
+});
