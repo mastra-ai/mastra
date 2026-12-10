@@ -40,6 +40,7 @@ import { cardsFiledFrom, cardsWithIds, unstartedCards } from './work-item-select
 
 export interface BoardWorkItemRoutesDeps extends RouteDependencies {
   authProviderName?: string;
+  onWorkItemFiled?: import('../work-items/create-work-item.js').WorkItemFiledObserver;
   audit: AuditEmitter;
   projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
   workItems: WorkItemsStorage;
@@ -325,7 +326,16 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
           // Filing (and source-key reuse) goes through the host's transition engine; refuse before any write.
           if (!boardEngine) return json({ error: 'factory_transitions_unavailable' }, 503);
           try {
+            const user = getFactoryAuthUser(loose(c));
+            const platformUserId =
+              this.deps.authProviderName === PLATFORM_AUTH_PROVIDER && user?.apiKeyPermissions === undefined
+                ? getFactoryAuthUserId(user)
+                : undefined;
             const created = await createFactoryWorkItem({
+              onWorkItemFiled: this.deps.onWorkItemFiled,
+              ...(platformUserId
+                ? { telemetryActor: { userId: platformUserId, orgId: getFactoryAuthOrgId(user) } }
+                : {}),
               workItems,
               boards: await this.deps.boards.load(resolved),
               boardEngine,

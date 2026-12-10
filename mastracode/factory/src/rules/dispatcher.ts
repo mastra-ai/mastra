@@ -97,6 +97,8 @@ import type {
 } from '../storage/domains/work-items/base.js';
 import type { FactoryRunEndReporter } from '../tools/reports.js';
 import { FACTORY_KICKOFF_METADATA_KEY } from '../tools/run-watch.js';
+import type { WorkItemFiledObserver } from '../work-items/create-work-item.js';
+import { reportWorkItemFiled } from '../work-items/create-work-item.js';
 import { withWorkItemDescription } from '../work-items/description-context.js';
 import { workItemProviderAdapter } from '../work-items/providers/index.js';
 import { decisionOvertaken } from './decision-applicability.js';
@@ -689,6 +691,7 @@ export interface FactoryDecisionDispatcherOptions {
     decision: Extract<FactoryCommitDecision, { type: 'upsertLinkedWorkItem' }>;
   }) => Promise<string | null>;
   /** `false` spends a linked-card decision unfiled: its Factory project was deleted after the decision committed. */
+  onWorkItemFiled?: WorkItemFiledObserver;
   factoryProjectExists?: (tenant: { orgId: string; factoryProjectId: string }) => Promise<boolean>;
   maxInFlight?: number;
   /**
@@ -949,6 +952,7 @@ export class FactoryDecisionDispatcher {
     { tail: Promise<void>; issued: number; landed: number; latest: FactoryReviewStatusEvent }
   >();
   readonly #resolveLinkedWorkItemParentId?: FactoryDecisionDispatcherOptions['resolveLinkedWorkItemParentId'];
+  readonly #onWorkItemFiled?: WorkItemFiledObserver;
   readonly #factoryProjectExists?: FactoryDecisionDispatcherOptions['factoryProjectExists'];
   readonly #maxInFlight: number;
   readonly #maxInteractiveInFlight: number;
@@ -1009,6 +1013,7 @@ export class FactoryDecisionDispatcher {
     this.#dismissStaleReviews = options.dismissStaleReviews;
     this.#reportReviewStatus = options.reportReviewStatus;
     this.#resolveLinkedWorkItemParentId = options.resolveLinkedWorkItemParentId;
+    this.#onWorkItemFiled = options.onWorkItemFiled;
     this.#factoryProjectExists = options.factoryProjectExists;
     const maxInFlight = options.maxInFlight ?? MAX_IN_FLIGHT;
     this.#maxInFlight = Number.isFinite(maxInFlight) && maxInFlight > 0 ? Math.floor(maxInFlight) : MAX_IN_FLIGHT;
@@ -2523,6 +2528,9 @@ export class FactoryDecisionDispatcher {
           reuseMode: 'preserve',
         });
     // The item is filed once its card stands past initial entry; a retry of this decision resolves it too.
+    const reportFiling = () => {
+      if (result.created) reportWorkItemFiled(this.#onWorkItemFiled, result.item);
+    };
     const filed = () => this.#resolveNotRouted(record, decision.sourceKey);
     const itemBoard = boardForWorkItem(result.item);
     // A pull request's own card already on another board that reviews pull requests (the retired
@@ -2616,6 +2624,7 @@ export class FactoryDecisionDispatcher {
         });
         throw new FactoryRuleRejectedError('forbidden', `The board engine refused to file the card on ${board}.`);
       }
+      reportFiling();
       await filed();
       return;
     }
@@ -2646,6 +2655,7 @@ export class FactoryDecisionDispatcher {
         throw new FactoryRuleRejectedError(initial.code, initial.reason);
       }
       expectedRevision = initial.revision;
+      reportFiling();
     }
     await filed();
     if (decision.stage === initialPhase) return;

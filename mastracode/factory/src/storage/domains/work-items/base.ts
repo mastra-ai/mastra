@@ -503,6 +503,7 @@ export interface PrepareFactoryRunStartInput {
 }
 
 export interface PrepareFactoryRunStartResult {
+  created: boolean;
   item: Card;
   binding: FactoryRunBindingRecord;
   pendingStart: FactoryPendingStartRecord;
@@ -3911,6 +3912,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
               item: toRow(itemRow),
               binding: toBinding(bindingRow),
               pendingStart: toPendingStart(prior),
+              created: false,
               replayed: true,
             };
           }
@@ -3935,6 +3937,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
                 source_key: externalSourceKey(create.externalSource),
               })
             : null;
+        const created = !row;
         let item: Card;
         if (row) {
           row = await this.#cards(ops, { transaction: true }).updateAtomic({ id: row.id }, current => {
@@ -4046,7 +4049,13 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           created_at: now,
           updated_at: now,
         });
-        return { item, binding: toBinding(bindingRow), pendingStart: toPendingStart(pendingRow), replayed: false };
+        return {
+          item,
+          binding: toBinding(bindingRow),
+          pendingStart: toPendingStart(pendingRow),
+          created,
+          replayed: false,
+        };
       });
     // A losing preparer can hit two distinct unique violations back to back:
     // first on the work item's `source_key`, then on the pending start's

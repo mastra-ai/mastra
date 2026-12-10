@@ -21,7 +21,10 @@ const DOCS = {
   conditions: [{ field: 'item.labels', operator: 'contains', value: 'docs' }],
 } as const;
 
-async function setup(routes: StoredIntakeRouteInput[] = []) {
+async function setup(
+  routes: StoredIntakeRouteInput[] = [],
+  onWorkItemFiled?: Parameters<typeof createFactoryWorkItem>[0]['onWorkItemFiled'],
+) {
   const seed = await createFactoryStorageForTests();
   const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Cards' } });
   const scope = { orgId: 'org-1', factoryProjectId: project.id };
@@ -35,6 +38,7 @@ async function setup(routes: StoredIntakeRouteInput[] = []) {
   const create = (input: CreateWorkItemInput, { withRoutes = true }: { withRoutes?: boolean } = {}) =>
     createFactoryWorkItem({
       workItems: seed.workItems,
+      onWorkItemFiled,
       boards,
       boardEngine: new DispatcherBoardEngine({ transitionService, workItems: seed.workItems, boards }),
       audit: async () => {},
@@ -48,6 +52,22 @@ async function setup(routes: StoredIntakeRouteInput[] = []) {
 }
 
 describe('createFactoryWorkItem with intake routes', () => {
+  it('reports direct filings once, not source reuse, and ignores observer failures', async () => {
+    const filings: unknown[] = [];
+    const { create } = await setup([], event => {
+      filings.push(event);
+      throw new Error('analytics unavailable');
+    });
+    const externalSource = { integrationId: 'github', type: 'issue', externalId: '1' };
+    expect(await create({ title: 'Manual', board: 'work' })).toMatchObject({ status: 'created' });
+    expect(await create({ title: 'Issue', board: 'work', externalSource })).toMatchObject({ status: 'created' });
+    expect(await create({ title: 'Issue again', board: 'work', externalSource })).toMatchObject({ status: 'reused' });
+    expect(filings).toEqual([
+      expect.objectContaining({ source: 'manual', boardId: 'work' }),
+      expect.objectContaining({ source: 'github-issue', boardId: 'work' }),
+    ]);
+  });
+
   const toPlanning: StoredIntakeRouteInput = {
     name: 'Docs to planning',
     when: DOCS,
@@ -290,6 +310,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
   'createFactoryWorkItem racing a create for the same source on %s',
   backend => {
     async function setup(routes: StoredIntakeRouteInput[] = []) {
+      const filings: unknown[] = [];
       const storage =
         backend === 'postgres'
           ? new PgFactoryStorage({ id: 'create-work-item-test', connectionString: postgresUrl! })
@@ -328,6 +349,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           workItems,
           boards,
           boardEngine: boardEngine ?? undefined,
+          onWorkItemFiled: event => {
+            filings.push(event);
+          },
           audit: async () => {},
           intakeRoutes,
           ...scope,
@@ -391,7 +415,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
       const stored = (id: string) => workItems.getForProject(orgId, project.id, id);
       const list = () => workItems.list({ orgId, factoryProjectId: project.id });
-      return { create, race, stored, list };
+      return { create, race, stored, list, filings };
     }
 
     function sameCard(first: CreateFactoryWorkItemResult, second: CreateFactoryWorkItemResult) {
@@ -453,12 +477,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     };
 
     it('removes a card nobody else touched when its route move is refused', async () => {
-      const { create, list } = await setup([toClosing]);
+      const { create, list, filings } = await setup([toClosing]);
 
       const refused = await create({ title: 'Refused', externalSource: source, metadata: { labels: ['docs'] } });
 
       expect(refused).toMatchObject({ status: 'rejected', code: 'forbidden' });
       expect(await list()).toEqual([]);
+      expect(filings).toEqual([]);
     });
 
     it('keeps a card that a concurrent create reused after it entered its first phase, when the route move is refused', async () => {
@@ -478,12 +503,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     });
 
     it('removes a refused card nobody else touched', async () => {
-      const { create, list } = await setup();
+      const { create, list, filings } = await setup();
 
       const refused = await create({ title: 'Refused', board: 'gated', externalSource: source });
 
       expect(refused).toMatchObject({ status: 'rejected', code: 'forbidden' });
       expect(await list()).toEqual([]);
+      expect(filings).toEqual([]);
     });
 
     it('keeps a refused card that a concurrent create already returned as reused', async () => {
@@ -535,12 +561,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     });
 
     it('still removes a card nobody reused while transitions were unavailable', async () => {
-      const { create, list } = await setup();
+      const { create, list, filings } = await setup();
 
       const refused = await create({ title: 'Unplaced', externalSource: source }, null);
 
       expect(refused).toMatchObject({ status: 'refused', code: 'factory_transitions_unavailable' });
       expect(await list()).toEqual([]);
+      expect(filings).toEqual([]);
     });
   },
 );

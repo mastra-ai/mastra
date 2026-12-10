@@ -24,7 +24,7 @@ import { WorkItemRelationError } from '../storage/domains/work-items/base.js';
 import type { UpdateWorkItemInput, Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { workItemNumber } from '../work-items/card-number.js';
 import { createFactoryWorkItem } from '../work-items/create-work-item.js';
-import type { FactoryAuditEmit } from '../work-items/create-work-item.js';
+import type { FactoryAuditEmit, WorkItemFiledObserver } from '../work-items/create-work-item.js';
 import {
   dismissFactoryDecision,
   resolveFactoryProposal,
@@ -44,6 +44,7 @@ import { requirePerson } from './scope.js';
 import type { FactoryToolScope } from './scope.js';
 
 export interface FactoryWorkItemToolDependencies {
+  onWorkItemFiled?: WorkItemFiledObserver;
   workItems: WorkItemsStorage;
   /** A fixed registry, or the per-project boards. */
   boards: BoardRegistry | ProjectBoardSource;
@@ -213,6 +214,7 @@ export function createFactoryWorkItemTools(
         const boards = await toBoardSource(deps.boards).load(project);
         const board = boardRef === undefined ? undefined : resolveBoardRef(boards, boardRef);
         const created = await createFactoryWorkItem({
+          onWorkItemFiled: deps.onWorkItemFiled,
           workItems: deps.workItems,
           boards,
           boardEngine: deps.boardEngine,

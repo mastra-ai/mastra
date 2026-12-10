@@ -9116,13 +9116,14 @@ describe('FactoryDecisionDispatcher', () => {
     const parent = await createItem(storage);
     // The board refuses the linked card's entry into Intake.
     const lifecycle = createLifecycleTestRegistry().get('work')!;
+    let refuse = true;
     const refusing = defineBoard({
       id: 'work',
       name: 'Work',
       initialPhase: 'intake',
       phases: lifecycle.phases as unknown as Record<string, BoardPhaseDefinition<string>>,
       transitionPolicy: context =>
-        context.item.id !== parent.id && context.toStage === 'intake'
+        refuse && context.item.id !== parent.id && context.toStage === 'intake'
           ? { type: 'reject', code: 'forbidden', reason: 'Intake is closed.' }
           : undefined,
     });
@@ -9150,6 +9151,7 @@ describe('FactoryDecisionDispatcher', () => {
         },
       ],
     });
+    const filings: unknown[] = [];
     const { controller } = createSession();
     const dispatcher = new FactoryDecisionDispatcher({
       controller: controller as never,
@@ -9157,6 +9159,9 @@ describe('FactoryDecisionDispatcher', () => {
       transitionService,
       storage,
       ownerId: 'worker-1',
+      onWorkItemFiled: event => {
+        filings.push(event);
+      },
     });
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
@@ -9166,10 +9171,19 @@ describe('FactoryDecisionDispatcher', () => {
         item => item.externalSource?.externalId === 'github-issue:2',
       ),
     ).toBeUndefined();
+    expect(filings).toEqual([]);
     expect(await decisionByKey(storage, 'linked-rejected')).toMatchObject({
       status: 'retry',
       lastError: 'forbidden: Intake is closed.',
     });
+
+    refuse = false;
+    await dispatcher.runOnce(new Date('2030-01-02T00:00:00Z'));
+    const card = (await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).find(
+      item => item.externalSource?.externalId === 'github-issue:2',
+    );
+    expect(card).toBeDefined();
+    expect(filings).toEqual([expect.objectContaining({ workItemId: card?.id, source: 'github-issue' })]);
   });
 
   it('does not start a first-phase run when a linked upsert reuses an independently-created item', async () => {
@@ -10054,6 +10068,7 @@ describe('custom-board deferred targets', () => {
     configVersion = 'custom-v1',
     boardEngine?: FactoryBoardEngine,
     intakePhase = 'queued',
+    onWorkItemFiled?: ConstructorParameters<typeof FactoryDecisionDispatcher>[0]['onWorkItemFiled'],
   ) {
     return new FactoryDecisionDispatcher({
       controller: createSession().controller as never,
@@ -10062,6 +10077,7 @@ describe('custom-board deferred targets', () => {
       transitionService: new FactoryTransitionService({ storage, boards, configVersion }),
       ...(boardEngine ? { boardEngine } : {}),
       intakeRoutes: filesInRelease(intakePhase),
+      onWorkItemFiled,
       ownerId: 'custom-worker',
     });
   }
@@ -10085,13 +10101,19 @@ describe('custom-board deferred targets', () => {
     });
     const boards = boardRegistryOf([board]);
     await persist(storage, { ...linkedDecision, stage: 'shipping' });
-    const dispatcher = dispatcherFor(storage, boards, 'custom-v1', undefined, 'shipping');
+    const filings: unknown[] = [];
+    const dispatcher = dispatcherFor(storage, boards, 'custom-v1', undefined, 'shipping', event => {
+      filings.push(event);
+    });
     await dispatcher.runOnce();
     expect(await decisionByKey(storage, 'custom-linked')).toMatchObject({ status: 'succeeded' });
     await dispatcher.runOnce();
     await dispatcher.runOnce();
     const items = await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID });
     expect(items).toHaveLength(1);
+    expect(filings).toEqual([
+      expect.objectContaining({ workItemId: items[0]?.id, boardId: 'release', source: 'github-issue' }),
+    ]);
     expect(items[0]).toMatchObject({ board: 'release', stages: ['shipping'], revision: 2 });
     expect(await runKeys(storage)).toEqual([
       `decision:custom-linked:${items[0]!.id}:destination:shipping:publish-release`,
@@ -10116,9 +10138,26 @@ describe('custom-board deferred targets', () => {
       },
     });
     const boards = boardRegistryOf([board]);
-    await persist(storage, { ...linkedDecision, idempotencyKey: 'skip-linked', stage: 'shipping', skipRules: true });
+    const decision = { ...linkedDecision, idempotencyKey: 'skip-linked', stage: 'shipping', skipRules: true };
+    await persist(storage, decision);
+    await persist(storage, { ...decision, idempotencyKey: 'skip-linked-concurrent' });
 
-    await dispatcherFor(storage, boards).runOnce();
+    const filings: unknown[] = [];
+    const dispatcher = dispatcherFor(storage, boards, undefined, undefined, undefined, event => {
+      filings.push(event);
+      throw new Error('analytics unavailable');
+    });
+    await Promise.all([dispatcher.runOnce(), dispatcher.runOnce()]);
+    await persist(storage, decision);
+    await dispatcher.runOnce();
+    await persist(storage, {
+      ...linkedDecision,
+      idempotencyKey: 'skip-linked-duplicate',
+      stage: 'shipping',
+      skipRules: true,
+    });
+    await dispatcher.runOnce();
+    expect(filings).toEqual([expect.objectContaining({ source: linkedDecision.source, boardId: 'release' })]);
 
     const items = await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID });
     expect(items).toHaveLength(1);
@@ -10169,7 +10208,11 @@ describe('custom-board deferred targets', () => {
       skipRules: true,
     });
 
-    await dispatcherFor(storage, createLifecycleTestRegistry({})).runOnce();
+    const filings: unknown[] = [];
+    await dispatcherFor(storage, createLifecycleTestRegistry({}), undefined, undefined, undefined, event => {
+      filings.push(event);
+    }).runOnce();
+    expect(filings).toEqual([]);
 
     const updated = await storage.get({ orgId: 'org-1', id: item.id });
     expect(updated).toMatchObject({ board: 'work', stages: ['planning'] });

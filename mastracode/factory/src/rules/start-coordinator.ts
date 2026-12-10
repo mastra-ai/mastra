@@ -23,6 +23,8 @@ import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { EffectiveModelScope, FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { CreateWorkItemInput, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import { reportWorkItemFiled } from '../work-items/create-work-item.js';
+import type { WorkItemFiledObserver } from '../work-items/create-work-item.js';
 import { SELF_REVIEW_TOOL } from './self-review-tool.js';
 
 export interface FactoryStartRequest {
@@ -180,6 +182,7 @@ export class FactoryStartCoordinator {
     sessionModel?: { projects: FactoryProjectsStorage; modelDefaults: ModelDefaultsStorage },
     /** Tells a pull request review run from the card's other review runs; without it every review run with a pull request is untrusted. */
     boards?: BoardRegistry | ProjectBoardSource,
+    private readonly onWorkItemFiled?: WorkItemFiledObserver,
   ) {
     this.#controller = controller;
     this.#storage = storage;
@@ -357,6 +360,7 @@ export class FactoryStartCoordinator {
       kickoffKey: request.kickoffKey,
       kickoffMessage: null,
     });
+    if (prepared.created) reportWorkItemFiled(this.onWorkItemFiled, prepared.item);
     await session.thread.setSetting({ key: 'factoryWorkItemId', value: prepared.item.id });
 
     let revision = prepared.item.revision;

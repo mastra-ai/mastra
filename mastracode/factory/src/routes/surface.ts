@@ -113,6 +113,7 @@ export interface IntegrationRegistration {
 }
 
 export interface FactoryApiRoutesDeps {
+  onWorkItemFiled?: import('../work-items/create-work-item.js').WorkItemFiledObserver;
   onSessionStarted?: FactoryTelemetry['sessionStarted'];
   authProviderName?: string;
   controllerId: string;
@@ -934,6 +935,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
         deps.domains.intake,
         { projects: deps.domains.projects, modelDefaults: deps.domains.modelDefaults },
         deps.boardRegistry,
+        deps.onWorkItemFiled,
       )
     : undefined;
   if (transitionService && boardEngine && startCoordinator) {
@@ -1063,6 +1065,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       : []),
     ...(deps.factoryReady
       ? new WorkItemRoutes({
+          onWorkItemFiled: deps.onWorkItemFiled,
           authProviderName: deps.authProviderName,
           auth: deps.auth,
           audit: deps.audit,

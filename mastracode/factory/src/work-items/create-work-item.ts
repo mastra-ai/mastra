@@ -3,8 +3,9 @@
  * so a card filed from a session goes through exactly what "New card" does.
  */
 
+import { workItemSource } from '@internal/factory-contract';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
-import { cardRuleFacts } from '../boards/index.js';
+import { boardForWorkItem, cardRuleFacts } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { INTAKE_ROUTE_METADATA_KEY, resolveIntake } from '../boards/intake-routing.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
@@ -12,6 +13,7 @@ import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { EmitAuditInput } from '../storage/domains/audit/domain.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { CreateWorkItemInput, Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { VerifiedPlatformActor } from '../telemetry.js';
 import { CARD_NUMBER_METADATA_KEY } from './card-number.js';
 
 /** Records one audit event for the caller; routes bind it to the request, tools to the session's person. */
@@ -50,7 +52,42 @@ export type CreateFactoryWorkItemResult =
   /** The first phase's entry rules (or the move to an intake route's phase) refused the card; it was removed again unless a concurrent create had already reused it. */
   | { status: 'rejected'; code: Extract<TransitionResult, { status: 'rejected' }>['code']; reason: string };
 
+export type WorkItemFiledObserver = (
+  event: {
+    orgId: string;
+    factoryProjectId: string;
+    workItemId: string;
+    boardId: string;
+    source: ReturnType<typeof workItemSource>;
+  },
+  actor?: VerifiedPlatformActor,
+) => void | Promise<void>;
+
+export function reportWorkItemFiled(
+  report: WorkItemFiledObserver | undefined,
+  item: Card,
+  actor?: VerifiedPlatformActor,
+): void {
+  if (!report) return;
+  void Promise.resolve()
+    .then(() =>
+      report(
+        {
+          orgId: item.orgId,
+          factoryProjectId: item.factoryProjectId,
+          workItemId: item.id,
+          boardId: boardForWorkItem(item),
+          source: workItemSource(item.externalSource),
+        },
+        actor,
+      ),
+    )
+    .catch(() => {});
+}
+
 export interface CreateFactoryWorkItemArgs {
+  onWorkItemFiled?: WorkItemFiledObserver;
+  telemetryActor?: VerifiedPlatformActor;
   workItems: WorkItemsStorage;
   boards: BoardRegistry;
   boardEngine: Pick<FactoryBoardEngine, 'requestMove'> | undefined;
@@ -82,6 +119,8 @@ export async function createFactoryWorkItem({
   input,
   intakeRoutes,
   origin,
+  onWorkItemFiled,
+  telemetryActor,
 }: CreateFactoryWorkItemArgs): Promise<CreateFactoryWorkItemResult> {
   // A card filed without a board goes where intake says; one that names a board went where the
   // person chose.
@@ -260,6 +299,7 @@ export async function createFactoryWorkItem({
     }
   }
   const item = (await workItems.getForProject(orgId, factoryProjectId, id)) ?? result.item;
+  reportWorkItemFiled(onWorkItemFiled, item, telemetryActor);
   await audit({
     action: 'factory.work_item.created',
     factoryProjectId,

@@ -763,17 +763,26 @@ describe('FactoryStartCoordinator', () => {
       ),
     });
     const { controller, sendMessage } = makeController();
+    const filings: unknown[] = [];
     const coordinator = new FactoryStartCoordinator(
       controller as never,
       storage,
       new DispatcherBoardEngine({ transitionService, workItems: storage, boards: createBoardRegistry() }),
       makeSourceControl() as never,
+      undefined,
+      undefined,
+      undefined,
+      event => {
+        filings.push(event);
+      },
     );
 
     await expect(coordinator.prepare({ ...startRequest(), destinationStage: 'execute' })).rejects.toMatchObject({
       result: { status: 'rejected', code: 'forbidden' },
     });
 
+    expect(filings).toEqual([expect.objectContaining({ source: 'github-issue' })]);
+    expect(await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).toHaveLength(1);
     expect(sendMessage).not.toHaveBeenCalled();
     expect(await storage.listRunBindings('org-1', PROJECT_ID)).toHaveLength(1);
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'failed' });
@@ -798,21 +807,30 @@ describe('FactoryStartCoordinator', () => {
     const seed = await createFactoryStorageForTests();
     const storage = seed.workItems;
     const { controller, sendMessage } = makeController();
+    const filings: unknown[] = [];
     const coordinator = new FactoryStartCoordinator(
       controller as never,
       storage,
       undefined,
       makeSourceControl() as never,
+      undefined,
+      undefined,
+      undefined,
+      event => {
+        filings.push(event);
+      },
     );
     const input = startRequest();
 
     const first = await coordinator.prepare(input);
     const replay = await coordinator.prepare(input);
 
+    await coordinator.prepare(startRequest({ id: first.workItemId, kickoffKey: 'existing-card' }));
+    expect(filings).toEqual([expect.objectContaining({ workItemId: first.workItemId, source: 'github-issue' })]);
     expect(replay).toMatchObject({ workItemId: first.workItemId, bindingId: first.bindingId, replayed: true });
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'sent' });
     expect(sendMessage).not.toHaveBeenCalled();
-    expect(await storage.listRunBindings('org-1', PROJECT_ID)).toHaveLength(1);
+    expect(await storage.listRunBindings('org-1', PROJECT_ID)).toHaveLength(2);
     expect((await seed.audit.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID })).events).toEqual([]);
   });
 
