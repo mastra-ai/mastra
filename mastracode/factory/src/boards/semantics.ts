@@ -81,14 +81,21 @@ function phaseEntries(board: InstalledBoard): [string, BoardPhase<string>][] {
 }
 
 /**
- * The board's self-review: the first review-context phase that grants opening a change request
- * ({@link CREATE_CHANGE_REQUEST_TOOL}). It reviews the author's branch and opens the change request
- * once it approves.
+ * The board's self-review: a review-context phase that grants opening a change request
+ * ({@link CREATE_CHANGE_REQUEST_TOOL}), preferring the one that ends with `factory_self_review`, so
+ * granting the tool to an earlier review phase doesn't take the part from it; otherwise the first.
+ * It reviews the author's branch and opens the change request once it approves.
  */
 export function selfReviewPhase(board: InstalledBoard | undefined): string | undefined {
   if (!board) return undefined;
-  return phaseEntries(board).find(([, phase]) => reviews(phase) && grantsTool(phase, CREATE_CHANGE_REQUEST_TOOL))?.[0];
+  const granting = phaseEntries(board).filter(
+    ([, phase]) => reviews(phase) && grantsTool(phase, CREATE_CHANGE_REQUEST_TOOL),
+  );
+  return (granting.find(([, phase]) => phase.kind === 'working' && phase.exitTool?.id === SELF_REVIEW_EXIT_TOOL) ??
+    granting[0])?.[0];
 }
+
+const SELF_REVIEW_EXIT_TOOL = 'factory_self_review';
 
 /**
  * The phase that takes pull requests: the first review-context phase, other than self-review, with an outcome that keeps the card in it. A change request's review follows the change
