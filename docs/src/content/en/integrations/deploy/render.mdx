@@ -3,6 +3,9 @@ title: "Render | Deploy"
 description: "Give Mastra agents Render tools through Mastra Connect, and deploy Mastra APIs, workers, and distributed agent workflows on Render."
 packages:
   - "@mastra/connect"
+setup_prompt:
+  connect: additive
+  project: new
 ---
 
 import Steps from "@site/src/components/Steps";
@@ -288,7 +291,7 @@ Add these scripts to `package.json`:
 
 Those files are the complete pipeline. [render-examples/render-workflows-mastra](https://github.com/render-examples/render-workflows-mastra) mirrors this `src/` layout and adds a web UI that starts the parent task.
 
-### Run the pipeline
+### Run and verify the pipeline
 
 #### Local
 
@@ -312,7 +315,7 @@ render workflows tasks start editorial_pipeline \
   --input='["Render Workflows runs long-running tasks outside the request lifecycle."]'
 ```
 
-The local server keeps runs and their logs in memory, so you can inspect them after they finish with `render workflows runs list <task-name> --local`.
+The local server keeps runs and their logs in memory, so you can inspect them after they finish with `render workflows runs list <task-name> --local`. A working setup shows three `review_draft` runs and one `revise_draft` run under the `editorial_pipeline` run, which completes with a result of the form `{ "draft": "..." }` with the revised draft.
 
 #### Production
 
@@ -369,7 +372,7 @@ Running the pipeline on Render requires a _workflow service_. This is the Render
 
     The first part of that identifier is your workflow's slug and the second is the task name. Both appear on the task's page in the Render Dashboard, so use the slug shown there if your workflow has a different name.
 
-    Open the workflow in the Render Dashboard to inspect each task run, attempt, result, and log stream.
+    Open the workflow in the Render Dashboard to inspect each task run, attempt, result, and log stream. As in the local run, the `editorial_pipeline` run completes after three `review_draft` runs and one `revise_draft` run, and its result contains the revised `draft`.
   </StepItem>
 </Steps>
 

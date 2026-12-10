@@ -380,7 +380,10 @@ export class ReflectorRunner {
       name: 'Reflector',
       instructions: buildReflectorSystemPrompt(this.reflectionConfig.instruction, extractors),
       model: agentModel,
-      inputProcessors: geminiThinkingDefaultsProcessors(this.reflectionConfig.providerOptions, 'reflection'),
+      inputProcessors: [
+        ...geminiThinkingDefaultsProcessors(this.reflectionConfig.providerOptions, 'reflection'),
+        ...(this.reflectionConfig.inputProcessors ?? []),
+      ],
       maxRetries: 0,
       // withRetry owns retries and restarts each attempt from a clean prompt.
       // Processor retries would continue from the failed attempt instead.

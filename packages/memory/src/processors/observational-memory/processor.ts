@@ -299,7 +299,14 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
     // gateway-managed model to a directly-configured one, and the flag must not stay sticky.
     // Gateway organization keys resolve to `false` here — the gateway has no memory API for
     // them, so memory stays local.
-    const gatewayMemoryManaged = await timed('gatewayCheck', () => isGatewayMemoryManaged(model));
+    let gatewayMemoryManaged: boolean;
+    try {
+      gatewayMemoryManaged = await timed('gatewayCheck', () => isGatewayMemoryManaged(model));
+    } catch (error) {
+      // The lookup's rejection ends the step before either path below records the phases.
+      recordPhases();
+      throw error;
+    }
     state[GATEWAY_STATE_KEY] = gatewayMemoryManaged;
     if (gatewayMemoryManaged) {
       // A turn started on an earlier step of this run would otherwise never end, because

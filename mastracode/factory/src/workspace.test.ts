@@ -1295,6 +1295,15 @@ describe('GitHub session workspace preparation', () => {
     expectFactoryPlansGuard(reused);
   });
 
+  it("leaves the session's own restart_sandbox as the only restart tool", async () => {
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a', branch: 'feature-a' });
+    const resolved = await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+
+    expect(resolved.getToolsConfig()?.[WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]).toEqual({ enabled: false });
+  });
+
   it('prepares distinct local session checkouts and branches through the factory', async () => {
     const { root, workspace } = await createLocalFactory();
     addProject({ setupCommand: 'pnpm i' });

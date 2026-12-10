@@ -165,10 +165,11 @@ export async function waitForServerHttp(serverUrl: string, timeoutMs = 15_000): 
 
 /**
  * Split complete RESP request arrays (`*N\r\n$len\r\narg\r\n...`) off the front
- * of `buf`. Returns each command's name and the unparsed remainder.
+ * of `buf`. Returns each command's name and bytes, and the unparsed remainder.
  */
-function takeRespCommands(buf: Buffer): { names: string[]; rest: Buffer } {
+function takeRespCommands(buf: Buffer): { names: string[]; raws: Buffer[]; rest: Buffer } {
   const names: string[] = [];
+  const raws: Buffer[] = [];
   let offset = 0;
   outer: while (offset < buf.length) {
     if (buf[offset] !== 0x2a /* '*' */) throw new Error(`unexpected RESP request byte ${buf[offset]}`);
@@ -187,9 +188,16 @@ function takeRespCommands(buf: Buffer): { names: string[]; rest: Buffer } {
       cursor = start + len + 2;
     }
     names.push(name);
+    raws.push(buf.subarray(offset, cursor));
     offset = cursor;
   }
-  return { names, rest: buf.subarray(offset) };
+  return { names, raws, rest: buf.subarray(offset) };
+}
+
+/** An EVAL that makes Redis send `reply` (a Lua expression) as its reply. */
+function replyWith(reply: string): string {
+  const args = ['EVAL', `return ${reply}`, '0'];
+  return `*${args.length}\r\n${args.map(arg => `$${Buffer.byteLength(arg)}\r\n${arg}\r\n`).join('')}`;
 }
 
 /**
@@ -198,10 +206,13 @@ function takeRespCommands(buf: Buffer): { names: string[]; rest: Buffer } {
  * then for `ms` milliseconds every new connection is answered
  * `-LOADING Redis is loading the dataset in memory` per command, exactly like a
  * real server replaying a large RDB/AOF. Connection-setup commands Redis
- * allows while loading (CLIENT, HELLO, AUTH, SELECT) succeed. When the window
- * closes, every connection opened during it starts forwarding to the real
- * server with its unanswered bytes intact. Data in the backing Redis survives,
- * as it does after a persisted restart.
+ * allows while loading (CLIENT, HELLO, AUTH, SELECT) reach the real server, so
+ * the connection keeps the protocol version HELLO negotiated. Every other
+ * command is swapped for a script that makes the real server send the reply a
+ * loading one would, which keeps replies in command order. When the window
+ * closes, every connection opened during it starts forwarding as is, with its
+ * unanswered bytes intact. Data in the backing Redis survives, as it does
+ * after a persisted restart.
  */
 export function makeLoadingProxy(target: { host: string; port: number }) {
   const sockets = new Set<Socket>();
@@ -209,7 +220,7 @@ export function makeLoadingProxy(target: { host: string; port: number }) {
   let loadingUntil = 0;
   let loadingReplies = 0;
   let windowTimer: ReturnType<typeof setTimeout> | undefined;
-  const forward = (client: Socket, initial: Buffer[] = []) => {
+  const open = (client: Socket) => {
     const upstream = connect(target.port, target.host);
     sockets.add(upstream);
     upstream.on('close', () => {
@@ -218,26 +229,26 @@ export function makeLoadingProxy(target: { host: string; port: number }) {
     });
     upstream.on('error', () => {});
     client.on('close', () => upstream.destroy());
-    for (const chunk of initial) upstream.write(chunk);
-    client.pipe(upstream);
     upstream.pipe(client);
+    return upstream;
   };
+  const forward = (client: Socket) => void client.pipe(open(client));
   const serveLoading = (client: Socket) => {
+    const upstream = open(client);
     let pending: Buffer = Buffer.alloc(0);
     const onData = (chunk: Buffer) => {
       pending = Buffer.concat([pending, chunk]);
-      const { names, rest } = takeRespCommands(pending);
+      const { names, raws, rest } = takeRespCommands(pending);
       pending = rest;
-      for (const name of names) {
-        if (name === 'CLIENT' || name === 'SELECT' || name === 'AUTH') client.write('+OK\r\n');
-        else if (name === 'HELLO') client.write('-NOPROTO unsupported protocol version\r\n');
+      for (const [i, name] of names.entries()) {
+        if (name === 'CLIENT' || name === 'SELECT' || name === 'AUTH' || name === 'HELLO') upstream.write(raws[i]!);
         // MULTI is allowed while loading; the queued commands are refused, so EXEC aborts.
-        else if (name === 'MULTI') client.write('+OK\r\n');
-        else if (name === 'EXEC') client.write('-EXECABORT Transaction discarded because of previous errors.\r\n');
-        else if (name === 'DISCARD') client.write('+OK\r\n');
-        else {
+        else if (name === 'MULTI' || name === 'DISCARD') upstream.write(replyWith(`redis.status_reply('OK')`));
+        else if (name === 'EXEC') {
+          upstream.write(replyWith(`redis.error_reply('EXECABORT Transaction discarded because of previous errors.')`));
+        } else {
           loadingReplies += 1;
-          client.write('-LOADING Redis is loading the dataset in memory\r\n');
+          upstream.write(replyWith(`redis.error_reply('LOADING Redis is loading the dataset in memory')`));
         }
       }
     };
@@ -245,7 +256,8 @@ export function makeLoadingProxy(target: { host: string; port: number }) {
     const entry = {
       attach: () => {
         client.off('data', onData);
-        forward(client, pending.length ? [pending] : []);
+        if (pending.length) upstream.write(pending);
+        client.pipe(upstream);
       },
     };
     loadingClients.add(entry);
@@ -426,6 +438,60 @@ export function makeOutageProxy(target: { host: string; port: number }) {
       queued.length = 0;
       sever();
       return new Promise<void>(r => (server.listening ? server.close(() => r()) : r()));
+    },
+  };
+}
+
+/**
+ * TCP proxy in front of Redis that fails like a load balancer or a container
+ * port forwarder with nothing behind it. From `fail()` until `recover()` it
+ * resets every open connection, and still accepts new ones but resets each a
+ * moment after the client first writes to it, so every reconnect attempt gets
+ * as far as sending its handshake and part of its queued commands.
+ */
+export function makeResettingProxy(target: { host: string; port: number }) {
+  const sockets = new Set<Socket>();
+  const forwarding = new Set<Socket>();
+  let failing = false;
+  const server = createServer(client => {
+    sockets.add(client);
+    client.on('close', () => {
+      sockets.delete(client);
+      forwarding.delete(client);
+    });
+    client.on('error', () => {});
+    if (failing) {
+      // Keep reading for a moment: the client's socket buffer drains and it
+      // schedules its next write just before the reset arrives.
+      client.once('data', () => setTimeout(() => client.resetAndDestroy(), Math.random() * 3));
+      client.resume();
+      return;
+    }
+    const upstream = connect(target.port, target.host);
+    sockets.add(upstream);
+    forwarding.add(client);
+    upstream.on('close', () => {
+      sockets.delete(upstream);
+      client.destroy();
+    });
+    upstream.on('error', () => {});
+    client.on('close', () => upstream.destroy());
+    client.pipe(upstream);
+    upstream.pipe(client);
+  });
+  const listening = new Promise<number>(resolve => {
+    server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port));
+  });
+  return {
+    listening,
+    fail() {
+      failing = true;
+      for (const client of forwarding) client.resetAndDestroy();
+    },
+    recover: () => void (failing = false),
+    close() {
+      for (const s of sockets) s.destroy();
+      return new Promise<void>(r => server.close(() => r()));
     },
   };
 }

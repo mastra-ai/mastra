@@ -1,6 +1,7 @@
 /**
  * Tracing a cold rebuild must never fail it or change its outcome. A broken exporter or tracing bridge
- * can throw when the `agent:restore-runtime` span ends or when its context is entered. The rebuild
+ * can throw when the `agent:restore-runtime` span ends or when its context is entered, and when tool
+ * assembly creates or ends its `agent:prepare-tools` span under it. The rebuild
  * must then still return the runtime, write it back to the run registry, and fail only with its own
  * errors.
  *
@@ -23,7 +24,9 @@ const RUN_ID = 'run-restore-tracing';
 /** Counts tool assemblies: the agent's `tools` callback runs once per assembly. */
 let toolAssemblies = 0;
 
-function setup() {
+const toolsError = new Error('tool source down');
+
+function setup({ failTools = false } = {}) {
   const agent = new Agent({
     id: 'tracing-agent',
     name: 'tracing-agent',
@@ -31,6 +34,7 @@ function setup() {
     model: new MockLanguageModelV2(),
     tools: () => {
       toolAssemblies++;
+      if (failTools) throw toolsError;
       return {
         lookup: createTool({
           id: 'lookup',
@@ -68,16 +72,39 @@ const bridges: Record<Bridge, (fn: () => Promise<unknown>) => Promise<unknown>> 
   },
 };
 
+/**
+ * How the `agent:prepare-tools` span, created under the restore span by tool assembly, misbehaves: its
+ * creation throws, or its `end` and `error` do.
+ */
+type PrepareSpan = 'ends-normally' | 'create-throws' | 'end-throws';
+
+const prepareSpans: Record<PrepareSpan, () => unknown> = {
+  'ends-normally': () => ({ end: () => {}, error: () => {}, update: () => {} }),
+  'create-throws': () => {
+    throw tracingError;
+  },
+  'end-throws': () => ({
+    end: () => {
+      throw tracingError;
+    },
+    error: () => {
+      throw tracingError;
+    },
+    update: () => {},
+  }),
+};
+
 /** A parent whose child span throws from `end` and `error`, and optionally has a misbehaving context bridge. */
-function throwingTrace(options: { context?: Bridge } = {}): RestoreRuntimeTrace & { ends: number } {
+function throwingTrace(
+  options: { context?: Bridge; prepareSpan?: PrepareSpan } = {},
+): RestoreRuntimeTrace & { ends: number } {
   const trace = {
     caller: 'model-step' as const,
     ends: 0,
     parent: () =>
       ({
         createChildSpan: () => ({
-          // `agent:prepare-tools` nests under it and ends normally.
-          createChildSpan: () => ({ end: () => {}, error: () => {}, update: () => {} }),
+          createChildSpan: prepareSpans[options.prepareSpan ?? 'ends-normally'],
           end: () => {
             trace.ends++;
             throw tracingError;
@@ -131,6 +158,40 @@ describe('tracing never changes a cold rebuild', () => {
     expect(entry?.isPlaceholder).toBe(false);
     expect(entry?.model).toBe(resolved.model);
     expect(Object.keys(entry?.tools ?? {})).toContain('lookup');
+  });
+
+  it.each([
+    { label: 'creating the tool preparation span throws', prepareSpan: 'create-throws' as const },
+    { label: 'the tool preparation span throws when it ends', prepareSpan: 'end-throws' as const },
+  ])('a model-step rebuild still returns its runtime and writes it back when $label', async ({ prepareSpan }) => {
+    const mastra = setup();
+    const trace = throwingTrace({ prepareSpan });
+
+    const resolved = await resolveRuntimeDependencies({ ...input(), mastra, restoreTrace: trace });
+
+    expect(toolAssemblies).toBe(1);
+    expect(Object.keys(resolved.tools)).toContain('lookup');
+    const entry = getRunRegistryEntry(RUN_ID, mastra);
+    expect(entry?.isPlaceholder).toBe(false);
+    expect(Object.keys(entry?.tools ?? {})).toContain('lookup');
+  });
+
+  it('a tool-step rebuild whose tool assembly fails reports that error when the preparation span throws as it records it', async () => {
+    const mastra = setup({ failTools: true });
+    const trace = throwingTrace({ prepareSpan: 'end-throws' });
+
+    const rebuilding = rebuildRunToolsFromMastra({
+      mastra,
+      runId: RUN_ID,
+      agentId: 'tracing-agent',
+      state: { threadId: undefined, resourceId: undefined } as any,
+      options: {} as any,
+      rehydrateProcessors: true,
+      restoreTrace: { ...trace, caller: 'tool-step' },
+    });
+
+    await expect(rebuilding).rejects.toMatchObject({ name: 'DurableProcessorRebuildError', cause: toolsError });
+    expect(toolAssemblies).toBe(1);
   });
 
   it('a failed rebuild fails with its own error when the span throws as it records it', async () => {

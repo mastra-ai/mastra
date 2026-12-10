@@ -45,8 +45,6 @@ export interface MovesGraphLabels {
   elapsed: (from: number, to: number) => string;
   /** The moment a stay began, with the clock. */
   moment: (time: number, now: number) => string;
-  /** When the first stay began, after "Since". */
-  start: (time: number, now: number) => string;
 }
 
 const MINUTE = 60_000;

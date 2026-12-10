@@ -330,17 +330,23 @@ describe.each(['default', 'evented'] as const)('observational memory spans (%s a
 describe('memory: save on a failing write (real exporter)', () => {
   const WRITE_MS = 60;
 
+  // A thread without branches is saved through the path outside the branch tree; a thread with a branch
+  // takes the general path, under the branch-tree locks. Both time the same parts.
   it.each([
-    ['saveMessages', 'step save'],
-    ['persistMessages', 'buffer-seal save'],
-  ] as const)('%s (%s) records the failing write time', async method => {
+    ['saveMessages', 'step save', false],
+    ['persistMessages', 'buffer-seal save', false],
+    ['saveMessages', 'step save', true],
+    ['persistMessages', 'buffer-seal save', true],
+  ] as const)('%s (%s, thread with a branch: %s) records the failing write time', async (method, _site, branched) => {
     const exporter = new TestExporter();
     const storage = new InMemoryStore();
     const memoryStore = (await storage.getStore('memory'))!;
     const storeError = new Error('write timed out');
-    memoryStore.saveMessages = async () => {
-      await new Promise(resolve => setTimeout(resolve, WRITE_MS));
-      throw storeError;
+    const failWrites = () => {
+      memoryStore.saveMessages = async () => {
+        await new Promise(resolve => setTimeout(resolve, WRITE_MS));
+        throw storeError;
+      };
     };
     const memory = new Memory({ storage });
     const mastra = new Mastra({
@@ -360,6 +366,20 @@ describe('memory: save on a failing write (real exporter)', () => {
         updatedAt: new Date(),
       },
     });
+    if (branched) {
+      const first = {
+        id: `first-${crypto.randomUUID()}`,
+        role: 'user' as const,
+        type: 'text' as const,
+        threadId,
+        resourceId: 'user-1',
+        createdAt: new Date(Date.now() - 1_000),
+        content: { format: 2 as const, parts: [{ type: 'text' as const, text: 'First.' }] },
+      };
+      await memory.saveMessages({ messages: [first] });
+      await memory.branchThread({ threadId, branchPointMessageId: first.id });
+    }
+    failWrites();
     const parent = mastra.observability.getDefaultInstance()!.startSpan({
       type: SpanType.AGENT_RUN,
       name: 'agent run',

@@ -28,7 +28,7 @@ import {
   boardName,
   boardParts,
 } from '..';
-import type { StoredPhaseInfo, BoardDraft, RuleEvent } from '..';
+import type { PhaseToolChanges, StoredPhaseInfo, BoardDraft, RuleEvent } from '..';
 import { useBoardWrite } from './board-actions';
 import { BoardSettingsHeader } from './board-header';
 import { useBoardSettingsHost } from './board-settings-host';
@@ -168,6 +168,14 @@ function BoardCanvasRoot({
       phases: current.phases.map(candidate => (candidate.key === next.key ? next : candidate)),
     }));
 
+  const updateTools = (changes: PhaseToolChanges) =>
+    setDraft(current => ({
+      ...current,
+      phases: current.phases.map(candidate =>
+        changes.has(candidate.key) ? { ...candidate, tools: changes.get(candidate.key) ?? null } : candidate,
+      ),
+    }));
+
   const filed = new Map(
     (dryRun?.boards ?? []).flatMap(entry => entry.rules.map(rule => [rule.routeId, rule.filed] as const)),
   );
@@ -237,6 +245,7 @@ function BoardCanvasRoot({
                     totals={totals}
                     onClose={() => open()}
                     onChange={updatePhase}
+                    onTools={updateTools}
                     unfinished={unfinished.fields}
                     onUnfinished={unfinished.mark}
                     onRemove={key => {

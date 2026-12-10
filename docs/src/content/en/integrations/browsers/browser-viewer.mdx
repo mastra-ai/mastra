@@ -22,10 +22,10 @@ For SDK-based browser automation, use [AgentBrowser](/integrations/browsers/agen
 
 ## Quickstart
 
-Install `@mastra/browser-viewer` and the CLI tool your agent will use. BrowserViewer manages Chrome, but the CLI tool itself must be installed separately.
+Install `@mastra/browser-viewer`, plus `@mastra/memory` and `@mastra/libsql` for the agent memory in the example below. BrowserViewer manages Chrome, but the CLI tool your agent uses must be installed separately.
 
 ```bash npm2yarn
-npm install @mastra/browser-viewer
+npm install @mastra/browser-viewer @mastra/memory @mastra/libsql
 ```
 
 Install the CLI tool in your workspace environment. This example uses `browser-use`:
@@ -62,6 +62,7 @@ const workspace = new Workspace({
 
 const browserAgent = new Agent({
   id: 'browser-agent',
+  name: 'Browser Agent',
   model: '__GATEWAY_OPENAI_MODEL__',
   workspace,
   instructions: `You are a web automation assistant.
@@ -85,6 +86,22 @@ browser-use <<'PY'
 print("Connected to the managed browser")
 PY
 ```
+
+## Verify the setup
+
+Start the dev server:
+
+```bash
+mastra dev
+```
+
+Open **Browser Agent** in [Studio](/docs/studio/overview) and send:
+
+```text
+Go to https://example.com and tell me the main heading on the page.
+```
+
+The agent runs a `browser-use` command through the workspace sandbox, BrowserViewer launches Chrome and passes it the CDP URL, and the agent replies that the heading is "Example Domain". The browser screencast streams to Studio while the command runs.
 
 ## How it works
 

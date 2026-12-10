@@ -22,19 +22,24 @@ Use `MesaFilesystem` when agents need versioned file storage. For a local direct
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/mesa
+npm install @mastra/mesa@latest
 ```
 
-## Usage example
+## Usage
 
-Mount one Mesa repo and pass the filesystem to a workspace:
+Add your Mesa private key to `.env`:
+
+```bash title=".env"
+MESA_PRIVATE_KEY=your-private-key
+```
+
+Mount one Mesa repo and pass the filesystem to a workspace. Create the workspace in its own file so agents and scripts can share it:
 
 ```typescript title="src/mastra/workspace.ts"
-import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { MesaFilesystem, repo } from '@mastra/mesa'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new MesaFilesystem({
     privateKey: process.env.MESA_PRIVATE_KEY,
     authors: [{ name: 'File Agent', email: 'agent@example.com' }],
@@ -43,16 +48,58 @@ const workspace = new Workspace({
     },
   }),
 })
+```
 
-const agent = new Agent({
+`privateKey` falls back to `MESA_PRIVATE_KEY` when omitted. The layout uses `repo()`, re-exported from the [Mesa SDK](https://docs.mesa.dev/content/getting-started/introduction), to declare which repos to mount and where.
+
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
+  name: 'File Agent',
+  instructions: 'You manage files in the workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
 })
 ```
 
-`privateKey` falls back to `MESA_PRIVATE_KEY` when omitted. The layout uses `repo()`, re-exported from the [Mesa SDK](https://docs.mesa.dev/content/getting-started/introduction), to declare which repos to mount and where.
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
+})
+```
+
+## Verify the setup
+
+Run a short script that writes a file to the mounted repo, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/docs/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/docs/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/docs/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If it throws, check `MESA_PRIVATE_KEY` and that the `docs` repo and its `main` bookmark exist.
 
 ## Constructor parameters
 

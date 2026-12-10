@@ -480,6 +480,10 @@ export class ObservationStep {
     // ── Refresh cross-thread context (resource scope) ──────────
     const otherThreadsContext = await this.timed('otherThreadsContext', () => this.turn.refreshOtherThreadsContext());
 
+    // The continuation hints and the fallback cursor come from the same thread row, so it is read once.
+    const cursorThreadId = didThresholdCleanup ? undefined : this.turn.record.threadId;
+    const thread = cursorThreadId === threadId ? await this.readThread(threadId) : undefined;
+
     // ── Build system messages (one per cache-stable chunk) ────
     const buildStartedAt = Date.now();
     const building = om.buildContextSystemMessages({
@@ -487,14 +491,16 @@ export class ObservationStep {
       resourceId,
       record: this.turn.record,
       unobservedContextBlocks: otherThreadsContext,
+      thread,
     });
     // Timed also when it throws, like the other phases.
     const systemMessage = await building.finally(() => this.addPhase('buildSystemMessages', buildStartedAt));
 
     // ── Filter observed messages ──────────────────────────────
     if (!didThresholdCleanup) {
-      const fallbackCursor = this.turn.record.threadId
-        ? getThreadOMMetadata((await this.readThread(this.turn.record.threadId))?.metadata)?.lastObservedMessageCursor
+      const fallbackCursor = cursorThreadId
+        ? getThreadOMMetadata((thread !== undefined ? thread : await this.readThread(cursorThreadId))?.metadata)
+            ?.lastObservedMessageCursor
         : undefined;
 
       const pendingMessageIds = new Set(
