@@ -2748,3 +2748,61 @@ describe('PlatformSandbox networking', () => {
     await expect(sandbox.networking!.getPortUrl(3000)).rejects.toThrow();
   });
 });
+
+describe('PlatformSandbox keeps the sandbox awake for long commands', () => {
+  const leaseBodies = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls.filter(call => String(call[0]).endsWith('/exec-lease')).map(call => call[1]?.body);
+
+  function makeSandbox(fetchMock: ReturnType<typeof vi.fn>, idleTimeoutMinutes?: number) {
+    const { runner, calls } = fakeExecRunner({ exitCode: 0 });
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      e2bExecRunner: runner,
+      ...(idleTimeoutMinutes !== undefined && { idleTimeoutMinutes }),
+    });
+    return { sandbox, calls };
+  }
+
+  it('asks for the command limit plus the idle timeout when the limit outlasts the idle timeout', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox, calls } = makeSandbox(fetchMock, 10);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(leaseBodies(fetchMock)).toContain(JSON.stringify({ timeoutMs: 40 * 60_000 }));
+    expect(calls).toHaveLength(1);
+  });
+
+  it("asks for nothing extra when the command's limit fits in the idle timeout, or it has none", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('ls', [], { timeout: 60_000 });
+    await sandbox.executeCommand('ls');
+
+    expect(leaseBodies(fetchMock).filter(Boolean)).toEqual([]);
+  });
+
+  it('still runs the command when keeping the sandbox awake fails', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(json({ error: { message: 'boom', type: 'internal' } }, { status: 500 }))
+      .mockResolvedValue(leaseResponse());
+    const { sandbox, calls } = makeSandbox(fetchMock);
+
+    const result = await sandbox.executeCommand('pnpm', ['build'], { timeout: 20 * 60_000 });
+
+    expect(result.exitCode).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+});

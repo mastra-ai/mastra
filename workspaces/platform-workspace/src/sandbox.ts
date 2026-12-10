@@ -113,6 +113,11 @@ interface CachedExecLease extends ExecLease {
  */
 const LEASE_REFRESH_MARGIN_MS = 60_000;
 
+/** Platform's idle timeout when the sandbox doesn't set one. */
+const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+/** The longest Platform keeps a sandbox running from one lease. */
+const MAX_KEEP_AWAKE_MS = 24 * 60 * 60_000;
+
 interface CreateSandboxResponse {
   id: string;
   providerResourceId?: string | null;
@@ -304,6 +309,8 @@ export function commandInCwd(command: string, cwd: string | undefined, workingDi
 
 /** Reaches the sandbox's commands handle without making it part of the class's public API. */
 const withCommands = Symbol('withCommands');
+/** Keeps the sandbox running for a process's time limit, without making it public API. */
+const keepAwakeFor = Symbol('keepAwakeFor');
 
 /**
  * Background processes on an E2B-backed sandbox through envd's commands API,
@@ -313,6 +320,7 @@ const withCommands = Symbol('withCommands');
 class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformSandbox> {
   async spawn(command: string, options: SpawnProcessOptions = {}): Promise<ProcessHandle> {
     const { cwd, ...rest } = options;
+    await this.sandbox[keepAwakeFor](rest.timeout);
     return super.spawn(commandInCwd(command, cwd, this.sandbox.workingDirectory), rest);
   }
 
@@ -980,6 +988,7 @@ export class PlatformSandbox extends MastraSandbox {
    * execution on the remote sandbox.
    */
   async executeCommand(command: string, args?: string[], options?: ExecuteCommandOptions): Promise<CommandResult> {
+    await this[keepAwakeFor](options?.timeout ?? this._timeout);
     return this._executeCommand(command, args, options, { once: false });
   }
 
@@ -1183,27 +1192,7 @@ export class PlatformSandbox extends MastraSandbox {
     // Coalesce concurrent mints on a cold/expired cache.
     if (this._leaseInFlight) return this._leaseInFlight;
     if (!this._sandboxId) throw new SandboxNotReadyError(this.id);
-    const sandboxId = this._sandboxId;
-    const inFlight = (async () => {
-      const response = await this._request(`/sandbox/${encodeURIComponent(sandboxId)}/exec-lease`, {
-        method: 'POST',
-      });
-      const json = (await response.json()) as ExecLeaseResponse;
-      const expiresAtMs = json.expiresAt ? Date.parse(json.expiresAt) : null;
-      const lease: CachedExecLease = {
-        sandboxId: json.sandboxId,
-        providerResourceId: json.providerResourceId,
-        jwt: json.jwt,
-        wsEndpoint: json.wsEndpoint,
-        expiresAt: json.expiresAt,
-        // Guard against `Date.parse` returning NaN for malformed values by
-        // treating them as "no expiry known", which forces a mint every call
-        // rather than silently caching a broken lease forever.
-        expiresAtMs: expiresAtMs !== null && !Number.isNaN(expiresAtMs) ? expiresAtMs : null,
-      };
-      this._lease = lease;
-      return lease;
-    })();
+    const inFlight = this._mintLease(this._sandboxId);
     this._leaseInFlight = inFlight;
     try {
       return await inFlight;
@@ -1212,6 +1201,51 @@ export class PlatformSandbox extends MastraSandbox {
       // future callers into awaiting the same rejected promise forever.
       if (this._leaseInFlight === inFlight) this._leaseInFlight = null;
     }
+  }
+
+  /**
+   * Commands run straight against the sandbox, so they never push back its idle
+   * deadline: without this, a command that runs longer than the idle timeout is
+   * paused partway through. Minting a lease with `timeoutMs` keeps the sandbox
+   * running until the command's limit plus one idle timeout. Commands without a
+   * limit (dev servers) are left to sleep with the sandbox.
+   */
+  async [keepAwakeFor](timeoutMs: number | undefined): Promise<void> {
+    const idleMs = this._idleTimeoutMinutes != null ? this._idleTimeoutMinutes * 60_000 : DEFAULT_IDLE_TIMEOUT_MS;
+    if (!timeoutMs || timeoutMs <= idleMs) return;
+    await this.ensureRunning();
+    if (!this._sandboxId) return;
+    try {
+      await this._mintLease(this._sandboxId, Math.min(timeoutMs + idleMs, MAX_KEEP_AWAKE_MS));
+    } catch {
+      // Best effort: the command still runs, and its own lease reports a sandbox
+      // that's gone or unreachable as the usual typed errors.
+    }
+  }
+
+  private async _mintLease(sandboxId: string, timeoutMs?: number): Promise<CachedExecLease> {
+    const response = await this._request(`/sandbox/${encodeURIComponent(sandboxId)}/exec-lease`, {
+      method: 'POST',
+      ...(timeoutMs !== undefined && {
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ timeoutMs }),
+      }),
+    });
+    const json = (await response.json()) as ExecLeaseResponse;
+    const expiresAtMs = json.expiresAt ? Date.parse(json.expiresAt) : null;
+    const lease: CachedExecLease = {
+      sandboxId: json.sandboxId,
+      providerResourceId: json.providerResourceId,
+      jwt: json.jwt,
+      wsEndpoint: json.wsEndpoint,
+      expiresAt: json.expiresAt,
+      // Guard against `Date.parse` returning NaN for malformed values by
+      // treating them as "no expiry known", which forces a mint every call
+      // rather than silently caching a broken lease forever.
+      expiresAtMs: expiresAtMs !== null && !Number.isNaN(expiresAtMs) ? expiresAtMs : null,
+    };
+    this._lease = lease;
+    return lease;
   }
 
   /**
