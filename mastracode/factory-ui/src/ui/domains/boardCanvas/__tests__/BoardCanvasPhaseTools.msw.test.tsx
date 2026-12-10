@@ -119,6 +119,42 @@ describe("Granting a phase's tools from the catalog", () => {
     expect(phases.find(phase => phase.key === 'execute')?.tools).toEqual(['source_control_create_change_request']);
   });
 
+  it("keeps a phase's exit tool on, even when the group's checkbox turns the rest off", async () => {
+    stubFactory();
+    serveBoard(
+      storedWorkBoard({
+        phases: storedWorkBoard().board.phases.map(phase =>
+          phase.key === 'pr-review'
+            ? { ...phase, tools: null, exitTool: { ...phase.exitTool, id: 'source_control_create_change_request' } }
+            : phase,
+        ),
+      }),
+    );
+    const saved = saveWork();
+    const user = userEvent.setup();
+    const { client } = renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    // Building alone grants opening change requests, but it's Review's exit tool, so Review calls it.
+    const create = await tools.findByRole('switch', { name: 'Review: opens change requests' });
+    expect(create).toBeChecked();
+    expect(create).toBeDisabled();
+    expect(tools.getByText("This phase's exit tool, so it can always call it.")).toBeInTheDocument();
+
+    const group = tools.getByRole('checkbox', { name: 'Review: all source control tools' });
+    expect(group).toBeChecked();
+    await user.click(group);
+    expect(create).toBeChecked();
+    expect(tools.getByRole('switch', { name: 'Review: merges change requests' })).not.toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    const phases = saved.mock.calls[0][0].phases;
+    expect(phases.find(phase => phase.key === 'pr-review')?.tools ?? null).toBeNull();
+    expect(phases.find(phase => phase.key === 'execute')?.tools).toContain('source_control_merge_change_request');
+  });
+
   it('shows a granted tool no session gets as not available, and takes it back', async () => {
     stubFactory();
     serveBoard(workReviewGranting(['deploy_preview']));

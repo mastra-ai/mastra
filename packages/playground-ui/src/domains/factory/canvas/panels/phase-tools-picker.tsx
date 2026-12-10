@@ -1,6 +1,14 @@
+import { MAX_PHASE_TOOLS } from '@internal/factory-contract';
 import { useMemo } from 'react';
 
-import { accessSummary, soleTools, usableTools, withToolAccess } from '../../tools/phase-tool-access';
+import {
+  accessSummary,
+  lockedReason,
+  lockedTools,
+  toolsCanDiffer,
+  usableTools,
+  withToolAccess,
+} from '../../tools/phase-tool-access';
 import type { PhaseToolChanges } from '../../tools/phase-tool-access';
 import { catalogGroups } from '../../tools/tool-catalog';
 import type { ToolCatalogState } from '../../tools/tool-catalog';
@@ -41,15 +49,30 @@ export function PhaseToolsPicker({
       ids,
       groups,
       usable: usableTools(phases, phase.key, ids),
-      sole: soleTools(phases, phase.key, ids),
+      locked: lockedTools(phases, phase.key, ids),
     };
   }, [catalog, phase, phases]);
+  const granted = phase.tools?.length ?? 0;
+  if (!toolsCanDiffer(phases) && granted === 0) {
+    return (
+      <Txt variant="body-sm">
+        This board has one working phase, so its sessions call every tool. Add another working phase to give phases
+        different tools.
+      </Txt>
+    );
+  }
   return (
     <>
       <Txt variant="body-sm">
-        Turn a tool off to keep this phase&apos;s sessions from calling it; the phases that keep it then grant it. A
-        tool every phase keeps is granted nowhere.
+        A tool is on when this phase&apos;s sessions can call it. Turning one off grants it to the other working phases
+        instead. A tool every working phase can call is granted nowhere. Once a tool is granted, a phase added later and
+        a card in a phase that runs no agent don&apos;t get it.
       </Txt>
+      {granted > MAX_PHASE_TOOLS && (
+        <Txt variant="meta" tone="destructive">
+          {`${phase.name} grants ${granted} tools; a phase grants at most ${MAX_PHASE_TOOLS}. Turn some tools on in another phase so fewer need granting.`}
+        </Txt>
+      )}
       {catalog.status === 'pending' ? (
         <Txt variant="meta" tone="muted">
           Loading tools…
@@ -75,16 +98,12 @@ export function PhaseToolsPicker({
               groups={access.groups}
               selection={{
                 selected: access.usable,
-                locked: access.sole,
+                locked: access.locked,
                 disabled,
                 label: phase.name,
                 onChange: usable => onChange(withToolAccess(phases, phase.key, usable, access.ids)),
               }}
-              note={tool =>
-                access.sole.includes(tool.id)
-                  ? 'Only this phase may call it, so it stays on.'
-                  : accessSummary(phases, tool.id)
-              }
+              note={tool => lockedReason(phases, phase.key, tool.id) ?? accessSummary(phases, tool.id)}
             />
           </div>
         </>

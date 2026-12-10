@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { accessSummary, soleTools, usableTools, withToolAccess } from './phase-tool-access';
+import {
+  accessSummary,
+  lockedReason,
+  lockedTools,
+  toolsCanDiffer,
+  usableTools,
+  withToolAccess,
+} from './phase-tool-access';
 
 const CREATE = 'source_control_create_change_request';
 const REVIEW = 'source_control_review_change_request';
@@ -55,7 +62,8 @@ describe('phase tool access', () => {
   });
 
   it("can't turn off a tool only this phase may call, and keeps the switch locked", () => {
-    expect(soleTools(board, 'execute', CATALOG)).toEqual([CREATE]);
+    expect(lockedTools(board, 'execute', CATALOG)).toEqual([CREATE]);
+    expect(lockedReason(board, 'execute', CREATE)).toBe('Only this phase may call it, so it stays on.');
     expect(withToolAccess(board, 'execute', [MERGE], CATALOG).size).toBe(0);
   });
 
@@ -64,5 +72,24 @@ describe('phase tool access', () => {
     expect(usableTools(stale, 'execute', CATALOG)).toEqual([CREATE, REVIEW, MERGE, 'removed_tool']);
     const changes = withToolAccess(stale, 'execute', [CREATE, REVIEW, MERGE], CATALOG);
     expect(Object.fromEntries(changes)).toEqual({ execute: [CREATE] });
+  });
+
+  it('lets a phase call its exit tool whatever the grants say, and keeps that switch locked', () => {
+    const exits = work({ execute: [CREATE] }).map(phase =>
+      phase.key === 'pr-review' ? { ...phase, exitTool: { id: CREATE } } : phase,
+    );
+    expect(usableTools(exits, 'pr-review', CATALOG)).toEqual([CREATE, REVIEW, MERGE]);
+    expect(lockedTools(exits, 'pr-review', CATALOG)).toEqual([CREATE]);
+    expect(lockedReason(exits, 'pr-review', CREATE)).toBe("This phase's exit tool, so it can always call it.");
+    // Turning everything off leaves the exit tool alone and grants the rest to the other working phases.
+    expect(Object.fromEntries(withToolAccess(exits, 'pr-review', [CREATE], CATALOG))).toEqual({
+      planning: [REVIEW, MERGE],
+      execute: [CREATE, REVIEW, MERGE],
+    });
+  });
+
+  it('knows when a board has only one working phase, whose tools nothing can narrow', () => {
+    expect(toolsCanDiffer(board)).toBe(true);
+    expect(toolsCanDiffer(board.filter(phase => phase.key !== 'planning' && phase.key !== 'pr-review'))).toBe(false);
   });
 });

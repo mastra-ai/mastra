@@ -4,6 +4,7 @@ interface AccessPhase {
   name: string;
   kind: string;
   tools?: readonly string[] | null;
+  exitTool?: { id: string } | null;
 }
 
 /** New tool lists by phase key; null grants nothing. Only phases whose list changes are listed. */
@@ -23,23 +24,44 @@ function accessOf(phases: readonly AccessPhase[], toolId: string): Set<string> {
   return new Set((granting.length > 0 ? granting : working(phases)).map(phase => phase.key));
 }
 
+/** Whether the tool is the phase's exit tool, which Factory lets the phase call whatever the grants say. */
+function exitsWith(phases: readonly AccessPhase[], phaseKey: string, toolId: string): boolean {
+  const phase = phases.find(candidate => candidate.key === phaseKey);
+  return phase?.kind === 'working' && phase.exitTool?.id === toolId;
+}
+
 /**
  * The catalog tools a phase may call, plus any tool it grants that the catalog doesn't list, so that grant can be
  * taken back.
  */
 export function usableTools(phases: readonly AccessPhase[], phaseKey: string, catalogIds: readonly string[]): string[] {
   const own = phases.find(phase => phase.key === phaseKey)?.tools ?? [];
-  const usable = catalogIds.filter(id => accessOf(phases, id).has(phaseKey));
+  const usable = catalogIds.filter(id => accessOf(phases, id).has(phaseKey) || exitsWith(phases, phaseKey, id));
   return [...usable, ...own.filter(id => !catalogIds.includes(id))];
 }
 
-/** Tools only this phase may call: turning one off would leave no phase with it, which grants can't say. */
-export function soleTools(phases: readonly AccessPhase[], phaseKey: string, catalogIds: readonly string[]): string[] {
-  if (working(phases).length < 2) return [...catalogIds];
+/**
+ * Tools whose switch can't change on this phase: its exit tool, which it always calls, and a tool only it may call,
+ * since turning that off would leave no phase with it, which grants can't say.
+ */
+export function lockedTools(phases: readonly AccessPhase[], phaseKey: string, catalogIds: readonly string[]): string[] {
   return catalogIds.filter(id => {
+    if (exitsWith(phases, phaseKey, id)) return true;
     const access = accessOf(phases, id);
     return access.size === 1 && access.has(phaseKey);
   });
+}
+
+/** Why a tool's switch is locked on this phase, or undefined when it isn't. */
+export function lockedReason(phases: readonly AccessPhase[], phaseKey: string, toolId: string): string | undefined {
+  if (exitsWith(phases, phaseKey, toolId)) return "This phase's exit tool, so it can always call it.";
+  const access = accessOf(phases, toolId);
+  return access.size === 1 && access.has(phaseKey) ? 'Only this phase may call it, so it stays on.' : undefined;
+}
+
+/** Whether the board has more than one working phase, the only case where a phase's tools can differ. */
+export function toolsCanDiffer(phases: readonly AccessPhase[]): boolean {
+  return working(phases).length > 1;
 }
 
 /** Which phases may call a tool, as the editor shows it under the tool. */
@@ -66,6 +88,7 @@ export function withToolAccess(
   const toggled = [...new Set([...before, ...after])].filter(id => before.has(id) !== after.has(id));
 
   for (const id of toggled) {
+    if (exitsWith(phases, phaseKey, id)) continue;
     if (!catalogIds.includes(id)) {
       tools.set(
         phaseKey,

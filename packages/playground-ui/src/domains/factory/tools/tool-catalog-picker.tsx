@@ -56,16 +56,21 @@ function ToolGroup({
   const total = group.tools.length;
   const picked = selection ? groupSelection(group, selection.selected) : undefined;
   const count = picked ? `${picked.count} of ${total}` : total === 1 ? '1 tool' : `${total} tools`;
+  // The checkbox turns the group's changeable tools on or off; a locked tool keeps its state.
+  const changeable = selection?.locked
+    ? { ...group, tools: group.tools.filter(tool => !selection.locked?.includes(tool.id)) }
+    : group;
+  const checkbox = selection ? groupSelection(changeable, selection.selected) : undefined;
   return (
     // A group with a picked tool starts open, so what a phase grants shows without a click.
     <Collapsible defaultOpen={(picked?.count ?? 0) > 0}>
       <div className="group/disclosure flex items-center gap-2 px-3 py-2">
-        {selection && picked && (
+        {selection && checkbox && (
           <Checkbox
             aria-label={`${selection.label}: all ${group.label.toLowerCase()} tools`}
-            checked={picked.checked}
-            disabled={selection.disabled}
-            onCheckedChange={() => selection.onChange(toggleGroup(group, selection.selected))}
+            checked={checkbox.checked}
+            disabled={selection.disabled || changeable.tools.length === 0}
+            onCheckedChange={() => selection.onChange(toggleGroup(changeable, selection.selected))}
           />
         )}
         <CollapsibleTrigger
