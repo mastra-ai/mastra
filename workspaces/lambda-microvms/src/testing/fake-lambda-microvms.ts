@@ -382,6 +382,11 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
   /** Each token issued, and the VM it was issued for: an endpoint admits only its own VM's tokens, as AWS's does. */
   const validTokens = new Map<string, FakeVm>();
   const failures = new Map<string, Error[]>();
+  /**
+   * RunMicrovm's answer for each clientToken, as AWS keeps it: the same token gets the first reply again (the VM as it
+   * was then, whatever it is now), and with other parameters a ValidationException.
+   */
+  const launches = new Map<string, { params: string; reply: Promise<Record<string, unknown>> }>();
   const conflicts: string[] = [];
   const transitionMs = options.transitionMs ?? 50;
   let launched = 0;
@@ -503,32 +508,46 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       if (failure) throw failure;
       switch (name) {
         case 'RunMicrovm': {
-          const id = `mvm-${++launched}`;
-          runInputs.push(cmd.input);
-          const image = String(cmd.input.imageIdentifier);
-          const v: FakeVm = {
-            ...(await launchSandboxd(options.env)),
-            state: 'PENDING',
-            imageArn: image.startsWith('arn:') ? image : FAKE_IMAGE_ARN,
-            imageVersion: (cmd.input.imageVersion as string | undefined) ?? '1',
-            idlePolicy: cmd.input.idlePolicy as Record<string, unknown> | undefined,
-            resuming: false,
-            staleReads: 0,
-            servers: [],
-            inFlight: new Set(),
-          };
-          vms.set(id, v);
-          // The service calls the run hook with the payload before the VM is RUNNING.
-          await callHook(v.hooks, 'run', { microvmId: id, runHookPayload: cmd.input.runHookPayload });
-          let upstream = v.api;
-          if (options.root) {
-            const proxy = await rootingProxy(v.api, options.root);
-            v.servers.push(proxy.server);
-            upstream = proxy.port;
+          const { clientToken, ...input } = cmd.input;
+          const params = JSON.stringify(input);
+          const known = clientToken === undefined ? undefined : launches.get(String(clientToken));
+          if (known && known.params !== params) {
+            throw awsError(
+              'ValidationException',
+              'The provided clientToken was used with different request parameters.',
+            );
           }
-          const port = await gateway(v, upstream);
-          v.state = 'RUNNING';
-          return { microvmId: id, endpoint: `http://127.0.0.1:${port}`, state: 'PENDING' };
+          if (known) return known.reply;
+          const reply = (async () => {
+            const id = `mvm-${++launched}`;
+            runInputs.push(cmd.input);
+            const image = String(cmd.input.imageIdentifier);
+            const v: FakeVm = {
+              ...(await launchSandboxd(options.env)),
+              state: 'PENDING',
+              imageArn: image.startsWith('arn:') ? image : FAKE_IMAGE_ARN,
+              imageVersion: (cmd.input.imageVersion as string | undefined) ?? '1',
+              idlePolicy: cmd.input.idlePolicy as Record<string, unknown> | undefined,
+              resuming: false,
+              staleReads: 0,
+              servers: [],
+              inFlight: new Set(),
+            };
+            vms.set(id, v);
+            // The service calls the run hook with the payload before the VM is RUNNING.
+            await callHook(v.hooks, 'run', { microvmId: id, runHookPayload: cmd.input.runHookPayload });
+            let upstream = v.api;
+            if (options.root) {
+              const proxy = await rootingProxy(v.api, options.root);
+              v.servers.push(proxy.server);
+              upstream = proxy.port;
+            }
+            const port = await gateway(v, upstream);
+            v.state = 'RUNNING';
+            return { microvmId: id, endpoint: `http://127.0.0.1:${port}`, state: 'PENDING' };
+          })();
+          if (clientToken !== undefined) launches.set(String(clientToken), { params, reply });
+          return reply;
         }
         case 'GetMicrovm': {
           const v = vm(cmd.input.microvmIdentifier);

@@ -721,8 +721,8 @@ describe('LambdaMicrovmSandbox start', () => {
     expect(outcomes.map(o => o?.outcome).sort()).toEqual(['connected', 'created']);
     expect(a.microvmId).toBe(b.microvmId);
     expect((await registry.get('sandbox-1'))?.microvmId).toBe(a.microvmId);
-    const loser = a.microvmId === 'mvm-1' ? 'mvm-2' : 'mvm-1';
-    expect(aws.vm(loser).state).toBe('TERMINATED');
+    // One launch token for both: AWS launched one VM.
+    expect(aws.runInputs).toHaveLength(1);
     expect((await a.executeCommand!('echo one')).stdout).toBe('one\n');
   });
 
@@ -765,7 +765,20 @@ describe('LambdaMicrovmSandbox start', () => {
     expect([...aws.vms.values()].filter(v => v.state !== 'TERMINATED')).toHaveLength(1);
   });
 
-  it('ends the VM that lost when two processes both recorded theirs before reading the other', async () => {
+  it('launches a new VM for an id used again after destroy(), with the same options or others', async () => {
+    await make().start();
+    await sandboxes[0]!._destroy();
+    // The token of that first launch now answers with its ended VM: the next one follows from it.
+    const again = make();
+    await again.start();
+    expect(again.microvmId).toBe('mvm-2');
+    await again._destroy();
+    const other = make({ maximumDurationInSeconds: 3600 });
+    await other.start();
+    expect(other.microvmId).toBe('mvm-3');
+  });
+
+  it('starts one VM for two processes whose registry writes cross, through the launch token', async () => {
     const storage = new InMemoryStore();
     // Two processes whose writes cross: each put lands without seeing the other's, and both report success.
     let landed = 0;
@@ -786,12 +799,10 @@ describe('LambdaMicrovmSandbox start', () => {
       };
     };
     const [a, b] = [make({ registry: crossing() }), make({ registry: crossing() })];
-    const outcomes = await Promise.all([a.start(), b.start()]);
+    await Promise.all([a.start(), b.start()]);
     const recorded = (await new StorageMicrovmRegistry(storage).get('sandbox-1'))!.microvmId;
-    expect(outcomes.map(o => o.outcome).sort()).toEqual(['connected', 'created']);
     expect([a.microvmId, b.microvmId]).toEqual([recorded, recorded]);
-    const loser = recorded === 'mvm-1' ? 'mvm-2' : 'mvm-1';
-    expect(aws.vm(loser).state).toBe('TERMINATED');
+    expect(aws.runInputs).toHaveLength(1);
     expect(aws.vm(recorded).state).toBe('RUNNING');
   });
 
@@ -1257,7 +1268,8 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
       put: async () => false,
       delete: (id, vm) => registry.delete(id, vm),
     };
-    const loser = make({ registry: racing });
+    // Other options, so another launch token: AWS launches it a VM of its own.
+    const loser = make({ registry: racing, maximumDurationInSeconds: 3600 });
     aws.failNext('TerminateMicrovm', awsError('ServiceException'));
     expect(await loser.start()).toEqual({ outcome: 'connected' });
     expect(loser.microvmId).toBe('mvm-1');
