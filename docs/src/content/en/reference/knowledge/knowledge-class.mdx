@@ -335,7 +335,7 @@ deleteScope(input: {
   scope: string
   expectedScopeId?: string
   expectedPages: number
-  deletedBy: string
+  author?: string
 }): Promise<
   | { status: 'completed'; scope: string; scopeId: string; deletedBy: string; deleted: number; kept: number }
   | { status: 'refused'; reason: 'scope_missing' | 'scope_changed'; expectedPages: number }
@@ -343,7 +343,7 @@ deleteScope(input: {
 >
 ```
 
-Deletes the scope at the address `scope`, with all of its pages and their notes. `expectedPages` is the number of pages you expect the call to delete, the scope page itself included. A scope with two pages and nothing nested under it needs `expectedPages: 3`. `deletedBy` is recorded as the writer of the deletion.
+Deletes the scope at the address `scope`, with all of its pages and their notes. `expectedPages` is the number of pages you expect the call to delete, the scope page itself included. A scope with two pages and nothing nested under it needs `expectedPages: 3`. `author` defaults to `'host'` and is recorded as the writer of the deletion.
 
 The delete is a soft delete. Each page row stays in storage with `deletedAt` set, and the scope's activity history stays readable to the host. The call deletes pages in batches of up to 500, deepest pages first, one transaction per batch. A nested scope stays, with its pages and every page above it up to the deleted scope. If anything stays, the scope page stays too, and `completed` counts the pages that stay in `kept`. The same applies to a child page or scope that another writer adds while the delete runs.
 

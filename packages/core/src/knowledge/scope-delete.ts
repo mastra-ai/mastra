@@ -1,13 +1,19 @@
 import { KnowledgeConflictError } from '../storage/domains/knowledge/base';
 import { MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
 import type { KnowledgePage } from '../storage/domains/knowledge/pages';
+import {
+  MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
+  refreshKnowledgeLinksTo,
+  syncKnowledgePageBodyLinks,
+  updateKnowledgeLinks,
+} from './links';
 import type { KnowledgePageTreeHost } from './page-trees';
 
 export interface KnowledgeDeleteScopeInput {
   scope: string;
   expectedScopeId?: string;
   expectedPages: number;
-  deletedBy: string;
+  author?: string;
 }
 
 /** Host-only count-confirmed deletion; child scopes and their ancestors survive. */
@@ -15,6 +21,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
   if (!Number.isSafeInteger(input.expectedPages) || input.expectedPages < 0) {
     throw new Error('expectedPages must be a non-negative safe integer');
   }
+  const deletedBy = input.author ?? 'host';
   const storage = await host.getStorage();
   const [scope] = await storage.getScopesByAddress([input.scope]);
   if (!scope)
@@ -76,7 +83,8 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
       }
       // Writers can add children after confirmation. Keep those children and their original
       // ancestors instead of aborting the whole delete or orphaning the new content.
-      const live = [...remaining];
+      const candidates = remaining.slice(0, 500);
+      const live = [...candidates];
       for (let index = 0; index < live.length; index++) {
         for (const list of ['listChildPages', 'listChildScopes'] as const) {
           let cursor: string | undefined;
@@ -97,7 +105,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
           } while (cursor);
         }
       }
-      const chunk = remaining.filter(page => !kept.has(page.id)).slice(0, 500);
+      const chunk = candidates.filter(page => !kept.has(page.id));
       const notes: string[] = [];
       const items: string[] = [];
       for (const page of chunk) {
@@ -119,17 +127,21 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
           const batch = await tx.listNotes({ pageId: page.id, read: 'all', cursor, limit: 500 });
           for (const note of batch.notes) {
             notes.push(note.id);
-            await tx.removeNote({ id: note.id, deletedBy: input.deletedBy, provenance: { author: input.deletedBy } });
+            await tx.removeNote({ id: note.id, deletedBy, provenance: { author: deletedBy } });
           }
           cursor = batch.nextCursor;
         } while (cursor);
-        const target = { id: page.id, expectedVersion: page.version, deletedBy: input.deletedBy };
+        const target = { id: page.id, expectedVersion: page.version, deletedBy };
         if (page.isScope) await tx.retireScope(target);
         else await tx.deletePage(target);
       }
       return { chunk, vectorIds: [...notes.map(id => `note:${id}`), ...items] };
     });
     deleted += chunk.length;
+    await updateKnowledgeLinks(host.warn, async () => {
+      for (const page of chunk) await syncKnowledgePageBodyLinks(storage, page);
+      await refreshKnowledgeLinksTo(storage, chunk, { maxSources: MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES });
+    });
     const processed = new Set(chunk.map(page => page.id));
     for (let index = remaining.length - 1; index >= 0; index--) {
       if (processed.has(remaining[index]!.id) || kept.has(remaining[index]!.id)) remaining.splice(index, 1);
@@ -149,7 +161,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
     status: 'completed' as const,
     scope: input.scope,
     scopeId: scope.id,
-    deletedBy: input.deletedBy,
+    deletedBy,
     deleted,
     kept: kept.size,
   };

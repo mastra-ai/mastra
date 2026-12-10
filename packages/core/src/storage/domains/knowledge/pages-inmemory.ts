@@ -443,7 +443,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
   async listScopeDeclarations() {
     const counts = new Map<string, number>();
     for (const page of this.#pages.values()) {
-      if (page.isScope && page.declaration) counts.set(page.declaration, (counts.get(page.declaration) ?? 0) + 1);
+      if (page.isScope && !page.deletedAt && page.declaration)
+        counts.set(page.declaration, (counts.get(page.declaration) ?? 0) + 1);
     }
     return [...counts]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -455,6 +456,7 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .filter(
         page =>
           page.isScope &&
+          !page.deletedAt &&
           page.declaration &&
           (page.declaration === input.from || page.declaration.startsWith(`${input.from}/`)),
       )

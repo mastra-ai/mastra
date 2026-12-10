@@ -360,6 +360,7 @@ export class Knowledge extends MastraBase {
    * Batch failures throw and may follow committed batches; confirm a new count before retrying.
    * Vector cleanup is best effort. Failed cleanup or an in-flight embedding that finishes after
    * deletion can leave orphan vectors; search re-reads stored content and omits deleted content.
+   * @experimental
    */
   deleteScope(input: KnowledgeDeleteScopeInput) {
     return deleteKnowledgeScope(this.#hostWriter(), input);

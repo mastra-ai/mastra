@@ -1012,7 +1012,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const rows = await this.#rows(
       this.#client,
       `SELECT "declaration", COUNT(*)::int AS "scopes" FROM ${this.#pages}
-       WHERE "isScope" AND "declaration" IS NOT NULL
+       WHERE "isScope" AND "deletedAt" IS NULL AND "declaration" IS NOT NULL
        GROUP BY "declaration" ORDER BY "declaration" COLLATE "C"`,
       [],
     );
@@ -1028,7 +1028,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
       const rows = await this.#rows(
         tx,
         `SELECT "id", "address", "declaration" FROM ${this.#pages}
-         WHERE "isScope" AND ("declaration" = $1 OR starts_with("declaration", $2))
+         WHERE "isScope" AND "deletedAt" IS NULL AND ("declaration" = $1 OR starts_with("declaration", $2))
          ORDER BY "id" FOR UPDATE`,
         [input.from, `${input.from}/`],
       );

@@ -34,6 +34,71 @@ async function setup(id: string) {
 }
 
 describe('host-only Knowledge scope deletion on PostgreSQL', () => {
+  it('refreshes incoming links after deletion and recreation', async () => {
+    const { knowledge, store, page } = await setup('incoming_links');
+    const source = await knowledge.upsertPage({
+      scope: 'docs:other',
+      path: 'source',
+      name: 'Source',
+      body: 'See [[docs:acme#guide/install]].',
+    });
+    expect(await store.listPageLinks({ pageIds: [source.page.id], read: 'all' })).toHaveLength(1);
+    await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, author: 'host:test' });
+    expect(await store.listPageLinks({ pageIds: [source.page.id], read: 'all' })).toEqual([]);
+    const fresh = await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide/install', name: 'Install' });
+    expect(fresh.page.id).not.toBe(page.id);
+    expect(await store.listPageLinks({ pageIds: [source.page.id], read: 'all' })).toEqual([
+      { fromPageId: source.page.id, toPageId: fresh.page.id, kind: 'body', count: 1 },
+    ]);
+  });
+
+  it('scans confirmed children only once more across deletion batches', async () => {
+    const { knowledge, store, scope } = await setup('bounded_batches');
+    for (let index = 0; index < 498; index++) {
+      await store.createPage({ parentId: scope.id, name: `Page ${index}`, provenance: { author: 'host:test' } });
+    }
+    const transaction = store.transaction.bind(store);
+    const counts: number[] = [];
+    const transactions = vi.spyOn(store, 'transaction').mockImplementation(fn =>
+      transaction(async tx => {
+        const pages = vi.spyOn(tx, 'listChildPages');
+        const scopes = vi.spyOn(tx, 'listChildScopes');
+        try {
+          return await fn(tx);
+        } finally {
+          counts.push(pages.mock.calls.length, scopes.mock.calls.length);
+          pages.mockRestore();
+          scopes.mockRestore();
+        }
+      }),
+    );
+    try {
+      await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 501, author: 'host:test' });
+      expect(counts.length).toBeGreaterThanOrEqual(4);
+      expect(Math.max(...counts)).toBeLessThanOrEqual(500);
+    } finally {
+      transactions.mockRestore();
+    }
+  }, 60_000);
+
+  it('uses the host author when none is supplied', async () => {
+    const { knowledge } = await setup('default_author');
+    expect(await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3 })).toMatchObject({
+      status: 'completed',
+      deletedBy: 'host',
+      deleted: 3,
+    });
+  });
+
+  it('excludes retired scopes from declaration changes', async () => {
+    const { knowledge, store, scope } = await setup('retired_declarations');
+    await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3 });
+    expect(await store.listScopeDeclarations()).toEqual([]);
+    const check = vi.fn();
+    expect(await store.renameScopeDeclaration({ from: 'docs:$orgId', to: 'docs:$tenantId', check })).toBe(0);
+    expect((await store.getPage({ id: scope.id, read: 'all' }))?.declaration).toBe('docs:$orgId');
+  });
+
   it('keeps a child created after confirmation and its ancestors', async () => {
     const { knowledge, store, scope, page } = await setup('late_child');
     const sibling = await knowledge.upsertPage({ scope: 'docs:acme', path: 'disposable', name: 'Disposable' });
@@ -50,7 +115,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
     });
     try {
       await expect(
-        knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 4, deletedBy: 'host:test' }),
+        knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 4, author: 'host:test' }),
       ).resolves.toMatchObject({ deleted: 1, kept: 4 });
       for (const id of [scope.id, page.parentId!, page.id, childId]) {
         const kept = await store.getPage({ id, read: 'all' });
@@ -80,7 +145,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
     // Surface an unexpected move failure instead of leaving the barrier unresolved.
     void move.catch(moved.reject);
     await moved.promise;
-    const deletion = knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:race' });
+    const deletion = knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, author: 'host:race' });
     void deletion.catch(() => {});
     try {
       const key = `"${schemaName}"."mastra_knowledge_pages":structure`;
@@ -103,9 +168,10 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
     await move;
     await expect(deletion).rejects.toThrow(/version conflict/);
     expect((await store.getPage({ id: page.id, read: 'all' }))?.parentId).toBe(scope.id);
-    expect(await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:race' })).toMatchObject(
-      { deleted: 3, kept: 0 },
-    );
+    expect(await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, author: 'host:race' })).toMatchObject({
+      deleted: 3,
+      kept: 0,
+    });
     expect(await store.getScopesByAddress(['docs:acme'])).toEqual([]);
     expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeTruthy();
   });
@@ -145,7 +211,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
               ).scope
             : scope;
         const results = await Promise.allSettled([
-          knowledge.deleteScope({ scope: address, expectedPages: 4, deletedBy: 'host:race' }),
+          knowledge.deleteScope({ scope: address, expectedPages: 4, author: 'host:race' }),
           operation === 'child scope'
             ? store.materializeScope({
                 address: `team:child${iteration}`,
@@ -205,7 +271,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
 
   it('retires the scope identity and records the original deletion target', async () => {
     const { knowledge, store, scope, page } = await setup('retire');
-    const result = await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:test' });
+    const result = await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, author: 'host:test' });
     expect(result).toMatchObject({
       scope: 'docs:acme',
       scopeId: scope.id,
@@ -237,7 +303,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
       provenance: { author: 'host:test' },
     });
     const sibling = await knowledge.upsertPage({ scope: 'docs:acme', path: 'disposable', name: 'Disposable' });
-    const result = await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1, deletedBy: 'host:test' });
+    const result = await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1, author: 'host:test' });
     expect(result).toMatchObject({ deleted: 1, kept: 5, scopeId: scope.id });
     expect((await store.getPage({ id: sibling.page.id, read: 'all' }))?.deletedAt).toBeTruthy();
     for (const id of [scope.id, page.parentId!, page.id, child.id, nestedPage.id]) {
@@ -260,7 +326,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
       .mockRejectedValueOnce(new Error('interrupted between batches'));
     try {
       await expect(
-        knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 501, deletedBy: 'host:test' }),
+        knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 501, author: 'host:test' }),
       ).rejects.toThrow('interrupted between batches');
       expect(calls).toHaveBeenCalledTimes(2);
     } finally {
@@ -269,7 +335,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
     expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
     expect((await store.listPages({ scopeId: scope.id, read: 'all' })).pages).toEqual([]);
     await expect(
-      knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1, deletedBy: 'host:retry' }),
+      knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1, author: 'host:retry' }),
     ).resolves.toMatchObject({ deleted: 1, kept: 0, scopeId: scope.id });
     expect(await store.getScopesByAddress(['docs:acme'])).toEqual([]);
   }, 60_000);
@@ -298,7 +364,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
       };
       const before = await store.listPageActivity({ read, scopeId: scope.id });
       expect(before.events.length).toBeGreaterThan(0);
-      await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:test' });
+      await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, author: 'host:test' });
       const { scope: fresh } = await store.materializeScope({
         address: 'docs:acme',
         declaration: 'docs:$orgId',
@@ -318,9 +384,9 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
 
   it('refuses a stale confirmation without changing any page', async () => {
     const { knowledge, store, scope, page } = await setup('count');
-    await expect(
-      knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 2, deletedBy: 'host:test' }),
-    ).resolves.toEqual({ status: 'refused', reason: 'count_changed', expectedPages: 2, actualPages: 3 });
+    await expect(knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 2, author: 'host:test' })).resolves.toEqual(
+      { status: 'refused', reason: 'count_changed', expectedPages: 2, actualPages: 3 },
+    );
     expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
     expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeFalsy();
     expect((await store.listPages({ scopeId: scope.id, read: 'all' })).pages).toHaveLength(2);
