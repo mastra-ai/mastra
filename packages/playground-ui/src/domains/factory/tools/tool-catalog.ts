@@ -7,6 +7,8 @@ export interface CatalogPickerTool {
   description: string | null;
   /** A granted tool no session gets now, such as one removed from code. */
   unavailable?: boolean;
+  /** A granted tool the catalog couldn't check, because some tools failed to load. */
+  unchecked?: boolean;
 }
 
 /** A collapsible group of the catalog picker. */
@@ -33,11 +35,12 @@ export interface CatalogConnection {
 
 /**
  * The catalog in groups: source control, Factory, custom tools, then Connect tools by the connection their name
- * starts with. Granted ids the catalog doesn't list come last, marked unavailable, so they can still be removed.
+ * starts with. Granted ids the catalog doesn't list come last, marked unavailable, so they can still be removed;
+ * when the catalog is `partial`, they're marked unchecked instead, since they may be among the tools that failed to load.
  */
 export function catalogGroups(
   tools: readonly FactoryCatalogTool[],
-  options: { granted?: readonly string[]; connections?: readonly CatalogConnection[] } = {},
+  options: { granted?: readonly string[]; connections?: readonly CatalogConnection[]; partial?: boolean } = {},
 ): CatalogPickerGroup[] {
   const groups: CatalogPickerGroup[] = [];
   // Longest id first, so an id that starts another id can't take its tools.
@@ -66,7 +69,14 @@ export function catalogGroups(
   }
   const listed = new Set(tools.map(tool => tool.id));
   const missing = [...new Set(options.granted ?? [])].filter(id => !listed.has(id));
-  if (missing.length > 0) {
+  // A partial catalog (some tools failed to load) can't tell a removed tool from one it couldn't list.
+  if (missing.length > 0 && options.partial) {
+    groups.push({
+      key: 'unchecked',
+      label: 'Not checked',
+      tools: missing.map(id => ({ id, label: id, description: null, unchecked: true })),
+    });
+  } else if (missing.length > 0) {
     groups.push({
       key: 'unavailable',
       label: 'Not available',

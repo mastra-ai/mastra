@@ -111,6 +111,11 @@ function ToolGroup({
                     No session gets this tool now. Turn it off to stop granting it.
                   </Txt>
                 )}
+                {tool.unchecked && (
+                  <Txt as="span" variant="meta" tone="muted">
+                    Couldn&apos;t check this tool while some tools failed to load. The grant stays.
+                  </Txt>
+                )}
                 {note && (
                   <Txt as="span" variant="meta" tone="muted">
                     {note(tool)}

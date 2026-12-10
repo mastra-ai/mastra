@@ -1,9 +1,11 @@
 import { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 import { compileStoredBoard, storedBoardInputSchema } from '@mastra/factory/boards/stored-board';
 import { screen, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
+import { server } from '../../../../../e2e/ui/msw-server';
 import { waitForMutationsIdle } from '../../../../../e2e/ui/render';
 import { openPhase, serveSaves } from '../../boardConfig/__tests__/fixtures/canvas';
 import {
@@ -91,5 +93,41 @@ describe("Granting a phase's tools from the catalog", () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
     expect(saved.mock.calls[0][0].phases.find(phase => phase.key === 'pr-review')?.tools).toBeNull();
+  });
+
+  it("keeps a granted tool it couldn't check while the Connect tools failed to load", async () => {
+    stubFactory();
+    server.use(
+      http.get('*/web/factory/tools', () =>
+        HttpResponse.json({
+          tools: FACTORY_SESSION_TOOLS,
+          problem: "Couldn't resolve the Mastra Connect tools: Platform is down",
+        }),
+      ),
+    );
+    serveBoard(workReviewGranting(['linear_create_issue']));
+    const saved = saveWork();
+    const user = userEvent.setup();
+    const { client } = renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    expect(await tools.findByText("Couldn't resolve the Mastra Connect tools: Platform is down")).toBeInTheDocument();
+    expect(tools.getByRole('button', { name: 'Not checked: 1 of 1' })).toHaveAttribute('aria-expanded', 'true');
+    expect(tools.queryByRole('button', { name: /Not available/ })).not.toBeInTheDocument();
+    expect(tools.queryByText(/Turn it off to stop granting it/)).not.toBeInTheDocument();
+    expect(
+      tools.getByText("Couldn't check this tool while some tools failed to load. The grant stays."),
+    ).toBeInTheDocument();
+
+    // Another edit saves the grant untouched.
+    await user.click(await tools.findByRole('button', { name: `Source control: 0 of ${SOURCE_CONTROL.length}` }));
+    await user.click(tools.getByRole('switch', { name: 'Review: reviews change requests' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    expect(saved.mock.calls[0][0].phases.find(phase => phase.key === 'pr-review')?.tools).toEqual([
+      'linear_create_issue',
+      'source_control_review_change_request',
+    ]);
   });
 });

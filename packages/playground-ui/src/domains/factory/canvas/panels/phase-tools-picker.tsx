@@ -49,7 +49,7 @@ export function PhaseToolsPicker({
           )}
           <div className="border-border rounded-lg border">
             <ToolCatalogPicker
-              groups={catalogGroups(catalog.tools, { granted })}
+              groups={catalogGroups(catalog.tools, { granted, partial: Boolean(catalog.problem) })}
               selection={{ selected: granted, onChange, disabled, label: phaseName }}
             />
           </div>

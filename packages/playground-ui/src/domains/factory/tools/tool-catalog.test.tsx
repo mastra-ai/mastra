@@ -44,6 +44,13 @@ describe('catalogGroups', () => {
     ]);
     expect(groups.at(-1)?.tools[0]).toMatchObject({ unavailable: true });
   });
+
+  it("doesn't call a granted tool unavailable when some tools failed to load", () => {
+    const groups = catalogGroups(catalog, { granted: ['removed_tool'], partial: true });
+    expect(groups.at(-1)).toMatchObject({ key: 'unchecked', label: 'Not checked' });
+    expect(groups.at(-1)?.tools[0]).toMatchObject({ id: 'removed_tool', unchecked: true });
+    expect(groups.at(-1)?.tools[0]?.unavailable).toBeUndefined();
+  });
 });
 
 describe('group selection', () => {
