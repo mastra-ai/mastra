@@ -1602,7 +1602,7 @@ describe('source_control_hand_off_change_request', () => {
         headSha: HEAD,
         ...input,
       });
-    return { ...setup, createComment, listPullRequests, call };
+    return { ...setup, createComment, listPullRequests, getPullRequest, call };
   }
 
   it('opens the change request when none is open from the session branch', async () => {
@@ -1637,6 +1637,25 @@ describe('source_control_hand_off_change_request', () => {
     await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
     expect(createPullRequest).not.toHaveBeenCalled();
     expect(createComment).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '21' }));
+  });
+
+  it('records the change request it found, so the session links it from then on', async () => {
+    const { call, storage, listPullRequests } = await handOff([openPr('21')]);
+
+    await call({});
+    const rows = await storage.sessionRepositories.listBySession({ sessionId: 'session-1' });
+    expect(rows).toEqual([expect.objectContaining({ projectRepositoryId: 'repo-link-1', changeRequestId: '21' })]);
+    await call({});
+    expect(listPullRequests).toHaveBeenCalledOnce();
+  });
+
+  it('checks the head of the change request it found as it is now, not as the list showed it', async () => {
+    const { call, getPullRequest, createComment } = await handOff([openPr('21')]);
+    const moved = 'b'.repeat(40);
+    getPullRequest.mockResolvedValue({ ...openPr('21'), headSha: moved });
+
+    await expect(call({})).rejects.toThrow(`The change request is at ${moved}, not ${HEAD}.`);
+    expect(createComment).not.toHaveBeenCalled();
   });
 
   it('comments nothing when the change request is not at the head the build pushed', async () => {

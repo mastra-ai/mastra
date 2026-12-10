@@ -557,7 +557,10 @@ export async function createSourceControlTools({
             `${found.length} open change requests come from ${target.session.branch} (${found.map(pr => pr.url).join(', ')}); close the extra ones, then hand off again.`,
           );
         }
-        return found[0];
+        if (!found[0]) return undefined;
+        // A page can show a request as it was before a push; the head check needs it as it is now.
+        const current = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: found[0].id });
+        return isOurs(current) ? current : undefined;
       }
       cursor = nextCursor;
     }
@@ -720,6 +723,17 @@ export async function createSourceControlTools({
             `The change request is at ${open.headSha}, not ${input.headSha.toLowerCase()}. Push your work, then hand it off again.`,
           );
         }
+        // Record it, so a session that opened it before a failed write, or another session's, links it again.
+        await target.provider.storage.sessionRepositories.upsert({
+          sessionId: target.session.sessionId,
+          projectRepositoryId: target.projectRepository.id,
+          fallbackBranch: target.session.branch,
+          changeRequestId: changeRequestId(open.id),
+          changeRequestUrl: open.url,
+        });
+        updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, {
+          changeRequestUrl: open.url,
+        });
         const comment = await target.provider.versionControl.createComment({
           ...(await reference(target)),
           pullRequestId: open.id,
