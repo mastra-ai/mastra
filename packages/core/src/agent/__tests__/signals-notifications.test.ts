@@ -10,6 +10,7 @@ import { InMemoryNotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
 import { RequestContext } from '../../request-context';
 import { MastraCompositeStore } from '../../storage/base';
+import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { Agent } from '../agent';
 import { createDurableAgent } from '../durable';
@@ -687,6 +688,44 @@ describe('Agent signals: state and notification signals', () => {
       await expect(getRecord(result.record.id)).resolves.toMatchObject({ status: 'delivered' });
     });
 
+    it('does not resend a requeued notification after a later turn already read it', async () => {
+      const { notifications, prompts, model, agent, mastra, getRecord, signalMessages } = setup();
+
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'review', priority: 'urgent', summary },
+        { resourceId, threadId },
+      );
+      await expect(result.accepted).resolves.toMatchObject({ action: 'wake' });
+      const signalId = result.signal!.id;
+      await waitFor(
+        () => getRecord(result.record.id),
+        record => record?.status === 'pending' && record.deliveryAttempts === 1,
+      );
+
+      // The user replies before the dispatcher retries; that turn reads the saved signal.
+      model.failing = false;
+      prompts.length = 0;
+      const reply = await agent.stream('What happened?', { memory: { resource: resourceId, thread: threadId } });
+      await reply.consumeStream();
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(summary);
+
+      const dispatch = await dispatchDueNotifications({
+        mastra,
+        storage: notifications,
+        now: new Date(Date.now() + 60_000),
+      });
+      expect(dispatch.delivered).toHaveLength(0);
+      await expect(getRecord(result.record.id)).resolves.toMatchObject({
+        status: 'delivered',
+        deliveredSignalId: signalId,
+        deliveryAttempts: 1,
+      });
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(prompts).toHaveLength(1);
+      await expect(signalMessages(signalId)).resolves.toHaveLength(1);
+    });
+
     it('puts a dispatched notification back in the queue when its wake fails', async () => {
       const { notifications, model, agent, mastra, getRecord, signalMessages } = setup();
       const record = await notifications.createNotification({
@@ -808,6 +847,95 @@ describe('Agent signals: state and notification signals', () => {
       expect(prompts).toHaveLength(2);
       expect(toolCalls).toEqual(['approved']);
       await expect(signalMessages(result.signal!.id)).resolves.toHaveLength(1);
+    });
+
+    it('does not redeliver a notification after a goal run finished a step and its next model call failed', async () => {
+      // A continuing goal evaluation drops the run's step buffer, so the earlier
+      // step must still count after it.
+      const storage = new InMemoryStore();
+      const notifications = (await storage.getStore('notifications'))!;
+      const memory = new MockMemory();
+      let calls = 0;
+      const model = new MockLanguageModelV2({
+        doStream: async () => {
+          calls++;
+          if (calls > 1) throw new Error('provider unavailable');
+          return {
+            rawCall: { rawPrompt: null, rawSettings: {} },
+            warnings: [],
+            stream: convertArrayToReadableStream([
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 'text-1' },
+              { type: 'text-delta', id: 'text-1', delta: 'Merged the approved PR.' },
+              { type: 'text-end', id: 'text-1' },
+              { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+            ]),
+          };
+        },
+      });
+      const judge = new MockLanguageModelV2({
+        doStream: async () => ({
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+          stream: convertArrayToReadableStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 'text-1' },
+            {
+              type: 'text-delta',
+              id: 'text-1',
+              delta: JSON.stringify({ decision: 'continue', reason: 'keep going' }),
+            },
+            { type: 'text-end', id: 'text-1' },
+            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+          ]),
+        }),
+      });
+      const agent = new Agent({
+        id: 'goal-wake-agent',
+        name: 'Goal Wake Agent',
+        instructions: 'Test',
+        model,
+        memory,
+        maxRetries: 0,
+        goal: { judge: judge as any, maxRuns: 5 },
+        notifications: {
+          deliveryPolicy: {
+            decide: () => ({
+              action: 'deliver',
+              streamOptions: { memory: { resource: resourceId, thread: threadId } },
+            }),
+          },
+        },
+      });
+      const mastra = new Mastra({ agents: { goalWakeAgent: agent }, storage, logger: false });
+      await agent.setObjective('Ship the reviewed PR', { threadId, resourceId });
+
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'review', priority: 'urgent', summary },
+        { resourceId, threadId },
+      );
+      const accepted = (await result.accepted) as {
+        action: string;
+        output: { status: string; _waitUntilFinished: () => Promise<void> };
+      };
+      expect(accepted.action).toBe('wake');
+      await accepted.output._waitUntilFinished();
+      // The first turn answered, the judge continued the goal, and the next model call failed.
+      expect(accepted.output.status).toBe('failed');
+      expect(calls).toBe(2);
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      await expect(notifications.getNotification({ threadId, id: result.record.id })).resolves.toMatchObject({
+        status: 'delivered',
+        deliveredSignalId: result.signal!.id,
+        deliveryAttempts: 0,
+      });
+      const dispatch = await dispatchDueNotifications({
+        mastra,
+        storage: notifications,
+        now: new Date(Date.now() + 60_000),
+      });
+      expect(dispatch.delivered).toHaveLength(0);
     });
 
     it('leaves a notification seen when it is read through the inbox before its failed wake settles', async () => {
