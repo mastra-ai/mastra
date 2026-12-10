@@ -852,6 +852,28 @@ describe('OpenAISchemaCompatLayer', () => {
       }
     });
 
+    // A literal on one branch of an ordinary union is not a discriminator: the first branch also accepts
+    // `kind: 'dog'`, and it is the only one where `note: null` is valid (as an omitted optional field).
+    it('does not route an ordinary union by a const that only some branches have', async () => {
+      const schema = z.object({
+        pet: z.union([
+          z.object({ kind: z.string(), note: z.string().optional() }),
+          z.object({ kind: z.literal('dog'), note: z.number() }),
+        ]),
+      });
+      const input = { pet: { kind: 'dog', note: null } };
+      const expected = { pet: { kind: 'dog', note: undefined } };
+
+      const aiSdkResult: any = await compat.processToAISDKSchema(schema).validate!(structuredClone(input));
+      expect(aiSdkResult.success).toBe(true);
+      expect(aiSdkResult.value).toEqual(expected);
+
+      const compatSchema = compat.processToCompatSchema(schema);
+      const compatResult: any = await compatSchema['~standard'].validate(structuredClone(input));
+      expect(compatResult).not.toHaveProperty('issues');
+      expect(compatResult.value).toEqual(expected);
+    });
+
     it('emits a plain anyOf for OpenAI reasoning models', () => {
       const reasoningCompat = new OpenAIReasoningSchemaCompatLayer({
         provider: 'openai',

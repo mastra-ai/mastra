@@ -600,8 +600,8 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
   }
 
   /**
-   * With several object variants (e.g. a discriminated union), pick the one whose `const` properties
-   * (the discriminator) match the value, then one whose properties cover every key of the value.
+   * With several object variants (e.g. a discriminated union), pick the one selected by the value's
+   * discriminator, then one whose properties cover every key of the value.
    * Returns undefined when there are fewer than two object variants or nothing matches.
    */
   #matchObjectVariant(
@@ -612,12 +612,27 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
     const propertiesOf = (variant: Record<string, unknown>) =>
       (variant.properties ?? {}) as Record<string, Record<string, unknown>>;
+    const constOf = (variant: Record<string, unknown>, key: string) => {
+      const prop = propertiesOf(variant)[key];
+      return prop && 'const' in prop ? { value: prop.const } : undefined;
+    };
 
-    const discriminatorMatch = objectVariants.find(variant => {
-      const constEntries = Object.entries(propertiesOf(variant)).filter(([, prop]) => prop && 'const' in prop);
-      return constEntries.length > 0 && constEntries.every(([key, prop]) => jsonValuesEqual(value[key], prop.const));
+    // A key is a discriminator only when every variant pins it to its own distinct `const`. A literal on
+    // just some variants of an ordinary union is not exclusive: other variants may accept the same value.
+    const discriminatorKeys = Object.keys(propertiesOf(objectVariants[0]!)).filter(key => {
+      const constants = objectVariants.map(variant => constOf(variant, key));
+      return constants.every(
+        (constant, i) =>
+          constant !== undefined &&
+          constants.slice(0, i).every(previous => !jsonValuesEqual(previous!.value, constant.value)),
+      );
     });
-    if (discriminatorMatch) return discriminatorMatch;
+    for (const key of discriminatorKeys) {
+      const discriminatorMatch = objectVariants.find(variant =>
+        jsonValuesEqual(value[key], constOf(variant, key)!.value),
+      );
+      if (discriminatorMatch) return discriminatorMatch;
+    }
 
     return objectVariants.find(variant => {
       const properties = propertiesOf(variant);
