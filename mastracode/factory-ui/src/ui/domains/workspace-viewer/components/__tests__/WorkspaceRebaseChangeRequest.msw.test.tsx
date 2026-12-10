@@ -178,24 +178,30 @@ describe('Rebasing a merge request from the workspace panel', () => {
     expect(screen.getByRole('alertdialog')).toBe(dialog);
   });
 
-  it('says so when GitLab rebased but the session checkout could not follow', async () => {
-    installHandlers({
+  it('keeps what to do next on screen when GitLab rebased but the session checkout could not follow', async () => {
+    const recovery =
+      'The remote branch now tracks files this checkout holds as untracked or ignored local files: .env. Move or delete them, then run `git checkout -B factory/add-export bbbb` in the checkout.';
+    const counts = installHandlers({
       rebase: () =>
-        HttpResponse.json({
-          rebased: true,
-          headSha: 'b'.repeat(40),
-          checkoutSynced: false,
-          error: 'The session checkout has uncommitted changes.',
-        }),
+        HttpResponse.json({ rebased: true, headSha: 'b'.repeat(40), checkoutSynced: false, error: recovery }),
     });
     const { client } = renderPanel();
 
     await confirmRebase();
 
-    await screen.findByText(
-      "Rebased the merge request, but the session's checkout could not follow: The session checkout has uncommitted changes.",
-    );
-    // The toast shows before the refetches the rebase set off have finished.
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Rebased the merge request, but this session did not follow',
+    });
+    expect(within(dialog).getByRole('alert').textContent).toBe(recovery);
+    // The refetches the rebase set off now say no rebase is needed; the instructions must outlive them.
     await waitForMutationsIdle(client);
+    expect(counts.changeRequest).toBeGreaterThan(1);
+    expect(within(screen.getByRole('alertdialog')).getByRole('alert').textContent).toBe(recovery);
+    // The rebase itself is done: there is nothing to run again.
+    expect(within(dialog).queryByRole('button', { name: 'Rebase' })).toBeNull();
+
+    await userEvent.setup().click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Rebase merge request' })).toBeNull();
   });
 });

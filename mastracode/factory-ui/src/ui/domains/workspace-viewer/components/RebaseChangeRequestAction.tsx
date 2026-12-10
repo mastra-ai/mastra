@@ -29,7 +29,14 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
   const state = useSessionChangeRequest(target.sessionId, { enabled: true });
   const changeRequest = state.data?.changeRequest;
   const noun = changeRequestNoun(changeRequest?.provider ?? '');
-  const mutation = useRebaseSessionChangeRequest(target, { noun, onSuccess: () => setOpen(false) });
+  const mutation = useRebaseSessionChangeRequest(target, {
+    noun,
+    // A checkout that could not follow leaves the dialog open: it says what to do next.
+    onSuccess: result => {
+      if (result.checkoutSynced) setOpen(false);
+    },
+  });
+  const unsynced = mutation.data && !mutation.data.checkoutSynced ? mutation.data : undefined;
 
   const offered =
     state.data?.canRebase === true &&
@@ -51,31 +58,51 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
         <IconBranch />
       </Button>
       <AlertDialog open={open} onOpenChange={setDialogOpen}>
-        <AlertDialog.Content>
-          <AlertDialog.Header>
-            <AlertDialog.Title>Rebase {noun}?</AlertDialog.Title>
-            <AlertDialog.Description>
-              {`This rebases the ${noun}'s branch onto ${baseBranch ? `the latest ${baseBranch}` : 'its target branch'} and moves this session onto the rebased branch.`}
-            </AlertDialog.Description>
-          </AlertDialog.Header>
-          <AlertDialog.Body className="flex flex-col gap-2">
-            <Txt variant="body-sm">
-              The branch's commits are rewritten. Work in the session that was never pushed stops the rebase before
-              anything changes.
-            </Txt>
-            {mutation.error ? (
+        {unsynced ? (
+          <AlertDialog.Content>
+            <AlertDialog.Header>
+              <AlertDialog.Title>Rebased the {noun}, but this session did not follow</AlertDialog.Title>
+              <AlertDialog.Description>
+                The branch is rebased on the code host. The session's checkout is still on the old commits, so the
+                agent's next push is rejected until the checkout is on the rebased branch.
+              </AlertDialog.Description>
+            </AlertDialog.Header>
+            <AlertDialog.Body className="flex flex-col gap-2">
               <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
-                {mutation.error.message}
+                {unsynced.error ?? 'The checkout could not be updated.'}
               </Txt>
-            ) : null}
-          </AlertDialog.Body>
-          <AlertDialog.Footer>
-            <AlertDialog.Cancel disabled={mutation.isPending}>Cancel</AlertDialog.Cancel>
-            <Button size="md" onClick={() => mutation.mutate()} loading={mutation.isPending}>
-              Rebase
-            </Button>
-          </AlertDialog.Footer>
-        </AlertDialog.Content>
+            </AlertDialog.Body>
+            <AlertDialog.Footer>
+              <AlertDialog.Cancel>Close</AlertDialog.Cancel>
+            </AlertDialog.Footer>
+          </AlertDialog.Content>
+        ) : (
+          <AlertDialog.Content>
+            <AlertDialog.Header>
+              <AlertDialog.Title>Rebase {noun}?</AlertDialog.Title>
+              <AlertDialog.Description>
+                {`This rebases the ${noun}'s branch onto ${baseBranch ? `the latest ${baseBranch}` : 'its target branch'} and moves this session onto the rebased branch.`}
+              </AlertDialog.Description>
+            </AlertDialog.Header>
+            <AlertDialog.Body className="flex flex-col gap-2">
+              <Txt variant="body-sm">
+                The branch's commits are rewritten. Work in the session that was never pushed stops the rebase before
+                anything changes.
+              </Txt>
+              {mutation.error ? (
+                <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
+                  {mutation.error.message}
+                </Txt>
+              ) : null}
+            </AlertDialog.Body>
+            <AlertDialog.Footer>
+              <AlertDialog.Cancel disabled={mutation.isPending}>Cancel</AlertDialog.Cancel>
+              <Button size="md" onClick={() => mutation.mutate()} loading={mutation.isPending}>
+                Rebase
+              </Button>
+            </AlertDialog.Footer>
+          </AlertDialog.Content>
+        )}
       </AlertDialog>
     </>
   );

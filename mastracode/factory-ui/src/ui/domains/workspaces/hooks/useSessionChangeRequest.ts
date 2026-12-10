@@ -5,6 +5,7 @@ import { useApiConfig } from '../../../../api/config';
 import { queryKeys } from '../../../../api/keys';
 import { invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
 import { getSessionChangeRequest, rebaseSessionChangeRequest } from '../services/user-sessions';
+import type { RebasedSessionChangeRequest } from '../services/user-sessions';
 
 /** How often an open panel asks the code host again: a change request falls behind without the session doing anything. */
 export const CHANGE_REQUEST_REFRESH_MS = 60_000;
@@ -28,7 +29,7 @@ export interface RebaseChangeRequestTarget {
 
 export function useRebaseSessionChangeRequest(
   { sessionId, factoryId, workspacePath }: RebaseChangeRequestTarget,
-  { noun, onSuccess }: { noun: string; onSuccess?: () => void },
+  { noun, onSuccess }: { noun: string; onSuccess?: (result: RebasedSessionChangeRequest) => void },
 ) {
   const { baseUrl } = useApiConfig();
   const queryClient = useQueryClient();
@@ -42,12 +43,9 @@ export function useRebaseSessionChangeRequest(
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceTreeScope(workspacePath) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceFileScope(workspacePath) });
       void invalidateSessionQueries(queryClient, factoryId);
-      toast(
-        result.checkoutSynced
-          ? `Rebased the ${noun}. The session is on the rebased branch.`
-          : `Rebased the ${noun}, but the session's checkout could not follow: ${result.error ?? 'unknown error'}`,
-      );
-      onSuccess?.();
+      // A checkout that could not follow comes with instructions; the caller keeps those on screen.
+      if (result.checkoutSynced) toast(`Rebased the ${noun}. The session is on the rebased branch.`);
+      onSuccess?.(result);
     },
   });
 }
