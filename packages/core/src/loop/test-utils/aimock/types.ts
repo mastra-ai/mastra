@@ -336,6 +336,11 @@ export interface RunLoopScenarioOptions {
    */
   goal?: any;
   /**
+   * `promptSuggestions` config forwarded to the Agent constructor. Call
+   * `agent.suggestNextPrompt()` on the returned agent after a turn.
+   */
+  promptSuggestions?: any;
+  /**
    * Objective text to set on the agent before streaming via `setObjective()`.
    * Requires `goal` config to be set. When provided, the objective is set
    * before the stream starts so the goal step can evaluate it.

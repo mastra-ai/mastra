@@ -123,6 +123,7 @@ export async function createSharedAgent(
     | 'workflows'
     | 'agentBackgroundTasks'
     | 'goal'
+    | 'promptSuggestions'
     | 'backgroundTasks'
     | 'model'
     | 'errorProcessors'
@@ -180,6 +181,7 @@ async function buildScenarioAgent({
   workflows,
   agentBackgroundTasks,
   goal,
+  promptSuggestions,
   backgroundTasks,
   startWorkers,
   model,
@@ -217,6 +219,7 @@ async function buildScenarioAgent({
   | 'workflows'
   | 'agentBackgroundTasks'
   | 'goal'
+  | 'promptSuggestions'
   | 'backgroundTasks'
   | 'startWorkers'
   | 'model'
@@ -281,6 +284,7 @@ async function buildScenarioAgent({
         ...(workflows ? { workflows } : {}),
         ...(agentBackgroundTasks ? { backgroundTasks: agentBackgroundTasks } : {}),
         ...(goal ? { goal } : {}),
+        ...(promptSuggestions ? { promptSuggestions } : {}),
         ...(errorProcessors ? { errorProcessors } : {}),
         ...(defaultOptions ? { defaultOptions } : {}),
         ...(maxRetries === undefined ? {} : { maxRetries }),
@@ -306,6 +310,7 @@ async function buildScenarioAgent({
       ...(workflows ? { workflows } : {}),
       ...(agentBackgroundTasks ? { backgroundTasks: agentBackgroundTasks } : {}),
       ...(goal ? { goal } : {}),
+      ...(promptSuggestions ? { promptSuggestions } : {}),
       ...(errorProcessors ? { errorProcessors } : {}),
       ...(defaultOptions ? { defaultOptions } : {}),
       ...(maxRetries === undefined ? {} : { maxRetries }),
@@ -430,6 +435,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     streamUntilIdle,
     agentBackgroundTasks,
     goal,
+    promptSuggestions,
     objective,
     onIterationComplete,
     clientTools,
@@ -507,6 +513,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
       workflows,
       agentBackgroundTasks,
       goal,
+      promptSuggestions,
       backgroundTasks,
       startWorkers,
       model,

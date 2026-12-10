@@ -84,6 +84,7 @@ import type { Agent } from './agent';
 import type { AgentExecutionOptions, NetworkOptions, PublicAgentExecutionOptions } from './agent.types';
 import type { AgentStreamEvent } from './durable/types';
 import type { MessageList } from './message-list/index';
+import type { PromptSuggestionsConfig } from './prompt-suggestion/types';
 import type { AgentScopesConfig } from './scopes';
 import type { AgentSignalAttributes, AgentSignalType, CreatedAgentSignal } from './signals';
 import type { AgentStreamsConfig } from './streams/types';
@@ -1022,6 +1023,13 @@ interface AgentConfigBase<
    * keeps working until the objective is complete or the budget is exhausted.
    */
   goal?: GoalConfig;
+  /**
+   * Predict the user's next message after each reply, for chat composers to offer as a shortcut.
+   * Off by default. When on, {@link Agent.suggestNextPrompt} returns a suggestion for a
+   * memory-backed thread, and Mastra's chat composers show it as the input placeholder, with Tab
+   * to accept it. `true` uses a low-cost model from the agent's provider with thinking turned down.
+   */
+  promptSuggestions?: boolean | PromptSuggestionsConfig<TRequestContext>;
   /**
    * Optional agent-level transform policy for tool payloads before they are
    * serialized into display streams or user-visible transcripts.
