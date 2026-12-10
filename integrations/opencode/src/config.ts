@@ -1,7 +1,6 @@
 import type { ObservationalMemoryConfig } from '@mastra/memory/processors';
 import { z } from 'zod';
-
-const tokens = z.number().int().min(1_000).max(1_000_000);
+import { messageTokensSchema, observationTokensSchema } from './rpc.js';
 
 /**
  * Plugin options from `opencode.json`. Models are not options: they come from the `observer` and
@@ -14,13 +13,13 @@ export const optionsSchema = z
     observation: z
       .strictObject({
         /** Unobserved message tokens that trigger an observation. */
-        messageTokens: tokens.default(60_000),
+        messageTokens: messageTokensSchema.default(60_000),
       })
       .default({ messageTokens: 60_000 }),
     reflection: z
       .strictObject({
         /** Observation tokens that trigger a reflection. */
-        observationTokens: tokens.default(40_000),
+        observationTokens: observationTokensSchema.default(40_000),
       })
       .default({ observationTokens: 40_000 }),
   })
@@ -57,7 +56,7 @@ type ReflectionPreset = Omit<NonNullable<ObservationalMemoryConfig['reflection']
  * Engine settings copied from Mastra Code (mastracode/sdk/src/agents/memory.ts), thread scope
  * only. Differences: `blockAfter` is 1.5 because 2 x 60k of raw messages plus observations, system
  * and tools passes OpenCode's compaction ceiling on a 200k-window model; `failurePolicy` is
- * `continue` because a throw from the `context` hook fails the OpenCode execution; the thread
+ * `continue` for both roles because a throw from the `context` hook fails the OpenCode execution; the thread
  * title is off because OpenCode titles sessions itself; attachments stay out of the Observer
  * until the model shim sends file parts.
  */
@@ -80,6 +79,7 @@ export const PRESET = {
   reflection: {
     bufferActivation: 0.5,
     blockAfter: 1.1,
+    failurePolicy: 'continue',
   },
 } as const satisfies Pick<
   ObservationalMemoryConfig,
