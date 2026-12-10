@@ -149,6 +149,7 @@ class MigrationRun {
         // A filtered run cannot tell whether every project is ready, so it stops at the barrier.
         if (projectFilter) return 'finished';
         if (!(await this.allDone(earlier))) return 'finished';
+        if (this.options.signal?.aborted) return 'aborted';
         const result =
           migration.kind === 'schema'
             ? await this.runSchema(migration)
@@ -296,6 +297,7 @@ class MigrationRun {
     const { storage, options } = this;
     const lease = this.lease;
     if ((await readScopeRow(storage.ops, migration.id, scopeKey))?.status === 'done') return 'done';
+    if (options.signal?.aborted) return 'aborted';
     const unusable = await this.registerUses(migration, scopeKey);
     if (unusable) return unusable;
     const retries = options.maxBatchRetries ?? DEFAULT_BATCH_RETRIES;
@@ -312,11 +314,17 @@ class MigrationRun {
       let next: FactoryMigrationCursor | null = null;
       let failure: unknown;
       for (let attempt = 0; attempt <= retries && !committed; attempt++) {
+        if (attempt > 0 && options.signal?.aborted) return 'aborted';
         try {
           next = await storage.withTransaction(async ops => {
             await fenced(ops, lease);
             const current = (await readScopeRow(ops, migration.id, scopeKey)) ?? emptyScopeRow(migration.id, scopeKey);
-            const after = await migration.batch({ ops, target, cursor });
+            // Each attempt gets its own copy, so a batch that mutates its cursor and throws can't move the retry.
+            const after = await migration.batch({
+              ops,
+              target,
+              cursor: cursor === undefined ? undefined : structuredClone(cursor),
+            });
             await saveScopeRow(ops, {
               ...current,
               status: 'running',
@@ -345,7 +353,8 @@ class MigrationRun {
         return 'failed';
       }
       firstBatch = false;
-      await options.afterBatch?.({ migrationId: migration.id, scopeKey, cursor: next });
+      await options.afterBatch?.({ migrationId: migration.id, scopeKey, cursor: structuredClone(next) });
+      if (options.signal?.aborted) return 'aborted';
       if (next !== null) {
         cursor = next;
         continue;
@@ -354,6 +363,7 @@ class MigrationRun {
       // The scan reached the end. A cursor is progress, not proof: count what is still left.
       let remaining: number | undefined;
       for (let attempt = 0; attempt <= retries && remaining === undefined; attempt++) {
+        if (attempt > 0 && options.signal?.aborted) return 'aborted';
         try {
           remaining = await storage.withTransaction(async ops => {
             await fenced(ops, lease);
@@ -422,5 +432,7 @@ export async function summarizeMigrations(
     storage.ops,
     migrations.map(migration => migration.id),
   );
-  return summarize(migrations, await listProjectScopes(storage), rows, projectFilter);
+  // Only project entries need the inventory; skipping it keeps an empty registry off factory_projects.
+  const projects = migrations.some(migration => migration.scope === 'project') ? await listProjectScopes(storage) : [];
+  return summarize(migrations, projects, rows, projectFilter);
 }

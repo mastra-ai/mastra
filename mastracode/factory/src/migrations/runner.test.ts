@@ -12,7 +12,13 @@ import {
 } from './__tests__/test-fixtures.js';
 import type { TestMigrationHooks, TestSeed } from './__tests__/test-fixtures.js';
 import type { FactoryMigrationContext } from './define.js';
-import { CONTROL_MIGRATION_ID, FACTORY_MIGRATIONS_SCHEMA, GLOBAL_SCOPE_KEY, projectScopeKey } from './journal.js';
+import {
+  bootstrapJournal,
+  CONTROL_MIGRATION_ID,
+  FACTORY_MIGRATIONS_SCHEMA,
+  GLOBAL_SCOPE_KEY,
+  projectScopeKey,
+} from './journal.js';
 import type { MigrationScopeRow } from './journal.js';
 import { runMigrations, summarizeMigrations } from './runner.js';
 import type { RunMigrationsOptions } from './runner.js';
@@ -82,6 +88,18 @@ async function sql(storage: FactoryStorage, text: string): Promise<Record<string
   }
   const { rows } = await (database.client as { execute: (q: string) => Promise<{ rows: unknown[] }> }).execute(text);
   return rows.map(row => ({ ...(row as Record<string, unknown>) }));
+}
+
+/** The names of a table's live indexes. */
+async function liveIndexes(storage: FactoryStorage, table: string): Promise<string[]> {
+  const rows =
+    storage.authDatabase!().dialect === 'postgres'
+      ? await sql(
+          storage,
+          `SELECT indexname AS name FROM pg_indexes WHERE schemaname = current_schema() AND tablename = '${table}'`,
+        )
+      : await sql(storage, `PRAGMA index_list("${table}")`);
+  return rows.map(row => String(row.name));
 }
 
 /** The live columns of a table with whether each is NOT NULL, read from the catalog. */
@@ -286,13 +304,16 @@ describe('migration runner', () => {
         },
       },
     );
-    await paused.promise;
-    const before = await journal(a);
-    const second = await apply(b, {}, { owner: 'runner-b' });
-    expect(second).toMatchObject({ outcome: 'leaseHeld', leasedBy: { owner: 'runner-a' } });
-    expect(await journal(a)).toEqual(before);
-
-    resume.resolve();
+    try {
+      await paused.promise;
+      const before = await journal(a);
+      const second = await apply(b, {}, { owner: 'runner-b' });
+      expect(second).toMatchObject({ outcome: 'leaseHeld', leasedBy: { owner: 'runner-a' } });
+      expect(await journal(a)).toEqual(before);
+    } finally {
+      resume.resolve();
+      await first.catch(() => undefined);
+    }
     expect(await first).toMatchObject({ outcome: 'finished', complete: true });
     expect(await copiedCards(a)).toEqual(expectedCards(seed));
   });
@@ -318,14 +339,19 @@ describe('migration runner', () => {
         },
       },
     );
-    await paused.promise;
-    await new Promise(resolve => setTimeout(resolve, 300));
+    let afterTakeover: unknown;
+    let settingsAfterTakeover: unknown;
+    try {
+      await paused.promise;
+      await new Promise(resolve => setTimeout(resolve, 300));
 
-    expect(await apply(b, {}, { owner: 'runner-b' })).toMatchObject({ outcome: 'finished', complete: true });
-    const afterTakeover = await journal(b);
-    const settingsAfterTakeover = await readSettings(b);
-
-    resume.resolve();
+      expect(await apply(b, {}, { owner: 'runner-b' })).toMatchObject({ outcome: 'finished', complete: true });
+      afterTakeover = await journal(b);
+      settingsAfterTakeover = await readSettings(b);
+    } finally {
+      resume.resolve();
+      await stale.catch(() => undefined);
+    }
     expect(await stale).toMatchObject({ outcome: 'leaseLost', complete: true });
     expect(batches).toBe(1);
     expect(await journal(b)).toEqual(afterTakeover);
@@ -444,9 +470,44 @@ describe('migration runner', () => {
 
     expect(report).toMatchObject({ outcome: 'finished', complete: true });
     expect((await liveColumns(storage, 'migration_test_cards')).get('priority')).toBe(false);
+    expect(await liveIndexes(storage, 'migration_test_cards')).toContain('migration_test_cards_priority_idx');
     const backfill = await scopeRows(storage, '0002_test_backfill');
     for (const project of seed.projects) expect(backfill.get(keyOf(project))).toMatchObject({ status: 'done' });
     expect(await copiedCards(storage)).toEqual(expectedCards(seed));
+  });
+
+  it('blocks a migration whose declared index exists under its name with a different shape', async () => {
+    const storage = await store();
+    await seedTestStore(storage);
+    await sql(storage, `CREATE INDEX "migration_test_cards_priority_idx" ON "migration_test_cards" ("status")`);
+    const widened = {
+      ...TEST_CARDS_SCHEMA,
+      indexes: [{ name: 'migration_test_cards_priority_idx', columns: ['org_id', 'status'] }],
+    };
+    const migrations = testMigrations().map(migration =>
+      migration.id === '0002_test_backfill' && migration.kind === 'data'
+        ? { ...migration, uses: migration.uses.map(used => (used.name === widened.name ? widened : used)) }
+        : migration,
+    );
+
+    const report = await runMigrations({ storage, migrations, mode: 'apply', owner: 'runner-a' });
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: false });
+    for (const row of (await scopeRows(storage, '0002_test_backfill')).values()) {
+      expect(row).toMatchObject({ status: 'blocked' });
+      expect(row.error).toContain('index migration_test_cards_priority_idx differs from its declaration');
+    }
+    expect(await copiedCards(storage)).toEqual([]);
+  });
+
+  it('refuses to apply over a journal whose shape drifted, and leaves it unaltered', async () => {
+    const storage = await store();
+    await seedTestStore(storage);
+    await bootstrapJournal(storage);
+    await sql(storage, `ALTER TABLE "factory_migrations" ADD COLUMN "legacy_flag" TEXT NOT NULL DEFAULT 'x'`);
+
+    await expect(apply(storage)).rejects.toThrow('undeclared column legacy_flag is NOT NULL');
+    expect((await liveColumns(storage, 'factory_migrations')).get('legacy_flag')).toBe(true);
   });
 
   it('lists projects without altering the projects table, even where a newer release added to it', async () => {

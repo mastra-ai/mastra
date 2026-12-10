@@ -128,7 +128,8 @@ export async function runFactoryMigrateCommand(options: RunFactoryMigrateCommand
     return MIGRATE_EXIT_FAILED;
   }
   if (parsed.json) {
-    stdout(redact(JSON.stringify(report, null, 2)));
+    // Redact string values, not the serialized text, so the output stays valid JSON.
+    stdout(JSON.stringify(report, (_key, value: unknown) => (typeof value === 'string' ? redact(value) : value), 2));
   } else {
     for (const line of summary(report)) stdout(line);
   }

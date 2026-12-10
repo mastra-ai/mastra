@@ -26,9 +26,16 @@ interface LiveColumn {
   dataType?: string;
 }
 
+interface LiveIndex {
+  unique: boolean;
+  columns: string[];
+  /** Whether the index has a WHERE clause; unknown (undefined) where the backend doesn't say. */
+  partial?: boolean;
+}
+
 interface LiveShape {
   columns: LiveColumn[];
-  indexes: Set<string>;
+  indexes: Map<string, LiveIndex>;
 }
 
 export interface PgQueryable {
@@ -54,7 +61,17 @@ async function readPostgresShape(pool: PgQueryable, table: string): Promise<Live
     [table],
   );
   const { rows: indexes } = await pool.query(
-    `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = $1`,
+    `SELECT ic.relname AS name, ix.indisunique AS is_unique, ix.indpred IS NOT NULL AS is_partial,
+            ARRAY(
+              SELECT a.attname::text FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, n)
+              JOIN pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.attnum
+              ORDER BY k.n
+            ) AS columns
+       FROM pg_index ix
+       JOIN pg_class ic ON ic.oid = ix.indexrelid
+       JOIN pg_class t ON t.oid = ix.indrelid
+       JOIN pg_namespace ns ON ns.oid = t.relnamespace
+      WHERE ns.nspname = current_schema() AND t.relname = $1`,
     [table],
   );
   return {
@@ -64,21 +81,41 @@ async function readPostgresShape(pool: PgQueryable, table: string): Promise<Live
       primaryKey: row.is_primary === true,
       dataType: String(row.data_type),
     })),
-    indexes: new Set(indexes.map(row => String(row.indexname))),
+    indexes: new Map(
+      indexes.map(row => [
+        String(row.name),
+        {
+          unique: row.is_unique === true,
+          partial: row.is_partial === true,
+          columns: (row.columns as unknown[]).map(String),
+        },
+      ]),
+    ),
   };
 }
 
 async function readLibSQLShape(client: LibSQLExecutable, table: string): Promise<LiveShape> {
   // The table name was checked against IDENTIFIER_RE by the caller, so quoting it is safe.
   const info = await client.execute(`PRAGMA table_info("${table}")`);
-  const indexes = await client.execute(`PRAGMA index_list("${table}")`);
+  const list = await client.execute(`PRAGMA index_list("${table}")`);
+  const indexes = new Map<string, LiveIndex>();
+  for (const row of list.rows) {
+    const name = String(row.name);
+    // Index names come from the catalog; quote them like the table name for the PRAGMA.
+    const info = await client.execute(`PRAGMA index_info("${name.replaceAll('"', '""')}")`);
+    indexes.set(name, {
+      unique: Number(row.unique) === 1,
+      partial: Number(row.partial) === 1,
+      columns: [...info.rows].sort((a, b) => Number(a.seqno) - Number(b.seqno)).map(info => String(info.name)),
+    });
+  }
   return {
     columns: info.rows.map(row => ({
       name: String(row.name),
       notNull: Number(row.notnull) === 1,
       primaryKey: Number(row.pk) > 0,
     })),
-    indexes: new Set(indexes.rows.map(row => String(row.name))),
+    indexes,
   };
 }
 
@@ -101,8 +138,27 @@ function driftOf(schema: CollectionSchema, live: LiveShape): { additions: string
     if (column.name in schema.columns || !IDENTIFIER_RE.test(column.name)) continue;
     if (column.notNull && !column.primaryKey) problems.push(`undeclared column ${column.name} is NOT NULL`);
   }
-  for (const index of [...(schema.uniqueIndexes ?? []), ...(schema.indexes ?? [])]) {
-    if (!live.indexes.has(index.name)) additions.push(`index ${index.name} is missing`);
+  const declared = [
+    ...(schema.uniqueIndexes ?? []).map(index => ({
+      ...index,
+      unique: true,
+      partial: Boolean(index.whereNotNull || index.whereNull),
+    })),
+    ...(schema.indexes ?? []).map(index => ({ ...index, unique: false, partial: false })),
+  ];
+  for (const index of declared) {
+    const existing = live.indexes.get(index.name);
+    if (!existing) {
+      additions.push(`index ${index.name} is missing`);
+      continue;
+    }
+    // Registering never replaces an index of the same name, so a different one would stay.
+    const sameColumns =
+      existing.columns.length === index.columns.length &&
+      existing.columns.every((column, position) => column === index.columns[position]);
+    if (!sameColumns || existing.unique !== index.unique || existing.partial !== index.partial) {
+      problems.push(`index ${index.name} differs from its declaration`);
+    }
   }
   return { additions, problems };
 }
@@ -146,7 +202,9 @@ export async function registerAdditively(storage: FactoryStorage, schema: Collec
   const check = await checkCollection(storage, schema);
   if (check.state !== 'ready' && check.state !== 'additive') return check;
   await storage.ensureCollections([schema]);
-  return { state: 'ready' };
+  if (check.state === 'ready') return check;
+  // A backend that skips DDL (Postgres `disableInit`) registers without adding anything: look again.
+  return checkCollection(storage, schema);
 }
 
 /** A one-line reason a collection cannot be read without changing the store. */

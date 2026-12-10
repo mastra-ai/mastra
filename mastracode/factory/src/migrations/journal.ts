@@ -1,5 +1,6 @@
 import { UniqueViolationError } from '@mastra/core/storage';
 import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
+import { checkCollection, describeCheck } from './catalog.js';
 import type { FactoryMigrationCursor } from './define.js';
 
 /**
@@ -92,6 +93,9 @@ const CONTROL = { migration_id: CONTROL_MIGRATION_ID, scope_key: GLOBAL_SCOPE_KE
  * DDL statement is retried, and the second control-row insert reads the first.
  */
 export async function bootstrapJournal(storage: FactoryStorage): Promise<void> {
+  // Registering an existing journal whose shape drifted would relax or rebuild it; refuse instead.
+  const check = await checkCollection(storage, FACTORY_MIGRATIONS_SCHEMA);
+  if (check.state === 'drift') throw new Error(describeCheck(FACTORY_MIGRATIONS_SCHEMA.name, check));
   for (let attempt = 1; ; attempt++) {
     try {
       await storage.ensureCollections([FACTORY_MIGRATIONS_SCHEMA]);

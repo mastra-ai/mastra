@@ -55,12 +55,19 @@ function nextMessage(child: ChildProcess, type: ChildMessage['type']): Promise<C
       cleanup();
       reject(new Error(`Child exited (${code ?? signal}) before sending ${type}.`));
     };
+    // A spawn failure emits `error` and may never emit `exit`.
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
     const cleanup = () => {
       child.off('message', onMessage);
       child.off('exit', onExit);
+      child.off('error', onError);
     };
     child.on('message', onMessage);
     child.on('exit', onExit);
+    child.on('error', onError);
   });
 }
 

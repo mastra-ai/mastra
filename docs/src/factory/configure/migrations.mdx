@@ -46,7 +46,13 @@ process.exit(exitCode)
 
 The script doesn't import `src/mastra/index.ts`, which prepares the full server. [`factory.migrate()`](/reference/mastra-factory-api#migrate) uses only the configured storage. It doesn't start the server, integrations, background work, or timers.
 
-Add an entry to `package.json` that runs the script with a TypeScript runner, for example `tsx`:
+Install a TypeScript runner such as `tsx` if your project doesn't have one:
+
+```bash npm2yarn
+npm install --save-dev tsx
+```
+
+Add an entry to `package.json` that runs the script:
 
 ```json title="package.json"
 {

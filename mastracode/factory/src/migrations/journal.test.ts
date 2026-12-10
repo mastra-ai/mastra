@@ -75,10 +75,14 @@ describe('migration journal', () => {
     const [a, b] = await twoClients();
     await bootstrapJournal(a);
     await bootstrapJournal(b);
-    const lease = leaseOf(await claimLease(a, { owner: 'runner-a', ttlMs: 60_000 }));
+    const start = Date.now();
+    const lease = leaseOf(await claimLease(a, { owner: 'runner-a', ttlMs: 60_000, now: () => new Date(start) }));
 
-    await renewLease(a, lease, { ttlMs: 120_000 });
-    expect(await claimLease(b, { owner: 'runner-b', ttlMs: 60_000 })).toMatchObject({ claimed: false });
+    // Without the renewal the lease would have expired by the competing claim at +90s.
+    await renewLease(a, lease, { ttlMs: 120_000, now: new Date(start) });
+    expect(
+      await claimLease(b, { owner: 'runner-b', ttlMs: 60_000, now: () => new Date(start + 90_000) }),
+    ).toMatchObject({ claimed: false });
 
     expect(await releaseLease(a, lease)).toBe(true);
     expect(await readLease(a.ops)).toBeUndefined();
@@ -150,10 +154,14 @@ describe('migration journal', () => {
         return result;
       },
     );
-    await new Promise(resolve => setTimeout(resolve, 300));
-    expect(events).toEqual([]);
-
-    release();
+    try {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(events).toEqual([]);
+    } finally {
+      // Settle both operations before the clients close, even when the assertion fails.
+      release();
+      await Promise.allSettled([batch, claim]);
+    }
     await batch;
     const takeover = leaseOf(await claim);
 

@@ -194,6 +194,9 @@ describe('runFactoryMigrateCommand', () => {
       expect(result.code).toBe(1);
       expect(`${result.stdout}\n${result.stderr}`).not.toContain('hunter2');
       expect(`${result.stdout}\n${result.stderr}`).not.toContain('db.internal');
+      if (argv.includes('--json')) {
+        expect(JSON.parse(result.stdout)).toMatchObject({ error: 'could not read <redacted url>' });
+      }
     }
   });
 });
