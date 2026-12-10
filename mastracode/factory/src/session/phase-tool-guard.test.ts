@@ -244,6 +244,32 @@ describe('the phase tool guard', () => {
     await expect(refused.execute()).rejects.toThrow('Not here.');
   });
 
+  it('wraps a frozen tool, and a tool with its own execute getter, keeping them enumerable', async () => {
+    const frozen = Object.freeze({ id: DEPLOY, description: 'Frozen', execute: async () => ({ ok: 'frozen' }) });
+    const getter = {
+      id: DEPLOY,
+      get execute() {
+        return async () => ({ ok: 'getter' });
+      },
+    };
+    for (const [tool, ok] of [
+      [frozen, 'frozen'],
+      [getter, 'getter'],
+    ] as const) {
+      const allowed = guardPhaseTools({ [DEPLOY]: tool } as never, async () => undefined)[DEPLOY] as {
+        execute: () => Promise<unknown>;
+      };
+      await expect(allowed.execute()).resolves.toEqual({ ok });
+      expect({ ...allowed }).toMatchObject({ id: DEPLOY, execute: expect.any(Function) });
+      expect(Object.keys(allowed)).toContain('execute');
+      const refused = guardPhaseTools({ [DEPLOY]: tool } as never, async () => 'Not here.')[DEPLOY] as {
+        execute: () => Promise<unknown>;
+      };
+      await expect(refused.execute()).rejects.toThrow('Not here.');
+      await expect({ ...refused }.execute()).rejects.toThrow('Not here.');
+    }
+  });
+
   it('keeps each tool what it was apart from the check', () => {
     const { tools } = sessionTools();
     const wrapped = guardPhaseTools(tools, async () => undefined);
