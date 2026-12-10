@@ -1456,6 +1456,41 @@ describe('LambdaMicrovmSandbox configuration', () => {
     await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
   });
 
+  it('runs unmount() between volume applies, so none mounts a volume at its path while it unmounts', async () => {
+    let listed = 0;
+    let list: { fileSystemId: string; mountPath: string }[] = [];
+    const sandbox = make({ volumes: async () => (listed++, list) });
+    await sandbox._start();
+    // The unmount has passed its checks; its first command is held on the way to the VM.
+    const fetch = Endpoint.prototype.fetch;
+    let release!: () => void;
+    const held = new Promise<void>(r => (release = r));
+    let reached!: () => void;
+    const atCommand = new Promise<void>(r => (reached = r));
+    vi.spyOn(Endpoint.prototype, 'fetch').mockImplementation(async function (this: Endpoint, p: string, o?: never) {
+      if (p === '/v1/processes') {
+        reached();
+        await held;
+      }
+      return fetch.call(this, p, o);
+    } as never);
+    try {
+      const unmounting = sandbox.unmount('/data');
+      await atCommand;
+      list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
+      const before = listed;
+      const refresh = sandbox.refreshVolumes().catch(() => {});
+      await new Promise(r => setTimeout(r, 100));
+      expect(listed).toBe(before); // the refresh waits for the unmount
+      release();
+      await unmounting;
+      await refresh;
+    } finally {
+      release();
+      vi.restoreAllMocks();
+    }
+  });
+
   it('refuses auto-resume with volumes or workspace mounts, whose checks after a resume AWS would skip', async () => {
     const idlePolicy = { autoResumeEnabled: true };
     expect(() => make({ idlePolicy, volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }] })).toThrow(
