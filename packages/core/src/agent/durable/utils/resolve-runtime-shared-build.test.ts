@@ -13,16 +13,14 @@ import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
-import { AISDKV5LanguageModel } from '../../../llm/model/aisdk/v5/model';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { wrapMastra } from '../../../observability';
 import type { Processor } from '../../../processors';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
-import { createTool, webSearchTool } from '../../../tools';
+import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
-import type { ToolsInput } from '../../types';
 import { ensureRemoteAbortListener } from '../abort-transport';
 import { createDurableAgent } from '../create-durable-agent';
 import { DURABLE_CONTEXT_SEGMENT_KEY, getRunRegistryEntry, globalRunRegistry } from '../run-registry';
@@ -36,19 +34,11 @@ import {
 
 const AGENT_ID = 'shared-build-agent';
 
-interface ProcessConfig {
-  /** The model the agent's `model` function returns on its `call`-th resolution. */
-  modelFor?: (call: number) => LanguageModelV2;
-  /** What the agent's `tools` callback returns instead of the `lookup` tool. */
-  tools?: ToolsInput;
-  outputProcessors?: Processor[];
-}
-
 /**
  * One process's copy of the agent. Its `tools` callback counts builds and can be held open or made to
- * fail; its model lookup can be made to fail once. The tool records each call it runs.
+ * fail. The tool records each call it runs.
  */
-function createProcess(storage: InMemoryStore, memory: MockMemory, config: ProcessConfig = {}) {
+function createProcess(storage: InMemoryStore, memory: MockMemory) {
   const calls = { tools: 0, workspace: 0, memory: 0, model: 0 };
   const buildContexts: RequestContext[] = [];
   const toolRuns: Array<{ q: string; toolCallId?: string; aborted?: boolean }> = [];
@@ -56,7 +46,6 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
   let buildEntered: () => void = () => {};
   let failNextBuild = false;
   let nextBuildFailure: unknown;
-  let modelFailuresLeft = 0;
   const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
   const model = new MockLanguageModelV2();
   const agent = new Agent({
@@ -65,11 +54,7 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
     instructions: 'You are a helpful assistant.',
     model: () => {
       calls.model++;
-      if (modelFailuresLeft > 0) {
-        modelFailuresLeft--;
-        throw new Error('model store unreachable');
-      }
-      return config.modelFor?.(calls.model) ?? (model as LanguageModelV2);
+      return model as LanguageModelV2;
     },
     memory: () => {
       calls.memory++;
@@ -88,7 +73,6 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
         failNextBuild = false;
         throw nextBuildFailure;
       }
-      if (config.tools) return config.tools;
       return {
         lookup: createTool({
           id: 'lookup',
@@ -104,7 +88,6 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
       };
     },
     inputProcessors: () => [marker],
-    ...(config.outputProcessors ? { outputProcessors: config.outputProcessors } : {}),
   });
   const durableAgent = createDurableAgent({ agent });
   const mastra = new Mastra({ logger: false, agents: { [AGENT_ID]: durableAgent as unknown as Agent }, storage });
@@ -129,16 +112,10 @@ function createProcess(storage: InMemoryStore, memory: MockMemory, config: Proce
       failNextBuild = true;
       nextBuildFailure = reason.length > 0 ? reason[0] : new Error('tool store unreachable');
     },
-    failNextModel() {
-      modelFailuresLeft = 1;
-    },
-    failModel(times: number) {
-      modelFailuresLeft = times;
-    },
   };
 }
 
-async function prepareRun(workerConfig: ProcessConfig = {}) {
+async function prepareRun() {
   const storage = new InMemoryStore();
   const memory = new MockMemory();
   const starter = createProcess(storage, memory);
@@ -147,7 +124,7 @@ async function prepareRun(workerConfig: ProcessConfig = {}) {
     memory: { thread: 'thread-1', resource: 'resource-1' },
   });
   const newWorker = () => {
-    const worker = createProcess(storage, memory, workerConfig);
+    const worker = createProcess(storage, memory);
     // Registering the agent resolves some of these once; not part of the run.
     Object.assign(worker.calls, { tools: 0, workspace: 0, memory: 0, model: 0 });
     return worker;
@@ -651,8 +628,7 @@ describe('tool steps of a later segment on a process that already holds the run'
 
     expect(run.worker.calls.tools).toBe(2);
     for (const tools of rebuilt) expect(tools.lookup).toBe(rebuilt[0]!.lookup);
-    // The segment's tools replaced the tool step's, so no model step completes from them.
-    expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild).toBeUndefined();
+    expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsSegment).toBe('segment-2');
   });
 });
 
@@ -674,6 +650,24 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
     });
   }
 
+  // The model step resolves everything again, as on the base: a dynamic `tools` or `workspace` function
+  // can answer differently once a tool changed what it reads. Its tools replace the tool step's, together
+  // with the context they write to (the delegation bail flag) and their segment.
+  it('rebuilds in full and installs its tools with their context and segment', async () => {
+    const run = await prepareRun();
+    await toolStepRebuild(run);
+
+    const runtime = await modelStep(run);
+
+    expect(run.worker.calls.tools).toBe(2);
+    expect(runtime.tools.lookup!.description).toBe('build 2');
+    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
+    expect(entry.tools.lookup).toBe(runtime.tools.lookup);
+    expect(entry.toolsRequestContext).toBe(run.worker.buildContexts[1]);
+    expect(entry.toolsSegment).toBe('segment-1');
+    expect(processorIds(runtime.inputProcessors)).toContain('processor:marker');
+  });
+
   // A tool step seeds a placeholder to hear aborts before it waits for the build, which then fills it. The
   // model step must read that entry as one the build created: it has tools but no model yet.
   it('reports the entry a tool step filled as lacking a model, not as a placeholder', async () => {
@@ -685,281 +679,7 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
 
     await modelStep(run, 'segment-1', trace);
 
-    expect(run.worker.calls.tools).toBe(1);
-    expect(opened).toEqual([
-      expect.objectContaining({
-        attributes: expect.objectContaining({ reason: 'no-model', completesToolStepBuild: true }),
-      }),
-    ]);
-  });
-
-  it('reuses their tools, memory and workspace and resolves only the model', async () => {
-    const run = await prepareRun();
-    globalRunRegistry.set(run.runId, { isPlaceholder: true, tools: {} } as any, run.worker.mastra);
-    const rebuilt = await toolStepRebuild(run);
-    const resolvesBefore = { ...run.worker.calls };
-
-    const runtime = await modelStep(run);
-
-    // Only the model is resolved again (the model list resolves it too).
-    expect(run.worker.calls).toMatchObject({ tools: 1, workspace: 1, memory: 1 });
-    expect(run.worker.calls.model).toBeGreaterThan(resolvesBefore.model);
-    expect(runtime.tools.lookup).toBe(rebuilt!.tools.lookup);
-    expect(runtime.memory).toBe(rebuilt!.memory);
-    // One queue for the run on this process: the one the tool steps built, which later steps read too.
-    expect(runtime.saveQueueManager).toBeDefined();
-    expect(runtime.saveQueueManager).toBe(rebuilt!.saveQueueManager);
-    expect(runtime.saveQueueManager).toBe(getRunRegistryEntry(run.runId, run.worker.mastra)!.saveQueueManager);
-    expect(runtime.workspace).toBe(rebuilt!.workspace);
-    expect(processorIds(runtime.inputProcessors)).toContain('processor:marker');
-    expect((runtime.model as { __metadataOnly?: boolean }).__metadataOnly).toBeUndefined();
-    expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.isPlaceholder).toBe(false);
-  });
-
-  // Tool steps that leave output processing to the caller rebuild no processors. The model step must
-  // still run its input processors (skills, workspace instructions), so it lists them itself.
-  it('lists the processors itself when the tool steps rebuilt none', async () => {
-    const run = await prepareRun();
-    await toolStepRebuild(run, { rehydrateProcessors: false });
-    expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.inputProcessors).toBeUndefined();
-
-    const runtime = await modelStep(run);
-
-    expect(run.worker.calls.tools).toBe(1);
-    expect(processorIds(runtime.inputProcessors)).toContain('processor:marker');
-  });
-
-  // A transient model failure sends the model step to the full rebuild, which replaces the tools. Their
-  // closures write the delegation bail flag to the context they were built on; the next tool step reads
-  // the flag from `toolsRequestContext`, so it must be that context, not the tool step's.
-  it('records the context of the tools a full rebuild replaced them with, after completing failed', async () => {
-    const run = await prepareRun();
-    globalRunRegistry.set(run.runId, { isPlaceholder: true, tools: {} } as any, run.worker.mastra);
-    await toolStepRebuild(run);
-    run.worker.failNextModel();
-
-    const runtime = await modelStep(run);
-
     expect(run.worker.calls.tools).toBe(2);
-    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
-    expect(runtime.tools.lookup!.description).toBe('build 2');
-    expect(entry.tools.lookup).toBe(runtime.tools.lookup);
-    expect(entry.toolsRequestContext).toBe(run.worker.buildContexts[1]);
-    expect(entry.toolsBuild).toBeUndefined();
-  });
-
-  // Only tools a tool step built are completed from. A later segment's rebuild replaced them here.
-  it('rebuilds in full when the tools of the tool step were since replaced', async () => {
-    const run = await prepareRun();
-    await toolStepRebuild(run, { segment: 'segment-1' });
-    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
-    await rebuildToolsForSegment(run.worker.mastra, entry, {
-      runId: run.runId,
-      agentId: AGENT_ID,
-      state: run.workflowInput.state,
-      options: run.workflowInput.options,
-      requestContext: new RequestContext(Object.entries(snapshotOf(run))),
-      stepSegment: 'segment-1',
-    });
-
-    await modelStep(run);
-
-    expect(run.worker.calls.tools).toBe(3);
-  });
-
-  // The built-in web search becomes the tool of the model's provider when the tools are built. An agent
-  // whose `model` function answers differently for the tool step and the model step must not run the
-  // model step's model with tools built for the other one.
-  describe('with a model the tools were built for', () => {
-    const openai = () => new MockLanguageModelV2({ provider: 'openai', modelId: 'gpt-4o' }) as LanguageModelV2;
-    const anthropic = () =>
-      new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-sonnet-4-5' }) as LanguageModelV2;
-    const webSearchIdOf = (tools: Record<string, unknown>) => (tools.search as { id?: string } | undefined)?.id;
-
-    it('rebuilds the tools in full when the model step resolves another model', async () => {
-      const run = await prepareRun({
-        modelFor: call => (call === 1 ? openai() : anthropic()),
-        tools: { search: webSearchTool },
-      });
-      const rebuilt = await toolStepRebuild(run);
-      expect(webSearchIdOf(rebuilt!.tools)).toBe('openai.web_search');
-
-      const runtime = await modelStep(run);
-
-      expect(run.worker.calls.tools).toBe(2);
-      expect(webSearchIdOf(runtime.tools)).toBe('anthropic.web_search_20250305');
-    });
-
-    // Same provider and id, once through the Mastra gateway and once direct: the gateway runs its own web
-    // search, so the tool step's search tool is the gateway's and would not suit the direct model.
-    it('rebuilds the tools in full when the model step resolves the same model outside the gateway', async () => {
-      const sameModel = { provider: 'openrouter', modelId: 'openai/gpt-4o' };
-      const throughGateway = () =>
-        Object.assign(new MockLanguageModelV2(sameModel), { gatewayId: 'mastra' }) as LanguageModelV2;
-      const direct = () => new MockLanguageModelV2(sameModel) as LanguageModelV2;
-      const run = await prepareRun({
-        modelFor: call => (call === 1 ? throughGateway() : direct()),
-        tools: { search: webSearchTool },
-      });
-      const rebuilt = await toolStepRebuild(run);
-      expect(webSearchIdOf(rebuilt!.tools)).toBe('openrouter.web_search');
-
-      // The direct model has no web search of its own, so the full rebuild then fails; what matters is
-      // that it ran.
-      const { trace, ended } = recordingTrace();
-      await modelStep(run, 'segment-1', trace).catch(() => undefined);
-
-      expect(ended[0]!.metadata).toMatchObject({ toolsBuiltForAnotherModel: true });
-      expect(run.worker.calls.tools).toBe(2);
-      // Only what the tool sources read is kept, not the model instance.
-      expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild?.model).toEqual({
-        provider: 'openrouter',
-        modelId: 'openai/gpt-4o',
-        id: undefined,
-        gatewayId: 'mastra',
-        mastraGateway: false,
-        supportsStructuredOutputs: false,
-      });
-    });
-
-    // Each field a tool source reads from the model, alone: two models that differ only there get different
-    // tools from some source, so the model step must not take the tool step's. `none` is the control.
-    it.each([
-      { field: 'none', differ: {} },
-      { field: 'provider', differ: { provider: 'anthropic' } },
-      { field: 'modelId', differ: { modelId: 'gpt-4o-mini' } },
-      { field: 'id', differ: { id: 'openai/gpt-4o' } },
-      { field: 'gatewayId', differ: { gatewayId: 'mastra' } },
-      { field: 'mastraGateway', differ: { [Symbol.for('mastra.gateway.chatModel')]: true } },
-      { field: 'supportsStructuredOutputs', differ: { supportsStructuredOutputs: true } },
-    ])('compares $field before taking the tool step’s tools', async ({ field, differ }) => {
-      // Already wrapped, so the agent hands tool sources this instance with the field as set here.
-      const wrapped = (fields: object) => {
-        const model = new AISDKV5LanguageModel(openai());
-        for (const key of Reflect.ownKeys(fields)) {
-          Object.defineProperty(model, key, { value: (fields as Record<PropertyKey, unknown>)[key] });
-        }
-        return model as unknown as LanguageModelV2;
-      };
-      const run = await prepareRun({
-        modelFor: call => (call === 1 ? wrapped({}) : wrapped(differ)),
-        tools: { search: webSearchTool },
-      });
-      await toolStepRebuild(run);
-
-      const { trace, ended } = recordingTrace();
-      await modelStep(run, 'segment-1', trace).catch(() => undefined);
-
-      const refused = field !== 'none';
-      expect(run.worker.calls.tools).toBe(refused ? 2 : 1);
-      expect(Boolean(ended[0]!.metadata?.toolsBuiltForAnotherModel)).toBe(refused);
-    });
-
-    // The full rebuild that replaces rejected tools can fail too. Recovered, the step goes on without the
-    // agent's tools, as it would with no tool step before it; never with the tools built for the gateway.
-    // An agent with output processors recovers too here: the tool step installed them and their states, so
-    // the step keeps them (the kept-processors rule) and still gets no tools.
-    it.each([
-      { processors: 'no output processors', outputProcessors: undefined },
-      {
-        processors: 'output processors the tool step installed',
-        outputProcessors: [{ id: 'redact', processOutputResult: async ({ messages }) => messages }],
-      },
-    ] as Array<{ processors: string; outputProcessors?: Processor[] }>)(
-      'does not hand the rejected tools to a step whose full rebuild failed ($processors)',
-      async ({ outputProcessors }) => {
-        const sameModel = { provider: 'openrouter', modelId: 'openai/gpt-4o' };
-        const throughGateway = () =>
-          Object.assign(new MockLanguageModelV2(sameModel), { gatewayId: 'mastra' }) as LanguageModelV2;
-        const run = await prepareRun({
-          modelFor: call => (call === 1 ? throughGateway() : (new MockLanguageModelV2(sameModel) as LanguageModelV2)),
-          tools: { search: webSearchTool },
-          outputProcessors,
-        });
-        await toolStepRebuild(run);
-
-        const step = modelStep(run);
-
-        const runtime = await step;
-
-        expect(run.worker.calls.tools).toBe(2);
-        expect(runtime.tools).toEqual({});
-        if (outputProcessors) expect(runtime.outputProcessors?.length).toBeGreaterThan(0);
-      },
-    );
-
-    // A function that returns a new instance of the same model on each call.
-    it('completes the build when the model step resolves the same model', async () => {
-      const run = await prepareRun({ modelFor: openai, tools: { search: webSearchTool } });
-      const rebuilt = await toolStepRebuild(run);
-
-      const runtime = await modelStep(run);
-
-      expect(run.worker.calls.tools).toBe(1);
-      expect(runtime.tools.search).toBe(rebuilt!.tools.search);
-    });
-
-    it('completes the build whatever the model step resolves when no tool asked for a model', async () => {
-      const run = await prepareRun({ modelFor: call => (call === 1 ? openai() : anthropic()), tools: {} });
-      await toolStepRebuild(run);
-      expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild?.model).toBeUndefined();
-
-      await modelStep(run);
-
-      expect(run.worker.calls.tools).toBe(1);
-    });
-  });
-
-  // The model step's own grant is the one the run's tool results left, which can be narrower.
-  it.each([
-    { builtFor: 'another segment', toolStep: { segment: 'segment-0' } },
-    { builtFor: 'a wider scope grant', toolStep: { scopes: ['billing:read'] } },
-    { builtFor: 'a step that restored no snapshot', toolStep: { restoresSnapshot: false } },
-  ])('rebuilds in full when the tools were built for $builtFor', async ({ toolStep }) => {
-    const run = await prepareRun();
-    await toolStepRebuild(run, toolStep);
-    // A build on the step's own context records that it is one, so no model step completes from it.
-    if ('restoresSnapshot' in toolStep) {
-      expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild?.restoredSnapshot).toBe(false);
-    }
-
-    await modelStep(run);
-
-    expect(run.worker.calls.tools).toBe(2);
-  });
-
-  // Refused tools were built for another caller (user, token, `controller` entry), another grant or without
-  // the run's request context. When the full rebuild that replaces them fails and the step recovers, it goes
-  // on without tools, never with them.
-  it.each([
-    { builtFor: 'another segment', toolStep: { segment: 'segment-0' } },
-    { builtFor: 'a wider scope grant', toolStep: { scopes: ['billing:read'] } },
-    { builtFor: 'a step that restored no snapshot', toolStep: { restoresSnapshot: false } },
-  ])(
-    'starts from no tools when its full rebuild fails after refusing tools built for $builtFor',
-    async ({ toolStep }) => {
-      const run = await prepareRun();
-      const rebuilt = await toolStepRebuild(run, toolStep);
-      expect(rebuilt!.tools.lookup).toBeDefined();
-      run.worker.failNextBuild();
-
-      const runtime = await modelStep(run);
-
-      expect(run.worker.calls.tools).toBe(2);
-      expect(runtime.tools).toEqual({});
-    },
-  );
-
-  // Not a refusal: the tools are for this step, and only resolving the model failed, twice. The step goes
-  // on with them, as it does with any entry it starts from.
-  it('keeps the tools of the tool step when completing failed and its full rebuild failed too', async () => {
-    const run = await prepareRun();
-    const rebuilt = await toolStepRebuild(run);
-    run.worker.failModel(2);
-
-    const runtime = await modelStep(run);
-
-    expect(run.worker.calls.tools).toBe(1);
-    expect(runtime.tools.lookup).toBe(rebuilt!.tools.lookup);
+    expect(opened).toEqual([expect.objectContaining({ attributes: expect.objectContaining({ reason: 'no-model' }) })]);
   });
 });

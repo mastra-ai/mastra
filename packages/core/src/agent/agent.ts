@@ -1079,15 +1079,6 @@ function withDefinedToolHooks<T extends { hooks?: ToolHooks | null }>(options: T
   return { ...options, hooks: definedToolHooks(options.hooks) };
 }
 
-/** The model tool assembly resolved, after `report` saw it. Without `report`, the promise as given. */
-function reportResolvedModel<T>(resolving: Promise<T>, report: ((model: T) => void) | undefined): Promise<T> {
-  if (!report) return resolving;
-  return resolving.then(model => {
-    report(model);
-    return model;
-  });
-}
-
 /** Tool sources slower than this are named on the `agent:prepare-tools` span. */
 const SLOW_TOOL_SOURCE_MS = 100;
 
@@ -6295,6 +6286,7 @@ export class Agent<
     outputWriter,
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
+    model: activeModel,
     getModel,
     getMemory,
     ...rest
@@ -6307,6 +6299,7 @@ export class Agent<
     outputWriter?: OutputWriter;
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
+    model?: MastraLanguageModel | MastraLegacyLanguageModel;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
     getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
@@ -6321,7 +6314,7 @@ export class Agent<
     const memory = await getMemory();
 
     const assignedToolEntries = Object.entries(assignedTools || {});
-    const model = assignedToolEntries.length > 0 ? await getModel() : undefined;
+    const model = activeModel ?? (assignedToolEntries.length > 0 ? await getModel() : undefined);
 
     const assignedCoreToolEntries = await Promise.all(
       assignedToolEntries.map(async ([k, tool]) => {
@@ -6468,6 +6461,7 @@ export class Agent<
     clientTools,
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
+    model: activeModel,
     getModel,
     getMemory,
     ...rest
@@ -6480,6 +6474,7 @@ export class Agent<
     clientTools?: ToolsInput;
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
+    model?: MastraLanguageModel | MastraLegacyLanguageModel;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
     getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
@@ -6491,7 +6486,7 @@ export class Agent<
     if (clientToolsForInput.length > 0) {
       this.logger.debug('Adding client tools', { agent: this.name, tools: Object.keys(clientTools || {}), runId });
       for (const [toolName, tool] of clientToolsForInput) {
-        const model = await getModel();
+        const model = activeModel ?? (await getModel());
         let toolToConvert: ToolToConvert;
         if (isWebSearchTool(tool)) {
           toolToConvert = resolveWebSearchProviderTool(model);
@@ -8174,11 +8169,6 @@ export class Agent<
      * tools do not keep it as their fallback context, so a span that ends before they run can be used.
      */
     prepareSpanParent?: AnySpan;
-    /**
-     * @internal Called with the model tool assembly resolved, when a tool source asked for one (some tools
-     * are built for their model's provider). Not called when no source did.
-     */
-    onModelResolved?: (model: MastraLanguageModel | MastraLegacyLanguageModel) => void;
   }): Promise<Record<string, CoreTool>> {
     const requestContext = options.requestContext ?? new RequestContext();
     const defaultOptions = options.resolvedDefaultOptions ?? (await this.getDefaultOptions({ requestContext }));
@@ -8222,7 +8212,6 @@ export class Agent<
       resolvedRuntime: options.resolvedRuntime,
       tracingContext: options.tracingContext,
       prepareSpanParent: options.prepareSpanParent,
-      onModelResolved: options.onModelResolved,
     });
   }
 
@@ -8250,7 +8239,6 @@ export class Agent<
     runMessages,
     resolvedRuntime,
     prepareSpanParent,
-    onModelResolved,
     ...rest
   }: {
     toolsets?: ToolsetsInput;
@@ -8275,7 +8263,6 @@ export class Agent<
     runMessages?: MastraDBMessage[];
     resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
     prepareSpanParent?: AnySpan;
-    onModelResolved?: (model: MastraLanguageModel | MastraLegacyLanguageModel) => void;
   } & Partial<ObservabilityContext>): Promise<Record<string, CoreTool>> {
     const observabilityContext = resolveObservabilityContext(rest);
     let mastraProxy = undefined;
@@ -8290,11 +8277,7 @@ export class Agent<
     // resolver per tool. Sources without tools never resolve it, and a per-call `model`
     // override (e.g. generate({ model })) wins over the configured model for all sources.
     let modelSnapshot: Promise<MastraLanguageModel | MastraLegacyLanguageModel> | undefined;
-    const getResolvedModel = () =>
-      (modelSnapshot ??= reportResolvedModel(
-        Promise.resolve(model ?? this.getModel({ requestContext })),
-        onModelResolved,
-      ));
+    const getResolvedModel = () => (modelSnapshot ??= Promise.resolve(model ?? this.getModel({ requestContext })));
     // Workspace and memory are each settled once, at first use, where the sources resolved them
     // before. That first use takes the instance the caller handed down only if the context still
     // holds the entries it had when this assembly started; otherwise (a `tools` callback set a route)
@@ -8357,6 +8340,7 @@ export class Agent<
           outputWriter,
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
+          model,
           getModel: getResolvedModel,
           getMemory: getAssemblyMemory,
         }),
@@ -8406,6 +8390,7 @@ export class Agent<
           clientTools: clientTools!,
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
+          model,
           getModel: getResolvedModel,
           getMemory: getAssemblyMemory,
         }),
@@ -16468,7 +16453,6 @@ export class Agent<
       // cannot change the paused step's tool map for the next caller.
       for (const [reg, tools] of rebuiltTools) {
         reg.tools = tools;
-        reg.toolsBuild = undefined;
         // Later steps start from this caller's build alone; processors run again on each step.
         reg.baseTools = requestTools;
         reg.requestTools = requestTools;

@@ -2176,7 +2176,6 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         existingRegistryEntry.requestTools = callerTools;
         existingRegistryEntry.toolsSegment = undefined;
         existingRegistryEntry.toolsRequestContext = undefined;
-        existingRegistryEntry.toolsBuild = undefined;
       }
 
       // Track cleanup state for the resumed segment so terminal events

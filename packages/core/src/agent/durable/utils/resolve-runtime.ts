@@ -2,7 +2,6 @@ import type { ToolSet } from '@internal/ai-sdk-v5';
 import type { AgentControllerRequestContext } from '../../../agent-controller/types';
 import { isRestoredWorkerControllerContext } from '../../../agent-controller/worker-run-binding';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
-import { isMastraGatewayChatModel } from '../../../llm/model/mastra-gateway-provider-tools';
 import { resolveModelConfig } from '../../../llm/model/resolve-model';
 import type { MastraLanguageModel } from '../../../llm/model/shared.types';
 import type { IMastraLogger } from '../../../logger';
@@ -51,7 +50,6 @@ import type {
   SerializableToolMetadata,
   DurableAgenticWorkflowInput,
   RegistryModelListEntry,
-  ToolsModelFields,
 } from '../types';
 import { leavesOutputProcessorsToCaller } from './call-output-processors';
 import { createRunMessageList } from './run-message-list';
@@ -423,7 +421,6 @@ async function buildToolsForSegment(
   // The rebuilt tools close over this context and write to it (e.g. the delegation bail flag). The
   // label goes with them, so a later segment's step rebuilds even when no step waits for this one.
   entry.toolsRequestContext = requestContext;
-  entry.toolsBuild = undefined;
   if (stepSegment !== undefined) entry.toolsSegment = stepSegment;
   return entry.baseTools;
 }
@@ -688,27 +685,7 @@ async function assertNoOutputProcessorsLost(
   if (outputProcessors?.length) throw new DurableProcessorRebuildError(agentId, cause);
 }
 
-/** The agent's model list as the registry holds it, or `undefined` when the agent has none. */
-function toRegistryModelList(rawModelList: unknown): RegistryModelListEntry[] | undefined {
-  if (!Array.isArray(rawModelList)) return undefined;
-  return rawModelList.map((entry: any) => ({
-    id: entry.id,
-    model: entry.model,
-    maxRetries: entry.maxRetries ?? 0,
-    enabled: entry.enabled ?? true,
-    headers: entry.headers,
-  }));
-}
-
 type RebuildRunToolsOptions = Parameters<typeof rebuildRunToolsFromMastra>[0];
-
-/** The segment and scope grant a tool rebuild bakes into its tools. */
-function toolsBuildOf(options: RebuildRunToolsOptions): { segment?: string; scopes: string[] } {
-  return {
-    segment: getStepSegment(options.runId, options.requestContext),
-    scopes: readDurableRunScopeGrant(options.state?.scopeGrant),
-  };
-}
 
 /**
  * What decides a tool rebuild's result besides the run: its segment and grant, whether it restores the
@@ -718,193 +695,13 @@ function toolsBuildOf(options: RebuildRunToolsOptions): { segment?: string; scop
  */
 function toolsBuildKey(options: RebuildRunToolsOptions): string {
   return JSON.stringify([
-    toolsBuildOf(options),
+    {
+      segment: getStepSegment(options.runId, options.requestContext),
+      scopes: readDurableRunScopeGrant(options.state?.scopeGrant),
+    },
     options.requestContextEntries !== undefined,
     Boolean(options.rehydrateProcessors),
   ]);
-}
-
-/**
- * The `toolsBuild` a rebuild records with the tools it installs. A rebuild that did not restore the run's
- * snapshot (the mapping step's) ran on the step's own context, which holds none of the grant's scopes, so
- * a model step restoring the snapshot never takes its tools; it is recorded so the model step knows they
- * are not for it.
- */
-function recordedToolsBuild(
-  options: RebuildRunToolsOptions,
-  toolsModel: ToolsModelFields | undefined,
-): RunRegistryEntry['toolsBuild'] {
-  return {
-    ...toolsBuildOf(options),
-    restoredSnapshot: options.requestContextEntries !== undefined,
-    ...(toolsModel ? { model: toolsModel } : {}),
-  };
-}
-
-/**
- * The fields of `model` that tool sources read while they build tools. These must cover every such read,
- * or two models that get different tools would compare equal:
- * - the built-in web search picks its provider tool from `provider`, `modelId` or `id`, `gatewayId` and the
- *   Mastra gateway mark (`tools/builtin/web-search.ts`);
- * - the tool builder's schema layers read `provider`, `modelId` and `supportsStructuredOutputs`
- *   (`tools/tool-builder/builder.ts`, `build`).
- * Other reads of the model (`specificationVersion`) only label logs. Only these values are kept, not the
- * model, which may carry a tenant's credentials.
- */
-function toolsModelFields(model: object): ToolsModelFields {
-  const read = model as Record<string, unknown>;
-  return {
-    provider: read.provider,
-    modelId: read.modelId,
-    id: read.id,
-    gatewayId: read.gatewayId,
-    mastraGateway: isMastraGatewayChatModel(model),
-    supportsStructuredOutputs: 'supportsStructuredOutputs' in read ? (read.supportsStructuredOutputs ?? false) : false,
-  };
-}
-
-/**
- * Whether tools a tool step built fit the model this model step resolved. Tool sources build some tools for
- * the model they are given (the built-in web search becomes its provider's tool), so tools built for
- * another model must be built again for this one. Tools whose build asked for no model fit any.
- * Otherwise every field the sources read must be equal: a dynamic `model` function can return a new
- * instance of one model on each call, which gets the same tools. A model that does not say its provider
- * and id never fits.
- */
-function toolsFitModel(toolsModel: ToolsModelFields | undefined, model: object): boolean {
-  if (!toolsModel) return true;
-  if (typeof toolsModel.provider !== 'string' || typeof toolsModel.modelId !== 'string') return false;
-  const current = toolsModelFields(model);
-  return (Object.keys(toolsModel) as Array<keyof ToolsModelFields>).every(
-    field => toolsModel[field] === current[field],
-  );
-}
-
-/**
- * Whether a tool step's tools were built for the caller and scopes this model step restores: the same
- * segment and grant, from the run's request-context snapshot.
- */
-function toolStepBuildIsFor(
-  build: NonNullable<RunRegistryEntry['toolsBuild']>,
-  options: ResolveRuntimeOptions,
-): boolean {
-  const scopes = readDurableRunScopeGrant(options.input.state?.scopeGrant);
-  return (
-    build.restoredSnapshot &&
-    options.input.requestContextEntries !== undefined &&
-    build.segment === options.stepSegment &&
-    build.scopes.length === scopes.length &&
-    build.scopes.every((scope, index) => scope === scopes[index])
-  );
-}
-
-/**
- * What a model step made of an entry whose tools a tool step's cold rebuild installed. On anything but
- * `completed` it rebuilds in full; the outcome decides what it starts from if that rebuild fails and the
- * step recovers:
- * - `refused`: the tools are not for this step (another segment, another scope grant, built without the
- *   run's request context, or for another model). It starts from no tools.
- * - `failed`: the tools are for this step's caller and grant, but resolving the rest failed (the model or a
- *   processor list lookup threw). It starts from those tools, as from any entry. When the model lookup
- *   threw, whether they fit the model is unknown; they are kept, since nothing showed they do not.
- * - `no-tool-step-build`: the entry's tools did not come from a tool step. It starts from them, as from any
- *   entry.
- */
-type ToolStepBuildCompletion = 'completed' | 'refused' | 'failed' | 'no-tool-step-build';
-
-/** Whether the entry holds every processor list a model step runs with. */
-function holdsProcessorPipeline(entry: RunRegistryEntry, skipOutputProcessors: boolean): boolean {
-  return (
-    entry.inputProcessors !== undefined &&
-    entry.llmRequestInputProcessors !== undefined &&
-    entry.processorStates !== undefined &&
-    (skipOutputProcessors || entry.outputProcessors !== undefined)
-  );
-}
-
-/**
- * Completes an entry a tool step's cold rebuild filled, so a model step that follows on this process does
- * not build the tools again. That rebuild left the tools, memory, workspace and save queue, but no model,
- * and no processors when the tool steps left output processing to the caller. Only those are resolved.
- *
- * @returns `completed` when the entry is now complete. Otherwise the caller rebuilds in full, under the
- * failure rules of a full rebuild; see {@link ToolStepBuildCompletion} for what it starts from.
- */
-async function completeEntryFromToolStepBuild(
-  mastra: Mastra | undefined,
-  entry: RunRegistryEntry | undefined,
-  options: ResolveRuntimeOptions,
-): Promise<ToolStepBuildCompletion> {
-  if (!mastra || !entry?.toolsBuild) return 'no-tool-step-build';
-  if (!toolStepBuildIsFor(entry.toolsBuild, options)) return 'refused';
-  const { runId, agentId, input, logger } = options;
-  const restore = await openRestoreSpan(options.restoreTrace, runId, {
-    reason: coldReason(entry),
-    completesToolStepBuild: true,
-  });
-  let closeScope: (() => void) | undefined;
-  let toolsBuiltForAnotherModel = false;
-  try {
-    const agent = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, input.agentVersionId));
-    const requestContext = restoreRequestContext(
-      input.requestContextEntries,
-      options.requestContext,
-      undefined,
-      input.state?.scopeGrant,
-    );
-    closeScope = agent.__openPreparationScope?.(requestContext);
-    // The entry already holds the toolsets' tools. They are restored again for what the controller's tools
-    // callback writes to the context (a route), which the snapshot cannot carry and which the model, model
-    // list and processors resolve on, as in a full rebuild.
-    await restore.phase('toolsets', () =>
-      restoreWorkerToolsets(mastra, requestContext, input.options?.toolsetToolNames),
-    );
-    // Evaluated for what a `defaultOptions` function writes to the run's context, as in a full rebuild; the
-    // options themselves only feed tool assembly, which completion does not run.
-    await restore.phase('defaultOptions', () => resolveDefaultOptions(agent, requestContext, input.state));
-    const model: MastraLanguageModel | undefined = await restore.phase('model', () =>
-      (agent as any).getModel?.({ requestContext }),
-    );
-    if (!model) throw new Error(`Agent "${agentId}" resolved no model`);
-    // The full rebuild then builds the tools for this model.
-    if (!toolsFitModel(entry.toolsBuild?.model, model)) {
-      toolsBuiltForAnotherModel = true;
-      return 'refused';
-    }
-    const rawModelList = await restore.phase('modelList', () => (agent as any).getModelList?.(requestContext));
-
-    const skipOutputProcessors = leavesOutputProcessorsToCaller(input.options, entry, options.requestContext, runId);
-    let processors: Partial<Awaited<ReturnType<typeof rebuildProcessorPipeline>>> = {};
-    if (!holdsProcessorPipeline(entry, skipOutputProcessors)) {
-      processors = await rebuildProcessorPipeline({
-        agent,
-        agentId,
-        requestContext,
-        emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
-        processorStates: entry.processorStates,
-        skipOutputProcessors,
-        logger,
-        phase: restore.phase,
-      });
-    }
-
-    Object.assign(entry, processors, {
-      model,
-      modelList: toRegistryModelList(rawModelList) ?? entry.modelList,
-      isPlaceholder: false,
-    });
-    return 'completed';
-  } catch (error) {
-    restore.fail(error);
-    restore.swallow();
-    logger?.debug?.(
-      `[DurableAgent:${agentId}] Completing the tool step's rebuild failed, rebuilding in full: ${error}`,
-    );
-    return 'failed';
-  } finally {
-    closeScope?.();
-    restore.end(toolsBuiltForAnotherModel ? { toolsBuiltForAnotherModel } : {});
-  }
 }
 
 /**
@@ -928,9 +725,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // see the updated state.  Creating a new instance each iteration would
   // orphan those references (their newResponseMessages Set would point at
   // stale objects).
-  const globalEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-  const messageList = globalEntry?.messageList
-    ? globalEntry.messageList.deserialize(input.messageListState)
+  const existingEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+  const messageList = existingEntry?.messageList
+    ? existingEntry.messageList.deserialize(input.messageListState)
     : createRunMessageList({
         mastra,
         threadId: input.state.threadId,
@@ -955,22 +752,13 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // are detected by the explicit `isPlaceholder` flag or by the absence of a
   // real model instance (every in-process seeding site stores the live model;
   // placeholders and metadata-only stubs do not).
-  const wasHydrated = isHydratedRegistryEntry(globalEntry);
-  // Writes the model, model list and missing processors into the entry when its tools came from tool steps.
-  const completion: ToolStepBuildCompletion | undefined = wasHydrated
-    ? undefined
-    : await completeEntryFromToolStepBuild(mastra, globalEntry, options);
-  const completedToolStepBuild = completion === 'completed';
-  const hasHydratedEntry = wasHydrated || completedToolStepBuild;
+  const globalEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+  const hasHydratedEntry = isHydratedRegistryEntry(globalEntry);
   // Prefer the full toolset over `tools`: after the first step `tools` holds the
   // per-step snapshot the model was shown (possibly narrowed by processors such
   // as ToolSearchProcessor), and seeding from it would drop every tool the
   // processors withheld on the previous step (issue #22933).
   let tools: Record<string, CoreTool> = globalEntry?.baseTools ?? globalEntry?.tools ?? {};
-  // Refused tools were built for another caller, grant or model. If the full rebuild below fails and the
-  // step recovers, it goes on with what it starts from, so it starts from no tools, as on a server where no
-  // tool step built any.
-  if (completion === 'refused') tools = {};
   let model: MastraLanguageModel = globalEntry?.model as MastraLanguageModel;
   let modelList: RegistryModelListEntry[] | undefined = globalEntry?.modelList;
   let workspace: Workspace | undefined = globalEntry?.workspace;
@@ -1090,7 +878,15 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
 
       // Set only once the tools are built: a rebuild that fails before that leaves the step no model list.
       model = resolvedModel ?? resolveModel(input.modelConfig, mastra);
-      modelList = toRegistryModelList(rawModelList) ?? modelList;
+      if (rawModelList && Array.isArray(rawModelList)) {
+        modelList = rawModelList.map((entry: any) => ({
+          id: entry.id,
+          model: entry.model,
+          maxRetries: entry.maxRetries ?? 0,
+          enabled: entry.enabled ?? true,
+          headers: entry.headers,
+        }));
+      }
 
       memory = rebuiltMemory;
       workspace = rebuiltWorkspace;
@@ -1126,8 +922,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
       // A run whose call replaced the output processors runs none here, so losing the agent's own costs
       // nothing. An entry an earlier step in this process filled with the processors and their states
-      // (the tool-call step's rebuild) still hands them to this step, so its output is still processed.
-      // The step goes on with the tools it started from (none when it refused the entry's).
+      // (the tool-call step's rebuild) still hands them to this step, so its output is still processed;
+      // the step still goes without the agent's tools.
       const processorsKept = !!globalEntry?.outputProcessors && !!globalEntry.processorStates;
       if (
         rebuiltAgent &&
@@ -1157,9 +953,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
 
   // Build this before the registry write-back. On a remote worker that
   // write-back is what makes finish-time persistence available to later steps.
-  // After completing a tool step's build, the entry's queue is the one later steps use; it is returned too.
-  const keptSaveQueue = completedToolStepBuild ? globalEntry?.saveQueueManager : undefined;
-  const saveQueueManager = keptSaveQueue ?? makeSaveQueueManager(memory, runId, mastra);
+  const saveQueueManager = makeSaveQueueManager(memory, runId, mastra);
 
   // Write the rebuilt state back into the per-process registry so sibling
   // durable steps in THIS process (e.g. the tool-call step that runs after the
@@ -1173,9 +967,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       isPlaceholder: false,
       tools,
       // The tools write to the context they were built on (the delegation bail flag), so later steps read
-      // the flag there. They were not built by a tool step, so a model step never completes from them.
+      // the flag there.
       toolsRequestContext,
-      toolsBuild: undefined,
       toolsSegment,
       model,
       modelList,
@@ -1445,8 +1238,6 @@ async function buildRunTools(
       (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
     );
 
-    // Recorded with the tools, so a model step reuses them only with a model they fit.
-    let toolsModel: ToolsModelFields | undefined;
     const tools = await restore.phase('tools', () =>
       agent.getToolsForExecution({
         runId,
@@ -1463,9 +1254,6 @@ async function buildRunTools(
         ...(model ? { model } : {}),
         resolvedRuntime: { memory, workspace },
         prepareSpanParent: restore.span,
-        onModelResolved: resolved => {
-          toolsModel = toolsModelFields(resolved);
-        },
       }),
     );
 
@@ -1516,7 +1304,6 @@ async function buildRunTools(
     const patch: Partial<RunRegistryEntry> = {
       tools,
       toolsRequestContext: resolveRequestContext,
-      toolsBuild: recordedToolsBuild(options, toolsModel),
       toolsSegment,
       workspace,
       memory,
@@ -1544,7 +1331,6 @@ async function buildRunTools(
         // read the flag from this build's context, never another build's.
         existing.tools = tools;
         existing.toolsRequestContext = resolveRequestContext;
-        existing.toolsBuild = recordedToolsBuild(options, toolsModel);
         existing.toolsSegment = toolsSegment;
       }
       // The step seeded this entry only to hear aborts while it waited; without that seed the build would

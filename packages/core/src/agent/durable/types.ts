@@ -830,16 +830,6 @@ export interface RegistryModelListEntry {
   headers?: Record<string, string>;
 }
 
-/** The fields of a model that tool sources read while they build tools. See `toolsModelFields`. */
-export interface ToolsModelFields {
-  provider: unknown;
-  modelId: unknown;
-  id: unknown;
-  gatewayId: unknown;
-  mastraGateway: boolean;
-  supportsStructuredOutputs: unknown;
-}
-
 /**
  * Registry entry for a single run's non-serializable state
  */
@@ -901,26 +891,6 @@ export interface RunRegistryEntry {
    * example the delegation bail flag, so later steps in the segment read it from here.
    */
   toolsRequestContext?: RequestContext;
-  /**
-   * Set when a tool step's cold rebuild (or the mapping step's) put its tools here: what they were built
-   * for. A model step of the same segment and grant, restoring the run's snapshot, reuses them and resolves
-   * only what that rebuild did not; any other model step refuses them and never runs with them. Cleared when
-   * a model step's full rebuild, a segment rebuild or a warm resume replaces the tools. The model step's
-   * per-step snapshot keeps it: it only narrows those tools, on an entry that is then hydrated.
-   */
-  toolsBuild?: {
-    segment?: string;
-    /** The grant's scopes. They describe the tools only when `restoredSnapshot` is set. */
-    scopes: string[];
-    /** Whether the build restored the run's request-context snapshot; the mapping step's does not. */
-    restoredSnapshot: boolean;
-    /**
-     * What the build's tool sources read from the model they were given, when one asked for it: some tools
-     * are built for their model (the built-in web search, schema rewriting). Only these fields, not the
-     * model itself. Absent when no source asked, so the tools fit any model.
-     */
-    model?: ToolsModelFields;
-  };
   /**
    * The method that started the run (`stream` or `generate`). A warm resume
    * rebuilds its tools for this method, so a streamed run's sub-agents keep
