@@ -334,7 +334,9 @@ describe('AgentController.listAvailableModels catalog refresh', () => {
       expect(gateway.fetchProviders).toHaveBeenCalledTimes(2);
 
       // Another tenant's key (managed agents serve many) stores its own list.
-      await gatewayChatModelCatalogs.get('https://gateway-api.mastra.ai\nanother-key', async () => ['openai/gpt-6']);
+      await gatewayChatModelCatalogs.get('https://gateway-api.mastra.ai\nanother-key', async () => [
+        { id: 'openai/gpt-6', endpoints: ['chat'] },
+      ]);
       await controller.listAvailableModels();
 
       expect(gateway.fetchProviders).toHaveBeenCalledTimes(2);

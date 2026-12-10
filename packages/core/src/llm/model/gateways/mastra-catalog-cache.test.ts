@@ -33,6 +33,11 @@ describe('MastraGateway model list cache', () => {
 
   beforeAll(async () => {
     server = createServer((req, res) => {
+      if (req.method !== 'GET' || req.url !== '/v1/models') {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
       const key = (req.headers.authorization ?? '').replace(/^Bearer /, '');
       requests.push(key);
       void respond(key).then(({ status, models }) => {
@@ -60,6 +65,13 @@ describe('MastraGateway model list cache', () => {
   afterEach(() => {
     vi.useRealTimers();
     delete process.env.MASTRA_GATEWAY_VERSION;
+  });
+
+  it('does not count unrelated listener probes as model-catalog downloads', async () => {
+    expect((await fetch(baseUrl + '/')).status).toBe(404);
+    expect(requests).toEqual([]);
+    expect(await listModels('agent-key')).toEqual(['openai/gpt-5']);
+    expect(requests).toEqual(['agent-key']);
   });
 
   it('reopening the model picker with a new gateway per request downloads the list once', async () => {

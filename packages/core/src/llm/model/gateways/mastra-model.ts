@@ -20,6 +20,10 @@ const gatewayAdapters: Partial<Record<GatewaySdk, GatewaySdkAdapter>> = {
   openrouter: { api: 'chat', create: createGatewayOpenRouterModel },
 };
 
+export function gatewaySdkRegistered(sdk: GatewaySdk): boolean {
+  return Object.hasOwn(gatewayAdapters, sdk);
+}
+
 /** Catalog ownership only selects a native SDK when its adapter is registered. */
 export function gatewayAdapterSelection(owner: string): GatewaySelection {
   const sdk = (owner === 'x-ai' ? 'xai' : owner) as GatewaySdk;

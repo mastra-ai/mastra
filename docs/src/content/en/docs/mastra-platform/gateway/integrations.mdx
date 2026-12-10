@@ -5,7 +5,7 @@ description: "Use Gateway with the Mastra framework, AI SDK, OpenAI and Anthropi
 
 # Integrations
 
-Any client that supports a custom OpenAI or Anthropic base URL works with Gateway. Set the base URL and your `msk-gateway-` key, then use a `provider/model` ID from [`/v1/models`](/docs/mastra-platform/gateway/api/models). Each example reads the key from `MASTRA_GATEWAY_API_KEY`.
+Gateway exposes OpenAI-compatible and Anthropic-compatible endpoints. Use the endpoint and features advertised for your model in [`/v1/models`](/docs/mastra-platform/gateway/api/models). Set the base URL and your `msk-gateway-` key. Each example reads the key from `MASTRA_GATEWAY_API_KEY`.
 
 ## Mastra framework
 
@@ -21,6 +21,20 @@ export const weatherAgent = new Agent({
   model: 'mastra/__GATEWAY_OPENAI_MODEL__',
 })
 ```
+
+### Provider options
+
+For OpenRouter-compatible Chat options, use the `openrouter` namespace:
+
+```typescript
+const response = await weatherAgent.generate('Explain how a rainbow forms.', {
+  providerOptions: {
+    openrouter: { reasoning: { effort: 'high' } },
+  },
+})
+```
+
+The Gateway validates whether the selected model and upstream route support these features. Unsupported provider options return an error before inference.
 
 To give the agent conversation memory, see [Memory](/docs/memory/overview).
 
