@@ -117,6 +117,48 @@ const datasets: LambdaMicrovmVolume = { fileSystemId: 'fs-0abc', mountPath: '/mn
 const creds = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret', sessionToken: 'token' };
 
 describe('S3FilesVolumes', () => {
+  it('keeps a removed volume path reserved until the apply has unmounted it', async () => {
+    const vm = fakeVm();
+    let list = [workspace];
+    const v = volumes(async () => list);
+    await v.apply(vm.run);
+    expect(v.paths).toEqual(['/mnt/workspace']);
+    list = [];
+    // What a workspace mount would see while the apply is unmounting the removed volume.
+    const seen: string[][] = [];
+    const run: typeof vm.run = (raw, o) => {
+      if (raw.includes('umount')) seen.push([...v.paths]);
+      return vm.run(raw, o);
+    };
+    expect(await v.apply(run)).toEqual({ removed: ['/mnt/workspace'] });
+    expect(seen.length).toBeGreaterThan(0);
+    for (const paths of seen) expect(paths).toContain('/mnt/workspace');
+    expect(v.paths).toEqual([]);
+  });
+
+  it('runs a workspace mount between volume applies, never during one', async () => {
+    const vm = fakeVm();
+    const v = volumes([workspace]);
+    let release!: () => void;
+    const held = new Promise<void>(r => (release = r));
+    let first = true;
+    const run: typeof vm.run = async (raw, o) => {
+      if (first) {
+        first = false;
+        await held;
+      }
+      return vm.run(raw, o);
+    };
+    const events: string[] = [];
+    const apply = v.apply(run).then(() => events.push('applied'));
+    const mount = v.exclusive(async () => void events.push('mount'));
+    await new Promise(r => setTimeout(r, 50));
+    expect(events).toEqual([]);
+    release();
+    await Promise.all([apply, mount]);
+    expect(events).toEqual(['applied', 'mount']);
+  });
+
   it('applies the volumes as they were checked, though the caller changes its list during the apply', async () => {
     const vm = fakeVm();
     const listed = { ...workspace };

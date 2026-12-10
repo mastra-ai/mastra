@@ -130,7 +130,10 @@ export class S3FilesVolumes {
 
   #paths: string[] = [];
 
-  /** The volume mount paths, as given (a static list) or as last applied (a function). */
+  /**
+   * The volume mount paths, as given (a static list) or as applied (a function): during an apply, and after one that
+   * failed, the paths before it as well, since a volume it was removing may still be mounted.
+   */
   get paths(): string[] {
     return Array.isArray(this.opts.volumes) ? this.opts.volumes.map(v => v.mountPath) : this.#paths;
   }
@@ -155,6 +158,11 @@ export class S3FilesVolumes {
   reset(): void {
     this.#renewAt = 0;
     this.#count = 0;
+  }
+
+  /** Run `fn` between applies and renewals, never during one (a workspace mount, so no apply changes the paths under it). */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    return this.#serial(fn);
   }
 
   /** The volume mount paths as listed now (a `volumes` function is called), without mounting anything. */
@@ -194,7 +202,8 @@ export class S3FilesVolumes {
       paths.add(x.mountPath);
     }
     // Only an apply records the paths: a look at the list without mounting (currentPaths) leaves the mounted ones known.
-    if (checkReserved) this.#paths = [...paths];
+    // Added to, not replaced: the old ones stay reserved until the apply has unmounted what it removes.
+    if (checkReserved) this.#paths = [...new Set([...this.#paths, ...paths])];
     return v;
   }
 
@@ -308,6 +317,7 @@ export class S3FilesVolumes {
       }
     }
     this.#count = volumes.length;
+    this.#paths = volumes.map(v => v.mountPath);
     return { removed };
   }
 
