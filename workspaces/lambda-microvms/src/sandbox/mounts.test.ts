@@ -338,6 +338,32 @@ describe('S3 Files volumes', () => {
     20_000,
   );
 
+  it.skipIf(!root)(
+    'a renewal that resumes the VM checks the bucket mounts too, before the call writes there',
+    async () => {
+      installTools();
+      fs.mkdirSync(path.join(remote, 'b-1'));
+      const at = path.join(tmp, 'data');
+      const volume = { fileSystemId: 'fs-0abc', mountPath: path.join(tmp, 'workspace') };
+      // Credentials that are due for renewal a second after each issue.
+      const volumeCredentials = async () => ({
+        accessKeyId: 'AKIDEXAMPLE',
+        secretAccessKey: 's',
+        expiration: new Date(Date.now() + 2_000),
+      });
+      const sandbox = make({ volumes: [volume], volumeCredentials });
+      sandbox.mounts.add({ [at]: fakeFs({ type: 's3', bucket: 'b-1', region: 'eu-west-1' }) });
+      await sandbox.start();
+      // The suspend lost the bucket mount; the renewal's own command is the one that resumes the VM.
+      await sh(sandbox, `umount ${at}`);
+      await aws.suspendFromOutside(sandbox.microvmId!);
+      await new Promise(resolve => setTimeout(resolve, 1_100));
+      await sh(sandbox, `echo shared > ${at}/written.txt`);
+      expect(fs.readFileSync(path.join(remote, 'b-1', 'written.txt'), 'utf8')).toBe('shared\n');
+    },
+    20_000,
+  );
+
   it.skipIf(!root)('calls that find the VM suspended together all wait for the remount', async () => {
     installTools();
     fs.mkdirSync(path.join(remote, 'fs-0abc'));

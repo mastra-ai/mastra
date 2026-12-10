@@ -439,6 +439,9 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       }
       // A failed apply, or a resume during a volume operation (this renewal's too), is checked before the call.
       await this.#checkVolumes(endpoint);
+      // A resume during that renewal or apply left the workspace mounts due, unchecked inside the volume operation:
+      // checked now that it is done, so the call never reaches a path whose mount the suspend lost.
+      if (this.#mountsDue && !this.#mountOp.getStore() && this._endpoint === endpoint) await this.#checkMounts();
       // A stop and a start while that ran replaced the VM: the call goes to the one in use now, checked the same way.
       if (this._endpoint === endpoint) return endpoint;
     }
