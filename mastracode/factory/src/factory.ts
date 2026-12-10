@@ -1770,6 +1770,7 @@ export class MastraFactory {
           runInFlight: async card => (await this.#dispatcher?.hasRunInFlightOnCard(card)) ?? false,
           ...(onTerminalStage ? { onTerminalStage } : {}),
           ...(stopLeftContextSandbox ? { onContextLeft: stopLeftContextSandbox } : {}),
+          onCardTransitioned: telemetry.cardTransitioned.bind(telemetry),
           onTransitionCommitted: (() => {
             const notifyStageChange = createStageChangeNotifier({
               workItems: workItemsStorage,

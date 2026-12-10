@@ -2570,6 +2570,39 @@ describe('Work board plan-approval gate on the stock planning handoff', () => {
 });
 
 describe('onTransitionCommitted', () => {
+  it('reports a telemetry move only for the winning concurrent commit', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const phases = {
+      inbox: { title: 'Inbox', kind: 'resting' as const, next: 'done' },
+      done: { title: 'Done', kind: 'resting' as const },
+    };
+    const boards = boardRegistryOf([
+      defineBoard({ id: 'work', title: 'Work', initialPhase: 'inbox', phases }),
+      defineBoard({ id: 'preview', title: 'Preview', initialPhase: 'inbox', phases }),
+    ]);
+    const observed: unknown[][] = [];
+    const service = new FactoryTransitionService({
+      storage,
+      configVersion: 'telemetry-test',
+      boards,
+      onCardTransitioned: (...args) => {
+        observed.push(args);
+      },
+    });
+    const item = await createItem(storage, { board: 'work', stages: ['inbox'] });
+    const actor = { userId: 'user-1', orgId: 'org-1' };
+    const input = { ...request(item, { stage: 'done' }), telemetryActor: actor };
+    const results = await Promise.all([service.transition(input), service.transition(input)]);
+    expect(results.map(result => result.status)).toEqual(['accepted', 'accepted']);
+    expect(observed).toEqual([
+      [{ fromStage: 'inbox', toStage: 'done', fromBoard: 'work', toBoard: 'work', actorType: 'human' }, actor],
+    ]);
+    const stored = await storage.get({ orgId: 'org-1', id: item.id });
+    assert(stored);
+    await service.transition(request(stored, { stage: 'done', identity: 'same-stage' }));
+    expect(observed).toHaveLength(1);
+  });
+
   async function setup(
     onTransitionCommitted: ConstructorParameters<typeof FactoryTransitionService>[0]['onTransitionCommitted'],
   ) {

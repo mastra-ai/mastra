@@ -36,6 +36,7 @@ import type { AuditRecorder } from '../storage/domains/audit/domain.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import { isAgentActor, REVISION_CONFLICT_REASON } from '../storage/domains/work-items/base.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { FactoryTelemetry, VerifiedPlatformActor } from '../telemetry.js';
 import { isRunBearingDecision } from './run-bearing.js';
 import {
   MAX_FACTORY_RULE_CAUSAL_DEPTH,
@@ -53,6 +54,7 @@ const MAX_REJECTION_REASON = 512;
 const TERMINAL_CLEANUP_TIMEOUT_MS = 30_000;
 
 export interface FactoryTransitionRequest {
+  telemetryActor?: VerifiedPlatformActor;
   orgId: string;
   factoryProjectId: string;
   workItemId: string;
@@ -100,6 +102,7 @@ export interface FactoryTransitionRequest {
 }
 
 export interface FactoryTransitionServiceOptions {
+  onCardTransitioned?: FactoryTelemetry['cardTransitioned'];
   configVersion: string;
   storage: WorkItemsStorage;
   /** A fixed registry, or the per-project boards; each transition loads its project's boards. */
@@ -381,6 +384,7 @@ export class FactoryTransitionService {
   readonly #onContextLeft: FactoryTransitionServiceOptions['onContextLeft'];
   readonly #terminalCleanupTimeoutMs: number;
   readonly #onAccepted: FactoryTransitionServiceOptions['onAccepted'];
+  readonly #onCardTransitioned: FactoryTransitionServiceOptions['onCardTransitioned'];
   readonly #onTransitionCommitted: FactoryTransitionServiceOptions['onTransitionCommitted'];
   readonly #audit: AuditRecorder | undefined;
   readonly #runInFlight: FactoryTransitionServiceOptions['runInFlight'];
@@ -395,6 +399,7 @@ export class FactoryTransitionService {
     this.#onContextLeft = options.onContextLeft;
     this.#onAccepted = options.onAccepted;
     this.#onTransitionCommitted = options.onTransitionCommitted;
+    this.#onCardTransitioned = options.onCardTransitioned;
     this.#runInFlight = options.runInFlight;
     this.#terminalCleanupTimeoutMs = options.terminalCleanupTimeoutMs ?? TERMINAL_CLEANUP_TIMEOUT_MS;
   }
@@ -932,6 +937,30 @@ export class FactoryTransitionService {
       return rejection(transitionId, request.workItemId, 'invalid_transition', 'Work item not found.');
     }
     const result = committed.result as unknown as FactoryTransitionResult;
+    const report = this.#onCardTransitioned;
+    const toBoard = request.toBoard ?? request.board;
+    if (
+      report &&
+      committed.status === 'committed' &&
+      result.status === 'accepted' &&
+      (result.stage !== fromStage || toBoard !== request.board)
+    ) {
+      const human = isHumanTransition(request);
+      void Promise.resolve()
+        .then(() =>
+          report(
+            {
+              fromStage,
+              toStage: result.stage,
+              fromBoard: request.board,
+              toBoard,
+              actorType: human ? 'human' : 'system',
+            },
+            human ? request.telemetryActor : undefined,
+          ),
+        )
+        .catch(() => {});
+    }
     if (
       this.#onAccepted &&
       options.accepted &&

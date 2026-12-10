@@ -11,10 +11,12 @@ import { compressible, defineOperation, json, revalidated } from '../api/operati
 import type { FactoryOperation, OperationContext, OperationInput, OperationResult } from '../api/operation.js';
 import { requireTenant } from '../api/project.js';
 
+import { getFactoryAuthOrgId, getFactoryAuthUser, getFactoryAuthUserId } from '../auth.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { FeedMove } from '../feed-events.js';
+import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -37,6 +39,7 @@ import { Route } from './route.js';
 import { cardsFiledFrom, cardsWithIds, unstartedCards } from './work-item-selection.js';
 
 export interface BoardWorkItemRoutesDeps extends RouteDependencies {
+  authProviderName?: string;
   audit: AuditEmitter;
   projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>;
   workItems: WorkItemsStorage;
@@ -413,7 +416,13 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
             return json({ error: 'factory_transition_unavailable' }, 503);
           }
           await this.deps.workItems.ensureReady();
+          const user = getFactoryAuthUser(context);
+          const platformUserId =
+            this.deps.authProviderName === PLATFORM_AUTH_PROVIDER && user?.apiKeyPermissions === undefined
+              ? getFactoryAuthUserId(user)
+              : undefined;
           const request: FactoryTransitionRequest = {
+            ...(platformUserId ? { telemetryActor: { userId: platformUserId, orgId: getFactoryAuthOrgId(user) } } : {}),
             ...parsed,
             orgId: resolved.orgId,
             factoryProjectId: resolved.factoryProjectId,

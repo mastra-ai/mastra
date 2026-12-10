@@ -65,6 +65,7 @@ import {
 } from './work-item-starters.js';
 
 export interface WorkItemRoutesDeps extends RouteDependencies {
+  authProviderName?: string;
   audit: AuditEmitter;
   /** Factory projects domain — validates the `:id` project belongs to the caller's org. */
   projects: FactoryProjectsStorage;
@@ -145,6 +146,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
         boards: this.#boards,
       }).operations(),
       ...new BoardWorkItemRoutes({
+        authProviderName: this.deps.authProviderName,
         auth: this.deps.auth,
         audit,
         projects: this.deps.projects,

@@ -1060,6 +1060,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       : []),
     ...(deps.factoryReady
       ? new WorkItemRoutes({
+          authProviderName: deps.authProviderName,
           auth: deps.auth,
           audit: deps.audit,
           projects: deps.domains.projects,
