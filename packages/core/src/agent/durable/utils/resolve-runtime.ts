@@ -859,6 +859,9 @@ async function completeEntryFromToolStepBuild(
     await restore.phase('toolsets', () =>
       restoreWorkerToolsets(mastra, requestContext, input.options?.toolsetToolNames),
     );
+    // Evaluated for what a `defaultOptions` function writes to the run's context, as in a full rebuild; the
+    // options themselves only feed tool assembly, which completion does not run.
+    await restore.phase('defaultOptions', () => resolveDefaultOptions(agent, requestContext, input.state));
     const model: MastraLanguageModel | undefined = await restore.phase('model', () =>
       (agent as any).getModel?.({ requestContext }),
     );
