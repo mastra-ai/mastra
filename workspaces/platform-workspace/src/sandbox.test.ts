@@ -1506,6 +1506,65 @@ describe('PlatformSandbox', () => {
       expect(attach).toHaveBeenCalledTimes(1);
     });
 
+    it('gives the reattach only the time left of the command timeout', async () => {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
+        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
+      const runner = vi.fn<E2BExecRunner>(async () => {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return { ...transportFailure('[unavailable] sandbox paused'), pid: 41 };
+      });
+      const attach = vi.fn<E2BAttachRunner>(async () => execResult({ exitCode: 0 }));
+
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        e2bExecRunner: runner,
+        e2bAttachRunner: attach,
+      });
+      await sandbox._start();
+      await sandbox.executeCommand('pnpm build', [], { timeout: 5_000 });
+
+      const timeoutMs = attach.mock.calls[0]![1].timeoutMs!;
+      expect(timeoutMs).toBeLessThanOrEqual(4_950);
+      expect(timeoutMs).toBeGreaterThan(0);
+    });
+
+    it('throws SandboxExecTransportError when the reattached stream drops too, without resending', async () => {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
+        .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
+      const runner = vi.fn<E2BExecRunner>(async () => ({
+        ...transportFailure('[unavailable] sandbox paused'),
+        pid: 41,
+      }));
+      const attach = vi.fn<E2BAttachRunner>(async () => transportFailure('[unavailable] sandbox paused'));
+
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        e2bExecRunner: runner,
+        e2bAttachRunner: attach,
+      });
+      await sandbox._start();
+
+      await expect(sandbox.executeCommand('pnpm build', [], { timeout: 0 })).rejects.toMatchObject({
+        name: 'SandboxExecTransportError',
+      });
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledTimes(1);
+    });
+
     it('throws SandboxDestroyedError when a transport failure is followed by 410 on the retry mint', async () => {
       // The destroyed-mid-exec scenario: the cached lease's run ends with no
       // exit code (looks like a transport failure), then the retry mint

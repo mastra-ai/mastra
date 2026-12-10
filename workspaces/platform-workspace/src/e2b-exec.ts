@@ -78,7 +78,7 @@ const sandboxForLease = (lease: E2BExecLease) =>
  * or the lease expired. E2B reports this as a `TimeoutError` subclass, but the
  * command didn't time out and is still running.
  */
-function isStreamDrop(error: unknown): boolean {
+export function isStreamDrop(error: unknown): boolean {
   return error instanceof TimeoutError && error.message.startsWith('[unavailable]');
 }
 
