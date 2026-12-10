@@ -71,9 +71,7 @@ import {
   getDynamicModel,
   getGoalJudgeModel,
   pinnedRunThinkingLevel,
-  prepareProviderWebSearchRoute,
   resolveModel,
-  resolveProviderWebSearchRoute,
   resolveRunHostModelRoute,
   runStartThinkingState,
 } from './agents/model.js';
