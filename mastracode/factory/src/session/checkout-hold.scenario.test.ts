@@ -162,6 +162,20 @@ describe('scenario: a tool call approved while the session checkout is being reb
     };
   }
 
+  /**
+   * The run carries on to its reply and ends. A server shut down mid-run leaves run state behind
+   * in this process, and the next test's session would then not stop for its approval.
+   */
+  async function runFinished(session: { run: { isRunning(): boolean } }, requestsBefore: number) {
+    await vi.waitFor(
+      () => {
+        expect(mock.getRequests().length).toBeGreaterThan(requestsBefore);
+        expect(session.run.isRunning()).toBe(false);
+      },
+      { timeout: 30_000 },
+    );
+  }
+
   // Technical: approving a call resumes the run at the tool, with no model step in between, so
   // the hold in `processInputStep` never sees it. The pre-tool gate holds the tool itself.
   it('runs the approved tool only after the checkout has followed the rebase', async () => {
@@ -170,6 +184,7 @@ describe('scenario: a tool call approved while the session checkout is being reb
     const committedOn: string[] = [];
     const { session, errors } = await sessionWaitingForApproval(sessionId, committedOn, checkout);
     const rebase = rebaseInProgress(sessionId, checkout);
+    const requestsBefore = mock.getRequests().length;
 
     const answered = session.respondToToolApproval({
       decision: 'approve',
@@ -185,6 +200,7 @@ describe('scenario: a tool call approved while the session checkout is being reb
     rebase.finish();
 
     await vi.waitFor(() => expect(committedOn).toEqual(['rebased']), { timeout: 30_000 });
+    await runFinished(session, requestsBefore);
     expect(errors).toEqual([]);
   });
 
@@ -193,17 +209,19 @@ describe('scenario: a tool call approved while the session checkout is being reb
     const checkout = { head: 'before-rebase' };
     const committedOn: string[] = [];
     const { session, errors } = await sessionWaitingForApproval(sessionId, committedOn, checkout);
+    const requestsBefore = mock.getRequests().length;
 
     session.respondToToolApproval({ decision: 'approve', toolCallId: TOOL_CALL_ID, requestContext: ownerContext() });
 
     await vi.waitFor(() => expect(committedOn).toEqual(['before-rebase']), { timeout: 30_000 });
+    await runFinished(session, requestsBefore);
     expect(errors).toEqual([]);
   });
 
   // Technical: after a restart nothing is parked in memory; the approval resumes the stored
   // suspended run by its id, again straight into the tool.
-  // Kept last: a second server in one process inherits the first one's run state, which a
-  // real restart does not, and a session started after it would not stop for its approval.
+  // Kept last: this server stops with its run still waiting, which leaves run state behind in
+  // this process, as a real restart does not.
   it('holds a stored tool call approved after the server restarted', async () => {
     const sessionId = randomUUID();
     const checkout = { head: 'before-rebase' };
