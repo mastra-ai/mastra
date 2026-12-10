@@ -1,5 +1,4 @@
 import type { Agent } from '../agent';
-import { DurableStepIds } from '../agent/durable/constants';
 import type { SpanChunk } from '../agent/message-list/message-part-spans';
 import { isSpanChunk, MessagePartSpans } from '../agent/message-list/message-part-spans';
 import type {
@@ -13,7 +12,6 @@ import type { AgentThreadSubscription } from '../agent/types';
 import { getErrorFromUnknown, MastraError } from '../error';
 import { isLeaseProvider } from '../events/pubsub';
 import { reachesOtherProcesses } from '../events/reach';
-import { AGENTIC_LOOP_WORKFLOW_ID } from '../loop/loop-builder';
 import { describeNonSuccessFinishReason } from '../loop/shared/non-success-finish-reason';
 import { omEventFromChunk } from '../memory/om-events';
 import type { RequestContext } from '../request-context';
@@ -265,6 +263,8 @@ type StreamState = {
 export class SessionRunEngine {
   readonly #session: Session;
   readonly #machinery: SessionMachinery;
+  /** Gates for runs held elsewhere that a watcher already follows, by thread, run and call. */
+  readonly #answeredElsewhereWatchers = new Set<string>();
 
   constructor(session: Session, machinery: SessionMachinery) {
     this.#session = session;
@@ -1052,19 +1052,25 @@ export class SessionRunEngine {
           !!currentRunId &&
           !agentThreadStreamRuntime.hasThreadRun(currentRunId, pubsub);
 
-        const offer = async (): Promise<void> => {
+        // A session that moved to another thread, or whose run was stopped, does
+        // not offer the call again: on return it offers it when it replays it.
+        const armedAbortGeneration = this.#session.run.getAbortGeneration();
+        const canOffer = () =>
+          stillBound() &&
+          !binding.abortSignal?.aborted &&
+          this.#session.run.getAbortGeneration() === armedAbortGeneration;
+        const arm = (): ReturnType<typeof armApproval> => {
           const approvalPromise = armApproval();
           if (heldElsewhere) {
-            this.#releaseWhenAnsweredElsewhere(agent, binding, toolCallId, () => {
+            this.#releaseWhenAnsweredElsewhere(agent, binding, toolCallId, canOffer, () => {
               // The answer elsewhere failed before its run started: offer the call
-              // again, off the consumer loop, which has moved on. A session that
-              // moved to another thread offers it when it replays this one.
-              if (!stillBound()) return;
+              // again, off the consumer loop, which has moved on.
               offer().catch(error => this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) }));
             });
           }
-          await settle(approvalPromise);
+          return approvalPromise;
         };
+        const offer = (): Promise<void> => settle(arm());
 
         const settle = async (first: ReturnType<typeof armApproval>): Promise<void> => {
           let approvalPromise = first;
@@ -1129,7 +1135,7 @@ export class SessionRunEngine {
                 throw error;
               }
               this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) });
-              approvalPromise = armApproval();
+              approvalPromise = arm();
               continue;
             }
 
@@ -1681,30 +1687,36 @@ export class SessionRunEngine {
    * The gate outlives a thread switch, and a replay of the call skips a gate
    * that is still armed, so this watches for as long as the gate is armed,
    * whatever the session is bound to. It ends once the gate is answered or
-   * released here.
+   * released here. Each gate has at most one watcher: arming a gate that is
+   * already watched, as re-arming after a failed answer can, starts none.
    *
    * A resume claims the run (`pending`) before it prepares, and rolls the claim
    * back to `suspended` if preparing fails, which lists the call as awaiting
-   * approval again. So after releasing, keep watching while the run is claimed,
-   * and call `onRestored` if it comes back parked on this call. Any other status
-   * means the answer took: the run started, ended, or moved on.
+   * approval again. So after releasing, keep watching while the run is claimed
+   * and the call could still be offered here (`canOffer`), and call
+   * `onRestored` if it comes back parked on this call. Any other status means
+   * the answer took: the run started, ended, or moved on.
    */
   #releaseWhenAnsweredElsewhere(
     agent: Agent,
     binding: { threadId?: string; runId?: string; resourceId?: string },
     toolCallId: string,
+    canOffer: () => boolean,
     onRestored: () => void,
   ): void {
     const gate = { toolCallId, threadId: binding.threadId, runId: binding.runId };
+    const key = JSON.stringify([gate.threadId, gate.runId, toolCallId]);
+    if (this.#answeredElsewhereWatchers.has(key)) return;
+    this.#answeredElsewhereWatchers.add(key);
     const runId = binding.runId;
     const poll = () => new Promise(resolve => setTimeout(resolve, ANSWERED_ELSEWHERE_POLL_MS));
-    void (async () => {
+    const watch = async (): Promise<boolean> => {
       while (true) {
         await poll();
-        if (!this.#session.approval.isArmed(gate)) return;
+        if (!this.#session.approval.isArmed(gate)) return false;
         // Only a read confirming the call no longer waits releases it.
         if ((await this.#isAwaitingApproval(agent, binding, toolCallId)) !== false) continue;
-        if (!this.#session.approval.isArmed(gate)) return;
+        if (!this.#session.approval.isArmed(gate)) return false;
         const released = this.#session.approval.detach(gate);
         // The pending card is keyed by call id alone: leave it while another
         // thread or run still has a gate for the same id.
@@ -1713,19 +1725,26 @@ export class SessionRunEngine {
         }
         break;
       }
-      if (!runId) return;
-      while (true) {
+      if (!runId) return false;
+      while (canOffer()) {
         await poll();
         const status = await this.#readRunStatus(agent, runId);
         // An unreadable status, or a claim still preparing, can still roll back.
         if (status === undefined || status === 'pending') continue;
-        if (status !== 'suspended') return;
+        if (status !== 'suspended') return false;
         const awaiting = await this.#isAwaitingApproval(agent, binding, toolCallId);
         if (awaiting === undefined) continue;
-        if (awaiting && !this.#session.approval.isArmed(gate)) onRestored();
-        return;
+        return awaiting && !this.#session.approval.isArmed(gate) && canOffer();
       }
-    })();
+      return false;
+    };
+    void watch()
+      .catch(() => false)
+      .then(restored => {
+        // Offering the call again arms a new gate, which starts its own watcher.
+        this.#answeredElsewhereWatchers.delete(key);
+        if (restored) onRestored();
+      });
   }
 
   /**
@@ -1736,7 +1755,7 @@ export class SessionRunEngine {
     try {
       const store = await agent.getMastraInstance()?.getStorage()?.getStore('workflows');
       if (!store) return undefined;
-      for (const workflowName of [AGENTIC_LOOP_WORKFLOW_ID, DurableStepIds.AGENTIC_LOOP]) {
+      for (const workflowName of agent.__getAgenticLoopWorkflowNames()) {
         const run = await store.getWorkflowRunById({ runId, workflowName });
         if (!run) continue;
         const snapshot: WorkflowRunState = typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot;

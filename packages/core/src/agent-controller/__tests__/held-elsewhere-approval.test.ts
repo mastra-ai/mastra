@@ -43,12 +43,18 @@ async function setup() {
 }
 
 /** Stores run-a's agentic loop with whatever status `status()` reports at the time. */
-function storeRunStatus(workflows: { getWorkflowRunById: (...args: any[]) => Promise<unknown> }, status: () => string) {
-  vi.spyOn(workflows, 'getWorkflowRunById').mockImplementation(async ({ runId, workflowName }) =>
-    runId === 'run-a' && workflowName === 'agentic-loop'
-      ? { runId, workflowName, snapshot: { status: status() }, createdAt: new Date(), updatedAt: new Date() }
-      : null,
-  );
+function storeRunStatus(
+  workflows: { getWorkflowRunById: (...args: any[]) => Promise<unknown> },
+  status: () => string,
+  loopWorkflowName = 'agentic-loop',
+) {
+  return vi
+    .spyOn(workflows, 'getWorkflowRunById')
+    .mockImplementation(async ({ runId, workflowName }) =>
+      runId === 'run-a' && workflowName === loopWorkflowName
+        ? { runId, workflowName, snapshot: { status: status() }, createdAt: new Date(), updatedAt: new Date() }
+        : null,
+    );
 }
 
 function subscriptionOf(chunks: unknown[]) {
@@ -159,7 +165,15 @@ describe('an approval replayed from a run another process holds, answered on tha
     vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(
       async () => (listed ? storedApproval : { runs: [] }) as never,
     );
-    storeRunStatus(workflows, () => (listed ? 'suspended' : 'pending'));
+    const statusReads = storeRunStatus(workflows, () => (listed ? 'suspended' : 'pending'));
+    const pendingReads = async () => {
+      let count = 0;
+      for (const result of statusReads.mock.results) {
+        if (((await result.value) as { snapshot?: { status?: string } } | null)?.snapshot?.status === 'pending')
+          count++;
+      }
+      return count;
+    };
 
     const replaying = replay(session, approvalChunk);
     await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
@@ -167,11 +181,12 @@ describe('an approval replayed from a run another process holds, answered on tha
     await vi.waitFor(() => expect(session.approval.list()).toEqual([]), { timeout: 5_000 });
     await replaying;
 
-    // The claim stays unstarted past the point another resume could take it over...
+    // The claim stays unstarted past the point another resume could take it over,
+    // and the watcher keeps reading it as claimed...
     const now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 2 * 60_000);
     try {
-      await new Promise(resolve => setTimeout(resolve, 2_500));
+      await vi.waitFor(async () => expect(await pendingReads()).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
       // ...then rolls back.
       listed = true;
       await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1', runId: 'run-a' })).toBe(true), {
@@ -201,6 +216,79 @@ describe('an approval replayed from a run another process holds, answered on tha
         timeout: 5_000,
       },
     );
+    await replaying;
+  });
+
+  it('offers it again when the run is stored under a namespaced loop name', async () => {
+    const { agent, session, workflows } = await setup();
+    // A durable wrapper from another engine stores its loop under its own name.
+    agent.__setThreadRuntimeAgent(
+      Object.assign(Object.create(agent), { durableLoopWorkflowName: 'inngest:durable-agentic-loop' }),
+    );
+    let listed = true;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(
+      async () => (listed ? storedApproval : { runs: [] }) as never,
+    );
+    storeRunStatus(workflows, () => (listed ? 'suspended' : 'pending'), 'inngest:durable-agentic-loop');
+
+    const replaying = replay(session, approvalChunk);
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
+    listed = false;
+    await vi.waitFor(() => expect(session.approval.list()).toEqual([]), { timeout: 5_000 });
+    await replaying;
+
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    listed = true;
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1', runId: 'run-a' })).toBe(true), {
+      timeout: 5_000,
+    });
+  });
+
+  it('does not offer it again after Stop when the answer rolls back', async () => {
+    const { agent, session, events, workflows } = await setup();
+    let listed = true;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(
+      async () => (listed ? storedApproval : { runs: [] }) as never,
+    );
+    const statusReads = storeRunStatus(workflows, () => (listed ? 'suspended' : 'pending'));
+    const offers = () => events.filter(event => event.type === 'tool_approval_required').length;
+
+    const replaying = replay(session, approvalChunk);
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
+    listed = false;
+    await vi.waitFor(() => expect(session.approval.list()).toEqual([]), { timeout: 5_000 });
+    await replaying;
+    await vi.waitFor(() => expect(statusReads).toHaveBeenCalled(), { timeout: 5_000 });
+
+    session.abort();
+    listed = true;
+    await new Promise(resolve => setTimeout(resolve, 2_500));
+    expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(false);
+    expect(offers()).toBe(1);
+  });
+
+  it('stops offering it once answered there after a failed answer here offered it again', async () => {
+    const { agent, session } = await setup();
+    let listed = true;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(
+      async () => (listed ? storedApproval : { runs: [] }) as never,
+    );
+    // The resume takes long enough for the watcher to see the gate released, then fails.
+    const approve = vi.spyOn(session, 'approveToolCall').mockImplementation(async (_args, onDispatch) => {
+      onDispatch?.();
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      throw new Error('resume failed');
+    });
+
+    const replaying = replay(session, approvalChunk);
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
+    expect(session.respondToToolApproval({ toolCallId: 'call-1', decision: 'approve' })).toEqual({ accepted: true });
+    await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+    // The failed answer offers the call again.
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true), { timeout: 15_000 });
+
+    listed = false;
+    await vi.waitFor(() => expect(session.approval.list()).toEqual([]), { timeout: 5_000 });
     await replaying;
   });
 
