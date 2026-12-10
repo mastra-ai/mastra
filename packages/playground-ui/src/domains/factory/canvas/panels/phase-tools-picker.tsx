@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+
 import { catalogGroups } from '../../tools/tool-catalog';
 import type { ToolCatalogState } from '../../tools/tool-catalog';
 import { ToolCatalogPicker } from '../../tools/tool-catalog-picker';
@@ -21,6 +23,17 @@ export function PhaseToolsPicker({
   disabled: boolean;
   onChange: (tools: string[]) => void;
 }) {
+  const groups = useMemo(
+    () =>
+      catalog.status === 'success'
+        ? catalogGroups(catalog.tools, {
+            granted,
+            connections: catalog.connections,
+            partial: Boolean(catalog.problem),
+          })
+        : [],
+    [catalog, granted],
+  );
   return (
     <>
       <Txt variant="body-sm">
@@ -49,11 +62,7 @@ export function PhaseToolsPicker({
           )}
           <div className="border-border rounded-lg border">
             <ToolCatalogPicker
-              groups={catalogGroups(catalog.tools, {
-                granted,
-                connections: catalog.connections,
-                partial: Boolean(catalog.problem),
-              })}
+              groups={groups}
               selection={{ selected: granted, onChange, disabled, label: phaseName }}
             />
           </div>

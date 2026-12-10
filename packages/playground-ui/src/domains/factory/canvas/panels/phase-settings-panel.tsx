@@ -43,6 +43,9 @@ import type { LinkComponent } from '@/ds/types/link-component';
 
 const NO_MODELS: readonly AvailableModelOption[] = [];
 
+/** A phase that grants nothing; one array, so the picker's memo holds across renders. */
+const NO_TOOLS: readonly string[] = [];
+
 export interface PhaseSettingsPanelProps {
   phase: PanelPhase;
   phases: readonly PanelPhase[];
@@ -285,14 +288,14 @@ export function PhaseSettingsPanel({
             <button
               type="button"
               onClick={() => setRunsOpen(true)}
-              className="text-muted-foreground hover:text-foreground flex min-h-6 items-center justify-between gap-1.5 text-left"
+              className="flex min-h-6 items-center justify-between gap-1.5 text-left text-muted-foreground hover:text-foreground"
             >
               <Txt as="span" variant="caption">
                 Instructions, goal, session
               </Txt>
               {runProblems.length > 0 && (
                 <>
-                  <IconExclamationTriangle aria-hidden tone="warning" className="size-icon-xs ml-auto" />
+                  <IconExclamationTriangle aria-hidden tone="warning" className="ml-auto size-icon-xs" />
                   <span className="sr-only">(can&apos;t save)</span>
                 </>
               )}
@@ -305,7 +308,7 @@ export function PhaseSettingsPanel({
             <PhaseToolsPicker
               phaseName={phase.name}
               catalog={toolCatalog}
-              granted={phase.tools ?? []}
+              granted={phase.tools ?? NO_TOOLS}
               disabled={disabled}
               onChange={onTools}
             />

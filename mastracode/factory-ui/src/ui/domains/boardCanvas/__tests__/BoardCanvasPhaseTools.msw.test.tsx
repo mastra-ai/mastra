@@ -153,4 +153,63 @@ describe("Granting a phase's tools from the catalog", () => {
       'source_control_review_change_request',
     ]);
   });
+  it("groups Connect tools by the project's live connections, and flags a grant whose connection is gone", async () => {
+    stubFactory();
+    server.use(
+      http.get('*/web/factory/tools', () =>
+        HttpResponse.json({
+          tools: [
+            ...FACTORY_SESSION_TOOLS,
+            { id: 'linear_create_issue', label: 'linear_create_issue', description: null, group: 'connect' },
+            { id: 'slack_post_message', label: 'slack_post_message', description: null, group: 'connect' },
+          ],
+        }),
+      ),
+      http.get('*/web/integrations/platform/connect-tools', () =>
+        HttpResponse.json({
+          projectId: 'proj_1',
+          toolsSource: 'default',
+          connections: [
+            {
+              id: 'conn-linear',
+              integrationId: 'linear',
+              providerName: 'Linear',
+              logoUrl: null,
+              accountLabel: null,
+              status: 'active',
+            },
+            {
+              id: 'conn-slack',
+              integrationId: 'slack',
+              providerName: 'Slack',
+              logoUrl: null,
+              accountLabel: null,
+              status: 'needs_reauth',
+            },
+          ],
+        }),
+      ),
+    );
+    serveBoard(workReviewGranting(['slack_post_message']));
+    const saved = saveWork();
+    const user = userEvent.setup();
+    const { client } = renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    expect(await tools.findByRole('button', { name: 'Linear: 0 of 1' })).toBeInTheDocument();
+    // Slack needs reconnecting, so sessions don't get its tools: no group, and the grant shows as not available.
+    expect(tools.queryByRole('button', { name: /^Slack:/ })).not.toBeInTheDocument();
+    expect(tools.queryByRole('button', { name: /^Mastra Connect:/ })).not.toBeInTheDocument();
+    expect(tools.getByRole('button', { name: 'Not available: 1 of 1' })).toHaveAttribute('aria-expanded', 'true');
+
+    await user.click(tools.getByRole('button', { name: 'Linear: 0 of 1' }));
+    await user.click(tools.getByRole('switch', { name: 'Review: linear_create_issue' }));
+    await user.click(tools.getByRole('switch', { name: 'Review: slack_post_message' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    expect(saved.mock.calls[0][0].phases.find(phase => phase.key === 'pr-review')?.tools).toEqual([
+      'linear_create_issue',
+    ]);
+  });
 });

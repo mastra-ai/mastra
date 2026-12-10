@@ -129,17 +129,32 @@ export function ToolsSection() {
   const tools = useFactorySettingsSlice('tools');
   const { connections } = tools;
   return (
+    <>
+      {tools.catalog && (
+        <SettingsSubsection
+          scope={tools.scope ?? 'deployment'}
+          title="Session tools"
+          description="Every tool Factory gives sessions, and the board phases that grant it. A tool no phase grants is open to every phase."
+        >
+          <CatalogList
+            catalog={tools.catalog}
+            connections={connections.status === 'success' ? connections.connections : undefined}
+          />
+        </SettingsSubsection>
+      )}
+      <ConnectSubsection tools={tools} />
+    </>
+  );
+}
+
+function ConnectSubsection({ tools }: { tools: FactorySettingsTools }) {
+  const { connections } = tools;
+  return (
     <SettingsSubsection scope={tools.scope ?? 'deployment'} title={tools.title} description={tools.description}>
       {tools.notice && (
         <Notice variant="info">
           <Notice.Message>{tools.notice}</Notice.Message>
         </Notice>
-      )}
-      {tools.catalog && (
-        <CatalogList
-          catalog={tools.catalog}
-          connections={connections.status === 'success' ? connections.connections : undefined}
-        />
       )}
       {connections.status === 'pending' ? (
         <SettingsContainer>
@@ -278,7 +293,6 @@ function CatalogList({
   });
   return (
     <SettingsContainer>
-      <SettingsListHeader>Session tools</SettingsListHeader>
       {state.problem && <SettingsRow label="Tools" errorMsg={state.problem} />}
       {groups.length === 0 ? (
         <SettingsEmptyRow>No session tools</SettingsEmptyRow>
