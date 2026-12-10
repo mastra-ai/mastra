@@ -80,12 +80,12 @@ function model(toolName: string, gate: { entered: () => void; hold?: Promise<voi
 
 /** A chat thread shared by both processes, as Slack is: either can edit or delete a message by id. */
 function slackThread() {
-  type Message = { host: string; text: string; streamed: boolean; deleted: boolean };
+  type Message = { host: string; text: string; streamed: boolean; deleted: boolean; edits: number };
   const messages: Message[] = [];
   const forHost = (host: string, { failPosts = false } = {}) => ({
     async post(content: { markdown: string } | AsyncIterable<string>) {
       if (failPosts) throw new Error('Slack is unreachable from this process');
-      const message: Message = { host, text: '', streamed: false, deleted: false };
+      const message: Message = { host, text: '', streamed: false, deleted: false, edits: 0 };
       messages.push(message);
       const id = String(messages.length - 1);
       if (Symbol.asyncIterator in content) {
@@ -106,6 +106,7 @@ function slackThread() {
   const adapter = {
     async editMessage(_threadId: string, id: string, { markdown }: { markdown: string }) {
       messages[Number(id)]!.text = markdown;
+      messages[Number(id)]!.edits++;
     },
     async deleteMessage(_threadId: string, id: string) {
       messages[Number(id)]!.deleted = true;
@@ -265,7 +266,7 @@ describe('evented run whose tool steps run on another process', () => {
     const results = await run(replyMode(slack), REPLY_TOOL_NAME, { handOff: false });
 
     expect(results).toEqual(posted);
-    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false })));
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false, edits: 0 })));
   }, 30_000);
 
   it('finishes each streamed reply in place when the agent registers the reply tool itself', async () => {
@@ -274,7 +275,7 @@ describe('evented run whose tool steps run on another process', () => {
     const results = await run(replyMode(slack, { agentTool: true }), REPLY_TOOL_NAME, { handOff: false });
 
     expect(results).toEqual(posted);
-    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false })));
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false, edits: 0 })));
   }, 30_000);
 
   // The beta case: B can't run the call (COR-1688), so A's streamed post must not stay as if it went out.
@@ -285,7 +286,7 @@ describe('evented run whose tool steps run on another process', () => {
 
     expect(Object.keys(results).sort()).toEqual(texts);
     for (const text of texts) expect(results[text]).toHaveProperty('error', expect.stringContaining('not found'));
-    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: true })));
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: true, edits: 0 })));
   }, 30_000);
 
   // COR-1738: B's tool can't reach A's live streamed post, so it used to post every reply again. A
@@ -296,7 +297,7 @@ describe('evented run whose tool steps run on another process', () => {
     const results = await run(replyMode(slack, { agentTool: true }), REPLY_TOOL_NAME, { handOff: true });
 
     expect(results).toEqual(posted);
-    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false })));
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false, edits: 0 })));
   }, 30_000);
 
   // With no streamed post saved, the tool on B posts the reply.
@@ -309,7 +310,7 @@ describe('evented run whose tool steps run on another process', () => {
 
     expect(results).toEqual(posted);
     expect(slack.messages.sort((x, y) => x.text.localeCompare(y.text))).toEqual(
-      texts.map(text => ({ host: 'B', text, streamed: false, deleted: false })),
+      texts.map(text => ({ host: 'B', text, streamed: false, deleted: false, edits: 0 })),
     );
   }, 30_000);
 

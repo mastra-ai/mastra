@@ -72,7 +72,7 @@ const adapter = {
   async editMessage(threadId: string, id: string, { markdown }: { markdown: string }) {
     if (threadId !== slackKey) throw new Error('channel_not_found');
     await redis.hSet(`${slackKey}:text`, id, markdown);
-    await redis.sAdd(`${slackKey}:edited`, id);
+    await redis.hIncrBy(`${slackKey}:edits`, id, 1);
     return { id, threadId, raw: {} };
   },
   async deleteMessage(threadId: string, id: string) {
@@ -84,7 +84,8 @@ const adapter = {
 const render = {
   platform: 'slack',
   textDisplay: 'hidden',
-  streaming: { enabled: true },
+  // With STREAMING=0 every reply is posted whole by its tool step.
+  streaming: { enabled: process.env.STREAMING !== '0' },
   adapter,
   chatThread,
 } as unknown as ChatChannelRenderContext;

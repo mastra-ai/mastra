@@ -16,7 +16,7 @@ import type { ManagedProcess } from '../test-fixtures/harness';
 const ENTRY = resolve(PACKAGE_DIR, 'test-fixtures/channel-reply-split.entry.ts');
 const texts = ['reply 0', 'reply 1', 'reply 2'];
 
-type Message = { role: string; pid: number; streamed: boolean; text: string; deleted: boolean; edited: boolean };
+type Message = { role: string; pid: number; streamed: boolean; text: string; deleted: boolean; edits: number };
 
 // COR-1720: in a Slack reply-mode run the model step and its `reply_in_thread`
 // tool steps can run on different processes, as during a deploy. Every
@@ -78,15 +78,15 @@ describe('Slack reply tool across processes', () => {
     await waitForLine(host, 'results:', 60_000);
 
     const key = `${env.KEY_PREFIX}:slack`;
-    const [list, bodies, deleted, edited] = await Promise.all([
+    const [list, bodies, deleted, edits] = await Promise.all([
       redis.lRange(key, 0, -1),
       redis.hGetAll(`${key}:text`),
       redis.sMembers(`${key}:deleted`),
-      redis.sMembers(`${key}:edited`),
+      redis.hGetAll(`${key}:edits`),
     ]);
     const thread: Message[] = list.map(entry => {
       const { id, ...rest } = JSON.parse(entry);
-      return { ...rest, text: bodies[id], deleted: deleted.includes(id), edited: edited.includes(id) };
+      return { ...rest, text: bodies[id], deleted: deleted.includes(id), edits: Number(edits[id] ?? 0) };
     });
     const modelPids = [...host.stdout.matchAll(/model-step:(.*)/g)].map(m => JSON.parse(m[1]!).pid);
     // tsx runs the fixture in a child process; each fixture reports its own pid.
@@ -109,7 +109,7 @@ describe('Slack reply tool across processes', () => {
 
     expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
     expect(sorted(thread)).toEqual(texts);
-    expect(thread.every(m => m.role === 'api' && m.streamed && !m.deleted)).toBe(true);
+    expect(thread.every(m => m.role === 'api' && m.streamed && !m.deleted && m.edits === 0)).toBe(true);
   });
 
   // COR-1738: the process that runs the tool step can't reach the model step's streamed post, so it
@@ -123,7 +123,7 @@ describe('Slack reply tool across processes', () => {
       expect(modelPids).toHaveLength(1);
       expect(modelPids[0]).not.toBe(workerPids[0]);
       expect(sorted(thread)).toEqual(texts);
-      expect(thread.every(m => m.pid === modelPids[0] && m.streamed && !m.deleted)).toBe(true);
+      expect(thread.every(m => m.pid === modelPids[0] && m.streamed && !m.deleted && m.edits === 0)).toBe(true);
     });
   }
 
@@ -145,8 +145,9 @@ describe('Slack reply tool across processes', () => {
     expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
     expect(thread).toEqual(visible);
     expect(visible.every(m => m.role === 'api' && m.streamed)).toBe(true);
-    // The tool step on another process adds the link to the streamed message by id.
-    expect(linked(visible)).toEqual([expect.objectContaining({ edited: true })]);
+    // The tool step on another process adds the link to the streamed message by id, editing only that one.
+    expect(linked(visible)).toEqual([expect.objectContaining({ edits: 1 })]);
+    expect(visible.map(m => m.edits).sort()).toEqual([0, 0, 1]);
   });
 
   // The worker's request context is rebuilt from the run's snapshot, which must still mark the thread as new.
@@ -160,7 +161,22 @@ describe('Slack reply tool across processes', () => {
     expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
     expect(visible.every(m => m.pid === workerPids[0] && m.streamed)).toBe(true);
     expect(visible).toHaveLength(texts.length);
-    expect(linked(visible)).toHaveLength(1);
+    expect(linked(visible)).toEqual([expect.objectContaining({ edits: 1 })]);
+    expect(visible.map(m => m.edits).sort()).toEqual([0, 0, 1]);
+  });
+
+  // A tool step can run again after its post went out: the claim recorded before posting makes the
+  // retry, on another worker, post nothing. Streaming is off, so the tool step posts the reply whole.
+  it('posts a reply once when the worker that posted it dies before the tool step is saved', async () => {
+    const { visible, workers, results } = await run({
+      workers: [{ CRASH_AFTER_POST: '1' }],
+      shared: { CALLS: '1', STREAMING: '0' },
+      replace: true,
+    });
+
+    expect(workers[0]!.stdout).toContain('crashing-after-post');
+    expect(results.map(r => r.result)).toEqual([{ posted: true }]);
+    expect(visible.map(m => ({ text: m.text, streamed: m.streamed }))).toEqual([{ text: 'reply 0', streamed: false }]);
   });
 
   // Known limit, accepted: the worker dies once Slack has the streamed post and before its message id

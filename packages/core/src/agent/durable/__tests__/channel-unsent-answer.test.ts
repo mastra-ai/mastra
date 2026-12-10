@@ -166,8 +166,8 @@ class SerializingPubSub extends EventEmitterPubSub {
 
 type Engine = 'plain' | 'default' | 'evented';
 
-/** A message in the chat thread: posted whole, or streamed in as the model wrote it, and edited since. */
-type ThreadMessage = { text: string; streamed: boolean; deleted: boolean; edited: boolean };
+/** A message in the chat thread: posted whole, or streamed in as the model wrote it, and how often it was edited. */
+type ThreadMessage = { text: string; streamed: boolean; deleted: boolean; edits: number };
 
 /** What each `reply_in_thread` call of a run returned, in order. */
 type RunReport = {
@@ -286,7 +286,7 @@ describe('a channel run that answers in plain text', () => {
             const message = byId.get(id);
             if (threadId !== OWN_THREAD || !message || message.deleted) throw new Error('message_not_found');
             message.text = markdown;
-            message.edited = true;
+            message.edits++;
             return { id, threadId, raw: {} };
           },
           async deleteMessage(threadId: string, id: string) {
@@ -299,7 +299,7 @@ describe('a channel run that answers in plain text', () => {
           id: OWN_THREAD,
           async post(content: { markdown: string } | AsyncIterable<string>) {
             if (Symbol.asyncIterator in content) {
-              const message: ThreadMessage = { text: '', streamed: true, deleted: false, edited: false };
+              const message: ThreadMessage = { text: '', streamed: true, deleted: false, edits: 0 };
               const sent = add(message);
               for await (const chunk of content) message.text += chunk;
               if (slackHoldsStreams) {
@@ -311,7 +311,7 @@ describe('a channel run that answers in plain text', () => {
             const { markdown } = content;
             if (failPosts.includes(markdown)) throw new Error('Slack is unreachable');
             posted.push(markdown);
-            return add({ text: markdown, streamed: false, deleted: false, edited: false });
+            return add({ text: markdown, streamed: false, deleted: false, edits: 0 });
           },
         },
       } as unknown as ChatChannelRenderContext;
@@ -665,10 +665,10 @@ describe('a channel run that answers in plain text', () => {
     text,
     streamed: true,
     deleted: false,
-    edited: false,
+    edits: 0,
     ...changes,
   });
-  const whole = (text: string): ThreadMessage => ({ text, streamed: false, deleted: false, edited: false });
+  const whole = (text: string): ThreadMessage => ({ text, streamed: false, deleted: false, edits: 0 });
 
   // COR-1738: the reply tool finished the streamed post through the request context the model
   // step left it on. A worker rebuilds that context for each step, and the tool step can run on
@@ -713,7 +713,7 @@ describe('a channel run that answers in plain text', () => {
         newThread: true,
       });
 
-      expect(thread).toEqual([streamed(`${NOTE}\n\n${SESSION_LINK}`, { edited: true }), streamed(ANSWER)]);
+      expect(thread).toEqual([streamed(`${NOTE}\n\n${SESSION_LINK}`, { edits: 1 }), streamed(ANSWER)]);
     },
   );
 
@@ -786,35 +786,35 @@ describe('a channel run that answers in plain text', () => {
   );
 
   // Approval runs in the tool step, after the reply streamed, as it does for every tool.
-  const approvedReply = async (engine: Engine, workers: readonly string[], reads: boolean) => {
-    const thread: ThreadMessage[] = [];
-    const report: RunReport = { replies: [], heldForApproval: [] };
+  // Known limit, accepted: with two workers the tool step that holds the call runs on a worker that
+  // did not run the model step. The approval chunk reaches the output processors there with neither
+  // the run's memory thread nor its message list, so the saved preview can't be found and stays shown
+  // while the call is held. Once approved, the tool adopts it; once declined, the run's end deletes it.
+  const takenBackWhileHeld = (workers: readonly string[]) => workers.length < 2;
 
-    await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
-      streamsInto: thread,
-      report,
-      requireToolApproval: true,
-      heldCall: 'approve',
-    });
-
-    expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
-    expect(report.atHold).toEqual([streamed(NOTE, { deleted: true })]);
-    expect(report.replies).toEqual([{ posted: true }]);
-    expect(thread).toEqual([streamed(NOTE, { deleted: true }), whole(NOTE)]);
-  };
-
-  it.each(topologies.filter(([, , workers]) => workers.length < 2))(
+  it.each(topologies)(
     'takes back a streamed reply held for approval, and posts it once approved, on %s',
-    async (_name, engine, workers, reads) => approvedReply(engine, workers, reads),
-  );
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], heldForApproval: [] };
 
-  // Known limit, accepted: the tool step that holds the call runs on a worker that did not run the
-  // model step. The approval chunk reaches the output processors there with neither the run's memory
-  // thread nor its message list, so the saved preview can't be found and stays shown while the call
-  // is held. Once approved, the tool adopts it, so the reply still shows once.
-  it.fails.each(topologies.filter(([, , workers]) => workers.length >= 2))(
-    'takes back a streamed reply held for approval, and posts it once approved, on %s',
-    async (_name, engine, workers, reads) => approvedReply(engine, workers, reads),
+      await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], {
+        streamsInto: thread,
+        report,
+        requireToolApproval: true,
+        heldCall: 'approve',
+      });
+
+      expect(report.heldForApproval).toEqual([REPLY_TOOL_NAME]);
+      expect(report.replies).toEqual([{ posted: true }]);
+      if (takenBackWhileHeld(workers)) {
+        expect(report.atHold).toEqual([streamed(NOTE, { deleted: true })]);
+        expect(thread).toEqual([streamed(NOTE, { deleted: true }), whole(NOTE)]);
+      } else {
+        expect(report.atHold).toEqual([streamed(NOTE)]);
+        expect(thread).toEqual([streamed(NOTE)]);
+      }
+    },
   );
 
   it.each(topologies)(
@@ -830,6 +830,7 @@ describe('a channel run that answers in plain text', () => {
         heldCall: 'decline',
       });
 
+      expect(report.atHold).toEqual([streamed(NOTE, { deleted: takenBackWhileHeld(workers) })]);
       expect(report.denied).toEqual([REPLY_TOOL_NAME]);
       expect(thread).toEqual([streamed(NOTE, { deleted: true })]);
     },
@@ -931,15 +932,17 @@ describe('a channel run that answers in plain text', () => {
   it.each(topologies)(
     'ends a run cancelled while Slack holds a streamed reply open, on %s',
     async (_name, engine, workers, reads) => {
-      const posted = await run(engine, workers, reads, [{ reply: ANSWER, final: true }, { text: CLOSING }], {
-        streamsInto: [],
+      const thread: ThreadMessage[] = [];
+
+      await run(engine, workers, reads, [{ reply: ANSWER, final: true }, { text: CLOSING }], {
+        streamsInto: thread,
         slackHoldsStreams: true,
       });
 
-      // With two workers the cancel stops only the model step's wait: the run goes on to the tool step
-      // on the other worker, which finds no saved message and posts the reply whole. Slack never ended
-      // the streamed one here; a real one is deleted once Slack does.
-      expect(posted).toEqual(workers.length >= 2 ? [ANSWER] : []);
+      // Slack never ends the streamed post here, so nothing can delete it. Known limit, accepted: with
+      // two workers the cancel stops only the model step's wait. The run goes on to the tool step on
+      // the other worker, which finds no saved message and posts the reply whole.
+      expect(thread).toEqual(workers.length >= 2 ? [streamed(ANSWER), whole(ANSWER)] : [streamed(ANSWER)]);
     },
     10_000,
   );
