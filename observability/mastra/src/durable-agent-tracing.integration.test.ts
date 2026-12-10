@@ -1326,7 +1326,8 @@ describe.each([false, true])(
           'llmRequestProcessors',
         ]),
       );
-      // The tool step rebuilds tools, memory, workspace and the processors to run the call with, but no model.
+      // The tool step rebuilds tools, memory, workspace and the processors to run the call with. It looks
+      // the model up only for the tools built for it, and keeps no model list.
       const toolStepRestore = restores.find(span => span.attributes?.caller === 'tool-step');
       expect(toolStepRestore.attributes).toMatchObject({
         toolCallId: expect.stringMatching(/^call-/),
@@ -1337,6 +1338,7 @@ describe.each([false, true])(
         [
           'agent',
           'toolsets',
+          'model',
           'tools',
           'memory',
           'workspace',

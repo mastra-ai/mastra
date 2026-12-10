@@ -21,7 +21,7 @@ import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { InMemoryStore } from '../../../storage/mock';
-import { createTool } from '../../../tools';
+import { createTool, webSearchTool } from '../../../tools';
 import { LocalFilesystem, Workspace } from '../../../workspace';
 import { Agent } from '../../agent';
 
@@ -47,8 +47,9 @@ function modelStream(parts: LanguageModelV2StreamPart[], finishReason: 'stop' | 
 type Gate = { at: 'model' | 'tool' | 'none'; entered: () => void; released: Promise<void> };
 
 /** The first call of the run asks for the tool; every later call answers. Each call records `label`. */
-function scriptedModel(calls: string[], label: string, gate: Gate, host: string) {
+function scriptedModel(calls: string[], label: string, gate: Gate, host: string, provider?: string) {
   return new MockLanguageModelV2({
+    ...(provider ? { provider } : {}),
     doStream: async () => {
       calls.push(label);
       if (calls.length === 1) {
@@ -78,11 +79,15 @@ afterEach(async () => {
 /**
  * Runs the agent on A, which stops taking steps at `gateAt`, so B runs every later step.
  * @param modelList - The model function returns a one-entry list with a fixed id instead of a model
+ * @param webSearch - The tools include the web search tool, which tool assembly builds for the
+ * model's provider: OpenAI's for the primary model, Anthropic's for the routed one
  * @returns The model calls (`host:model`), the memory and workspace each tool call received
- * (`host:memory`, `host:workspace`), and the route each workspace resolution saw (`host:route`)
+ * (`host:memory`, `host:workspace`), the route each workspace resolution saw (`host:route`), and the
+ * web search tool each tool assembly built (`host:tool id`)
  */
-async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
+async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = false } = {}) {
   const calls: string[] = [];
+  const webSearchBuilt: string[] = [];
   const toolMemory: string[] = [];
   const toolWorkspace: string[] = [];
   const workspaceResolutions: string[] = [];
@@ -99,8 +104,8 @@ async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
 
   const instance = (host: string) => {
     const models = {
-      primary: scriptedModel(calls, `${host}:primary`, gate, host),
-      routed: scriptedModel(calls, `${host}:routed`, gate, host),
+      primary: scriptedModel(calls, `${host}:primary`, gate, host, webSearch ? 'openai' : undefined),
+      routed: scriptedModel(calls, `${host}:routed`, gate, host, webSearch ? 'anthropic' : undefined),
     };
     const memories = { primary: new MockMemory({ storage }), routed: new MockMemory({ storage }) };
     const workspaces = {
@@ -131,6 +136,7 @@ async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
       tools: ({ requestContext }) => {
         requestContext.set('route', 'from-tools');
         return {
+          ...(webSearch ? { web_search: webSearchTool } : {}),
           lookup: createTool({
             id: 'lookup',
             description: 'Look up the city.',
@@ -149,6 +155,13 @@ async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
       },
       durable: { executionEngine: 'evented' },
     });
+    // Preparation, the model step's rebuild and the tool step's rebuild each assemble the tools here.
+    const assemble = agent.getToolsForExecution.bind(agent);
+    agent.getToolsForExecution = (async (assembly: Parameters<typeof assemble>[0]) => {
+      const tools = await assemble(assembly);
+      if (webSearch) webSearchBuilt.push(`${host}:${(tools.web_search as { id?: string } | undefined)?.id}`);
+      return tools;
+    }) as typeof agent.getToolsForExecution;
     const mastra = new Mastra({ agents: { 'cold-route-agent': agent }, storage, pubsub, cache, logger: false });
     cleanup.push(() => mastra.shutdown());
     return mastra;
@@ -176,7 +189,7 @@ async function routedRun(gateAt: Gate['at'], { modelList = false } = {}) {
   }
   const full = await read;
   expect(full.text).toBe('It is Paris.');
-  return { calls, toolMemory, toolWorkspace, workspaceResolutions };
+  return { calls, toolMemory, toolWorkspace, workspaceResolutions, webSearchBuilt };
 }
 
 describe('a cold rebuild of an agent whose tools function writes the model, memory and workspace route', () => {
@@ -217,6 +230,16 @@ describe('a cold rebuild of an agent whose tools function writes the model, memo
     },
     30_000,
   );
+
+  // Preparation builds the model's tools for the model it resolved before the tools function wrote
+  // the route. A cold tool step resolves the model before the tools function too, so its web search
+  // tool is the primary model's, as at run start and in the model step's rebuild.
+  it("builds a cold tool step's web search tool for the model the run started with", async () => {
+    const { calls, webSearchBuilt } = await routedRun('model', { webSearch: true });
+    expect(calls).toEqual(['A:primary', 'B:primary']);
+    // Preparation on A, then B's tool step and B's model step.
+    expect(webSearchBuilt).toEqual(['A:openai.web_search', 'B:openai.web_search', 'B:openai.web_search']);
+  }, 30_000);
 });
 
 /**
