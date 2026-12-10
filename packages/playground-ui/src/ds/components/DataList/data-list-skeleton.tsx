@@ -4,7 +4,7 @@ import { DataListRoot } from './data-list-root';
 import type { DataListFit, DataListVariant } from './data-list-root';
 import { DataListTop } from './data-list-top';
 import { DataListTopCell } from './data-list-top-cell';
-import { dataListRowOuterStyles, splitColumns } from './shared';
+import { dataListRowOuterStyles, expandColumns } from './shared';
 import type { DataListAlign } from './shared';
 import { Skeleton } from '@/ds/components/Skeleton/skeleton';
 import { LOADING_ROWS, SkeletonCell } from '@/ds/components/Skeleton/skeleton-cell';
@@ -25,7 +25,7 @@ export type DataListLoadingRowsProps = {
   rows?: number;
   /**
    * Where each column's values sit, in order, when some are centered or right-aligned. Columns left out start at the
-   * start. The list gives the column count, except in one written with `repeat()`: pass an entry per column there.
+   * start. The list gives the column count.
    */
   columns?: readonly DataListLoadingColumn[];
 };
@@ -99,7 +99,7 @@ export function DataListSkeleton({
   fit,
   variant,
 }: DataListSkeletonProps) {
-  const columnParts = splitColumns(columns);
+  const columnParts = expandColumns(columns);
   const labels = headers?.map(header => (typeof header === 'string' ? { label: header } : header));
   const skeletonColumns = columnParts.map(col => (col === 'auto' ? 'minmax(6rem, auto)' : col)).join(' ');
 

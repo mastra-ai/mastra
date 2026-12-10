@@ -162,3 +162,15 @@ export function splitColumns(columns: string): string[] {
   if (current) parts.push(current);
   return parts;
 }
+
+/**
+ * The template's columns, with `repeat(3, auto)` written out. `auto-fill` and `auto-fit` depend on the list's width,
+ * so they count as one.
+ */
+export function expandColumns(columns: string): string[] {
+  const expanded = columns.replace(
+    /repeat\(\s*(\d+)\s*,((?:[^()]|\([^()]*\))*)\)/g,
+    (_, count: string, tracks: string) => Array.from({ length: Number(count) }, () => tracks.trim()).join(' '),
+  );
+  return splitColumns(expanded);
+}

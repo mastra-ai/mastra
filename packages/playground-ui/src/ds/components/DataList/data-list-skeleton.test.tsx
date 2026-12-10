@@ -12,6 +12,12 @@ describe('DataListSkeleton', () => {
     expect(top?.children).toHaveLength(4);
   });
 
+  it('renders one header cell per track of a repeated template', () => {
+    const { container } = render(<DataListSkeleton columns="auto repeat(2, minmax(0, 1fr) auto)" />);
+    const top = container.querySelector('.data-list-top');
+    expect(top?.children).toHaveLength(5);
+  });
+
   it('shows the column labels it is given while the rows load', () => {
     const { container } = render(<DataListSkeleton columns="auto 1fr auto" headers={['Name', 'Region', '']} />);
     const top = container.querySelector('.data-list-top');
