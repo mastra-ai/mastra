@@ -7,9 +7,11 @@ import { DataList } from '@/ds/components/DataList';
 export function DatasetItemsListSkeleton({ sort, onSortChange }: DatasetItemsHeaderCellsProps) {
   return (
     <DataList columns={datasetItemsGridColumns(false)} fit="container">
-      <DataList.Top>
-        <DatasetItemsHeaderCells sort={sort} onSortChange={onSortChange} />
-      </DataList.Top>
+      <DataList.LoadingHeader>
+        <DataList.Top>
+          <DatasetItemsHeaderCells sort={sort} onSortChange={onSortChange} />
+        </DataList.Top>
+      </DataList.LoadingHeader>
       <DataList.LoadingRows label="Loading items" />
     </DataList>
   );

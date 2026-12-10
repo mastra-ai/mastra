@@ -17,7 +17,9 @@ export function ExperimentsListSkeleton({ showUsage = false, sort, onSortChange 
   return (
     <div className="h-full min-h-0">
       <ExperimentsListRoot experiments={[]} showUsage={showUsage} sort={sort} onSortChange={onSortChange}>
-        <ExperimentsListHeader />
+        <DataList.LoadingHeader>
+          <ExperimentsListHeader />
+        </DataList.LoadingHeader>
         <DataList.LoadingRows label="Loading experiments" columns={loadingColumns(showUsage)} />
       </ExperimentsListRoot>
     </div>

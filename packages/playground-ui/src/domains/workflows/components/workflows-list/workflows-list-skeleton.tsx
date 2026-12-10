@@ -15,7 +15,9 @@ export function WorkflowsListSkeleton({ sort, onSortChange }: WorkflowsListSkele
   return (
     <div className="h-full min-h-0">
       <WorkflowsListRoot workflows={NO_WORKFLOWS} sort={sort} onSortChange={onSortChange}>
-        <WorkflowsListHeader />
+        <DataList.LoadingHeader>
+          <WorkflowsListHeader />
+        </DataList.LoadingHeader>
         <DataList.LoadingRows label="Loading workflows" columns={LOADING_COLUMNS} />
       </WorkflowsListRoot>
     </div>

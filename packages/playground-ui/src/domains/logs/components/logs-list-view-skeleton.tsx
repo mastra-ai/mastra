@@ -10,7 +10,9 @@ export type LogsListViewSkeletonProps = LogsListViewHeaderProps;
 export function LogsListViewSkeleton({ timestampSort, onSortChange }: LogsListViewSkeletonProps) {
   return (
     <LogsDataList columns={LOGS_LIST_VIEW_COLUMNS} className="min-w-0" fit="container">
-      <LogsListViewHeader timestampSort={timestampSort} onSortChange={onSortChange} />
+      <DataList.LoadingHeader>
+        <LogsListViewHeader timestampSort={timestampSort} onSortChange={onSortChange} />
+      </DataList.LoadingHeader>
       <DataList.LoadingRows label="Loading logs" />
     </LogsDataList>
   );

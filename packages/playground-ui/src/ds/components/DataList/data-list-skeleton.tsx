@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { DataListCell } from './data-list-cells';
 import { useDataListColumnCount } from './data-list-reorder-context';
 import { DataListRoot } from './data-list-root';
@@ -18,6 +19,18 @@ function SkeletonBar({ width, className }: { width: string; className?: string }
 
 /** A loading column: the `align` its header and loaded cells have. */
 export type DataListLoadingColumn = { align?: DataListAlign };
+
+/**
+ * The list's own header over its loading rows. Nothing in it takes a click or focus: the loaded list draws its header
+ * anew, so a focused sort button would lose its focus as the rows land.
+ */
+export function DataListLoadingHeader({ children }: { children: ReactNode }) {
+  return (
+    <div inert className="contents">
+      {children}
+    </div>
+  );
+}
 
 export type DataListLoadingRowsProps = {
   /** Announced while loading, e.g. "Loading agents". */

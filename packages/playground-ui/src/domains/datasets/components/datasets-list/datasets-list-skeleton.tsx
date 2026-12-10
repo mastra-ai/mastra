@@ -10,7 +10,9 @@ export function DatasetsListSkeleton({ sort, onSortChange }: DatasetsListSkeleto
   return (
     <div className="h-full min-h-0">
       <DatasetsListRoot datasets={[]} sort={sort} onSortChange={onSortChange}>
-        <DatasetsListHeader />
+        <DataList.LoadingHeader>
+          <DatasetsListHeader />
+        </DataList.LoadingHeader>
         <DataList.LoadingRows label="Loading datasets" />
       </DatasetsListRoot>
     </div>

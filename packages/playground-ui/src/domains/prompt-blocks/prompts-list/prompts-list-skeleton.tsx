@@ -10,7 +10,9 @@ const LOADING_COLUMNS = [{}, {}, CENTERED, CENTERED];
 export function PromptsListSkeleton({ updatedSort, onSortChange }: PromptsListHeaderProps) {
   return (
     <DataList columns={PROMPTS_LIST_COLUMNS}>
-      <PromptsListHeader updatedSort={updatedSort} onSortChange={onSortChange} />
+      <DataList.LoadingHeader>
+        <PromptsListHeader updatedSort={updatedSort} onSortChange={onSortChange} />
+      </DataList.LoadingHeader>
       <DataList.LoadingRows label="Loading prompt blocks" columns={LOADING_COLUMNS} />
     </DataList>
   );
