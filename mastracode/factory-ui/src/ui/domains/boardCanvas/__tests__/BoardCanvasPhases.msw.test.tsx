@@ -399,13 +399,17 @@ describe("Granting a phase's tools", () => {
   it('lets QA alone open change requests, approved with ship and refused with fix, and the server compiles it', async () => {
     const { saved } = serveProject({ stored: [delivery()] });
     const user = userEvent.setup();
-    const { client } = renderAt(`${DELIVERY_CONFIG}/qa`);
+    const { client } = renderAt(`${DELIVERY_CONFIG}/make`);
 
-    const panel = within(await screen.findByRole('complementary', { name: 'QA' }));
-    await user.click(await panel.findByRole('button', { name: /^Source control: 0 of \d+$/ }));
+    // No phase grants it yet, so Make may open change requests too; turning it off there leaves it to QA.
+    const make = within(await screen.findByRole('complementary', { name: 'Make' }));
+    const makes = await make.findByRole('switch', { name: 'Make: opens change requests' });
+    expect(makes).toBeChecked();
+    await user.click(makes);
+    const panel = await openPhase('QA', user);
     const grant = panel.getByRole('switch', { name: 'QA: opens change requests' });
-    expect(grant).not.toBeChecked();
-    await user.click(grant);
+    expect(grant).toBeChecked();
+    expect(grant).toBeDisabled();
     await user.type(panel.getByRole('textbox', { name: 'QA exit tool' }), 'source_control_create_change_request');
     await user.click(
       panel.getByRole('combobox', { name: 'QA: outcome a approved source_control_create_change_request reports' }),
@@ -429,7 +433,7 @@ describe("Granting a phase's tools", () => {
     const qa = phases?.find(phase => phase.key === 'qa');
     expect(qa?.tools).toEqual(['source_control_create_change_request']);
     expect(qa?.exitTool).toEqual({ id: 'source_control_create_change_request', approved: 'ship', refused: 'fix' });
-    expect(phases?.find(phase => phase.key === 'make')?.tools).toBeUndefined();
+    expect(phases?.find(phase => phase.key === 'make')?.tools ?? null).toBeNull();
     const compiled = compileStoredBoard(storedBoardInputSchema.parse({ key: 'delivery', name: 'Delivery', phases }));
     expect(compiled.phases.qa).toMatchObject({
       tools: ['source_control_create_change_request'],
@@ -440,16 +444,20 @@ describe("Granting a phase's tools", () => {
   it('takes the grant and the named outcomes back', async () => {
     const { saved } = serveProject({ stored: [named()] });
     const user = userEvent.setup();
-    const { client } = renderAt(`${DELIVERY_CONFIG}/qa`);
+    const { client } = renderAt(`${DELIVERY_CONFIG}/make`);
 
-    const panel = within(await screen.findByRole('complementary', { name: 'QA' }));
-    const grant = await panel.findByRole('switch', { name: 'QA: opens change requests' });
-    expect(grant).toBeChecked();
+    // Only QA may open change requests; giving Make the tool too leaves it to every phase, so neither grants it.
+    const make = within(await screen.findByRole('complementary', { name: 'Make' }));
+    const makes = await make.findByRole('switch', { name: 'Make: opens change requests' });
+    expect(makes).not.toBeChecked();
+    expect(make.getByText('Only in QA')).toBeInTheDocument();
+    await user.click(makes);
+    const panel = await openPhase('QA', user);
+    expect(panel.getByRole('switch', { name: 'QA: opens change requests' })).toBeChecked();
     const approved = panel.getByRole('combobox', {
       name: 'QA: outcome a approved source_control_create_change_request reports',
     });
     expect(approved).toHaveTextContent('Ship it → Done');
-    await user.click(grant);
     await user.click(approved);
     await user.click(await screen.findByRole('option', { name: 'Call or agent names it' }));
     await user.click(
@@ -459,8 +467,10 @@ describe("Granting a phase's tools", () => {
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
-    const qa = saved.mock.calls[0]?.[1].phases.find(phase => phase.key === 'qa');
+    const phases = saved.mock.calls[0]?.[1].phases;
+    const qa = phases?.find(phase => phase.key === 'qa');
     expect(qa?.tools).toBeNull();
+    expect(phases?.find(phase => phase.key === 'make')?.tools ?? null).toBeNull();
     expect(qa?.exitTool).toEqual({ id: 'source_control_create_change_request' });
   });
 

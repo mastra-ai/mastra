@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { BoardPhaseKind } from '../../board/board-icons';
 import { MAX_PHASE_INSTRUCTIONS, MAX_PHASE_OBJECTIVE, phaseGoalRunsValid } from '../../board/phase-run-fields';
 import type { AvailableModelOption } from '../../models/model-packs';
+import type { PhaseToolChanges } from '../../tools/phase-tool-access';
 import type { ToolCatalogState } from '../../tools/tool-catalog';
 import { SidePanel } from '../canvas-frame';
 import { LimitCount, PanelRow, PanelSection } from '../panel-parts';
@@ -42,9 +43,6 @@ import { TrashIcon } from '@/ds/icons/TrashIcon';
 import type { LinkComponent } from '@/ds/types/link-component';
 
 const NO_MODELS: readonly AvailableModelOption[] = [];
-
-/** A phase that grants nothing; one array, so the picker's memo holds across renders. */
-const NO_TOOLS: readonly string[] = [];
 
 export interface PhaseSettingsPanelProps {
   phase: PanelPhase;
@@ -105,8 +103,8 @@ export interface PhaseSettingsPanelProps {
   onAutoApprove: (on: boolean) => void;
   /** The outcome the exit tool's success reports; undefined takes the default. */
   onExitOutcome: (result: 'approved' | 'refused', outcome: string | undefined) => void;
-  /** The restricted tools the phase grants; empty grants none. */
-  onTools: (tools: string[]) => void;
+  /** New tool grants by phase key: turning a tool off here can grant it to the phases that keep it. */
+  onTools: (changes: PhaseToolChanges) => void;
   onNextPhases: (nextPhases: string[]) => void;
   onOutcomes: (outcomes: PanelPhaseOutcome[] | null) => void;
   /** A rule editor has a half-filled condition row, which holds the save. */
@@ -306,9 +304,9 @@ export function PhaseSettingsPanel({
 
           <PanelSection icon={<IconLock />} title="Tools">
             <PhaseToolsPicker
-              phaseName={phase.name}
+              phase={phase}
+              phases={phases}
               catalog={toolCatalog}
-              granted={phase.tools ?? NO_TOOLS}
               disabled={disabled}
               onChange={onTools}
             />

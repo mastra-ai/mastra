@@ -1,44 +1,54 @@
 import { useMemo } from 'react';
 
+import { accessSummary, soleTools, usableTools, withToolAccess } from '../../tools/phase-tool-access';
+import type { PhaseToolChanges } from '../../tools/phase-tool-access';
 import { catalogGroups } from '../../tools/tool-catalog';
 import type { ToolCatalogState } from '../../tools/tool-catalog';
 import { ToolCatalogPicker } from '../../tools/tool-catalog-picker';
+import type { PanelPhase } from './types';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 
 /**
- * The session tools a working phase grants. Once any phase of the board grants a tool, sessions may call it only for
- * cards in a phase that grants it; a board that grants it nowhere leaves it to every phase.
+ * The session tools a working phase may call, one switch each. A phase can call a tool when it grants it or when no
+ * phase of the board does; a change here rewrites the board's grants to match (see `withToolAccess`).
  */
 export function PhaseToolsPicker({
-  phaseName,
+  phase,
+  phases,
   catalog,
-  granted,
   disabled,
   onChange,
 }: {
-  phaseName: string;
+  phase: PanelPhase;
+  phases: readonly PanelPhase[];
   catalog: ToolCatalogState;
-  granted: readonly string[];
   disabled: boolean;
-  onChange: (tools: string[]) => void;
+  onChange: (changes: PhaseToolChanges) => void;
 }) {
-  const groups = useMemo(
-    () =>
-      catalog.status === 'success'
-        ? catalogGroups(catalog.tools, {
-            granted,
-            connections: catalog.connections,
-            partial: Boolean(catalog.problem),
-          })
-        : [],
-    [catalog, granted],
-  );
+  const access = useMemo(() => {
+    if (catalog.status !== 'success') return undefined;
+    const groups = catalogGroups(catalog.tools, {
+      granted: phase.tools ?? [],
+      connections: catalog.connections,
+      partial: Boolean(catalog.problem),
+    });
+    // Sessions get only the listed tools; a granted one they don't get (not available, not checked) is only taken back.
+    const ids = groups
+      .flatMap(group => group.tools.filter(tool => !tool.unavailable && !tool.unchecked))
+      .map(tool => tool.id);
+    return {
+      ids,
+      groups,
+      usable: usableTools(phases, phase.key, ids),
+      sole: soleTools(phases, phase.key, ids),
+    };
+  }, [catalog, phase, phases]);
   return (
     <>
       <Txt variant="body-sm">
-        Once a phase grants a tool, sessions can only call it for cards in a phase that grants it. Grant it nowhere to
-        leave it to every phase.
+        Turn a tool off to keep this phase&apos;s sessions from calling it; the phases that keep it then grant it. A
+        tool every phase keeps is granted nowhere.
       </Txt>
       {catalog.status === 'pending' ? (
         <Txt variant="meta" tone="muted">
@@ -53,7 +63,7 @@ export function PhaseToolsPicker({
             Retry
           </Button>
         </div>
-      ) : (
+      ) : access ? (
         <>
           {catalog.problem && (
             <Txt variant="meta" tone="muted">
@@ -62,12 +72,23 @@ export function PhaseToolsPicker({
           )}
           <div className="border-border rounded-lg border">
             <ToolCatalogPicker
-              groups={groups}
-              selection={{ selected: granted, onChange, disabled, label: phaseName }}
+              groups={access.groups}
+              selection={{
+                selected: access.usable,
+                locked: access.sole,
+                disabled,
+                label: phase.name,
+                onChange: usable => onChange(withToolAccess(phases, phase.key, usable, access.ids)),
+              }}
+              note={tool =>
+                access.sole.includes(tool.id)
+                  ? 'Only this phase may call it, so it stays on.'
+                  : accessSummary(phases, tool.id)
+              }
             />
           </div>
         </>
-      )}
+      ) : null}
     </>
   );
 }

@@ -15,6 +15,8 @@ export interface ToolCatalogSelection {
   selected: readonly string[];
   onChange: (selected: string[]) => void;
   disabled?: boolean;
+  /** Tools whose switch can't change, such as one only this phase may call. */
+  locked?: readonly string[];
   /** Names the switches and group checkboxes for assistive tech, such as the phase they grant to. */
   label: string;
 }
@@ -126,7 +128,7 @@ function ToolGroup({
                 <Switch
                   aria-label={`${selection.label}: ${tool.label.toLowerCase()}`}
                   checked={selection.selected.includes(tool.id)}
-                  disabled={selection.disabled}
+                  disabled={selection.disabled || selection.locked?.includes(tool.id)}
                   onCheckedChange={checked =>
                     selection.onChange(
                       checked ? [...selection.selected, tool.id] : selection.selected.filter(id => id !== tool.id),
