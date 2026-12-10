@@ -5,6 +5,8 @@
  * sends it.
  */
 
+import { createHash } from 'node:crypto';
+
 import type {
   NotificationPriority,
   NotificationsStorage,
@@ -50,6 +52,8 @@ export type FactoryReportDeliver = (
 export interface FactoryReporting {
   deliver: FactoryReportDeliver;
   notifications: Pick<NotificationsStorage, 'listNotifications'>;
+  /** Takes the one right to send the report named by `key`. `release` gives it back after a failed send. */
+  claim?: (key: string) => Promise<{ claimed: boolean; release(): Promise<void> }>;
 }
 
 /**
@@ -268,6 +272,7 @@ export async function sendRunEndReport(
     outcome,
     subject,
     attributes = {},
+    runId,
   }: {
     sender: FactoryReportSender;
     recipients: FactoryDeliveryTarget[];
@@ -276,6 +281,8 @@ export async function sendRunEndReport(
     /** Who finished, e.g. "The work session for #12". */
     subject: string;
     attributes?: Record<string, string>;
+    /** The run that ended. Each process holding the session reports it, so only the one that claims a report sends it. */
+    runId?: string;
   },
 ): Promise<FactoryRunEndResult> {
   const kinds = outcome.status === 'blocked' ? ['blocked'] : ['done', 'failed'];
@@ -343,9 +350,37 @@ export async function sendRunEndReport(
     ) {
       continue;
     }
-    deliveries.push(await reporting.deliver(recipient, notification));
+    const claim =
+      runId && reporting.claim
+        ? await reporting.claim(runEndReportKey(sender.sessionId, runId, recipient.threadId, notification))
+        : undefined;
+    if (claim && !claim.claimed) continue;
+    try {
+      // A skipped delivery keeps the claim: it skips for reasons in shared storage, so another process would too.
+      deliveries.push(await reporting.deliver(recipient, notification));
+    } catch (error) {
+      await claim?.release();
+      throw error;
+    }
   }
   return { waiting, deliveries };
+}
+
+/**
+ * Names one report of a run's end to one follower. The text and the paused call are hashed in,
+ * so only an identical report is suppressed: a run can pause twice on the same tool.
+ */
+function runEndReportKey(
+  senderSessionId: string,
+  runId: string,
+  recipientThreadId: string,
+  notification: Omit<SendNotificationSignalInput, 'source'>,
+): string {
+  const content = createHash('sha256')
+    .update(JSON.stringify([notification.kind, notification.summary, notification.attributes?.['tool-call-id'] ?? '']))
+    .digest('hex')
+    .slice(0, 16);
+  return `factory:run-end:${senderSessionId}:${runId}:${recipientThreadId}:${content}`;
 }
 
 export interface FactoryRunEndInput {
@@ -356,6 +391,7 @@ export interface FactoryRunEndInput {
   sender: FactoryReportSender;
   since: Date;
   outcome: FactoryRunOutcome;
+  runId?: string;
 }
 
 export type FactoryRunEndReporter = (input: FactoryRunEndInput) => Promise<FactoryRunEndResult>;
@@ -391,6 +427,7 @@ export function createWorkItemRunEndReporter({
         outcome: input.outcome,
         subject: `The ${input.role} session for ${label}`,
         attributes,
+        ...(input.runId ? { runId: input.runId } : {}),
       });
     } catch (error) {
       console.warn('[Factory reports] Unable to send the run-end report.', error);
@@ -518,6 +555,7 @@ export type FactorySessionRunEndReporter = (input: {
   threadId: string | null;
   outcome: FactoryRunOutcome;
   since: Date;
+  runId?: string;
 }) => Promise<void>;
 
 /** A tool call a session's run is holding until someone approves or declines it. */
@@ -615,7 +653,7 @@ async function sessionAudience(
 /** Reports each run end of a work or side session to whoever follows it. */
 export function createSessionRunEndReporter(deps: SessionReportDependencies): FactorySessionRunEndReporter {
   const workItemRunEnd = createWorkItemRunEndReporter(deps);
-  return async ({ sessionId, threadId, outcome, since }) => {
+  return async ({ sessionId, threadId, outcome, since, runId }) => {
     const audience = await sessionAudience(deps, sessionId, threadId, since);
     if (!audience) return;
     if (audience.kind === 'work-item') {
@@ -628,6 +666,7 @@ export function createSessionRunEndReporter(deps: SessionReportDependencies): Fa
         sender,
         since,
         outcome,
+        ...(runId ? { runId } : {}),
       });
       return;
     }
@@ -641,6 +680,7 @@ export function createSessionRunEndReporter(deps: SessionReportDependencies): Fa
       since,
       outcome,
       subject: audience.subject,
+      ...(runId ? { runId } : {}),
     });
   };
 }

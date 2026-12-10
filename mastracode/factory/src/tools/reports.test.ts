@@ -1,3 +1,5 @@
+import { EventEmitterPubSub, NoopLeaseProvider } from '@mastra/core/events';
+import type { LeaseProvider } from '@mastra/core/events';
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import type { SendNotificationSignalInput } from '@mastra/core/notifications';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -5,8 +7,10 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { WorkItemSubscription } from '../storage/domains/work-items/base.js';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import type { FactoryDeliveryTarget } from './deliver.js';
+import { createReportClaim } from './report-claim.js';
 import {
   createEnvironmentBuildNotifier,
+  createSessionRunEndReporter,
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
   hasFinalReport,
@@ -18,8 +22,11 @@ import type { FactoryReporting, FactoryRunOutcome } from './reports.js';
 const SENDER = { sessionId: 'session-w', threadId: 'thread-session-w', userId: 'user-1' };
 const PARENT = { sessionId: 'session-1', threadId: 'thread-session-1' };
 
-function reporting() {
-  const notifications = new InMemoryNotificationsStorage();
+/** One Factory process's reporting. Pass another's `notifications` and one `leases` to stand in for a second process. */
+function reporting({
+  notifications = new InMemoryNotificationsStorage(),
+  leases,
+}: { notifications?: InMemoryNotificationsStorage; leases?: LeaseProvider } = {}) {
   const deliveries: Array<{
     target: FactoryDeliveryTarget;
     notification: Omit<SendNotificationSignalInput, 'source'>;
@@ -37,6 +44,8 @@ function reporting() {
       });
       return { notificationId: record.id, delivered: 'woken' as const };
     }),
+    // A process that loses a claim asks once more; sends are awaited, so assertions follow that ask.
+    ...(leases ? { claim: createReportClaim(leases, { retryAfterMs: 20 }) } : {}),
   };
   const agentReport = (status: 'done' | 'failed' | 'blocked' | 'progress', sender = SENDER, to = PARENT) =>
     notifications.createNotification({
@@ -419,6 +428,116 @@ describe('sendRunEndReport', () => {
   });
 });
 
+// COR-1740: one session can be live in two Factory processes, and each sees the run end.
+describe('sendRunEndReport from two processes holding the same session', () => {
+  const twoProcesses = (leases: LeaseProvider = new EventEmitterPubSub()) => {
+    const first = reporting({ leases });
+    const second = reporting({ leases, notifications: first.notifications });
+    return { first, second, notifications: first.notifications };
+  };
+  const backstops = async (notifications: InMemoryNotificationsStorage) =>
+    (await notifications.listNotifications({ threadId: PARENT.threadId })).filter(
+      record => record.attributes?.backstop === 'true',
+    );
+  const runEnd = (outcome: FactoryRunOutcome, runId = 'run-1') => ({
+    sender: SENDER,
+    recipients: [PARENT],
+    since: new Date(Date.now() - 1000),
+    outcome,
+    subject: 'The side session "x"',
+    runId,
+  });
+
+  it('tells a follower once when both report the same finished run at the same moment', async () => {
+    const { first, second, notifications } = twoProcesses();
+    await Promise.all([
+      sendRunEndReport(first.reporting, runEnd({ status: 'done' })),
+      sendRunEndReport(second.reporting, runEnd({ status: 'done' })),
+    ]);
+    expect((await backstops(notifications)).map(record => record.summary)).toEqual(['The side session "x" finished.']);
+  });
+
+  it('tells a follower once that a run waits on a question, however late the second process reports it', async () => {
+    const { first, second, notifications } = twoProcesses();
+    const blocked = { status: 'blocked', toolName: 'ask_user', toolCallId: 'call-1' } as const;
+    await sendRunEndReport(first.reporting, runEnd(blocked));
+    await sendRunEndReport(second.reporting, runEnd(blocked));
+    expect(await backstops(notifications)).toHaveLength(1);
+  });
+
+  it('still tells a follower a stage finished when the process that would stay quiet reports first', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+    onTestFinished(() => void vi.useRealTimers());
+    const { first, second, notifications } = twoProcesses();
+    // The previous stage's own `done` is on record.
+    vi.setSystemTime(1000);
+    await first.agentReport('done');
+    vi.setSystemTime(3000);
+    // The second process loaded the session after the kickoff, so to it this looks like a wake.
+    await sendRunEndReport(second.reporting, runEnd({ status: 'done' }));
+    await sendRunEndReport(first.reporting, runEnd({ status: 'done', boardStarted: true }));
+    expect((await backstops(notifications)).map(record => record.summary)).toEqual(['The side session "x" finished.']);
+  });
+
+  it('tells a follower of both questions when one run asks the person twice with the same tool', async () => {
+    const { first, second, notifications } = twoProcesses();
+    const asks = (toolCallId: string) => runEnd({ status: 'blocked', toolName: 'ask_user', toolCallId });
+    await sendRunEndReport(first.reporting, asks('call-1'));
+    await sendRunEndReport(second.reporting, asks('call-1'));
+    await sendRunEndReport(first.reporting, asks('call-2'));
+    expect((await backstops(notifications)).map(record => record.attributes?.['tool-call-id']).sort()).toEqual([
+      'call-1',
+      'call-2',
+    ]);
+  });
+
+  it('does not tell a follower again when a reloaded session replays the same run end', async () => {
+    const leases = new EventEmitterPubSub();
+    const env = reporting({ leases });
+    await sendRunEndReport(env.reporting, runEnd({ status: 'done', boardStarted: true }));
+    await sendRunEndReport(env.reporting, runEnd({ status: 'done', boardStarted: true }));
+    await sendRunEndReport(env.reporting, runEnd({ status: 'done', boardStarted: true }, 'run-2'));
+    expect(await backstops(env.notifications)).toHaveLength(2);
+  });
+
+  it.each([
+    ['fails', async () => Promise.reject(new Error('connection lost'))],
+    // A closed Redis pubsub answers this way.
+    ['cannot say who holds the report', async () => ({ acquired: false })],
+  ] as const)('still tells a follower when the lease backend %s', async (_label, acquireLease) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const env = reporting({ leases: { ...NoopLeaseProvider, acquireLease } });
+    await sendRunEndReport(env.reporting, runEnd({ status: 'done' }));
+    expect(await backstops(env.notifications)).toHaveLength(1);
+  });
+
+  it('still tells a follower when the lease backend never answers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => void vi.useRealTimers());
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const env = reporting({ leases: { ...NoopLeaseProvider, acquireLease: () => new Promise(() => {}) } });
+    const sent = sendRunEndReport(env.reporting, runEnd({ status: 'done' }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await sent;
+    expect(await backstops(env.notifications)).toHaveLength(1);
+  });
+
+  it('still tells a follower when the process that claimed the report fails to send it', async () => {
+    const { first, second, notifications } = twoProcesses();
+    const unreachable = vi.fn(async () => Promise.reject(new Error('session not reachable')));
+    const [claimer, other] = await Promise.allSettled([
+      sendRunEndReport({ ...first.reporting, deliver: unreachable }, runEnd({ status: 'done' })),
+      sendRunEndReport(second.reporting, runEnd({ status: 'done' })),
+    ]);
+    expect(unreachable).toHaveBeenCalledTimes(1);
+    expect(claimer.status).toBe('rejected');
+    expect(other.status).toBe('fulfilled');
+    expect(await backstops(notifications)).toHaveLength(1);
+  });
+});
+
 describe('createWorkItemRunEndReporter', () => {
   const workItems = (subscribers: WorkItemSubscription[]) => ({
     listWorkItemSubscribers: vi.fn(async () => subscribers),
@@ -503,6 +622,57 @@ describe('createWorkItemRunEndReporter', () => {
     ).resolves.toEqual({ waiting: false });
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
+  });
+
+  // COR-1740: the run id travels from the session reporter down to each follower's claim.
+  it("tells each of a work item's followers once when two processes report the same run end", async () => {
+    const leases = new EventEmitterPubSub();
+    const first = reporting({ leases });
+    const second = reporting({ leases, notifications: first.notifications });
+    const deps = {
+      sessions: {
+        getBySessionId: async () =>
+          ({
+            sessionId: SENDER.sessionId,
+            orgId: 'org-1',
+            factoryProjectId: 'project-1',
+            userId: SENDER.userId,
+            originSessionId: null,
+            originThreadId: null,
+            title: null,
+          }) as never,
+      },
+      workItems: {
+        ...workItems([subscriber('item-7', 'session-1'), subscriber('item-7', 'session-2')]),
+        findActiveRunBindingForSession: async () =>
+          ({
+            orgId: 'org-1',
+            factoryProjectId: 'project-1',
+            workItemId: 'item-7',
+            role: 'work',
+            threadId: SENDER.threadId,
+          }) as never,
+        findRunBindingBySession: async () => null,
+      },
+    };
+    const runEnd = { sessionId: SENDER.sessionId, threadId: SENDER.threadId, outcome: { status: 'done' } } as const;
+    const since = new Date(Date.now() - 1000);
+    await Promise.all([
+      createSessionRunEndReporter({ ...deps, reporting: async () => first.reporting })({
+        ...runEnd,
+        since,
+        runId: 'run-1',
+      }),
+      createSessionRunEndReporter({ ...deps, reporting: async () => second.reporting })({
+        ...runEnd,
+        since,
+        runId: 'run-1',
+      }),
+    ]);
+    for (const threadId of ['thread-session-1', 'thread-session-2']) {
+      const records = await first.notifications.listNotifications({ threadId });
+      expect(records.filter(record => record.attributes?.backstop === 'true')).toHaveLength(1);
+    }
   });
 });
 

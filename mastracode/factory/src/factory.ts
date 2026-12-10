@@ -33,7 +33,7 @@ import { getGlobalMcpPath } from '@mastra/code-sdk/mcp/config';
 import type { BuiltinToolId } from '@mastra/core/agent-controller';
 import type { MastraBrowser } from '@mastra/core/browser';
 import { AgentControllerChannels } from '@mastra/core/channels';
-import { EventEmitterPubSub } from '@mastra/core/events';
+import { EventEmitterPubSub, resolveLeaseProvider } from '@mastra/core/events';
 import type { PubSub } from '@mastra/core/events';
 import { Knowledge } from '@mastra/core/knowledge';
 import type { Mastra } from '@mastra/core/mastra';
@@ -277,6 +277,7 @@ import {
 import { deliverFactorySessionNotification } from './tools/deliver.js';
 import { applyFactoryToolPermissions, createFactoryTools, resolveFactoryToolScope } from './tools/index.js';
 import type { FactoryToolDependencies } from './tools/index.js';
+import { createReportClaim } from './tools/report-claim.js';
 import {
   createSessionApprovalNotifier,
   createSessionRunEndReporter,
@@ -998,6 +999,7 @@ export class MastraFactory {
     // vectors from different models.
     const embedding = { embedder: this.#embedder, embedderOptions: this.#config.embedderOptions };
     const pubsub = this.#config.pubsub;
+    const reportClaim = createReportClaim(resolveLeaseProvider(pubsub));
     // One bus for board events: a second fallback instance would leave SSE
     // subscribers and producers on different emitters in single-process runs.
     const eventBus = pubsub ?? new EventEmitterPubSub();
@@ -1606,6 +1608,7 @@ export class MastraFactory {
       if (!messaging) return null;
       return {
         notifications: messaging.notifications,
+        claim: reportClaim,
         deliver: (target, notification, options) =>
           deliverFactorySessionNotification({
             controller: messaging.controller,
@@ -3026,12 +3029,13 @@ export class MastraFactory {
       // A run that waits for a person's yes or no leaves its card waiting on that answer.
       const answersItself = (toolCallId: string) => this.#dispatcher?.autoApproves(toolCallId) ?? false;
       const waits = reportsTellingOfWaits({
-        reportRunEnd: (outcome, since) =>
+        reportRunEnd: (outcome, since, run) =>
           reportSessionRunEnd({
             sessionId: session.identity.getId(),
             threadId: session.thread.getId(),
             outcome,
             since,
+            ...(run ? { runId: run.id } : {}),
           }),
         notifyApproval: request =>
           notifyApprovalRequested({

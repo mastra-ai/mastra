@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { LLMock } from '@copilotkit/aimock';
+import { USER_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
 import type { RuleGroup } from '@internal/factory-contract';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
@@ -352,7 +353,13 @@ function phaseUserContext() {
   return requestContext;
 }
 
-function spawnPhaseWorker(connectionString: string, keyPrefix: string, stopPath: string, sessionId?: string) {
+function spawnPhaseWorker(
+  connectionString: string,
+  keyPrefix: string,
+  stopPath: string,
+  sessionId?: string,
+  holdSessionId?: string,
+) {
   const factoryDir = fileURLToPath(new URL('../..', import.meta.url));
   const processHandle = spawn(
     process.execPath,
@@ -360,6 +367,8 @@ function spawnPhaseWorker(connectionString: string, keyPrefix: string, stopPath:
       join(factoryDir, 'node_modules/vitest/vitest.mjs'),
       'run',
       '--pool=threads',
+      // On Windows the intercepted readiness line did not reach the pipe; written directly, it does.
+      '--disableConsoleIntercept',
       'src/rules/board-phase-runtime.test.ts',
       '-t',
       workerTestName,
@@ -373,6 +382,7 @@ function spawnPhaseWorker(connectionString: string, keyPrefix: string, stopPath:
         FACTORY_PHASE_TEST_WORKER_PREFIX: keyPrefix,
         FACTORY_PHASE_TEST_WORKER_STOP: stopPath,
         ...(sessionId ? { FACTORY_PHASE_TEST_PARK_SESSION: sessionId } : {}),
+        ...(holdSessionId ? { FACTORY_PHASE_TEST_HOLD_SESSION: holdSessionId } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
@@ -404,6 +414,13 @@ it.skipIf(!workerPrefix)(
     const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix: workerPrefix! });
     try {
       const sessionId = process.env.FACTORY_PHASE_TEST_PARK_SESSION;
+      const holdSessionId = process.env.FACTORY_PHASE_TEST_HOLD_SESSION;
+      // Boots once the other process has set up the schema and the session to hold.
+      if (holdSessionId) {
+        await expect
+          .poll(() => existsSync(`${process.env.FACTORY_PHASE_TEST_WORKER_STOP!}.hold`), { timeout: 60_000 })
+          .toBe(true);
+      }
       const runtime = sessionId
         ? await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } })
         : await bootFactory(storage, release, [publishSkill], pubsub);
@@ -434,6 +451,23 @@ it.skipIf(!workerPrefix)(
           ).toBe(true);
           await turn;
         }
+        if (holdSessionId) {
+          // Loads a session the other process already holds, as the dispatcher's retry does.
+          const memory = (await storage.getMastraStorage().getStore('memory'))!;
+          const thread = (await memory.getThreadById({ threadId: holdSessionId }))!;
+          const [controller] = Object.values(runtime.mastra.listAgentControllers());
+          const held = await controller!.createSession({
+            id: holdSessionId,
+            resourceId: thread.resourceId,
+            threadId: holdSessionId,
+            ownerId: 'phase-user',
+            requestContext: phaseUserContext(),
+          });
+          // Tells the other process this one saw the run end too, so its report is in play.
+          held.subscribe(event => {
+            if (event.type === 'agent_end') console.log('factory-phase-held-run-ended');
+          });
+        }
         console.log('factory-phase-worker-ready');
         await expect
           .poll(() => existsSync(process.env.FACTORY_PHASE_TEST_WORKER_STOP!), { timeout: 60_000 })
@@ -446,7 +480,8 @@ it.skipIf(!workerPrefix)(
       await storage.close();
     }
   },
-  90_000,
+  // Hold mode waits up to 60s for the other process, then up to 60s more for its stop.
+  180_000,
 );
 
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
@@ -632,6 +667,96 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
     }
   },
   120_000,
+);
+
+// COR-1740: a side session live in two processes. Both see its run end, and each would send its
+// origin the fallback report.
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
+  'tells the session that started a side session once how its run ended when two processes hold it',
+  async () => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-report-once-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-report-once-'));
+    const stopPath = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    model.onMessage(/Say hello/, { content: 'Hello.' });
+    const originId = randomUUID();
+    const sideId = randomUUID();
+
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('OPENAI_API_KEY', 'sk-phase-test');
+      // Started first, so its slow start overlaps this process's; it boots once told the session exists.
+      const holder = spawnPhaseWorker(connectionString, keyPrefix, stopPath, undefined, sideId);
+      let closeRuntime: (() => Promise<void>) | undefined;
+      try {
+        const runtime = await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } });
+        closeRuntime = runtime.close;
+        const createSession = async (sessionId: string) => {
+          const response = await runtime.send(
+            'POST',
+            `/web/source-control/projects/${runtime.projectRepository.id}/sessions`,
+            { sessionId },
+          );
+          expect(response.status, await response.text()).toBe(200);
+        };
+        await createSession(originId);
+        // The side session's row names its origin, as factory_start_session files it.
+        await runtime.sourceControl.sessions.create({
+          sessionId: sideId,
+          projectRepositoryId: runtime.projectRepository.id,
+          orgId: ORG,
+          userId: 'phase-user',
+          branch: `${USER_SESSION_BRANCH_PREFIX}${sideId}`,
+          baseBranch: 'main',
+          origin: { sessionId: originId, threadId: originId },
+        });
+        await createSession(sideId);
+        writeFileSync(`${stopPath}.hold`, '');
+        await expect.poll(holder.output, { timeout: 90_000 }).toContain('factory-phase-worker-ready');
+
+        const [controller] = Object.values(runtime.mastra.listAgentControllers());
+        const requestContext = phaseUserContext();
+        const session = (await controller!.getSession(sideId, requestContext))!;
+        await session.state.set({ yolo: true });
+        // The agent answers and reports nothing, so Factory reports the run's end for it.
+        await session.sendMessage({ content: 'Say hello.', requestContext });
+
+        const notifications = (await storage.getMastraStorage().getStore('notifications'))!;
+        const fallbackReports = async () =>
+          (await notifications.listNotifications({ threadId: originId })).filter(
+            record => record.attributes?.backstop === 'true' && record.attributes?.['from-session'] === sideId,
+          );
+        // Both processes took part: the other one saw the run end as well.
+        await expect.poll(holder.output, { timeout: 30_000 }).toContain('factory-phase-held-run-ended');
+        await expect.poll(async () => (await fallbackReports()).length, { timeout: 30_000 }).toBeGreaterThan(0);
+        // Room for a second report of that run end to land: unclaimed, it came within 150ms of the first.
+        await new Promise(resolve => setTimeout(resolve, 1_000));
+        expect(holder.processHandle.exitCode).toBeNull();
+        expect((await fallbackReports()).map(record => record.summary)).toEqual([
+          expect.stringMatching(/ finished\.$/),
+        ]);
+      } finally {
+        await holder.stop();
+        await closeRuntime?.();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
+  180_000,
 );
 
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
