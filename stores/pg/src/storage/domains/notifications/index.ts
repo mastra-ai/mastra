@@ -332,7 +332,12 @@ export class NotificationsPG extends NotificationsStorage {
     await this.#db.clearTable({ tableName: TABLE_NOTIFICATIONS });
   }
 
-  private async updateNotificationRow(threadId: string, id: string, data: Record<string, unknown>): Promise<void> {
+  private async updateNotificationRow(
+    threadId: string,
+    id: string,
+    data: Record<string, unknown>,
+    match: Record<string, unknown> = {},
+  ): Promise<void> {
     const entries = Object.entries(data).filter(([, value]) => value !== undefined);
     if (entries.length === 0) return;
 
@@ -345,10 +350,15 @@ export class NotificationsPG extends NotificationsStorage {
       return value;
     });
 
-    await this.#db.client.none(
-      `UPDATE ${tableName} SET ${setColumns.join(', ')} WHERE "threadId" = $${values.length + 1} AND "id" = $${values.length + 2}`,
-      [...values, threadId, id],
-    );
+    const conditions = Object.entries({ threadId, id, ...match }).filter(([, value]) => value !== undefined);
+    const where = conditions
+      .map(([key], index) => `"${parseSqlIdentifier(key, 'column name')}" = $${values.length + index + 1}`)
+      .join(' AND ');
+
+    await this.#db.client.none(`UPDATE ${tableName} SET ${setColumns.join(', ')} WHERE ${where}`, [
+      ...values,
+      ...conditions.map(([, value]) => value),
+    ]);
   }
 
   async createNotification(input: CreateNotificationInput): Promise<NotificationRecord> {
@@ -503,22 +513,27 @@ export class NotificationsPG extends NotificationsStorage {
     }
 
     const now = new Date();
-    await this.updateNotificationRow(input.threadId, input.id, {
-      ...(input.status ? { status: input.status, ...statusTimestamp(input.status, now) } : {}),
-      ...(input.summary !== undefined ? { summary: input.summary } : {}),
-      ...(input.payload !== undefined ? { payload: cloneValue(input.payload) } : {}),
-      ...(input.attributes !== undefined ? { attributes: cloneValue(input.attributes) } : {}),
-      ...(input.metadata !== undefined ? { metadata: cloneValue(input.metadata) } : {}),
-      ...(input.deliverAt !== undefined ? { deliverAt: input.deliverAt } : {}),
-      ...(input.summaryAt !== undefined ? { summaryAt: input.summaryAt } : {}),
-      ...(input.deliveryReason !== undefined ? { deliveryReason: input.deliveryReason } : {}),
-      ...(input.deliveryAttempts !== undefined ? { deliveryAttempts: input.deliveryAttempts } : {}),
-      ...(input.lastDeliveryAttemptAt !== undefined ? { lastDeliveryAttemptAt: input.lastDeliveryAttemptAt } : {}),
-      ...(input.lastDeliveryError !== undefined ? { lastDeliveryError: input.lastDeliveryError } : {}),
-      ...(input.deliveredSignalId !== undefined ? { deliveredSignalId: input.deliveredSignalId } : {}),
-      ...(input.summarySignalId !== undefined ? { summarySignalId: input.summarySignalId } : {}),
-      updatedAt: now,
-    });
+    await this.updateNotificationRow(
+      input.threadId,
+      input.id,
+      {
+        ...(input.status ? { status: input.status, ...statusTimestamp(input.status, now) } : {}),
+        ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        ...(input.payload !== undefined ? { payload: cloneValue(input.payload) } : {}),
+        ...(input.attributes !== undefined ? { attributes: cloneValue(input.attributes) } : {}),
+        ...(input.metadata !== undefined ? { metadata: cloneValue(input.metadata) } : {}),
+        ...(input.deliverAt !== undefined ? { deliverAt: input.deliverAt } : {}),
+        ...(input.summaryAt !== undefined ? { summaryAt: input.summaryAt } : {}),
+        ...(input.deliveryReason !== undefined ? { deliveryReason: input.deliveryReason } : {}),
+        ...(input.deliveryAttempts !== undefined ? { deliveryAttempts: input.deliveryAttempts } : {}),
+        ...(input.lastDeliveryAttemptAt !== undefined ? { lastDeliveryAttemptAt: input.lastDeliveryAttemptAt } : {}),
+        ...(input.lastDeliveryError !== undefined ? { lastDeliveryError: input.lastDeliveryError } : {}),
+        ...(input.deliveredSignalId !== undefined ? { deliveredSignalId: input.deliveredSignalId } : {}),
+        ...(input.summarySignalId !== undefined ? { summarySignalId: input.summarySignalId } : {}),
+        updatedAt: now,
+      },
+      input.ifMatch ?? {},
+    );
 
     const updated = await this.#getNotification(this.#db.client, { threadId: input.threadId, id: input.id });
     if (!updated) throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);

@@ -97,6 +97,7 @@ import { applyNotificationRoutingRequirement } from '../notifications/routing';
 import {
   createNotificationSignal,
   createNotificationSummarySignal,
+  removeSavedNotificationSignal,
   summarizeNotifications,
 } from '../notifications/signals';
 import type {
@@ -11700,6 +11701,9 @@ export class Agent<
       }
 
       const signal = createNotificationSignal({ ...record, status: 'delivered' });
+      // A same-key send can land on a record put back in the queue after a failed
+      // wake; drop the signal that wake saved so only the current one remains.
+      await removeSavedNotificationSignal(() => this.getMemory(), record);
       // An immediate `deliver` to an idle thread is a wake, so it needs the
       // policy's stream options as much as a deferred dispatch does.
       // Caller-supplied stream options win over the policy's.

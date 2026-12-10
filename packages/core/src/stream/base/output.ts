@@ -1544,15 +1544,18 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 providerMetadata: providerMetadata ?? chunk.payload.providerMetadata,
               };
 
+              // Record the finished step before the callback so a throwing callback
+              // can't hide that the model already acted.
+              if (stepResult.finishReason !== 'error' && stepResult.finishReason !== 'retry') {
+                self.#modelStepFinished = true;
+              }
+
               await options?.onStepFinish?.({
                 ...(self.#model.modelId && self.#model.provider && self.#model.version ? { model: self.#model } : {}),
                 ...stepResult,
               });
 
               self.#bufferedSteps.push(stepResult);
-              if (stepResult.finishReason !== 'error' && stepResult.finishReason !== 'retry') {
-                self.#modelStepFinished = true;
-              }
               self.#lastStepUsage = stepResult.usage;
 
               // `text` is excluded from a rejected attempt via the empty `stepText`
