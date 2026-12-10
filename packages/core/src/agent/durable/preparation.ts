@@ -742,22 +742,11 @@ async function prepareInScope<OUTPUT>(
 
   // 7. Convert tools to CoreTool format for execution
   // Resolve the agent's own tools once, after input processors could change the
-  // request context: MCP guidance reads them and tool conversion reuses them, so a
-  // dynamic `tools` resolver runs once per start. If resolution fails, tool
-  // conversion retries it and logs the error.
-  const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false }).catch(() => undefined);
-  addSystemMessage(
-    messageList,
-    getMcpServerGuidance({
-      agentTools,
-      toolsets: execOptions?.toolsets,
-      clientTools: execOptions?.clientTools,
-    }),
-    'mcp-guidance',
-  );
-  if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
+  // request context. Tool conversion and MCP guidance use the same tools, so the
+  // model never gets a tool without its guidance.
   let tools: Record<string, CoreTool> = {};
   try {
+    const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false });
     tools = await typedAgent.getToolsForExecution({
       resolvedDefaultOptions: await loadDefaultOptions(),
       resolvedAgentTools: agentTools,
@@ -778,9 +767,19 @@ async function prepareInScope<OUTPUT>(
       // Records `agent:prepare-tools` under the run. A resume whose span was not rebuilt records nothing.
       tracingContext: agentSpan ? { currentSpan: agentSpan } : undefined,
     });
+    addSystemMessage(
+      messageList,
+      getMcpServerGuidance({
+        agentTools,
+        toolsets: execOptions?.toolsets,
+        clientTools: execOptions?.clientTools,
+      }),
+      'mcp-guidance',
+    );
   } catch (error) {
     logger?.warn?.(`[DurableAgent] Error converting tools: ${error}`);
   }
+  if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
   const toolNames = Object.keys(tools);
   if (!resumedSpans && toolNames.length > 0) {
     agentSpan?.update({ attributes: { availableTools: toolNames } });
