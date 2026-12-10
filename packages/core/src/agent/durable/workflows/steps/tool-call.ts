@@ -323,13 +323,29 @@ function rebuildStopSignal(
   return ownership ? ownership.composeSignal(stopped) : stopped;
 }
 
-const STOPPED_WHILE_REBUILDING: unique symbol = Symbol('stoppedWhileRebuilding');
-type StoppedWhileRebuilding = typeof STOPPED_WHILE_REBUILDING;
-
-/** Turns a rebuild that ended because the step was stopped into a marker; rethrows any other failure. */
-function stopUnlessAborted(error: unknown, signal: AbortSignal | undefined): StoppedWhileRebuilding {
-  if (signal?.aborted) return STOPPED_WHILE_REBUILDING;
-  throw error;
+/**
+ * Make this process hear the run's abort requests, as every step does before it runs the tool. A failed
+ * subscription is retried by the next step, as there. Unlike that call, this one also arms a placeholder
+ * or a missing entry: on a server new to the run that is all the entry is while the step waits.
+ */
+async function listenForRunAbort(
+  pubsub: PubSub,
+  runId: string,
+  mastra: Mastra | undefined,
+  requestContext: RequestContext,
+  logger: { warn?: (...args: any[]) => void } | undefined,
+): Promise<void> {
+  const entry = getRunRegistryEntry(runId, mastra);
+  // A signal with no controller behind it is wired to its owner; arming would replace it.
+  if (entry?.abortSignal && !entry.abortController) return;
+  try {
+    await ensureRemoteAbortListener(pubsub, runId, mastra, readRunDeadline(requestContext));
+  } catch (error) {
+    logger?.warn?.('Failed to subscribe to cross-process abort requests', {
+      runId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /**
@@ -870,13 +886,22 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // resumed the run. Rebuild them for this segment's caller before resolving the approved call,
       // so nothing built for the earlier caller runs (COR-1660). A failed rebuild fails the step.
       const stepSegment = getStepSegment(runId, requestContext);
-      const rebuildAbortSignal = rebuildStopSignal(params.abortSignal, registryEntry?.abortSignal, ownership);
+      /**
+       * What stops this step while it waits for a rebuild, possibly one another step started: its workflow
+       * run or agent run stopping, or the loss of its claim. On a server new to the run the agent run's abort
+       * listener would only be armed after the rebuild, so it is armed here first.
+       */
+      const rebuildStopSignalForStep = async () => {
+        if (pubsub) await listenForRunAbort(pubsub, runId, mastra as Mastra | undefined, requestContext, logger);
+        const runSignal = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.abortSignal;
+        return rebuildStopSignal(params.abortSignal, runSignal, ownership);
+      };
       /** The result of a step whose run stopped, or whose claim was lost, while it waited for a rebuild. */
-      const stoppedWhileRebuilding = () => ({
+      const stoppedWhileRebuilding = (stopSignal: AbortSignal | undefined) => ({
         ...typedInput,
         result: TOOL_ABORT_NOTICE,
         aborted: true as const,
-        ...runStopOf(rebuildAbortSignal, registryEntry?.abortSignal),
+        ...runStopOf(stopSignal, getRunRegistryEntry(runId, mastra as Mastra | undefined)?.abortSignal),
       });
       if (
         registryEntry &&
@@ -885,20 +910,30 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         registryEntry.toolsSegment !== undefined &&
         registryEntry.toolsSegment !== stepSegment
       ) {
-        const segmentTools = await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
-          runId,
-          agentId: initData.agentId,
-          agentVersionId: initData.agentVersionId,
-          state: state as any,
-          options: agentOptions,
-          requestContext: restoreRequestContext(initData.requestContextEntries, requestContext, undefined, scopeGrant),
-          restoreTrace: { caller: 'tool-step', toolCallId, parent: () => processorAgentSpan },
-          stepSegment,
-          scopeGrant,
-          abortSignal: rebuildAbortSignal,
-        }).catch<StoppedWhileRebuilding>(error => stopUnlessAborted(error, rebuildAbortSignal));
-        if (segmentTools === STOPPED_WHILE_REBUILDING) return stoppedWhileRebuilding();
-        registryEntry.toolsSegment = stepSegment;
+        const stopSignal = await rebuildStopSignalForStep();
+        try {
+          // Labels the entry with this segment when it installs the tools.
+          await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
+            runId,
+            agentId: initData.agentId,
+            agentVersionId: initData.agentVersionId,
+            state: state as any,
+            options: agentOptions,
+            requestContext: restoreRequestContext(
+              initData.requestContextEntries,
+              requestContext,
+              undefined,
+              scopeGrant,
+            ),
+            restoreTrace: { caller: 'tool-step', toolCallId, parent: () => processorAgentSpan },
+            stepSegment,
+            scopeGrant,
+            abortSignal: stopSignal,
+          });
+        } catch (error) {
+          if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+          throw error;
+        }
       }
 
       let tool = registryEntry?.tools?.[toolName];
@@ -951,36 +986,41 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       const needsProcessorPipeline =
         !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
       if (((!tool && !hasAuthoritativeToolSnapshot) || needsSaveQueueForFlush || needsProcessorPipeline) && mastra) {
-        const rebuilt = await rebuildRunToolsFromMastra({
-          mastra: mastra as Mastra,
-          runId,
-          agentId: initData.agentId,
-          agentVersionId: initData.agentVersionId,
-          state: { ...state, scopeGrant } as any,
-          options: agentOptions,
-          requestContextEntries: initData.requestContextEntries,
-          requestContext,
-          rehydrateProcessors: !leavesOutputToCaller,
-          logger,
-          restoreTrace: {
-            caller: 'tool-step',
-            toolCallId,
-            reason:
-              !tool && !hasAuthoritativeToolSnapshot
-                ? 'tool-missing'
-                : needsSaveQueueForFlush
-                  ? 'save-queue-missing'
-                  : 'processors-missing',
-            parent: () => processorAgentSpan,
-          },
-          abortSignal: rebuildAbortSignal,
-        }).catch<StoppedWhileRebuilding>(error => stopUnlessAborted(error, rebuildAbortSignal));
-        if (rebuilt === STOPPED_WHILE_REBUILDING) return stoppedWhileRebuilding();
+        const stopSignal = await rebuildStopSignalForStep();
+        let rebuilt: Awaited<ReturnType<typeof rebuildRunToolsFromMastra>>;
+        try {
+          // Labels the entry with this segment when it installs the tools, so a later segment's step
+          // rebuilds them for its own caller.
+          rebuilt = await rebuildRunToolsFromMastra({
+            mastra: mastra as Mastra,
+            runId,
+            agentId: initData.agentId,
+            agentVersionId: initData.agentVersionId,
+            state: { ...state, scopeGrant } as any,
+            options: agentOptions,
+            requestContextEntries: initData.requestContextEntries,
+            requestContext,
+            rehydrateProcessors: !leavesOutputToCaller,
+            logger,
+            restoreTrace: {
+              caller: 'tool-step',
+              toolCallId,
+              reason:
+                !tool && !hasAuthoritativeToolSnapshot
+                  ? 'tool-missing'
+                  : needsSaveQueueForFlush
+                    ? 'save-queue-missing'
+                    : 'processors-missing',
+              parent: () => processorAgentSpan,
+            },
+            abortSignal: stopSignal,
+          });
+        } catch (error) {
+          if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
+          throw error;
+        }
         if (rebuilt) {
           registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-          // These tools were built for this segment's caller, so a later step from another segment
-          // must rebuild them rather than reuse them.
-          if (registryEntry && stepSegment !== undefined) registryEntry.toolsSegment = stepSegment;
           rebuiltTools = rebuilt.tools;
           rebuiltWorkspace = rebuilt.workspace;
           rebuiltMemory = rebuilt.memory;
