@@ -30,6 +30,7 @@ import { readDurableRunScopeGrant } from '../../scopes';
 import { formatToolName, rawToolNamesOf } from '../../tool-name';
 import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
+import { isAbortListenerSeed } from '../abort-transport';
 import { recordRunSavedMessages } from '../run-message-refs';
 import {
   getRunRegistryEntry,
@@ -1170,6 +1171,8 @@ interface RunToolsBuild {
   restore: RestoreSpan;
   result?: RebuiltRunTools;
   failure?: { error: unknown; agentResolved: boolean };
+  /** Every step stopped waiting before the build could write to the entry, so it wrote nothing. */
+  installedNothing?: true;
 }
 
 /**
@@ -1212,7 +1215,7 @@ async function waitForToolsBuild(
 }
 
 function endAbandonedBuildSpan(
-  { restore, failure }: RunToolsBuild,
+  { restore, failure, installedNothing }: RunToolsBuild,
   shared: { joiners: () => number },
   options: RebuildRunToolsOptions,
 ): void {
@@ -1220,7 +1223,9 @@ function endAbandonedBuildSpan(
     restore.fail(failure.error);
     if (failureToThrow(failure, options) === undefined) restore.swallow();
   }
-  restore.end({ ...joinedStepsOf(shared), starterStoppedWaiting: true });
+  // Joined steps may still have been waiting when it finished, and then it installed its tools.
+  const installed = installedNothing ? { installed: false } : {};
+  restore.end({ ...joinedStepsOf(shared), starterStoppedWaiting: true, ...installed });
 }
 
 /** Builds the run's tools for {@link rebuildRunToolsFromMastra}. Never rejects: a failure is returned. */
@@ -1314,7 +1319,7 @@ async function buildRunTools(
     // carry that segment's caller, so they must not become the tools a later step finds in the entry.
     if (abandoned()) {
       const unused = { tools, workspace, memory, saveQueueManager, ...rebuiltProcessors };
-      return { restore, result: { ...unused, requestContext: resolveRequestContext } };
+      return { restore, result: { ...unused, requestContext: resolveRequestContext }, installedNothing: true };
     }
 
     // Write back so sibling steps in this process reuse the rebuilt tools and
@@ -1356,6 +1361,10 @@ async function buildRunTools(
         existing.toolsBuild = recordedToolsBuild(options);
         existing.toolsSegment = toolsSegment;
       }
+      // The step seeded this entry only to hear aborts while it waited; without that seed the build would
+      // have created the entry, unmarked. Readers of the mark must see the same. It is still not
+      // hydrated: that needs a model, which only a model step adds.
+      if (isAbortListenerSeed(existing)) existing.isPlaceholder = undefined;
       existing.workspace ??= workspace;
       existing.memory ??= memory;
       existing.saveQueueManager ??= saveQueueManager;
