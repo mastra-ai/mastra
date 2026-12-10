@@ -8,6 +8,10 @@ vi.mock('../auth/orgs.js', () => ({
   resolveCurrentOrg: vi.fn(),
 }));
 
+vi.mock('../auth/scoped-keys.js', () => ({
+  scopedApiKeysEnabled: vi.fn(async () => false),
+}));
+
 vi.mock('../auth/client.js', () => ({
   MASTRA_PLATFORM_API_URL: 'https://platform.test',
   platformFetch: vi.fn(),
@@ -27,6 +31,7 @@ const { provisionObservabilityProject } = await import('./observability-provisio
 const { getToken } = await import('../auth/credentials.js');
 const { resolveCurrentOrg } = await import('../auth/orgs.js');
 const { platformFetch } = await import('../auth/client.js');
+const { scopedApiKeysEnabled } = await import('../auth/scoped-keys.js');
 const prompts = await import('@clack/prompts');
 
 const getTokenMock = vi.mocked(getToken);
@@ -380,5 +385,31 @@ describe('provisionObservabilityProject', () => {
   test('mode "create" throws when defaultProjectName is missing', async () => {
     await expect(provisionObservabilityProject({ mode: 'create' })).rejects.toThrow(/defaultProjectName is required/);
     expect(platformFetchMock).not.toHaveBeenCalled();
+  });
+
+  test('scopes the key to this project when scoped API keys are on', async () => {
+    vi.mocked(scopedApiKeysEnabled).mockResolvedValueOnce(true);
+    platformFetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ projects: [{ id: 'p1', slug: 'alpha', name: 'Alpha', organizationId: 'org_test' }] }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ token: { id: 'k1', name: 'mastra observability – Alpha' }, secret: 'sk_scoped' }),
+      );
+    selectMock.mockResolvedValueOnce('p1' as never);
+
+    await provisionObservabilityProject();
+
+    expect(platformFetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://platform.test/v1/auth/tokens',
+      expect.objectContaining({
+        body: JSON.stringify({
+          name: 'mastra observability – Alpha',
+          projects: ['p1'],
+          permissions: ['observability:write'],
+        }),
+      }),
+    );
   });
 });
