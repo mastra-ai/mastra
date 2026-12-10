@@ -532,9 +532,27 @@ describe('Agent signals: state and notification signals', () => {
       const prompts: string[] = [];
       const model = {
         failing: true,
+        hanging: false,
         model: new MockLanguageModelV2({
-          doStream: async ({ prompt }: { prompt: unknown }) => {
+          doStream: async ({ prompt, abortSignal }: { prompt: unknown; abortSignal?: AbortSignal }) => {
             prompts.push(JSON.stringify(prompt));
+            if (model.hanging) {
+              // Never produces a step; ends only when the run is aborted.
+              return {
+                rawCall: { rawPrompt: null, rawSettings: {} },
+                warnings: [],
+                stream: new ReadableStream({
+                  start(controller) {
+                    controller.enqueue({ type: 'stream-start', warnings: [] });
+                    abortSignal?.addEventListener('abort', () => {
+                      const error = new Error('Aborted');
+                      error.name = 'AbortError';
+                      controller.error(error);
+                    });
+                  },
+                }),
+              };
+            }
             if (model.failing) throw new Error('provider unavailable');
             return {
               rawCall: { rawPrompt: null, rawSettings: {} },
@@ -667,6 +685,49 @@ describe('Agent signals: state and notification signals', () => {
         deliveryAttempts: 1,
       });
       await expect(signalMessages(signalId)).resolves.toHaveLength(1);
+    });
+
+    it('leaves a notification delivered when the user stops the woken run before the model reads it', async () => {
+      const { notifications, prompts, model, agent, mastra, getRecord, signalMessages } = setup();
+      model.failing = false;
+      model.hanging = true;
+
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'review', priority: 'urgent', summary },
+        { resourceId, threadId },
+      );
+      const accepted = (await result.accepted) as {
+        action: string;
+        runId: string;
+        output: { status: string; _waitUntilFinished: () => Promise<void> };
+      };
+      expect(accepted.action).toBe('wake');
+      await waitFor(
+        async () => prompts.length,
+        count => count > 0,
+      );
+
+      agent.abortRunStream(accepted.runId);
+      await accepted.output._waitUntilFinished();
+      expect(accepted.output.status).toBe('canceled');
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      // A Stop is not a delivery failure: the record stays delivered and nothing wakes the thread again.
+      // The saved signal stays in the thread for the next turn.
+      await expect(getRecord(result.record.id)).resolves.toMatchObject({
+        status: 'delivered',
+        deliveredSignalId: result.signal!.id,
+        deliveryAttempts: 0,
+      });
+      const dispatch = await dispatchDueNotifications({
+        mastra,
+        storage: notifications,
+        now: new Date(Date.now() + 60_000),
+      });
+      expect(dispatch.delivered).toHaveLength(0);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(prompts).toHaveLength(1);
+      await expect(signalMessages(result.signal!.id)).resolves.toHaveLength(1);
     });
 
     it('leaves a notification delivered when the woken run completes', async () => {
