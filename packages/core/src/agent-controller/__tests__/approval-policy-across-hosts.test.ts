@@ -1,0 +1,535 @@
+/**
+ * A session's approval settings decide whether a tool call waits for a person, wherever the step
+ * runs and whichever host has the session loaded. (COR-1719)
+ */
+import { createOpenAI } from '@ai-sdk/openai-v5';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+
+import { Agent } from '../../agent';
+import { agentThreadStreamRuntime } from '../../agent/thread-stream-runtime';
+import { InMemoryServerCache } from '../../cache';
+import { EventEmitterPubSub } from '../../events';
+import type { PubSub } from '../../events/pubsub';
+import { useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
+import { Mastra } from '../../mastra';
+import { sharedBroker } from '../../mastra/test-utils/shared-broker';
+import {
+  MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
+} from '../../memory/branching';
+import { MockMemory } from '../../memory/mock';
+import { InMemoryStore } from '../../storage/mock';
+import { createTool } from '../../tools';
+import { AgentController } from '../agent-controller';
+import type { Session } from '../session';
+import { createMockWorkspace } from '../test-utils';
+import type { AgentControllerEvent } from '../types';
+
+type State = { yolo?: boolean; smartEditing?: boolean };
+
+/** The classes one process builds a host from. A worker process loads its own copies. */
+type Modules = {
+  Agent: typeof Agent;
+  AgentController: typeof AgentController;
+  Mastra: typeof Mastra;
+  MockMemory: typeof MockMemory;
+  InMemoryServerCache: typeof InMemoryServerCache;
+  createTool: typeof createTool;
+  createMockWorkspace: typeof createMockWorkspace;
+};
+
+const thisProcess: Modules = {
+  Agent,
+  AgentController,
+  Mastra,
+  MockMemory,
+  InMemoryServerCache,
+  createTool,
+  createMockWorkspace,
+};
+
+/** Loads a second copy of every module, so the worker shares no in-memory run registry with the API. */
+async function anotherProcess(): Promise<Modules> {
+  vi.resetModules();
+  return {
+    Agent: (await import('../../agent')).Agent,
+    AgentController: (await import('../agent-controller')).AgentController,
+    Mastra: (await import('../../mastra')).Mastra,
+    MockMemory: (await import('../../memory/mock')).MockMemory,
+    InMemoryServerCache: (await import('../../cache')).InMemoryServerCache,
+    createTool: (await import('../../tools')).createTool,
+    createMockWorkspace: (await import('../test-utils')).createMockWorkspace,
+  };
+}
+
+const getMock = useLoopScenarioAimock();
+
+function setup(engine: 'plain' | 'evented') {
+  const llm = getMock();
+  // Reply once the latest message is a tool result, so each new turn calls the tool again.
+  llm.on({ endpoint: 'chat', predicate: req => req.messages.at(-1)?.role === 'tool' }, { content: 'Done.' });
+  llm.on({ endpoint: 'chat' }, { toolCalls: [{ id: 'lookup-call', name: 'lookup', arguments: {} }] });
+  const storage = new InMemoryStore();
+  const executed: string[] = [];
+  const hosts: Mastra[] = [];
+
+  const host = async ({
+    modules = thisProcess,
+    pubsub = new EventEmitterPubSub(),
+    workers = true,
+    channelAutoApprove = false,
+  }: { modules?: Modules; pubsub?: PubSub; workers?: boolean; channelAutoApprove?: boolean } = {}) => {
+    const model = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+    const agent = new modules.Agent({
+      id: 'approval-agent',
+      name: 'Approval',
+      instructions: 'Look things up.',
+      model: model('gpt-4o-mini'),
+      memory: new modules.MockMemory({ storage }),
+      ...(engine === 'evented' && { durable: { executionEngine: 'evented' as const } }),
+      tools: {
+        lookup: modules.createTool({
+          id: 'lookup',
+          description: 'Look something up',
+          inputSchema: z.object({}),
+          execute: async () => {
+            executed.push('lookup');
+            return { found: true };
+          },
+        }),
+      },
+    });
+    const controller = new modules.AgentController<State>({
+      id: 'approval-controller',
+      workspace: modules.createMockWorkspace(),
+      initialState: { yolo: true, smartEditing: true },
+      modes: [{ id: 'build', name: 'Build', default: true, agent }],
+      toolCategoryResolver: () => 'mcp',
+      ...(channelAutoApprove && { channels: { adapters: { slack: { name: 'slack', userName: 'bot' } as any } } }),
+    });
+    const mastra = new modules.Mastra({
+      agents: { agent },
+      agentControllers: { controller },
+      storage,
+      cache: new modules.InMemoryServerCache(),
+      pubsub,
+      ...(!workers && { workers: false as const }),
+      logger: false,
+    });
+    await controller.init();
+    if (workers) await mastra.startWorkers();
+    if (channelAutoApprove) {
+      // What an inbound message from an adapter that can't render approval buttons records on the
+      // host that received it: this resource's runs auto-approve.
+      (controller.getChannels() as unknown as { autoApproveResourceIds: Set<string> }).autoApproveResourceIds.add('r');
+    }
+    hosts.push(mastra as Mastra);
+    return controller as AgentController<State>;
+  };
+
+  /** Send a message that calls the tool; report whether the session asked first or ran it. */
+  const callTool = async (
+    session: Session<State>,
+    answer: 'approve' | 'always_allow_category' = 'approve',
+  ): Promise<'asked' | 'ran'> => {
+    const before = executed.length;
+    const events: AgentControllerEvent[] = [];
+    const unsubscribe = session.subscribe(event => void events.push(event));
+    try {
+      void session.sendMessage({ content: 'Look it up.' }).catch(() => {});
+      await vi.waitFor(
+        () => expect(events.some(e => e.type === 'tool_approval_required' || e.type === 'agent_end')).toBe(true),
+        { timeout: 10_000 },
+      );
+      const asked = events.find(e => e.type === 'tool_approval_required') as { toolCallId: string } | undefined;
+      if (asked) {
+        expect(executed.length).toBe(before);
+        session.respondToToolApproval({ decision: answer, toolCallId: asked.toolCallId });
+        await vi.waitFor(() => expect(events.some(e => e.type === 'agent_end')).toBe(true), { timeout: 10_000 });
+        return 'asked';
+      }
+      expect(executed.length).toBe(before + 1);
+      return 'ran';
+    } finally {
+      unsubscribe();
+    }
+  };
+
+  const stop = async () => {
+    for (const mastra of hosts) await mastra.shutdown().catch(() => {});
+  };
+
+  return { host, callTool, stop, storage };
+}
+
+/** Mark a thread as a ready shared-history branch, which controller storage refuses to read directly. */
+async function markReadyBranch(storage: InMemoryStore, threadId: string) {
+  const memory = (await storage.getStore('memory'))!;
+  const row = (await memory.getThreadById({ threadId }))!;
+  await memory.saveThread({
+    thread: {
+      ...row,
+      metadata: {
+        ...row.metadata,
+        [MASTRA_THREAD_BRANCH_METADATA_KEY]: { state: 'ready', parentThreadId: 'root' },
+        [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: 'root',
+        [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready',
+      },
+    },
+  });
+}
+
+/** A broker connection that sends each event as JSON, as a real broker does, so no live object crosses it. */
+function overTheWire(pubsub: PubSub, onEvent?: (event: { data?: unknown }) => void): PubSub {
+  const publish = pubsub.publish.bind(pubsub);
+  pubsub.publish = (topic, event, options) => {
+    const copy = JSON.parse(JSON.stringify(event));
+    onEvent?.(copy);
+    return publish(topic, copy, options);
+  };
+  return pubsub;
+}
+
+/**
+ * An API host that runs no workers and a worker host loaded from separate modules, joined by one
+ * broker. Records each approval request the worker puts on the wire: the session answers an approval
+ * it allows on its own, so a run that finishes can still have paused for one.
+ */
+async function apiAndWorker(env: ReturnType<typeof setup>, { channelAutoApprove = false } = {}) {
+  const broker = sharedBroker({ leases: true });
+  const api = await env.host({ pubsub: overTheWire(broker.connect()), workers: false, channelAutoApprove });
+  const approvalRequests: string[] = [];
+  const workerPubsub = overTheWire(broker.connect(), event => {
+    const data = event.data as { type?: string; chunk?: unknown; payload?: { toolName?: string } } | undefined;
+    const chunk = (data?.chunk ?? data) as { type?: string; payload?: { toolName?: string } } | undefined;
+    if (chunk?.type === 'tool-call-approval') approvalRequests.push(chunk.payload?.toolName ?? '');
+  });
+  await env.host({ modules: await anotherProcess(), pubsub: workerPubsub });
+  return { api, approvalRequests };
+}
+
+afterEach(() => {
+  agentThreadStreamRuntime.resetForTests();
+});
+
+describe('a tool step a worker runs from the saved session', () => {
+  it('runs a tool the session allows without asking anyone', async () => {
+    const env = setup('evented');
+    try {
+      const { api, approvalRequests } = await apiAndWorker(env);
+      const session = await api.createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await session.thread.create();
+      await session.state.set({ yolo: false });
+      await session.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      expect(await env.callTool(session)).toBe('ran');
+      expect(approvalRequests).toEqual([]);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs without asking while Auto-approve is on', async () => {
+    const env = setup('evented');
+    try {
+      const { api, approvalRequests } = await apiAndWorker(env);
+      const session = await api.createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await session.thread.create();
+      await session.state.set({ yolo: true });
+
+      expect(await env.callTool(session)).toBe('ran');
+      expect(approvalRequests).toEqual([]);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs without asking for a channel whose adapter cannot show approval buttons', async () => {
+    const env = setup('evented');
+    try {
+      const { api, approvalRequests } = await apiAndWorker(env, { channelAutoApprove: true });
+      const session = await api.createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await session.thread.create();
+      await session.state.set({ yolo: false });
+
+      expect(await env.callTool(session)).toBe('ran');
+      expect(approvalRequests).toEqual([]);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs a tool whose category the user chose to always allow', async () => {
+    const env = setup('evented');
+    try {
+      const { api, approvalRequests } = await apiAndWorker(env);
+      const session = await api.createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = (await session.thread.create()).id;
+      await session.state.set({ yolo: false });
+      expect(await env.callTool(session, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () =>
+        expect((await session.thread.getById({ threadId }))?.metadata?.toolGrants).toEqual({ categories: ['mcp'] }),
+      );
+
+      expect(await env.callTool(session)).toBe('ran');
+      expect(approvalRequests).toEqual(['lookup']);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('asks before running a tool the session does not allow', async () => {
+    const env = setup('evented');
+    try {
+      const { api, approvalRequests } = await apiAndWorker(env);
+      const session = await api.createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await session.thread.create();
+      await session.state.set({ yolo: false });
+
+      expect(await env.callTool(session)).toBe('asked');
+      expect(approvalRequests).toEqual(['lookup']);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+});
+
+describe.each(['plain', 'evented'] as const)('a host with the session already loaded (%s)', engine => {
+  it('asks once Auto-approve is turned off on another host', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      expect(onA.state.get().yolo).toBe(true);
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      await onB.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs without asking once Auto-approve is turned back on on another host', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(onB.state.get().yolo).toBe(false);
+      await onB.state.set({ yolo: true });
+
+      expect(await env.callTool(onA)).toBe('ran');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps a change made on this host after the other host saved its own', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      await onB.state.set({ yolo: true });
+      await onA.state.set({ yolo: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps Auto-approve off when it was turned off before the thread existed', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      // A second host turns Auto-approve off before creating its own thread for the session.
+      const onB = await (
+        await env.host()
+      ).createSession({
+        id: 's',
+        ownerId: 'o',
+        resourceId: 'r',
+        resumeLatestThread: false,
+        createInitialThread: false,
+      });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onB.state.set({ yolo: false });
+      await onB.thread.create();
+      const threadB = onB.thread.requireId();
+      expect(threadB).not.toBe(onA.thread.requireId());
+
+      // A, still holding the older on, saves something else, then runs a turn.
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onA.state.set({ smartEditing: false });
+      expect(await env.callTool(onA)).toBe('asked');
+      const restarted = await (
+        await env.host()
+      ).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId: threadB });
+      expect(restarted.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('saves preferences on a branch thread', async () => {
+    const env = setup(engine);
+    try {
+      const session = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = session.thread.requireId();
+      await markReadyBranch(env.storage, threadId);
+      const memory = (await env.storage.getStore('memory'))!;
+
+      await session.state.set({ yolo: false });
+
+      const saved = (await memory.getThreadById({ threadId }))!.metadata ?? {};
+      const snapshots = Object.entries(saved).filter(([key]) => key.startsWith('sessionPreferences_'));
+      expect(snapshots.map(([, snapshot]) => (snapshot as { yolo?: boolean }).yolo)).toEqual([false]);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps Auto-approve off when the host turning it off has a clock behind the last save', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      // Both hosts start from the same snapshot, and a clock behind it makes their save counters tie.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1);
+      try {
+        await onA.state.set({ yolo: false });
+        await onA.state.set({ yolo: true });
+        await onB.state.set({ smartEditing: false });
+        await onB.state.set({ yolo: false });
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps Auto-approve off after a host with an older copy saves another preference', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(onB.state.get().yolo).toBe(true);
+
+      await onA.state.set({ yolo: false });
+      // B's save must land in a later millisecond than A's, or the tie hides a re-stamped value.
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onB.state.set({ smartEditing: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+      const restarted = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(restarted.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs without asking once the user chose Always allow on another host', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(await env.callTool(onB, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () =>
+        expect((await onB.thread.getById({ threadId }))?.metadata?.toolGrants).toEqual({ categories: ['mcp'] }),
+      );
+
+      expect(await env.callTool(onA)).toBe('ran');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('asks once another host revokes an Always allow', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      expect(await env.callTool(onA, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () =>
+        expect((await onA.thread.getById({ threadId }))?.metadata?.toolGrants).toEqual({ categories: ['mcp'] }),
+      );
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(await onB.revokeCategoryGrant('mcp')).toBe(true);
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('asks once another host stops allowing the tool', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      await onA.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(onB.permissions.getRules().tools.lookup).toBe('allow');
+      await onB.permissions.setForTool({ toolName: 'lookup', policy: 'ask' });
+
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('picks up a tool rule another host saved on a branch thread', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      await markReadyBranch(env.storage, threadId);
+      await onB.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      // What a turn start or resume runs; a turn itself can't run on this hand-made branch.
+      await onA.thread.refreshSessionPreferences();
+      expect(onA.permissions.getRules().tools.lookup).toBe('allow');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('runs without asking once another host allows the tool', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      await onB.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      expect(await env.callTool(onA)).toBe('ran');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+});

@@ -14,7 +14,7 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-value": [
+    "deepseek-v4.1-flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -26,7 +26,7 @@
         "values": ["none", "high"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "deepseek-v4.1-flash-value": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]

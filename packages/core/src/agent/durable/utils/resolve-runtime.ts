@@ -4,6 +4,7 @@ import { isRestoredWorkerControllerContext } from '../../../agent-controller/wor
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
 import { resolveModelConfig } from '../../../llm/model/resolve-model';
 import type { MastraLanguageModel } from '../../../llm/model/shared.types';
+import type { IMastraLogger } from '../../../logger';
 import type { StreamInternal } from '../../../loop/types';
 import type { Mastra } from '../../../mastra';
 import { resolveAgentById } from '../../../mastra/resolve-agent';
@@ -56,6 +57,36 @@ async function restoreWorkerToolsets(
     if (tools) toolsets[key] = Object.fromEntries(Object.entries(tools).filter(([name]) => allowed.has(name)));
   }
   return toolsets;
+}
+
+/**
+ * The approval policy for a tool step a controller worker runs from a rebuilt
+ * session. The serialized workflow input only carries a `true` shadow of the
+ * controller's per-call policy, so without this every call would park. Returns
+ * `undefined` when the step does not belong to a restored controller. When the
+ * controller is restored but its policy can't be rebuilt, asks rather than
+ * guessing.
+ */
+export async function restoreWorkerApprovalPolicy(
+  mastra: Mastra | undefined,
+  context: RequestContext,
+  logger?: IMastraLogger,
+): Promise<RequireToolApproval | undefined> {
+  const controller = context.get('controller') as AgentControllerRequestContext | undefined;
+  if (!isRestoredWorkerControllerContext(controller)) return;
+  try {
+    const policy = mastra?.getAgentControllerById(controller.controllerId)?.__restoreWorkerApprovalPolicy(context);
+    if (policy !== undefined) return policy;
+    logger?.warn?.('Could not rebuild the approval policy for a worker tool step; asking for approval', {
+      controllerId: controller.controllerId,
+    });
+  } catch (error) {
+    logger?.warn?.('Failed to rebuild the approval policy for a worker tool step; asking for approval', {
+      controllerId: controller.controllerId,
+      error,
+    });
+  }
+  return true;
 }
 
 /**

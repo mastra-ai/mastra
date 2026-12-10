@@ -1,6 +1,6 @@
 ---
 title: "iMessage | Channels"
-description: "Connect a Mastra agent to iMessage direct and group conversations with Photon or BlueBubbles adapters, agent configuration, and webhook routing."
+description: "Connect a Mastra agent to iMessage direct and group conversations with Photon or Linq adapters, agent configuration, and webhook routing."
 packages:
   - "@mastra/core"
 ---
@@ -190,6 +190,12 @@ https://your-app.example.com/api/agents/imessage-agent/channels/imessage/webhook
 Both providers deliver to public HTTPS endpoints only, not to `http://` or private addresses like `localhost`. For local development, use a tunnel as described in the [Channels overview](/docs/channels#webhook-routes).
 
 :::
+
+## Test the setup
+
+1. Start the Mastra server and make the webhook URL reachable from your iMessage provider. For local development, keep `npm run dev` running and expose `http://localhost:4111` with a tunnel, as described in the [Channels overview](/docs/channels#webhook-routes), then use the tunnel URL as the base URL.
+1. Send an iMessage to the number or address connected to your provider account.
+1. Confirm the agent replies in the same conversation.
 
 ## Duplicate deliveries
 
