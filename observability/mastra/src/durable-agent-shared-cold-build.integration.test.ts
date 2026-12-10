@@ -21,7 +21,7 @@ import type { Processor, ProcessOutputStreamArgs } from '@mastra/core/processors
 import type { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { Observability } from './default';
 import { waitForEndedSpans } from './ended-spans.test-utils';
@@ -183,7 +183,7 @@ describe.each([false, true])(
       const api = await instance('api');
       await instance('w1');
       const w2 = await instance('w2');
-      return { api, w2, storage, prompts, builds, toolRuns, w2BuildStarted: w2BuildStarted.promise };
+      return { api, w2, bus, storage, prompts, builds, toolRuns, w2BuildStarted: w2BuildStarted.promise };
     }
 
     const restoreSpans = () =>
@@ -320,7 +320,7 @@ describe.each([false, true])(
     }, 30_000);
 
     it('every call waiting on a build that fails with processors to rebuild fails the run, once', async () => {
-      const { api, builds, toolRuns } = await threeServers({ failFirstBuild: true });
+      const { api, bus, builds, toolRuns } = await threeServers({ failFirstBuild: true });
 
       const output = await api.getAgent('weather').stream('weather?', { maxSteps: 5, ...memoryOptions });
       const text = await output.text.catch(() => undefined);
@@ -330,6 +330,12 @@ describe.each([false, true])(
       expect(String((error as Error | undefined)?.message)).toContain('Failed to rebuild processor pipeline');
       expect(builds.filter(build => build.host === 'w2')).toHaveLength(1);
       expect(toolRuns).toEqual([]);
+      // Ten steps saw the failure; the run was failed and its error published once, not once per step.
+      const published = (topic: string, type: string) =>
+        bus.published.filter(record => record.topic === topic && record.event?.type === type);
+      await vi.waitFor(() => expect(published('workflows-finish', 'workflow.finish-cleanup-complete')).toHaveLength(1));
+      expect(published('workflows-finish', 'workflow.fail')).toHaveLength(1);
+      expect(published(`agent.stream.${output.runId}`, 'error')).toHaveLength(1);
     });
   },
 );
@@ -353,7 +359,11 @@ class RoutingPubSub extends EventEmitterPubSub {
     return this.acrossProcesses;
   }
 
+  /** Every event published, as it was published. */
+  readonly published: Array<{ topic: string; event: any }> = [];
+
   override async publish(...[topic, event, options]: Parameters<EventEmitterPubSub['publish']>) {
+    this.published.push({ topic, event: JSON.parse(JSON.stringify(event)) });
     return super.publish(topic, JSON.parse(JSON.stringify(event)), options);
   }
 
