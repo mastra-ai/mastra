@@ -681,9 +681,29 @@ function toolsBuildKey(options: RebuildRunToolsOptions): string {
  * snapshot records one: without it the build runs on the step's own context, which holds none of the
  * grant's scopes, so a model step restoring the snapshot must not take its tools.
  */
-function recordedToolsBuild(options: RebuildRunToolsOptions): RunRegistryEntry['toolsBuild'] {
+function recordedToolsBuild(
+  options: RebuildRunToolsOptions,
+  toolsModel: ToolsModel | undefined,
+): RunRegistryEntry['toolsBuild'] {
   if (options.requestContextEntries === undefined) return undefined;
-  return toolsBuildOf(options);
+  return { ...toolsBuildOf(options), ...(toolsModel ? { model: toolsModel } : {}) };
+}
+
+type ToolsModel = NonNullable<NonNullable<RunRegistryEntry['toolsBuild']>['model']>;
+
+/**
+ * Whether tools a tool step built fit the model this model step resolved. Tool sources build some tools for
+ * the model they are given (the built-in web search becomes its provider's tool), and before completion
+ * existed the model step rebuilt them with its own model. Tools whose build asked for no model fit any.
+ * The same instance fits. So does an instance of the same provider and model id: a dynamic `model`
+ * function can return a new instance of one model on each call, and a tool source reads only which
+ * model it is. Anything else, including a model that does not say its provider and id, does not fit.
+ */
+function toolsFitModel(toolsModel: ToolsModel | undefined, model: ToolsModel): boolean {
+  if (!toolsModel || toolsModel === model) return true;
+  const { provider, modelId } = toolsModel;
+  if (typeof provider !== 'string' || typeof modelId !== 'string') return false;
+  return provider === model.provider && modelId === model.modelId;
 }
 
 /** Whether the entry's tools were built by a tool step for the caller and scopes this model step restores. */
@@ -729,6 +749,7 @@ async function completeEntryFromToolStepBuild(
     completesToolStepBuild: true,
   });
   let closeScope: (() => void) | undefined;
+  let toolsBuiltForAnotherModel = false;
   try {
     const agent = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, input.agentVersionId));
     const requestContext = restoreRequestContext(
@@ -742,6 +763,11 @@ async function completeEntryFromToolStepBuild(
       (agent as any).getModel?.({ requestContext }),
     );
     if (!model) throw new Error(`Agent "${agentId}" resolved no model`);
+    // Rebuilt in full, as before completion existed, so the tools are built for this model.
+    if (!toolsFitModel(entry.toolsBuild?.model, model)) {
+      toolsBuiltForAnotherModel = true;
+      return false;
+    }
     const rawModelList = await restore.phase('modelList', () => (agent as any).getModelList?.(requestContext));
 
     const skipOutputProcessors = leavesOutputProcessorsToCaller(input.options, entry, options.requestContext, runId);
@@ -774,7 +800,7 @@ async function completeEntryFromToolStepBuild(
     return false;
   } finally {
     closeScope?.();
-    restore.end();
+    restore.end(toolsBuiltForAnotherModel ? { toolsBuiltForAnotherModel } : {});
   }
 }
 
@@ -828,9 +854,11 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // placeholders and metadata-only stubs do not).
   const globalEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
   let hasHydratedEntry = isHydratedRegistryEntry(globalEntry);
+  let completedToolStepBuild = false;
   if (!hasHydratedEntry) {
     // Writes the model, model list and missing processors into the entry when its tools came from tool steps.
-    hasHydratedEntry = await completeEntryFromToolStepBuild(mastra, globalEntry, options);
+    completedToolStepBuild = await completeEntryFromToolStepBuild(mastra, globalEntry, options);
+    hasHydratedEntry = completedToolStepBuild;
   }
   // Prefer the full toolset over `tools`: after the first step `tools` holds the
   // per-step snapshot the model was shown (possibly narrowed by processors such
@@ -1010,7 +1038,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
 
   // Build this before the registry write-back. On a remote worker that
   // write-back is what makes finish-time persistence available to later steps.
-  const saveQueueManager = makeSaveQueueManager(memory, runId, mastra);
+  // After completing a tool step's build, the entry's queue is the one later steps use; it is returned too.
+  const keptSaveQueue = completedToolStepBuild ? globalEntry?.saveQueueManager : undefined;
+  const saveQueueManager = keptSaveQueue ?? makeSaveQueueManager(memory, runId, mastra);
 
   // Write the rebuilt state back into the per-process registry so sibling
   // durable steps in THIS process (e.g. the tool-call step that runs after the
@@ -1270,6 +1300,8 @@ async function buildRunTools(
     const toolsets = await restore.phase('toolsets', () =>
       restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
     );
+    // Recorded with the tools, so a model step reuses them only with a model they fit.
+    let toolsModel: ToolsModel | undefined;
     const tools = await restore.phase('tools', () =>
       agent.getToolsForExecution({
         runId,
@@ -1284,6 +1316,9 @@ async function buildRunTools(
         backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
         resolvedRuntime: { memory, workspace },
         prepareSpanParent: restore.span,
+        onModelResolved: model => {
+          toolsModel = model;
+        },
       }),
     );
 
@@ -1330,7 +1365,7 @@ async function buildRunTools(
     const patch: Partial<RunRegistryEntry> = {
       tools,
       toolsRequestContext: resolveRequestContext,
-      toolsBuild: recordedToolsBuild(options),
+      toolsBuild: recordedToolsBuild(options, toolsModel),
       toolsSegment,
       workspace,
       memory,
@@ -1358,7 +1393,7 @@ async function buildRunTools(
         // read the flag from this build's context, never another build's.
         existing.tools = tools;
         existing.toolsRequestContext = resolveRequestContext;
-        existing.toolsBuild = recordedToolsBuild(options);
+        existing.toolsBuild = recordedToolsBuild(options, toolsModel);
         existing.toolsSegment = toolsSegment;
       }
       // The step seeded this entry only to hear aborts while it waited; without that seed the build would

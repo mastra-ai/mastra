@@ -893,7 +893,15 @@ export interface RunRegistryEntry {
    * rebuild, a segment rebuild or a warm resume replaces the tools. The model step's per-step snapshot
    * keeps it: it only narrows those tools, on an entry that is then hydrated.
    */
-  toolsBuild?: { segment?: string; scopes: string[] };
+  toolsBuild?: {
+    segment?: string;
+    scopes: string[];
+    /**
+     * The model the build's tool sources were given, when one asked for it: some tools are built for their
+     * model's provider (the built-in web search). Absent when no source asked, so the tools fit any model.
+     */
+    model?: { provider?: unknown; modelId?: unknown };
+  };
   /**
    * The method that started the run (`stream` or `generate`). A warm resume
    * rebuilds its tools for this method, so a streamed run's sub-agents keep

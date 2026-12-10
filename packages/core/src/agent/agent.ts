@@ -1107,6 +1107,15 @@ function withDefinedToolHooks<T extends { hooks?: ToolHooks | null }>(options: T
   return { ...options, hooks: definedToolHooks(options.hooks) };
 }
 
+/** The model tool assembly resolved, after `report` saw it. Without `report`, the promise as given. */
+function reportResolvedModel<T>(resolving: Promise<T>, report: ((model: T) => void) | undefined): Promise<T> {
+  if (!report) return resolving;
+  return resolving.then(model => {
+    report(model);
+    return model;
+  });
+}
+
 /** Tool sources slower than this are named on the `agent:prepare-tools` span. */
 const SLOW_TOOL_SOURCE_MS = 100;
 
@@ -8325,6 +8334,11 @@ export class Agent<
      * tools do not keep it as their fallback context, so a span that ends before they run can be used.
      */
     prepareSpanParent?: AnySpan;
+    /**
+     * @internal Called with the model tool assembly resolved, when a tool source asked for one (some tools
+     * are built for their model's provider). Not called when no source did.
+     */
+    onModelResolved?: (model: MastraLanguageModel | MastraLegacyLanguageModel) => void;
   }): Promise<Record<string, CoreTool>> {
     const requestContext = options.requestContext ?? new RequestContext();
     const defaultOptions = options.resolvedDefaultOptions ?? (await this.getDefaultOptions({ requestContext }));
@@ -8368,6 +8382,7 @@ export class Agent<
       resolvedRuntime: options.resolvedRuntime,
       tracingContext: options.tracingContext,
       prepareSpanParent: options.prepareSpanParent,
+      onModelResolved: options.onModelResolved,
     });
   }
 
@@ -8395,6 +8410,7 @@ export class Agent<
     runMessages,
     resolvedRuntime,
     prepareSpanParent,
+    onModelResolved,
     ...rest
   }: {
     toolsets?: ToolsetsInput;
@@ -8419,6 +8435,7 @@ export class Agent<
     runMessages?: MastraDBMessage[];
     resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
     prepareSpanParent?: AnySpan;
+    onModelResolved?: (model: MastraLanguageModel | MastraLegacyLanguageModel) => void;
   } & Partial<ObservabilityContext>): Promise<Record<string, CoreTool>> {
     const observabilityContext = resolveObservabilityContext(rest);
     let mastraProxy = undefined;
@@ -8433,7 +8450,11 @@ export class Agent<
     // resolver per tool. Sources without tools never resolve it, and a per-call `model`
     // override (e.g. generate({ model })) wins over the configured model for all sources.
     let modelSnapshot: Promise<MastraLanguageModel | MastraLegacyLanguageModel> | undefined;
-    const getResolvedModel = () => (modelSnapshot ??= Promise.resolve(model ?? this.getModel({ requestContext })));
+    const getResolvedModel = () =>
+      (modelSnapshot ??= reportResolvedModel(
+        Promise.resolve(model ?? this.getModel({ requestContext })),
+        onModelResolved,
+      ));
     // Workspace and memory follow the same rule: resolved at first use, where the sources
     // resolved them before, and shared by every later source of this assembly even if the
     // request context changes in between. The first call returns the getter's own promise.

@@ -19,8 +19,9 @@ import { wrapMastra } from '../../../observability';
 import type { Processor } from '../../../processors';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
-import { createTool } from '../../../tools';
+import { createTool, webSearchTool } from '../../../tools';
 import { Agent } from '../../agent';
+import type { ToolsInput } from '../../types';
 import { ensureRemoteAbortListener } from '../abort-transport';
 import { createDurableAgent } from '../create-durable-agent';
 import { DURABLE_CONTEXT_SEGMENT_KEY, getRunRegistryEntry, globalRunRegistry } from '../run-registry';
@@ -34,11 +35,18 @@ import {
 
 const AGENT_ID = 'shared-build-agent';
 
+interface ProcessConfig {
+  /** The model the agent's `model` function returns on its `call`-th resolution. */
+  modelFor?: (call: number) => LanguageModelV2;
+  /** What the agent's `tools` callback returns instead of the `lookup` tool. */
+  tools?: ToolsInput;
+}
+
 /**
  * One process's copy of the agent. Its `tools` callback counts builds and can be held open or made to
  * fail; its model lookup can be made to fail once. The tool records each call it runs.
  */
-function createProcess(storage: InMemoryStore, memory: MockMemory) {
+function createProcess(storage: InMemoryStore, memory: MockMemory, config: ProcessConfig = {}) {
   const calls = { tools: 0, workspace: 0, memory: 0, model: 0 };
   const buildContexts: RequestContext[] = [];
   const toolRuns: Array<{ q: string; toolCallId?: string; aborted?: boolean }> = [];
@@ -58,7 +66,7 @@ function createProcess(storage: InMemoryStore, memory: MockMemory) {
         failNextModel = false;
         throw new Error('model store unreachable');
       }
-      return model as LanguageModelV2;
+      return config.modelFor?.(calls.model) ?? (model as LanguageModelV2);
     },
     memory: () => {
       calls.memory++;
@@ -77,6 +85,7 @@ function createProcess(storage: InMemoryStore, memory: MockMemory) {
         failNextBuild = false;
         throw new Error('tool store unreachable');
       }
+      if (config.tools) return config.tools;
       return {
         lookup: createTool({
           id: 'lookup',
@@ -120,7 +129,7 @@ function createProcess(storage: InMemoryStore, memory: MockMemory) {
   };
 }
 
-async function prepareRun() {
+async function prepareRun(workerConfig: ProcessConfig = {}) {
   const storage = new InMemoryStore();
   const memory = new MockMemory();
   const starter = createProcess(storage, memory);
@@ -129,7 +138,7 @@ async function prepareRun() {
     memory: { thread: 'thread-1', resource: 'resource-1' },
   });
   const newWorker = () => {
-    const worker = createProcess(storage, memory);
+    const worker = createProcess(storage, memory, workerConfig);
     // Registering the agent resolves some of these once; not part of the run.
     Object.assign(worker.calls, { tools: 0, workspace: 0, memory: 0, model: 0 });
     return worker;
@@ -670,7 +679,11 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
     expect(run.worker.calls.model).toBeGreaterThan(resolvesBefore.model);
     expect(runtime.tools.lookup).toBe(rebuilt!.tools.lookup);
     expect(runtime.memory).toBe(rebuilt!.memory);
+    // One queue for the run on this process: the one the tool steps built, which later steps read too.
     expect(runtime.saveQueueManager).toBeDefined();
+    expect(runtime.saveQueueManager).toBe(rebuilt!.saveQueueManager);
+    expect(runtime.saveQueueManager).toBe(getRunRegistryEntry(run.runId, run.worker.mastra)!.saveQueueManager);
+    expect(runtime.workspace).toBe(rebuilt!.workspace);
     expect(processorIds(runtime.inputProcessors)).toContain('processor:marker');
     expect((runtime.model as { __metadataOnly?: boolean }).__metadataOnly).toBeUndefined();
     expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.isPlaceholder).toBe(false);
@@ -725,6 +738,51 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
     await modelStep(run);
 
     expect(run.worker.calls.tools).toBe(3);
+  });
+
+  // The built-in web search becomes the tool of the model's provider when the tools are built. An agent
+  // whose `model` function answers differently for the tool step and the model step must not run the
+  // model step's model with tools built for the other one.
+  describe('with a model the tools were built for', () => {
+    const openai = () => new MockLanguageModelV2({ provider: 'openai', modelId: 'gpt-4o' }) as LanguageModelV2;
+    const anthropic = () =>
+      new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-sonnet-4-5' }) as LanguageModelV2;
+    const webSearchIdOf = (tools: Record<string, unknown>) => (tools.search as { id?: string } | undefined)?.id;
+
+    it('rebuilds the tools in full when the model step resolves another model', async () => {
+      const run = await prepareRun({
+        modelFor: call => (call === 1 ? openai() : anthropic()),
+        tools: { search: webSearchTool },
+      });
+      const rebuilt = await toolStepRebuild(run);
+      expect(webSearchIdOf(rebuilt!.tools)).toBe('openai.web_search');
+
+      const runtime = await modelStep(run);
+
+      expect(run.worker.calls.tools).toBe(2);
+      expect(webSearchIdOf(runtime.tools)).toBe('anthropic.web_search_20250305');
+    });
+
+    // A function that returns a new instance of the same model on each call.
+    it('completes the build when the model step resolves the same model', async () => {
+      const run = await prepareRun({ modelFor: openai, tools: { search: webSearchTool } });
+      const rebuilt = await toolStepRebuild(run);
+
+      const runtime = await modelStep(run);
+
+      expect(run.worker.calls.tools).toBe(1);
+      expect(runtime.tools.search).toBe(rebuilt!.tools.search);
+    });
+
+    it('completes the build whatever the model step resolves when no tool asked for a model', async () => {
+      const run = await prepareRun({ modelFor: call => (call === 1 ? openai() : anthropic()), tools: {} });
+      await toolStepRebuild(run);
+      expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild?.model).toBeUndefined();
+
+      await modelStep(run);
+
+      expect(run.worker.calls.tools).toBe(1);
+    });
   });
 
   // The model step's own grant is the one the run's tool results left, which can be narrower.
