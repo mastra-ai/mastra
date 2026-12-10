@@ -143,7 +143,8 @@ export async function generatePromptSuggestion(
       page: 0,
       perPage: Math.min(Math.max(maxMessages, 1) * 4, 100),
       orderBy: { field: 'createdAt', direction: 'DESC' },
-      hideSignals: true,
+      // An agent-controller session stores what the user typed as `user` signals, so keep those.
+      hideSignals: ['state', 'reactive', 'notification', 'system-reminder'],
     });
     const transcript = buildPromptSuggestionTranscript([...messages].reverse(), maxMessages);
     if (!transcript || abortSignal?.aborted) return null;
