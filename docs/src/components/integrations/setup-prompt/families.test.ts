@@ -69,8 +69,9 @@ const INTEGRATION_PAGES: IntegrationPage[] = fs
   )
 
 describe('integration corpus', () => {
-  it('has every integration page', () => {
-    expect(INTEGRATION_PAGES).toHaveLength(178)
+  // A floor, not an exact count: the Connect generator adds pages, and that shouldn't fail this test.
+  it('loads the integration pages', () => {
+    expect(INTEGRATION_PAGES.length).toBeGreaterThanOrEqual(178)
   })
 })
 
