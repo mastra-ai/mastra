@@ -77,26 +77,30 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
         try {
           const { agentTools, sessionTools, problem } = await integration.resolveTools({ requestContext });
           if (problem) problems.push(`Couldn't resolve some ${integration.name} tools: ${problem}`);
-          // A session merges agent tools in order and drops the rest at the first name already taken; it keeps
-          // the session tools apart from a reused name. Either way it can't get both, so say so.
+          // A session merges agent tools in order and drops the rest at the first name already taken. Its
+          // session tools merge outside any catch: one reusing a taken name, its own agent tools' included,
+          // fails every run.
           const agent = Object.entries(agentTools);
           const stop = agent.findIndex(([id]) => taken.has(id));
-          const tools = Object.fromEntries([
-            ...(stop === -1 ? agent : agent.slice(0, stop)),
-            ...Object.entries(sessionTools),
-          ]);
-          const clashes = [
-            ...(stop === -1 ? [] : [agent[stop]![0]]),
-            ...Object.keys(sessionTools).filter(id => taken.has(id)),
-          ];
-          if (clashes.length > 0) {
+          const kept = stop === -1 ? agent : agent.slice(0, stop);
+          const keptIds = new Set(kept.map(([id]) => id));
+          const sessionClashes = Object.keys(sessionTools).filter(id => taken.has(id) || keptIds.has(id));
+          const names = (ids: string[]) => ids.map(id => `\`${id}\``).join(', ');
+          if (stop !== -1) {
+            const lost = stop < agent.length - 1 ? ` Sessions get none of the ${integration.name} tools after it.` : '';
             problems.push(
-              `${integration.name} provides ${clashes.map(id => `\`${id}\``).join(', ')}, which another source already provides. Factory can't give sessions both; rename or remove one.`,
+              `${integration.name} provides ${names([agent[stop]![0]])}, which another source already provides. Factory can't give sessions both; rename or remove one.${lost}`,
             );
           }
-          if (stop !== -1 && stop < agent.length - 1) {
-            problems.push(`Sessions get none of the ${integration.name} tools after \`${agent[stop]![0]}\`.`);
+          if (sessionClashes.length > 0) {
+            problems.push(
+              `${integration.name} provides ${names(sessionClashes)}, which another tool already uses. Sessions fail to run until one is renamed or removed.`,
+            );
           }
+          const tools = Object.fromEntries([
+            ...kept,
+            ...Object.entries(sessionTools).filter(([id]) => !sessionClashes.includes(id)),
+          ]);
           listed(tools, (id, tool) => ({
             id,
             label: id,

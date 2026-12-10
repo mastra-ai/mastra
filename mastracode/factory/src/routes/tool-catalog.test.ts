@@ -128,9 +128,40 @@ describe('GET /web/factory/tools', () => {
       { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview.', group: 'custom' },
     ]);
     expect(problem).toBe(
-      "Linear provides `source_control_push_branch`, which another source already provides. Factory can't give sessions both; rename or remove one. " +
-        'Sessions get none of the Linear tools after `source_control_push_branch`. ' +
+      "Linear provides `source_control_push_branch`, which another source already provides. Factory can't give sessions both; rename or remove one. Sessions get none of the Linear tools after it. " +
         "Couldn't resolve some GitHub tools: GitHub is slow Couldn't resolve the Jira tools: Jira is down",
+    );
+  });
+
+  it('says sessions fail to run when a session tool reuses a taken name, its own agent tools included', async () => {
+    const app = buildApp({
+      builtins: () => sourceControl,
+      integrations: [
+        {
+          id: 'slack',
+          name: 'Slack',
+          resolveTools: async () => ({
+            agentTools: { slack_post: { description: 'Post.', execute: async () => ({}) } },
+            sessionTools: {
+              slack_post: { description: 'Post again.', execute: async () => ({}) },
+              source_control_push_branch: { description: 'Shadowed.', execute: async () => ({}) },
+              slack_subscribe: { description: 'Subscribe.', execute: async () => ({}) },
+            },
+          }),
+        },
+      ],
+    });
+
+    const { tools, problem } = (await (await app.request('/web/factory/tools')).json()) as {
+      tools: FactoryCatalogTool[];
+      problem?: string;
+    };
+    expect(tools.slice(sourceControl.length).map(tool => [tool.id, tool.description])).toEqual([
+      ['slack_post', 'Post.'],
+      ['slack_subscribe', 'Subscribe.'],
+    ]);
+    expect(problem).toBe(
+      'Slack provides `slack_post`, `source_control_push_branch`, which another tool already uses. Sessions fail to run until one is renamed or removed.',
     );
   });
 
