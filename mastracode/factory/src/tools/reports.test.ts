@@ -101,17 +101,18 @@ describe('hasFinalReport', () => {
     const page = await listSessionNotifications(env.notifications, PARENT.threadId);
     expect(page).toHaveLength(100);
     expect(page[0]?.id).toBe(recent.id);
-    await env.notifications.updateNotification({
+    const failed = await env.notifications.createNotification({
+      ...reportNotification({ sender: SENDER, status: 'failed', message: 'agent failed' }),
+      source: 'factory-session',
       threadId: PARENT.threadId,
-      id: recent.id,
-      kind: 'failed',
+      createdAt: new Date(recent.createdAt.getTime() + 1000),
       attributes: { ...recent.attributes, backstop: 'true' },
     });
     await expect(
       repeatsLastFailure(env.notifications, {
         senderSessionId: SENDER.sessionId,
         recipientThreadId: PARENT.threadId,
-        summary: recent.summary,
+        summary: failed.summary,
       }),
     ).resolves.toBe(true);
   });
