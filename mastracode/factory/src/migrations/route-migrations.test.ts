@@ -553,6 +553,31 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     expect((await stored(seed.storage, joining!)).decisions).toHaveLength(1);
   });
 
+  it('gives a project deleted after the run listed it no lock row or routes, and records it done', async () => {
+    const seed = await (await createSharedFactoryDatabaseForTests()).connect('deleted');
+    const { kept, deleted } = await seedProjects(seed, {
+      kept: { org: 'org-a', routes: 'unlocked' },
+      deleted: { org: 'org-b', routes: 'unlocked' },
+    });
+    let gone = false;
+
+    // Deleted while 0006 runs: after the run listed the projects for it, before it reached this one.
+    const report = await apply(seed.storage, {
+      async afterBatch({ migrationId, scopeKey }) {
+        if (gone || migrationId !== '0006_intake_routes') return;
+        expect(scopeKey).toBe(projectScopeKey(kept!.orgId, kept!.factoryProjectId));
+        gone = true;
+        await seed.projects.delete({ orgId: deleted!.orgId, id: deleted!.factoryProjectId });
+      },
+    });
+
+    expect(gone).toBe(true);
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    expect(await routeJournal(seed.storage, deleted!)).toMatchObject({ status: 'done' });
+    expect(await stored(seed.storage, deleted!)).toEqual({ routes: [], decisions: [], lock: [] });
+    expect((await stored(seed.storage, kept!)).lock).toHaveLength(1);
+  });
+
   it('holds a project whose board migrations have not finished', async () => {
     const seed = await (await createSharedFactoryDatabaseForTests()).connect('prerequisite');
     const { gated } = await seedProjects(seed, { gated: { org: 'org-a', routes: 'gated' } });

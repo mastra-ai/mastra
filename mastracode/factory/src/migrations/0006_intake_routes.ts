@@ -1,3 +1,4 @@
+import type { FactoryStorageOps } from '@mastra/core/storage';
 import { ensureIntakeRoutesWith, intakeRoutesDue } from '../storage/domains/boards/base.js';
 import type { StoredBoardScope } from '../storage/domains/boards/base.js';
 import {
@@ -7,8 +8,18 @@ import {
   FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA,
   FACTORY_INTAKE_ROUTES_SCHEMA,
 } from '../storage/domains/boards/schemas.js';
+import { FACTORY_PROJECTS_SCHEMA } from '../storage/domains/projects/base.js';
 import { defineMigration } from './define.js';
 import type { FactoryMigrationContext } from './define.js';
+
+/**
+ * Whether the project still exists, locking its row so a deletion waits for this transaction or
+ * this one sees it gone: a project deleted after the run listed it gets no lock row or routes.
+ */
+async function lockProject(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<boolean> {
+  const where = { org_id: scope.orgId, id: scope.factoryProjectId };
+  return (await ops.updateMany(FACTORY_PROJECTS_SCHEMA.name, where, { org_id: scope.orgId })) === 1;
+}
 
 function scopeOf(ctx: Pick<FactoryMigrationContext, 'target'>): StoredBoardScope {
   if (ctx.target.scope !== 'project') throw new Error('Intake route migrations run per project.');
@@ -30,7 +41,9 @@ export default defineMigration({
   rollout: { stage: 'expand' },
   // The trust conditions read each board's resting phases from the stored boards.
   prerequisites: ['0005_review_outcomes'],
+  estimates: 'projects',
   uses: [
+    FACTORY_PROJECTS_SCHEMA,
     FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA,
     FACTORY_INTAKE_ROUTES_SCHEMA,
     FACTORY_INTAKE_DECISIONS_SCHEMA,
@@ -39,10 +52,14 @@ export default defineMigration({
   ],
   async batch(ctx) {
     const scope = scopeOf(ctx);
+    if (!(await lockProject(ctx.ops, scope))) return null;
     if (await intakeRoutesDue(ctx.ops, scope)) await ensureIntakeRoutesWith(ctx.ops, scope);
     return null;
   },
   async residual(ctx) {
-    return (await intakeRoutesDue(ctx.ops, scopeOf(ctx))) ? 1 : 0;
+    const scope = scopeOf(ctx);
+    const where = { org_id: scope.orgId, id: scope.factoryProjectId };
+    if (!(await ctx.ops.findOne(FACTORY_PROJECTS_SCHEMA.name, where))) return 0;
+    return (await intakeRoutesDue(ctx.ops, scope)) ? 1 : 0;
   },
 });

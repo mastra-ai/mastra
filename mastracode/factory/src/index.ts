@@ -48,7 +48,7 @@ export type {
   MastraFactorySandboxOption,
   FactorySandboxStart,
 } from './factory.js';
-export type { FactoryMigrationKind, FactoryMigrationScope } from './migrations/define.js';
+export type { FactoryMigrationKind, FactoryMigrationScope, MigrationEstimateUnit } from './migrations/define.js';
 export { migrateFactoryStorage } from './migrations/index.js';
 export type { MigrateFactoryStorageOptions } from './migrations/index.js';
 export type { ProjectScope as MigrationProjectScope } from './migrations/inventory.js';

@@ -241,6 +241,7 @@ export function boardMigration(id: string, migration: StoredBoardMigration, prev
     rollout: { stage: 'expand' },
     ...(previous ? { prerequisites: [previous] } : {}),
     uses: USES,
+    estimates: 'projects',
     async prepare(storage) {
       legacyTables.set(storage, await readLegacyTables(storage));
     },

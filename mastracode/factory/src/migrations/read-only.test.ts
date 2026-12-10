@@ -241,7 +241,7 @@ describe('read-only migration modes', () => {
     expect(backfill.estimate!.rows).toBe(added.length);
     expect(added.length).toBeGreaterThan(0);
 
-    expect(dryRun.entries[2]!.estimate).toEqual({ rows: 1, byScope: { __store__: 1 } });
+    expect(dryRun.entries[2]!.estimate).toEqual({ rows: 1, unit: 'rows', byScope: { __store__: 1 } });
     await store.app.ensureCollections([TEST_MARKERS_SCHEMA]);
     expect(await store.app.ops.count!(TEST_MARKERS_SCHEMA.name, {})).toBe(1);
   });

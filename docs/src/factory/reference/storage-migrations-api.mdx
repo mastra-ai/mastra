@@ -61,7 +61,7 @@ const report = await migrateFactoryStorage({ storage, mode: 'dry-run' })
       isOptional: true,
       defaultValue: "'apply'",
       description:
-        "'apply' runs pending migrations. 'status' reports the journal. 'dry-run' also estimates the rows each pending migration would change. 'status' and 'dry-run' never create the journal, take the lease, or change tables or rows.",
+        "'apply' runs pending migrations. 'status' reports the journal. 'dry-run' also estimates what each pending migration would still change, in rows or projects. 'status' and 'dry-run' never create the journal, take the lease, or change tables or rows.",
     },
     {
       name: 'signal',
@@ -182,7 +182,7 @@ Output replaces connection URLs with `<redacted url>`. The journal keeps the fir
       name: 'entries',
       type: 'MigrationEntryReport[]',
       description:
-        'One entry per migration: id, kind, scope, status, scopes (counts of done, pending, running, failed, and blocked scopes), and errors ({ scopeKey, error }). Entries can also have note, a dry-run estimate ({ rows, byScope }), and missing tables ({ collection, reason, createdBy? }).',
+        'One entry per migration: id, kind, scope, status, scopes (counts of done, pending, running, failed, and blocked scopes), and errors ({ scopeKey, error }). Entries can also have note, a dry-run estimate ({ rows, unit, byScope }: rows holds the total in unit, which is rows or projects), and missing tables ({ collection, reason, createdBy? }).',
     },
     {
       name: 'complete',
