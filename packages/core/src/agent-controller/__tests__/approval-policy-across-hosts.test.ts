@@ -764,16 +764,17 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       await onB.state.set({ yolo: false });
       await onB.state.set({ yolo: true });
 
-      const write = memory.saveThread.bind(memory);
+      const read = memory.getThreadById.bind(memory);
       let entered!: () => void;
       const writing = new Promise<void>(resolve => (entered = resolve));
       let release!: () => void;
       const released = new Promise<void>(resolve => (release = resolve));
-      // A retries its failed off; while that write waits, a refresh reads B's later on.
-      const slow = vi.spyOn(memory, 'saveThread').mockImplementationOnce(async input => {
+      // A retries its failed off; while that write waits to read the thread, before building its
+      // snapshot, a refresh adopts B's later on.
+      const slow = vi.spyOn(memory, 'getThreadById').mockImplementationOnce(async input => {
         entered();
         await released;
-        return write(input);
+        return read(input);
       });
       try {
         const retry = onA.thread.saveSessionPreferences({ threadId });

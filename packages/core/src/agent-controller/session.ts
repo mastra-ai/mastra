@@ -911,6 +911,9 @@ export class SessionThread {
     changedKeys: readonly string[],
     newestElsewhere: number,
     unsaved: ReadonlyMap<string, number>,
+    // The times known when `values` were captured, so a value is never paired with a time a refresh
+    // learned for a different value while the write waited.
+    knownAt: Readonly<Record<string, number>> = this.#preferenceKnownAt,
   ): { settings: Record<string, unknown>; saved: SavedPreferences } {
     const sessionId = this.#owner.identity.getId();
     const keys = this.#sessionPreferenceKeys();
@@ -934,14 +937,14 @@ export class SessionThread {
         snapshot[key] = values[key];
         savedAts[key] = savedAt;
         stamped[key] = savedAt;
-      } else if (carriedAt !== undefined && (!(key in values) || carriedAt > (this.#preferenceKnownAt[key] ?? 0))) {
+      } else if (carriedAt !== undefined && (!(key in values) || carriedAt > (knownAt[key] ?? 0))) {
         // Left as saved; a newer value saved elsewhere is adopted by the next refresh.
         snapshot[key] = carried![key];
         savedAts[key] = carriedAt;
         continue;
       } else if (key in values) {
         snapshot[key] = values[key];
-        savedAts[key] = this.#preferenceKnownAt[key] ?? 0;
+        savedAts[key] = knownAt[key] ?? 0;
       } else {
         continue;
       }
@@ -977,6 +980,7 @@ export class SessionThread {
     if (!values) return;
     // Captured with the values, so this save only clears and stamps the changes it holds.
     const unsaved = new Map(this.#unsavedPreferences);
+    const knownAt = { ...this.#preferenceKnownAt };
     const sessionId = this.#owner.identity.getId();
     let saved: SavedPreferences | undefined;
     const settled = this.#writing(unsaved);
@@ -991,6 +995,7 @@ export class SessionThread {
             changedKeys,
             newestElsewhere,
             unsaved,
+            knownAt,
           );
           saved = built.saved;
           return built.settings;
