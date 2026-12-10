@@ -2077,6 +2077,27 @@ describe('stopping a produced run from a subscription in its process', () => {
     expect(ends.map(event => [event.type, event.data.status])).toEqual([['run-completed', 'canceled']]);
   }, 60_000);
 
+  // The stop is not one the run's starter wired up (COR-1742): the run started at the agent level, and a session
+  // watching the thread in the same process aborts through its subscription while a worker executes a step.
+  it("a subscription's abort of a running run stops it on its worker, and no answer follows", async () => {
+    const c = await cluster({ toolCalls: 2 });
+    const api = await c.boot('api', { workers: false });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    const local = await api.agent.subscribeToThread({ resourceId: RESOURCE, threadId: c.threadId });
+    onTestFinished(() => local.unsubscribe());
+
+    await startRun(api.agent, c.threadId);
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    expect(local.abort()).toBe(true);
+    c.openTools();
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['aborted']));
+    expect(c.executions).toHaveLength(1);
+    expect(follower.texts()).toEqual([]);
+  }, 60_000);
+
   // The thread request and the workers' stop go out on different topics; a refused thread request is the caller's
   // error, and the workers still stop the run.
   it('a stop whose thread request is refused still stops the run on its workers', async () => {
