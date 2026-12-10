@@ -108,8 +108,9 @@ const PRIMARY_USAGE_KEYS = ['inputTokens', 'outputTokens', 'totalTokens'] as con
 const DETAIL_USAGE_KEYS = ['cachedInputTokens', 'cacheCreationInputTokens', 'reasoningTokens'] as const;
 const USAGE_KEYS = [...PRIMARY_USAGE_KEYS, ...DETAIL_USAGE_KEYS] as const;
 
-type RunHookName = keyof RunHooks;
-type RunHookEventFor<K extends RunHookName> = Parameters<NonNullable<RunHooks[K]>>[0];
+export type RunHookName = keyof RunHooks;
+/** The event run hook `K` receives. */
+export type RunHookEventFor<K extends RunHookName> = Parameters<NonNullable<RunHooks[K]>>[0];
 
 /** The run hooks that apply to an agent's runs: Mastra's, then the Agent's. */
 export function runHookLevels(

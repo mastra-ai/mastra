@@ -59,6 +59,7 @@ import type { Agent } from '../agent';
 import type { AgentExecutionOptions } from '../agent.types';
 import type { AIV5ResponseMessage, MessageList } from '../message-list';
 import type { SerializedMessageListState } from '../message-list/state';
+import type { RunHookUsage } from '../run-hooks';
 import type { SaveQueueManager } from '../save-queue';
 import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
@@ -301,6 +302,11 @@ export interface SerializableDurableOptions {
    * that the text it publishes is not final (see `RunRegistryEntry.holdsCallOutputProcessors`).
    */
   callOutputProcessors?: boolean;
+  /**
+   * True for a stream() run whose merged `generateTitle` config sets `emitEvent`, so a worker that did not
+   * prepare the run still streams the generated title as a `data-thread-title` chunk before FINISH.
+   */
+  streamThreadTitle?: boolean;
   /** Provider-specific options passed to the language model */
   providerOptions?: SharedProviderOptions;
   /** Structured output configuration */
@@ -558,6 +564,11 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
    * `toolResults`, as the stream never emitted it.
    */
   resultHidden?: boolean;
+  /**
+   * The result as the stream emitted it, set only when an output processor changed it. Run hooks
+   * report this value, as plain reports the emitted tool-result chunk.
+   */
+  emittedResult?: unknown;
   /**
    * Non-transient data-* chunks emitted by output processors via
    * writer.custom() during this tool call. The tool-call step's messageList
@@ -920,6 +931,8 @@ export interface RunRegistryEntry {
   messageList?: MessageList;
   /** Message list as of the last completed step; memory saves this when a total deadline ends the run */
   completedStepsState?: SerializedMessageListState;
+  /** Total usage of the steps this process completed; `onError` run hooks report it when this process ends the run */
+  completedStepsUsage?: RunHookUsage;
   /**
    * Text the step in flight has streamed (as published) before a total deadline cut it off; cleared once the
    * step completes. Only kept for runs with a total deadline.
@@ -1108,7 +1121,8 @@ export interface RunRegistryEntry {
   /**
    * True for a stream() run whose merged `generateTitle` config sets `emitEvent`. The finish
    * step then waits for the title and streams it as a transient `data-thread-title` chunk
-   * before FINISH, as the in-process loop does. Cross-process engines lose it and skip the chunk.
+   * before FINISH, as the in-process loop does. Workers that did not prepare the run read
+   * `options.streamThreadTitle` from the workflow input instead.
    */
   streamThreadTitle?: boolean;
   /** `memory.onTitleGenerated` from the call options. Non-serializable, like generateThreadTitle. */
