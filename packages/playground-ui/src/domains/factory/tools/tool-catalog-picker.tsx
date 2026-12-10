@@ -94,7 +94,7 @@ function ToolGroup({
             <li key={tool.id} className="flex items-start gap-3">
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <Txt as="span" variant="body-sm" tone="ink">
+                  <Txt as="span" variant="body-sm" tone="ink" wrap="anywhere" className="min-w-0">
                     {tool.label}
                   </Txt>
                   {tool.unavailable && (

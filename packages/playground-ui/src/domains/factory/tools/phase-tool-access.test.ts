@@ -55,6 +55,29 @@ describe('phase tool access', () => {
     expect(Object.fromEntries(changes)).toEqual({ execute: null, 'pr-review': null });
   });
 
+  it('keeps opening change requests granted, by every working phase, since Factory finds the self-review by that grant', () => {
+    const changes = withToolAccess(work({ execute: [CREATE] }), 'planning', [CREATE, REVIEW, MERGE], CATALOG);
+    expect(Object.fromEntries(changes)).toEqual({ planning: [CREATE] });
+    const everywhere = work({ planning: [CREATE], execute: [CREATE] });
+    expect(Object.fromEntries(withToolAccess(everywhere, 'pr-review', [CREATE, REVIEW, MERGE], CATALOG))).toEqual({
+      'pr-review': [CREATE],
+    });
+  });
+
+  it("keeps a grant the catalog couldn't check on while only this phase holds it, so it can't open to every phase", () => {
+    const board = work({
+      execute: ['linear_update_issue'],
+      review: ['slack_post', 'jira_comment'],
+      planning: ['jira_comment'],
+    });
+    expect(lockedTools(board, 'execute', CATALOG, ['linear_update_issue'])).toContain('linear_update_issue');
+    expect(lockedReason(board, 'execute', 'linear_update_issue', ['linear_update_issue'])).toMatch(
+      /until the tools load/,
+    );
+    // Shared with another phase, it can be taken back here.
+    expect(lockedTools(board, 'pr-review', CATALOG, ['slack_post', 'jira_comment'])).toEqual(['slack_post']);
+  });
+
   it("leaves the order of a phase's grants alone when its access doesn't change", () => {
     const ordered = work({ execute: [MERGE, CREATE], review: [REVIEW, MERGE] });
     const changes = withToolAccess(ordered, 'execute', [MERGE, CREATE, REVIEW], CATALOG);

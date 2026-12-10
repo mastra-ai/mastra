@@ -7,6 +7,12 @@ interface AccessPhase {
   exitTool?: { id: string } | null;
 }
 
+/**
+ * Factory takes the review phase granting this tool for the board's self-review, so the editor never drops the grant
+ * by granting it nowhere: a tool every working phase may call is granted by each of them instead.
+ */
+const CREATE_CHANGE_REQUEST_TOOL = 'source_control_create_change_request';
+
 /** New tool lists by phase key; null grants nothing. Only phases whose list changes are listed. */
 export type PhaseToolChanges = ReadonlyMap<string, string[] | null>;
 
@@ -44,17 +50,38 @@ export function usableTools(phases: readonly AccessPhase[], phaseKey: string, ca
  * Tools whose switch can't change on this phase: its exit tool, which it always calls, and a tool only it may call,
  * since turning that off would leave no phase with it, which grants can't say.
  */
-export function lockedTools(phases: readonly AccessPhase[], phaseKey: string, catalogIds: readonly string[]): string[] {
-  return catalogIds.filter(id => {
+export function lockedTools(
+  phases: readonly AccessPhase[],
+  phaseKey: string,
+  catalogIds: readonly string[],
+  unchecked: readonly string[] = [],
+): string[] {
+  const listed = catalogIds.filter(id => {
     if (exitsWith(phases, phaseKey, id)) return true;
     const access = accessOf(phases, id);
     return access.size === 1 && access.has(phaseKey);
   });
+  // A tool the catalog couldn't check may still reach sessions; taking back its only grant would open it to every phase.
+  return [...listed, ...unchecked.filter(id => soleGranter(phases, phaseKey, id))];
+}
+
+function soleGranter(phases: readonly AccessPhase[], phaseKey: string, toolId: string): boolean {
+  const granting = granters(phases, toolId);
+  return granting.length === 1 && granting[0]?.key === phaseKey;
 }
 
 /** Why a tool's switch is locked on this phase, or undefined when it isn't. */
-export function lockedReason(phases: readonly AccessPhase[], phaseKey: string, toolId: string): string | undefined {
+export function lockedReason(
+  phases: readonly AccessPhase[],
+  phaseKey: string,
+  toolId: string,
+  unchecked: readonly string[] = [],
+): string | undefined {
   if (exitsWith(phases, phaseKey, toolId)) return "This phase's exit tool, so it can always call it.";
+  if (unchecked.includes(toolId))
+    return soleGranter(phases, phaseKey, toolId)
+      ? "Only this phase grants it. It stays on until the tools load, so it doesn't open to every phase."
+      : undefined;
   const access = accessOf(phases, toolId);
   return access.size === 1 && access.has(phaseKey) ? 'Only this phase may call it, so it stays on.' : undefined;
 }
@@ -100,7 +127,7 @@ export function withToolAccess(
     if (after.has(id)) access.add(phaseKey);
     else access.delete(phaseKey);
     if (access.size === 0) continue;
-    const everywhere = everyWorking.every(key => access.has(key));
+    const everywhere = id !== CREATE_CHANGE_REQUEST_TOOL && everyWorking.every(key => access.has(key));
     for (const key of everyWorking) {
       const list = tools.get(key) ?? [];
       const grants = !everywhere && access.has(key);

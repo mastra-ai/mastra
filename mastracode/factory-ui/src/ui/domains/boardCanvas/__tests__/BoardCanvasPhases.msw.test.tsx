@@ -441,12 +441,13 @@ describe("Granting a phase's tools", () => {
     });
   });
 
-  it('takes the grant and the named outcomes back', async () => {
+  it('gives Make the grant too and takes the named outcomes back', async () => {
     const { saved } = serveProject({ stored: [named()] });
     const user = userEvent.setup();
     const { client } = renderAt(`${DELIVERY_CONFIG}/make`);
 
-    // Only QA may open change requests; giving Make the tool too leaves it to every phase, so neither grants it.
+    // Only QA may open change requests; giving Make the tool too leaves it to every phase. Both keep granting it, since
+    // Factory finds a board's self-review by that grant.
     const make = within(await screen.findByRole('complementary', { name: 'Make' }));
     const makes = await make.findByRole('switch', { name: 'Make: opens change requests' });
     expect(makes).not.toBeChecked();
@@ -469,8 +470,8 @@ describe("Granting a phase's tools", () => {
     await waitForMutationsIdle(client);
     const phases = saved.mock.calls[0]?.[1].phases;
     const qa = phases?.find(phase => phase.key === 'qa');
-    expect(qa?.tools).toBeNull();
-    expect(phases?.find(phase => phase.key === 'make')?.tools ?? null).toBeNull();
+    expect(qa?.tools).toEqual(['source_control_create_change_request']);
+    expect(phases?.find(phase => phase.key === 'make')?.tools).toEqual(['source_control_create_change_request']);
     expect(qa?.exitTool).toEqual({ id: 'source_control_create_change_request' });
   });
 

@@ -60,6 +60,44 @@ describe('catalogGroups', () => {
     expect(groups.at(-1)).toMatchObject({ label: 'Not available', tools: [{ id: 'slack_post', unavailable: true }] });
   });
 
+  it('lists each Factory integration under its own name, after Factory and before custom tools', () => {
+    const groups = catalogGroups([
+      ...catalog,
+      {
+        id: 'linear_update_issue',
+        label: 'linear_update_issue',
+        description: null,
+        group: 'integration',
+        integrationId: 'linear',
+        integrationName: 'Linear',
+      },
+      {
+        id: 'github_subscribe_pull_request',
+        label: 'github_subscribe_pull_request',
+        description: null,
+        group: 'integration',
+        integrationId: 'github',
+        integrationName: 'GitHub',
+      },
+    ]);
+    expect(groups.slice(1, 5).map(group => [group.key, group.label])).toEqual([
+      ['factory', 'Factory'],
+      ['integration:linear', 'Linear'],
+      ['integration:github', 'GitHub'],
+      ['custom', 'Custom tools'],
+    ]);
+  });
+
+  it('gives a Connect connection whose id has dashes the tools named with underscores', () => {
+    const groups = catalogGroups(
+      [{ id: 'google_drive_search', label: 'google_drive_search', description: null, group: 'connect' }],
+      { connections: [{ integrationId: 'google-drive', name: 'Google Drive' }] },
+    );
+    expect(groups.map(group => [group.label, group.tools.map(tool => tool.id)])).toEqual([
+      ['Google Drive', ['google_drive_search']],
+    ]);
+  });
+
   it("doesn't call a granted tool unavailable when some tools failed to load", () => {
     const groups = catalogGroups(catalog, { granted: ['removed_tool'], partial: true });
     expect(groups.at(-1)).toMatchObject({ key: 'unchecked', label: 'Not checked' });
@@ -114,6 +152,23 @@ describe('grantSummary', () => {
     );
     expect(grantSummary('deploy_preview', boards.slice(0, 1))).toBe('Only in Work › Self-review, PR review');
     expect(grantSummary('slack_post', boards)).toBe('Every phase');
+  });
+
+  it('names a phase ending with the tool, which calls it whatever the grants say', () => {
+    const work = [
+      {
+        name: 'Work',
+        phases: [
+          { name: 'Build', tools: ['source_control_create_change_request'] },
+          { name: 'Self-review', exitTool: { id: 'source_control_create_change_request' } },
+        ],
+      },
+    ];
+    expect(grantSummary('source_control_create_change_request', work)).toBe('Only in Work › Build, Self-review');
+    // A phase ending with a tool no phase grants changes nothing: every phase may call it.
+    expect(
+      grantSummary('deploy_preview', [{ name: 'Work', phases: [{ name: 'QA', exitTool: { id: 'deploy_preview' } }] }]),
+    ).toBe('Every phase');
   });
 });
 

@@ -62,7 +62,11 @@ function useFactoryConnectTools(factoryId: string | undefined): FactorySettingsT
       state: catalog,
       boards: boards?.map(board => ({
         name: board.name ?? board.title,
-        phases: board.phases.map(phase => ({ name: phase.name ?? phase.title, tools: phase.tools })),
+        phases: board.phases.map(phase => ({
+          name: phase.name ?? phase.title,
+          tools: phase.tools,
+          exitTool: typeof phase.exitTool === 'string' ? { id: phase.exitTool } : phase.exitTool,
+        })),
       })),
     },
   };

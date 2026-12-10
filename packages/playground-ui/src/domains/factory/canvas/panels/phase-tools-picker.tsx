@@ -44,11 +44,13 @@ export function PhaseToolsPicker({
     const ids = groups
       .flatMap(group => group.tools.filter(tool => !tool.unavailable && !tool.unchecked))
       .map(tool => tool.id);
+    const unchecked = groups.flatMap(group => group.tools.filter(tool => tool.unchecked)).map(tool => tool.id);
     return {
       ids,
       groups,
+      unchecked,
       usable: usableTools(phases, phase.key, ids),
-      locked: lockedTools(phases, phase.key, ids),
+      locked: lockedTools(phases, phase.key, ids, unchecked),
     };
   }, [catalog, phase, phases]);
   const granted = phase.tools?.length ?? 0;
@@ -97,7 +99,9 @@ export function PhaseToolsPicker({
                 label: phase.name,
                 onChange: usable => onChange(withToolAccess(phases, phase.key, usable, access.ids)),
               }}
-              note={tool => lockedReason(phases, phase.key, tool.id) ?? accessSummary(phases, tool.id)}
+              note={tool =>
+                lockedReason(phases, phase.key, tool.id, access.unchecked) ?? accessSummary(phases, tool.id)
+              }
             />
           </div>
         </>

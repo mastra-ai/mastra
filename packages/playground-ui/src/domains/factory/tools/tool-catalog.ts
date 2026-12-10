@@ -21,13 +21,17 @@ export interface CatalogPickerGroup {
 const GROUP_LABELS: Record<FactoryToolGroup, string> = {
   source_control: 'Source control',
   factory: 'Factory',
+  integration: 'Integrations',
   custom: 'Custom tools',
   connect: 'Mastra Connect',
 };
 
-const GROUP_ORDER: readonly FactoryToolGroup[] = ['source_control', 'factory', 'custom', 'connect'];
+const GROUP_ORDER: readonly FactoryToolGroup[] = ['source_control', 'factory', 'integration', 'custom', 'connect'];
 
-/** A Connect connection, which owns the Connect tools whose names start with its integration id. */
+/**
+ * A Connect connection, which owns the Connect tools whose names start with its integration id, written with `_`
+ * for `-` (`google-drive` owns `google_drive_search`).
+ */
 export interface CatalogConnection {
   integrationId: string;
   name: string;
@@ -48,6 +52,22 @@ export function catalogGroups(
   const connections = [...(options.connections ?? [])].sort((a, b) => b.integrationId.length - a.integrationId.length);
   for (const group of GROUP_ORDER) {
     const members = tools.filter(tool => tool.group === group);
+    if (group === 'integration') {
+      // One group per Factory integration, such as Linear, under its own name.
+      const byIntegration = new Map<string, CatalogPickerGroup>();
+      for (const tool of members) {
+        const key = `integration:${tool.integrationId ?? ''}`;
+        const found = byIntegration.get(key) ?? {
+          key,
+          label: tool.integrationName ?? tool.integrationId ?? GROUP_LABELS.integration,
+          tools: [],
+        };
+        found.tools.push(entry(tool));
+        byIntegration.set(key, found);
+      }
+      groups.push(...byIntegration.values());
+      continue;
+    }
     if (group !== 'connect') {
       if (members.length > 0) groups.push({ key: group, label: GROUP_LABELS[group], tools: members.map(entry) });
       continue;
@@ -55,7 +75,9 @@ export function catalogGroups(
     const byConnection = new Map<string, CatalogPickerGroup>();
     const other: CatalogPickerTool[] = [];
     for (const tool of members) {
-      const owner = connections.find(connection => tool.id.startsWith(`${connection.integrationId}_`));
+      const owner = connections.find(connection =>
+        tool.id.startsWith(`${connection.integrationId.replaceAll('-', '_')}_`),
+      );
       if (!owner) {
         other.push(entry(tool));
         continue;
@@ -112,16 +134,19 @@ export function toggleGroup(group: CatalogPickerGroup, selected: readonly string
 /** A board's phases, with the tools each grants. */
 export interface CatalogGrantBoard {
   name: string;
-  phases: readonly { name: string; tools?: readonly string[] | null }[];
+  phases: readonly { name: string; tools?: readonly string[] | null; exitTool?: { id: string } | null }[];
 }
 
 /**
- * Where a tool may be called: "Every phase", or the boards and phases that grant it. A board that grants it
- * nowhere leaves it to every phase.
+ * Where a tool may be called: "Every phase", or the boards and phases that grant it, with the phases it ends, which
+ * always call it. A board that grants it nowhere leaves it to every phase.
  */
 export function grantSummary(toolId: string, boards: readonly CatalogGrantBoard[]): string {
   const granting = boards.flatMap(board => {
-    const phases = board.phases.filter(phase => phase.tools?.includes(toolId)).map(phase => phase.name);
+    if (!board.phases.some(phase => phase.tools?.includes(toolId))) return [];
+    const phases = board.phases
+      .filter(phase => phase.tools?.includes(toolId) || phase.exitTool?.id === toolId)
+      .map(phase => phase.name);
     return phases.length > 0 ? [`${board.name} › ${phases.join(', ')}`] : [];
   });
   if (granting.length === 0) return 'Every phase';
