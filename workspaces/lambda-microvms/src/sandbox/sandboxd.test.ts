@@ -777,7 +777,9 @@ describe('the fake control plane stopping sandboxd', () => {
     // The shell creates the file before it writes the pid: read until it holds a whole one.
     const read = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, 'utf8') : '');
     for (let i = 0; i < 50 && !/^\d+\n$/.test(read()); i++) await new Promise(res => setTimeout(res, 50));
-    const pid = Number(read());
+    const text = read();
+    expect(text).toMatch(/^\d+\n$/);
+    const pid = Number(text);
     expect(pid).toBeGreaterThan(0);
     if (procfs) expect(alive(pid)).toBe(true);
     return pid;
