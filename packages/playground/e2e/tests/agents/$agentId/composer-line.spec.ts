@@ -46,6 +46,58 @@ const expectSamePlace = (actual: { x: number; y: number }, expected: { x: number
   expect(Math.abs(actual.y - expected.y)).toBeLessThan(1);
 };
 
+interface Control {
+  name: string;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/** Pauses the focus glide at a fraction of its length and reads the toolbar controls a user can see there. */
+const freezeGlideAt = (page: Page, fraction: number) =>
+  page.locator('[data-slot="composer"]').evaluate((root, fraction): Control[] => {
+    const glides = root
+      .getAnimations({ subtree: true })
+      .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity));
+    for (const glide of glides) {
+      glide.pause();
+      glide.currentTime = Number(glide.effect?.getComputedTiming().endTime ?? 0) * fraction;
+    }
+    const controls = root.querySelectorAll<HTMLElement>(
+      '[data-slot="composer-actions-start"] button, [data-slot="composer-actions-end"] button',
+    );
+    return [...controls]
+      .filter(control => {
+        const style = getComputedStyle(control);
+        return (
+          style.visibility !== 'hidden' && Number(style.opacity) > 0.05 && control.getBoundingClientRect().width > 0
+        );
+      })
+      .map(control => {
+        const { left, right, top, bottom } = control.getBoundingClientRect();
+        return { name: control.getAttribute('aria-label') ?? control.textContent ?? '', left, right, top, bottom };
+      });
+  }, fraction);
+const finishGlide = (page: Page) =>
+  page.locator('[data-slot="composer"]').evaluate(root => {
+    for (const animation of root.getAnimations({ subtree: true })) {
+      if (Number.isFinite(animation.effect?.getComputedTiming().endTime ?? Infinity)) animation.finish();
+    }
+  });
+const overlaps = (controls: Control[]) =>
+  controls.flatMap((a, i) =>
+    controls
+      .slice(i + 1)
+      .filter(
+        b =>
+          Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+          Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1,
+      )
+      .map(b => `${a.name} / ${b.name}`),
+  );
+const detailCount = (page: Page) => page.locator('[data-slot="composer-actions-detail"] > *').count();
+
 const LONG_DRAFT =
   'What is the weather in Paris this weekend, and should I pack an umbrella, a warm coat, or sunglasses for the trip?';
 
@@ -85,6 +137,45 @@ test.describe('One-line composer', () => {
 
       await input.blur();
       expect(await settledHeight(page)).toBe(openHeight);
+    });
+  });
+
+  test.describe('when the user focuses and leaves the input', () => {
+    test.use({ reducedMotion: 'no-preference' });
+
+    test('slides the toolbar controls aside without drawing one on another', async ({ page }) => {
+      const { input } = await gotoIdleComposer(page);
+      expect(await detailCount(page)).toBeGreaterThan(0);
+
+      for (const fraction of [0.1, 0.25, 0.5, 0.75, 0.9]) {
+        await input.focus();
+        expect(overlaps(await freezeGlideAt(page, fraction))).toEqual([]);
+        await finishGlide(page);
+
+        await input.blur();
+        expect(overlaps(await freezeGlideAt(page, fraction))).toEqual([]);
+        await finishGlide(page);
+      }
+    });
+
+    test('keeps every control in place when the user comes back mid-glide', async ({ page }) => {
+      const { input } = await gotoIdleComposer(page);
+      await input.focus();
+      await settledHeight(page);
+
+      for (const fraction of [0.25, 0.5, 0.75]) {
+        await input.blur();
+        const before = await freezeGlideAt(page, fraction);
+        await input.focus();
+        const after = await freezeGlideAt(page, 0);
+        for (const control of before) {
+          const now = after.find(other => other.name === control.name);
+          expect(now, control.name).toBeDefined();
+          expect(Math.abs((now?.left ?? 0) - control.left), control.name).toBeLessThan(0.5);
+        }
+        await finishGlide(page);
+        await settledHeight(page);
+      }
     });
   });
 });
