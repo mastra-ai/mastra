@@ -71,6 +71,7 @@ export type {
   SlashCommandChannelHandlerConfig,
   StaticToolDisplay,
   StreamingConfig,
+  StreamingOptions,
   StreamingOnlyToolDisplay,
   ThreadHistoryMessage,
   ToolDisplay,
