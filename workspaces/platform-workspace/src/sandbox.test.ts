@@ -2834,6 +2834,22 @@ describe('PlatformSandbox keeps the sandbox awake for long commands', () => {
     expect(keepAwakes).toEqual(['sbx_1', 'sbx_2']);
   });
 
+  it('keeps the sandbox awake again after a restart, which resets its deadline', async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/sandbox')) return json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' });
+      if (url.endsWith('/restart')) return new Response(null, { status: 204 });
+      return leaseResponse({ expiresAt: null });
+    });
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+    await sandbox.restart!();
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(leaseBodies(fetchMock).filter(Boolean)).toHaveLength(2);
+  });
+
   it('still runs the command when keeping the sandbox awake fails', async () => {
     const fetchMock = vi
       .fn()

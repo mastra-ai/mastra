@@ -827,6 +827,7 @@ export class PlatformSandbox extends MastraSandbox {
     // Drop the exec lease with the sandbox — the JWT is tied to the provider
     // instance id and would be rejected against a fresh one.
     this._lease = null;
+    this._awake = undefined;
   }
 
   /**
@@ -847,6 +848,7 @@ export class PlatformSandbox extends MastraSandbox {
     await this._request(`/sandbox/${encodeURIComponent(sandboxId)}/restart`, { method: 'POST' });
     // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
     this._lease = null;
+    this._awake = undefined;
     (this.processes as PlatformCommandsProcessManager)._handleSandboxRestart();
   }
 
@@ -970,6 +972,7 @@ export class PlatformSandbox extends MastraSandbox {
     if (this._reattach !== 'required') this._sandboxId = undefined;
     this._createdAt = null;
     this._lease = null;
+    this._awake = undefined;
     this.status = 'pending';
   }
 
