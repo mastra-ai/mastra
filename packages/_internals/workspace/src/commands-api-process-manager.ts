@@ -292,8 +292,6 @@ export class CommandsApiProcessHandle extends ProcessHandle {
 
 export interface CommandsApiProcessManagerOptions {
   env?: Record<string, string | undefined>;
-  /** Default timeout in milliseconds for commands that don't specify one. */
-  defaultTimeout?: number;
   /**
    * OS user every command this manager starts runs as. Providers pass the user
    * their sandbox is configured with; leaving it unset keeps the provider's own
@@ -309,13 +307,11 @@ export interface CommandsApiProcessManagerOptions {
 export abstract class CommandsApiProcessManager<
   TSandbox extends MastraSandbox = MastraSandbox,
 > extends SandboxProcessManager<TSandbox> {
-  protected readonly defaultTimeout?: number;
   /** Read by {@link CommandsApiProcessHandle.kill}, which must run as the same user. */
   readonly defaultUser?: string;
 
-  constructor({ defaultTimeout, user, ...options }: CommandsApiProcessManagerOptions = {}) {
+  constructor({ user, ...options }: CommandsApiProcessManagerOptions = {}) {
     super(options);
-    this.defaultTimeout = defaultTimeout;
     this.defaultUser = user;
   }
 
@@ -348,7 +344,7 @@ export abstract class CommandsApiProcessManager<
     const envs = Object.fromEntries(
       Object.entries({ ...options.env }).filter((entry): entry is [string, string] => entry[1] !== undefined),
     );
-    const timeout = options.timeout ?? this.defaultTimeout;
+    const timeout = options.timeout;
     return this.runCommands('spawn', async commands => {
       const output = outputUntilHandled();
       const inner = await commands.run(command, {

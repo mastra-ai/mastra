@@ -202,7 +202,7 @@ class HostProcessManager extends CommandsApiProcessManager {
     readonly commands: HostCommands,
     options: { user?: string } = {},
   ) {
-    super({ defaultTimeout: 5_000, user: options.user });
+    super({ user: options.user });
   }
 
   runCommands<T>(operation: CommandsApiOperation, fn: (commands: CommandsApi) => Promise<T>): Promise<T> {
@@ -374,8 +374,8 @@ describe('CommandsApiProcessManager', () => {
     await (await processes.spawn('true')).wait();
     await (await processes.spawn('true', { timeout: 500 })).wait();
 
-    // The first falls back to this manager's 5s default.
-    expect(commands.runTimeouts).toEqual([5_000 + SANDBOX_TIMEOUT_GRACE_MS, 500 + SANDBOX_TIMEOUT_GRACE_MS]);
+    // No timeout, no deadline: the stream stays open as long as the process runs.
+    expect(commands.runTimeouts).toEqual([0, 500 + SANDBOX_TIMEOUT_GRACE_MS]);
   });
 
   it('leaves a process alone once it exits before its timeout', async () => {
