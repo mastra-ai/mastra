@@ -357,3 +357,24 @@ export function summarizeProcessorResultForSpan(value: unknown): Record<string, 
 
   return Object.keys(projected).length > 0 ? projected : undefined;
 }
+
+function copyMessagePart(part: unknown): unknown {
+  if (!isPlainObject(part)) return part;
+  return isPlainObject(part.providerOptions) ? { ...part, providerOptions: { ...part.providerOptions } } : { ...part };
+}
+
+/**
+ * Copies a system message list as it is now, so a span can record the prompt a processor received.
+ * Each message and its content parts are copied too: a hook that edits a message in place
+ * (`systemMessages[0].content = '...'`) would otherwise rewrite the recorded "before" list.
+ */
+export function snapshotProcessorSystemMessages<T>(messages: readonly T[]): T[] {
+  return messages.map(message => {
+    if (!isPlainObject(message)) return message;
+    const content = message.content;
+    return {
+      ...message,
+      content: Array.isArray(content) ? content.map(copyMessagePart) : content,
+    } as T;
+  });
+}

@@ -8,6 +8,7 @@ import {
   summarizeProcessorResultForSpan,
   summarizeProcessorToolsForSpan,
   summarizeToolChoiceForSpan,
+  snapshotProcessorSystemMessages,
 } from './span-payload';
 
 describe('processor span summaries', () => {
@@ -233,5 +234,24 @@ describe('summarizeProcessorMessagesForSpan', () => {
   it('caps the role list', () => {
     const messages = Array.from({ length: 20 }, (_, index) => ({ role: `role-${index}`, content: 'x' }));
     expect(summarizeProcessorMessagesForSpan(messages)?.roles).toHaveLength(8);
+  });
+});
+
+describe('snapshotProcessorSystemMessages', () => {
+  it('keeps the recorded list unchanged when a message or its parts are edited in place', () => {
+    const live: any[] = [
+      { role: 'system', content: 'Original instructions' },
+      { role: 'system', content: [{ type: 'text', text: 'Original part' }] },
+    ];
+    const snapshot = snapshotProcessorSystemMessages(live);
+
+    live[0].content = 'Changed instructions';
+    live[1].content[0].text = 'Changed part';
+    live.push({ role: 'system', content: 'Appended' });
+
+    expect(snapshot).toEqual([
+      { role: 'system', content: 'Original instructions' },
+      { role: 'system', content: [{ type: 'text', text: 'Original part' }] },
+    ]);
   });
 });

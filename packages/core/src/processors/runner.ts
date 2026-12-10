@@ -48,6 +48,7 @@ import {
   summarizeProcessorModelForSpan,
   summarizeProcessorResultForSpan,
   summarizeProcessorToolsForSpan,
+  snapshotProcessorSystemMessages,
   summarizeToolChoiceForSpan,
 } from './span-payload';
 import type { ProcessorStepOutput } from './step-schema';
@@ -930,7 +931,7 @@ export class ProcessorRunner {
       }
 
       const outputMessagesBefore = processableMessages;
-      const outputSystemMessagesBefore = messageList.getAllSystemMessages();
+      const outputSystemMessagesBefore = snapshotProcessorSystemMessages(messageList.getAllSystemMessages());
       const defaultResult: OutputResult = {
         text: '',
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
@@ -1706,7 +1707,7 @@ export class ProcessorRunner {
       const currentSystemMessages = messageList.getSystemMessages();
       const inputMessagesBefore = processableMessages;
       // getSystemMessages() returns the live list; snapshot it so a hook that appends to it still reads as a change.
-      const inputSystemMessagesBefore = [...currentSystemMessages];
+      const inputSystemMessagesBefore = snapshotProcessorSystemMessages(currentSystemMessages);
       const currentSpan = observabilityContext?.tracingContext?.currentSpan;
       const parentSpan = currentSpan?.findParent(SpanType.AGENT_RUN) || currentSpan?.parent || currentSpan;
       const processorSpan = parentSpan?.createChildSpan({
@@ -2035,7 +2036,7 @@ export class ProcessorRunner {
       // their owning processors and are merged back in at final model assembly.
       const currentSystemMessages = messageList.getSystemMessages();
       // A snapshot: the list above is live, so a hook that appends to it would leave nothing to compare against.
-      const systemMessagesBeforeHook = [...currentSystemMessages];
+      const systemMessagesBeforeHook = snapshotProcessorSystemMessages(currentSystemMessages);
 
       const inputData = {
         messages: processableMessages,
@@ -2651,7 +2652,7 @@ export class ProcessorRunner {
       };
 
       const currentSystemMessages = messageList.getSystemMessages();
-      const systemMessagesBeforeHook = [...currentSystemMessages];
+      const systemMessagesBeforeHook = snapshotProcessorSystemMessages(currentSystemMessages);
       const defaultUsage: LanguageModelUsage = {
         inputTokens: undefined,
         outputTokens: undefined,
@@ -2880,6 +2881,7 @@ export class ProcessorRunner {
       };
 
       const currentSystemMessages = messageList.getAllSystemMessages();
+      const systemMessagesBeforeHook = snapshotProcessorSystemMessages(currentSystemMessages);
       const currentSpan = observabilityContext.tracingContext?.currentSpan;
       const parentSpan = currentSpan?.findParent(SpanType.AGENT_RUN) || currentSpan?.parent || currentSpan;
       const processorSpan = parentSpan?.createChildSpan({
@@ -2959,8 +2961,8 @@ export class ProcessorRunner {
             ...(!areProcessorMessageArraysEqual(processableMessages, messageList.get.all.db())
               ? { messages: messageList.get.all.db() }
               : {}),
-            ...(!areProcessorMessageArraysEqual(currentSystemMessages, messageList.getAllSystemMessages())
-              ? { systemMessages: messageList.getAllSystemMessages(), previousSystemMessages: currentSystemMessages }
+            ...(!areProcessorMessageArraysEqual(systemMessagesBeforeHook, messageList.getAllSystemMessages())
+              ? { systemMessages: messageList.getAllSystemMessages(), previousSystemMessages: systemMessagesBeforeHook }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -3040,7 +3042,7 @@ export class ProcessorRunner {
       };
 
       const processableMessages: MastraDBMessage[] = messageList.get.all.db();
-      const systemMessagesBefore = messageList.getAllSystemMessages();
+      const systemMessagesBefore = snapshotProcessorSystemMessages(messageList.getAllSystemMessages());
       const messageIdBefore = args.messageId;
       let messageIdAfter = args.messageId;
       const currentSpan = observabilityContext.tracingContext?.currentSpan;

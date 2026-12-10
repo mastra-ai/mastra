@@ -3315,6 +3315,40 @@ describe('Processor Tracing Tests', () => {
       );
     });
 
+    it.each(['processInput', 'processInputStep'] as const)(
+      'records the system prompt as it was before %s edited a message in place',
+      async hook => {
+        const editor: Processor = {
+          id: 'in-place-editor',
+          [hook]: async ({ messageList, systemMessages }: any) => {
+            systemMessages[0].content = 'Changed instructions';
+            messageList.addSystem('Appended after the edit.');
+            return hook === 'processInput' ? messageList : {};
+          },
+        };
+        const agent = new Agent({
+          id: 'test-agent',
+          name: 'Test Agent',
+          instructions: 'Original instructions',
+          model: createMockModel(),
+          inputProcessors: [editor],
+        });
+
+        const mastra = new Mastra({ ...getBaseMastraConfig(testExporter), agents: { agent } });
+        await mastra.getAgent('agent').generate('hello');
+
+        const span = testExporter.getAllSpans().find(s => s.entityId === 'in-place-editor');
+        const output = span?.output as Record<string, unknown[]> | undefined;
+        expect(output?.previousSystemMessages).toContainEqual(
+          expect.objectContaining({ content: 'Original instructions' }),
+        );
+        expect(output?.previousSystemMessages).not.toContainEqual(
+          expect.objectContaining({ content: 'Changed instructions' }),
+        );
+        expect(output?.systemMessages).toContainEqual(expect.objectContaining({ content: 'Changed instructions' }));
+      },
+    );
+
     it('records no prior system prompt for a workflow output processor that left it untouched', async () => {
       const noopOut: Processor = {
         id: 'noop-out',

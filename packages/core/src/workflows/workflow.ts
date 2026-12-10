@@ -64,6 +64,7 @@ import {
   summarizeProcessorModelForSpan,
   summarizeProcessorResultForSpan,
   summarizeProcessorToolsForSpan,
+  snapshotProcessorSystemMessages,
   summarizeToolChoiceForSpan,
 } from '../processors/span-payload';
 import { ProcessorStepOutputSchema, ProcessorStepInputSchema } from '../processors/step-schema';
@@ -1104,9 +1105,11 @@ export function createStepFromProcessor<TProcessorId extends string>(
         }
       };
 
-      // The system messages may be the message list's live array, which a hook can append to in place;
-      // snapshot them before the hook runs so the span output still compares against what it received.
-      const systemMessagesBefore = Array.isArray(systemMessages) ? [...(systemMessages as unknown[])] : undefined;
+      // The system messages may be the message list's live array and objects, which a hook can edit in place;
+      // copy them before the hook runs so the span output still compares against what it received.
+      const systemMessagesBefore = Array.isArray(systemMessages)
+        ? snapshotProcessorSystemMessages(systemMessages as unknown[])
+        : undefined;
       const buildProcessorSpanOutput = (result: unknown) => {
         if (result === null || typeof result !== 'object' || Array.isArray(result)) {
           return result;
