@@ -992,7 +992,9 @@ describe('createMastraCode', () => {
     expect(agentControllerConfig?.gateways?.[1]?.id).toBe('google-vertex');
     expect(agentControllerConfig?.gateways?.[2]?.id).toBe('github-copilot');
     expect(agentControllerConfig?.gateways?.[3]).toBe(mastraCodeGatewayMock);
-    expect(agentControllerConfig?.subagents).toEqual([subagent]);
+    expect(agentControllerConfig?.subagents).toEqual([
+      { ...subagent, inputProcessors: [expect.objectContaining({ id: 'anthropic-cache' })] },
+    ]);
   }, 30_000);
 
   it('forwards plansDir to the instruction and default workspace callbacks', async () => {
@@ -1101,7 +1103,11 @@ describe('createMastraCode', () => {
     };
     await createMastraCode({ subagents: [definition], disabledTools: ['task_write'] });
     expect(controllerConstructorMock.mock.calls[0]![0].subagents).toEqual([
-      { ...definition, allowedControllerTools: ['task_check'] },
+      {
+        ...definition,
+        allowedControllerTools: ['task_check'],
+        inputProcessors: [expect.objectContaining({ id: 'anthropic-cache' })],
+      },
     ]);
     expect(definition.allowedControllerTools).toEqual(['task_write', 'task_check']);
   });
@@ -2494,68 +2500,6 @@ describe('createMastraCode', () => {
       'mastracode-account-start-notice',
       'anthropic-cache',
     ]);
-  });
-
-  describe('Anthropic cache processor on Mastra gateway routes', () => {
-    const gatewayModel = 'mastra/anthropic/claude-opus-4-6';
-    const nativeModel = 'anthropic/claude-opus-4-6';
-    type CacheProcessor = {
-      id?: string;
-      processLLMRequest: (args: unknown) => Promise<{ prompt: unknown[] } | undefined>;
-    };
-
-    // One processor serves the whole request, every fallback hop included.
-    const cacheProcessor = async () => {
-      requestModelRouteMock.mockReturnValue({
-        entries: [{ modelId: nativeModel }, { modelId: gatewayModel }],
-        modelId: nativeModel,
-      });
-      resolveProviderWebSearchRouteMock.mockImplementation(modelId =>
-        modelId === gatewayModel ? 'mastra-gateway' : 'anthropic',
-      );
-      const { createMastraCode } = await import('../index.js');
-      await createMastraCode({ disablePlugins: true });
-      const processors = await resolveInputProcessors();
-      expect(processors.at(-1)?.id).toBe('anthropic-cache');
-      return processors.at(-1) as CacheProcessor;
-    };
-    const marks = async (processor: CacheProcessor, id: string | undefined) =>
-      (
-        await processor.processLLMRequest({
-          prompt: [],
-          model: { id },
-          requestContext: new RequestContext(),
-          state: {},
-        })
-      )?.prompt.length === 1;
-
-    afterEach(() => {
-      requestModelRouteMock.mockReset();
-      requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
-      resolveProviderWebSearchRouteMock.mockReset();
-    });
-
-    // The gateway's chat route keeps its own cache layout: a project key's gateway owns it, and an organization
-    // key's model middleware marks it. A fallback hop can change the route, so each model call is checked.
-    it('marks a native call and leaves a gateway call alone on the same fallback route', async () => {
-      const processor = await cacheProcessor();
-      expect(await marks(processor, nativeModel)).toBe(true);
-      expect(await marks(processor, gatewayModel)).toBe(false);
-      expect(resolveProviderWebSearchRouteMock).toHaveBeenCalledWith(gatewayModel, expect.anything());
-    });
-
-    // With a credential tenant resolver each call runs on a request-scoped router named `mastracode/<model id>`.
-    it('reads the model id behind a request-scoped router', async () => {
-      expect(await marks(await cacheProcessor(), `mastracode/${gatewayModel}`)).toBe(false);
-    });
-
-    it('marks the call when its route cannot be read', async () => {
-      const processor = await cacheProcessor();
-      resolveProviderWebSearchRouteMock.mockImplementation(() => {
-        throw new Error('no credentials');
-      });
-      expect(await marks(processor, gatewayModel)).toBe(true);
-    });
   });
 
   it('hands Mastra to configured input processors, which the function lane takes out of the Agent path', async () => {

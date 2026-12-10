@@ -1,5 +1,175 @@
 # @mastra/factory
 
+## 0.34.0
+
+### Minor Changes
+
+- A card now moves when its source closes, or its pull request merges or closes, only where the project's intake routes send it. Integrations no longer move cards on their own, and a card no route takes stays where it is. ([#32816](https://github.com/mastra-ai/mastra/pull/32816))
+
+  **What changed**
+
+  - GitHub, GitLab, Linear, Jira, incident.io, Vanta and Dependabot close handlers no longer move the card. The close reaches the routes as a `work_item.closed` event with its reason, and merges and closes as `pull_request.merged` and `pull_request.closed`.
+  - Work's default routes keep the same moves: completed closes and merges go to Done, and canceled closes go to Canceled. A pull request card whose pull request closes unmerged goes to Canceled, and an issue card whose working pull request closes unmerged goes back to Intake.
+  - The board option `sourceClosed` is removed. A board that still declares it fails to load, with a message to add a route instead.
+  - Event rule contexts no longer carry `boardClosure`, and `pullRequestLoop` no longer carries `completed` and `canceled`.
+
+  **Migrating a board that declared `sourceClosed`**
+
+  Before:
+
+  ```ts
+  defineBoard({
+    id: 'release',
+    sourceClosed: { completed: 'shipped', canceled: 'dropped' },
+    // ...
+  });
+  ```
+
+  After, remove `sourceClosed` from the board declaration, then add these intake routes on the board's **Routing** page, or send each one in its own `POST /web/factory/projects/:id/intake-routes` request:
+
+  ```ts
+  [
+    {
+      name: 'Closed issues ship',
+      on: ['work_item.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'event.reason', operator: 'equals', value: 'completed' }] },
+      target: { boardKey: 'release', phaseKey: 'shipped' },
+    },
+    {
+      name: 'Canceled issues drop',
+      on: ['work_item.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'event.reason', operator: 'equals', value: 'canceled' }] },
+      target: { boardKey: 'release', phaseKey: 'dropped' },
+    },
+    {
+      name: 'Merged pull requests ship',
+      on: ['pull_request.merged'],
+      target: { boardKey: 'release', phaseKey: 'shipped' },
+    },
+    {
+      name: 'Closed pull requests drop',
+      on: ['pull_request.closed'],
+      when: { operator: 'AND', conditions: [{ field: 'source.kind', operator: 'equals', value: 'pull_request' }] },
+      target: { boardKey: 'release', phaseKey: 'dropped' },
+    },
+    {
+      name: 'Issues whose pull request closed go back to the first phase',
+      on: ['pull_request.closed'],
+      when: {
+        operator: 'AND',
+        conditions: [
+          { field: 'source.kind', operator: 'not_equals', value: 'pull_request' },
+          { field: 'pullRequest.working', operator: 'equals', value: true },
+        ],
+      },
+      target: { boardKey: 'release', phaseKey: 'backlog' },
+    },
+  ];
+  ```
+
+  Replace `backlog` with your board's first phase.
+
+- Factory reviews now end with a board outcome, so any board can have review, self-review and pull request review phases with its own keys. ([#32693](https://github.com/mastra-ai/mastra/pull/32693))
+
+  **What changed**
+
+  - `factory_record_review_verdict` and `factory_review_source` are removed. A review run ends with `factory_report_outcome` and an outcome its phase declares. Work's Review declares `approve` (the card stays) and `request-changes` (an issue card goes back to Building).
+  - A phase's `tools` now grants `source_control_create_change_request`, the only restricted tool. Once a phase of a board grants it, sessions open change requests only from cards in a granting phase; a board that grants it nowhere leaves it to every phase. A card that already has a change request, a pull request's own card and a change request on another repository aren't restricted. Boards stored in a project are migrated when they load: review phases get the outcomes their old tools gave them, a self-review phase grants the change request tool and ends with `factory_self_review`, an exit tool with no `approved` gets the outcome it used to default to written down, and the retired tool names are dropped. A board defined in code that still grants a retired tool fails to load; update it as below.
+  - Every reported outcome is recorded on the card with the commit it was reported at and a count per phase and outcome. A person moving the card resets the counts.
+  - `factory_report_outcome` takes a full `headSha` and optional Markdown `details`, which the next phase's session reads. A review-context phase must name the head it reviewed when the card has a change request, so a push during a review is never counted as reviewed; an exit tool's review result that names no head records none, so the review runs again. Other phases fall back to the change request's synced head.
+  - An outcome may keep the card in its own phase.
+  - An exit tool now ends its phase with a result: a call that **names an outcome** (`exitOutcome`) reports it when the phase declares it, an **approved** call (the tool succeeded) reports the outcome `exitTool.approved` names (left unset, the session reports the outcome itself once the call was approved), a **refused** one (a person declined it, or the tool refused, such as a rejected plan) reports `exitTool.refused`, or keeps the card in the phase when it's unset, and a call that throws, or returns `isError` or an `error`, reports nothing. Only a call made on the card's current visit to the phase ends it, so a session's earlier rounds never end a later one. `factory_report_outcome` refuses both outcomes, and a run that ends before the exit tool ended the phase gets one more run naming it before the card needs attention.
+  - `source_control_create_change_request` takes an optional full `headSha`: when the pushed branch is at another commit, the change request it opened is closed and the call fails. `factory_self_review` passes the head it approved.
+  - Hosts that run phases themselves can wire `factory_self_review`'s approval with `openChangeRequestWith(tools.source_control_create_change_request)` (passed to `createFactoryOutcomeTools` as `openChangeRequest`) and read exit tool calls with `readExitResult`; `exitOutcome`, `exitApproved` and `exitRefused` build the results a custom exit tool returns.
+  - New `factory_self_review` exit tool for self-review phases: it reports the outcome it names, with the findings. Given a change request, it first asks for approval (unless the phase approves on its own) and opens it; this is the only way such a phase opens one, and a declined approval is an error that reports nothing.
+  - The `factory-phase` signal names the change request a card is linked to, its author, its repository and the Factory session link.
+  - The self-review skill now parks the card on its third round of requested changes, counting rounds from the signal.
+
+  **Before**
+
+  ```typescript
+  check: {
+    kind: 'working',
+    runner: { skill: 'factory-self-review', context: 'review' },
+    tools: ['factory_record_review_verdict'],
+    nextPhases: ['build', 'inbox', 'pr'],
+  },
+  ```
+
+  **After**
+
+  ```typescript
+  check: {
+    kind: 'working',
+    runner: { skill: 'factory-self-review', context: 'review' },
+    tools: ['source_control_create_change_request'],
+    exitTool: { id: 'factory_self_review', autoApprove: true },
+    outcomes: [
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'build' },
+      { key: 'park', label: 'Needs a person', to: 'inbox' },
+    ],
+    nextPhases: ['build', 'inbox', 'pr'],
+  },
+  ```
+
+  A board defined in code no longer gets an `approved` outcome picked for its exit tool. Name it, or the session reports the outcome with `factory_report_outcome` once the call is approved (stored boards get the old pick written down when they load):
+
+  ```typescript
+  // Before: an approved plan moved the card to Build without saying so
+  exitTool: { id: 'submit_plan', autoApprove: true },
+  // After
+  exitTool: { id: 'submit_plan', approved: 'build', autoApprove: true },
+  ```
+
+- Factory boards no longer infer roles (triage, build, self-review, pull request review). Every board behaviour now comes from the phases themselves: their runner context, outcomes, granted `tools`, next phases and terminal order. Custom boards get triage, work acceptance, Work-page starters and the pull request loop without matching Work's phase keys. ([#32711](https://github.com/mastra-ai/mastra/pull/32711))
+
+  **Breaking:** the board catalog (`GET /web/factory/projects/:projectId/boards`) no longer sends `flow`. Read each phase's `kind`, `context`, `outcomes` and `tools` instead.
+
+  Pull request feedback and merge notices go to the session that pushed to or opened the change request. Factory records its runner context on the card; review sessions never count.
+
+  The `factory-phase` signal drops `Board phases by part:`. Each `Outcomes:` arrow now names the target phase's key and kind, and a new `Opening change requests:` line says which phases open change requests:
+
+  ```text
+  Outcomes: approve: Approve → PR review (pr-review, working, review context); request-changes: Request changes → Building (execute, working, work context)
+  Opening change requests: this phase opens them with source_control_create_change_request.
+  ```
+
+### Patch Changes
+
+- The `factory_switch_session_model` tool description now says that a model switch applies from the session's next run. A run in progress finishes on the model it started with. ([#32814](https://github.com/mastra-ai/mastra/pull/32814))
+
+- The environment build detail route, `GET …/environment/builds/:buildId`, takes `?logsOffset=N` and returns one page of the build's log from that line, so a client can page through or tail the log. Without it, the route returns only the status, error and `failedStep`, so polling a running build no longer reads its log. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+  ```ts
+  // Before: GET …/environment/builds/:buildId returned the whole log.
+  // After: ask for a page and keep reading from the lines you got.
+  let offset = 0;
+  const { build } = await fetch(`${base}/environment/builds/${buildId}?logsOffset=${offset}`).then(r => r.json());
+  offset += build.logs?.length ?? 0;
+  ```
+
+- Fixed sessions following a Factory card not being told when a later stage ended. Once one stage had reported that it was done, the stages after it ended without a notice. Also fixed a "finished" notice sent when a person moved a card into a stage, before that stage had started. ([#32812](https://github.com/mastra-ai/mastra/pull/32812))
+
+- Repository build badges now come from the environment build's log when the build finishes, instead of from whichever session booted next. A repository whose steps were all cached keeps its earlier badge. A failed setup command's badge now says how it exited and shows its last lines of output, for example `Setup command exited with code 1: cat: site.config.json: No such file or directory`, with a link that opens the build log at that repository's step. ([#32752](https://github.com/mastra-ai/mastra/pull/32752))
+
+- Factory reads its Mastra Gateway credits (balance, whether the key is out of credits, and where to add more) from the gateway for the member's or organization's key its runs use (never the deployment's server key; runs on it show no credits state), falling back to Mastra billing only for v1 keys, which the gateway can't answer for (a v2 key the gateway doesn't answer for shows no credits state), so keys that route through the organization's own provider keys no longer show the out-of-credits notice. A Factory's session reads the credits of the key its runs use: the organization's for a Factory that runs on organization keys, the caller's own otherwise. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+- Fixed `submit_plan` failing with "this session has no workspace root" in Factory sessions on remote sandboxes. A dynamic workspace that records the session's root after the session is created (for example, a remote sandbox that only learns its checkout directory on its first file operation) now writes to the live session state instead of a discarded pre-session copy, so later turns such as planning after triage see the root. ([#32892](https://github.com/mastra-ai/mastra/pull/32892))
+
+- Updated dependencies [[`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`5ffb62f`](https://github.com/mastra-ai/mastra/commit/5ffb62fa6f6f2122499c8fc7396b6b9bfb475f7d), [`7b0c0ec`](https://github.com/mastra-ai/mastra/commit/7b0c0ecfb235f059113349a3de2503bb5d2a662e), [`7679b75`](https://github.com/mastra-ai/mastra/commit/7679b75d00396875e2ace96d520b8ef293d6b77e), [`ef4fcbe`](https://github.com/mastra-ai/mastra/commit/ef4fcbe86982da021710dc28976eb50059413ef3), [`92fa261`](https://github.com/mastra-ai/mastra/commit/92fa261798c93cefd48ca42c4883c7f8babd82b4), [`c0a0df9`](https://github.com/mastra-ai/mastra/commit/c0a0df9a1a2f1febc55b48e203eb97967c752149), [`bc8c7c3`](https://github.com/mastra-ai/mastra/commit/bc8c7c3adacbaa9525d1b0e9e4ee3af241a26190), [`fc7f124`](https://github.com/mastra-ai/mastra/commit/fc7f1243d234399bbca39bf65ee56c21b7cdeae0), [`47875d6`](https://github.com/mastra-ai/mastra/commit/47875d6562b3e18cf258965f163ab9789e80727a), [`978a71e`](https://github.com/mastra-ai/mastra/commit/978a71e47c9a0960c836dd129c4af4b52da97fbc), [`674b7a9`](https://github.com/mastra-ai/mastra/commit/674b7a93b840e640f0351a3edb5ebd2179f85ff7), [`d51fe2b`](https://github.com/mastra-ai/mastra/commit/d51fe2b40998e06c00606d2df6910c0764e0185b), [`14a6df2`](https://github.com/mastra-ai/mastra/commit/14a6df23e134c0de7f3d2eee54551c676e7d6ceb), [`932c523`](https://github.com/mastra-ai/mastra/commit/932c5230018b39469600d7579472f325f122af52), [`03fead4`](https://github.com/mastra-ai/mastra/commit/03fead486e9802aaed5ff038358fcddc2bd3e922), [`e62016a`](https://github.com/mastra-ai/mastra/commit/e62016af1f52f82a511247f0694f77fc15182833)]:
+  - @mastra/core@1.89.0
+  - @mastra/code-sdk@1.23.1
+  - @mastra/platform-workspace@2.0.1
+  - @mastra/mcp@2.13.0
+
+## 0.34.0-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`978a71e`](https://github.com/mastra-ai/mastra/commit/978a71e47c9a0960c836dd129c4af4b52da97fbc)]:
+  - @mastra/platform-workspace@2.0.1-alpha.1
+
 ## 0.34.0-alpha.0
 
 ### Minor Changes
