@@ -36,7 +36,7 @@ export function ToolCatalogPicker({
   note?: (tool: CatalogPickerTool) => ReactNode;
 }) {
   return (
-    <div className="divide-border flex flex-col divide-y">
+    <div className="flex flex-col divide-y divide-border">
       {groups.map(group => (
         <ToolGroup key={group.key} group={group} selection={selection} note={note} />
       ))}
@@ -85,7 +85,7 @@ function ToolGroup({
           <Txt as="span" variant="meta" tone="muted" numeric>
             {count}
           </Txt>
-          <DisclosureChevron tone="muted" className="size-icon-sm ml-auto" />
+          <DisclosureChevron tone="muted" className="ml-auto size-icon-sm" />
         </CollapsibleTrigger>
       </div>
       <CollapsibleContent gap="list">

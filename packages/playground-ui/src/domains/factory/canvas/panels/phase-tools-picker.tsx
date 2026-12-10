@@ -89,7 +89,7 @@ export function PhaseToolsPicker({
               {catalog.problem}
             </Txt>
           )}
-          <div className="border-border rounded-lg border">
+          <div className="rounded-lg border border-border">
             <ToolCatalogPicker
               groups={access.groups}
               selection={{

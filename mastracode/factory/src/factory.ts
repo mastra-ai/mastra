@@ -2535,7 +2535,8 @@ export class MastraFactory {
             ? guardPhaseTools(
                 tools,
                 tool => phaseGrantRefusal({ requestContext, workItems: grants, boards, tool }),
-                tool => tool === CREATE_CHANGE_REQUEST_TOOL && builtinCreate !== undefined && tools[tool] === builtinCreate,
+                tool =>
+                  tool === CREATE_CHANGE_REQUEST_TOOL && builtinCreate !== undefined && tools[tool] === builtinCreate,
               )
             : tools;
         },
