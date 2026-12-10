@@ -191,7 +191,7 @@ function toolStepRebuild(run: Run, options: ToolStepOptions = {}) {
 async function burst<T>(worker: Worker, count: number, step: () => Promise<T>): Promise<T[]> {
   const { release, entered } = worker.hold();
   const early = Array.from({ length: Math.ceil(count / 2) }, step);
-  await entered;
+  await Promise.race([entered, failAfter(1000, 'no build started on this worker')]);
   const late = Array.from({ length: Math.floor(count / 2) }, step);
   release();
   return Promise.all([...early, ...late]);
