@@ -8243,10 +8243,17 @@ export class Agent<
     const getResolvedModel = () => (modelSnapshot ??= Promise.resolve(model ?? this.getModel({ requestContext })));
 
     // Tool sources resolve before the first model call; name the slow ones so a trace shows what held the run up.
-    const prepareSpan = (prepareSpanParent ?? observabilityContext.tracingContext?.currentSpan)?.createChildSpan({
-      type: SpanType.GENERIC,
-      name: 'agent:prepare-tools',
-    });
+    // Tracing must not fail or change tool assembly, which a durable cold rebuild depends on, so every call
+    // into this span is guarded.
+    let prepareSpan: AnySpan | undefined;
+    try {
+      prepareSpan = (prepareSpanParent ?? observabilityContext.tracingContext?.currentSpan)?.createChildSpan({
+        type: SpanType.GENERIC,
+        name: 'agent:prepare-tools',
+      });
+    } catch {
+      // No span; assembly goes on.
+    }
     const slowSourcesMs: Record<string, number> = {};
     let failedSource: string | undefined;
     const traced = async <T extends object>(source: string, list: () => Promise<T>): Promise<T> => {
@@ -8474,20 +8481,28 @@ export class Agent<
         ...requestResolvedTools,
         ...inputProcessorLoadedTools,
       };
+    } catch (error) {
+      // Covers every tool source and the skill detection between them, so the span never stays open.
+      try {
+        prepareSpan?.error({
+          error: error instanceof Error ? error : new Error(String(error)),
+          endSpan: true,
+          metadata: { ...(failedSource ? { failedSource } : {}), slowSourcesMs },
+        });
+      } catch {
+        // The assembly's own error is what the caller gets.
+      }
+      throw error;
+    }
+    try {
       prepareSpan?.end({
         output: {
           toolCount: Object.keys(allTools).length,
           ...(Object.keys(slowSourcesMs).length > 0 ? { slowSourcesMs } : {}),
         },
       });
-    } catch (error) {
-      // Covers every tool source and the skill detection between them, so the span never stays open.
-      prepareSpan?.error({
-        error: error instanceof Error ? error : new Error(String(error)),
-        endSpan: true,
-        metadata: { ...(failedSource ? { failedSource } : {}), slowSourcesMs },
-      });
-      throw error;
+    } catch {
+      // Ignored for the same reason as at creation.
     }
 
     // Capture the raw registration keys before `formatTools` renames them.
