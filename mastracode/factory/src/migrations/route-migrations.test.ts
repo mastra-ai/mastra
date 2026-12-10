@@ -10,6 +10,8 @@ import { boardDefinitionOf } from '../boards/stored-board.js';
 import { workBoard } from '../boards/work.js';
 import {
   DEFAULT_INTAKE_ROUTES,
+  ensureIntakeRoutesWith,
+  intakeRoutesDue,
   LINKED_PULL_REQUEST_ROUTE,
   MAX_INTAKE_ROUTES_PER_BOARD,
   PULL_REQUEST_INTAKE_ROUTE,
@@ -31,6 +33,7 @@ const ALL_DEFAULTS = DEFAULT_INTAKE_ROUTES.map(({ key }) => key);
 const WITHOUT_LINKED = ALL_DEFAULTS.filter(key => key !== 'linked-pull-request');
 const JOIN_ROUTE_NAME = 'Pull requests join their issue in Intake or Planning';
 const TOO_DEEP_NAME = 'Pull requests that match every condition';
+const PUSH_RULE_NAME = 'Pushes go to review';
 
 /** How the release before left a project's routes. */
 type RouteState =
@@ -116,7 +119,7 @@ async function seedProjects(seed: FactoryStorageTestSeed, setups: Record<string,
       // A rule on pushes: it gains a condition on the board's resting phases.
       await seed.storage.ops.insertOne(
         ROUTES,
-        routeRow(scope, 'Pushes go to review', 91, {
+        routeRow(scope, PUSH_RULE_NAME, 91, {
           outsider_pull_requests_gated: null,
           on_events: ['pull_request.synchronized'],
         }),
@@ -219,6 +222,7 @@ const PRE_MIGRATION: Record<string, ProjectSetup> = {
   joining: { org: 'org-b', routes: 'joining' },
   current: { org: 'org-b', routes: 'current' },
   new: { org: 'org-a', routes: 'new' },
+  unlocked: { org: 'org-b', routes: 'unlocked' },
 };
 
 describe('intake route migration on the numbered runner', { timeout: 60_000 }, () => {
@@ -278,20 +282,23 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     expect(await routeJournal(seed.storage, current!)).toMatchObject({ status: 'done', error: null });
   });
 
-  it('records a project with no route lock as done without writing, and its first read still adds the defaults', async () => {
+  it('gives a project with no route lock its lock row and current routes, which its first read then leaves alone', async () => {
     const seed = await (await createSharedFactoryDatabaseForTests()).connect('unlocked');
     const { unread } = await seedProjects(seed, { unread: { org: 'org-a', routes: 'unlocked' } });
 
     expect(await apply(seed.storage)).toMatchObject({ outcome: 'finished', complete: true });
 
-    expect(await routeJournal(seed.storage, unread!)).toMatchObject({ status: 'done' });
-    expect(await seed.storage.ops.findMany(LOCKS, whereOf(unread!))).toEqual([]);
-    expect(await seed.storage.ops.findMany(ROUTES, whereOf(unread!))).toEqual([]);
-    const routes = await seed.boards.listIntakeRoutes(unread!);
-    expect(routes.map(route => route.name)).toEqual(
+    expect(await routeJournal(seed.storage, unread!)).toMatchObject({ status: 'done', error: null });
+    expect(await seed.storage.ops.findOne(LOCKS, whereOf(unread!))).toMatchObject({
+      route_migrations: ROUTE_KEYS,
+      seeded_defaults: ALL_DEFAULTS,
+    });
+    const after = await stored(seed.storage, unread!);
+    expect(after.routes.map(route => route.name)).toEqual(
       expect.arrayContaining(DEFAULT_INTAKE_ROUTES.map(d => d.route.name)),
     );
-    expect(await seed.storage.ops.findOne(LOCKS, whereOf(unread!))).toMatchObject({ route_migrations: ROUTE_KEYS });
+    await seed.boards.listIntakeRoutes(unread!);
+    expect(await stored(seed.storage, unread!)).toEqual(after);
   });
 
   it("updates a project's routes once when a read and the runner reach it together", async () => {
@@ -350,7 +357,7 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     expect(await stored(seed.storage, gated!)).toEqual(before);
   });
 
-  it("writes nothing for a stale run's next project once its lease was taken over", async () => {
+  it("stops a run whose lease was taken over before it updates another project's routes", async () => {
     const database = await createSharedFactoryDatabaseForTests();
     const a = await database.connect('takeover-a');
     const b = await database.connect('takeover-b');
@@ -401,6 +408,74 @@ describe('intake route migration on the numbered runner', { timeout: 60_000 }, (
     const other = Object.entries(projects).find(([name]) => name !== updatedFirst)![1];
     expect(await stored(b.storage, other)).toEqual(untouched);
     expect((untouched!.lock[0] as { route_migrations: string[] | null }).route_migrations).toBeNull();
+  });
+
+  // LibSQL holds its single writer from the batch's first write, so a read can't commit in between.
+  it.skipIf(process.env.FACTORY_TEST_STORAGE_BACKEND !== 'postgres')(
+    'leaves routes a read updated after the batch found the project due',
+    async () => {
+      // A replay would add every default again, or narrow already-narrowed rules a second time.
+      for (const routes of ['new', 'gated'] as const) {
+        const reference = await (await createSharedFactoryDatabaseForTests()).connect(`interleave-reference-${routes}`);
+        const { project: referenceProject } = await seedProjects(reference, { project: { org: 'org-a', routes } });
+        await readLikeAProcess(reference, referenceProject!);
+        const expected = await stored(reference.storage, referenceProject!);
+
+        const database = await createSharedFactoryDatabaseForTests();
+        const runner = await database.connect(`interleave-runner-${routes}`);
+        const reader = await database.connect(`interleave-reader-${routes}`);
+        const { project } = await seedProjects(runner, { project: { org: 'org-a', routes } });
+        const sawDue = deferred();
+        const resume = deferred();
+        const late = FACTORY_MIGRATIONS.map(migration =>
+          migration.id === '0006_intake_routes' && migration.kind === 'data'
+            ? {
+                ...migration,
+                async batch(ctx: Parameters<typeof migration.batch>[0]) {
+                  expect(await intakeRoutesDue(ctx.ops, project!)).toBe(true);
+                  sawDue.resolve();
+                  await resume.promise;
+                  // Acts on what the check above saw: the update must find the read's work under the lock.
+                  await ensureIntakeRoutesWith(ctx.ops, project!);
+                  return null;
+                },
+              }
+            : migration,
+        );
+
+        const run = apply(runner.storage, { migrations: late });
+        try {
+          await sawDue.promise;
+          await reader.boards.listIntakeRoutes(project!);
+        } finally {
+          resume.resolve();
+        }
+
+        expect(await run).toMatchObject({ outcome: 'finished', complete: true });
+        expect(await stored(runner.storage, project!), routes).toEqual(expected);
+      }
+    },
+  );
+
+  // The manifest hash covers only 0006's file; this pins what the shared route update does to the
+  // rules an older release stored. If it fails, the update changed: ship that as a new migration.
+  it('rewrites older rules as this release shipped', async () => {
+    const seed = await (await createSharedFactoryDatabaseForTests()).connect('pinned');
+    const { gated, joining } = await seedProjects(seed, {
+      gated: PRE_MIGRATION.gated!,
+      joining: PRE_MIGRATION.joining!,
+    });
+    await apply(seed.storage);
+    const rewritten = [PULL_REQUEST_INTAKE_ROUTE.name, TOO_DEEP_NAME, PUSH_RULE_NAME, JOIN_ROUTE_NAME];
+    const pinned = async (scope: StoredBoardScope) => {
+      const { routes, decisions, lock } = await stored(seed.storage, scope);
+      return {
+        routes: routes.filter(route => rewritten.includes(route.name as string)),
+        decisions,
+        routeMigrations: (lock[0] as { route_migrations: unknown }).route_migrations,
+      };
+    };
+    expect({ gated: await pinned(gated!), joining: await pinned(joining!) }).toMatchSnapshot();
   });
 
   it('keeps none of the route changes or markers of a batch that fails after writing', async () => {

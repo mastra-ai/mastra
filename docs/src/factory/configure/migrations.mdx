@@ -7,7 +7,7 @@ description: Apply, inspect, and dry-run Factory's storage migrations from a hos
 
 Factory upgrades the data in its database through numbered storage migrations. You run them from a script in your Factory Server project, separately from starting the server, so a deploy can apply them once instead of on every server start.
 
-The first run creates the migration journal, then applies the board migrations listed in [Migrations in this release](#migrations-in-this-release) to every project.
+The first run creates the migration journal, then applies the board and intake rule migrations listed in [Migrations in this release](#migrations-in-this-release) to every project.
 
 ## How migrations run
 
@@ -50,7 +50,7 @@ Factory leaves two cases unchanged, as a server loading the project would:
   A Work board your app stored with an earlier Factory release has no record that it's your app's. Both the migrate command and a server's first load apply those four migrations to it. Your app's next `upsertBoard()` call puts its definition back and keeps later Work migrations off it.
 - **A project with no boards:** The migrations are recorded as `done`, and the project's first load stores the current boards.
 
-Migration `0006` makes the same changes a project's first rule read makes, as in earlier releases, and records them on the project in the same way. It never adds back a default rule an admin deleted. Where a rule's conditions are too long to take the checks, it switches the rule off and names it in the project's intake decisions. A project that has never had its rules read is recorded as `done`, and its first read adds the current rules.
+Migration `0006` makes the same changes a project's first rule read makes, as in earlier releases, and records them on the project in the same way. It never adds back a default rule an admin deleted. Where a rule's conditions are too long to take the checks, it switches the rule off and names it in the project's intake decisions. A project whose rules have never been read gets the current default rules from the migration, as its first read would have given it.
 
 Migration `0002` keeps a self-review phase that still holds cards, or that the board's code declares. It reports the kept phase in the journal's error column while the migration is still `done`. If cards from before the work-item split haven't been copied to the new card tables yet, `0002` is `blocked` for that project, and the command exits with `2`. Factory copies those cards in the background after it starts. Run the command again once the copy finishes. To check whether that copy is pending, the board migrations add any missing columns or indexes to the older `work_items` table, as for any table a migration uses.
 

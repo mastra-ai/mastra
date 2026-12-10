@@ -478,13 +478,12 @@ function missingDefaults(lock: IntakeRouteLockRow): (typeof DEFAULT_INTAKE_ROUTE
 }
 
 /**
- * Whether {@link ensureIntakeRoutesWith} would change the project's routes: its route lock row
- * lacks a stored-route migration or a default route. Null while the project has no lock row.
+ * Whether {@link ensureIntakeRoutesWith} would change the project's routes: it has no route lock
+ * row yet, or the row lacks a stored-route migration or a default route.
  */
-export async function intakeRoutesDue(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<boolean | null> {
+export async function intakeRoutesDue(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<boolean> {
   const lock = await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
-  if (!lock) return null;
-  return missingDefaults(lock).length > 0 || pendingRouteMigrations(lock).length > 0;
+  return !lock || missingDefaults(lock).length > 0 || pendingRouteMigrations(lock).length > 0;
 }
 
 const BOARDS = 'factory_boards';
@@ -1343,8 +1342,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    * before, never inside, a write's transaction: the lock taken there must always be an update.
    */
   async #ensureIntakeRoutes(scope: StoredBoardScope): Promise<void> {
-    const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
-    if (lock && missingDefaults(lock).length === 0 && pendingRouteMigrations(lock).length === 0) return;
+    if (!(await intakeRoutesDue(this.ops, scope))) return;
     await this.#transact(ops => ensureIntakeRoutesWith(ops, scope));
   }
 

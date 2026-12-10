@@ -1,0 +1,364 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`intake route migration on the numbered runner > rewrites older rules as this release shipped 1`] = `
+{
+  "gated": {
+    "decisions": [
+      {
+        "arrival": null,
+        "board_key": "work",
+        "evaluator": "intake-order",
+        "outcome": "rule_retired",
+        "reason": "Switched off: rules now say themselves whose pull request events they act on, and this rule's conditions are too deep or too long to add that to. Add \`actor.trusted\` is yes for pushes, reopens and review requests, and \`pullRequest.working\` is yes for closes on an issue's card, then switch it back on.",
+        "resolved_by": null,
+        "source_key": null,
+        "title": "Pull requests that match every condition",
+        "url": null,
+      },
+    ],
+    "routeMigrations": [
+      "pull-request-trust-conditions",
+      "pull-request-close-working",
+      "retire-join-routes",
+    ],
+    "routes": [
+      {
+        "board_key": "work",
+        "created_by": "factory",
+        "enabled": true,
+        "join_closed_issue": null,
+        "move_to_board_key": null,
+        "name": "Pull requests go to Review",
+        "on_events": [
+          "pull_request.opened",
+        ],
+        "opened_files_pull_requests": true,
+        "outsider_pull_requests_gated": false,
+        "phase_key": "pr-review",
+        "position": 2,
+        "revision": 2,
+        "updated_by": "factory",
+        "when_condition": {
+          "conditions": [
+            {
+              "field": "source.kind",
+              "operator": "equals",
+              "value": "pull_request",
+            },
+            {
+              "conditions": [
+                {
+                  "field": "event.type",
+                  "operator": "not_in",
+                  "value": [
+                    "pull_request.opened",
+                  ],
+                },
+                {
+                  "field": "source.kind",
+                  "operator": "equals",
+                  "value": "pull_request",
+                },
+                {
+                  "field": "pullRequest.trusted",
+                  "operator": "equals",
+                  "value": true,
+                },
+              ],
+              "operator": "OR",
+            },
+            {
+              "conditions": [
+                {
+                  "field": "event.type",
+                  "operator": "not_in",
+                  "value": [
+                    "pull_request.opened",
+                  ],
+                },
+                {
+                  "field": "actor.trusted",
+                  "operator": "equals",
+                  "value": true,
+                },
+              ],
+              "operator": "OR",
+            },
+          ],
+          "operator": "AND",
+        },
+      },
+      {
+        "board_key": "work",
+        "created_by": "factory",
+        "enabled": false,
+        "join_closed_issue": false,
+        "move_to_board_key": null,
+        "name": "Pull requests that match every condition",
+        "on_events": [
+          "pull_request.opened",
+        ],
+        "opened_files_pull_requests": null,
+        "outsider_pull_requests_gated": false,
+        "phase_key": "pr-review",
+        "position": 90,
+        "revision": 2,
+        "updated_by": "factory",
+        "when_condition": {
+          "conditions": [
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 0",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 1",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 2",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 3",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 4",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 5",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 6",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 7",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 8",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 9",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 10",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 11",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 12",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 13",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 14",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 15",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 16",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 17",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 18",
+            },
+            {
+              "field": "item.title",
+              "operator": "not_equals",
+              "value": "skip 19",
+            },
+          ],
+          "operator": "AND",
+        },
+      },
+      {
+        "board_key": "work",
+        "created_by": "factory",
+        "enabled": true,
+        "join_closed_issue": false,
+        "move_to_board_key": null,
+        "name": "Pushes go to review",
+        "on_events": [
+          "pull_request.synchronized",
+        ],
+        "opened_files_pull_requests": null,
+        "outsider_pull_requests_gated": false,
+        "phase_key": "pr-review",
+        "position": 91,
+        "revision": 2,
+        "updated_by": "factory",
+        "when_condition": {
+          "conditions": [
+            {
+              "conditions": [
+                {
+                  "field": "source.kind",
+                  "operator": "equals",
+                  "value": "pull_request",
+                },
+                {
+                  "field": "pullRequest.trusted",
+                  "operator": "equals",
+                  "value": true,
+                },
+              ],
+              "operator": "OR",
+            },
+            {
+              "field": "actor.trusted",
+              "operator": "equals",
+              "value": true,
+            },
+            {
+              "field": "card.phase",
+              "operator": "not_in",
+              "value": [
+                "intake",
+              ],
+            },
+          ],
+          "operator": "AND",
+        },
+      },
+    ],
+  },
+  "joining": {
+    "decisions": [
+      {
+        "arrival": null,
+        "board_key": "work",
+        "evaluator": "intake-order",
+        "outcome": "rule_retired",
+        "reason": "Switched off: pull requests now link to the card of the issue they close on their own, and only the rule \`Trusted pull requests take a waiting issue to Review\` moves a waiting card. Add a card-move rule on pull_request.opened to move cards the way this route did.",
+        "resolved_by": null,
+        "source_key": null,
+        "title": "Pull requests join their issue in Intake or Planning",
+        "url": null,
+      },
+    ],
+    "routeMigrations": [
+      "pull-request-trust-conditions",
+      "pull-request-close-working",
+      "retire-join-routes",
+    ],
+    "routes": [
+      {
+        "board_key": "work",
+        "created_by": "factory",
+        "enabled": true,
+        "join_closed_issue": null,
+        "move_to_board_key": null,
+        "name": "Pull requests go to Review",
+        "on_events": [
+          "pull_request.opened",
+        ],
+        "opened_files_pull_requests": true,
+        "outsider_pull_requests_gated": false,
+        "phase_key": "pr-review",
+        "position": 2,
+        "revision": 1,
+        "updated_by": "factory",
+        "when_condition": {
+          "conditions": [
+            {
+              "field": "source.kind",
+              "operator": "equals",
+              "value": "pull_request",
+            },
+          ],
+          "operator": "AND",
+        },
+      },
+      {
+        "board_key": "work",
+        "created_by": "factory",
+        "enabled": false,
+        "join_closed_issue": false,
+        "move_to_board_key": null,
+        "name": "Pull requests join their issue in Intake or Planning",
+        "on_events": [
+          "pull_request.opened",
+        ],
+        "opened_files_pull_requests": null,
+        "outsider_pull_requests_gated": null,
+        "phase_key": "pr-review",
+        "position": 100,
+        "revision": 2,
+        "updated_by": "factory",
+        "when_condition": {
+          "conditions": [
+            {
+              "field": "source.kind",
+              "operator": "equals",
+              "value": "pull_request",
+            },
+            {
+              "field": "author.trusted",
+              "operator": "equals",
+              "value": true,
+            },
+            {
+              "field": "pullRequest.closesIssue",
+              "operator": "equals",
+              "value": true,
+            },
+            {
+              "field": "closedIssue.phase",
+              "operator": "in",
+              "value": [
+                "intake",
+                "planning",
+              ],
+            },
+            {
+              "field": "closedIssue.hasPullRequest",
+              "operator": "equals",
+              "value": false,
+            },
+          ],
+          "operator": "AND",
+        },
+      },
+    ],
+  },
+}
+`;

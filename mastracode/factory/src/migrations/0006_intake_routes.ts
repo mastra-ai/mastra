@@ -20,8 +20,8 @@ function scopeOf(ctx: Pick<FactoryMigrationContext, 'target'>): StoredBoardScope
  * (`pull-request-trust-conditions`, `pull-request-close-working`, `retire-join-routes`) and the
  * default routes the project hasn't had yet, in one transaction as the route read does it. Both
  * take the project's route lock and record what they did on its lock row, so whichever runs first
- * changes the routes and the other finds nothing to do. A project without a lock row has never had
- * routes: its first read adds the current ones.
+ * changes the routes and the other finds nothing to do. A project without a lock row gets one, and
+ * the current routes, as its first read would give it.
  */
 export default defineMigration({
   id: '0006_intake_routes',
