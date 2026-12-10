@@ -601,7 +601,8 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
 
   /**
    * With several object variants (e.g. a discriminated union), pick the one selected by the value's
-   * discriminator, then one whose properties cover every key of the value.
+   * discriminator, then one whose properties cover every key of the value (preferring one whose property
+   * types accept it).
    * Returns undefined when there are fewer than two object variants or nothing matches.
    */
   #matchObjectVariant(
@@ -634,11 +635,54 @@ export class OpenAISchemaCompatLayer extends SchemaCompatLayer {
       if (discriminatorMatch) return discriminatorMatch;
     }
 
-    return objectVariants.find(variant => {
+    const coversKeys = (variant: Record<string, unknown>) => {
       const properties = propertiesOf(variant);
       return Object.keys(value).every(key => key in properties);
-    });
+    };
+    // Prefer a variant whose property types accept the value: picking one that rejects it would still
+    // apply that variant's null-to-undefined conversions and break a variant that does accept it.
+    return (
+      objectVariants.find(
+        variant =>
+          coversKeys(variant) &&
+          Object.entries(propertiesOf(variant)).every(
+            ([key, prop]) => !(key in value) || acceptsTopLevel(prop, value[key]),
+          ),
+      ) ?? objectVariants.find(coversKeys)
+    );
   }
+}
+
+/** Whether a value passes the top-level `type`, `const`, `enum` and `anyOf` checks of a schema. */
+function acceptsTopLevel(schema: unknown, value: unknown): boolean {
+  if (typeof schema === 'boolean') return schema;
+  if (!schema || typeof schema !== 'object') return true;
+  const record = schema as Record<string, unknown>;
+
+  if ('const' in record && !jsonValuesEqual(value, record.const)) return false;
+  if (Array.isArray(record.enum) && !record.enum.some(option => jsonValuesEqual(option, value))) return false;
+  if (Array.isArray(record.anyOf) && !record.anyOf.some(branch => acceptsTopLevel(branch, value))) return false;
+
+  if (record.type === undefined) return true;
+  const types = Array.isArray(record.type) ? (record.type as string[]) : [record.type as string];
+  return types.some(type => {
+    switch (type) {
+      case 'null':
+        return value === null;
+      case 'object':
+        return value !== null && typeof value === 'object' && !Array.isArray(value);
+      case 'array':
+        return Array.isArray(value);
+      case 'integer':
+        return Number.isInteger(value);
+      case 'number':
+      case 'string':
+      case 'boolean':
+        return typeof value === type;
+      default:
+        return true;
+    }
+  });
 }
 
 function isDateFormat(schema: Record<string, unknown>): boolean {

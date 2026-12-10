@@ -874,6 +874,33 @@ describe('OpenAISchemaCompatLayer', () => {
       expect(compatResult.value).toEqual(expected);
     });
 
+    // Several branches have every key of the value; only the ones whose property types accept it may
+    // turn a null optional field into undefined.
+    it('picks a union branch whose property types accept the value', async () => {
+      const schema = z.object({
+        pet: z.union([
+          z.object({ value: z.null() }),
+          z.object({ value: z.string().optional(), extra: z.number() }),
+          z.object({ value: z.null(), extra: z.string() }),
+        ]),
+      });
+      const aiSdkSchema = compat.processToAISDKSchema(schema);
+      const compatSchema = compat.processToCompatSchema(schema);
+
+      for (const [input, expected] of [
+        [{ pet: { value: null, extra: 'x' } }, { pet: { value: null } }],
+        [{ pet: { value: null, extra: 1 } }, { pet: { value: undefined, extra: 1 } }],
+      ] as const) {
+        const aiSdkResult: any = await aiSdkSchema.validate!(structuredClone(input));
+        expect(aiSdkResult.success).toBe(true);
+        expect(aiSdkResult.value).toEqual(expected);
+
+        const compatResult: any = await compatSchema['~standard'].validate(structuredClone(input));
+        expect(compatResult).not.toHaveProperty('issues');
+        expect(compatResult.value).toEqual(expected);
+      }
+    });
+
     it('emits a plain anyOf for OpenAI reasoning models', () => {
       const reasoningCompat = new OpenAIReasoningSchemaCompatLayer({
         provider: 'openai',
