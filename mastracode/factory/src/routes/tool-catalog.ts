@@ -11,10 +11,6 @@ export interface ToolCatalogSource {
   /** Factory's own session tools this deployment offers. */
   builtins(): readonly FactoryCatalogTool[];
   /**
-   * The rest of a session's tools, resolved as a session would: the Factory `tools` option
-   * (`custom`), else the project's Mastra Connect tools (`connect`).
-   */
-  /**
    * Factory integrations adding tools to sessions, in the order sessions merge them. `problem` says why
    * some of an integration's tools are missing while the rest still resolved.
    */
@@ -28,6 +24,10 @@ export interface ToolCatalogSource {
       problem?: string;
     }>;
   }[];
+  /**
+   * The rest of a session's tools, resolved as a session would: the Factory `tools` option
+   * (`custom`), else the project's Mastra Connect tools (`connect`).
+   */
   extra?: {
     group: 'custom' | 'connect';
     resolveTools(args: { requestContext: RequestContext }): Promise<Record<string, unknown>> | Record<string, unknown>;
