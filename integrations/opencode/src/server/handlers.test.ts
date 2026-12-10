@@ -23,6 +23,15 @@ interface TypedError {
 }
 
 /**
+ * Fails like the host's encoder on a field present with the value undefined, which zod accepts
+ * for an optional field but OpenCode answers with "Server failed to encode its response".
+ */
+function encodable<T>(value: T): T {
+  expect(JSON.parse(JSON.stringify(value))).toStrictEqual(value);
+  return value;
+}
+
+/**
  * A location's `ctx.rpc.register` and `ctx.storage`, recording what the plugin registers and
  * emits, so tests call the handlers the way the host does after it has parsed the input.
  */
@@ -51,7 +60,7 @@ function host() {
             emit: async (...args: Emitted) => {
               // The host encodes event data with the contract's schema and fails on a mismatch.
               const schema = MastraOm.events[args[0] as keyof Contract['events']].schema;
-              if (!disposed) emitted.push([args[0], schema.parse(args[1])]);
+              if (!disposed) emitted.push([args[0], schema.parse(encodable(args[1]))]);
             },
           },
         };
@@ -75,7 +84,7 @@ function host() {
         method.errors[failure.type as keyof typeof method.errors].parse(failure.data);
         return output;
       }
-      return method.output.parse(output);
+      return method.output.parse(encodable(output));
     });
   };
   return { ctx, storage, emitted, call, isDisposed: () => disposed };

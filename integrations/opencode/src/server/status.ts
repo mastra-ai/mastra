@@ -118,7 +118,11 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
 
   /** Replaces the session's status and schedules its notification. */
   const update = (state: Session, patch: Partial<Status>) => {
-    state.status = { ...state.status, ...patch, sessionID: state.status.sessionID };
+    const next: Record<string, unknown> = { ...state.status, ...patch, sessionID: state.status.sessionID };
+    // An undefined value removes the field. The host's encoder rejects an optional field that is
+    // present with the value undefined, which fails `status.get` and drops the event.
+    for (const [key, value] of Object.entries(next)) if (value === undefined) delete next[key];
+    state.status = next as Status;
     dirty.add(state.status.sessionID);
     schedule();
   };
