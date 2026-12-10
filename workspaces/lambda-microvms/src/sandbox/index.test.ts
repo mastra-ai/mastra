@@ -221,9 +221,23 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     await h.wait();
     const again = make();
     await again.start();
-    // The exit code each lookup returned with, read as it returns.
-    const lookup = () => again.processes.get(h.pid).then(found => found?.exitCode);
-    expect(await Promise.all([lookup(), lookup()])).toEqual([0, 0]);
+    // The second lookup's listing is slow: the first has returned, and dismissed the process, before it would answer.
+    const json = Endpoint.prototype.json;
+    let lists = 0;
+    vi.spyOn(Endpoint.prototype, 'json').mockImplementation(async function (this: Endpoint, p: string, o?: never) {
+      if (p === '/v1/processes' && ++lists === 2) await new Promise(r => setTimeout(r, 500));
+      return json.call(this, p, o);
+    } as never);
+    try {
+      // The handle and exit code each lookup returned with, read as it returns.
+      const lookup = () => again.processes.get(h.pid).then(found => ({ found, exitCode: found?.exitCode }));
+      const [a, b] = await Promise.all([lookup(), lookup()]);
+      expect(a.exitCode).toBe(0);
+      expect(b.exitCode).toBe(0);
+      expect(b.found).toBe(a.found);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('dismisses a finished process whose output a new manager could not read in time, once it reads it', async () => {
