@@ -67,14 +67,7 @@ export function ConnectRepositoriesPanel({ factory }: { factory: FactoryProject 
             placeholder={
               <SettingsItem
                 aria-hidden
-                media={
-                  <>
-                    <div className="size-control-sm flex shrink-0 items-center justify-center">
-                      <Skeleton className="h-3 w-2 rounded-sm motion-reduce:before:animate-none" />
-                    </div>
-                    <Skeleton className="size-avatar-md shrink-0 rounded-lg motion-reduce:before:animate-none" />
-                  </>
-                }
+                media={<Skeleton className="size-avatar-md shrink-0 rounded-lg motion-reduce:before:animate-none" />}
                 title={<SkeletonText line="text-label" className="w-32 motion-reduce:before:animate-none" />}
               >
                 <Skeleton className="h-control-sm w-20 rounded-full motion-reduce:before:animate-none" />
