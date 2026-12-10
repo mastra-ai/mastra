@@ -208,6 +208,28 @@ describe('openBrowser', () => {
     expect(args).toEqual(['http://localhost:3000/a%20b%22$(touch%20x)%60id%60']);
   });
 
+  it('opens the Windows browser from WSL reached over SSH', async () => {
+    setPlatform('linux');
+    vi.stubEnv('SSH_CONNECTION', '127.0.0.1 50000 127.0.0.1 22');
+    vi.doMock('node:os', async importOriginal => ({
+      ...(await importOriginal<typeof import('node:os')>()),
+      release: () => '5.15.0-microsoft-standard-WSL2',
+    }));
+    try {
+      const { openBrowser, execFileSync } = await loadWithMockedExec();
+
+      openBrowser('https://example.com/login');
+
+      expect(execFileSync).toHaveBeenCalledWith(
+        'powershell.exe',
+        expect.anything(),
+        expect.objectContaining({ env: expect.objectContaining({ MASTRA_OPEN_URL: 'https://example.com/login' }) }),
+      );
+    } finally {
+      vi.doUnmock('node:os');
+    }
+  });
+
   it.each(['darwin', 'win32'] as const)(
     'does not open a browser on the remote screen over SSH (%s)',
     async platform => {

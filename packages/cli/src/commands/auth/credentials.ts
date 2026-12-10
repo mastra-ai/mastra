@@ -123,8 +123,9 @@ function toBrowserUrl(url: string): string {
 /** Opens `rawUrl` in the browser. Throws when the user wouldn't see it open or the OS opener fails. */
 export function openBrowser(rawUrl: string) {
   const url = toBrowserUrl(rawUrl);
-  // Over SSH, macOS and Windows would open it on the remote machine's own screen.
-  if (process.env.SSH_CONNECTION && (process.platform !== 'linux' || isWSL())) {
+  // Over SSH, macOS and Windows would open it on the remote machine's own screen. Not WSL: people also use SSH
+  // to reach WSL on their own PC.
+  if (process.env.SSH_CONNECTION && process.platform !== 'linux') {
     throw new Error('The browser would open on the remote machine');
   }
   // Openers such as xdg-open print their own errors. Callers print the link instead.
