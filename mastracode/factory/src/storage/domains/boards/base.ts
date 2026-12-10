@@ -1547,6 +1547,13 @@ export async function applyBoardMigrationsWith(
   const pending = migrations.filter(({ key }) => !applied.includes(key));
   if (pending.length === 0) return [];
   const project = await context(ops);
+  // Lock the version row, then check nobody wrote it since the read above. A writer that rewrote
+  // no board keeps the version, so only its markers show that it recorded migrations meanwhile.
+  await ops.updateMany(VERSIONS, scopeWhere(scope), { updated_at: new Date() });
+  const locked = (await ops.findOne<VersionRow>(VERSIONS, scopeWhere(scope)))!;
+  if (locked.version !== current.version || !sameKeys(locked.applied_migrations ?? [], applied)) {
+    throw new ConcurrentBoardWrite();
+  }
   const changed: AppliedBoardMigration[] = [];
   for (const migration of pending) {
     const rows =

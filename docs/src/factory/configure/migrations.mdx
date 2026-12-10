@@ -65,6 +65,8 @@ await storage.close()
 process.exit(exitCode)
 ```
 
+If your server still passes the deprecated `boards` option, pass the same boards here, because the board migrations compare stored boards with them. Without them, migration `0002` can remove a self-review phase that one of your boards declares.
+
 The script doesn't import `src/mastra/index.ts`, which prepares the full server. [`factory.migrate()`](/reference/mastra-factory-api#migrate) uses only the configured storage. It doesn't start the server, integrations, background work, or timers.
 
 Install a TypeScript runner such as `tsx` if your project doesn't have one:
@@ -132,6 +134,8 @@ Error output replaces connection URLs with `<redacted url>` and nothing else. A 
 ## Run migrations during a deploy
 
 Run `npm run migrate` from your deploy process after installing the new release and before starting it, then stop the deploy when the exit code isn't `0`. Exit code `3` means another deploy is already migrating the database: wait for it, then run the command again.
+
+Exit code `2` usually means the deploy should stop. One case is safe to deploy past: a database that still holds cards from before the work-item split. There, `0002_self_review_switch` is `blocked` with `Waiting for the work-item split to copy cards from before it`, and the later migrations are `blocked` waiting for it. Only a running server copies those cards, so start the new release, then run the command again once the copy finishes. Projects stay correct in the meantime: a server applies the same board changes when it loads a project after the copy. Stop on exit code `2` for any other blocked or unfinished migration.
 
 Rerunning the command is safe. Finished migrations are skipped, and unfinished ones continue from their last saved batch.
 

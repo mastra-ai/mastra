@@ -21,6 +21,12 @@ const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
 /** The storage each test client registered its boards domain on. */
 const storageOf = new WeakMap<StoredBoardsStorage, FactoryStorage>();
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => (resolve = done));
+  return { promise, resolve };
+}
+
 function board(key: string, overrides: Partial<StoredBoardInput> = {}): StoredBoardInput {
   return {
     key,
@@ -622,5 +628,42 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       { key: 'rename-v1', boardKey: 'work', filled: ['name'] },
     ]);
     expect(await boards.get(scope, 'work')).toMatchObject({ name: 'Renamed', revision: before!.revision + 1 });
+  });
+
+  it('keeps the migrations another writer recorded while this one was applying its own', async () => {
+    const { boards, scope, secondClient } = await setup();
+    await boards.seedBoards(scope, [board('work')]);
+    const other = await secondClient();
+    const unchanged = (key: string): StoredBoardMigration => ({ key, boardKey: null, migrate: () => undefined });
+    const runner = storageOf.get(boards)!;
+    const loader = storageOf.get(other)!;
+    await ensureBoardVersionRow(runner.ops, scope);
+    const reading = deferred();
+    const release = deferred();
+
+    // A runner records one migration and a load records both; neither rewrites a board, so the
+    // version stays the same and can't tell the two marker writes apart.
+    const one = runner.withTransaction(ops =>
+      applyBoardMigrationsWith(ops, scope, [unchanged('second')], async () => {
+        reading.resolve();
+        await release.promise;
+        return {};
+      }),
+    );
+    await reading.promise;
+    const both = loader.withTransaction(ops =>
+      applyBoardMigrationsWith(ops, scope, [unchanged('first'), unchanged('second')]),
+    );
+    await new Promise(resolve => setTimeout(resolve, 200));
+    release.resolve();
+    // On Postgres the writer that read first finds the other's markers under the lock and gives
+    // up, for its caller to retry; LibSQL runs the two one after the other.
+    await Promise.allSettled([one, both]);
+
+    const version = await runner.ops.findOne<{ applied_migrations: string[] }>('factory_board_definition_versions', {
+      org_id: scope.orgId,
+      factory_project_id: scope.factoryProjectId,
+    });
+    expect([...version!.applied_migrations].sort()).toEqual(['first', 'second']);
   });
 });
