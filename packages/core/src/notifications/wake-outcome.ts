@@ -30,7 +30,7 @@ export function requeueNotificationIfWakeFails({
 }: {
   mastra?: Mastra;
   storage: NotificationsStorage;
-  record: Pick<NotificationRecord, 'id' | 'threadId'>;
+  record: NotificationRecord;
   signalId: string;
   accepted: SendAgentSignalAccepted<any>;
 }): void {
@@ -44,23 +44,21 @@ export function requeueNotificationIfWakeFails({
     // delivering it again could repeat those actions.
     if (output._hasFinishedModelStep()) return;
 
-    const current = await storage.getNotification({ threadId: record.threadId, id: record.id });
-    // Only undo the delivery this wake made: leave records that were since
-    // read through the inbox or redelivered alone.
-    if (current?.status !== 'delivered' || current.deliveredSignalId !== signalId) return;
     // Without a conditional write, an inbox read, dismiss or archive landing
-    // after the check above would be overwritten. Leave such stores as they
+    // before the write below would be overwritten. Leave such stores as they
     // were before this retry existed.
     if (!storage.supportsConditionalUpdate) return;
 
     const now = new Date();
-    const failure = resolveDeliveryFailureUpdate(current);
+    const failure = resolveDeliveryFailureUpdate(record);
     const lastDeliveryError = output.error?.message ?? 'Woken run failed before the model read the notification';
-    // The status and signal ID are checked again as part of the write, so an
-    // inbox action that lands after the check above is never overwritten.
+    // `record` is what the delivery write returned, so it comes from the writer
+    // rather than a possibly lagging read replica. The write only applies while
+    // this wake's delivery is still current: a record since read through the
+    // inbox or redelivered under another signal is left alone.
     const updated = await storage.updateNotification({
-      id: current.id,
-      threadId: current.threadId,
+      id: record.id,
+      threadId: record.threadId,
       ...(failure.status === 'failed' ? {} : { status: 'pending' as const, deliverAt: now }),
       ...failure,
       lastDeliveryAttemptAt: now,

@@ -78,10 +78,12 @@ export function notificationSummarySignalMetadata(summary: NotificationSummary):
 // unique per thread, not globally). A retry with unchanged content
 // reuses it, so the saved copy is overwritten instead of repeated; a same-key
 // update that changed the content gets a new ID, so the model sees the new text.
-// Attributes are hashed in key order because stores may return them reordered.
+// Attributes are hashed in key order and without empty values because stores may
+// return them reordered, and some (MongoDB) read an `undefined` back as `null`;
+// neither is rendered to the model.
 function notificationSignalId(notification: NotificationRecord, attributes: AgentSignalAttributes): string {
   const sortedAttributes = Object.entries(attributes)
-    .filter(([, value]) => value !== undefined)
+    .filter(([, value]) => value !== undefined && value !== null)
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const hex = createHash('sha256')
     .update(JSON.stringify([notification.resourceId, notification.threadId, notification.summary, sortedAttributes]))
