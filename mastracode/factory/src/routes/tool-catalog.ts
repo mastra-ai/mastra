@@ -67,7 +67,8 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
       // skipping a name an earlier source took; the catalog lists what that leaves.
       const listed = (resolved: Record<string, unknown>, entry: (id: string, tool: unknown) => FactoryCatalogTool) => {
         const tools = Object.entries(resolved)
-          .filter(([id]) => !taken.has(id))
+          // Sessions skip a name set to nothing.
+          .filter(([id, tool]) => tool != null && !taken.has(id))
           .map(([id, tool]) => entry(id, tool))
           .sort((a, b) => a.id.localeCompare(b.id));
         for (const tool of tools) taken.add(tool.id);

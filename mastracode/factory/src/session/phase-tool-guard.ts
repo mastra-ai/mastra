@@ -24,13 +24,18 @@ export function guardPhaseTools(
     }
     // Keep the tool's prototype, so class-based tools keep their methods.
     const copy = Object.assign(Object.create(Object.getPrototypeOf(tool) as object) as object, tool);
-    guarded[name] = Object.assign(copy, {
-      execute: async (...args: unknown[]) => {
+    // An own property, so an inherited getter-only `execute` can't make the assignment throw.
+    Object.defineProperty(copy, 'execute', {
+      value: async (...args: unknown[]) => {
         const reason = await refusal(name);
         if (reason) throw new Error(reason);
         return (execute as (...args: unknown[]) => unknown).apply(tool, args);
       },
-    }) as IntegrationTools[string];
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    guarded[name] = copy as IntegrationTools[string];
   }
   return guarded;
 }

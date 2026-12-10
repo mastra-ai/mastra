@@ -179,6 +179,20 @@ describe('the phase tool guard', () => {
     await expect(call(guarded(storage, boards, tools), REVIEW)).resolves.toEqual({ ok: REVIEW });
   });
 
+  it('wraps a tool whose execute is an inherited getter, running it when allowed and refusing it when not', async () => {
+    class GetterTool {
+      readonly id = DEPLOY;
+      get execute() {
+        return async () => ({ ok: DEPLOY });
+      }
+    }
+    const tools = { [DEPLOY]: new GetterTool() } as never;
+    const allowed = guardPhaseTools(tools, async () => undefined);
+    await expect((allowed[DEPLOY] as { execute: () => Promise<unknown> }).execute()).resolves.toEqual({ ok: DEPLOY });
+    const refused = guardPhaseTools(tools, async () => 'Not here.');
+    await expect((refused[DEPLOY] as { execute: () => Promise<unknown> }).execute()).rejects.toThrow('Not here.');
+  });
+
   it('keeps each tool what it was apart from the check', () => {
     const { tools } = sessionTools();
     const wrapped = guardPhaseTools(tools, async () => undefined);

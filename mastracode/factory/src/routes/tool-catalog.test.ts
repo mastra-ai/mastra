@@ -37,6 +37,8 @@ describe('GET /web/factory/tools', () => {
             execute: async () => ({}),
           }),
           audit_log: { description: '  ', execute: async () => ({}) },
+          // Sessions skip a name set to nothing.
+          retired_tool: undefined,
           // Sessions never get a configured tool whose name Factory uses.
           source_control_push_branch: { description: 'Shadowed.', execute: async () => ({}) },
         }),
