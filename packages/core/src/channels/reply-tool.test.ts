@@ -303,6 +303,9 @@ describe('reply_in_thread run again for the same call', () => {
 
   it('retries releasing a failed attempt, so a later retry still posts', async () => {
     const { call, memory } = await sharedThread();
+    // The reply reminder's clock for this run, from before the call.
+    const earlier = { runId: 'run-1', quietSince: Date.now() - 60_000 };
+    await memory.patchThread({ id: 'thread-1', metadata: { mastra__channelReplyClock: earlier } });
     const update = memory.updateThreadMetadata.bind(memory);
     const spy = vi.spyOn(memory, 'updateThreadMetadata');
     // The claim goes through; the first two releases hit a storage blip.
@@ -316,13 +319,42 @@ describe('reply_in_thread run again for the same call', () => {
     const tool = await replyTool(requestContext);
 
     await expect(tool.execute({ text: 'On it.' }, call('call-1'))).rejects.toThrow('rate_limited');
+    // Nothing posted, so the reminder still counts from before the call.
     expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
       mastra__channelReplies: [],
-      mastra__channelReplyClock: expect.any(Object),
+      mastra__channelReplyClock: earlier,
     });
     await tool.execute({ text: 'On it.' }, call('call-1'));
 
     expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a reminder clock moved on by another reply while a failed post was in flight', async () => {
+    const { call, memory } = await sharedThread();
+    await memory.patchThread({
+      id: 'thread-1',
+      metadata: { mastra__channelReplyClock: { runId: 'run-1', quietSince: Date.now() - 60_000 } },
+    });
+    let fail!: () => void;
+    const post = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(new Error('rate_limited')))))
+      .mockResolvedValue({});
+    const { requestContext } = channelRun({ streaming: false, post });
+    const tool = await replyTool(requestContext);
+    const clock = async () =>
+      (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplyClock as {
+        quietSince: number;
+      };
+
+    const first = tool.execute({ text: 'On it.' }, call('call-1'));
+    await vi.waitFor(() => expect(post).toHaveBeenCalled());
+    const newer = { runId: 'run-1', quietSince: (await clock()).quietSince + 1 };
+    await memory.updateThreadMetadata({ id: 'thread-1', update: () => ({ mastra__channelReplyClock: newer }) });
+    fail();
+    await expect(first).rejects.toThrow('rate_limited');
+
+    expect(await clock()).toEqual(newer);
   });
 
   it('logs an error when a failed attempt cannot be released', async () => {
