@@ -84,6 +84,7 @@ describe('createInngestDurableAgenticWorkflow step-finish emission', () => {
     const pubsub = { publish: vi.fn(async (_topic: string, event: any) => void published.push(event)) };
     const result = await condition({
       inputData: state,
+      getInitData: () => state,
       engine: { step: { run: stepRun } },
       [PUBSUB_SYMBOL]: pubsub,
     });
@@ -166,6 +167,7 @@ describe('createInngestDurableAgenticWorkflow step-finish emission', () => {
           lastStepResult: { reason: 'tool-calls', isContinued: true, warnings: [] },
         },
         mastra: new Mastra({ logger: false }),
+        getInitData: () => ({}),
         engine: { step: { run: async (_id: string, fn: () => Promise<boolean>) => fn() } },
         [PUBSUB_SYMBOL]: { publish: vi.fn(async (_topic: string, event: any) => void published.push(event)) },
       });
@@ -205,6 +207,7 @@ describe('createInngestDurableAgenticWorkflow step-finish emission', () => {
             },
           },
           mastra,
+          getInitData: () => ({}),
           engine: { step: { run: async (_id: string, fn: () => Promise<boolean>) => fn() } },
           [PUBSUB_SYMBOL]: { publish: vi.fn(async (_topic: string, event: any) => void published.push(event)) },
         }),
