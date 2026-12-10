@@ -294,6 +294,10 @@ function trackableToolError(mastraError: MastraError, err: unknown, model: strin
   });
 }
 
+function isErrorToolResult(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as { isError?: unknown }).isError === true;
+}
+
 export class CoreToolBuilder extends MastraBase {
   private originalTool: ToolToConvert;
   private options: ToolOptions;
@@ -983,6 +987,21 @@ export class CoreToolBuilder extends MastraBase {
         } else if (isValidationError(result)) {
           // Mastra tools validate in Tool.execute() and return the error object instead of throwing
           toolSpan?.end({ output: result, ...executionFailureTermination(result), attributes: { success: false } });
+          return result;
+        }
+
+        // Tools (notably MCP tools) report failures as `{ isError: true }` results instead of throwing.
+        // The model still receives the result unchanged; only the span records the failure.
+        if (!suspensionRequested && isErrorToolResult(result)) {
+          // Generic message: the result content can echo arguments and already lives in the span output.
+          const failure = new MastraError({
+            id: 'TOOL_RESULT_ERROR',
+            domain: ErrorDomain.TOOL,
+            category: ErrorCategory.USER,
+            text: `Tool '${options.name}' returned an error result`,
+          });
+          toolSpan?.update({ output: result });
+          toolSpan?.error({ error: failure, ...executionFailureTermination(failure), attributes: { success: false } });
           return result;
         }
 
