@@ -719,8 +719,8 @@ function toolsModelFields(model: object): ToolsModelFields {
 
 /**
  * Whether tools a tool step built fit the model this model step resolved. Tool sources build some tools for
- * the model they are given (the built-in web search becomes its provider's tool), and before completion
- * existed the model step rebuilt them with its own model. Tools whose build asked for no model fit any.
+ * the model they are given (the built-in web search becomes its provider's tool), so tools built for
+ * another model must be built again for this one. Tools whose build asked for no model fit any.
  * Otherwise every field the sources read must be equal: a dynamic `model` function can return a new
  * instance of one model on each call, which gets the same tools. A model that does not say its provider
  * and id never fits.
@@ -758,9 +758,11 @@ function toolStepBuildIsFor(
  * step recovers:
  * - `refused`: the tools are not for this step (another segment, another scope grant, built without the
  *   run's request context, or for another model). It starts from no tools.
- * - `failed`: the tools are for this step, but resolving the rest failed (the model or a processor list
- *   lookup threw). It starts from those tools, as from any entry.
- * - `no-tool-step-build`: the entry's tools did not come from a tool step. It starts from them, as before.
+ * - `failed`: the tools are for this step's caller and grant, but resolving the rest failed (the model or a
+ *   processor list lookup threw). It starts from those tools, as from any entry. When the model lookup
+ *   threw, whether they fit the model is unknown; they are kept, since nothing showed they do not.
+ * - `no-tool-step-build`: the entry's tools did not come from a tool step. It starts from them, as from any
+ *   entry.
  */
 type ToolStepBuildCompletion = 'completed' | 'refused' | 'failed' | 'no-tool-step-build';
 
@@ -877,9 +879,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // see the updated state.  Creating a new instance each iteration would
   // orphan those references (their newResponseMessages Set would point at
   // stale objects).
-  const existingEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-  const messageList = existingEntry?.messageList
-    ? existingEntry.messageList.deserialize(input.messageListState)
+  const globalEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+  const messageList = globalEntry?.messageList
+    ? globalEntry.messageList.deserialize(input.messageListState)
     : createRunMessageList({
         mastra,
         threadId: input.state.threadId,
@@ -904,23 +906,21 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // are detected by the explicit `isPlaceholder` flag or by the absence of a
   // real model instance (every in-process seeding site stores the live model;
   // placeholders and metadata-only stubs do not).
-  const globalEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-  let hasHydratedEntry = isHydratedRegistryEntry(globalEntry);
-  let completion: Awaited<ReturnType<typeof completeEntryFromToolStepBuild>> | undefined;
-  if (!hasHydratedEntry) {
-    // Writes the model, model list and missing processors into the entry when its tools came from tool steps.
-    completion = await completeEntryFromToolStepBuild(mastra, globalEntry, options);
-    hasHydratedEntry = completion === 'completed';
-  }
+  const wasHydrated = isHydratedRegistryEntry(globalEntry);
+  // Writes the model, model list and missing processors into the entry when its tools came from tool steps.
+  const completion: ToolStepBuildCompletion | undefined = wasHydrated
+    ? undefined
+    : await completeEntryFromToolStepBuild(mastra, globalEntry, options);
   const completedToolStepBuild = completion === 'completed';
+  const hasHydratedEntry = wasHydrated || completedToolStepBuild;
   // Prefer the full toolset over `tools`: after the first step `tools` holds the
   // per-step snapshot the model was shown (possibly narrowed by processors such
   // as ToolSearchProcessor), and seeding from it would drop every tool the
   // processors withheld on the previous step (issue #22933).
   let tools: Record<string, CoreTool> = globalEntry?.baseTools ?? globalEntry?.tools ?? {};
-  // Tools this step refused (built for another caller, grant or model) must not reach it, even when the full
-  // rebuild below fails and the step goes on with what it starts from: it goes on without tools, as if no
-  // tool step had built any. Before completion existed that fallback handed it the tool step's tools.
+  // Refused tools were built for another caller, grant or model. If the full rebuild below fails and the
+  // step recovers, it goes on with what it starts from, so it starts from no tools, as on a server where no
+  // tool step built any.
   if (completion === 'refused') tools = {};
   let model: MastraLanguageModel = globalEntry?.model as MastraLanguageModel;
   let modelList: RegistryModelListEntry[] | undefined = globalEntry?.modelList;
@@ -1068,8 +1068,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
       // A run whose call replaced the output processors runs none here, so losing the agent's own costs
       // nothing. An entry an earlier step in this process filled with the processors and their states
-      // (the tool-call step's rebuild) still hands them to this step, so its output is still processed;
-      // the step still goes without the agent's tools.
+      // (the tool-call step's rebuild) still hands them to this step, so its output is still processed.
+      // The step goes on with the tools it started from (none when it refused the entry's).
       const processorsKept = !!globalEntry?.outputProcessors && !!globalEntry.processorStates;
       if (
         rebuiltAgent &&

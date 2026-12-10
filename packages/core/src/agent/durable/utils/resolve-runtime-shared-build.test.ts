@@ -13,6 +13,7 @@ import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { AISDKV5LanguageModel } from '../../../llm/model/aisdk/v5/model';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { wrapMastra } from '../../../observability';
@@ -782,8 +783,8 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
       const rebuilt = await toolStepRebuild(run);
       expect(webSearchIdOf(rebuilt!.tools)).toBe('openrouter.web_search');
 
-      // The direct model has no web search of its own, so the full rebuild then fails as it did before
-      // completion existed; what matters is that it ran.
+      // The direct model has no web search of its own, so the full rebuild then fails; what matters is
+      // that it ran.
       const { trace, ended } = recordingTrace();
       await modelStep(run, 'segment-1', trace).catch(() => undefined);
 
@@ -798,6 +799,39 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
         mastraGateway: false,
         supportsStructuredOutputs: false,
       });
+    });
+
+    // Each field a tool source reads from the model, alone: two models that differ only there get different
+    // tools from some source, so the model step must not take the tool step's. `none` is the control.
+    it.each([
+      { field: 'none', differ: {} },
+      { field: 'provider', differ: { provider: 'anthropic' } },
+      { field: 'modelId', differ: { modelId: 'gpt-4o-mini' } },
+      { field: 'id', differ: { id: 'openai/gpt-4o' } },
+      { field: 'gatewayId', differ: { gatewayId: 'mastra' } },
+      { field: 'mastraGateway', differ: { [Symbol.for('mastra.gateway.chatModel')]: true } },
+      { field: 'supportsStructuredOutputs', differ: { supportsStructuredOutputs: true } },
+    ])('compares $field before taking the tool step’s tools', async ({ field, differ }) => {
+      // Already wrapped, so the agent hands tool sources this instance with the field as set here.
+      const wrapped = (fields: object) => {
+        const model = new AISDKV5LanguageModel(openai());
+        for (const key of Reflect.ownKeys(fields)) {
+          Object.defineProperty(model, key, { value: (fields as Record<PropertyKey, unknown>)[key] });
+        }
+        return model as unknown as LanguageModelV2;
+      };
+      const run = await prepareRun({
+        modelFor: call => (call === 1 ? wrapped({}) : wrapped(differ)),
+        tools: { search: webSearchTool },
+      });
+      await toolStepRebuild(run);
+
+      const { trace, ended } = recordingTrace();
+      await modelStep(run, 'segment-1', trace).catch(() => undefined);
+
+      const refused = field !== 'none';
+      expect(run.worker.calls.tools).toBe(refused ? 2 : 1);
+      expect(Boolean(ended[0]!.metadata?.toolsBuiltForAnotherModel)).toBe(refused);
     });
 
     // The full rebuild that replaces rejected tools can fail too. Recovered, the step goes on without the
