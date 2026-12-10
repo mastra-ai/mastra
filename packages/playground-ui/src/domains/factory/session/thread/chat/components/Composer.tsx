@@ -68,6 +68,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   const {
     commands,
     composerDraft: draft,
+    composerRestoring,
     composerPreview: preview,
     composerInputRef: inputRef,
     setComposerDraft,
@@ -310,7 +311,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
         onPaste,
         placeholder,
         disabled: textareaDisabled,
-        readOnly: preview !== undefined || startingDraft,
+        readOnly: preview !== undefined || startingDraft || composerRestoring,
         style: preview ? { height: preview.height } : undefined,
         variant,
       }}

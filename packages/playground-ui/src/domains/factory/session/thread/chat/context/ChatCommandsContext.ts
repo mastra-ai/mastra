@@ -10,6 +10,8 @@ export interface ComposerPreview {
 
 export interface ChatCommandsApi {
   composerDraft: string;
+  /** The saved draft is still being read. Typing waits for it, or the text read back would land over it. */
+  composerRestoring: boolean;
   composerPreview: ComposerPreview | undefined;
   composerInputRef: RefObject<HTMLTextAreaElement | null>;
   setComposerDraft: Dispatch<SetStateAction<string>>;
