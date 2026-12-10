@@ -658,7 +658,7 @@ Sandboxes created from stored configs get no `storage`, so they use the process'
 - **FUSE tools in the image**: Workspace mounts use the tools in the image, which the provider doesn't install.
 - **No checkpoints**: `clone()` ignores checkpoint options.
 - **Image-dependent tools**: Commands can use only the tools installed in the image.
-- **Aborted start**: A start aborted or timed out after it records its VM ends that VM, even when another start has connected to it meanwhile. The other sandbox's next call then launches a new VM, unless that call may already have reached the ended VM, such as a spawn or an append: it fails instead, as [When the VM ends](#when-the-vm-ends) describes.
+- **Aborted start**: A start aborted or timed out after it records its VM ends that VM, even when another start has connected to it meanwhile. If the VM can't be ended, it stays recorded, and the other sandbox keeps using it. Otherwise the other sandbox's next command, spawn, or file operation launches a new VM, unless that call may already have reached the ended VM, such as a spawn or an append: it fails instead, as [When the VM ends](#when-the-vm-ends) describes. A `mount()` isn't retried on a new VM: it fails with a `MicrovmGoneError`.
 - **Failed destroy after a failed stop**: When `stop()` fails and AWS can't report the VM's state, the sandbox reads the state again later to resume its process handles. A `destroy()` that fails in between cancels that read, so handles on a VM still running stay paused until the next `start()`.
 
 ## Related
