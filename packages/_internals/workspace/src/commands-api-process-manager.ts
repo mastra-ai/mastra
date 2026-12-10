@@ -145,7 +145,7 @@ export class CommandsApiProcessHandle extends ProcessHandle {
   }
 
   /** Kill the process once `ms` pass, reported the way the local sandbox reports a timeout. */
-  expireAfter(ms: number): void {
+  killAfterTimeout(ms: number): void {
     this.timeoutTimer = setTimeout(() => {
       if (this.exitCode !== undefined) return;
       this.timedOutAfter = ms;
@@ -173,14 +173,14 @@ export class CommandsApiProcessHandle extends ProcessHandle {
   }
 
   async wait(): Promise<CommandResult> {
-    const result = await this.waitUntimed();
+    const result = await this.waitForExitResult();
     clearTimeout(this.timeoutTimer);
     if (this.timedOutAfter === undefined) return result;
     this.emitTimeoutMessage();
     return { ...result, success: false, exitCode: 124, stderr: this.stderr, killed: true, timedOut: true };
   }
 
-  private async waitUntimed(): Promise<CommandResult> {
+  private async waitForExitResult(): Promise<CommandResult> {
     try {
       const result = await Promise.race([this.waitForExit(), this.restarted]);
       this.waitedExitCode = result.exitCode;
@@ -372,7 +372,7 @@ export abstract class CommandsApiProcessManager<
       });
       const handle = output.handledBy(this.createHandle(inner, options.stdinMode, options));
       this._tracked.set(handle.pid, handle);
-      if (timeout) handle.expireAfter(timeout);
+      if (timeout) handle.killAfterTimeout(timeout);
       return handle;
     });
   }
