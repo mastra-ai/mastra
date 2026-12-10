@@ -125,34 +125,6 @@ describe('approval gate reconciliation', () => {
     await vi.waitFor(() => expect(env.executed).toEqual(['lookup']));
   }, 30_000);
 
-  it('re-arms the gate when a dispatched resume fails and the first check that the run is still parked fails too', async () => {
-    const env = await parked();
-    const agent = env.session.machinery.getAgent();
-    vi.spyOn(agent, 'sendToolApproval').mockRejectedValueOnce(new Error('storage down'));
-    const listSuspendedRuns = agent.listSuspendedRuns.bind(agent);
-    let failedChecks = 0;
-    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(async args => {
-      if (failedChecks < 2) {
-        failedChecks++;
-        throw new Error('storage read failed');
-      }
-      return listSuspendedRuns(args);
-    });
-
-    expect(env.session.respondToToolApproval({ toolCallId: 'call-1', decision: 'approve' })).toEqual({
-      accepted: true,
-    });
-    await vi.waitFor(() => expect(env.approvalPrompts()).toBe(2));
-    expect(failedChecks).toBe(2);
-    expect(env.errors()).toContain('storage down');
-    expect(env.session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true);
-
-    expect(env.session.respondToToolApproval({ toolCallId: 'call-1', decision: 'approve' })).toEqual({
-      accepted: true,
-    });
-    await vi.waitFor(() => expect(env.executed).toEqual(['lookup']));
-  }, 30_000);
-
   it('does not re-arm when a dispatched resume fails and the run is no longer parked', async () => {
     const env = await parked();
     const agent = env.session.machinery.getAgent();

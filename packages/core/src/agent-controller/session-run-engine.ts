@@ -11,7 +11,6 @@ import { AgentThreadLeaseLostError, agentThreadStreamRuntime } from '../agent/th
 import type { AgentThreadSubscription } from '../agent/types';
 import { getErrorFromUnknown, MastraError } from '../error';
 import { isLeaseProvider } from '../events/pubsub';
-import { reachesOtherProcesses } from '../events/reach';
 import { describeNonSuccessFinishReason } from '../loop/shared/non-success-finish-reason';
 import { omEventFromChunk } from '../memory/om-events';
 import type { RequestContext } from '../request-context';
@@ -178,10 +177,6 @@ function formatToolProgressOutput(progress: unknown): string {
 
 const ABORT_STREAM_GRACE_MS = 5_000;
 
-/** How long a failed approval resume retries reading whether its call still waits. */
-const CONFIRM_APPROVAL_WAIT_MS = 10_000;
-const CONFIRM_APPROVAL_POLL_MS = 100;
-
 /** `agent_end.abortReason` when an observational-memory failure stopped the run. */
 const MEMORY_FAILURE_ABORT_REASON = 'memory-failure';
 const abortBailed = Symbol('abort-bailed');
@@ -260,8 +255,6 @@ type StreamState = {
 export class SessionRunEngine {
   readonly #session: Session;
   readonly #machinery: SessionMachinery;
-  /** Calls offered here from runs another process holds, by thread, run and call. */
-  readonly #offeredElsewhere = new Set<string>();
 
   constructor(session: Session, machinery: SessionMachinery) {
     this.#session = session;
@@ -629,13 +622,6 @@ export class SessionRunEngine {
     if ('runId' in chunk && chunk.runId) {
       this.#session.run.setRunId({ runId: chunk.runId });
       this.#session.__captureRunThreadOwnerId(chunk.runId, requestContext);
-      if (
-        this.#offeredElsewhere.size > 0 &&
-        (chunk.type === 'tool-call-resumed' || chunk.type === 'tool-result' || chunk.type === 'tool-error')
-      ) {
-        const answeredToolCallId = getString(getPayload(chunk).toolCallId);
-        if (answeredToolCallId) this.#releaseAnsweredElsewhere(state.threadId, chunk.runId, answeredToolCallId);
-      }
     }
 
     if (isSpanChunk(chunk)) {
@@ -1045,121 +1031,84 @@ export class SessionRunEngine {
           return promise;
         };
         const armedBindingGeneration = this.#session.run.bindingGeneration();
-        const stillBound = () =>
-          this.#session.run.bindingGeneration() === armedBindingGeneration &&
-          this.#session.thread.getId() === state.threadId &&
-          this.#session.identity.getResourceId() === state.resourceId;
-        // A gate for a run another process holds can be answered there instead.
-        const heldElsewhere =
-          !!pubsub &&
-          reachesOtherProcesses(pubsub) &&
-          !!currentRunId &&
-          !agentThreadStreamRuntime.hasThreadRun(currentRunId, pubsub);
+        let approvalPromise = armApproval();
 
-        // A session that moved to another thread, or whose run was stopped, does
-        // not offer the call again: on return it offers it when it replays it.
-        const armedAbortGeneration = this.#session.run.getAbortGeneration();
-        const canOffer = () =>
-          stillBound() &&
-          !binding.abortSignal?.aborted &&
-          this.#session.run.getAbortGeneration() === armedAbortGeneration;
-        const offer = (): Promise<void> => settle(armApproval());
+        while (true) {
+          const approval = await approvalPromise;
 
-        const settle = async (first: ReturnType<typeof armApproval>): Promise<void> => {
-          let approvalPromise = first;
-          while (true) {
-            const approval = await approvalPromise;
+          // Detaching the host releases the gate without a decision: the run
+          // stays parked in storage, so there is nothing to resume or settle.
+          if (approval.decision === 'detached') break;
 
-            // Detaching the host releases the gate without a decision: the run
-            // stays parked in storage, so there is nothing to resume or settle.
-            if (approval.decision === 'detached') break;
+          // A gated `session.abort()` releases a parked gate as a decline and
+          // defers the stream/signal teardown to us, so the decline can still be
+          // driven through the (live) agent run and persist an `output-denied`
+          // result. Claim that captured origin to detect it: the session's abort
+          // flag is not a usable proxy for "this run was aborted while parked",
+          // because it is shared across run generations and threads — a successor
+          // run's abort (or one scoped to another thread) would otherwise cancel
+          // this parked gate's continuation.
+          const deferredAbortOrigin = this.#session.takeDeferredAbortOrigin();
+          const deferredAbort = deferredAbortOrigin !== undefined;
 
-            // A gated `session.abort()` releases a parked gate as a decline and
-            // defers the stream/signal teardown to us, so the decline can still be
-            // driven through the (live) agent run and persist an `output-denied`
-            // result. Claim that captured origin to detect it: the session's abort
-            // flag is not a usable proxy for "this run was aborted while parked",
-            // because it is shared across run generations and threads — a successor
-            // run's abort (or one scoped to another thread) would otherwise cancel
-            // this parked gate's continuation.
-            const deferredAbortOrigin = this.#session.takeDeferredAbortOrigin();
-            const deferredAbort = deferredAbortOrigin !== undefined;
-
-            let dispatchAttempted = false;
-            const onDispatch = () => {
-              dispatchAttempted = true;
-            };
-            try {
-              if (!deferredAbort && approval.decision === 'approve') {
-                await this.#session.approveToolCall(
-                  {
-                    toolCallId,
-                    requestContext: approval.requestContext ?? requestContext,
-                    ...binding,
-                  },
-                  onDispatch,
-                );
-              } else {
-                await this.#session.declineToolCall(
-                  {
-                    toolCallId,
-                    requestContext: approval.requestContext ?? requestContext,
-                    ...binding,
-                    declineContext: deferredAbort
-                      ? { reason: ABORTED_BY_USER_REASON, message: ABORTED_BY_USER_REASON }
-                      : approval.declineContext,
-                  },
-                  onDispatch,
-                );
-              }
-            } catch (error) {
-              // The stop that claimed this gate has done all it will. Release whoever waits on it instead of leaving
-              // them to time out; its teardown is not fired here.
-              deferredAbortOrigin?.settle?.();
-              // The gate was released when the answer was accepted. If the resume
-              // failed while the run is still parked on this call, re-arm the gate
-              // so the answer can be retried instead of being lost.
-              if (
-                deferredAbort ||
-                binding.abortSignal?.aborted ||
-                this.#session.run.bindingGeneration() !== armedBindingGeneration ||
-                (dispatchAttempted && !(await this.#confirmAwaitingApproval(agent, binding, toolCallId, stillBound))) ||
-                // Stop may land while the resume fails or storage is read.
-                !canOffer()
-              ) {
-                throw error;
-              }
-              this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) });
-              approvalPromise = armApproval();
-              continue;
+          let dispatchAttempted = false;
+          const onDispatch = () => {
+            dispatchAttempted = true;
+          };
+          try {
+            if (!deferredAbort && approval.decision === 'approve') {
+              await this.#session.approveToolCall(
+                {
+                  toolCallId,
+                  requestContext: approval.requestContext ?? requestContext,
+                  ...binding,
+                },
+                onDispatch,
+              );
+            } else {
+              await this.#session.declineToolCall(
+                {
+                  toolCallId,
+                  requestContext: approval.requestContext ?? requestContext,
+                  ...binding,
+                  declineContext: deferredAbort
+                    ? { reason: ABORTED_BY_USER_REASON, message: ABORTED_BY_USER_REASON }
+                    : approval.declineContext,
+                },
+                onDispatch,
+              );
             }
-
-            if (deferredAbort) {
-              // The denial chunk the agent emits for this decline can never reach
-              // us: we are blocking the consumer loop that would read it, and the
-              // teardown below ends the loop. Settle the call locally so the
-              // display state shows the denied result instead of a call stuck
-              // mid-flight.
-              this.settleToolCallAsDenied(state, { toolCallId, toolName, args: toolArgs });
-              this.#session.completeDeferredAbort(deferredAbortOrigin);
+          } catch (error) {
+            // The stop that claimed this gate has done all it will. Release whoever waits on it instead of leaving
+            // them to time out; its teardown is not fired here.
+            deferredAbortOrigin?.settle?.();
+            // The gate was released when the answer was accepted. If the resume
+            // failed while the run is still parked on this call, re-arm the gate
+            // so the answer can be retried instead of being lost.
+            if (
+              deferredAbort ||
+              binding.abortSignal?.aborted ||
+              this.#session.run.bindingGeneration() !== armedBindingGeneration ||
+              (dispatchAttempted && !(await this.#isAwaitingApproval(agent, binding, toolCallId)))
+            ) {
+              throw error;
             }
-            break;
+            this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) });
+            approvalPromise = armApproval();
+            continue;
           }
-        };
 
-        // A call from a run another process holds can be answered there instead, and
-        // the run's continuation then reaches this stream. Keep reading it so that
-        // continuation releases the gate here (see `#releaseAnsweredElsewhere`); an
-        // answer given here settles off the consumer loop.
-        if (heldElsewhere) {
-          const key = JSON.stringify([binding.threadId, binding.runId, toolCallId]);
-          this.#offeredElsewhere.add(key);
-          offer()
-            .catch(error => this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) }))
-            .finally(() => this.#offeredElsewhere.delete(key));
+          if (deferredAbort) {
+            // The denial chunk the agent emits for this decline can never reach
+            // us: we are blocking the consumer loop that would read it, and the
+            // teardown below ends the loop. Settle the call locally so the
+            // display state shows the denied result instead of a call stuck
+            // mid-flight.
+            this.settleToolCallAsDenied(state, { toolCallId, toolName, args: toolArgs });
+            this.#session.completeDeferredAbort(deferredAbortOrigin);
+          }
           break;
         }
-        await offer();
         break;
       }
 
@@ -1641,14 +1590,15 @@ export class SessionRunEngine {
   }
 
   /**
-   * Whether storage lists `toolCallId` as awaiting approval on the run that
-   * parked it. `undefined` when the read failed: that says nothing either way.
+   * Whether storage still lists `toolCallId` as awaiting approval on the run
+   * that parked it. A resume that failed after dispatch may or may not have
+   * consumed the snapshot; only a confirmed pending call is safe to re-arm.
    */
   async #isAwaitingApproval(
     agent: Agent,
     binding: { threadId?: string; runId?: string; resourceId?: string },
     toolCallId: string,
-  ): Promise<boolean | undefined> {
+  ): Promise<boolean> {
     if (!binding.runId || typeof agent.listSuspendedRuns !== 'function') return false;
     try {
       const result = await agent.listSuspendedRuns({ threadId: binding.threadId, resourceId: binding.resourceId });
@@ -1658,56 +1608,7 @@ export class SessionRunEngine {
           ?.toolCalls.find(toolCall => toolCall.toolCallId === toolCallId)?.requiresApproval === true
       );
     } catch {
-      return undefined;
-    }
-  }
-
-  /**
-   * After a resume failed past dispatch, whether the call is confirmed still
-   * awaiting approval, so the gate is safe to re-arm. Failed reads are retried
-   * for a while rather than dropping a call that may still be parked; an
-   * aborted stream or a rebound session ends the wait.
-   */
-  async #confirmAwaitingApproval(
-    agent: Agent,
-    binding: { threadId?: string; runId?: string; resourceId?: string; abortSignal?: AbortSignal },
-    toolCallId: string,
-    stillBound: () => boolean,
-  ): Promise<boolean> {
-    const deadline = Date.now() + CONFIRM_APPROVAL_WAIT_MS;
-    while (!binding.abortSignal?.aborted && stillBound()) {
-      const awaiting = await this.#isAwaitingApproval(agent, binding, toolCallId);
-      if (awaiting !== undefined) return awaiting && stillBound() && !binding.abortSignal?.aborted;
-      if (Date.now() >= deadline) return false;
-      await new Promise(resolve => setTimeout(resolve, CONFIRM_APPROVAL_POLL_MS));
-    }
-    return false;
-  }
-
-  /**
-   * Release the gates offered here for calls of `runId` that the run has moved
-   * past: it was answered on the process that holds it, and its continuation
-   * (the resumed call, its result, or the run's end) reached this stream. The
-   * gate is released without a decision, as the answer was given elsewhere. An
-   * answer elsewhere that fails before the run starts sends no continuation, so
-   * the call stays offered and can still be answered here.
-   */
-  #releaseAnsweredElsewhere(threadId: string | undefined, runId: string, toolCallId: string): void {
-    for (const key of [...this.#offeredElsewhere]) {
-      const [gateThreadId, gateRunId, gateToolCallId] = JSON.parse(key) as [string | undefined, string, string];
-      if (gateRunId !== runId || gateThreadId !== threadId) continue;
-      if (gateToolCallId !== toolCallId) continue;
-      this.#offeredElsewhere.delete(key);
-      const gate = { toolCallId: gateToolCallId, threadId: gateThreadId, runId: gateRunId };
-      if (!this.#session.approval.isArmed(gate)) continue;
-      const released = this.#session.approval.detach(gate);
-      // The pending card is keyed by call id alone: leave it while another
-      // thread or run still has a gate for the same id.
-      if (!this.#session.approval.isArmed({ toolCallId: gateToolCallId })) {
-        this.#session.displayState.clearPendingApprovals(released);
-        // A resumed call emits nothing of its own, so publish the cleared card now.
-        this.#session.emit({ type: 'display_state_changed', displayState: this.#session.displayState.get() });
-      }
+      return false;
     }
   }
 
@@ -1886,12 +1787,6 @@ export class SessionRunEngine {
 
         try {
           const streamResult = await this.processStreamChunk(currentRun, chunk, requestContext, agent);
-          // A chunk can wait on an approval or storage; if this subscription was
-          // replaced meanwhile, the session's run belongs to the new binding.
-          if (!this.#session.stream.isCurrent({ subscription })) {
-            subscription.unsubscribe();
-            break;
-          }
           if (
             streamResult ||
             chunk.type === 'finish' ||
@@ -1946,13 +1841,6 @@ export class SessionRunEngine {
             }
           }
         } catch (error) {
-          // A chunk can fail after this subscription was replaced (for example a
-          // failed approval retry that outlived a thread switch): its error
-          // belongs to the old binding and must not tear down the new one.
-          if (!this.#session.stream.isCurrent({ subscription })) {
-            subscription.unsubscribe();
-            break;
-          }
           await this.handleSubscribedStreamError(error, resourceId, threadId);
           currentRun = undefined;
           requestContext = undefined;
