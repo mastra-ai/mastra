@@ -2806,6 +2806,34 @@ describe('PlatformSandbox keeps the sandbox awake for long commands', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('keeps a replacement sandbox awake after the first one is destroyed', async () => {
+    let created = 0;
+    let firstGone = false;
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/sandbox')) {
+        created += 1;
+        return json({ id: `sbx_${created}`, createdAt: '2026-06-26T00:00:00.000Z' });
+      }
+      if (url.includes('/sandbox/sbx_1/exec-lease') && firstGone) {
+        return json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, { status: 410 });
+      }
+      return leaseResponse({ expiresAt: null });
+    });
+    const { sandbox } = makeSandbox(fetchMock);
+
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+    firstGone = true;
+    await sandbox.executeCommand('ls').catch(() => {});
+    await sandbox.executeCommand('pnpm', ['build'], { timeout: 30 * 60_000 });
+
+    expect(created).toBe(2);
+    const keepAwakes = fetchMock.mock.calls
+      .filter(call => String(call[0]).endsWith('/exec-lease') && call[1]?.body)
+      .map(call => String(call[0]).match(/sandbox\/(sbx_\d)/)![1]);
+    expect(keepAwakes).toEqual(['sbx_1', 'sbx_2']);
+  });
+
   it('still runs the command when keeping the sandbox awake fails', async () => {
     const fetchMock = vi
       .fn()
