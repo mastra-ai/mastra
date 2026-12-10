@@ -6,7 +6,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { WORKSPACE_TOOLS } from '../../constants';
 import { LocalFilesystem } from '../../filesystem';
 import { Workspace } from '../../workspace';
-import { pngHeader } from '../test-utils/image-headers';
+import { MEDIA_SNIFF_BYTES } from '../media';
+import { jpegHeader, pngHeader } from '../test-utils/image-headers';
 import { createWorkspaceTools } from '../tools';
 
 describe('workspace_read_file', () => {
@@ -190,6 +191,25 @@ describe('workspace_read_file', () => {
     expect(result).toMatch(
       /^sheet\.png \(24 bytes, image\/png\) — 2562x9256 px, larger than the 8000 px per side .*, so it was not sent as media\. Downscale a copy so neither side exceeds 8000 px, then read the copy\.$/,
     );
+  });
+
+  // A phone or camera JPEG keeps its size after the EXIF metadata, past the first KiB read to check
+  // the file type, so the size check has to read further than the type check.
+  it('reads the size of a JPEG past its EXIF metadata, refusing one over 8000 px and sending one at the limit', async () => {
+    const exifBytes = 4 * MEDIA_SNIFF_BYTES;
+    await fs.writeFile(path.join(tempDir, 'panorama.jpg'), jpegHeader(9256, 2562, { exifBytes }));
+    await fs.writeFile(path.join(tempDir, 'square.jpg'), jpegHeader(8000, 8000, { exifBytes }));
+    const workspace = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) });
+    const tools = await createWorkspaceTools(workspace);
+    const readFile = tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE];
+
+    const panorama = await readFile.execute({ path: 'panorama.jpg' }, { workspace });
+    const square = await readFile.execute({ path: 'square.jpg' }, { workspace });
+
+    expect(panorama).toMatch(
+      /^panorama\.jpg \(\d+ bytes, image\/jpeg\) — 9256x2562 px, larger than the 8000 px per side .*, so it was not sent as media\. Downscale a copy/,
+    );
+    expect(square).toMatchObject({ __workspaceMedia: true, mediaType: 'image/jpeg' });
   });
 
   it('should return a media tool result for PDFs with no explicit encoding', async () => {

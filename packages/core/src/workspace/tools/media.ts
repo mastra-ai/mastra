@@ -145,8 +145,11 @@ function webpSize(bytes: Buffer): ImageSize | undefined {
 
 /** How to read the size each image header declares, for the image types with a signature. */
 const IMAGE_SIZE_READERS: Record<string, (bytes: Buffer) => ImageSize | undefined> = {
+  // IHDR is the first chunk, except in Apple's CgBI variant, whose bytes there would read as a bogus size.
   'image/png': bytes =>
-    bytes.length >= 24 ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) } : undefined,
+    bytes.length >= 24 && bytes.toString('latin1', 12, 16) === 'IHDR'
+      ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
+      : undefined,
   'image/gif': bytes =>
     bytes.length >= 10 ? { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) } : undefined,
   'image/webp': webpSize,
@@ -158,7 +161,8 @@ const IMAGE_SIZE_READERS: Record<string, (bytes: Buffer) => ImageSize | undefine
  * An image whose header can't be read is let through, as before this check existed.
  */
 export function oversizedImageNote(bytes: Uint8Array, mediaType: string): string | undefined {
-  const readSize = IMAGE_SIZE_READERS[mediaType];
+  // Read the layout the bytes have: a screenshot's declared type is not checked against its content.
+  const readSize = IMAGE_SIZE_READERS[contentMediaType(bytes, mediaType) ?? ''];
   const size = readSize?.(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
   if (!size || Math.max(size.width, size.height) <= MAX_IMAGE_SIDE_PX) return undefined;
   return `${size.width}x${size.height} px, larger than the ${MAX_IMAGE_SIDE_PX} px per side that providers such as Anthropic accept, so it was not sent as media`;
