@@ -714,7 +714,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // restored context is unchanged. Closed in `finally`, before the span ends.
       closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
-      // Resolved before the tools, which close over the same instances the registry entry holds.
+      // Resolved before the tools, as preparation resolves them, so the step runs on the model, memory
+      // and workspace the run started with. The tools close over the same instances unless the `tools`
+      // function writes the context first; then they resolve their own, as they did at run start.
       const resolvedModel: MastraLanguageModel | undefined = await restore.phase('model', () =>
         (agent as any).getModel?.({ requestContext: resolveRequestContext }),
       );
@@ -983,7 +985,8 @@ export async function rebuildRunToolsFromMastra(options: {
     // runs synchronously before it, so nothing reads the context while the scope is open.
     closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
-    // Resolved before the tools, which close over the same instances the registry entry holds.
+    // Resolved before the tools, as preparation resolves them. The tools close over the same instances
+    // unless the `tools` function writes the context first; then they resolve their own.
     const memory: MastraMemory | undefined = await restore.phase('memory', () =>
       (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
     );

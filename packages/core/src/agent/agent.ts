@@ -8437,10 +8437,20 @@ export class Agent<
     // Workspace and memory follow the same rule: resolved at first use, where the sources
     // resolved them before, and shared by every later source of this assembly even if the
     // request context changes in between. The first call returns the getter's own promise.
-    let workspaceSnapshot = resolvedRuntime && Promise.resolve(resolvedRuntime.workspace);
-    const getAssemblyWorkspace = () => (workspaceSnapshot ??= this.getWorkspace({ requestContext }));
-    let memorySnapshot = resolvedRuntime && Promise.resolve(resolvedRuntime.memory);
-    const getAssemblyMemory = () => (memorySnapshot ??= this.getMemory({ requestContext }));
+    // Instances the caller resolved on the context as it is now are used only while it still holds the
+    // same entries: a source that wrote to it first (a `tools` callback setting a route) gets a fresh
+    // lookup, as it would without them.
+    const entriesAtStart = resolvedRuntime && contextEntriesOf(requestContext);
+    const handedDown = <T>(value: T | undefined): Promise<T | undefined> | undefined => {
+      const now = entriesAtStart && contextEntriesOf(requestContext);
+      return now && sameContextEntries(entriesAtStart, now) ? Promise.resolve(value) : undefined;
+    };
+    let workspaceSnapshot: Promise<AnyWorkspace | undefined> | undefined;
+    const getAssemblyWorkspace = () =>
+      (workspaceSnapshot ??= handedDown(resolvedRuntime?.workspace) ?? this.getWorkspace({ requestContext }));
+    let memorySnapshot: Promise<MastraMemory | undefined> | undefined;
+    const getAssemblyMemory = () =>
+      (memorySnapshot ??= handedDown(resolvedRuntime?.memory) ?? this.getMemory({ requestContext }));
 
     // Tool sources resolve before the first model call; name the slow ones so a trace shows what held the run up.
     const prepareSpan = (prepareSpanParent ?? observabilityContext.tracingContext?.currentSpan)?.createChildSpan({
@@ -14257,7 +14267,7 @@ export class Agent<
     let workspace;
     try {
       // Nothing runs between these resolutions and tool assembly, so the tools close over the
-      // same instances the registry entry below holds.
+      // same instances the registry entry below holds, unless the `tools` function writes the context.
       workspace = await wrapped.getWorkspace({ requestContext });
       tools = await wrapped.getToolsForExecution({
         runId,
