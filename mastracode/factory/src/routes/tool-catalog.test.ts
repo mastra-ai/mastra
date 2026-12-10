@@ -57,6 +57,55 @@ describe('GET /web/factory/tools', () => {
     ]);
   });
 
+  it("lists each integration's tools under it, after Factory's and before the configured ones, as sessions merge them", async () => {
+    const app = buildApp({
+      builtins: () => sourceControl,
+      integrations: [
+        {
+          id: 'linear',
+          name: 'Linear',
+          resolveTools: async () => ({
+            linear_update_issue: { description: 'Update a Linear issue.', execute: async () => ({}) },
+            // Factory's own tool keeps the name.
+            source_control_push_branch: { description: 'Shadowed.', execute: async () => ({}) },
+          }),
+        },
+        {
+          id: 'jira',
+          name: 'Jira',
+          resolveTools: async () => {
+            throw new Error('Jira is down');
+          },
+        },
+      ],
+      extra: {
+        group: 'custom',
+        resolveTools: () => ({
+          // Sessions get Linear's tool under this name, never the configured one.
+          linear_update_issue: { description: 'Shadowed.', execute: async () => ({}) },
+          deploy_preview: { description: 'Deploy a preview.', execute: async () => ({}) },
+        }),
+      },
+    });
+
+    const { tools, problem } = (await (await app.request('/web/factory/tools')).json()) as {
+      tools: FactoryCatalogTool[];
+      problem?: string;
+    };
+    expect(tools.slice(sourceControl.length)).toEqual([
+      {
+        id: 'linear_update_issue',
+        label: 'linear_update_issue',
+        description: 'Update a Linear issue.',
+        group: 'integration',
+        integrationId: 'linear',
+        integrationName: 'Linear',
+      },
+      { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview.', group: 'custom' },
+    ]);
+    expect(problem).toBe("Couldn't resolve the Jira tools: Jira is down");
+  });
+
   it('lists the Connect tools sessions get as connect, resolved with the caller', async () => {
     const resolveTools = vi.fn(async () => ({
       linear_create_issue: { description: 'Create a Linear issue.', execute: async () => ({}) },

@@ -64,9 +64,20 @@ function grantRefusal(
   return { reason: `${here} does not grant ${tool}; only ${granting.join(', ')} may call it.`, elsewhere: true };
 }
 
+/** Whether `tool` is the exit tool of the card's phase and this session works that phase: it ends the phase, whatever the grants say. */
+function endsPhase(
+  board: NonNullable<Parameters<typeof roleWorksPhase>[0]>,
+  stage: string,
+  role: Parameters<typeof roleWorksPhase>[2],
+  tool: string,
+): boolean {
+  const phase = board.phases[stage];
+  return phase?.kind === 'working' && phase.exitTool?.id === tool && roleWorksPhase(board, stage, role);
+}
+
 /**
  * Why the session's card may not call `tool`, or `undefined` when it may: the session works no card,
- * the card sits in more than one phase, the tool is its phase's exit tool, no phase of its board
+ * the card sits in more than one phase, the tool is the exit tool of the phase the session works, no phase of its board
  * grants the tool, or the session works the phase granting it.
  */
 export async function phaseGrantRefusal(options: {
@@ -82,9 +93,7 @@ export async function phaseGrantRefusal(options: {
   const board = boards.get(boardForWorkItem(item));
   if (!board || item.stages.length !== 1) return undefined;
   const stage = item.stages[0]!;
-  // A phase's exit tool ends it, whatever the board's grants say.
-  const current = board.phases[stage];
-  if (current?.kind === 'working' && current.exitTool?.id === options.tool) return undefined;
+  if (endsPhase(board, stage, binding.role, options.tool)) return undefined;
   return grantRefusal(board, stage, binding.role, options.tool)?.reason;
 }
 
@@ -121,6 +130,7 @@ export async function phaseToolRefusal(options: {
     const here = current.name ?? stage;
     return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with the change request.`;
   }
+  if (endsPhase(board, stage, binding.role, options.tool)) return undefined;
   const refusal = grantRefusal(board, stage, binding.role, options.tool);
   if (!refusal) return undefined;
   return refusal.elsewhere ? `${refusal.reason} Report this phase's outcome instead.` : refusal.reason;

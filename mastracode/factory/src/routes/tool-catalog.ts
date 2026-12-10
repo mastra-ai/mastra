@@ -14,11 +14,19 @@ export interface ToolCatalogSource {
    * The rest of a session's tools, resolved as a session would: the Factory `tools` option
    * (`custom`), else the project's Mastra Connect tools (`connect`).
    */
+  /** Factory integrations adding tools to sessions, in the order sessions merge them. */
+  integrations?: readonly {
+    id: string;
+    name: string;
+    resolveTools(args: { requestContext: RequestContext }): Promise<Record<string, unknown>>;
+  }[];
   extra?: {
     group: 'custom' | 'connect';
     resolveTools(args: { requestContext: RequestContext }): Promise<Record<string, unknown>> | Record<string, unknown>;
   };
 }
+
+const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 function descriptionOf(tool: unknown): string | null {
   const description = (tool as { description?: unknown } | undefined)?.description;
@@ -27,9 +35,9 @@ function descriptionOf(tool: unknown): string | null {
 
 /**
  * Lists every tool a Factory session gets, for the phase editor and Settings › Tools: Factory's own
- * tools, then the configured or Connect tools. A configured tool whose name Factory already uses
- * isn't listed, as sessions never get it. When those tools can't be resolved, the built-ins are
- * still listed and `problem` says why.
+ * tools, then its integrations' tools, then the configured or Connect tools. A tool whose name an
+ * earlier source already uses isn't listed, as sessions never get it. When some tools can't be
+ * resolved, the rest are still listed and `problem` says why.
  */
 export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource): ApiRoute {
   return registerApiRoute('/web/factory/tools', {
@@ -44,22 +52,48 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
       const builtins = [...source.builtins()];
       const taken = new Set(builtins.map(tool => tool.id));
       const catalog: FactoryToolCatalog = { tools: builtins };
-      if (source.extra) {
-        const { group, resolveTools } = source.extra;
-        const requestContext = (c.get('requestContext' as never) as RequestContext | undefined) ?? new RequestContext();
+      const problems: string[] = [];
+      const requestContext = (c.get('requestContext' as never) as RequestContext | undefined) ?? new RequestContext();
+      // Sessions merge integration tools after Factory's own, then the configured or Connect tools,
+      // skipping a name an earlier source took; the catalog lists what that leaves.
+      const listed = (resolved: Record<string, unknown>, entry: (id: string, tool: unknown) => FactoryCatalogTool) => {
+        const tools = Object.entries(resolved)
+          .filter(([id]) => !taken.has(id))
+          .map(([id, tool]) => entry(id, tool))
+          .sort((a, b) => a.id.localeCompare(b.id));
+        for (const tool of tools) taken.add(tool.id);
+        catalog.tools.push(...tools);
+      };
+      for (const integration of source.integrations ?? []) {
         try {
-          const resolved = await resolveTools({ requestContext });
-          const extra = Object.entries(resolved)
-            .filter(([id]) => !taken.has(id))
-            .map(([id, tool]): FactoryCatalogTool => ({ id, label: id, description: descriptionOf(tool), group }))
-            .sort((a, b) => a.id.localeCompare(b.id));
-          catalog.tools.push(...extra);
+          listed(await integration.resolveTools({ requestContext }), (id, tool) => ({
+            id,
+            label: id,
+            description: descriptionOf(tool),
+            group: 'integration',
+            integrationId: integration.id,
+            integrationName: integration.name,
+          }));
         } catch (err) {
-          catalog.problem = `Couldn't resolve the ${group === 'custom' ? 'configured' : 'Mastra Connect'} tools: ${
-            err instanceof Error ? err.message : String(err)
-          }`;
+          problems.push(`Couldn't resolve the ${integration.name} tools: ${messageOf(err)}`);
         }
       }
+      if (source.extra) {
+        const { group, resolveTools } = source.extra;
+        try {
+          listed(await resolveTools({ requestContext }), (id, tool) => ({
+            id,
+            label: id,
+            description: descriptionOf(tool),
+            group,
+          }));
+        } catch (err) {
+          problems.push(
+            `Couldn't resolve the ${group === 'custom' ? 'configured' : 'Mastra Connect'} tools: ${messageOf(err)}`,
+          );
+        }
+      }
+      if (problems.length > 0) catalog.problem = problems.join(' ');
       return c.json(catalog);
     },
   });

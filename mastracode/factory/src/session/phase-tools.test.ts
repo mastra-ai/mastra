@@ -19,6 +19,7 @@ const OPEN = 'source_control_create_change_request';
 /** The delivery board; QA grants opening change requests unless `qa` overrides it. */
 function deliveryBoard(
   qa: Record<string, unknown> = { tools: [OPEN], exitTool: { id: OPEN, approved: 'ship', refused: 'fix' } },
+  make: Record<string, unknown> = {},
 ) {
   return compileBoardDefinition({
     id: 'delivery',
@@ -26,7 +27,7 @@ function deliveryBoard(
     initialPhase: 'todo',
     phases: {
       todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
-      make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa', 'done'] },
+      make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa', 'done'], ...make },
       qa: {
         name: 'QA',
         kind: 'working',
@@ -230,6 +231,13 @@ describe('opening a change request from a card', () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     await boundCard(storage, 'qa');
     expect(await refusal(storage)).toBeUndefined();
+  });
+
+  it('is allowed in a phase ending with it, even while only another phase grants it', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await boundCard(storage, 'qa');
+    const exits = deliveryBoard({ exitTool: { id: OPEN, approved: 'ship', refused: 'fix' } }, { tools: [OPEN] });
+    expect(await refusal(storage, undefined, new Map([['delivery', exits]]))).toBeUndefined();
   });
 
   it('is refused to a session from an earlier phase once the card reaches the phase that grants it', async () => {

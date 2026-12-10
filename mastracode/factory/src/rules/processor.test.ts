@@ -1608,7 +1608,7 @@ describe('FactoryPhaseStateProcessor', () => {
 
   it("names where each outcome goes and which phase opens change requests, from the card's own board, so skills never assume Work's keys", async () => {
     // `makeGrants` lets Make open change requests too.
-    const shipBoard = (makeGrants = false) =>
+    const shipBoard = (makeGrants = false, checkName = 'Check') =>
       defineBoard({
         id: 'ship',
         name: 'Ship',
@@ -1626,7 +1626,7 @@ describe('FactoryPhaseStateProcessor', () => {
           check: {
             tools: ['source_control_create_change_request', 'source_control_review_change_request', 'deploy_preview'],
             exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
-            name: 'Check',
+            name: checkName,
             kind: 'working',
             runner: { context: 'review' },
             outcomes: [
@@ -1708,6 +1708,23 @@ describe('FactoryPhaseStateProcessor', () => {
     expect(make?.contents).toContain(
       'Opening change requests: this phase opens them with source_control_create_change_request, and so does Check (check, working, review context).\n',
     );
+
+    // Renaming a granting phase rewrites the signal of a phase that names it only for its grants.
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await prepare(storage, 'review', 'issue', { id: 'ship', stage: 'pr' });
+    const boards = new Map([['ship', ship]]);
+    const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
+    const context = requestContext();
+    const first = await processor.computeStateSignal(stateArgs(context));
+    boards.set('ship', shipBoard(false, 'Verify'));
+    const renamed = await processor.computeStateSignal(
+      stateArgs(context, {
+        contextWindow: { hasSnapshot: true },
+        lastSnapshot: { metadata: { value: first?.metadata?.value } },
+        tracking: { currentCacheKey: first?.cacheKey },
+      }),
+    );
+    expect(renamed?.contents).toContain('deploy_preview (only Verify (check, working, review context))');
   });
 
   it('does nothing for sessions that were never Factory-bound', async () => {

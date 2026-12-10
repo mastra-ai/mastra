@@ -1,7 +1,7 @@
 // Browser-safe: part of @internal/factory-contract, which Factory's server and UIs share.
 
 /** Where a session tool comes from, as the tool catalog groups it. */
-export type FactoryToolGroup = 'source_control' | 'factory' | 'custom' | 'connect';
+export type FactoryToolGroup = 'source_control' | 'factory' | 'integration' | 'custom' | 'connect';
 
 /** One tool Factory sessions get, as the tool catalog lists it for phases to grant. */
 export interface FactoryCatalogTool {
@@ -9,8 +9,10 @@ export interface FactoryCatalogTool {
   label: string;
   description: string | null;
   group: FactoryToolGroup;
-  /** The Connect integration a `connect` tool belongs to. */
+  /** The Factory integration an `integration` tool comes from, such as `linear`. */
   integrationId?: string;
+  /** That integration's display name, such as `Linear`. */
+  integrationName?: string;
 }
 
 /** The catalog Factory serves: every tool its sessions get that a phase can grant. */

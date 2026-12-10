@@ -1659,8 +1659,10 @@ describe('MastraFactory.prepare', () => {
     const response = await app.request('/web/factory/tools');
     expect(response.status).toBe(200);
     const { tools } = (await response.json()) as { tools: { id: string; group: string }[] };
-    // Without a source-control provider, sessions get no source-control or Factory tools to list.
-    expect(tools).toEqual([
+    // Without a source-control provider, sessions still get Factory's tools, but no source-control ones.
+    expect(new Set(tools.map(tool => tool.group))).toEqual(new Set(['factory', 'custom']));
+    expect(tools.filter(tool => tool.group === 'factory').map(tool => tool.id)).toContain('factory_list_work_items');
+    expect(tools.filter(tool => tool.group === 'custom')).toEqual([
       { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview', group: 'custom' },
     ]);
   });

@@ -299,6 +299,7 @@ async function phaseCacheKey(
   changeRequest: unknown,
   exitTool: { id: string; approved?: string; refused?: string } | undefined,
   grants: readonly (readonly [string, readonly string[]])[],
+  grantingPhases: readonly (readonly [string, string | null, string | null])[],
 ): Promise<string> {
   const serialized = JSON.stringify({
     ...value,
@@ -306,7 +307,7 @@ async function phaseCacheKey(
     // A board edit can change how the phase ends, and what its exit tool's results report.
     ...(exitTool ? { exitTool: [exitTool.id, exitTool.approved ?? null, exitTool.refused ?? null] } : {}),
     // A board edit can grant tools to other phases, which this phase then loses.
-    ...(grants.length ? { grants } : {}),
+    ...(grants.length ? { grants, grantingPhases } : {}),
     linked: linked.map(item => [item.id, item.revision, item.stages[0]]),
     // A board edit can change a phase's outcomes without writing the card.
     ...(outcomes.length ? { outcomes: outcomes.map(({ key, label, to }) => [key, label, to]) } : {}),
@@ -585,7 +586,12 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
           candidate.kind === 'working' && candidate.tools?.length ? [[key, candidate.tools] as const] : [],
         )
       : [];
-    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool, grants);
+    // The signal names each granting phase with its context, so renaming one or changing who works it rewrites it too.
+    const grantingPhases = grants.map(([key]) => {
+      const candidate = definition?.phases[key];
+      return [key, candidate?.name ?? null, candidate?.kind === 'working' ? candidate.runner.context : null] as const;
+    });
+    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool, grants, grantingPhases);
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 

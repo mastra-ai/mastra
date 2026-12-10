@@ -120,6 +120,7 @@ import {
 } from './integrations/platform/connect/routes.js';
 import type { ConnectToolsSetupMissing, ConnectToolsSource } from './integrations/platform/connect/routes.js';
 import {
+  connectToolExclusion,
   platformConnectTools,
   projectConnectTools,
   resolveToolsInTime,
@@ -132,7 +133,7 @@ import { isPlatformConnectEventSource } from './integrations/platform/foundation
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
 import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
-import { logIntegrationSummary } from './integrations/startup-summary.js';
+import { integrationDisplayName, logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
@@ -2807,8 +2808,9 @@ export class MastraFactory {
           buildToolCatalogRoute(routeAuth, {
             // The built-ins extraTools offers a person's session on this deployment.
             builtins: () => {
-              const sourceControl = storage.isDomainReady('source-control') && sourceControlToolProviders.length > 0;
-              const factoryTools = sourceControl && workItemsStorage !== undefined && boardEngine !== undefined;
+              // Sessions get Factory's tools once the source-control domain is ready; its own tools also need a provider.
+              const factoryTools = storage.isDomainReady('source-control');
+              const sourceControl = factoryTools && sourceControlToolProviders.length > 0;
               const sandboxTools =
                 factoryTools &&
                 sessionRetirement !== undefined &&
@@ -2822,15 +2824,46 @@ export class MastraFactory {
                     : factoryTools,
               );
             },
-            ...(sessionTools
+            integrations: toolIntegrations.map(({ integration, ready, ensureReady }) => ({
+              id: integration.id,
+              name: integrationDisplayName(integration.id),
+              resolveTools: async ({ requestContext }: { requestContext: RequestContext }) => {
+                if (!ready && ensureReady) await ensureReady();
+                return {
+                  ...(integration.agentTools
+                    ? await resolveToolsInTime(integration.agentTools({ requestContext }))
+                    : {}),
+                  ...(integration.sessionTools ? integration.sessionTools({ requestContext }) : {}),
+                };
+              },
+            })),
+            // Resolved as sessions resolve them, but a Platform failure or a resolver that never settles
+            // becomes the catalog's problem rather than an empty list.
+            ...(configuredTools !== undefined
               ? {
                   extra: {
-                    group: configuredTools === undefined ? ('connect' as const) : ('custom' as const),
+                    group: 'custom' as const,
                     resolveTools: ({ requestContext }: { requestContext: RequestContext }) =>
-                      typeof sessionTools === 'function' ? sessionTools({ requestContext }) : sessionTools,
+                      resolveToolsInTime(
+                        Promise.resolve(
+                          typeof configuredTools === 'function' ? configuredTools({ requestContext }) : configuredTools,
+                        ),
+                      ),
                   },
                 }
-              : {}),
+              : 'projectId' in connectSetup
+                ? {
+                    extra: {
+                      group: 'connect' as const,
+                      resolveTools: async ({ requestContext }: { requestContext: RequestContext }) => {
+                        const tools = await projectConnectTools(connectSetup.projectId)({ requestContext });
+                        return Object.fromEntries(
+                          Object.entries(tools).filter(([name]) => !connectToolExclusion(name)),
+                        );
+                      },
+                    },
+                  }
+                : {}),
           }),
         ],
         buildServerConfig: () => {
