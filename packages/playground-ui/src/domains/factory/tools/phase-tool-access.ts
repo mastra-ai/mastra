@@ -5,6 +5,7 @@ interface AccessPhase {
   kind: string;
   tools?: readonly string[] | null;
   exitTool?: { id: string } | null;
+  runner?: { context?: string } | null;
 }
 
 /**
@@ -57,12 +58,29 @@ export function lockedTools(
   unchecked: readonly string[] = [],
 ): string[] {
   const listed = catalogIds.filter(id => {
-    if (exitsWith(phases, phaseKey, id)) return true;
+    if (exitsWith(phases, phaseKey, id) || wouldMakeSelfReview(phases, phaseKey, id)) return true;
     const access = accessOf(phases, id);
     return access.size === 1 && access.has(phaseKey);
   });
   // A tool the catalog couldn't check may still reach sessions; taking back its only grant would open it to every phase.
   return [...listed, ...unchecked.filter(id => soleGranter(phases, phaseKey, id))];
+}
+
+/**
+ * Whether turning the tool off on this phase would grant `source_control_create_change_request` to another review
+ * phase. Factory takes a review phase granting it for the board's self-review, so that would quietly turn a
+ * pull-request review into a self-review; a review phase gets the grant only by switching it on there.
+ */
+function wouldMakeSelfReview(phases: readonly AccessPhase[], phaseKey: string, toolId: string): boolean {
+  if (toolId !== CREATE_CHANGE_REQUEST_TOOL || granters(phases, toolId).length > 0) return false;
+  // A review phase ending with opening the change request or with `factory_self_review` already is the self-review.
+  return working(phases).some(
+    phase =>
+      phase.key !== phaseKey &&
+      phase.runner?.context === 'review' &&
+      phase.exitTool?.id !== CREATE_CHANGE_REQUEST_TOOL &&
+      phase.exitTool?.id !== 'factory_self_review',
+  );
 }
 
 function soleGranter(phases: readonly AccessPhase[], phaseKey: string, toolId: string): boolean {
@@ -78,6 +96,8 @@ export function lockedReason(
   unchecked: readonly string[] = [],
 ): string | undefined {
   if (exitsWith(phases, phaseKey, toolId)) return "This phase's exit tool, so it can always call it.";
+  if (wouldMakeSelfReview(phases, phaseKey, toolId))
+    return 'Turning it off would grant it to a review phase, which makes that phase the self-review. Switch it on in the phase that should call it.';
   if (unchecked.includes(toolId))
     return soleGranter(phases, phaseKey, toolId)
       ? "Only this phase grants it. It stays on until the tools load, so it doesn't open to every phase."
@@ -117,7 +137,7 @@ export function withToolAccess(
   const toggled = [...new Set([...before, ...after])].filter(id => before.has(id) !== after.has(id));
 
   for (const id of toggled) {
-    if (exitsWith(phases, phaseKey, id)) continue;
+    if (exitsWith(phases, phaseKey, id) || wouldMakeSelfReview(phases, phaseKey, id)) continue;
     if (!catalogIds.includes(id)) {
       tools.set(
         phaseKey,

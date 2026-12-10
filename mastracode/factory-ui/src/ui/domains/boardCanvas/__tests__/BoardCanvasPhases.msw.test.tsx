@@ -399,17 +399,10 @@ describe("Granting a phase's tools", () => {
   it('lets QA alone open change requests, approved with ship and refused with fix, and the server compiles it', async () => {
     const { saved } = serveProject({ stored: [delivery()] });
     const user = userEvent.setup();
-    const { client } = renderAt(`${DELIVERY_CONFIG}/make`);
+    const { client } = renderAt(`${DELIVERY_CONFIG}/qa`);
 
-    // No phase grants it yet, so Make may open change requests too; turning it off there leaves it to QA.
-    const make = within(await screen.findByRole('complementary', { name: 'Make' }));
-    const makes = await make.findByRole('switch', { name: 'Make: opens change requests' });
-    expect(makes).toBeChecked();
-    await user.click(makes);
-    const panel = await openPhase('QA', user);
-    const grant = panel.getByRole('switch', { name: 'QA: opens change requests' });
-    expect(grant).toBeChecked();
-    expect(grant).toBeDisabled();
+    // QA ends by opening the change request first, so it is the self-review and can take the grant.
+    const panel = within(await screen.findByRole('complementary', { name: 'QA' }));
     await user.type(panel.getByRole('textbox', { name: 'QA exit tool' }), 'source_control_create_change_request');
     await user.click(
       panel.getByRole('combobox', { name: 'QA: outcome a approved source_control_create_change_request reports' }),
@@ -426,6 +419,14 @@ describe("Granting a phase's tools", () => {
     expect(refused).toHaveTextContent('Stays, agent revises');
     await user.click(refused);
     await user.click(await screen.findByRole('option', { name: 'Fix it → Make' }));
+    expect(panel.getByRole('switch', { name: 'QA: opens change requests' })).toBeDisabled();
+
+    // No phase grants it yet, so Make may open change requests too; turning it off there leaves it to QA.
+    const make = await openPhase('Make', user);
+    const makes = make.getByRole('switch', { name: 'Make: opens change requests' });
+    expect(makes).toBeChecked();
+    await user.click(makes);
+    expect(makes).not.toBeChecked();
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);

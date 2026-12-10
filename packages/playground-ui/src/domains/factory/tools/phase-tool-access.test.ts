@@ -120,4 +120,20 @@ describe('phase tool access', () => {
     expect(toolsCanDiffer(board)).toBe(true);
     expect(toolsCanDiffer(board.filter(phase => phase.key !== 'planning' && phase.key !== 'pr-review'))).toBe(false);
   });
+
+  it('never makes a pull-request review phase the self-review by turning the create tool off elsewhere', () => {
+    const board = [
+      { key: 'make', name: 'Make', kind: 'working', runner: { context: 'work' } },
+      { key: 'pr', name: 'PR review', kind: 'working', runner: { context: 'review' } },
+    ];
+    expect(lockedTools(board, 'make', CATALOG)).toEqual([CREATE]);
+    expect(lockedReason(board, 'make', CREATE)).toMatch(/makes that phase the self-review/);
+    expect(Object.fromEntries(withToolAccess(board, 'make', [REVIEW, MERGE], CATALOG))).toEqual({});
+    // Switching it on in the review phase itself still works.
+    expect(Object.fromEntries(withToolAccess(board, 'pr', [REVIEW, MERGE], CATALOG))).toEqual({ make: [CREATE] });
+    // A review phase that ends by opening the change request already is the self-review, so it can take the grant.
+    const selfReview = board.map(phase => (phase.key === 'pr' ? { ...phase, exitTool: { id: CREATE } } : phase));
+    expect(lockedTools(selfReview, 'make', CATALOG)).toEqual([]);
+    expect(Object.fromEntries(withToolAccess(selfReview, 'make', [REVIEW, MERGE], CATALOG))).toEqual({ pr: [CREATE] });
+  });
 });
