@@ -27,6 +27,32 @@ describe('Button', () => {
     expect(baseClasses).not.toContain('transition-all');
   });
 
+  it('switches a toggle in one step and keeps the color fade on a plain button', () => {
+    render(
+      <>
+        <Button aria-pressed={false}>Pressed toggle</Button>
+        <Button role="radio" aria-checked={false}>
+          Radio toggle
+        </Button>
+        <Button>Plain</Button>
+      </>,
+    );
+
+    for (const toggle of [
+      screen.getByRole('button', { name: 'Pressed toggle' }),
+      screen.getByRole('radio', { name: 'Radio toggle' }),
+    ]) {
+      expect(toggle.classList).toContain('[&[aria-pressed]]:transition-none');
+      expect(toggle.classList).toContain('[&[aria-checked]]:transition-none');
+      expect(toggle.hasAttribute('aria-pressed') || toggle.hasAttribute('aria-checked')).toBe(true);
+    }
+
+    const plain = screen.getByRole('button', { name: 'Plain' });
+    expect(plain.classList).toContain('transition-[color]');
+    expect(plain.hasAttribute('aria-pressed')).toBe(false);
+    expect(plain.hasAttribute('aria-checked')).toBe(false);
+  });
+
   // A filled variant covers what is behind it — card text, a list row, the pill it is
   // stacked over. Answering a state by dropping its own alpha (`bg-foreground/75`) turns
   // the button into a window exactly when the pointer arrives, so every state resolves to
