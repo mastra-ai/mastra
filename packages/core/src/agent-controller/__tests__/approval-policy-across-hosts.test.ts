@@ -448,21 +448,65 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
-  it('adopts Auto-approve off saved on another thread after its own save of the setting failed', async () => {
+  it('keeps its own Auto-approve off when its save failed and another thread has it on', async () => {
     const env = setup(engine);
     try {
       const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onA.state.set({ yolo: true });
       const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
       await onB.thread.create();
-      await onB.state.set({ yolo: false });
+      await onB.state.set({ smartEditing: false });
+      await onB.state.set({ yolo: true });
       const memory = (await env.storage.getStore('memory'))!;
       const write = vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('storage down'));
       try {
-        await onA.state.set({ yolo: true }).catch(() => undefined);
+        await onA.state.set({ yolo: false }).catch(() => undefined);
       } finally {
         write.mockRestore();
       }
 
+      // The unsaved change stays on this host until a save of it succeeds.
+      expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps a value saved during a refresh that already picked an older one', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.thread.create();
+      await onB.state.set({ yolo: true });
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const read = memory.getThreadById.bind(memory);
+      let reading!: () => void;
+      const paused = new Promise<void>(resolve => (reading = resolve));
+      let resume!: () => void;
+      const resumed = new Promise<void>(resolve => (resume = resolve));
+      // The refresh has picked B's Auto-approve on and waits on the run thread's row.
+      const slow = vi.spyOn(memory, 'getThreadById').mockImplementationOnce(async input => {
+        reading();
+        await resumed;
+        return read(input);
+      });
+      try {
+        const refresh = onA.thread.refreshSessionPreferences();
+        await paused;
+        // Meanwhile A saves its Auto-approve off directly, as thread creation's catch-up save does.
+        const save = onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] });
+        resume();
+        await Promise.all([refresh, save]);
+      } finally {
+        slow.mockRestore();
+      }
+
+      expect(onA.state.get().yolo).toBe(false);
+      expect(onA.resolveToolApproval('lookup', threadId)).toBe('ask');
       expect(await env.callTool(onA)).toBe('asked');
     } finally {
       await env.stop();

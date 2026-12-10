@@ -206,15 +206,8 @@ type SessionPreferencesSnapshot = { sessionId: string; savedAt: number; savedAts
   unknown
 >;
 
-/**
- * What a preference save carried: unsaved-change counts to clear, and the per-key times to learn
- * with the values saved at those times.
- */
-type SavedPreferences = {
-  unsaved: ReadonlyMap<string, number>;
-  known: Record<string, number>;
-  values: Record<string, unknown>;
-};
+/** What a preference save carried: unsaved-change counts to clear and per-key times to learn. */
+type SavedPreferences = { unsaved: ReadonlyMap<string, number>; known: Record<string, number> };
 
 function preferenceSavedAt(snapshot: SessionPreferencesSnapshot, key: string): number {
   const savedAt = snapshot.savedAts?.[key];
@@ -737,16 +730,13 @@ export class SessionThread {
   /** When this host last saved or adopted each preference, so a refresh adopts only newer saves. */
   #preferenceKnownAt: Record<string, number> = {};
   /**
-   * Preference keys changed on this host that no save has stored yet, such as a change made before
-   * the session had a thread, or one whose save failed. The next save gives them a new time. Each
-   * key's count goes up on every change, so a save only clears the changes it carried.
+   * Preference keys changed on this host that no save has stored yet: a change made before the
+   * session had a thread, one whose save is still writing, or one whose save failed. The next save
+   * gives them a new time, and a refresh leaves them alone until a save of them succeeds, so a
+   * value saved elsewhere never replaces this host's unsaved change. Each key's count goes up on
+   * every change, so a save only clears the changes it carried.
    */
   #unsavedPreferences = new Map<string, number>();
-  /**
-   * Preference keys whose new value a save is writing. A refresh leaves them alone until the write
-   * settles, so a value saved elsewhere earlier never replaces this host's newer one mid-write.
-   */
-  #writingPreferences = new Map<string, number>();
 
   constructor(getResourceId: () => string) {
     this.#getResourceId = getResourceId;
@@ -834,21 +824,6 @@ export class SessionThread {
     return newest.found ? Math.max(newest.savedAt, ...Object.values(newest.keySavedAt)) : 0;
   }
 
-  /** Mark the keys a save is about to give a new time as being written; returns the keys. */
-  #startPreferenceWrite(values: Record<string, unknown>, changedKeys: readonly string[]): string[] {
-    const keys = Object.keys(values).filter(key => changedKeys.includes(key) || this.#unsavedPreferences.has(key));
-    for (const key of keys) this.#writingPreferences.set(key, (this.#writingPreferences.get(key) ?? 0) + 1);
-    return keys;
-  }
-
-  #endPreferenceWrite(keys: readonly string[]): void {
-    for (const key of keys) {
-      const count = (this.#writingPreferences.get(key) ?? 0) - 1;
-      if (count > 0) this.#writingPreferences.set(key, count);
-      else this.#writingPreferences.delete(key);
-    }
-  }
-
   /** Record session preferences changed on this host that were not saved. */
   markPreferencesUnsaved(keys: readonly string[]): void {
     for (const key of keys) this.#unsavedPreferences.set(key, (this.#unsavedPreferences.get(key) ?? 0) + 1);
@@ -857,17 +832,13 @@ export class SessionThread {
   /**
    * Record a successful save: clear the unsaved changes it carried, keeping any made after it
    * captured them, and learn the times it saved. Times are learned only once the write lands, so a
-   * failed save never makes a newer value saved elsewhere look older than this host's. A key whose
-   * live value changed while the write was in flight (a refresh adopted another value) is not
-   * learned, so the saved value can still be adopted as the newest.
+   * failed save never makes a newer value saved elsewhere look older than this host's.
    */
-  #preferencesSaved({ unsaved, known, values }: SavedPreferences): void {
+  #preferencesSaved({ unsaved, known }: SavedPreferences): void {
     for (const [key, count] of unsaved) {
       if (this.#unsavedPreferences.get(key) === count) this.#unsavedPreferences.delete(key);
     }
-    const live = this.#owner.state.get() as Record<string, unknown>;
     for (const [key, time] of Object.entries(known)) {
-      if (live[key] !== values[key]) continue;
       this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
     }
   }
@@ -921,7 +892,7 @@ export class SessionThread {
     }
     return {
       settings: { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId },
-      saved: { unsaved, known, values: snapshot },
+      saved: { unsaved, known },
     };
   }
 
@@ -940,6 +911,8 @@ export class SessionThread {
     changedKeys?: readonly string[];
   }): Promise<void> {
     if (!this.#store?.hasStorage()) return;
+    // Unsaved until the write succeeds, so a refresh meanwhile keeps this host's value.
+    this.markPreferencesUnsaved(changedKeys);
     const newestElsewhere = await this.#newestPreferenceTime(changedKeys);
     // Captured after the lookup, in the same synchronous step that queues the write, so saves on a
     // thread queue in the order their values were captured and a later value always gets a later time.
@@ -947,28 +920,21 @@ export class SessionThread {
     if (!values) return;
     const sessionId = this.#owner.identity.getId();
     let saved: SavedPreferences | undefined;
-    const writing = this.#startPreferenceWrite(values, changedKeys);
-    try {
-      await this.setSettingsOn({
-        threadId,
-        settings: metadata => {
-          const built = this.#sessionPreferencesMetadata(
-            values,
-            readSessionPreferences(metadata, this.#sessionPreferenceKeys().snapshot, sessionId),
-            changedKeys,
-            newestElsewhere,
-          );
-          saved = built.saved;
-          return built.settings;
-        },
-      });
-      if (saved) this.#preferencesSaved(saved);
-    } catch (error) {
-      this.markPreferencesUnsaved(changedKeys);
-      throw error;
-    } finally {
-      this.#endPreferenceWrite(writing);
-    }
+    // If the write fails, the changed keys stay unsaved and the next save retries them.
+    await this.setSettingsOn({
+      threadId,
+      settings: metadata => {
+        const built = this.#sessionPreferencesMetadata(
+          values,
+          readSessionPreferences(metadata, this.#sessionPreferenceKeys().snapshot, sessionId),
+          changedKeys,
+          newestElsewhere,
+        );
+        saved = built.saved;
+        return built.settings;
+      },
+    });
+    if (saved) this.#preferencesSaved(saved);
   }
 
   /**
@@ -1018,14 +984,22 @@ export class SessionThread {
       : ({ found: false } as const);
     if (result.found) this.#sessionPreferencesSavedAt = Math.max(this.#sessionPreferencesSavedAt, result.savedAt);
     let row: { metadata: Record<string, unknown> | undefined; mark: number | undefined } | undefined;
+    let adopted: string[] = [];
+    // A preference is adopted only while it is newer than what this host knows and this host has no
+    // unsaved change of it (still writing, or its save failed). Checked again after the metadata read
+    // and through state application, because a direct save can start or land while this refresh waits.
+    const keep = (key: string) =>
+      this.#unsavedPreferences.has(key) ||
+      (result.found &&
+        key in result.keySavedAt &&
+        (result.keySavedAt[key] ?? 0) <= (this.#preferenceKnownAt[key] ?? 0));
     // Compared when the update runs, after any local change queued ahead of it has been saved.
     const newer = async () => {
       const current = this.#owner.state.get() as Record<string, unknown>;
       const updates: Record<string, unknown> = {};
       if (result.found) {
         for (const [key, value] of Object.entries(result.values)) {
-          if (current[key] === value || this.#writingPreferences.has(key)) continue;
-          if ((result.keySavedAt[key] ?? 0) > (this.#preferenceKnownAt[key] ?? 0)) updates[key] = value;
+          if (current[key] !== value && !keep(key)) updates[key] = value;
         }
       }
       if (threadId && store?.hasStorage()) {
@@ -1051,18 +1025,24 @@ export class SessionThread {
           updates.permissionRules = rules;
         }
       }
+      for (const key of Object.keys(updates)) if (keep(key)) delete updates[key];
+      adopted = Object.keys(updates);
       return updates;
     };
     try {
-      await (this.#owner.state as SessionState).adoptSaved(newer, () => {
-        if (!result.found) return;
-        for (const [key, time] of Object.entries(result.keySavedAt)) {
-          // A key with a write in flight was not compared; if that write fails, the next refresh
-          // must still be able to adopt the stored value.
-          if (this.#writingPreferences.has(key)) continue;
-          this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
-        }
-      });
+      await (this.#owner.state as SessionState).adoptSaved(
+        newer,
+        () => {
+          if (!result.found) return;
+          const current = this.#owner.state.get() as Record<string, unknown>;
+          // Learn a stored time only once its value is live, so a skipped value can still be adopted later.
+          for (const [key, time] of Object.entries(result.keySavedAt)) {
+            if (!adopted.includes(key) && current[key] !== result.values[key]) continue;
+            this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
+          }
+        },
+        () => !adopted.some(keep),
+      );
     } catch {
       // Saved preference no longer valid for the current state schema.
     }
@@ -1654,7 +1634,6 @@ export class SessionThread {
     }
 
     if (store?.hasStorage()) {
-      const writingCreated = stampedPreferences ? this.#startPreferenceWrite(stampedPreferences, []) : [];
       try {
         await store.saveThread({
           thread: {
@@ -1683,8 +1662,6 @@ export class SessionThread {
           }
         }
         throw err;
-      } finally {
-        this.#endPreferenceWrite(writingCreated);
       }
     }
 
@@ -4146,7 +4123,11 @@ class SessionState<TState = unknown> {
    * Apply values another host saved, over this host's own earlier writes. `updates` is read when
    * the queued update runs. The values are not saved again.
    */
-  adoptSaved(updates: () => Promise<Partial<TState>>, onApply: () => void): Promise<boolean> {
+  adoptSaved(
+    updates: () => Promise<Partial<TState>>,
+    onApply: () => void,
+    shouldApply?: () => boolean,
+  ): Promise<boolean> {
     const source = this.#source;
     return this.#enqueue(source, async () => {
       const pending = await updates();
@@ -4154,7 +4135,7 @@ class SessionState<TState = unknown> {
         onApply();
         return false;
       }
-      return this.apply(source, pending, undefined, undefined, undefined, onApply, true);
+      return this.apply(source, pending, undefined, shouldApply, undefined, onApply, true);
     });
   }
 
