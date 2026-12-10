@@ -342,7 +342,8 @@ export class NotificationsLibSQL extends NotificationsStorage {
     const now = new Date();
     await this.#db.update({
       tableName: TABLE_NOTIFICATIONS,
-      keys: { threadId: input.threadId, id: input.id },
+      // `ifMatch` columns join the WHERE clause, so a stale write matches no row.
+      keys: { ...definedEntries(input.ifMatch), threadId: input.threadId, id: input.id },
       data: {
         ...(input.status ? { status: input.status, ...statusTimestamp(input.status, now) } : {}),
         ...(input.summary !== undefined ? { summary: input.summary } : {}),
@@ -435,4 +436,9 @@ export class NotificationsLibSQL extends NotificationsStorage {
     const row = result.rows?.[0];
     return row ? rowToNotification(row as Record<string, unknown>) : undefined;
   }
+}
+
+/** Drop `undefined` values so an optional match field doesn't become a filter on missing values. */
+function definedEntries(value: Record<string, unknown> | undefined): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value ?? {}).filter(([, entry]) => entry !== undefined));
 }
