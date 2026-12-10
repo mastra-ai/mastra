@@ -653,14 +653,7 @@ export interface SkillActionAttributes extends AIBaseAttributes, ProcessorPipeli
  * cannot import from `processors`.
  */
 export type ProcessorSpanPhase =
-  | 'input'
-  | 'inputStep'
-  | 'llmRequest'
-  | 'llmResponse'
-  | 'output'
-  | 'outputStep'
-  | 'toolResult'
-  | 'requestError';
+  'input' | 'inputStep' | 'llmRequest' | 'llmResponse' | 'output' | 'outputStep' | 'toolResult' | 'requestError';
 
 /**
  * Phase recorded on a processor span, and the discriminant its payloads narrow
@@ -1254,6 +1247,11 @@ export interface ProcessorToolChoiceSummary {
 export interface ProcessorMessageChanges {
   messages?: unknown[];
   systemMessages?: unknown[];
+  /**
+   * The system messages the processor received, recorded only alongside a changed
+   * `systemMessages` so readers can diff the prompt: the span input carries a summary.
+   */
+  previousSystemMessages?: unknown[];
 }
 
 /**

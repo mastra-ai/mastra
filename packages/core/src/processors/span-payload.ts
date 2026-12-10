@@ -1,3 +1,4 @@
+import { toolPartLabel } from '../observability/span-previews';
 import type { ProcessorMessageSummary } from '../observability/types/tracing';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -213,12 +214,11 @@ function contentPreview(parts: unknown, maxLength: number): string | undefined {
       piece = part;
     } else if (isPlainObject(part)) {
       const type = readString(part.type);
+      const toolLabel = toolPartLabel(part);
       if (type === 'text' || type === 'reasoning') {
         piece = readString(part.text) ?? readString(part.reasoning);
-      } else if (type === 'tool-invocation' || type === 'tool-call' || type === 'tool-result') {
-        const invocation = isPlainObject(part.toolInvocation) ? part.toolInvocation : part;
-        const toolName = readString(invocation.toolName) ?? readString(part.toolName) ?? 'unknown';
-        piece = `[${type === 'tool-invocation' ? 'tool-call' : type}: ${toolName}]`;
+      } else if (toolLabel) {
+        piece = toolLabel;
       } else if (type === 'image' || type === 'image_url' || type === 'input_image') {
         piece = '[image]';
       } else if (type === 'audio' || type === 'input_audio') {

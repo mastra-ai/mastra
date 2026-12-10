@@ -963,7 +963,7 @@ function createStepFromProcessor<TProcessorId extends string>(
                 : {}),
               ...(Array.isArray(payload.systemMessages) &&
               !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
-                ? { systemMessages: payload.systemMessages }
+                ? { systemMessages: payload.systemMessages, previousSystemMessages: systemMessages ?? [] }
                 : {}),
             };
           case 'inputStep': {
@@ -981,6 +981,7 @@ function createStepFromProcessor<TProcessorId extends string>(
               !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
             ) {
               output.systemMessages = payload.systemMessages;
+              output.previousSystemMessages = systemMessages ?? [];
             }
 
             if (payload.messageId !== undefined && payload.messageId !== initialMessageId) {
@@ -1031,7 +1032,7 @@ function createStepFromProcessor<TProcessorId extends string>(
                 : {}),
               ...(Array.isArray(payload.systemMessages) &&
               !areProcessorMessageArraysEqual(systemMessages as unknown[] | undefined, payload.systemMessages)
-                ? { systemMessages: payload.systemMessages }
+                ? { systemMessages: payload.systemMessages, previousSystemMessages: systemMessages ?? [] }
                 : {}),
             };
           default:
@@ -1390,8 +1391,7 @@ function createStepFromProcessor<TProcessorId extends string>(
                 (streamParts ?? []).length,
               );
               let processorSpan = mutableState[spanKey] as
-                | ReturnType<NonNullable<typeof parentSpan>['createChildSpan']>
-                | undefined;
+                ReturnType<NonNullable<typeof parentSpan>['createChildSpan']> | undefined;
 
               if (!processorSpan && parentSpan) {
                 // First chunk - create span for this processor

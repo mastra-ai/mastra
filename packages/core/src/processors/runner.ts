@@ -386,6 +386,7 @@ function buildProcessInputStepSpanOutput(args: {
 
   if (!areProcessorMessageArraysEqual(args.beforeSystemMessages, args.systemMessages)) {
     output.systemMessages = args.systemMessages;
+    output.previousSystemMessages = args.beforeSystemMessages;
   }
 
   if (args.afterStepInput.messageId !== args.beforeStepInput.messageId) {
@@ -1014,7 +1015,10 @@ export class ProcessorRunner {
               ? { messages: processableMessages }
               : {}),
             ...(!areProcessorMessageArraysEqual(outputSystemMessagesBefore, messageList.getAllSystemMessages())
-              ? { systemMessages: messageList.getAllSystemMessages() }
+              ? {
+                  systemMessages: messageList.getAllSystemMessages(),
+                  previousSystemMessages: outputSystemMessagesBefore,
+                }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -1847,7 +1851,7 @@ export class ProcessorRunner {
               ? { messages: processableMessages }
               : {}),
             ...(!areProcessorMessageArraysEqual(inputSystemMessagesBefore, messageList.getSystemMessages())
-              ? { systemMessages: messageList.getSystemMessages() }
+              ? { systemMessages: messageList.getSystemMessages(), previousSystemMessages: inputSystemMessagesBefore }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -2743,7 +2747,7 @@ export class ProcessorRunner {
               ? { messages: messageList.get.all.db() }
               : {}),
             ...(!areProcessorMessageArraysEqual(currentSystemMessages, messageList.getSystemMessages())
-              ? { systemMessages: messageList.getSystemMessages() }
+              ? { systemMessages: messageList.getSystemMessages(), previousSystemMessages: currentSystemMessages }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -2952,7 +2956,7 @@ export class ProcessorRunner {
               ? { messages: messageList.get.all.db() }
               : {}),
             ...(!areProcessorMessageArraysEqual(currentSystemMessages, messageList.getAllSystemMessages())
-              ? { systemMessages: messageList.getAllSystemMessages() }
+              ? { systemMessages: messageList.getAllSystemMessages(), previousSystemMessages: currentSystemMessages }
               : {}),
           },
           attributes: mutations.length > 0 ? { messageListMutations: mutations } : undefined,
@@ -3114,6 +3118,7 @@ export class ProcessorRunner {
 
         if (!areProcessorMessageArraysEqual(systemMessagesBefore, systemMessagesAfter)) {
           output.systemMessages = systemMessagesAfter;
+          output.previousSystemMessages = systemMessagesBefore;
         }
 
         if (messageIdAfter !== messageIdBefore) {

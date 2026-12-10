@@ -189,6 +189,19 @@ describe('summarizeProcessorMessagesForSpan', () => {
     expect(summary?.latest).toBe('[tool-call: weather] [tool-result: weather]');
   });
 
+  it('names a stored tool invocation by what its state says happened', () => {
+    const invocation = (state: string) => ({
+      role: 'assistant',
+      content: {
+        format: 2,
+        parts: [{ type: 'tool-invocation', toolInvocation: { state, toolName: 'weather', args: {}, result: 'sunny' } }],
+      },
+    });
+    expect(summarizeProcessorMessagesForSpan([invocation('call')])?.latest).toBe('[tool-call: weather]');
+    expect(summarizeProcessorMessagesForSpan([invocation('result')])?.latest).toBe('[tool-result: weather]');
+    expect(summarizeProcessorMessagesForSpan([invocation('output-error')])?.latest).toBe('[tool-error: weather]');
+  });
+
   it('skips system and developer messages for the latest preview and summarizes the system side', () => {
     expect(
       summarizeProcessorMessagesForSpan(

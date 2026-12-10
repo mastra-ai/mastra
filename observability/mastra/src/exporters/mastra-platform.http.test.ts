@@ -805,10 +805,28 @@ describe('Platform uploads over HTTP', () => {
       maxRetries: 2,
       byteBatching: { maxBatchBytes: 1800, maxConcurrentUploads: 1, uploadTimeoutMs: 5000 },
     });
+    const loggerError = vi.spyOn((instance as any).logger, 'error');
     await instance.onLogEvent(log(1));
     await instance.flush();
     expect(receiver.bodies).toHaveLength(1);
     expect(instance.getByteBatchingStats()).toMatchObject({ activeUploads: 0, pendingBytes: 0 });
+    expect(loggerError).toHaveBeenCalledWith(
+      `Byte batch upload was rejected with status ${status}, dropping batch`,
+      expect.any(Object),
+    );
+  });
+
+  it('says a count batch rejected with a non-transient status was sent once, not retried', async () => {
+    const receiver = await collector(false, res => res.writeHead(413).end());
+    const instance = exporter(receiver.endpoint, { maxBatchSize: 1, maxRetries: 2, byteBatching: undefined });
+    const loggerError = vi.spyOn((instance as any).logger, 'error');
+    await instance.onLogEvent(log(1));
+    await instance.flush();
+    expect(receiver.bodies).toHaveLength(1);
+    expect(loggerError).toHaveBeenCalledWith(
+      'Batch upload was rejected with status 413, dropping batch',
+      expect.any(Object),
+    );
   });
 
   it.each([408, 429])('retries a batch rejected with transient HTTP %i', async status => {

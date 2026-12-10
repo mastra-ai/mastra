@@ -3261,5 +3261,34 @@ describe('Processor Tracing Tests', () => {
       const modelStep = testExporter.getModelStepSpans()[0];
       expect(JSON.stringify(modelStep?.input ?? {}).length).toBeGreaterThan(conversationBytes / 2);
     });
+
+    it('records the system prompt a processor received next to the one it returned, so readers can diff them', async () => {
+      const added = { role: 'system' as const, content: 'Task list state may appear.' };
+      const promptEditor: Processor = {
+        id: 'prompt-editor',
+        processInputStep: async ({ messages, systemMessages }) => ({
+          messages,
+          systemMessages: [...systemMessages, added],
+        }),
+      };
+
+      const agent = new Agent({
+        id: 'test-agent',
+        name: 'Test Agent',
+        instructions: 'Original instructions',
+        model: createMockModel(),
+        inputProcessors: [promptEditor],
+      });
+
+      const mastra = new Mastra({ ...getBaseMastraConfig(testExporter), agents: { agent } });
+      await mastra.getAgent('agent').generate('hello');
+
+      const span = testExporter.getAllSpans().find(s => s.entityId === 'prompt-editor');
+      const output = span?.output as Record<string, unknown[]> | undefined;
+      expect(output?.systemMessages).toContainEqual(added);
+      expect(output?.previousSystemMessages).toBeDefined();
+      expect(output?.previousSystemMessages).not.toContainEqual(added);
+      expect(output?.systemMessages).toHaveLength((output?.previousSystemMessages?.length ?? 0) + 1);
+    });
   });
 });

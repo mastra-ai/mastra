@@ -33,6 +33,7 @@ const CONTEXT_FIELDS = [
   { key: 'result', label: 'Result' },
   { key: 'messageSummary', label: 'Conversation' },
   { key: 'promptSummary', label: 'Prompt' },
+  { key: 'previousSystemMessages', label: 'System prompt before' },
   { key: 'model', label: 'Model' },
   { key: 'tools', label: 'Tools' },
   { key: 'toolChoice', label: 'Tool choice' },
