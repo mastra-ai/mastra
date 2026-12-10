@@ -495,6 +495,41 @@ describe('migration runner', () => {
     expect(await copiedCards(storage)).toEqual(expectedCards(seed));
   });
 
+  it('blocks a migration that declares two indexes Postgres would store under one name', async () => {
+    const storage = await store();
+    await seedTestStore(storage);
+    const prefix = `migration_test_cards_${'status_'.repeat(7)}`;
+    const first = `${prefix}open_idx`;
+    const second = `${prefix}closed_idx`;
+    const widened = {
+      ...TEST_CARDS_SCHEMA,
+      indexes: [
+        { name: first, columns: ['status'] },
+        { name: second, columns: ['org_id', 'status'] },
+      ],
+    };
+    expect(prefix.length).toBeGreaterThanOrEqual(63);
+    const migrations = testMigrations().map(migration =>
+      migration.id === '0002_test_backfill' && migration.kind === 'data'
+        ? { ...migration, uses: migration.uses.map(used => (used.name === widened.name ? widened : used)) }
+        : migration,
+    );
+
+    const report = await runMigrations({ storage, migrations, mode: 'apply', owner: 'runner-a' });
+
+    if (storage.authDatabase!().dialect === 'postgres') {
+      expect(report).toMatchObject({ outcome: 'finished', complete: false });
+      for (const row of (await scopeRows(storage, '0002_test_backfill')).values()) {
+        expect(row).toMatchObject({ status: 'blocked' });
+        expect(row.error).toContain(`indexes ${first} and ${second} share the stored name`);
+      }
+      expect(await copiedCards(storage)).toEqual([]);
+    } else {
+      // LibSQL keeps full names, so both indexes exist.
+      expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    }
+  });
+
   it('blocks a migration whose declared index exists under its name with a different shape', async () => {
     const storage = await store();
     await seedTestStore(storage);

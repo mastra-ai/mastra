@@ -150,8 +150,17 @@ function driftOf(
     })),
     ...(schema.indexes ?? []).map(index => ({ ...index, unique: false, partial: false })),
   ];
+  const declaredNames = new Map<string, string>();
   for (const index of declared) {
-    const existing = live.indexes.get(storedName(index.name));
+    const stored = storedName(index.name);
+    const clash = declaredNames.get(stored);
+    if (clash !== undefined) {
+      // The database keeps one index under the shared name, so one of the two can never exist.
+      problems.push(`indexes ${clash} and ${index.name} share the stored name ${stored}`);
+      continue;
+    }
+    declaredNames.set(stored, index.name);
+    const existing = live.indexes.get(stored);
     if (!existing) {
       additions.push(`index ${index.name} is missing`);
       continue;
