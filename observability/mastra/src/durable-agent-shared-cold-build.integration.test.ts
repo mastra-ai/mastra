@@ -24,6 +24,7 @@ import { createTool } from '@mastra/core/tools';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Observability } from './default';
+import { waitForEndedSpans } from './ended-spans.test-utils';
 import { TestExporter } from './exporters';
 
 const PARALLEL_CALLS = 10;
@@ -188,18 +189,6 @@ describe.each([false, true])(
     const restoreSpans = () =>
       (testExporter.getSpansByType(SpanType.GENERIC) as any[]).filter(span => span.name === 'agent:restore-runtime');
 
-    /** Waits until span export stops changing. */
-    async function settle(maxMs = 2000) {
-      let prev = -1;
-      for (let waited = 0; waited < maxMs; waited += 20) {
-        const n = testExporter.getAllSpans().length;
-        if (n > 0 && n === prev) return;
-        prev = n;
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-      throw new Error(`spans were still being exported after ${maxMs} ms`);
-    }
-
     /** The tool call ids whose results the thread holds. */
     async function savedToolResults(storage: InMemoryStore): Promise<string[]> {
       const memoryStore = await storage.getStore('memory');
@@ -233,7 +222,14 @@ describe.each([false, true])(
           ...(callOutputProcessors ? { outputProcessors: [passThrough] } : {}),
         });
         expect(await output.text).toBe('Done.');
-        await settle();
+        // The shared build's span and the completing model step's span carry their metadata on the end event.
+        await waitForEndedSpans(
+          testExporter,
+          () =>
+            restoreSpans().some(span => span.attributes?.caller === 'tool-step') &&
+            restoreSpans().some(span => span.attributes?.completesToolStepBuild),
+          "the shared build's and the completing model step's restore spans",
+        );
 
         // One build on w2 for the ten calls, none for the call of the next turn or either model step.
         const w2Builds = builds.filter(build => build.host === 'w2');

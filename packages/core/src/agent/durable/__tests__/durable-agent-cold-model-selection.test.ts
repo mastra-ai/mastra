@@ -382,11 +382,11 @@ describe('a cold rebuild of a controller run whose controller tools callback set
         }
       }
       // The callback wrote before the rebuild's lookups, so tool assembly keeps what they resolved: one
-      // memory and one workspace resolution per cold rebuild on B (the answer step's, and with the gate
-      // in the model call the tool step's too).
-      const rebuilds = gateAt === 'tool' ? 1 : 2;
+      // memory and one workspace resolution on B. With the gate in the tool call it is the answer step's
+      // full rebuild; with the gate in the model call it is the tool step's, and the answer step completes
+      // that build with its memory and workspace.
       for (const resource of ['memory', 'workspace']) {
-        expect(resolutions.filter(resolution => resolution === `B:${resource}:routed`)).toHaveLength(rebuilds);
+        expect(resolutions.filter(resolution => resolution === `B:${resource}:routed`)).toHaveLength(1);
       }
     },
     30_000,

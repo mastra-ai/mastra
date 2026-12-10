@@ -805,11 +805,17 @@ async function completeEntryFromToolStepBuild(
       input.state?.scopeGrant,
     );
     closeScope = agent.__openPreparationScope?.(requestContext);
+    // The entry already holds the toolsets' tools. They are restored again for what the controller's tools
+    // callback writes to the context (a route), which the snapshot cannot carry and which the model, model
+    // list and processors resolve on, as in a full rebuild.
+    await restore.phase('toolsets', () =>
+      restoreWorkerToolsets(mastra, requestContext, input.options?.toolsetToolNames),
+    );
     const model: MastraLanguageModel | undefined = await restore.phase('model', () =>
       (agent as any).getModel?.({ requestContext }),
     );
     if (!model) throw new Error(`Agent "${agentId}" resolved no model`);
-    // Rebuilt in full, as before completion existed, so the tools are built for this model.
+    // The full rebuild then builds the tools for this model.
     if (!toolsFitModel(entry.toolsBuild?.model, model)) {
       toolsBuiltForAnotherModel = true;
       return 'refused';

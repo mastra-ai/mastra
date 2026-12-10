@@ -6452,7 +6452,6 @@ export class Agent<
     outputWriter,
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
-    model: activeModel,
     getModel,
     getMemory,
     ...rest
@@ -6465,7 +6464,6 @@ export class Agent<
     outputWriter?: OutputWriter;
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
-    model?: MastraLanguageModel | MastraLegacyLanguageModel;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
     getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
@@ -6480,7 +6478,7 @@ export class Agent<
     const memory = await getMemory();
 
     const assignedToolEntries = Object.entries(assignedTools || {});
-    const model = activeModel ?? (assignedToolEntries.length > 0 ? await getModel() : undefined);
+    const model = assignedToolEntries.length > 0 ? await getModel() : undefined;
 
     const assignedCoreToolEntries = await Promise.all(
       assignedToolEntries.map(async ([k, tool]) => {
@@ -6627,7 +6625,6 @@ export class Agent<
     clientTools,
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
-    model: activeModel,
     getModel,
     getMemory,
     ...rest
@@ -6640,7 +6637,6 @@ export class Agent<
     clientTools?: ToolsInput;
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
-    model?: MastraLanguageModel | MastraLegacyLanguageModel;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
     getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
@@ -6652,7 +6648,7 @@ export class Agent<
     if (clientToolsForInput.length > 0) {
       this.logger.debug('Adding client tools', { agent: this.name, tools: Object.keys(clientTools || {}), runId });
       for (const [toolName, tool] of clientToolsForInput) {
-        const model = activeModel ?? (await getModel());
+        const model = await getModel();
         let toolToConvert: ToolToConvert;
         if (isWebSearchTool(tool)) {
           toolToConvert = resolveWebSearchProviderTool(model);
@@ -8509,7 +8505,6 @@ export class Agent<
           outputWriter,
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
-          model,
           getModel: getResolvedModel,
           getMemory: getAssemblyMemory,
         }),
@@ -8559,7 +8554,6 @@ export class Agent<
           clientTools: clientTools!,
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
-          model,
           getModel: getResolvedModel,
           getMemory: getAssemblyMemory,
         }),
