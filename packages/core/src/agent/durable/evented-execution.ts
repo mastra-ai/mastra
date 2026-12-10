@@ -7,7 +7,6 @@ import { RequestContext } from '../../request-context';
 import { matchesRunFence } from '../../storage/run-fencing';
 import { isWorkflowStepConflictError } from '../../storage/workflow-step-guard';
 import type { Agent } from '../agent';
-import { runHookError, runHookEventId } from '../run-hooks';
 import { AgentStreamEventTypes } from '../streams/constants';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import { DURABLE_STOP_WHEN_ERROR_ID, DurableStepIds } from './constants';
@@ -35,7 +34,7 @@ import { closeStoredSignalRun } from './stored-signal-drain';
 import { emitErrorEvent } from './stream-adapter';
 import { threadPartsOfEvent } from './stream-parts';
 import type { DurableAgenticWorkflowInput } from './types';
-import { fireDurableRunHooks } from './utils/fire-run-hooks';
+import { fireDurableErrorHooks } from './utils/fire-run-hooks';
 
 type Participant = { fence: Promise<ExecutionFence | undefined>; stop: (interrupt?: boolean) => Promise<void> };
 const PARTICIPANTS = createRunScopeKey<Map<string, Participant>>('durable-evented-execution-participants');
@@ -451,20 +450,18 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
     const input = event.data?.stepResults?.input as Partial<DurableAgenticWorkflowInput> | undefined;
     const agentId = claim.agentId ?? input?.agentId;
     if (agentId) {
-      await fireDurableRunHooks(
-        'onError',
+      await fireDurableErrorHooks(
         {
-          eventId: runHookEventId(event.runId, 'error'),
           mastra,
           agentId,
           runId: event.runId,
           threadId: claim.threadId ?? input?.state?.threadId,
           resourceId: claim.resourceId ?? input?.state?.resourceId,
           requestContext: context,
-          error: runHookError(error),
-          totalUsage: getRunRegistryEntry(event.runId, mastra)?.completedStepsUsage ?? {},
         },
         { agentVersionId: input?.agentVersionId, logger: mastra.getLogger?.() },
+        error,
+        getRunRegistryEntry(event.runId, mastra)?.completedStepsUsage,
       );
     }
     await emitErrorEvent(mastra.pubsub, event.runId, error, claim.generation, delivery);

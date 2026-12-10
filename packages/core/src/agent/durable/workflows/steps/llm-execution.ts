@@ -87,7 +87,7 @@ import type { ExecuteFunctionParams } from '../../../../workflows/step';
 import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
-import { addRunHookUsage, runHookError, runHookEventId, runHookUsage } from '../../../run-hooks';
+import { addRunHookUsage, runHookUsage } from '../../../run-hooks';
 import { startRunStep } from '../../../run-lease-fence';
 import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
 import { createSignal } from '../../../signals';
@@ -122,7 +122,7 @@ import type {
   SerializableDurableState,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import { fireDurableRunHooks } from '../../utils/fire-run-hooks';
+import { fireDurableErrorHooks } from '../../utils/fire-run-hooks';
 import {
   resolveRuntimeDependencies,
   resolveModelFromListEntry,
@@ -691,10 +691,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         // The run ends here, before its FINISH reports the failure to the caller. The failed attempt's own
         // usage is added to the run's usage so far.
         const failedUsage = runHookUsage(attemptUsage ?? failedAttemptUsage);
-        await fireDurableRunHooks(
-          'onError',
+        await fireDurableErrorHooks(
           {
-            eventId: runHookEventId(runId, 'error'),
             mastra: mastra as Mastra | undefined,
             agentId,
             runId,
@@ -706,13 +704,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               liveRequestContext,
               scopeGrant,
             ),
-            error: runHookError(reportedError),
-            // A failed attempt that reported no usage adds nothing; it must not leave earlier totals unknown.
-            totalUsage: Object.keys(failedUsage).length
-              ? addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), failedUsage)
-              : runHookUsage(typedInput.accumulatedUsage),
           },
           { agentVersionId: typedInput.agentVersionId, logger },
+          reportedError,
+          // A failed attempt that reported no usage adds nothing; it must not leave earlier totals unknown.
+          Object.keys(failedUsage).length
+            ? addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), failedUsage)
+            : typedInput.accumulatedUsage,
         );
 
         return {
