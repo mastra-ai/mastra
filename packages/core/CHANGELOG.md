@@ -1,5 +1,189 @@
 # @mastra/core
 
+## 1.89.0
+
+### Minor Changes
+
+- Added `MastraGateway.fetchCredits()`, which reads whether a Mastra Gateway key can still run models. It returns `{ outOfCredits, remainingUsd, byok, topUpUrl }`, where `topUpUrl` is the add-credits page for the key's organization, or `undefined` when the key can't be checked. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+  ```ts
+  const credits = await new MastraGateway({ apiKey }).fetchCredits();
+  if (credits?.outOfCredits) console.log(`Add Mastra Gateway credits: ${credits.topUpUrl}`);
+  ```
+
+- Fixed a run answering with two models after the session's model was switched while the run was in progress. With several servers running an `AgentController` agent on the evented engine, the server that started the run kept its model, while a server that ran a later step, or resumed the run after a tool approval, used the newly selected one. ([#32814](https://github.com/mastra-ai/mastra/pull/32814))
+
+  A model switch now applies from the next run. `session.model.switch()` works as before, and `requestContext.get('controller').session.modelId` is the model selected when the run started, for the whole run and on every server.
+
+  Added `runPins` to the controller request context for values a host resolves once per run, such as a fallback route. A server that runs a later step of the run, or resumes it, reads back what was set while the run was prepared. Values must be JSON-serializable.
+
+  ```ts
+  const agent = new Agent({
+    // ...
+    model: ({ requestContext }) => {
+      const controller = requestContext.get('controller');
+      // `get` returns `unknown`: narrow it to what this function stored.
+      let route = controller.runPins?.get('route') as string[] | undefined;
+      if (!route) {
+        route = resolveRoute(controller.session.modelId);
+        controller.runPins?.set('route', route);
+      }
+      return modelFor(route);
+    },
+  });
+  ```
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef))
+
+- Factory sandbox build reads now take an optional `logsOffset`, like E2B's `getBuildStatus`. `builds.get(ctx, settings, buildId, { logsOffset })` returns one page of the build's log from that line on, like E2B (read the next page at `logsOffset + logs.length`); without it, providers read only the status and error, so polling a build stays cheap. A failed build can also report `failedStep`, the build step that failed. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+- A message sent to a thread right after an evented agent run answered is no longer lost. When a chat subscribed to the thread again before the server that ran the run had announced its end, the replayed history made the finished run look active again, so the next message was handed to that run, reported as accepted, and never answered. A run that already ended in this process is now still shown to new subscribers but no longer takes new messages, so the message starts its own run. ([#32798](https://github.com/mastra-ai/mastra/pull/32798))
+
+- Fixed cost estimates for OpenAI calls that run in the `flex` or `fast` (formerly `priority`) service tier. These calls were recorded at the standard price, but OpenAI charges about half for `flex` and more for `fast`. When every call in a generation runs in the same tier, the generation now gets that tier's price from models.dev, cache reads included. Cost metadata shows the tier as `serviceTier`. ([#32834](https://github.com/mastra-ai/mastra/pull/32834))
+
+- Fixed `submit_plan` failing with "this session has no workspace root" in Factory sessions on remote sandboxes. A dynamic workspace that records the session's root after the session is created (for example, a remote sandbox that only learns its checkout directory on its first file operation) now writes to the live session state instead of a discarded pre-session copy, so later turns such as planning after triage see the root. ([#32892](https://github.com/mastra-ai/mastra/pull/32892))
+
+- Fixed `getWebRequest()` and `getRequestHeader()` from `@mastra/core/server` rejecting the `request` passed to `SimpleAuth`'s `authorizeUser` callback under strict TypeScript (TS2345). Both helpers and the `MastraAuthRequest` and `HonoRequestLike` types are now the same ones `@mastra/core/auth` exports, so `getRequestHeader()` also reads plain-object (Express-style) headers. See [#32512](https://github.com/mastra-ai/mastra/issues/32512). ([#32850](https://github.com/mastra-ai/mastra/pull/32850))
+
+  `HonoRequestLike` now matches the request Mastra actually passes to auth callbacks: `header()` is optional and `headers` may be a plain object. If you read headers off this type directly, use `getRequestHeader()` instead:
+
+  ```ts
+  // Before
+  const cookie = request.header('Cookie');
+
+  // After
+  import { getRequestHeader } from '@mastra/core/server';
+  const cookie = getRequestHeader(request, 'Cookie');
+  ```
+
+  `getRequestHeader()` returns `null` (not `undefined`) for a missing header, so update checks like `cookie !== undefined` to `cookie != null`.
+
+- Fixed the order of messages queued through different servers while an evented agent run is busy. When two servers each held a message queued for the same thread, the next turn could read them, and save them to the thread, in reverse order. They now reach the model and the thread history in the order they were sent, as long as the servers' clocks agree on that order. ([#32810](https://github.com/mastra-ai/mastra/pull/32810))
+
+- Fixed channel runs (for example Slack) that lost their answer or posted the same reply several times. ([#32869](https://github.com/mastra-ai/mastra/pull/32869))
+
+  `reply_in_thread` now takes an optional `final` flag. The model sets it on the message that ends its turn: the answer, the outcome, or a question it needs answered. Once a final reply posts, the run ends and the model is not called again, on every execution engine. Before, a model that had posted its answer could keep calling the tool and post the same greeting three to six times, or add a "Posted to the thread." note.
+
+  A reply without `final` is a note, such as "Posting a short explanation…". If the run then ends with its answer as plain text, that text is now posted to the thread. Before, any reply counted as the answer, so the explanation was dropped. Closing text that repeats a reply already in the thread is still not posted twice.
+
+  A run that did not start in the thread, such as a web prompt on a linked thread, keeps going after a final reply so it can still answer where it came from.
+
+- Agents now reject an OpenAI-style `{ messages: [...] }` object with a clear error. Previously `agent.generate({ messages })` failed deep inside the run with `Message with role "undefined"`. The error now names the wrapper and shows the accepted input: pass a string, a message, or an array of messages as the first argument, and options as the second. ([#32860](https://github.com/mastra-ai/mastra/pull/32860))
+
+  ```ts
+  // Before: failed with role "undefined"
+  await agent.generate({ messages: [{ role: 'user', content: 'Hello' }] });
+
+  // Pass the messages directly
+  await agent.generate([{ role: 'user', content: 'Hello' }]);
+  ```
+
+  The check covers `generate()`, `stream()`, `streamUntilIdle()`, `network()`, `generateLegacy()` and `streamLegacy()`.
+
+- Fixed Auto-approve turning back on after a session is rebuilt. A session's Auto-approve (`yolo`) and smart editing choices now survive a restart, idle unload, or another worker picking the session up, and carry over to new threads and thread switches. Each change is saved on the session's active thread, tagged with the session ID, and a rebuilt session restores the newest values it saved, whichever thread it resumes on. A new session keeps the defaults, even when it resumes a thread another session used, sessions that share a thread each keep their own saved values, and controllers that share storage keep separate values even for the same session ID. If saved values can't be read during a rebuild, the session waits to restore them rather than saving defaults over them. Agent runs ignore `permissionRules` and saved session settings passed in `memory.thread.metadata`, so a run cannot turn Auto-approve back on for a session. ([#32803](https://github.com/mastra-ai/mastra/pull/32803))
+
+  Settings changed before this update were never saved, so a session that already had Auto-approve off comes back with it on after its next rebuild. Turn it off again once after upgrading and it stays off from then on.
+
+- Fixed durable and evented agents showing a tool suspension or approval request before the run was saved as suspended. Approving or answering it straight away — for example from another server — could be rejected, and if the process died in that window the run could not be resumed. Live streams, `closeOnSuspend` streams, `observe()`, and thread subscribers now see a suspension only once the run can be resumed; if saving fails, they get an error instead of the prompt. Stopping an evented run while its suspension is being saved now cancels it once saved. ([#32807](https://github.com/mastra-ai/mastra/pull/32807))
+
+- Fixed TS2411 errors when importing from `@mastra/core` in strict TypeScript projects without `skipLibCheck`. Google provider options types now come from `@ai-sdk/google` v4, whose declarations pass strict type checking. Fixes #32513. ([#32855](https://github.com/mastra-ai/mastra/pull/32855))
+
+- Fixed cost estimates for Anthropic fast mode. A model call that ran with `speed: "fast"` was recorded at the standard price, below what Anthropic charges for fast mode. When every call in a generation runs fast, the generation now gets the fast-mode price, cache reads and cache writes included. ([#32787](https://github.com/mastra-ai/mastra/pull/32787))
+
+## 1.89.0-alpha.0
+
+### Minor Changes
+
+- Added `MastraGateway.fetchCredits()`, which reads whether a Mastra Gateway key can still run models. It returns `{ outOfCredits, remainingUsd, byok, topUpUrl }`, where `topUpUrl` is the add-credits page for the key's organization, or `undefined` when the key can't be checked. ([#32688](https://github.com/mastra-ai/mastra/pull/32688))
+
+  ```ts
+  const credits = await new MastraGateway({ apiKey }).fetchCredits();
+  if (credits?.outOfCredits) console.log(`Add Mastra Gateway credits: ${credits.topUpUrl}`);
+  ```
+
+- Fixed a run answering with two models after the session's model was switched while the run was in progress. With several servers running an `AgentController` agent on the evented engine, the server that started the run kept its model, while a server that ran a later step, or resumed the run after a tool approval, used the newly selected one. ([#32814](https://github.com/mastra-ai/mastra/pull/32814))
+
+  A model switch now applies from the next run. `session.model.switch()` works as before, and `requestContext.get('controller').session.modelId` is the model selected when the run started, for the whole run and on every server.
+
+  Added `runPins` to the controller request context for values a host resolves once per run, such as a fallback route. A server that runs a later step of the run, or resumes it, reads back what was set while the run was prepared. Values must be JSON-serializable.
+
+  ```ts
+  const agent = new Agent({
+    // ...
+    model: ({ requestContext }) => {
+      const controller = requestContext.get('controller');
+      // `get` returns `unknown`: narrow it to what this function stored.
+      let route = controller.runPins?.get('route') as string[] | undefined;
+      if (!route) {
+        route = resolveRoute(controller.session.modelId);
+        controller.runPins?.set('route', route);
+      }
+      return modelFor(route);
+    },
+  });
+  ```
+
+### Patch Changes
+
+- Update provider registry and model documentation with latest models and providers ([`5b66c54`](https://github.com/mastra-ai/mastra/commit/5b66c5477d8d7a5a3cca279fbc74f02fef26a9ef))
+
+- Factory sandbox build reads now take an optional `logsOffset`, like E2B's `getBuildStatus`. `builds.get(ctx, settings, buildId, { logsOffset })` returns one page of the build's log from that line on, like E2B (read the next page at `logsOffset + logs.length`); without it, providers read only the status and error, so polling a build stays cheap. A failed build can also report `failedStep`, the build step that failed. ([#32033](https://github.com/mastra-ai/mastra/pull/32033))
+
+- A message sent to a thread right after an evented agent run answered is no longer lost. When a chat subscribed to the thread again before the server that ran the run had announced its end, the replayed history made the finished run look active again, so the next message was handed to that run, reported as accepted, and never answered. A run that already ended in this process is now still shown to new subscribers but no longer takes new messages, so the message starts its own run. ([#32798](https://github.com/mastra-ai/mastra/pull/32798))
+
+- Fixed cost estimates for OpenAI calls that run in the `flex` or `fast` (formerly `priority`) service tier. These calls were recorded at the standard price, but OpenAI charges about half for `flex` and more for `fast`. When every call in a generation runs in the same tier, the generation now gets that tier's price from models.dev, cache reads included. Cost metadata shows the tier as `serviceTier`. ([#32834](https://github.com/mastra-ai/mastra/pull/32834))
+
+- Fixed `submit_plan` failing with "this session has no workspace root" in Factory sessions on remote sandboxes. A dynamic workspace that records the session's root after the session is created (for example, a remote sandbox that only learns its checkout directory on its first file operation) now writes to the live session state instead of a discarded pre-session copy, so later turns such as planning after triage see the root. ([#32892](https://github.com/mastra-ai/mastra/pull/32892))
+
+- Fixed `getWebRequest()` and `getRequestHeader()` from `@mastra/core/server` rejecting the `request` passed to `SimpleAuth`'s `authorizeUser` callback under strict TypeScript (TS2345). Both helpers and the `MastraAuthRequest` and `HonoRequestLike` types are now the same ones `@mastra/core/auth` exports, so `getRequestHeader()` also reads plain-object (Express-style) headers. See [#32512](https://github.com/mastra-ai/mastra/issues/32512). ([#32850](https://github.com/mastra-ai/mastra/pull/32850))
+
+  `HonoRequestLike` now matches the request Mastra actually passes to auth callbacks: `header()` is optional and `headers` may be a plain object. If you read headers off this type directly, use `getRequestHeader()` instead:
+
+  ```ts
+  // Before
+  const cookie = request.header('Cookie');
+
+  // After
+  import { getRequestHeader } from '@mastra/core/server';
+  const cookie = getRequestHeader(request, 'Cookie');
+  ```
+
+  `getRequestHeader()` returns `null` (not `undefined`) for a missing header, so update checks like `cookie !== undefined` to `cookie != null`.
+
+- Fixed the order of messages queued through different servers while an evented agent run is busy. When two servers each held a message queued for the same thread, the next turn could read them, and save them to the thread, in reverse order. They now reach the model and the thread history in the order they were sent, as long as the servers' clocks agree on that order. ([#32810](https://github.com/mastra-ai/mastra/pull/32810))
+
+- Fixed channel runs (for example Slack) that lost their answer or posted the same reply several times. ([#32869](https://github.com/mastra-ai/mastra/pull/32869))
+
+  `reply_in_thread` now takes an optional `final` flag. The model sets it on the message that ends its turn: the answer, the outcome, or a question it needs answered. Once a final reply posts, the run ends and the model is not called again, on every execution engine. Before, a model that had posted its answer could keep calling the tool and post the same greeting three to six times, or add a "Posted to the thread." note.
+
+  A reply without `final` is a note, such as "Posting a short explanation…". If the run then ends with its answer as plain text, that text is now posted to the thread. Before, any reply counted as the answer, so the explanation was dropped. Closing text that repeats a reply already in the thread is still not posted twice.
+
+  A run that did not start in the thread, such as a web prompt on a linked thread, keeps going after a final reply so it can still answer where it came from.
+
+- Agents now reject an OpenAI-style `{ messages: [...] }` object with a clear error. Previously `agent.generate({ messages })` failed deep inside the run with `Message with role "undefined"`. The error now names the wrapper and shows the accepted input: pass a string, a message, or an array of messages as the first argument, and options as the second. ([#32860](https://github.com/mastra-ai/mastra/pull/32860))
+
+  ```ts
+  // Before: failed with role "undefined"
+  await agent.generate({ messages: [{ role: 'user', content: 'Hello' }] });
+
+  // Pass the messages directly
+  await agent.generate([{ role: 'user', content: 'Hello' }]);
+  ```
+
+  The check covers `generate()`, `stream()`, `streamUntilIdle()`, `network()`, `generateLegacy()` and `streamLegacy()`.
+
+- Fixed Auto-approve turning back on after a session is rebuilt. A session's Auto-approve (`yolo`) and smart editing choices now survive a restart, idle unload, or another worker picking the session up, and carry over to new threads and thread switches. Each change is saved on the session's active thread, tagged with the session ID, and a rebuilt session restores the newest values it saved, whichever thread it resumes on. A new session keeps the defaults, even when it resumes a thread another session used, sessions that share a thread each keep their own saved values, and controllers that share storage keep separate values even for the same session ID. If saved values can't be read during a rebuild, the session waits to restore them rather than saving defaults over them. Agent runs ignore `permissionRules` and saved session settings passed in `memory.thread.metadata`, so a run cannot turn Auto-approve back on for a session. ([#32803](https://github.com/mastra-ai/mastra/pull/32803))
+
+  Settings changed before this update were never saved, so a session that already had Auto-approve off comes back with it on after its next rebuild. Turn it off again once after upgrading and it stays off from then on.
+
+- Fixed durable and evented agents showing a tool suspension or approval request before the run was saved as suspended. Approving or answering it straight away — for example from another server — could be rejected, and if the process died in that window the run could not be resumed. Live streams, `closeOnSuspend` streams, `observe()`, and thread subscribers now see a suspension only once the run can be resumed; if saving fails, they get an error instead of the prompt. Stopping an evented run while its suspension is being saved now cancels it once saved. ([#32807](https://github.com/mastra-ai/mastra/pull/32807))
+
+- Fixed TS2411 errors when importing from `@mastra/core` in strict TypeScript projects without `skipLibCheck`. Google provider options types now come from `@ai-sdk/google` v4, whose declarations pass strict type checking. Fixes #32513. ([#32855](https://github.com/mastra-ai/mastra/pull/32855))
+
+- Fixed cost estimates for Anthropic fast mode. A model call that ran with `speed: "fast"` was recorded at the standard price, below what Anthropic charges for fast mode. When every call in a generation runs fast, the generation now gets the fast-mode price, cache reads and cache writes included. ([#32787](https://github.com/mastra-ai/mastra/pull/32787))
+
 ## 1.88.0
 
 ### Minor Changes

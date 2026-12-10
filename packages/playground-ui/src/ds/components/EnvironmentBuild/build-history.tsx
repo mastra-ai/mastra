@@ -120,7 +120,7 @@ function carriedDetail(build: EnvironmentBuild): ReactNode {
     <EnvironmentBuildLog
       build={build}
       lines={build.logs ?? []}
-      live={false}
+      live={isEnvironmentBuildActive(build)}
       caughtUp
       error={undefined}
       onLoadMore={() => {}}

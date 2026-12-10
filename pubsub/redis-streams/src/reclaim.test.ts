@@ -209,6 +209,42 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     expect(deliveriesB).toBe(0);
   });
 
+  it('reports a lost delivery from extend once a sibling reclaimed it', async () => {
+    const psA = createPubSub();
+    const psB = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `extend-lost-${randomUUID()}`;
+
+    let extendA: (() => Promise<boolean | void>) | undefined;
+    await psA.subscribe(topic, (_event, _ack, _nack, extend) => void (extendA = extend), { group });
+    await psA.publish(topic, makeEvent({ type: 'long' }));
+    await waitFor(() => extendA !== undefined, 5000);
+    expect(await extendA!()).toBe(true);
+
+    // A stops renewing, as a paused process would; B reclaims the idle entry.
+    let deliveriesB = 0;
+    await psB.subscribe(topic, () => void deliveriesB++, { group });
+    await waitFor(() => deliveriesB === 1, 5000);
+
+    expect(await extendA!()).toBe(false);
+  });
+
+  it('does not report a lost delivery when a renew races its own ack', async () => {
+    const ps = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `extend-ack-${randomUUID()}`;
+
+    let settle: { ack: () => Promise<void>; extend: () => Promise<boolean | void> } | undefined;
+    await ps.subscribe(topic, (_event, ack, _nack, extend) => void (settle = { ack: ack!, extend: extend! }), {
+      group,
+    });
+    await ps.publish(topic, makeEvent({ type: 'long' }));
+    await waitFor(() => settle !== undefined, 5000);
+
+    const [, renewed] = await Promise.all([settle!.ack(), settle!.extend()]);
+    expect(renewed).not.toBe(false);
+  });
+
   it('nacks a hung handler on its behalf after inFlightTimeoutMs, honoring the attempt cap', async () => {
     // Single consumer, handler never settles. With inFlightTimeoutMs set the
     // reclaim loop must nack the entry itself: republish with deliveryAttempt

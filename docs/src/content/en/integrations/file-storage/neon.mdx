@@ -19,7 +19,7 @@ You'll need:
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/s3 @neon/config
+npm install @mastra/s3@latest @neon/config
 ```
 
 ## Create a bucket
@@ -68,14 +68,13 @@ A credential works on the branch it was issued for and on that branch's children
 
 ## Usage
 
-Pass the variables to `S3Filesystem` and assign the workspace to an agent:
+Pass the variables to `S3Filesystem`. Create the workspace in its own file so agents and scripts can share it:
 
-```typescript title="src/mastra/agents/file-agent.ts"
-import { Agent } from '@mastra/core/agent'
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { S3Filesystem } from '@mastra/s3'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new S3Filesystem({
     bucket: 'agent-files',
     region: process.env.AWS_REGION!,
@@ -84,13 +83,31 @@ const workspace = new Workspace({
     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
   }),
 })
+```
+
+Assign the workspace to an agent:
+
+```typescript title="src/mastra/agents/file-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
 
 export const fileAgent = new Agent({
   id: 'file-agent',
-  name: 'file-agent',
+  name: 'File Agent',
   instructions: 'You manage files in the workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { fileAgent } from './agents/file-agent'
+
+export const mastra = new Mastra({
+  agents: { fileAgent },
 })
 ```
 
@@ -112,6 +129,29 @@ const filesystem = new S3Filesystem({
 ```
 
 The prefix limits which keys the filesystem addresses. It isn't an authorization boundary.
+
+## Verify the setup
+
+Run a short script that writes a file through the workspace, reads it back, and deletes it:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+await filesystem.writeFile('/mastra-verify.txt', 'Filesystem works')
+console.log(await filesystem.readFile('/mastra-verify.txt', { encoding: 'utf-8' }))
+await filesystem.deleteFile('/mastra-verify.txt')
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works`. If the credentials are in `.env.local`, pass `--env-file=.env.local` instead. If it throws, check that `endpoint` is set and that the credential belongs to this branch or its parent.
 
 ## Branches
 
@@ -146,7 +186,7 @@ const blobStore = new S3BlobStore({
 If you use [`FilesSDKFilesystem`](/integrations/file-storage/vercel-files), the `neon` adapter reads the same `AWS_*` variables. Install it with the AWS SDK packages it loads:
 
 ```bash npm2yarn
-npm install @mastra/files-sdk files-sdk @aws-sdk/client-s3 @aws-sdk/s3-presigned-post @aws-sdk/s3-request-presigner
+npm install @mastra/files-sdk@latest files-sdk @aws-sdk/client-s3 @aws-sdk/s3-presigned-post @aws-sdk/s3-request-presigner
 ```
 
 ```typescript

@@ -10,7 +10,7 @@ import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { InlineSkillSource } from '@mastra/core/skills';
 import type { InlineSkill } from '@mastra/core/skills';
-import { LocalSkillSource, Workspace } from '@mastra/core/workspace';
+import { LocalSkillSource, WORKSPACE_TOOLS, Workspace } from '@mastra/core/workspace';
 import type {
   FactorySandbox,
   SandboxStartHook,
@@ -100,7 +100,11 @@ const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled:
 
 /** The Factory UI renders plans only from `.artifacts/`, so every session writes them there. */
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
-const FACTORY_WORKSPACE_TOOLS = createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR);
+const FACTORY_WORKSPACE_TOOLS = {
+  ...createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR),
+  // Sessions get their own `restart_sandbox`, whose recreate also clears the session's stored sandbox records.
+  [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { enabled: false },
+};
 const bundleDirectory = dirname(fileURLToPath(import.meta.url));
 const bundledFactorySkillsPath = join(bundleDirectory, 'factory-skills');
 export const BUNDLED_FACTORY_SKILLS_PATH =

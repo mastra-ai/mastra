@@ -1,10 +1,12 @@
 import {
+  CREATE_CHANGE_REQUEST_TOOL,
   isPullRequestCard,
   legacyGithubWorkItemBranch,
   mergeRequestNumberFromBranch,
   workItemBranch,
   workItemBranchSource,
 } from '@internal/factory-contract';
+import type { FactoryPhaseTool } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
@@ -304,14 +306,14 @@ export async function createSourceControlTools({
   /** The session's card, when it is bound to one. */
   workItem?: {
     /**
-     * Self-review gate for opening a change request in `target`. `undefined` means
-     * it is not gated (no Work item, another repository than the card's, or its
-     * change request predates Self-review); `null` means Self-review has not
-     * approved; a SHA is the approved head.
+     * Why the card's phase refuses `tool` for `target`; `undefined` when the call may go ahead
+     * (the phase grants it, another repository than the card's, or its change request is already open).
      */
-    selfReviewApprovedHead(target: ChangeTarget): Promise<string | null | undefined>;
+    phaseToolRefusal(tool: FactoryPhaseTool, target: ChangeTarget): Promise<string | undefined>;
     /** Records `target` as the card's repository when the card names none. */
     recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
+    /** Records this run's context as the author of the card's change request, when `target` is the card's repository. */
+    recordChangeRequestAuthor(target: ChangeTarget): Promise<void>;
     /**
      * The connection a brokered review must be authored with, resolved for the
      * session at call time. Only GitHub consults it: a verdict posted in an
@@ -520,6 +522,7 @@ export async function createSourceControlTools({
         });
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, { branch });
         await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+        await workItem?.recordChangeRequestAuthor(changeTarget(target));
         await emitAgentAudit(audit, requestContext, {
           action: 'factory.agent.push',
           targets: [{ type: 'repository', id: target.repository.slug }],
@@ -560,15 +563,18 @@ export async function createSourceControlTools({
         title: z.string().trim().min(1),
         body: z.string().optional(),
         draft: z.boolean().optional(),
+        headSha: z
+          .string()
+          .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
+          .optional()
+          .describe(
+            'The full commit the change request must open at, such as the one you reviewed. If the pushed branch is elsewhere, the change request is closed and the call fails.',
+          ),
       }),
       execute: async (input, execution) => {
         const target = await targetFor(input);
-        const approvedHead = await workItem?.selfReviewApprovedHead(changeTarget(target));
-        if (approvedHead === null) {
-          throw new Error(
-            'Self-review has not approved this branch. Move the work item to Self-review; the change request opens after it approves.',
-          );
-        }
+        const refusal = await workItem?.phaseToolRefusal(CREATE_CHANGE_REQUEST_TOOL, changeTarget(target));
+        if (refusal) throw new Error(refusal);
         const baseBranch = target.ownRepository
           ? target.session.baseBranch
           : (target.projectRepository.branch ?? target.repository.defaultBranch);
@@ -582,13 +588,14 @@ export async function createSourceControlTools({
           headBranch: target.session.branch,
           ...(input.draft !== undefined ? { draft: input.draft } : {}),
         });
-        if (approvedHead !== undefined && created.headSha.toLowerCase() !== approvedHead.toLowerCase()) {
+        // Another push can land between the review and the open; never leave a request open at a commit nobody reviewed.
+        if (input.headSha && created.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
           await target.provider.versionControl.closePullRequest({
             ...(await reference(target)),
             pullRequestId: created.id,
           });
           throw new Error(
-            `Self-review approved ${approvedHead}, but the pushed branch is at ${created.headSha}; the change request was closed. Push the approved head, or move the work item back to Self-review to review the new commits.`,
+            `The change request was to open at ${input.headSha.toLowerCase()}, but the pushed branch is at ${created.headSha}; it was closed. Push the reviewed commit, or review the new one.`,
           );
         }
         await target.provider.storage.sessionRepositories.upsert({
@@ -603,7 +610,16 @@ export async function createSourceControlTools({
         updateSessionEnvironmentRepository(target.session.sessionId, target.repository.slug, {
           changeRequestUrl: created.url,
         });
-        await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+        // The change request exists now: a failed card write must not report it as not opened.
+        try {
+          await workItem?.recordRepository(target.provider.storage, changeTarget(target));
+          await workItem?.recordChangeRequestAuthor(changeTarget(target));
+        } catch (error) {
+          console.warn('[Factory] Opened a change request but could not record it on the card', {
+            url: created.url,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         await emitAgentAudit(audit, requestContext, {
           action: 'factory.agent.pr_opened',
           targets: [

@@ -1,3 +1,4 @@
+import { createDeliveryOwnership, runInDelivery } from '../../events/delivery-ownership';
 import type { Event } from '../../events/types';
 import type { Mastra } from '../../mastra';
 import { WorkflowEventProcessor } from '../../workflows/evented/workflow-event-processor';
@@ -211,7 +212,7 @@ export class OrchestrationWorker extends MastraWorker {
     event: Event,
     ack?: () => Promise<void>,
     nack?: () => Promise<void>,
-    extend?: () => Promise<void>,
+    extend?: () => Promise<boolean | void>,
   ): Promise<void> {
     const logger = this.deps?.logger;
     const fields = eventFields(event);
@@ -222,20 +223,23 @@ export class OrchestrationWorker extends MastraWorker {
     }
     // Keep the delivery's lease alive from receipt until it is acked or nacked, so
     // the broker does not hand a slow resolution or a long-running step to another
-    // consumer (#24589).
-    const heartbeat = extend
+    // consumer (#24589). Once it has anyway, work still running for this delivery
+    // sees the loss and stops publishing what the new consumer now publishes.
+    const ownership = extend ? createDeliveryOwnership(extend) : undefined;
+    const heartbeat = ownership
       ? setInterval(() => {
-          extend().catch(e => {
+          ownership.renew().catch(e => {
             logger?.error('OrchestrationWorker: error extending event lease', { error: e });
           });
         }, this.#config.leaseRenewIntervalMs ?? DEFAULT_LEASE_RENEW_INTERVAL_MS)
       : undefined;
     let resolved: ResolvedProcessor | undefined;
     try {
-      const outcome = await this.#runEvent(event, fields, r => (resolved = r));
+      const outcome = await runInDelivery(ownership, () => this.#runEvent(event, fields, r => (resolved = r)));
       await this.#settle(outcome, ack, nack);
     } finally {
       if (heartbeat) clearInterval(heartbeat);
+      ownership?.settle();
       try {
         await resolved?.release?.();
       } catch (e) {

@@ -9,31 +9,92 @@ packages:
 
 The Speechify voice implementation in Mastra provides text-to-speech capabilities using Speechify's API.
 
-## Usage example
+## Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-speechify@latest
+```
+
+## Usage
+
+### Configure the API key
+
+`SpeechifyVoice` reads `SPEECHIFY_API_KEY` when `speechModel.apiKey` isn't set. The constructor throws `SPEECHIFY_API_KEY is not set` when neither value is available.
+
+```bash title=".env"
+SPEECHIFY_API_KEY=your-speechify-api-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { SpeechifyVoice } from '@mastra/voice-speechify'
 
-// Initialize with default configuration (uses SPEECHIFY_API_KEY environment variable)
-const voice = new SpeechifyVoice()
-
-// Initialize with custom configuration
-const voice = new SpeechifyVoice({
-  speechModel: {
-    name: 'simba-3.5',
-    apiKey: 'your-api-key',
-  },
-  speaker: 'harper_32', // Default voice
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new SpeechifyVoice(),
 })
-
-// Convert text to speech
-const audioStream = await voice.speak('Hello, world!', {
-  speaker: 'imogen_32', // Override default voice
-})
-
-// Any voice speaks any of simba-3.5's 48 languages
-const portuguese = await voice.speak('Olá, mundo!', { language: 'pt-BR' })
 ```
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. Speechify returns MP3 by default and doesn't support speech-to-text, so pair it with another provider if the agent also needs to listen. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+## Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `SPEECHIFY_API_KEY`.
 
 ## Constructor parameters
 

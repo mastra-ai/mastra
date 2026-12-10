@@ -1,5 +1,4 @@
 import {
-  closeReason,
   eventMovesCard,
   isPullRequestCard,
   isPullRequestEvent,
@@ -317,9 +316,13 @@ export interface NotRoutedLookup {
 /** A pull or merge request's own card on a board with no pull request loop: Factory doesn't review it there. */
 export function unreviewedPullRequestCard(context: {
   item?: { readonly source: string };
-  flow?: { pullRequestReview?: string };
+  pullRequestLoop?: { pullRequestReview?: string };
 }): boolean {
-  return context.item !== undefined && isPullRequestCard(context.item) && context.flow?.pullRequestReview === undefined;
+  return (
+    context.item !== undefined &&
+    isPullRequestCard(context.item) &&
+    context.pullRequestLoop?.pullRequestReview === undefined
+  );
 }
 
 /**
@@ -335,21 +338,9 @@ export function routedOnly(
 }
 
 /**
- * A default close handler's answer: the board's `sourceClosed` move, which the project's intake
- * routes replace when a route on the card's board handles closes.
- */
-export function closedByRoutes<T extends Omit<FactoryTransitionDecision, 'type' | 'event'>>(
-  canceled: boolean,
-  move: T,
-): FactoryTransitionDecision {
-  return { type: 'transition', ...move, event: { type: 'work_item.closed', reason: closeReason(canceled) } };
-}
-
-/**
  * A default pull request handler's answer: the move it proposes, which the routes on the card's
  * board decide. A route to the same phase keeps the move as it is (its message, its re-entry).
- * On a pull request opened, pushed to, or with a review requested, no matching route means no
- * move; a merge or close keeps the move when no route takes the card.
+ * No matching route means no move.
  */
 export function pullRequestMoveByRoutes<T extends Omit<FactoryTransitionDecision, 'type' | 'event'>>(
   event: PullRequestEvent,

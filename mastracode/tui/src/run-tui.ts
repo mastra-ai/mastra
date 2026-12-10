@@ -35,6 +35,7 @@ import {
   replaceActiveBrowser,
 } from './browser-lifecycle.js';
 import { TUI_CO_AUTHOR } from './commit-attribution.js';
+import { formatCliUsage, isHelpRequest } from './help.js';
 import { initialMessageOptions, pipedInputConflict, takeInitialPrompt, takePackFlag } from './initial-prompt.js';
 import {
   createOneShotFatalErrorHandler,
@@ -627,6 +628,13 @@ async function main() {
   if (resumeThreadId && newThreadFlag.startNewThread) {
     process.stderr.write('mastracode resume cannot be combined with --new.\n');
     process.exitCode = 1;
+    return;
+  }
+
+  // The top-level help covers every mode, so it is checked before the headless
+  // branch, whose own usage text lists only the headless options.
+  if (!resumeThreadId && isHelpRequest(process.argv)) {
+    process.stdout.write(formatCliUsage());
     return;
   }
 
