@@ -63,7 +63,13 @@ describe('rebuildRunToolsFromMastra request context', () => {
       const firstCall = rebuild('segment-1');
       const secondCall = rebuild('segment-2');
       try {
-        await bothStarted.promise;
+        // Two segments build separately; if they were to share one build the second never starts.
+        await Promise.race([
+          bothStarted.promise,
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('the second build never started: the two segments shared one')), 1000),
+          ),
+        ]);
         if (registryState === 'authoritative') {
           globalRunRegistry.set(runId, { model: {}, tools: snapshot } as any);
         }
