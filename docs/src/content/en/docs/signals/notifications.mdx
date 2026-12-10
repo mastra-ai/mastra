@@ -230,6 +230,8 @@ The tool supports `list`, `read`, `search`, `markSeen`, `dismiss`, and `archive`
 
 Pages default to 20 records. Pass the returned `nextCursor` as `cursor` with the same order and filters to fetch the next page. Changing order requires starting without a cursor. `hasMore` indicates whether another page exists. In newest-first order, concurrent updates can move records ahead of a cursor, so restart without a cursor to check new activity.
 
+The oldest-first default applies to the inbox tool. Direct `listNotifications()` storage calls default to newest-first by `updatedAt`, then ID descending. Pass `order: 'oldest'` for creation-time ordering in storage calls.
+
 Use `read` with a notification `id` to deliver that record's full contents as a notification signal. This works after viewing its page, even though the record is now `seen`. Records with a recorded full delivery aren't delivered again. Dismissed, archived, and discarded records aren't expanded.
 
 ## Agent and client surfaces

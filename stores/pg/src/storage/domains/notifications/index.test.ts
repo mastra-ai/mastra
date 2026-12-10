@@ -146,9 +146,9 @@ describe('NotificationsPG', () => {
     await store.updateNotification({ threadId: 'thread-1', id: 'n2', status: 'delivered' });
 
     await expectIds({ threadId: 'thread-1', status: 'delivered' }, ['n2']);
-    await expectIds({ threadId: 'thread-1', priority: ['high', 'medium'] }, ['n1', 'n3']);
-    await expectIds({ threadId: 'thread-1', source: 'mastracode' }, ['n1', 'n3']);
-    await expectIds({ threadId: 'thread-1', resourceId: 'resource-1' }, ['n1', 'n3']);
+    await expectIds({ threadId: 'thread-1', priority: ['high', 'medium'] }, ['n3', 'n1']);
+    await expectIds({ threadId: 'thread-1', source: 'mastracode' }, ['n3', 'n1']);
+    await expectIds({ threadId: 'thread-1', resourceId: 'resource-1' }, ['n3', 'n1']);
     await expectIds({ threadId: 'thread-1', agentId: 'agent-2' }, ['n3']);
     await expectIds({ threadId: 'thread-1', search: 'stand' }, ['n3']);
     expect(await store.listNotifications({ threadId: 'thread-1', limit: 1 })).toHaveLength(1);

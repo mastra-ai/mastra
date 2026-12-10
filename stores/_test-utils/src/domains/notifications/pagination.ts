@@ -27,7 +27,7 @@ export function createNotificationPaginationTests(getStore: () => NotificationsS
         });
       }
       await store.updateNotification({ threadId, id: 'old', summary: 'matching updated' });
-      const expected = order === 'newest' ? ['old', 'b', 'a', 'Z', '-'] : ['old', '-', 'Z', 'a', 'b'];
+      const expected = order !== 'oldest' ? ['old', 'b', 'a', 'Z', '-'] : ['old', '-', 'Z', 'a', 'b'];
       let cursor: Parameters<NotificationsStorage['listNotifications']>[0]['cursor'];
       const ids: string[] = [];
       for (let page = 0; page < 4; page++) {
@@ -36,8 +36,8 @@ export function createNotificationPaginationTests(getStore: () => NotificationsS
         const last = records.at(-1);
         if (!last) break;
         cursor =
-          order === 'newest'
-            ? { order, updatedAt: last.updatedAt, id: last.id }
+          order !== 'oldest'
+            ? { order: 'newest', updatedAt: last.updatedAt, id: last.id }
             : { order: 'oldest', createdAt: last.createdAt, id: last.id };
         await store.updateNotificationsStatus({ threadId, ids: records.map(record => record.id), status: 'seen' });
       }
@@ -48,7 +48,7 @@ export function createNotificationPaginationTests(getStore: () => NotificationsS
   it.each([undefined, 'oldest', 'newest'] as const)('rejects incompatible cursor order for %s reads', async order => {
     const store = getStore();
     const cursor =
-      order === 'newest'
+      order !== 'oldest'
         ? { order: 'oldest' as const, createdAt: new Date('2026-01-01'), id: 'a' }
         : { order: 'newest' as const, updatedAt: new Date('2026-01-01'), id: 'a' };
     await expect(store.listNotifications({ threadId: 'order-pages', order, cursor })).rejects.toThrow(/order/i);

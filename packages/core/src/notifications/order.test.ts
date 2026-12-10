@@ -27,15 +27,16 @@ async function fixture() {
 }
 
 describe('notification page order', () => {
-  it('defaults to creation order even when the oldest record was updated', async () => {
+  it('defaults storage reads to newest update order with a limit', async () => {
     const { storage } = await fixture();
-    expect((await storage.listNotifications({ threadId: 'order' })).map(n => n.id)).toEqual([
-      'old',
-      '-',
-      'Z',
-      'a',
-      'b',
-    ]);
+    expect((await storage.listNotifications({ threadId: 'order', limit: 2 })).map(n => n.id)).toEqual(['old', 'b']);
+  });
+  it('defaults inbox tool reads to oldest creation order with a limit', async () => {
+    const { tool } = await fixture();
+    expect(await tool.execute!({ action: 'read', threadId: 'order', limit: 2 }, {})).toMatchObject({
+      notifications: [{ id: 'old' }, { id: '-' }],
+      nextCursor: { order: 'oldest', createdAt: '2026-01-01T00:00:00.000Z', id: '-' },
+    });
   });
   it('returns order-tagged newest cursors and preserves update order', async () => {
     const { tool } = await fixture();

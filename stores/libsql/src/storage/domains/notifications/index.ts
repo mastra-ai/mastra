@@ -261,7 +261,7 @@ export class NotificationsLibSQL extends NotificationsStorage {
   }
 
   async listNotifications(input: ListNotificationsInput): Promise<NotificationRecord[]> {
-    const order = input.order ?? 'oldest';
+    const order = input.order ?? 'newest';
     if (input.cursor && input.cursor.order !== order)
       throw new Error('Notification cursor order must match request order');
     const field = order === 'oldest' ? 'createdAt' : 'updatedAt';
