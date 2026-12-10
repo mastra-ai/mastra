@@ -348,6 +348,20 @@ Mastra Code can connect to external [MCP](https://mastra.ai/docs/connections/mcp
 
 Project config overrides global config by server name. Servers that Mastra Code reads from another coding agent are the lowest priority fallback.
 
+### Add an HTTP server from the command line
+
+Use `mastracode mcp add --transport http` to register a remote server without opening the interactive UI. For example, to add the Mastra Knowledge server:
+
+```sh
+mastracode mcp add --transport http mastra-knowledge 'https://platform.mastra.ai/v1/mcp?toolsets=knowledge'
+```
+
+The command creates or updates `~/.mastracode/mcp.json` without overwriting any existing server. If a project defines the same name, the project entry takes precedence.
+
+Adding a server doesn't start a connection. If the server requires OAuth, Mastra Code uses its normal authentication flow when you connect.
+
+For stdio servers, custom headers, or project-specific entries, edit the appropriate file using the [MCP config format](#mcp-config-format).
+
 ### Reuse servers from Claude Code and Codex
 
 Mastra Code can read the MCP servers you already configured globally in Claude Code and Codex CLI, so you don't have to copy them into `~/.mastracode/mcp.json`. Both sources are off by default. Turn them on in global `settings.json` with the `mcp` block:

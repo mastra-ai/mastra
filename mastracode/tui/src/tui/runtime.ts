@@ -22,11 +22,11 @@ export type TuiSession = Pick<
   | 'sendSignal'
   | 'respondToToolApproval'
   | 'respondToToolSuspension'
-  | 'abort'
   | 'getCurrentRunId'
   | 'getGrants'
   | 'revokeCategoryGrant'
 > & {
+  abort(): void | ReturnType<LocalSession['abort']>;
   readonly identity: Pick<LocalSession['identity'], 'getResourceId' | 'getDefaultResourceId' | 'getId' | 'getOwnerId'>;
   readonly thread: Pick<
     LocalSession['thread'],
