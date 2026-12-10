@@ -116,6 +116,25 @@ const datasets: LambdaMicrovmVolume = { fileSystemId: 'fs-0abc', mountPath: '/mn
 const creds = { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret', sessionToken: 'token' };
 
 describe('S3FilesVolumes', () => {
+  it('applies the volumes as they were checked, though the caller changes its list during the apply', async () => {
+    const vm = fakeVm();
+    const listed = { ...workspace };
+    const v = new S3FilesVolumes({
+      volumes: async () => [listed],
+      region: async () => 'us-east-1',
+      idleMs: 300_000,
+      logger: quiet,
+      reserved: () => ['/mnt/bucket'],
+    });
+    // The caller moves its volume onto a workspace mount's path once the apply has checked the list.
+    const run: typeof vm.run = (raw, o) => {
+      listed.mountPath = '/mnt/bucket';
+      return vm.run(raw, o);
+    };
+    await v.apply(run);
+    expect([...vm.mounted.keys()]).toEqual(['/mnt/workspace']);
+  });
+
   it('mounts each volume through the endpoint helper, with the credentials on stdin only', async () => {
     const vm = fakeVm();
     expect(await volumes([workspace, datasets], creds).apply(vm.run)).toEqual({ removed: [] });

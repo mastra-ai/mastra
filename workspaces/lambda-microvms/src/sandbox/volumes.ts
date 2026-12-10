@@ -163,7 +163,9 @@ export class S3FilesVolumes {
   }
 
   async #list(region: string, checkReserved = true): Promise<LambdaMicrovmVolume[]> {
-    const v = typeof this.opts.volumes === 'function' ? await this.opts.volumes() : this.opts.volumes;
+    const listed = typeof this.opts.volumes === 'function' ? await this.opts.volumes() : this.opts.volumes;
+    // A copy is checked and applied: a list the caller changes meanwhile can't swap in a path no check saw.
+    const v = listed.map(x => ({ ...x }));
     const paths = new Set<string>();
     for (const x of v) {
       if (!FSID.test(x.fileSystemId))
