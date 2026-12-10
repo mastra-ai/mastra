@@ -15,7 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-import { SANDBOX_TIMEOUT_SLACK_MS } from '@internal/workspace';
+import { SANDBOX_TIMEOUT_GRACE_MS } from '@internal/workspace';
 import type { CommandsApi } from '@internal/workspace';
 import {
   DirectoryNotFoundError,
@@ -454,7 +454,7 @@ describe('PlatformSandbox.filesystem', () => {
     });
     await sandbox.filesystem.copyFile('/a.txt', '/b.txt');
     expect(runs).toHaveLength(1);
-    expect(runs[0]!.timeoutMs).toBe(10 * 60_000 + SANDBOX_TIMEOUT_SLACK_MS);
+    expect(runs[0]!.timeoutMs).toBe(10 * 60_000 + SANDBOX_TIMEOUT_GRACE_MS);
     expect(runs[0]!.command).toMatch(/^sh -c .*cp "\$src" "\$dest"/s);
     expect(fetchMock.mock.calls.filter(isLeaseCall)).toHaveLength(1);
   });

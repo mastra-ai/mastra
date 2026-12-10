@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { SANDBOX_TIMEOUT_SLACK_MS } from '@internal/workspace';
+import { SANDBOX_TIMEOUT_GRACE_MS } from '@internal/workspace';
 
 import { supportsNetworking } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1221,7 +1221,7 @@ describe('PlatformSandbox', () => {
     await sandbox._start();
     await sandbox.executeCommand('sleep', ['1'], { timeout: 5_000 });
 
-    expect(calls[0]!.options).toHaveProperty('timeoutMs', 5_000 + SANDBOX_TIMEOUT_SLACK_MS);
+    expect(calls[0]!.options).toHaveProperty('timeoutMs', 5_000 + SANDBOX_TIMEOUT_GRACE_MS);
   });
 
   describe('exec lease', () => {
