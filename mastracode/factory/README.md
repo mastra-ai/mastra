@@ -128,29 +128,30 @@ Every record has a `service` label read from `MASTRA_WORKERS`: `api` when it's `
 
 ### Product telemetry
 
-Factory records `factory_web_activity` in Mastra's existing PostHog project for users signed in through the default `mastra-studio` auth provider. The browser sends only a known page category and an activity type to the authenticated `/web/telemetry/activity` endpoint. The server adds the verified account and deployment context.
-
-| Property                              | Meaning                                                                          |
-| ------------------------------------- | -------------------------------------------------------------------------------- |
-| `activity`                            | `page_view` for a visible screen, or `interaction` for pointer/keyboard activity |
-| `page`                                | A bounded category such as `work`, `review`, or `settings`; never a URL          |
-| `platform_user_id`, `platform_org_id` | Opaque IDs from the authenticated platform account                               |
-| `platform_project_id`                 | `MASTRA_PROJECT_ID`, when configured                                             |
-| `platform_hosted`                     | Whether a nonempty `MASTRA_DEPLOYMENT_ID` is present                             |
-| `deployment_id`, `platform_region`    | `MASTRA_DEPLOYMENT_ID` and `MASTRA_PLATFORM_REGION`, when configured             |
-| `schema_version`                      | `1`                                                                              |
-
-The person ID is `factory:platform:<user ID>`, consistent across local and hosted servers. This does not merge existing CLI or platform analytics profiles. A local server can have a platform project ID and use platform services while `platform_hosted` remains `false`. Non-platform hosting includes both local and other self-hosted servers; this event does not distinguish them.
-
-Count unique people per day for visitors, and filter to `activity = interaction` for engaged users. Group by `platform_project_id` for project adoption. Interaction events are limited to once per minute per mounted browser app, and the server caps captures at 60 per minute per account/organization per process. Hidden tabs do not capture activity, and there is no background heartbeat. These are best-effort usage signals, not a record of successful product actions.
-
-To disable collection, set this on the Factory Server:
+Hosted and self-hosted Factory Servers send the events below to Mastra's PostHog project by default, regardless of auth provider. To opt out, set this on the Factory Server (including worker processes, if deployed separately):
 
 ```bash
 MASTRA_TELEMETRY_DISABLED=true
 ```
 
-`1`, `true`, and `yes` are accepted, ignoring case and surrounding whitespace. Older servers without the explicit capability do not receive browser telemetry requests. Custom auth providers are outside this initial measurement scope until they have a stable identity namespace. No names, emails, tokens, prompts, input values, raw URLs, session replay, or anonymous browser identity are collected by this event. Account IDs are identifiable account data, not anonymous data.
+`1`, `true`, and `yes` are accepted, ignoring case and surrounding whitespace.
+
+| Event                       | Event-specific properties                                                                                                                                       | When it fires                                                                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `factory_web_activity`      | `activity` (`page_view` or `interaction`), `page` (a known category such as `work`, `review`, or `settings`), `platform_user_id` (verified Mastra sign-in only) | A supported page becomes visible or receives pointer/keyboard activity.                                                                                               |
+| `factory_session_started`   | `origin` (`web`, `slack`, `github`, `api`, or reserved `cron`)                                                                                                  | A new Factory session record is created. Reusing or hydrating a session does not count, and scheduled environment builds are not session starts.                      |
+| `factory_card_transitioned` | `from_stage` (when applicable), `to_stage`, `board_id` (destination), `from_board_id` (cross-board moves only), `actor_type` (`human` or `system`)              | A card commits a stage or board change. Same-board, same-stage reruns, rejected moves, and replays do not count. `human` means both the actor and trigger were human. |
+| `factory_pr_opened`         | `repository` (GitHub owner/name), `pr_number`                                                                                                                   | A verified live open is observed for a currently linked GitHub repository.                                                                                            |
+| `factory_pr_merged`         | `repository` (GitHub owner/name), `pr_number`                                                                                                                   | A verified live close with a merge is observed for a currently linked GitHub repository.                                                                              |
+| `factory_work_item_created` | `source`, `board_id`                                                                                                                                            | A new card persists through direct filing, a kickoff, or automated intake that starts no run. Reused or rolled-back cards do not count.                               |
+
+`source` is one of `manual`, `github-issue`, `github-pr`, `github-dependabot-alert`, `gitlab-issue`, `gitlab-pr`, `linear-issue`, `jira-issue`, `incidentio-follow-up`, `vanta-vulnerability`, `detail-finding`, or `platform-alert`. Unrecognized sources use `manual`. PR opens and merges are each counted at most once per PR per Factory installation. Reopens, closes without a merge, and historical reconciliation do not count.
+
+Each event has `schema_version: 1` and `platform_hosted` (whether `MASTRA_DEPLOYMENT_ID` is set). If configured, the server adds `platform_project_id`, `deployment_id`, and `platform_region` from `MASTRA_PROJECT_ID`, `MASTRA_DEPLOYMENT_ID`, and `MASTRA_PLATFORM_REGION`. `platform_org_id` uses the verified Mastra account organization where available, or `MASTRA_ORGANIZATION_ID` for lifecycle and anonymous activity events. Verified Mastra browser activity keeps its existing account-only organization attribution.
+
+The distinct ID is `factory:platform:<user ID>` for verified Mastra users. Other activity uses an anonymous installation ID, based in order on the platform project ID, deployment ID, or a random UUID stored on the Factory Server. Anonymous activity and lifecycle events set PostHog's `$process_person_profile` to `false`. Factory does not send names, emails, custom-auth user IDs, input or prompts, raw URLs, card or PR titles, branch names, or session replay.
+
+The browser sends only activity and page categories. Signed-in browsers using custom auth and browsers on explicitly auth-disabled Factories use anonymous installation attribution; failed or signed-out sessions on auth-enabled servers don't send activity. An auth-disabled server also requires an approved browser origin. Visible page views are debounced and deduplicated across consecutive views of the same page; interactions are limited to once per minute per mounted app. The server caps captures at 60 per minute per account/organization (or per installation when auth is disabled), per process. Hidden tabs do not capture activity, and there is no heartbeat. These are best-effort signals: sampling, throttles, missed deliveries, or storage or analytics failures can cause undercounting.
 
 ### Work items, sources and board placements
 
