@@ -1,5 +1,5 @@
-import { AGENT_RESUME_CLAIM_STALE_MS } from '../agent';
 import type { Agent } from '../agent';
+import { DurableStepIds } from '../agent/durable/constants';
 import type { SpanChunk } from '../agent/message-list/message-part-spans';
 import { isSpanChunk, MessagePartSpans } from '../agent/message-list/message-part-spans';
 import type {
@@ -13,11 +13,13 @@ import type { AgentThreadSubscription } from '../agent/types';
 import { getErrorFromUnknown, MastraError } from '../error';
 import { isLeaseProvider } from '../events/pubsub';
 import { reachesOtherProcesses } from '../events/reach';
+import { AGENTIC_LOOP_WORKFLOW_ID } from '../loop/loop-builder';
 import { describeNonSuccessFinishReason } from '../loop/shared/non-success-finish-reason';
 import { omEventFromChunk } from '../memory/om-events';
 import type { RequestContext } from '../request-context';
 import type { GoalEvaluationPayload, IsTaskCompletePayload } from '../stream/types';
 import { getTransformedToolPayload, hasTransformedToolPayload } from '../tools/payload-transform';
+import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import type { PendingSuspension, Session, SessionMachinery } from './session';
 import {
   ABORTED_BY_USER_REASON,
@@ -1052,19 +1054,16 @@ export class SessionRunEngine {
 
         const offer = async (): Promise<void> => {
           const approvalPromise = armApproval();
-          const watcher = heldElsewhere
-            ? this.#releaseWhenAnsweredElsewhere(agent, binding, toolCallId, stillBound, () => {
-                // The answer elsewhere failed before its run started: offer the call
-                // again, off the consumer loop, which has moved on.
-                offer().catch(error => this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) }));
-              })
-            : undefined;
-          try {
-            await settle(approvalPromise);
-          } finally {
-            // A watcher that released the gate keeps watching for the answer to roll back.
-            if (!watcher?.released()) watcher?.stop();
+          if (heldElsewhere) {
+            this.#releaseWhenAnsweredElsewhere(agent, binding, toolCallId, () => {
+              // The answer elsewhere failed before its run started: offer the call
+              // again, off the consumer loop, which has moved on. A session that
+              // moved to another thread offers it when it replays this one.
+              if (!stillBound()) return;
+              offer().catch(error => this.#session.emit({ type: 'error', error: getErrorFromUnknown(error) }));
+            });
           }
+          await settle(approvalPromise);
         };
 
         const settle = async (first: ReturnType<typeof armApproval>): Promise<void> => {
@@ -1679,52 +1678,74 @@ export class SessionRunEngine {
    * then, so it stops showing as waiting and the consumer loop goes on to read
    * the run's continuation.
    *
-   * A resume claims the run before it prepares, and rolls the claim back if
-   * preparing fails, which lists the call as awaiting approval again. So after
-   * releasing, keep watching for as long as a claim can stay unstarted, and
-   * call `onRestored` if the call comes back so it can be offered again.
+   * The gate outlives a thread switch, and a replay of the call skips a gate
+   * that is still armed, so this watches for as long as the gate is armed,
+   * whatever the session is bound to. It ends once the gate is answered or
+   * released here.
+   *
+   * A resume claims the run (`pending`) before it prepares, and rolls the claim
+   * back to `suspended` if preparing fails, which lists the call as awaiting
+   * approval again. So after releasing, keep watching while the run is claimed,
+   * and call `onRestored` if it comes back parked on this call. Any other status
+   * means the answer took: the run started, ended, or moved on.
    */
   #releaseWhenAnsweredElsewhere(
     agent: Agent,
-    binding: { threadId?: string; runId?: string; resourceId?: string; abortSignal?: AbortSignal },
+    binding: { threadId?: string; runId?: string; resourceId?: string },
     toolCallId: string,
-    stillBound: () => boolean,
     onRestored: () => void,
-  ): { stop: () => void; released: () => boolean } {
-    let stopped = false;
-    let releasedAt: number | undefined;
+  ): void {
     const gate = { toolCallId, threadId: binding.threadId, runId: binding.runId };
-    const watching = () => !stopped && !binding.abortSignal?.aborted && stillBound();
+    const runId = binding.runId;
+    const poll = () => new Promise(resolve => setTimeout(resolve, ANSWERED_ELSEWHERE_POLL_MS));
     void (async () => {
-      while (watching()) {
-        await new Promise(resolve => setTimeout(resolve, ANSWERED_ELSEWHERE_POLL_MS));
-        if (!watching()) return;
-        if (releasedAt === undefined) {
-          if (!this.#session.approval.isArmed(gate)) continue;
-          // Only a read confirming the call no longer waits releases it.
-          if ((await this.#isAwaitingApproval(agent, binding, toolCallId)) !== false || !watching()) continue;
-          releasedAt = Date.now();
-          const released = this.#session.approval.detach(gate);
-          // The pending card is keyed by call id alone: leave it while another
-          // thread or run still has a gate for the same id.
-          if (!this.#session.approval.isArmed({ toolCallId })) {
-            this.#session.displayState.clearPendingApprovals(released);
-          }
-          continue;
+      while (true) {
+        await poll();
+        if (!this.#session.approval.isArmed(gate)) return;
+        // Only a read confirming the call no longer waits releases it.
+        if ((await this.#isAwaitingApproval(agent, binding, toolCallId)) !== false) continue;
+        if (!this.#session.approval.isArmed(gate)) return;
+        const released = this.#session.approval.detach(gate);
+        // The pending card is keyed by call id alone: leave it while another
+        // thread or run still has a gate for the same id.
+        if (!this.#session.approval.isArmed({ toolCallId })) {
+          this.#session.displayState.clearPendingApprovals(released);
         }
-        if (Date.now() - releasedAt > AGENT_RESUME_CLAIM_STALE_MS) return;
-        if ((await this.#isAwaitingApproval(agent, binding, toolCallId)) !== true || !watching()) continue;
-        if (this.#session.approval.isArmed(gate)) return;
-        onRestored();
+        break;
+      }
+      if (!runId) return;
+      while (true) {
+        await poll();
+        const status = await this.#readRunStatus(agent, runId);
+        // An unreadable status, or a claim still preparing, can still roll back.
+        if (status === undefined || status === 'pending') continue;
+        if (status !== 'suspended') return;
+        const awaiting = await this.#isAwaitingApproval(agent, binding, toolCallId);
+        if (awaiting === undefined) continue;
+        if (awaiting && !this.#session.approval.isArmed(gate)) onRestored();
         return;
       }
     })();
-    return {
-      stop: () => {
-        stopped = true;
-      },
-      released: () => releasedAt !== undefined,
-    };
+  }
+
+  /**
+   * The stored status of a run's agentic loop: `null` when storage has no such
+   * run, `undefined` when it can't say.
+   */
+  async #readRunStatus(agent: Agent, runId: string): Promise<WorkflowRunStatus | null | undefined> {
+    try {
+      const store = await agent.getMastraInstance()?.getStorage()?.getStore('workflows');
+      if (!store) return undefined;
+      for (const workflowName of [AGENTIC_LOOP_WORKFLOW_ID, DurableStepIds.AGENTIC_LOOP]) {
+        const run = await store.getWorkflowRunById({ runId, workflowName });
+        if (!run) continue;
+        const snapshot: WorkflowRunState = typeof run.snapshot === 'string' ? JSON.parse(run.snapshot) : run.snapshot;
+        return snapshot.status;
+      }
+      return null;
+    } catch {
+      return undefined;
+    }
   }
 
   private finishStreamState(state: StreamState): { message: MastraDBMessage; suspended?: boolean } {
