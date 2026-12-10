@@ -774,8 +774,13 @@ describe('the fake control plane stopping sandboxd', () => {
     });
     session = Number(((await r.json()) as { pid: string }).pid);
     const pidFile = path.join(tmp, 'job.pid');
-    for (let i = 0; i < 50 && !fs.existsSync(pidFile); i++) await new Promise(res => setTimeout(res, 50));
-    return Number(fs.readFileSync(pidFile, 'utf8'));
+    // The shell creates the file before it writes the pid: read until it holds a whole one.
+    const read = () => (fs.existsSync(pidFile) ? fs.readFileSync(pidFile, 'utf8') : '');
+    for (let i = 0; i < 50 && !/^\d+\n$/.test(read()); i++) await new Promise(res => setTimeout(res, 50));
+    const pid = Number(read());
+    expect(pid).toBeGreaterThan(0);
+    if (procfs) expect(alive(pid)).toBe(true);
+    return pid;
   };
 
   it.skipIf(!procfs)('ends the command sessions of a sandboxd that does not answer, found through /proc', async () => {

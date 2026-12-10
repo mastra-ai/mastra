@@ -345,8 +345,10 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     }
     // The sandbox answered (no fallback to a host-side walk).
     expect(native).toHaveBeenCalledTimes(3);
-    for (const r of native.mock.results) expect(r.type).toBe('return');
-    await expect(native.mock.results[0]!.value).resolves.toBeDefined();
+    for (const r of native.mock.results) {
+      expect(r.type).toBe('return');
+      await expect(r.value).resolves.toBeDefined();
+    }
   });
 
   it("spends core's match limit only on what its grep tool keeps: gitignored, .git, node_modules and non-text files are skipped", async () => {

@@ -60,7 +60,8 @@ function fakeVm(
         made.push(at);
         mounted.set(at, command);
         if (opts.readOnlyRecord) {
-          mounted.delete(at);
+          // The record write fails: the mount stays unless the command's own rollback unmounts it.
+          if (inner.includes(`|| { umount -l ${at}; exit 201; }`)) mounted.delete(at);
           return fail('', 201);
         }
         record.set(name!, `${line}\n`);
