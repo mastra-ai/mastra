@@ -168,7 +168,11 @@ function glideInPlace(
     let row = element.parentElement;
     while (row && getComputedStyle(row).display === 'contents') row = row.parentElement;
     const gap = row ? Number.parseFloat(getComputedStyle(row).columnGap) || 0 : 0;
-    const margin = ({ width, marginInlineEnd }: Room) => px(width < 0.5 ? -gap : marginInlineEnd);
+    // A border or padding keeps a box from drawing narrower than them, so the margin gives that room back too.
+    const style = getComputedStyle(element);
+    const inset = ['borderInlineStartWidth', 'borderInlineEndWidth', 'paddingInlineStart', 'paddingInlineEnd'] as const;
+    const floor = inset.reduce((sum, property) => sum + (Number.parseFloat(style[property]) || 0), 0);
+    const margin = ({ width, marginInlineEnd }: Room) => px(width < 0.5 ? -gap - floor : marginInlineEnd);
     keyframes.width = [px(from.width), px(to.width)];
     keyframes.marginInlineEnd = [margin(from), margin({ ...to, marginInlineEnd: 0 })];
     keyframes.minWidth = ['0px', '0px'];
