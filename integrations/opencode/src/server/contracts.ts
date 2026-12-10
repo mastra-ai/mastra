@@ -2,7 +2,7 @@ import type { MastraDBMessage } from '@mastra/core/agent';
 import type { ObservationalMemory, ObservationalMemoryConfig } from '@mastra/memory/processors';
 import type { Plugin } from '@opencode/plugin';
 import type { Options, Thresholds } from '../config.js';
-import type { EventOf, EventType } from '../host/events.js';
+import type { EventOf, SubscribedType } from '../host/events.js';
 import type { HookMessage } from '../host/session-hooks.js';
 import type { RpcActivity, RpcStatus } from '../rpc.js';
 
@@ -11,6 +11,7 @@ import type { RpcActivity, RpcStatus } from '../rpc.js';
 
 export type { HookMessage } from '../host/session-hooks.js';
 export type { Options, Thresholds } from '../config.js';
+export type { EventOf, SubscribedType } from '../host/events.js';
 
 // ---------------------------------------------------------------------------------------------
 // Engine types. `@mastra/memory/processors` exports the engine but not every type it uses, so
@@ -44,8 +45,10 @@ export type Cleanup = () => void | Promise<void>;
 export type Register = (ctx: Plugin.Context, runtime: Runtime) => Promise<void | Cleanup>;
 
 /**
- * Registered instead of every module when the options are invalid, so the TUI still gets answers
- * and can say which field is wrong. `reason` is the validation message.
+ * Registered instead of every module when the plugin cannot run (invalid options, a database that
+ * does not open), so the TUI still gets answers. `reason` is the human-readable message. The inert
+ * `status.get` answers with `managed: false`, `reason: 'invalid-options'` and this message in
+ * `lastError.message`, which is where the TUI reads it.
  */
 export type RegisterInert = (ctx: Plugin.Context, reason: string) => Promise<void | Cleanup>;
 
@@ -54,6 +57,7 @@ export type RegisterInert = (ctx: Plugin.Context, reason: string) => Promise<voi
 
 /** Runs callbacks one at a time, in call order. */
 export interface Mutex {
+  /** Runs `task` after every task queued before it has settled; a failed task does not block the next. */
   run<T>(task: () => Promise<T>): Promise<T>;
 }
 
@@ -68,7 +72,10 @@ export interface SessionState {
   drainedPartKeys: ObservationTurn['drainedPartKeys'];
   /** Replaced after each abort, so a later call starts with a live signal. */
   abort: AbortController;
-  /** Decided by WP5 and persisted in `ctx.storage` under `session/<id>`. */
+  /**
+   * Whether the plugin manages the session's context, decided by the turn driver and persisted
+   * in `ctx.storage` under `session/<id>`.
+   */
   managed: { value: boolean; reason?: Status['reason'] };
   /**
    * The session's effective thresholds after settings and the context-window guard. Selects the
@@ -78,12 +85,18 @@ export interface SessionState {
 }
 
 /** Handler for one subscribed event type. Errors are caught and logged by the subscriber. */
-export type EventHandler<Type extends EventType> = (event: EventOf<Type>) => Promise<void> | void;
+export type EventHandler<Type extends SubscribedType> = (event: EventOf<Type>) => Promise<void> | void;
 
 /** The process-wide event subscriber. */
 export interface RuntimeEvents {
-  /** Adds a handler; returns its removal. The subscription widens to `type` when needed. */
-  on<Type extends EventType>(type: Type, handler: EventHandler<Type>): () => void;
+  /**
+   * Adds the handler for `type` under a stable `key`, such as the registering module's name, and
+   * returns its removal. Each location registers its modules again, so several handlers can share
+   * a key; only the newest one of each key runs, so an event is handled once however many
+   * locations are open. The removal drops only its own entry, which lets an older location's
+   * handler take over when the newer location unloads.
+   */
+  on<Type extends SubscribedType>(type: Type, key: string, handler: EventHandler<Type>): () => void;
 }
 
 export interface Runtime {
@@ -97,12 +110,23 @@ export interface Runtime {
    * read it to see every location share this runtime.
    */
   readonly registered: ReadonlyMap<string, readonly string[]>;
-  /** The engine for the session's effective thresholds. */
+  /**
+   * Process-wide value under `key`, created by `init` on first use. OpenCode evaluates the plugin
+   * module once per location, so module-level state is not shared between locations; state that
+   * one location's hook writes and another's reads (such as pending model-request nonces) lives
+   * here.
+   */
+  shared<T>(key: string, init: () => T): T;
+  /** The engine for the session's effective thresholds. Throws once the runtime is disposed. */
   engine(sessionID: string): ObservationalMemory;
+  /** The session's state, created on first use. */
   session(sessionID: string): SessionState;
   /** Context of the location that last served the session, else any live location's. */
   ctxFor(sessionID: string): Plugin.Context | undefined;
-  /** Observes a session's backlog in batches. Rejects with "unavailable" until WP8. */
+  /**
+   * Observes a session's backlog in batches, reporting progress. Rejects with "unavailable" while
+   * backlog attach is not implemented.
+   */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
   /** Removes the session's observations, mirrored units, helper session keys and stored flags. */
   clearSession(sessionID: string): Promise<void>;
@@ -111,17 +135,17 @@ export interface Runtime {
 }
 
 /**
- * Builders for the parts other packages own. Each receives the runtime, because the model shim,
- * the mirror and attach all read session state and contexts the runtime holds.
+ * Builders for the parts of the runtime other modules implement. Each receives the runtime,
+ * because the model shim, the mirror and attach all read session state and contexts it holds.
  */
 export interface RuntimeFactories {
-  /** WP4: the dynamic model function for a role, reading the session from the request context. */
+  /** The dynamic model function for a role; it reads the session from the engine's request context. */
   roleModel(role: Role, runtime: Runtime): ObservationalMemoryModel;
-  /** WP6: the status store. */
+  /** The status store. */
   statusStore(): StatusStore;
-  /** WP3: the mirror over the engine's storage. */
+  /** The mirror over the engine's storage. */
   mirror(runtime: Runtime): Mirror;
-  /** WP8: backlog attach. */
+  /** Backlog attach; see {@link Runtime.attach}. */
   attach(runtime: Runtime, sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
 }
 
@@ -151,12 +175,18 @@ export type ApplyResult = (
 
 /** The per-session cache of stored units over Mastra storage. Insert only. */
 export interface Mirror {
+  /**
+   * Inserts the drafts not stored yet and returns every stored unit of the session plus the ones
+   * this call added. `clock` supplies a creation time for rows first seen outside the hot path.
+   */
   sync(
     sessionID: string,
     drafts: UnitDraft[],
     clock?: (hostId: string) => Date | undefined,
   ): Promise<{ stored: MastraDBMessage[]; added: MastraDBMessage[] }>;
+  /** Deletes the unit `hostId` and every later unit of the session; returns the deleted ids. */
   removeFrom(sessionID: string, hostId: string): Promise<string[]>;
+  /** Deletes every unit of the session and forgets its cache. */
   clear(sessionID: string): Promise<void>;
 }
 
@@ -179,10 +209,14 @@ export interface StatusChange {
 export interface StatusStore {
   /** Passed to the engine as `turn.writer`; receives every `data-om-*` part. */
   writer(sessionID: string): { custom(part: unknown): Promise<void> };
+  /** Merges `patch` into the session's status and notifies the subscribers. */
   set(sessionID: string, patch: Partial<Status>): void;
+  /** The session's current status, or the initial one when nothing was reported. */
   get(sessionID: string): Status;
+  /** Records an activity entry and notifies the subscribers. */
   activity(sessionID: string, entry: Activity): void;
   /** The session's latest activity entries, oldest first, for `status.get`. */
   recent(sessionID: string): Activity[];
+  /** Calls `listener` on every status or activity change; returns the unsubscribe function. */
   subscribe(listener: (change: StatusChange) => void): () => void;
 }
