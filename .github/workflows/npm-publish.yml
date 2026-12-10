@@ -169,13 +169,13 @@ jobs:
           name: prerelease-tarballs
           path: ${{ runner.temp }}/tarballs
 
-      # Only on main and release branches (Dane dispatches alphas on the open
-      # one): this job runs the dispatched branch's code, and Google's Workload
-      # Identity pool only accepts npm-publish.yml at refs/heads/main and
-      # refs/heads/release/*. Alphas dispatched from other branches go to npm only.
+      # Only on main: this job runs the dispatched branch's code, and Google's
+      # Workload Identity pool only accepts npm-publish.yml at refs/heads/main.
+      # Alphas dispatched on a release branch reach Google through
+      # prerelease_google instead; from other branches they go to npm only.
       - name: Authenticate to Google Cloud
         id: gcp
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')
+        if: github.ref == 'refs/heads/main'
         continue-on-error: true
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
@@ -257,6 +257,23 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
+
+  # Alphas dispatched on a release branch: the tarballs npm got go to Google
+  # through main's google-publish-tarballs.yml, which checks them and holds the
+  # only write credential, so the branch's code never runs with it.
+  prerelease_google:
+    needs: prerelease
+    if: startsWith(github.ref, 'refs/heads/release/')
+    permissions:
+      contents: read
+      id-token: write
+    uses: mastra-ai/mastra/.github/workflows/google-publish-tarballs.yml@main
+    with:
+      artifact: prerelease-tarballs
+      tag: alpha
+      dry_run: ${{ inputs.dry_run == true }}
+    secrets:
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
 
   # ===========================================
   # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch (Dane),
