@@ -7,9 +7,150 @@ packages:
 
 # Astra vector store
 
-The AstraVector class provides vector search using [DataStax Astra DB](https://www.datastax.com/products/datastax-astra), a cloud-native, serverless database built on Apache Cassandra. It provides vector search capabilities with enterprise-grade capacity and high availability.
+`AstraVector` stores embeddings in [DataStax Astra DB](https://www.datastax.com/products/datastax-astra), a serverless vector database built on Apache Cassandra. Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/astra` package and supports metadata filtering.
 
-## Constructor options
+## Installation
+
+```bash npm2yarn
+npm install @mastra/astra@latest
+```
+
+## Usage
+
+### Configure the connection
+
+Create a vector-enabled database in the [Astra portal](https://astra.datastax.com/), then copy its API endpoint and generate an application token. `AstraVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+ASTRA_DB_TOKEN=AstraCS:your-token
+ASTRA_DB_ENDPOINT=https://your-database-id-your-region.apps.astra.datastax.com
+```
+
+Pass `keyspace` to use a keyspace other than the database's default.
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { AstraVector } from '@mastra/astra'
+
+export const mastra = new Mastra({
+  vectors: {
+    astraVector: new AstraVector({
+      id: 'astra-vector',
+      token: process.env.ASTRA_DB_TOKEN!,
+      endpoint: process.env.ASTRA_DB_ENDPOINT!,
+    }),
+  },
+})
+```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('astraVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('astraVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`.
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/astra-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { AstraVector } from '@mastra/astra'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new AstraVector({
+      id: 'astra-vector',
+      token: process.env.ASTRA_DB_TOKEN!,
+      endpoint: process.env.ASTRA_DB_ENDPOINT!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('astraVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // Some stores make new vectors searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+  }
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `ASTRA_DB_TOKEN` and `ASTRA_DB_ENDPOINT`.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -259,13 +400,6 @@ try {
   }
 }
 ```
-
-## Environment variables
-
-Required environment variables:
-
-- `ASTRA_DB_TOKEN`: Your Astra DB API token
-- `ASTRA_DB_ENDPOINT`: Your Astra DB API endpoint
 
 ## Related
 

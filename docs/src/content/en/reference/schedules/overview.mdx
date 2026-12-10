@@ -402,6 +402,71 @@ Deletes a schedule. Deleting a missing schedule is a no-op.
 await mastra.schedules.delete('pinger')
 ```
 
+## Schedule object
+
+`create()`, `get()`, `list()`, `update()`, `pause()`, and `resume()` return schedule objects. An agent schedule has `agentId` and a workflow schedule has `workflowId`, so check either field to tell them apart. Besides the input fields you passed to `create()` or `update()`, each schedule has these fields:
+
+<PropertiesTable
+  content={[
+  {
+    name: 'id',
+    type: 'string',
+    description: 'The schedule ID.',
+  },
+  {
+    name: 'status',
+    type: "'active' | 'paused' | 'completed'",
+    description:
+      'The lifecycle status. See [Schedule behavior](#schedule-behavior) for when a schedule becomes `completed`.',
+  },
+  {
+    name: 'nextFireAt',
+    type: 'number',
+    description:
+      "The stored time of the next occurrence, in milliseconds since the Unix epoch. When a claim completes a schedule, the field keeps a timestamp but the schedule doesn't fire again; check `status`. The in-process scheduler advances it when it claims an occurrence, before publishing the start event. For tenant schedules driven by `runScheduleTick()`, the host dispatches the occurrence first and the row advances after.",
+  },
+  {
+    name: 'lastFireAt',
+    type: 'number',
+    description:
+      'When the scheduler last claimed an occurrence, in milliseconds since the Unix epoch. Absent until the first fire.',
+    isOptional: true,
+  },
+  {
+    name: 'lastRunId',
+    type: 'string',
+    description:
+      "The run ID of the last automatically claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. For agent schedules, it's the scheduler's claim ID, not the agent run ID, so you can't use it to look up the agent run. Manual fires from `run()` don't update it. Absent until the first automatic fire.",
+    isOptional: true,
+  },
+  {
+    name: 'createdAt',
+    type: 'number',
+    description: 'When the schedule was created, in milliseconds since the Unix epoch.',
+  },
+  {
+    name: 'updatedAt',
+    type: 'number',
+    description: 'When the schedule was last updated, in milliseconds since the Unix epoch.',
+  },
+]}
+/>
+
+The schedule doesn't store the outcome of its runs. To check the last automatic run of a workflow schedule, look it up by `lastRunId`. For a manual fire, use the `claimId` that `run()` returns instead. Workflow runs use it as their run ID. The run's `status` is one of the [`WorkflowRunStatus`](/docs/workflows/error-handling#result-object-structure) values, such as `running`, `success`, `failed`, or `suspended`:
+
+```typescript
+const schedule = await mastra.schedules.get('daily-report-schedule')
+
+if (schedule?.workflowId && schedule.lastRunId) {
+  const run = await mastra
+    .getWorkflowById(schedule.workflowId)
+    .getWorkflowRunById(schedule.lastRunId)
+  console.log(run?.status)
+}
+```
+
+`getWorkflowRunById()` can return no run even when `lastRunId` is set. The in-process scheduler records the ID when it claims the occurrence, before it publishes the start event, so a failed publication, a publisher crash, or a run that hasn't written its first snapshot yet leaves no run to find. For tenant schedules driven by `runScheduleTick()`, the host dispatches first and the ID is recorded after, but a run that hasn't written its first snapshot still returns nothing. Check the schedule's trigger history, shown on its detail page in Studio, for the recorded publication outcome. See [Delivery guarantees](#delivery-guarantees).
+
 ## Schedule behavior
 
 - Agent schedule IDs use the `agent_` prefix. Workflow schedule IDs created through `mastra.schedules.create()` use the `schedule_` prefix.

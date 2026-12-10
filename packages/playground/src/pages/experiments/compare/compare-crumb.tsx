@@ -36,7 +36,7 @@ export function CompareCrumbSwitcher() {
           </Button>
         }
       />
-      <HoverCardContent side="bottom" align="end" sideOffset={4} showArrow={false} className="w-72 p-1.5">
+      <HoverCardContent side="bottom" align="end" sideOffset={4} showArrow={false} padding="menu" className="w-72">
         <ul aria-label="Compared experiments" className="grid gap-0.5">
           {experimentIds.map((id, index) => (
             <li key={id} className="grid">
@@ -47,7 +47,7 @@ export function CompareCrumbSwitcher() {
                 role={index === 0 ? 'baseline' : 'contender'}
                 trailing={
                   index === 0 && (
-                    <Badge variant="purple" size="sm" icon={<IconStar className="fill-current" />}>
+                    <Badge variant="purple" size="sm" icon={<IconStar filled />}>
                       Baseline
                     </Badge>
                   )

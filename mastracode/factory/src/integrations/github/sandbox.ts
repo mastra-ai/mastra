@@ -140,7 +140,15 @@ async function execute(
   }
 }
 
-/** Single structured command execution attempt, bounded by the hang guard. */
+/** A sandbox command that the hang guard gave up on. The command may still be running in the sandbox. */
+class SandboxCommandTimeoutError extends Error {
+  override name = 'SandboxCommandTimeoutError';
+}
+
+/**
+ * Single structured command execution attempt, bounded by the hang guard.
+ * Throws `SandboxCommandTimeoutError` when the guard fires first.
+ */
 async function executeOnce(
   sandbox: ExecutableSandbox,
   command: string,
@@ -152,7 +160,9 @@ async function executeOnce(
   const hangGuard = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const phase = options.phase ? ` during ${options.phase}` : '';
-      reject(new Error(`Sandbox command timed out after ${Math.round(timeoutMs / 1000)}s${phase}.`));
+      reject(
+        new SandboxCommandTimeoutError(`Sandbox command timed out after ${Math.round(timeoutMs / 1000)}s${phase}.`),
+      );
     }, timeoutMs);
     timer.unref?.();
   });
@@ -1301,6 +1311,9 @@ export class SetupCommandError extends Error {
  * server host, so it grants no privilege beyond what sandbox access already
  * provides.
  *
+ * A command still running when the hang guard fires also fails with a
+ * `SetupCommandError`. The guard does not stop it: it keeps running in the VM.
+ *
  * @param sandbox  live sandbox containing the checkout
  * @param workdir  the server-resolved session workdir the command runs in
  * @param command  the org-configured setup shell command
@@ -1317,12 +1330,28 @@ async function runLifecycleCommand(
     mask?: Record<string, string> | (() => Record<string, string>);
   },
 ): Promise<void> {
-  const result = await sh(sandbox, `cd ${shellQuote(workdir)} && { ${command}\n}`, {
-    phase: `${options.phase} command`,
-    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    // Per-call only: build values must never enter the sandbox's runtime env.
-    ...(options.env && Object.keys(options.env).length > 0 ? { env: options.env } : {}),
-  });
+  const label = options.phase === 'setup' ? 'Setup' : 'Teardown';
+  const code = options.phase === 'setup' ? 'setup-failed' : 'teardown-failed';
+  let result: SandboxCommandResult;
+  try {
+    result = await sh(sandbox, `cd ${shellQuote(workdir)} && { ${command}\n}`, {
+      phase: `${options.phase} command`,
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      // Per-call only: build values must never enter the sandbox's runtime env.
+      ...(options.env && Object.keys(options.env).length > 0 ? { env: options.env } : {}),
+    });
+  } catch (error) {
+    // The hang guard always fires before the provider's own timer, so a slow
+    // command ends here. As a plain error the boot would neither record nor
+    // skip it, and every later start would wait out the guard again.
+    // Named from the budget this call was given: after a retried transport
+    // error, the attempt that timed out only had what was left of it.
+    if (error instanceof SandboxCommandTimeoutError) {
+      const budgetMs = options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+      throw new SetupCommandError(`${label} command timed out after ${Math.round(budgetMs / 1000)}s`, code);
+    }
+    throw error;
+  }
   if (result.exitCode !== 0) {
     // The message is stored as build status and shown in the UI, so mask any
     // Factory value (Build or Runtime) the command printed.
@@ -1332,11 +1361,7 @@ async function runLifecycleCommand(
     const detail = maskSandboxEnvValues(output, { ...mask, ...options.env })
       .trim()
       .slice(-1800);
-    const label = options.phase === 'setup' ? 'Setup' : 'Teardown';
-    throw new SetupCommandError(
-      `${label} command failed (exit ${result.exitCode}): ${detail}`,
-      options.phase === 'setup' ? 'setup-failed' : 'teardown-failed',
-    );
+    throw new SetupCommandError(`${label} command failed (exit ${result.exitCode}): ${detail}`, code);
   }
 }
 

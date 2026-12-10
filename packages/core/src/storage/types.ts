@@ -238,6 +238,52 @@ export type StorageListThreadsOutput = PaginationInfo & {
   threads: StorageThreadType[];
 };
 
+export type BranchThreadInput = {
+  threadId: string;
+  branchPointMessageId: string;
+  title?: string;
+  metadata?: Record<string, unknown>;
+};
+
+export type PublicThreadBranchMetadata = {
+  parentThreadId: string;
+  branchPointMessageId: string;
+  branchPointCreatedAt: Date;
+  branchCreatedAt: Date;
+};
+
+/** @internal Framework-owned branch state persisted in thread metadata. */
+export type InternalThreadBranchMetadata = PublicThreadBranchMetadata & {
+  observationalMemoryThreadId: string;
+  state: 'pending' | 'ready';
+};
+
+export type BranchThreadOutput = {
+  thread: StorageThreadType;
+  branch: PublicThreadBranchMetadata;
+};
+
+export type GetThreadBranchInput = {
+  threadId: string;
+};
+
+export type ListThreadBranchesInput = {
+  threadId: string;
+  page?: number;
+  perPage?: number | false;
+};
+
+export type ListThreadBranchesOutput = PaginationInfo & {
+  branches: BranchThreadOutput[];
+};
+
+export type ThreadBranchHistoryOutput = {
+  history: Array<{
+    thread: StorageThreadType;
+    branch: PublicThreadBranchMetadata | null;
+  }>;
+};
+
 /**
  * Metadata stored on cloned threads to track their origin
  */
@@ -747,9 +793,35 @@ export type ConditionOperator =
   | 'in'
   | 'not_in'
   | 'exists'
-  | 'not_exists';
+  | 'not_exists'
+  | ArrayConditionOperator;
 
-/** Leaf rule: evaluates a single condition against a context field */
+/**
+ * Operators that test each element of an array field against an {@link ElementRuleGroup}:
+ * `some` passes when at least one element matches, `every` when all of them do.
+ */
+export type ArrayConditionOperator = 'some' | 'every';
+
+/**
+ * The conditions `some` and `every` test each array element against. Fields are paths inside the
+ * element; an empty field is the element itself. Element rules don't use `some` or `every`.
+ */
+export interface ElementRuleGroup {
+  operator: 'AND' | 'OR';
+  conditions: ElementRule[];
+}
+
+/** A condition on one array element: any operator but `some` and `every`. */
+export interface ElementRule {
+  field: string;
+  operator: Exclude<ConditionOperator, ArrayConditionOperator>;
+  value?: unknown;
+}
+
+/**
+ * Leaf rule: evaluates a single condition against a context field. For `some` and `every`, `value`
+ * is an {@link ElementRuleGroup}.
+ */
 export interface Rule {
   field: string;
   operator: ConditionOperator;

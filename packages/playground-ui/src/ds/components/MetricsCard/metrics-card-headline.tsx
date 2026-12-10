@@ -1,3 +1,4 @@
+import { metricsCardStaleStyles } from './metrics-card-root';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { cn } from '@/lib/utils';
 
@@ -21,7 +22,7 @@ export function MetricsCardHeadline({
   className?: string;
 }) {
   return (
-    <div className={cn('grid gap-1.5', className)}>
+    <div className={cn('grid gap-1.5', metricsCardStaleStyles, className)}>
       <h3 className="text-body-sm text-muted-foreground">{label}</h3>
       <span className="flex items-baseline gap-2">
         <span

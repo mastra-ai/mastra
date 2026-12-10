@@ -31,6 +31,10 @@ export interface NoticeRootProps extends Omit<ComponentProps<'div'>, 'title'> {
   action?: ReactNode;
   actionPlacement?: 'below' | 'end';
   onDismiss?: () => void;
+  /** Floats over the page beside other floating controls (a canvas toolbar's pills): the plain card fill and the
+   * overlay shadow, so it reads as one layer with them. Its tone stays in the icon and the ink. By default it sits
+   * in the flow, its fill tinted with its tone. */
+  floating?: boolean;
 }
 
 export function NoticeRoot({
@@ -40,6 +44,7 @@ export function NoticeRoot({
   action,
   actionPlacement = 'below',
   onDismiss,
+  floating = false,
   children,
   className,
   ...props
@@ -55,7 +60,13 @@ export function NoticeRoot({
       data-slot="notice"
       data-tone={variant}
       data-action-placement={actionPlacement}
-      className={cn('relative grid min-w-0 gap-x-3 rounded-lg p-3 text-body-sm', onDismiss && 'pe-11', className)}
+      className={cn(
+        'relative grid min-w-0 gap-x-3 rounded-lg p-3 text-body-sm',
+        // Room for the dismiss button: its 8px end offset, its width and 8px before the text.
+        onDismiss && 'pe-[calc(var(--spacing-control-sm)+--spacing(4))]',
+        floating && 'bg-card shadow-overlay',
+        className,
+      )}
     >
       {(hasTitle || hasMessage || hasAction) && (
         <span

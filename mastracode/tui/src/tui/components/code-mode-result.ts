@@ -3,6 +3,8 @@
  * The tool id is configurable, so calls are recognized by the shape of their args and result, never by name.
  */
 
+import { formatDuration } from '../format-duration.js';
+
 export type CodeModeCallStatus = 'success' | 'error' | 'suspended';
 
 export interface CodeModeNestedCall {
@@ -218,9 +220,7 @@ export function formatNestedCallArgs(input: unknown, maxLength = 60): string {
 
 export function formatCallDuration(ms: number | undefined): string {
   if (ms === undefined || ms < 0) return '';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  return `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
+  return formatDuration(ms, { precision: 'ms' });
 }
 
 function stringify(value: unknown, indent?: number): string {

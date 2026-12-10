@@ -15,7 +15,7 @@ import { occupiedPhasesOf, ProjectBoardCache } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
 import type { BoardRegistry } from './registry.js';
 import { boardDefinitionOf } from './stored-board.js';
-import { BOARD_MIGRATIONS, workSeedWithSelfReview } from './work-migrations.js';
+import { BOARD_MIGRATIONS, withReviewOutcomes, workSeedWithSelfReview } from './work-migrations.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
 
@@ -156,7 +156,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     });
 
     describe('self-review', () => {
-      const OLDER_WORK = workSeedWithSelfReview();
+      /** A stored board whose self-review already ends with outcomes, so only the switch changes it. */
+      const reviewed = (board: StoredBoardInput): StoredBoardInput => ({
+        ...board,
+        phases: withReviewOutcomes(board.phases) ?? board.phases,
+      });
+      const OLDER_WORK = reviewed(workSeedWithSelfReview());
 
       it("removes Work's self-review phase, and every move into it, for a project that had it off", async () => {
         const { load, work } = await setup({ self_review_enabled: false }, [OLDER_WORK]);
@@ -195,31 +200,32 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       });
 
       /** A stored board of the project's own with a self-review phase, as a custom loop might have it. */
-      const shipBoard = (buildMoves: string[]): StoredBoardInput => ({
-        key: 'ship',
-        name: 'Ship',
-        phases: [
-          { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
-          { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: buildMoves },
-          {
-            key: 'check',
-            name: 'Check',
-            kind: 'working',
-            runner: { skill: 'factory-self-review', context: 'review' },
-            tools: ['factory_record_review_verdict'],
-            nextPhases: ['build', 'pr'],
-          },
-          {
-            key: 'pr',
-            name: 'Pull request',
-            kind: 'working',
-            runner: { skill: 'factory-review', context: 'review' },
-            tools: ['factory_review_source', 'factory_record_review_verdict'],
-            nextPhases: ['build', 'shipped'],
-          },
-          { key: 'shipped', name: 'Shipped', kind: 'terminal' },
-        ],
-      });
+      const shipBoard = (buildMoves: string[]): StoredBoardInput =>
+        reviewed({
+          key: 'ship',
+          name: 'Ship',
+          phases: [
+            { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+            { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: buildMoves },
+            {
+              key: 'check',
+              name: 'Check',
+              kind: 'working',
+              runner: { skill: 'factory-self-review', context: 'review' },
+              tools: ['factory_record_review_verdict'],
+              nextPhases: ['build', 'pr'],
+            },
+            {
+              key: 'pr',
+              name: 'Pull request',
+              kind: 'working',
+              runner: { skill: 'factory-review', context: 'review' },
+              tools: ['factory_review_source', 'factory_record_review_verdict'],
+              nextPhases: ['build', 'shipped'],
+            },
+            { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+          ],
+        });
 
       it('removes the self-review phase from every board the project stored, not only Work', async () => {
         const {

@@ -11,7 +11,7 @@ const security = {
 const work = { key: 'work', initialPhase: 'intake' };
 
 function to(boardKey: string, phaseKey: string, moveToBoardKey: string | null = null) {
-  return { boardKey, phaseKey, joinClosedIssue: false, moveToBoardKey };
+  return { boardKey, phaseKey, moveToBoardKey };
 }
 
 /** Rule names per phase, and leaving rule names, so a failure reads as which rule went where. */

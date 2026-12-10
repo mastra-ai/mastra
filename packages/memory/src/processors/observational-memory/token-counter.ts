@@ -473,11 +473,29 @@ function isLikelyFilesystemPath(value: string): boolean {
 }
 
 function isLikelyBase64Content(value: string): boolean {
-  if (value.length < 16 || value.length % 4 !== 0 || /\s/.test(value) || isLikelyFilesystemPath(value)) {
+  if (value.length < 16 || value.length % 4 !== 0 || isLikelyFilesystemPath(value)) {
     return false;
   }
 
-  return /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+  // A character loop instead of a regex: unoptimized regex code (which V8 can fall back to in
+  // long-running processes) runs out of stack on multi-megabyte payloads such as screenshots.
+  let end = value.length;
+  if (value.charCodeAt(end - 1) === 61 /* = */) end--;
+  if (value.charCodeAt(end - 1) === 61 /* = */) end--;
+  for (let i = 0; i < end; i++) {
+    if (!isBase64Char(value.charCodeAt(i))) return false;
+  }
+  return end > 0;
+}
+
+function isBase64Char(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 43 || // +
+    code === 47 // /
+  );
 }
 
 /**
@@ -1413,13 +1431,24 @@ export class TokenCounter {
       return cached.tokens;
     }
 
+    // Keyed by the raw result and the model, and checked before any attachment is decoded, so a
+    // message reloaded from storage reuses its estimate instead of decoding every image again.
+    const modelContext = this.getModelContext();
+    const persistedKey = buildEstimateKey(
+      'tool-result-multimodal-content',
+      JSON.stringify({ resultKey, provider: modelContext?.provider, modelId: modelContext?.modelId }),
+    );
+    const persisted = getPartCacheEntry(part, persistedKey);
+    if (isValidCacheEntry(persisted, persistedKey, this.cacheSource)) {
+      this.multimodalToolResultCounts.set(part, { resultKey, tokens: persisted.tokens });
+      return persisted.tokens;
+    }
+
     let hasAttachment = false;
     let tokens = 0;
-    const cacheParts: unknown[] = [];
     const countJsonContentPart = (contentPart: Record<string, unknown>) => {
       const formatted = serializeToolResultForTokenCounting(contentPart);
       tokens += this.countString(formatted);
-      cacheParts.push({ type: 'json', valueHash: createHash('sha256').update(formatted).digest('hex') });
     };
 
     for (const item of content) {
@@ -1433,7 +1462,6 @@ export class TokenCounter {
       if (partType === 'text') {
         const text = typeof contentPart.text === 'string' ? contentPart.text : String(contentPart.value ?? '');
         tokens += this.countString(text);
-        cacheParts.push({ type: 'text', textHash: createHash('sha256').update(text).digest('hex') });
         continue;
       }
 
@@ -1457,17 +1485,11 @@ export class TokenCounter {
         const clientEstimate = getClientPartTokenEstimate(imagePart);
         if (clientEstimate) {
           tokens += clientEstimate.tokens;
-          cacheParts.push({
-            type: 'image-data-client-estimate',
-            key: clientEstimate.key,
-            tokens: clientEstimate.tokens,
-          });
           continue;
         }
 
         const estimate = this.estimateImageTokens(imagePart);
         tokens += estimate.tokens;
-        cacheParts.push({ type: 'image-data', estimate: JSON.parse(estimate.cachePayload) });
         continue;
       }
 
@@ -1489,31 +1511,23 @@ export class TokenCounter {
         const clientEstimate = getClientPartTokenEstimate(filePart);
         if (clientEstimate) {
           tokens += clientEstimate.tokens;
-          cacheParts.push({
-            type: 'file-data-client-estimate',
-            key: clientEstimate.key,
-            tokens: clientEstimate.tokens,
-          });
           continue;
         }
 
         if (isImageLikeFilePart(filePart)) {
           const estimate = this.estimateImageLikeFileTokens(filePart);
           tokens += estimate.tokens;
-          cacheParts.push({ type: 'image-like-file-data', estimate: JSON.parse(estimate.cachePayload) });
           continue;
         }
 
         const byteEstimate = estimateNonImageFileTokens(this.getModelContext(), filePart);
         if (byteEstimate) {
           tokens += byteEstimate.tokens;
-          cacheParts.push({ type: 'file-data', estimate: JSON.parse(byteEstimate.cachePayload) });
           continue;
         }
 
         const descriptor = serializeNonImageFilePartForTokenCounting(filePart);
         tokens += this.countString(descriptor);
-        cacheParts.push({ type: 'file-data-descriptor', descriptor });
         continue;
       }
 
@@ -1524,14 +1538,14 @@ export class TokenCounter {
       return undefined;
     }
 
-    const estimate = this.readOrPersistFixedPartEstimate(
-      part,
-      'tool-result-multimodal-content',
-      JSON.stringify({ type: 'content', value: cacheParts }),
+    setPartCacheEntry(part, persistedKey, {
+      v: TOKEN_ESTIMATE_CACHE_VERSION,
+      source: this.cacheSource,
+      key: persistedKey,
       tokens,
-    );
-    this.multimodalToolResultCounts.set(part, { resultKey, tokens: estimate });
-    return estimate;
+    });
+    this.multimodalToolResultCounts.set(part, { resultKey, tokens });
+    return tokens;
   }
 
   private estimateImageAssetTokens(part: CacheablePart, asset: unknown, kind: 'image' | 'file'): ImageTokenEstimate {

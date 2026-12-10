@@ -103,7 +103,7 @@ export function CustomProviderHeadersEditor({
   };
 
   return (
-    <Fieldset className="gap-2">
+    <Fieldset>
       <FieldsetLegend>Custom headers</FieldsetLegend>
       <Txt as="p" variant="caption" tone="muted" className="-mt-1">
         Sent on every call to this endpoint. Secret values cannot be read back after saving.

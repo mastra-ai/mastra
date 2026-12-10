@@ -21,10 +21,12 @@ export type {
   KnowledgeChangeNotice,
   KnowledgeGraphResponse,
   KnowledgeInstanceSummary,
+  KnowledgeItemLinksResponse,
   KnowledgeLinkCountsResponse,
   KnowledgePageLinksResponse,
   KnowledgePageResponse,
   KnowledgeSearchResponse,
+  KnowledgeSequenceResponse,
   KnowledgeTreeResponse,
 } from './resources/knowledge';
 export { agentControllerMessageText, isKnownAgentControllerEvent } from './resources/agent-controller';

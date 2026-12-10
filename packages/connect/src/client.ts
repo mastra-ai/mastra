@@ -763,11 +763,15 @@ export type ConnectSession = z.infer<typeof connectSessionSchema>;
  * Creates a project-scoped connect session. A resource-scoped client passes
  * its resource key in the body, so the resulting connection is owned by that
  * end user; an unscoped client creates a global connection.
+ *
+ * `connectionConfig` carries connection settings the platform needs before it
+ * mints the session, such as a self-hosted GitLab instance's `hostname`.
  */
 export async function createProjectConnectSession(
   client: ResolvedClient,
   projectId: string,
   integrationId: string,
+  options: { connectionConfig?: Record<string, string> } = {},
 ): Promise<ConnectSession> {
   const response = await platformFetch(
     client,
@@ -775,7 +779,10 @@ export async function createProjectConnectSession(
     {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(client.resourceId !== undefined ? { resourceId: client.resourceId } : {}),
+      body: JSON.stringify({
+        ...(client.resourceId !== undefined ? { resourceId: client.resourceId } : {}),
+        ...(options.connectionConfig ? { connectionConfig: options.connectionConfig } : {}),
+      }),
     },
   );
   if (!response.ok) {

@@ -448,6 +448,7 @@ export interface CommitFactoryTransitionInput {
   factoryProjectId: string;
   workItemId: string;
   expectedRevision: number;
+  activeBindingId?: string;
   destinationStage: string;
   /** The board the card moves to with this transition, when a card-move rule sends it to another one. */
   destinationBoard?: string;
@@ -465,6 +466,8 @@ export interface CommitFactoryTransitionInput {
   triageType?: FactoryTriageType;
   /** Record the person's acceptance of this item in the same revision-checked update; a no-op once set. */
   accept?: boolean;
+  /** Card metadata to merge in the same revision-checked update, when the card changes phase. */
+  metadata?: Record<string, unknown>;
 }
 
 export type CommitFactoryTransitionResult =
@@ -475,6 +478,13 @@ export type CommitFactoryTransitionResult =
 export class FactoryRunBindingSupersededError extends Error {
   constructor() {
     super('Factory run binding was superseded before preparation.');
+  }
+}
+
+/** Thrown when a write scoped to a run binding lands after that binding was revoked or replaced. */
+export class FactoryRunBindingRevokedError extends Error {
+  constructor() {
+    super('Factory run binding is no longer active.');
   }
 }
 
@@ -2438,12 +2448,17 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             org_id: input.orgId,
             factory_project_id: input.factoryProjectId,
           },
-          row => {
+          async row => {
             const existing = toRow(row);
             item = existing;
             if (existing.revision !== input.expectedRevision) {
               code = 'stale';
               reason = REVISION_CONFLICT_REASON;
+              return null;
+            }
+            if (input.activeBindingId && !(await this.#lockActiveBinding(ops, existing, input.activeBindingId))) {
+              code = 'binding_revoked';
+              reason = 'Factory run binding is no longer active.';
               return null;
             }
             if (input.evaluation.outcome === 'rejected') {
@@ -2476,6 +2491,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
               ...(accept ? { acceptedAt: now } : {}),
               ...(classified ? { triageType } : {}),
               ...(changesBoard ? { board: input.destinationBoard } : {}),
+              ...(input.metadata ? { metadata: { ...(row.metadata ?? {}), ...input.metadata } } : {}),
               stages: [input.destinationStage],
               // On another board, a phase of the same name is a new one: leave every phase, then enter it.
               stageHistory: changesBoard
@@ -4211,6 +4227,26 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     });
   }
 
+  async #lockActiveBinding(ops: FactoryStorageOps, item: Card, bindingId: string) {
+    // Lock the binding in the same transaction as the card mutation, without changing it.
+    let active = false;
+    await ops.updateAtomic(
+      'factory_run_bindings',
+      {
+        id: bindingId,
+        org_id: item.orgId,
+        factory_project_id: item.factoryProjectId,
+        work_item_id: item.id,
+        status: 'active',
+      },
+      () => {
+        active = true;
+        return null;
+      },
+    );
+    return active;
+  }
+
   async update({
     orgId,
     id,
@@ -4218,6 +4254,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     patch,
     expectedRevision,
     expectedBoard,
+    activeBindingId,
     check,
   }: {
     orgId: string;
@@ -4226,6 +4263,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     patch: UpdateWorkItemInput;
     expectedRevision?: number;
     expectedBoard?: string | null;
+    activeBindingId?: string;
     /**
      * Runs on the card as locked for the write, sources included; throw to refuse it. Source syncs
      * lock the card first, so what it reads can't change before the write lands.
@@ -4242,7 +4280,11 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         if (expectedRevision !== undefined && current.revision !== expectedRevision) {
           throw new WorkItemUpdateConflictError('revision');
         }
-        check?.(toWorkItem(current));
+        const item = toWorkItem(current);
+        if (activeBindingId && !(await this.#lockActiveBinding(ops, item, activeBindingId))) {
+          throw new FactoryRunBindingRevokedError();
+        }
+        check?.(item);
         if (patch.parentWorkItemId !== undefined) {
           await this.#copyLegacyParent(ops, orgId, patch.parentWorkItemId);
           validateParentRelation(

@@ -151,6 +151,22 @@ describe('CustomEditor image paste handling', () => {
     expect(followUp).toHaveBeenCalledTimes(1);
   });
 
+  it('submits an answer to a question as typed, without applying a highlighted suggestion', () => {
+    mocks.matchesKey.mockImplementation((_data: string, key: string) => key === 'enter');
+
+    const editor = new CustomEditor({} as any, {} as any);
+    const followUp = vi.fn(() => true);
+    editor.onAction('followUp', followUp);
+    editor.answersQuestion = () => true;
+    editor.getText = vi.fn(() => '/m');
+    editor.isShowingAutocomplete = vi.fn(() => true);
+
+    editor.handleInput('\r');
+
+    expect(mocks.superHandleInput).not.toHaveBeenCalledWith('\t');
+    expect(followUp).toHaveBeenCalledTimes(1);
+  });
+
   it('does not submit non-slash autocomplete selections on Enter', () => {
     mocks.matchesKey.mockImplementation((_data: string, key: string) => key === 'enter');
 

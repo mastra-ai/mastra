@@ -55,13 +55,7 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "amazon-fmr/ergo": [
-      {
-        "type": "effort",
-        "values": ["none", "max"]
-      }
-    ],
-    "motif-technologies/motif-3": [
+    "google/gemma-4-31b-it": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -85,10 +79,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "google/gemma-4-31b-it": [
+    "amazon-fmr/ergo": [
       {
         "type": "effort",
-        "values": ["none", "high"]
+        "values": ["max"]
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "moonshotai/kimi-k3": [
@@ -97,10 +97,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
+    "motif-technologies/motif-3": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "high"]
       }
     ],
     "meta/muse-spark-open": [

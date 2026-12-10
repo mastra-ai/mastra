@@ -115,7 +115,7 @@ Nested approval and `suspend()` need an agent run. When you call the tool's `exe
 
 The tool's input is `{ code: string }`. The program has these globals:
 
-- `tools["<name>"](input)`, or `tools.<name>(input)` for names that are valid identifiers, calls a tool with the same input and output as a direct call. The call runs the tool's full `execute` path, with its validation, request context, workspace, tracing, and abort signal.
+- `tools.<name>(input)`, or `tools["<name>"](input)` for names that aren't valid identifiers, calls a tool with the same input and output as a direct call. The call runs the tool's full `execute` path, with its validation, request context, workspace, tracing, and abort signal.
 - `describe(name)` returns a tool's input and output types. Tool definitions sent to the model carry no output schema, so this is how a program learns the output shape.
 - `search(query)` finds tools by keyword in their names and descriptions.
 - `console.log`, `info`, `debug`, `warn`, and `error` write to the result's `logs`.
@@ -221,9 +221,9 @@ Mastra Code and Factory can run their coding agent with code mode. It's experime
 
 Each nested call goes through Mastra Code's approval rules and hooks, as a direct call does. The `execute` call itself doesn't ask unless you add a rule for it.
 
-Studio, Factory, and Mastra Code show each nested call as a row under the `execute` call, with its status and duration. Studio and Factory update rows while the program runs. Mastra Code shows them once the call ends.
+Studio, Factory, and Mastra Code show each nested call as a row under the `execute` call, with its status and duration. Studio updates rows while the program runs. Factory and Mastra Code show them once the call ends. While the program waits on a nested call, Factory shows the calls made so far.
 
-To answer a nested `suspend()`, each client shows a form built from the nested tool's `resumeSchema`. Studio and Factory show it while the run waits. Mastra Code shows it as an inline prompt, and Esc cancels the run. A headless Mastra Code run stops with an error that names the waiting tool.
+To answer a nested `suspend()`, each client shows a form built from the nested tool's `resumeSchema`. Studio and Factory show it while the run waits. In Studio and Factory, a nested `ask_user` shows the same question card as a direct `ask_user` call. Mastra Code shows it as an inline prompt, and Esc cancels the run. A headless Mastra Code run stops with an error that names the waiting tool.
 
 ## Known limits
 

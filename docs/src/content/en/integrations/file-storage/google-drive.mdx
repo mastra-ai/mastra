@@ -4,6 +4,8 @@ description: "Give Mastra agents Google Drive tools through Mastra Connect, and 
 packages:
   - "@mastra/connect"
   - "@mastra/google-drive"
+setup_prompt:
+  connect: additive
 ---
 
 import GoogleDriveConnectTools from "@site/src/components/connect/generated/google-drive.mdx";
@@ -28,30 +30,53 @@ Before you start, complete the [Connect setup](/docs/mastra-platform/connect#get
 ### Installation
 
 ```bash npm2yarn
-npm install @mastra/google-drive
+npm install @mastra/google-drive@latest
 ```
 
 ### Usage
 
-Add a `GoogleDriveFilesystem` to a workspace and assign it to an agent:
+Add the Drive folder ID and credentials to `.env`. This example uses an OAuth access token. For backend agents, use a [service account](#service-account) instead:
 
-```typescript
-import { Agent } from '@mastra/core/agent'
+```bash title=".env"
+GOOGLE_DRIVE_FOLDER_ID=1AbCdEfGhIjKlMnOpQrStUvWxYz
+GOOGLE_DRIVE_ACCESS_TOKEN=your-access-token
+```
+
+`GoogleDriveFilesystem` reads only the options you pass. Create the workspace in its own file so agents and scripts can share it:
+
+```typescript title="src/mastra/workspace.ts"
 import { Workspace } from '@mastra/core/workspace'
 import { GoogleDriveFilesystem } from '@mastra/google-drive'
 
-const workspace = new Workspace({
+export const workspace = new Workspace({
   filesystem: new GoogleDriveFilesystem({
     folderId: process.env.GOOGLE_DRIVE_FOLDER_ID!,
     accessToken: process.env.GOOGLE_DRIVE_ACCESS_TOKEN!,
   }),
 })
+```
 
-const agent = new Agent({
+Assign the workspace to an agent and register the agent on the Mastra instance:
+
+```typescript title="src/mastra/agents/drive-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { workspace } from '../workspace'
+
+export const driveAgent = new Agent({
   id: 'drive-agent',
   name: 'Drive Agent',
+  instructions: 'You manage files in the Google Drive folder.',
   model: '__GATEWAY_OPENAI_MODEL_LUNA__',
   workspace,
+})
+```
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { driveAgent } from './agents/drive-agent'
+
+export const mastra = new Mastra({
+  agents: { driveAgent },
 })
 ```
 
@@ -139,6 +164,28 @@ const filesystem = new GoogleDriveFilesystem({
   readOnly: true,
 })
 ```
+
+### Verify the setup
+
+Run a short script that lists the folder's contents. Listing works with read-only access, so it also verifies service accounts that can only read a personal Drive folder:
+
+```typescript title="src/verify-filesystem.ts"
+import { workspace } from './mastra/workspace'
+
+await workspace.init()
+const filesystem = workspace.filesystem
+if (!filesystem) throw new Error('The workspace has no filesystem')
+
+const entries = await filesystem.readdir('/')
+console.log(`Filesystem works: ${entries.length} entries`)
+await workspace.destroy()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-filesystem.ts
+```
+
+The script prints `Filesystem works` and the number of entries in the folder. If it throws, see [Troubleshoot](#troubleshoot).
 
 ### Constructor parameters
 

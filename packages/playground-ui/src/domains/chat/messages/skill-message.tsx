@@ -20,6 +20,8 @@ export function SkillMessage({
   const item = (
     <ActivityItem
       appearance={appearance}
+      // Inline, it sits among the transcript's activity lines, which read at answer size.
+      prominent={appearance === 'inline'}
       label="Skill"
       detail={args ? `${name} ${args}` : name}
       icon={<SkillGlyph className={appearance === 'inline' ? undefined : 'text-span-skill'} aria-hidden />}
@@ -28,7 +30,7 @@ export function SkillMessage({
       defaultOpen={defaultOpen}
     >
       <ScrollArea maxHeight="24rem" revealScrollbarOnHover={false}>
-        <MarkdownRenderer className="text-caption">{instructions}</MarkdownRenderer>
+        <MarkdownRenderer size="caption">{instructions}</MarkdownRenderer>
       </ScrollArea>
     </ActivityItem>
   );

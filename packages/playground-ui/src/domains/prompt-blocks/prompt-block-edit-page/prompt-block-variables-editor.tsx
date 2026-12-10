@@ -1,27 +1,22 @@
-import { useWatch } from 'react-hook-form';
-import type { UseFormReturn } from 'react-hook-form';
+import { useState } from 'react';
 import { PromptBlockVariableList } from './prompt-block-variable-list';
-import type { PromptBlockFormValues } from './utils/form-validation';
 import { JSONSchemaForm, jsonSchemaToFields } from '@/ds/components/JSONSchemaForm';
 import type { JsonSchema } from '@/utils/json-schema';
 
 export interface PromptBlockVariablesEditorProps {
-  form: UseFormReturn<PromptBlockFormValues>;
-  /** Changes when the form is reset with new data, so the editor starts over from it. */
-  resetKey?: number | string;
+  /** The variables the editor starts from. */
+  value?: JsonSchema;
+  /** Called with the variables as a JSON schema each time the person changes them. */
+  onChange: (schema: JsonSchema) => void;
 }
 
-/** Edits the variables a prompt block's `{{name}}` placeholders read, as a JSON schema on the form. */
-export function PromptBlockVariablesEditor({ form, resetKey = 0 }: PromptBlockVariablesEditorProps) {
-  const variables = useWatch({ control: form.control, name: 'variables' });
+/** One row per variable, and a button to add one. Key it to start it afresh from another `value`. */
+export function PromptBlockVariablesEditor({ value, onChange }: PromptBlockVariablesEditorProps) {
+  // The editor owns its rows once mounted: `value` only seeds them.
+  const [fields] = useState(() => jsonSchemaToFields(value));
 
   return (
-    <JSONSchemaForm.Root
-      key={resetKey}
-      onChange={(schema: JsonSchema) => form.setValue('variables', schema, { shouldDirty: true })}
-      defaultValue={jsonSchemaToFields(variables)}
-      maxDepth={5}
-    >
+    <JSONSchemaForm.Root onChange={onChange} defaultValue={fields} maxDepth={5}>
       <div className="flex flex-col gap-3">
         <PromptBlockVariableList />
         <JSONSchemaForm.AddField className="self-start">Add variable</JSONSchemaForm.AddField>

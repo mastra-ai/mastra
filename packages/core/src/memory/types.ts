@@ -6,6 +6,7 @@ export type { MastraDBMessage } from '../agent';
 import type { EmbeddingModelId } from '../llm/model/index.js';
 import type { ModelRouterModelId } from '../llm/model/provider-registry.js';
 import type { MastraLanguageModel, MastraModelConfig } from '../llm/model/shared.types';
+import type { InputProcessorOrWorkflow } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { PublicSchema } from '../schema';
 import type { MastraCompositeStore, ObservationalMemoryRecord } from '../storage';
@@ -544,11 +545,11 @@ export interface ObservationalMemoryObservationConfig {
    * @example
    * ```ts
    * providerOptions: {
-   *   google: { thinkingConfig: { thinkingBudget: 215 } }
+   *   google: { thinkingConfig: { thinkingLevel: 'minimal' } }
    * }
    * ```
    *
-   * @default { google: { thinkingConfig: { thinkingBudget: 215 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 215` instead)
    */
   providerOptions?: Record<string, Record<string, unknown> | undefined>;
 
@@ -700,6 +701,11 @@ export interface ObservationalMemoryObservationConfig {
   instruction?: string;
 
   /**
+   * Input processors run on the Observer agent's model calls. None by default.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
+
+  /**
    * When enabled, the Observer suggests a short thread title based on the conversation.
    * The title is updated on the thread whenever the Observer runs.
    *
@@ -718,6 +724,18 @@ export interface ObservationalMemoryObservationConfig {
    * @default ['image/*', 'application/pdf']
    */
   observeAttachments?: 'auto' | boolean | string[];
+  /**
+   * Whether assistant reasoning parts are sent to the Observer LLM.
+   * Reasoning appears as a `Reasoning:` line in the history the Observer reads, so the Observer
+   * can record the assistant's own thinking as something the user said. Set to `false` to leave
+   * reasoning out of the Observer's input and out of context from other threads of the resource.
+   *
+   * In v2 this option will be removed and reasoning will always be left out of the Observer's
+   * input, as if it were set to `false`.
+   *
+   * @default true
+   */
+  observeReasoning?: boolean;
 }
 
 /**
@@ -766,11 +784,11 @@ export interface ObservationalMemoryReflectionConfig {
    * @example
    * ```ts
    * providerOptions: {
-   *   google: { thinkingConfig: { thinkingBudget: 1024 } }
+   *   google: { thinkingConfig: { thinkingLevel: 'medium' } }
    * }
    * ```
    *
-   * @default { google: { thinkingConfig: { thinkingBudget: 1024 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 1024` instead)
    */
   providerOptions?: Record<string, Record<string, unknown> | undefined>;
 
@@ -844,6 +862,11 @@ export interface ObservationalMemoryReflectionConfig {
    * ```
    */
   instruction?: string;
+
+  /**
+   * Input processors run on the Reflector agent's model calls. None by default.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
 }
 
 /**
@@ -1110,6 +1133,10 @@ type BaseMemoryConfig = {
    * that maintains context across many conversations.
    *
    * Set to `true` to enable with defaults, `false` to disable, or an object to customize.
+   *
+   * Observational memory must be configured on the `Memory` instance. A per-call value in
+   * `memory.options` can turn it off for that call, but cannot turn it on for an instance that
+   * does not configure it; such a call falls back to message history.
    *
    * @example
    * ```typescript
@@ -1560,6 +1587,8 @@ export type SerializedObservationalMemoryObservationConfig = {
   threadTitle?: boolean;
   /** Whether image/file attachment parts are forwarded to the Observer LLM */
   observeAttachments?: 'auto' | boolean | string[];
+  /** Whether assistant reasoning parts are sent to the Observer LLM. Removed in v2, where reasoning is always left out. */
+  observeReasoning?: boolean;
 };
 
 /** Serializable subset of ObservationalMemoryReflectionConfig */

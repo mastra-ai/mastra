@@ -97,6 +97,10 @@ export function MetricsTable<Row>({
   const safePage = Math.min(page, Math.max(0, pageCount - 1));
   const shown = pageSize ? sorted.slice(safePage * pageSize, (safePage + 1) * pageSize) : sorted;
   const template = { gridTemplateColumns: columns.map(columnWidth).join(' ') };
+  // An icon button in a header reaches above the header row, where the scroll area would clip its
+  // hover and focus outline. Room above the table, taken back from the layout, keeps it whole
+  // without moving anything.
+  const hasHeaderActions = columns.some(column => Boolean(column.headerActions));
   const showsPagination = !isLoading && pageCount > 1;
 
   const sortBy = (column: MetricsTableColumn<Row>) => {
@@ -109,14 +113,14 @@ export function MetricsTable<Row>({
   return (
     <div className={cn('grid min-w-0 gap-3', className)}>
       {/* Narrower than its content (a phone), the table scrolls sideways instead of squeezing columns or the page. */}
-      <ScrollArea orientation="horizontal">
+      <ScrollArea orientation="horizontal" className={cn(hasHeaderActions && '-mt-2')}>
         {/* One set of column tracks for the header and every row (each row is a subgrid), so a column's
             width follows its widest cell in the whole table and headers sit over their cells. */}
         <div
           role="table"
           aria-label={ariaLabel}
           // min-content, not max-content: a long name would otherwise grow every `fr` column with it.
-          className="grid min-w-min gap-x-4"
+          className={cn('grid min-w-min gap-x-4', hasHeaderActions && 'pt-2')}
           style={template}
         >
           <div
@@ -128,19 +132,28 @@ export function MetricsTable<Row>({
           >
             {columns.map(column => {
               const direction = current?.column === column.id ? current.direction : undefined;
+              const end = column.align === 'end';
+              // One label line tall whatever the control's height, so an icon button sits centered on
+              // the label without making the header taller.
+              const actions = column.headerActions ? (
+                <div className="flex h-lh shrink-0 items-center gap-1">{column.headerActions}</div>
+              ) : undefined;
               return (
                 <div
                   key={column.id}
                   role="columnheader"
                   aria-sort={direction && ARIA_SORT[direction]}
-                  className={cn('flex min-w-0 items-center gap-1', column.align === 'end' && 'justify-end text-right')}
+                  className={cn('flex min-w-0 items-center gap-1', end && 'justify-end text-right')}
                 >
+                  {/* Before the label in a figures column, so the label stays flush with the values. */}
+                  {end && actions}
                   <MetricsTableHeaderLabel
                     header={column.header}
                     description={column.description}
                     sorted={direction}
                     onSort={column.sortValue ? () => sortBy(column) : undefined}
                   />
+                  {!end && actions}
                 </div>
               );
             })}

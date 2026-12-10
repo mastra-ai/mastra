@@ -16,10 +16,10 @@ export const TIERS_VERSION = 1;
 export const WINDOW_DAYS = 30;
 
 // The same E2E predicates prebuild.yml applies to split its unit list from the package E2E
-// list (E2E Test (packages/*)). Both lists are tiered per file; e2e-tests/ and playground
-// suites are tiered per job instead.
+// list (E2E Test (packages/*) and E2E Test (client-sdks/*)). Both lists are tiered per file;
+// e2e-tests/ and playground suites are tiered per job instead.
 export const isPackageE2eTest = file =>
-  file.startsWith('packages/') &&
+  (file.startsWith('packages/') || file.startsWith('client-sdks/')) &&
   (file.includes('.e2e.') ||
     file.startsWith('packages/evals/src/scorers/llm/') ||
     file.startsWith('packages/rag/src/'));
