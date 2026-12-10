@@ -281,12 +281,14 @@ async function recordReply(
 function sessionLink(
   requestContext: RequestContext,
   link: ChannelThreadLinkProcessorOptions | undefined,
+  memoryIds?: { threadId: string; resourceId?: string },
 ): string | undefined {
   if (!link || !requestContext.get(NEW_CHANNEL_THREAD_KEY) || requestContext.get(LINKED_KEY) === 'posted') {
     return undefined;
   }
   const memory = parseMemoryRequestContext(requestContext);
-  return link.link({ requestContext, threadId: memory?.thread?.id, resourceId: memory?.resourceId }) || undefined;
+  const { threadId, resourceId } = memoryIds ?? { threadId: memory?.thread?.id, resourceId: memory?.resourceId };
+  return link.link({ requestContext, threadId, resourceId }) || undefined;
 }
 
 /** Takes the link for this reply when there is no thread to record it in: once per request context. */
@@ -690,7 +692,8 @@ async function finishReply(
     // The tool's own validation, so both sides agree on what it repairs (such as `"final": null`).
     const input = validateToolInput(toStandardSchema(replyInput), args, REPLY_TOOL_NAME);
     if (input.error) return await reply.stream.discard();
-    const url = sessionLink(requestContext, reply.link);
+    // The ids the call is recorded under: a durable model step may have them only from its message list.
+    const url = sessionLink(requestContext, reply.link, { threadId: reply.threadId, resourceId: reply.resourceId });
     claim = await recordReply(
       { runId: reply.runId, toolCallId, threadId: reply.threadId, resourceId: reply.resourceId },
       reply.memoryStore,

@@ -1055,6 +1055,23 @@ describe('streaming reply_in_thread into the thread', () => {
       expect(step.thread.deleted).toEqual([]);
     });
 
+    it('builds the session link from the thread of the message list when the request context has no memory', async () => {
+      const buildLink = vi.fn(({ threadId, resourceId }) => `https://app.test/${resourceId}/${threadId}`);
+      const step = await modelStep({
+        memoryThread: false,
+        newThread: true,
+        messageList: new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' }),
+        replyLink: { label: 'Open', link: buildLink },
+      });
+
+      await step.write('c1', { text: 'On it.' });
+
+      expect(buildLink).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: 'thread-1', resourceId: 'resource-1' }),
+      );
+      expect(step.thread.streamed.join('')).toBe('On it.\n\n[Open](https://app.test/resource-1/thread-1)');
+    });
+
     it('deletes the preview and fails the step on a worker that no longer owns the run', async () => {
       const step = await modelStep();
       const conflict = new RunFenceConflictError(
