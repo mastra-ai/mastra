@@ -11,5 +11,3 @@ setCredentialStoreProvider(provider, resolveTenant, {
 ```
 
 Without `policyInputs`, your resolver is called on every preparation, as before.
-
-The SDK's model, memory and goal-judge resolvers now read the credential policy their own preparation resolved, even when another preparation of the same request context starts before they read it. Before, such a resolver could find no tenant and fail closed although its own preparation had succeeded.
