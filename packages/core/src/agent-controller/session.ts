@@ -1555,10 +1555,12 @@ export class SessionThread {
         if (state[key] !== undefined) metadata[key] = state[key];
       }
     }
+    // Read before capturing values, so the values and the times they get come from one synchronous step.
+    const newestElsewhere = await this.#newestPreferenceTime([]);
     const stampedPreferences = this.#savableSessionPreferences();
     // Preferences changed before this thread existed were not saved anywhere; they get a new time.
     const createdPreferences = stampedPreferences
-      ? this.#sessionPreferencesMetadata(stampedPreferences, undefined, [], await this.#newestPreferenceTime([]))
+      ? this.#sessionPreferencesMetadata(stampedPreferences, undefined, [], newestElsewhere)
       : undefined;
     if (createdPreferences) Object.assign(metadata, createdPreferences.settings);
     if (modelId) {
