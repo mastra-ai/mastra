@@ -18,12 +18,12 @@ function reportsError(result: unknown): boolean {
   return typeof result === 'object' && result !== null && 'isError' in result && result.isError === true;
 }
 
-/** Loads a page and says whether it failed, whether `load` throws, rejects or resolves with `isError`. */
 /** Whether the element is scrolled to within a row of its bottom. */
 function isAtBottom(element: HTMLElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= ROW_HEIGHT;
 }
 
+/** Loads a page and says whether it failed, whether `load` throws, rejects or resolves with `isError`. */
 async function pageFailedToLoad(load: () => Promise<unknown>): Promise<boolean> {
   try {
     return reportsError(await load());
