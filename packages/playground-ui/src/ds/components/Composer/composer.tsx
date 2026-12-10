@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { use, useMemo, useRef } from 'react';
+import { use, useId, useMemo, useRef } from 'react';
 
 import { ChatShellComposerInputContext } from '../ChatShell/chat-shell-context';
 import { ScrollArea } from '../ScrollArea';
@@ -21,6 +21,12 @@ export type ComposerProps = ComponentProps<'form'>;
 export interface ComposerInputProps extends ComponentProps<'textarea'> {
   variant?: 'inline' | 'textarea';
   maxHeight?: string;
+  /**
+   * A message the user is likely to send next. It stands in for the placeholder while the draft is empty, and Tab
+   * hands it to `onAcceptSuggestion` to fill the draft. It is never sent on its own.
+   */
+  suggestion?: string;
+  onAcceptSuggestion?: (text: string) => void;
 }
 
 /**
@@ -120,15 +126,22 @@ export function ComposerInput({
   maxHeight,
   autoComplete,
   placeholder,
+  suggestion,
+  onAcceptSuggestion,
+  onKeyDown,
   ...props
 }: ComposerInputProps) {
   const shellInputRef = use(ChatShellComposerInputContext);
   const ownRef = useRef<HTMLTextAreaElement>(null);
   const inputRef = useMemo(() => mergeRefs(ref, shellInputRef, ownRef), [ref, shellInputRef]);
+  const suggestionHintId = useId();
+  const shownSuggestion =
+    suggestion && onAcceptSuggestion && !props.disabled && !props.readOnly ? suggestion : undefined;
+  const shownPlaceholder = shownSuggestion ?? placeholder;
   // A controlled value set from outside, such as the reset after Send, fires no `input` event; nor does a new placeholder.
   useIsomorphicLayoutEffect(() => {
     ownRef.current?.dispatchEvent(new Event(COMPOSER_FIT_EVENT, { bubbles: true }));
-  }, [props.value, placeholder]);
+  }, [props.value, shownPlaceholder]);
   return (
     <ScrollArea maxHeight={maxHeight ?? (variant === 'textarea' ? '16rem' : '13rem')}>
       <textarea
@@ -141,10 +154,29 @@ export function ComposerInput({
           className,
         )}
         // A blank placeholder keeps `:placeholder-shown`, which the one-line layout reads as "no draft".
-        placeholder={placeholder || ' '}
+        placeholder={shownPlaceholder || ' '}
         {...props}
+        aria-describedby={
+          shownSuggestion
+            ? [props['aria-describedby'], suggestionHintId].filter(Boolean).join(' ')
+            : props['aria-describedby']
+        }
+        onKeyDown={event => {
+          onKeyDown?.(event);
+          if (!shownSuggestion || event.defaultPrevented || event.key !== 'Tab') return;
+          if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+          // Tab only fills an empty draft; with text in it, or mid IME composition, Tab keeps its usual meaning.
+          if (event.nativeEvent.isComposing || event.currentTarget.value !== '') return;
+          event.preventDefault();
+          onAcceptSuggestion?.(shownSuggestion);
+        }}
         {...textFieldAutofillProps(autoComplete)}
       />
+      {shownSuggestion && (
+        <span id={suggestionHintId} className="sr-only">
+          Press Tab to use the suggested message.
+        </span>
+      )}
     </ScrollArea>
   );
 }

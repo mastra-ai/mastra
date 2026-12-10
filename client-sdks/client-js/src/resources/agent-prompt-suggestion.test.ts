@@ -21,6 +21,18 @@ describe('Agent next-prompt suggestion', () => {
     expect(init?.method).toBe('POST');
   });
 
+  it('sends the request context, which can pick the model that writes the suggestion', async () => {
+    const fetchMock = vi.fn(
+      async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ suggestion: null })),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await client.getAgent('planner').suggestNextPrompt({ threadId: 'thread-1', requestContext: { tier: 'free' } });
+
+    const [, init] = fetchMock.mock.calls[0]!;
+    expect(JSON.parse(String(init?.body))).toEqual({ requestContext: { tier: 'free' } });
+  });
+
   it("asks an agent-controller session for its thread's suggestion", async () => {
     const fetchMock = vi.fn(
       async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ suggestion: null })),

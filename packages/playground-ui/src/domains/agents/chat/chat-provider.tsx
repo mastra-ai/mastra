@@ -2,6 +2,7 @@ import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { RequestContext } from '@mastra/core/di';
 import { useMastraClient } from '@mastra/react';
 import { useChat } from '@mastra/react/chat';
+import { useAgentPromptSuggestion } from '@mastra/react/hooks/agents';
 import {
   memoryStatusQueryKey,
   memoryThreadMessagesQueryKey,
@@ -18,6 +19,7 @@ import { useChatSendHandler } from './use-chat-send-handler';
 import {
   ChatAgentContext,
   ChatMessagesContext,
+  ChatPromptSuggestionContext,
   ChatRunningContext,
   ChatSendContext,
   ChatTasksContext,
@@ -62,6 +64,7 @@ export function ChatProvider({
   modelVersion,
   agentVersionId,
   supportsMemory,
+  promptSuggestions,
 }: Readonly<{ children: ReactNode }> & ChatProps) {
   const [tracingOptions] = useEntityTracingOptions('agent', agentId);
   const features = useAgentChatFeatures();
@@ -342,6 +345,15 @@ export function ChatProvider({
     threadSignalsUnsupported,
   });
 
+  const promptSuggestion = useAgentPromptSuggestion({
+    agentId,
+    threadId,
+    requestContext: chatRequestContext,
+    isRunning,
+    // Suggestions read the thread from memory, so an agent without memory has none to offer.
+    enabled: Boolean(promptSuggestions) && supportsMemory !== false,
+  });
+
   const messagesValue = useMemo<MessagesContextValue>(() => ({ messages: renderMessages }), [renderMessages]);
   const runningValue = useMemo<RunningContextValue>(
     () => ({ isRunning, activeRunId, cancelRun: cancel, canSendWhileStreaming }),
@@ -360,20 +372,22 @@ export function ChatProvider({
         <ChatMessagesContext.Provider value={messagesValue}>
           <ChatTasksContext.Provider value={tasksValue}>
             <ChatSendContext.Provider value={sendValue}>
-              <ToolCallProvider
-                approveToolcall={approveToolCall}
-                declineToolcall={declineToolCall}
-                approveToolcallGenerate={approveToolCallGenerate}
-                declineToolcallGenerate={declineToolCallGenerate}
-                approveNetworkToolcall={approveNetworkToolCall}
-                declineNetworkToolcall={declineNetworkToolCall}
-                isRunning={isRunningStream}
-                toolCallApprovals={toolCallApprovals}
-                networkToolCallApprovals={networkToolCallApprovals}
-                approvalOptions={features.toolApproval}
-              >
-                {children}
-              </ToolCallProvider>
+              <ChatPromptSuggestionContext.Provider value={promptSuggestion?.text}>
+                <ToolCallProvider
+                  approveToolcall={approveToolCall}
+                  declineToolcall={declineToolCall}
+                  approveToolcallGenerate={approveToolCallGenerate}
+                  declineToolcallGenerate={declineToolCallGenerate}
+                  approveNetworkToolcall={approveNetworkToolCall}
+                  declineNetworkToolcall={declineNetworkToolCall}
+                  isRunning={isRunningStream}
+                  toolCallApprovals={toolCallApprovals}
+                  networkToolCallApprovals={networkToolCallApprovals}
+                  approvalOptions={features.toolApproval}
+                >
+                  {children}
+                </ToolCallProvider>
+              </ChatPromptSuggestionContext.Provider>
             </ChatSendContext.Provider>
           </ChatTasksContext.Provider>
         </ChatMessagesContext.Provider>
