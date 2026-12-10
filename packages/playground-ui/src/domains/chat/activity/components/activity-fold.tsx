@@ -12,7 +12,7 @@ import {
   stretchPose,
   wordsName,
 } from '../model/activity-words';
-import type { ToolSource } from '../model/activity-words';
+import type { ActivityWords, ToolSource } from '../model/activity-words';
 import { useFadingEdge } from './use-fading-edge';
 import { useRollingWords } from './use-rolling-words';
 import { AgentIndicator, agentGlyph } from '@/ds/components/AgentIndicator';
@@ -115,6 +115,25 @@ function RollingPart({
   );
 }
 
+/** What the line says: what a live run is doing (keeping the latest call between calls, if asked), or what it did. */
+function lineWords({
+  calls,
+  live,
+  elapsedMs,
+  betweenCalls,
+  source,
+}: {
+  calls: readonly ActivityCallState[];
+  live: boolean;
+  elapsedMs?: number;
+  betweenCalls: 'thinking' | 'latest-call';
+  source?: ToolSource;
+}): ActivityWords {
+  if (!live) return settledWords(calls, elapsedMs, source);
+  if (betweenCalls === 'latest-call') return currentWords(calls, source);
+  return liveWords(calls, source);
+}
+
 function foldStatus(live: boolean, failed: boolean): ActivityStatus {
   if (live) return 'running';
   return failed ? 'error' : 'idle';
@@ -140,11 +159,7 @@ export function ActivityFold({
   children,
 }: ActivityFoldProps) {
   const [animates] = useState(live);
-  const words = live
-    ? betweenCalls === 'latest-call'
-      ? currentWords(calls, source)
-      : liveWords(calls, source)
-    : settledWords(calls, elapsedMs, source);
+  const words = lineWords({ calls, live, elapsedMs, betweenCalls, source });
   const outcome = callsOutcome(calls);
   const failed = !live && outcome.failed > 0;
   const outcomeLabel = live ? '' : outcomeText(outcome, calls.length);
