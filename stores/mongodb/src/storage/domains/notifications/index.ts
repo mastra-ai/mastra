@@ -136,6 +136,7 @@ function recordToDocument(record: NotificationRecord): Record<string, unknown> {
 }
 
 export class NotificationsMongoDB extends NotificationsStorage {
+  override readonly supportsConditionalUpdate = true;
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
   #indexes?: MongoDBIndexConfig[];
@@ -346,9 +347,10 @@ export class NotificationsMongoDB extends NotificationsStorage {
     };
 
     const collection = await this.getCollection();
-    await collection.updateOne({ threadId: input.threadId, id: input.id }, { $set: set } as UpdateFilter<
-      Record<string, any>
-    >);
+    // `ifMatch` fields join the filter, so a stale write matches no document.
+    await collection.updateOne({ ...definedEntries(input.ifMatch), threadId: input.threadId, id: input.id }, {
+      $set: set,
+    } as UpdateFilter<Record<string, any>>);
 
     const updated = await this.getNotification({ threadId: input.threadId, id: input.id });
     if (!updated) throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);
@@ -408,3 +410,8 @@ const dueTime = (record: NotificationRecord): number => {
   if (deliverAt !== undefined && summaryAt !== undefined) return Math.min(deliverAt, summaryAt);
   return deliverAt ?? summaryAt ?? Number.POSITIVE_INFINITY;
 };
+
+/** Drop `undefined` values so an optional match field doesn't become a filter on missing values. */
+function definedEntries(value: Record<string, unknown> | undefined): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value ?? {}).filter(([, entry]) => entry !== undefined));
+}

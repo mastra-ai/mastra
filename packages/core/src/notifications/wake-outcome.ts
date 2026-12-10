@@ -52,10 +52,25 @@ export function requeueNotificationIfWakeFails({
     const now = new Date();
     const failure = resolveDeliveryFailureUpdate(current);
     const lastDeliveryError = output.error?.message ?? 'Woken run failed before the model read the notification';
+    if (storage.supportsConditionalUpdate) {
+      // The status and signal ID are checked again as part of the write, so an
+      // inbox read that lands after the check above is never overwritten.
+      const updated = await storage.updateNotification({
+        id: current.id,
+        threadId: current.threadId,
+        ...(failure.status === 'failed' ? {} : { status: 'pending' as const, deliverAt: now }),
+        ...failure,
+        lastDeliveryAttemptAt: now,
+        lastDeliveryError,
+        ifMatch: { status: 'delivered', deliveredSignalId: signalId },
+      });
+      if (updated.status === 'pending') await mastra?.__ensureNotificationDispatchReady();
+      return;
+    }
     if (failure.status === 'failed') {
-      // Out of attempts. Record the attempt but leave the status alone: this
-      // write isn't conditional, and an inbox read that lands after the check
-      // above must stay `seen` rather than be overwritten with `failed`.
+      // Out of attempts. Without a conditional write, record the attempt but
+      // leave the status alone: an inbox read that lands after the check above
+      // must stay `seen` rather than be overwritten with `failed`.
       await storage.updateNotification({
         id: current.id,
         threadId: current.threadId,
@@ -65,8 +80,8 @@ export function requeueNotificationIfWakeFails({
       });
       return;
     }
-    // A concurrent inbox read can still be overwritten here; the cost is one
-    // redundant resend of a notification the agent already read.
+    // Without a conditional write, a concurrent inbox read can be overwritten
+    // here; the cost is one redundant resend of a notification already read.
     await storage.updateNotification({
       id: current.id,
       threadId: current.threadId,
