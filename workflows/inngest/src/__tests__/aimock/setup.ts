@@ -8,7 +8,7 @@
  * them for every file it runs. Workers can't share one dev server: every worker serves the same
  * agentic workflow, so the dev server would hand a run to whichever worker it picked.
  */
-import type { Agent } from '@mastra/core/agent';
+import type { Agent, RunHooks } from '@mastra/core/agent';
 import { setScenarioEngineHost } from '@mastra/core/loop/test-utils/aimock/aimock-scenario';
 import { beforeAll } from 'vitest';
 
@@ -21,18 +21,31 @@ const { createInngestAgent } = await import('../../durable-agent');
 const { getSharedInngest, getSharedMastra, setupSharedTestInfrastructure, teardownSharedTestInfrastructure } =
   await import('../durable-agent.test.utils');
 
+// Vitest runs this file again for every test file, but the shared Mastra is built once, so its
+// run hooks read the current scenario's from global state rather than from this module.
+const globalState = globalThis as { __inngestAimockReady?: Promise<void>; __inngestAimockRunHooks?: RunHooks };
+const runHooks: RunHooks = {
+  onStepFinish: event => globalState.__inngestAimockRunHooks?.onStepFinish?.(event),
+  onFinish: event => globalState.__inngestAimockRunHooks?.onFinish?.(event),
+  onError: event => globalState.__inngestAimockRunHooks?.onError?.(event),
+  onSuspend: event => globalState.__inngestAimockRunHooks?.onSuspend?.(event),
+  onTitleGenerated: event => globalState.__inngestAimockRunHooks?.onTitleGenerated?.(event),
+};
+
 setScenarioEngineHost({
   engine: 'inngest',
   getMastra: getSharedMastra,
   wrapAgent: (agent: Agent) => createInngestAgent({ agent, inngest: getSharedInngest() }),
+  setMastraRunHooks: hooks => {
+    globalState.__inngestAimockRunHooks = hooks;
+  },
 });
-
-const globalState = globalThis as { __inngestAimockReady?: Promise<void> };
 
 beforeAll(async () => {
   if (!globalState.__inngestAimockReady) {
     globalState.__inngestAimockReady = setupSharedTestInfrastructure({
       backgroundTasks: { enabled: true, globalConcurrency: 5, perAgentConcurrency: 3 },
+      runHooks,
     });
     process.once('beforeExit', () => void teardownSharedTestInfrastructure());
   }

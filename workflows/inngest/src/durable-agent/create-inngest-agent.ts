@@ -64,6 +64,7 @@ import {
   normalizeResumeGenerateArgs,
   validateModelTimeoutSettings,
   DurableStepIds,
+  fireDurableErrorHooks,
 } from '@mastra/core/agent/durable';
 import type {
   AgentStepFinishEventData,
@@ -1067,6 +1068,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
     abortController: AbortController,
     runId: string,
     timeoutMs: number | undefined,
+    memory: { threadId?: string; resourceId?: string },
   ): { clear: () => void; deadline: RunDeadline | undefined } {
     const totalTimeout = createTimeoutAbortSignal({
       parentSignal: abortController.signal,
@@ -1083,7 +1085,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
       if (!isMastraTimeoutError(error) || !isMastraTimeoutError(totalTimeout.signal?.reason)) return;
       // The worker owns span finalization and accumulated usage/output (OBS-754).
       // Ending caller copies here races that finalization.
-      await emitError(runId, error);
+      await reportRunError(runId, error, memory);
       await deleteRunSnapshots(runId);
     });
     return { clear: () => totalTimeout.cleanup(), deadline };
@@ -1433,6 +1435,30 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
   }
 
   /**
+   * Report a failed run to the Agent's and Mastra's run hooks, then to the caller's stream. A worker
+   * that also reports it sends the same event id, so hooks can drop the repeat.
+   */
+  async function reportRunError(
+    runId: string,
+    error: Error,
+    memory: { threadId?: string; resourceId?: string },
+  ): Promise<void> {
+    await fireDurableErrorHooks(
+      {
+        mastra,
+        agent,
+        runId,
+        agentId,
+        ...memory,
+        requestContext: () => getRunRegistryEntry(runId, mastra)?.requestContext ?? new RequestContext(),
+        logger: mastra?.getLogger?.(),
+      },
+      error,
+    );
+    await emitError(runId, error);
+  }
+
+  /**
    * Emit an error event to pubsub.
    *
    * Best-effort: callers fire-and-forget this on paths that are already
@@ -1636,6 +1662,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         abortController,
         runId,
         callbackOptions.modelSettings?.timeout?.totalMs,
+        { threadId, resourceId },
       );
 
       // 1b. Register non-serializable state on the global run registry so
@@ -1788,7 +1815,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         .catch(async error => {
           // The run never reached a worker, so nothing else will end the spans opened at prepare.
           endRunSpansWithError(runId, error);
-          await emitError(runId, error);
+          await reportRunError(runId, error, { threadId, resourceId });
           await failStream(error);
         });
       const trackedEntry = getRunRegistryEntry(runId, mastra);
@@ -2149,14 +2176,18 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
       // Re-arm the run-level budget for the resumed session, as core does: a
       // budget on the resume call wins, otherwise the original run's budget from
       // its registry entry (warm) or persisted workflow input (cold).
+      const resumedInput = (await resumableSnapshot.catch(() => undefined))?.snapshot?.context?.input;
       const { clear: clearTotalTimeout, deadline: segmentDeadline } = armTotalTimeout(
         existingEntry,
         abortController,
         runId,
         callbackOptions.modelSettings?.timeout?.totalMs ??
           existingRegistryEntry?.timeoutTotalMs ??
-          (await resumableSnapshot.catch(() => undefined))?.snapshot?.context?.input?.options?.modelSettings?.timeout
-            ?.totalMs,
+          resumedInput?.options?.modelSettings?.timeout?.totalMs,
+        {
+          threadId: resumeOptions?.threadId ?? resumedInput?.state?.threadId,
+          resourceId: resumeOptions?.resourceId ?? resumedInput?.state?.resourceId,
+        },
       );
 
       // Replace the paused step's tools with the caller's, as core DurableAgent.resume does: keep

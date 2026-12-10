@@ -1,4 +1,10 @@
-import { DURABLE_STOP_WHEN_ERROR_ID, emitErrorEvent, getRunRegistryEntry } from '@mastra/core/agent/durable';
+import {
+  DURABLE_STOP_WHEN_ERROR_ID,
+  emitErrorEvent,
+  fireDurableErrorHooks,
+  getRunRegistryEntry,
+  restoreRequestContext,
+} from '@mastra/core/agent/durable';
 import { RequestContext } from '@mastra/core/di';
 import { getErrorFromUnknown } from '@mastra/core/error';
 import { PubSub } from '@mastra/core/events';
@@ -739,6 +745,26 @@ export class InngestWorkflow<
             );
             if (result.status === 'failed' && durableAgentInput) {
               const { error, delivery } = durableAgentWorkflowError(result.error);
+              // Before the ERROR event reports the failure to the caller, as on the regular loop.
+              await fireDurableErrorHooks(
+                {
+                  mastra,
+                  runId: durableAgentInput.runId,
+                  agentId: durableAgentInput.agentId,
+                  agentVersionId: durableAgentInput.agentVersionId,
+                  threadId: durableAgentInput.state?.threadId,
+                  resourceId: durableAgentInput.state?.resourceId,
+                  requestContext: () =>
+                    restoreRequestContext(
+                      durableAgentInput.requestContextEntries,
+                      requestContext,
+                      undefined,
+                      durableAgentInput.state?.scopeGrant,
+                    ),
+                  logger: this.logger,
+                },
+                error,
+              );
               try {
                 await emitErrorEvent(pubsub, durableAgentInput.runId, error, undefined, delivery);
               } catch (e) {

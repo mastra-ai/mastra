@@ -339,6 +339,10 @@ async function buildScenarioAgent({
   // An external engine's worker resolves agents from the host's Mastra, so register there.
   if (engineHost && engine === engineHost.engine) {
     const hostMastra = engineHost.getMastra();
+    if (mastraRunHooks && !engineHost.setMastraRunHooks) {
+      throw new Error(`The ${engine} scenario host can't set Mastra run hooks`);
+    }
+    engineHost.setMastraRunHooks?.(mastraRunHooks);
     // Remote-engine scenarios execute against the host, including their real exporters.
     const instance = observability?.getDefaultInstance();
     const exporter = instance?.getExporters()[0];

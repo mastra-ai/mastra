@@ -2,9 +2,18 @@ import type { IMastraLogger } from '../../../logger';
 import type { Mastra } from '../../../mastra';
 import type { RequestContext } from '../../../request-context';
 import type { Agent } from '../../agent';
-import { fireRunHooks, runHookLevels } from '../../run-hooks';
-import type { RunHookEvent, RunHooks, RunHookToolCall, RunHookToolResult } from '../../run-hooks';
+import { fireRunHooks, runHookError, runHookEventId, runHookLevels, runHookUsage } from '../../run-hooks';
+import type {
+  RunHookEvent,
+  RunHooks,
+  RunHookToolCall,
+  RunHookToolResult,
+  RunHookUsage,
+  RunStepFinishEvent,
+} from '../../run-hooks';
 import { getRunRegistryEntry } from '../run-registry';
+import type { StepRecord } from '../workflows/shared/iteration-state';
+import type { AccumulatedUsage } from '../workflows/shared/schemas';
 import { resolveRunAgent } from './resolve-runtime';
 
 /** The durable run a step reports on. */
@@ -73,6 +82,66 @@ export async function fireDurableRunHooks<K extends RunHookName>(
   }
 }
 
+/**
+ * Reports the last of `steps`, the step the run just finished. A failed step is reported by onError.
+ * The event id counts the run's steps, so every engine names a step the same way.
+ */
+export async function fireDurableStepFinishHooks(
+  run: DurableRunHookRun,
+  {
+    finishReason,
+    steps,
+    accumulatedUsage,
+    servedBy,
+  }: {
+    finishReason: string;
+    steps: readonly StepRecord[];
+    accumulatedUsage: AccumulatedUsage | undefined;
+    servedBy: RunStepFinishEvent['model'];
+  },
+): Promise<void> {
+  if (finishReason === 'error') return;
+  const step = steps.at(-1);
+  await fireDurableRunHooks(run, 'onStepFinish', runHookEventId(run.runId, 'step', steps.length), () => ({
+    finishReason,
+    text: step?.tripwire || finishReason === 'retry' ? '' : (step?.text ?? ''),
+    toolCalls: durableRunHookToolCalls(step?.toolCalls),
+    toolResults: durableRunHookToolResults(step?.toolResults),
+    usage: runHookUsage(step?.usage),
+    totalUsage: runHookUsage(accumulatedUsage),
+    ...(servedBy ? { model: servedBy } : {}),
+  }));
+}
+
+/** Reports a run that finished. A failed run is reported by onError, where it failed. */
+export async function fireDurableFinishHooks(
+  run: DurableRunHookRun,
+  {
+    finishReason,
+    text,
+    accumulatedUsage,
+  }: { finishReason: string; text: string; accumulatedUsage: AccumulatedUsage | undefined },
+): Promise<void> {
+  if (finishReason === 'error' || finishReason === 'abort') return;
+  await fireDurableRunHooks(run, 'onFinish', runHookEventId(run.runId, 'finish'), () => ({
+    finishReason,
+    text,
+    totalUsage: runHookUsage(accumulatedUsage),
+  }));
+}
+
+/** Reports a run that failed. Every process that reports the failure sends the same event id. */
+export async function fireDurableErrorHooks(
+  run: DurableRunHookRun,
+  error: unknown,
+  totalUsage?: AccumulatedUsage | RunHookUsage,
+): Promise<void> {
+  await fireDurableRunHooks(run, 'onError', runHookEventId(run.runId, 'error'), () => ({
+    error: runHookError(error),
+    totalUsage: runHookUsage(totalUsage),
+  }));
+}
+
 type DurableToolCallRecord = { toolCallId: string; toolName: string; args?: unknown };
 type DurableToolResultRecord = DurableToolCallRecord & {
   result?: unknown;
@@ -84,7 +153,7 @@ type DurableToolResultRecord = DurableToolCallRecord & {
 };
 
 /** The tool calls of a durable step record, as run hooks report them. */
-export function durableRunHookToolCalls(toolCalls: unknown[] | undefined): RunHookToolCall[] {
+function durableRunHookToolCalls(toolCalls: unknown[] | undefined): RunHookToolCall[] {
   return ((toolCalls ?? []) as DurableToolCallRecord[]).map(({ toolCallId, toolName, args }) => {
     const { __mastraMetadata: _, ...rest } = (args ?? {}) as Record<string, unknown>;
     return { toolCallId, toolName, args: rest };
@@ -92,7 +161,7 @@ export function durableRunHookToolCalls(toolCalls: unknown[] | undefined): RunHo
 }
 
 /** The tool results of a durable step record, as run hooks report them. A client tool's call that waits for its result has none yet. */
-export function durableRunHookToolResults(toolResults: unknown[] | undefined): RunHookToolResult[] {
+function durableRunHookToolResults(toolResults: unknown[] | undefined): RunHookToolResult[] {
   return ((toolResults ?? []) as DurableToolResultRecord[]).flatMap(record => {
     const waitsForClient =
       record.result === undefined &&

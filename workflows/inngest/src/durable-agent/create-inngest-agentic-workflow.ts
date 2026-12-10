@@ -13,6 +13,9 @@ import {
   emitChunkEvent,
   emitErrorEvent,
   emitFinishEvent,
+  fireDurableErrorHooks,
+  fireDurableFinishHooks,
+  fireDurableStepFinishHooks,
   runDurableFinishSideEffects,
   modelConfigSchema,
   modelListEntrySchema,
@@ -28,6 +31,7 @@ import {
   takeRunScorerInstances,
   pruneAgentLoopSnapshot,
   readRunDeadline,
+  restoreRequestContext,
 } from '@mastra/core/agent/durable';
 import type {
   DurableAgenticExecutionOutput,
@@ -35,6 +39,7 @@ import type {
   DurableLLMStepOutput,
   DurableToolCallOutput,
   DurableToolCallInput,
+  DurableRunHookRun,
   ResponseMessagesCursor,
 } from '@mastra/core/agent/durable';
 import { MessageList } from '@mastra/core/agent/message-list';
@@ -330,6 +335,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
           // Pass step index for continuation (step: 0, 1, 2, ...)
           stepIndex: state.stepIndex,
           accumulatedSteps: state.accumulatedSteps,
+          accumulatedUsage: state.accumulatedUsage,
         };
       },
       { id: 'map-to-llm-input' },
@@ -504,6 +510,18 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         const tracingRegistry = getRunRegistryEntry(state.runId, mastra);
         const pubsub = (params as any)[PUBSUB_SYMBOL] as PubSub | undefined;
         const { step, inngestRunId } = engine as { step: BaseContext<Inngest>['step']; inngestRunId?: string };
+        const runRequestContext = () =>
+          restoreRequestContext(state.requestContextEntries, params.requestContext, undefined, state.state?.scopeGrant);
+        const hookRun: DurableRunHookRun = {
+          mastra,
+          runId: state.runId,
+          agentId: state.agentId,
+          agentVersionId: (params.getInitData() as DurableAgenticWorkflowInput).agentVersionId,
+          threadId: state.state?.threadId,
+          resourceId: state.state?.resourceId,
+          requestContext: runRequestContext,
+          logger: mastra?.getLogger?.(),
+        };
 
         const emitStepFinish = async (isContinued: boolean) => {
           if (state.lastStepResult) {
@@ -511,7 +529,7 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
           }
           const deferredChunk = buildDeferredStepFinishChunk(state, isContinued);
           state.deferredStepFinishChunk = undefined;
-          if (deferredChunk && pubsub) {
+          if (deferredChunk) {
             // Carry the step's response messages so `onStepFinish(event).response.messages` and
             // `output.steps[i].response.messages` match the regular loop (#26780), as core does:
             // only the part that changed since the previous step-finish, which readers rebuild. The
@@ -522,6 +540,15 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
             const nextCursor: ResponseMessagesCursor | null = await step.run(
               `emit-step-finish-${state.runId}-${state.iterationCount}`,
               async () => {
+                // In the memoized step, so a replay does not report the step again, and before the chunk,
+                // so run hooks finish before the caller's onStepFinish, as on the regular loop.
+                await fireDurableStepFinishHooks(hookRun, {
+                  finishReason: deferredChunk.payload?.stepResult?.reason ?? 'unknown',
+                  steps: state.accumulatedSteps,
+                  accumulatedUsage: state.accumulatedUsage,
+                  servedBy: state.lastResponse?.servedBy,
+                });
+                if (!pubsub) return null;
                 let cursor: ResponseMessagesCursor | null = null;
                 try {
                   const list = new MessageList({}).deserialize(state.messageListState);
@@ -945,6 +972,35 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
                   : {}),
               },
             });
+          }
+
+          // After the messages are saved and before FINISH, so run hooks finish before the caller's onFinish,
+          // as on the regular loop. This step is memoized, so a replay does not report the run again.
+          const hookRun: DurableRunHookRun = {
+            mastra,
+            runId: state.runId,
+            agentId: state.agentId,
+            agentVersionId: initData.agentVersionId,
+            threadId: initData.state?.threadId,
+            resourceId: initData.state?.resourceId,
+            requestContext: () =>
+              restoreRequestContext(
+                state.requestContextEntries ?? initData.requestContextEntries,
+                requestContext,
+                undefined,
+                state.state?.scopeGrant,
+              ),
+            logger: mastra?.getLogger?.(),
+          };
+          if (!deadlineError) {
+            await fireDurableFinishHooks(hookRun, {
+              finishReason: finalOutput.stepResult.reason,
+              text: finalText ?? '',
+              accumulatedUsage: state.accumulatedUsage,
+            });
+          } else if (state.lastStepResult?.reason !== 'error') {
+            // A model step that failed has already reported the failure.
+            await fireDurableErrorHooks(hookRun, deadlineError, state.accumulatedUsage);
           }
 
           // Memory is saved above, so the deadline error goes out after the turn is stored. The caller's
