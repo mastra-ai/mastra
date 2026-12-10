@@ -48,50 +48,26 @@ export function requeueNotificationIfWakeFails({
     // Only undo the delivery this wake made: leave records that were since
     // read through the inbox or redelivered alone.
     if (current?.status !== 'delivered' || current.deliveredSignalId !== signalId) return;
+    // Without a conditional write, an inbox read, dismiss or archive landing
+    // after the check above would be overwritten. Leave such stores as they
+    // were before this retry existed.
+    if (!storage.supportsConditionalUpdate) return;
 
     const now = new Date();
     const failure = resolveDeliveryFailureUpdate(current);
     const lastDeliveryError = output.error?.message ?? 'Woken run failed before the model read the notification';
-    if (storage.supportsConditionalUpdate) {
-      // The status and signal ID are checked again as part of the write, so an
-      // inbox read that lands after the check above is never overwritten.
-      const updated = await storage.updateNotification({
-        id: current.id,
-        threadId: current.threadId,
-        ...(failure.status === 'failed' ? {} : { status: 'pending' as const, deliverAt: now }),
-        ...failure,
-        lastDeliveryAttemptAt: now,
-        lastDeliveryError,
-        ifMatch: { status: 'delivered', deliveredSignalId: signalId },
-      });
-      if (updated.status === 'pending') await mastra?.__ensureNotificationDispatchReady();
-      return;
-    }
-    if (failure.status === 'failed') {
-      // Out of attempts. Without a conditional write, record the attempt but
-      // leave the status alone: an inbox read that lands after the check above
-      // must stay `seen` rather than be overwritten with `failed`.
-      await storage.updateNotification({
-        id: current.id,
-        threadId: current.threadId,
-        deliveryAttempts: failure.deliveryAttempts,
-        lastDeliveryAttemptAt: now,
-        lastDeliveryError,
-      });
-      return;
-    }
-    // Without a conditional write, a concurrent inbox read can be overwritten
-    // here; the cost is one redundant resend of a notification already read.
-    await storage.updateNotification({
+    // The status and signal ID are checked again as part of the write, so an
+    // inbox action that lands after the check above is never overwritten.
+    const updated = await storage.updateNotification({
       id: current.id,
       threadId: current.threadId,
-      status: 'pending',
-      deliverAt: now,
+      ...(failure.status === 'failed' ? {} : { status: 'pending' as const, deliverAt: now }),
       ...failure,
       lastDeliveryAttemptAt: now,
       lastDeliveryError,
+      ifMatch: { status: 'delivered', deliveredSignalId: signalId },
     });
-    await mastra?.__ensureNotificationDispatchReady();
+    if (updated.status === 'pending') await mastra?.__ensureNotificationDispatchReady();
   })().catch(error => {
     mastra?.getLogger()?.warn(`Failed to requeue notification ${record.id} after its woken run ended early`, { error });
   });

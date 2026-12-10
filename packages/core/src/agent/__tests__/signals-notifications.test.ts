@@ -1153,13 +1153,14 @@ describe('Agent signals: state and notification signals', () => {
       });
     });
 
-    // An inbox read that lands between the watcher's check and its write. With a
-    // conditional write it is never overwritten. Without one, only the last
-    // attempt is protected, by not changing the status.
+    // An inbox read that lands between the watcher's check and its write is never
+    // overwritten: a conditional write rejects it, and a store without conditional
+    // writes gets no write at all.
     it.each([
       { conditional: true, priorAttempts: 0, expected: { status: 'seen', deliveryAttempts: 0 } },
       { conditional: true, priorAttempts: 4, expected: { status: 'seen', deliveryAttempts: 4 } },
-      { conditional: false, priorAttempts: 4, expected: { status: 'seen', deliveryAttempts: 5 } },
+      { conditional: false, priorAttempts: 0, expected: { status: 'seen', deliveryAttempts: 0 } },
+      { conditional: false, priorAttempts: 4, expected: { status: 'seen', deliveryAttempts: 4 } },
     ])(
       'keeps an inbox read that lands while a failed attempt is recorded (conditional: $conditional, prior attempts: $priorAttempts)',
       async ({ conditional, priorAttempts, expected }) => {
@@ -1201,9 +1202,32 @@ describe('Agent signals: state and notification signals', () => {
         await settleWatcher(accepted.output);
         expect(accepted.output.status).toBe('failed');
         await expect(getRecord(result.record.id)).resolves.toMatchObject(expected);
-        if (conditional) expect(requeues).toHaveLength(0);
+        expect(requeues).toHaveLength(0);
       },
     );
+
+    it('leaves a failed wake delivered on a store without conditional writes', async () => {
+      const { requeues, agent, getRecord } = setup({ conditional: false });
+
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'review', priority: 'urgent', summary },
+        { resourceId, threadId },
+      );
+      const accepted = (await result.accepted) as {
+        output: { status: string; _waitUntilFinished: () => Promise<void> };
+      };
+      await settleWatcher(accepted.output);
+
+      // Without a conditional write the watcher can't requeue without risking an
+      // inbox action, so the notification keeps `main`'s behavior.
+      expect(accepted.output.status).toBe('failed');
+      await expect(getRecord(result.record.id)).resolves.toMatchObject({
+        status: 'delivered',
+        deliveredSignalId: result.signal!.id,
+        deliveryAttempts: 0,
+      });
+      expect(requeues).toHaveLength(0);
+    });
 
     it('marks a notification failed when its last attempt fails and nothing else read it', async () => {
       const { notifications, prompts, model, agent, getRecord } = setup();
