@@ -647,9 +647,8 @@ export const WORK_REVIEW_TOOLS_MIGRATION: StoredBoardMigration = {
 };
 
 /**
- * Gives an older Work's Building the hand-off exit tool, so a build answering review feedback ends
- * the same way as the first: opening the change request, or commenting on the open one. Only a
- * working Building with no exit tool and a `review` outcome gets it; its grants stay, plus the tool.
+ * Grants an older Work's Building the hand-off tool beside the create tool, so a build answering
+ * review feedback comments on the open change request instead of leaving no note.
  */
 export function migrateWorkBuildHandOff(
   board: StoredBoardRecord,
