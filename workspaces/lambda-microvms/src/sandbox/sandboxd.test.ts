@@ -409,6 +409,18 @@ describe('sandboxd over HTTP', () => {
     expect(await r.json()).toMatchObject({ code: 'EINVAL' });
   });
 
+  it('refuses to append to a named pipe, rather than wait for a reader', async () => {
+    const fifo = path.join(tmp, 'pipe-to-append');
+    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+    const r = await api(`/v1/fs/file?path=${encodeURIComponent(fifo)}&mode=append`, {
+      method: 'PUT',
+      body: 'x',
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(r.status).toBe(400);
+    expect(await r.json()).toMatchObject({ code: 'EINVAL' });
+  });
+
   it('refuses to copy or move a named pipe without overwriting, rather than wait for a writer', async () => {
     const fifo = path.join(tmp, 'pipe');
     expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
@@ -442,6 +454,28 @@ describe('sandboxd over HTTP', () => {
       body: JSON.stringify({ op: 'rmdir', path: path.join(tmp, 'gone'), recursive: true, force: true }),
     });
     expect(missing.status).toBe(200);
+  });
+
+  it('takes a missing directory with force, recursive or not, and still refuses one that is not empty', async () => {
+    for (const recursive of [false, true]) {
+      const r = await api('/v1/fs/op', {
+        method: 'POST',
+        body: JSON.stringify({ op: 'rmdir', path: path.join(tmp, 'gone'), recursive, force: true }),
+      });
+      expect(r.status).toBe(200);
+    }
+    const missing = await api('/v1/fs/op', {
+      method: 'POST',
+      body: JSON.stringify({ op: 'rmdir', path: path.join(tmp, 'gone'), recursive: false }),
+    });
+    expect(await missing.json()).toMatchObject({ code: 'ENOENT' });
+    fs.mkdirSync(path.join(tmp, 'full'));
+    fs.writeFileSync(path.join(tmp, 'full', 'f'), 'x');
+    const full = await api('/v1/fs/op', {
+      method: 'POST',
+      body: JSON.stringify({ op: 'rmdir', path: path.join(tmp, 'full'), recursive: false, force: true }),
+    });
+    expect(await full.json()).toMatchObject({ code: 'ENOTEMPTY' });
   });
 
   it('keeps a relative symlink relative when it moves a directory without overwriting', async () => {

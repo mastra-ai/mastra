@@ -563,7 +563,11 @@ async function fsOp(b) {
           });
           if (st && !st.isDirectory()) throw new HttpError(400, 'not a directory', 'ENOTDIR');
           if (st) await fs.promises.rm(p, { recursive: true });
-        } else await fs.promises.rmdir(p);
+        } else {
+          await fs.promises.rmdir(p).catch(e => {
+            if (!(b.force === true && e.code === 'ENOENT')) throw e;
+          });
+        }
         return { ok: true };
       });
     case 'delete':
@@ -668,7 +672,17 @@ async function writeFile(req, url) {
   // answered with its code, rather than tearing down the request (and so the connection) part way through the upload.
   if (mode === 'append')
     return fsCall(async () => {
-      const fh = await fs.promises.open(p, 'a');
+      // Non-blocking, so a named pipe with no reader is refused at once rather than hang the open.
+      const { O_WRONLY, O_APPEND, O_CREAT, O_NONBLOCK } = fs.constants;
+      const fh = await fs.promises.open(p, O_WRONLY | O_APPEND | O_CREAT | O_NONBLOCK, 0o666).catch(e => {
+        throw e.code === 'ENXIO' ? new HttpError(400, 'not a regular file', 'EINVAL') : e;
+      });
+      try {
+        if (!(await fh.stat()).isFile()) throw new HttpError(400, 'not a regular file', 'EINVAL');
+      } catch (e) {
+        await fh.close().catch(() => {});
+        throw e;
+      }
       await pipeline(req, fh.createWriteStream());
       return { ok: true };
     });
