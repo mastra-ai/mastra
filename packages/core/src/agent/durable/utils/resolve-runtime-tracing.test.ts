@@ -18,6 +18,7 @@ import { MessageList } from '../../message-list';
 import { getRunRegistryEntry, globalRunRegistry } from '../run-registry';
 import { DurableAgentNotFoundError, rebuildRunToolsFromMastra, resolveRuntimeDependencies } from './resolve-runtime';
 import type { RestoreRuntimeTrace } from './resolve-runtime';
+import { serializeDurableOptions, serializeToolsetToolNames } from './serialize-state';
 
 const RUN_ID = 'run-restore-tracing';
 
@@ -193,6 +194,58 @@ describe('tracing never changes a cold rebuild', () => {
     await expect(rebuilding).rejects.toMatchObject({ name: 'DurableProcessorRebuildError', cause: toolsError });
     expect(toolAssemblies).toBe(1);
   });
+
+  it.each(['model-step', 'tool-step'] as const)(
+    'a %s rebuild that cannot restore a call-time toolset records it as a failed tools phase',
+    async caller => {
+      const mastra = setup();
+      let recorded: { error?: any; metadata?: any } | undefined;
+      const trace: RestoreRuntimeTrace = {
+        caller,
+        parent: () =>
+          ({
+            createChildSpan: () => ({
+              createChildSpan: prepareSpans['ends-normally'],
+              end: () => {},
+              error: (args: { error?: unknown; metadata?: unknown }) => {
+                recorded = args;
+              },
+            }),
+          }) as any,
+      };
+      // A toolset tool only the calling process had, which this worker cannot rebuild.
+      const shout = createTool({
+        id: 'shout',
+        description: 'Shout',
+        inputSchema: z.object({}),
+        execute: async () => 1,
+      });
+      const options = JSON.parse(
+        JSON.stringify(serializeDurableOptions({ toolsetToolNames: serializeToolsetToolNames({ extra: { shout } }) })),
+      );
+
+      const rebuilding =
+        caller === 'model-step'
+          ? resolveRuntimeDependencies({
+              ...input(),
+              mastra,
+              input: { ...input().input, options },
+              restoreTrace: trace,
+            })
+          : rebuildRunToolsFromMastra({
+              mastra,
+              runId: RUN_ID,
+              agentId: 'tracing-agent',
+              state: { threadId: undefined, resourceId: undefined } as any,
+              options,
+              restoreTrace: trace,
+            });
+
+      await expect(rebuilding).rejects.toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+      expect(recorded?.error).toMatchObject({ id: 'DURABLE_AGENT_TOOLSETS_UNAVAILABLE' });
+      expect(recorded?.metadata).toMatchObject({ failedPhase: 'tools', phasesMs: { tools: expect.any(Number) } });
+    },
+  );
 
   it('a failed rebuild fails with its own error when the span throws as it records it', async () => {
     const mastra = setup();

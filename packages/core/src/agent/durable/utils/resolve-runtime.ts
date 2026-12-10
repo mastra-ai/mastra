@@ -757,7 +757,10 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
           prepareSpanParent: restore.span,
         }),
       );
-      assertToolsetToolsAvailable(tools, input.options?.toolsetToolNames, agentId, runId);
+      // A second entry of the same phase adds to its time and names it as the failed phase.
+      await restore.phase('tools', async () =>
+        assertToolsetToolsAvailable(tools, input.options?.toolsetToolNames, agentId, runId),
+      );
 
       model =
         (await restore.phase('model', () => (agent as any).getModel?.({ requestContext: resolveRequestContext }))) ??
@@ -1013,7 +1016,11 @@ export async function rebuildRunToolsFromMastra(options: {
     // A hydrated entry means the caller's process still holds the toolset tools
     // (e.g. a memoryless run rebuilding only for a save queue), so nothing was lost.
     const toolsetsLocal = isHydratedRegistryEntry(getRunRegistryEntry(runId, mastra as Mastra | undefined));
-    if (!toolsetsLocal) assertToolsetToolsAvailable(tools, execOptions?.toolsetToolNames, agentId, runId);
+    if (!toolsetsLocal) {
+      await restore.phase('tools', async () =>
+        assertToolsetToolsAvailable(tools, execOptions?.toolsetToolNames, agentId, runId),
+      );
+    }
 
     const memory: MastraMemory | undefined = await restore.phase('memory', () =>
       (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
