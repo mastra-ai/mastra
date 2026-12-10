@@ -287,7 +287,7 @@ For an image in `us-east-1` with the default connectors:
     name: 'unresponsiveTimeoutMs',
     type: 'number',
     description:
-      'How long, in milliseconds, a VM that AWS reports running may answer no request before the sandbox ends it as unreachable. Its processes end with exit code 137, or 143 when the `sandboxd` terminate hook ends them first, and the next call starts a new VM, instead of every call waiting on it until its lifetime runs out. Once a check finds the VM running, the silence has to last this long again before the VM is ended, so time it spent suspended before that check never counts, even when another server resumed it. AWS reports no resume time for a VM, so a suspend and resume by another server after that check can still count toward the limit.',
+      'How long, in milliseconds, a VM that AWS reports running may answer no request before the sandbox ends it as unreachable. Its processes end, and the next call starts a new VM, instead of every call waiting on it until its lifetime runs out. Once a check finds the VM running, the silence has to last this long again before the VM is ended, so time it spent suspended before that check never counts, even when another server resumed it. AWS reports no resume time for a VM, so a suspend and resume by another server after that check can still count toward the limit.',
     isOptional: true,
     defaultValue: '300000',
   },
@@ -473,7 +473,7 @@ To keep VMs from piling up:
 
 ### When the VM ends
 
-AWS ends a MicroVM at the end of its `maximumDurationInSeconds`, or when its suspended time under the idle policy runs out. A process running at that moment is cut. Its handle exits with code 137 and a note on stderr, or with 143 when the `sandboxd` terminate hook ends the process first. The VM's local disk goes with it.
+AWS ends a MicroVM at the end of its `maximumDurationInSeconds`, or when its suspended time under the idle policy runs out. A process running at that moment is cut. Its handle keeps the exit code `sandboxd` reported, usually 143 from the `SIGTERM` of its terminate hook, and otherwise exits with code 137 and a note on stderr. The same goes for a VM that the sandbox ends. The VM's local disk goes with it.
 
 The sandbox then forgets the VM. Its next call starts a new one, and `onStart` runs again. A command, spawn, or file operation that finds the VM ended is retried once on the new VM, including after the endpoint's 502 on a VM AWS reports terminated. A request caught while its VM was being terminated may already have run there, so it can run twice. Only its effects outside the VM repeat, such as volume writes and network calls: the VM's own state ended with it.
 
@@ -658,6 +658,8 @@ Sandboxes created from stored configs get no `storage`, so they use the process'
 - **FUSE tools in the image**: Workspace mounts use the tools in the image, which the provider doesn't install.
 - **No checkpoints**: `clone()` ignores checkpoint options.
 - **Image-dependent tools**: Commands can use only the tools installed in the image.
+- **Aborted start**: A start aborted or timed out after it records its VM ends that VM, even when another start has connected to it meanwhile. The other sandbox's next call launches a new VM.
+- **Failed destroy after a failed stop**: When `stop()` fails and AWS can't report the VM's state, the sandbox reads the state again later to resume its process handles. A `destroy()` that fails in between cancels that read, so handles on a VM still running stay paused until the next `start()`.
 
 ## Related
 

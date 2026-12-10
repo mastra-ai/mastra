@@ -189,7 +189,7 @@ export interface LambdaMicrovmSandboxOptions extends Omit<MastraSandboxOptions, 
   fileTransferTimeoutMs?: number;
   /**
    * How long a VM that AWS reports RUNNING may answer no request before the sandbox ends it as unreachable, in ms. Its
-   * processes end (137, or 143 if sandboxd's terminate hook ends them first) and the next call starts a new VM, rather than every call waiting on it until its lifetime runs
+   * processes end (the exit sandboxd reported (usually 143, from its terminate hook), else 137) and the next call starts a new VM, rather than every call waiting on it until its lifetime runs
    * out. 5 minutes (`DEFAULT_UNRESPONSIVE_MS`) by default: five times a request's own timeout, and over twice the
    * longest a new VM gets to answer.
    *
@@ -507,7 +507,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
           `Sandbox ${this.id}: ${e.paths.join(', ')} no longer listed as mounted on MicroVM ${vm}; ending it and starting a new one`,
         );
         await this.terminate(vm);
-        // Its handles end now (137, or 143 if the terminate hook got there first): a launch that fails below would otherwise leave them paused, with no record left.
+        // Its handles end now (the exit sandboxd reported (usually 143, from its terminate hook), else 137): a launch that fails below would otherwise leave them paused, with no record left.
         this.processes.vmEnded(vm, 'it held a volume no longer listed');
         await this.registry.delete(this.id, vm);
         this._endpoint = undefined;
@@ -713,7 +713,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         for (const path of toCheck) this.mounts.set(path, { state: 'pending', error: undefined });
         await this.mounts.processPending();
         for (const path of toCheck) {
-          if (this.mounts.get(path)?.state === 'mounted') this.#lost.delete(path);
+          // Unmounted meanwhile (an onMount hook may call unmount()): no longer this sandbox's to restore.
+          if (this.mounts.get(path)?.state === 'mounted' || !this.mounts.entries.has(path)) this.#lost.delete(path);
           else this.#lost.add(path);
         }
       })
@@ -816,7 +817,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /**
    * The VM answered no request for `unresponsiveTimeoutMs` while AWS reported it RUNNING: end it and the process handles
-   * on it (137, or 143 if sandboxd's terminate hook ends a process first). The endpoint then reports it gone, which forgets it here and in the registry, so the next call starts a
+   * on it (the exit sandboxd reported (usually 143, from its terminate hook), else 137). The endpoint then reports it gone, which forgets it here and in the registry, so the next call starts a
    * new one. Throws when it could not be ended: it is not forgotten, and the next unanswered request tries again.
    */
   async #endUnresponsive(vm: string, silentMs: number): Promise<void> {
@@ -1177,7 +1178,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     }
   }
 
-  /** End the VM and forget it. Process handles on it end: 137, or 143 when sandboxd's terminate hook ends the process first. */
+  /** End the VM and forget it. Process handles on it end with the exit sandboxd reported (usually 143, from its terminate hook), else 137. */
   override async destroy(): Promise<void> {
     this.#lifecycle++;
     await this.#endUnrecorded();
@@ -1384,7 +1385,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         throw new Error(`Invalid unmount path: ${mountPath} overlaps the volume at ${volume}. Use refreshVolumes().`);
       }
     };
-    const applied = () => this.#volumes?.paths.find(p => overlaps(p, mountPath));
+    const applied = () => this.#volumes?.applied.find(p => overlaps(p, mountPath));
     refuse(applied());
     if (!this.mounts.entries.has(mountPath))
       refuse((await this.#volumes?.currentPaths())?.find(p => overlaps(p, mountPath)));

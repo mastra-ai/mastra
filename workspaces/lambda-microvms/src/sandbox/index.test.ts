@@ -1437,26 +1437,55 @@ describe('LambdaMicrovmSandbox configuration', () => {
     }
     expect(aws.calls).toEqual([]);
 
+    // A path under this test's directory: the fake runs the unmount commands on the host.
+    const at = path.join(fs.realpathSync(tmp), 'data');
     let list: { fileSystemId: string; mountPath: string }[] = [];
     const sandbox = make({ volumes: async () => list });
-    sandbox.mounts.add({ '/data': s3Fs() });
+    sandbox.mounts.add({ [at]: s3Fs() });
     await sandbox._start();
     // The list now names the workspace mount's path: the check refuses it, and the mount can still be given up.
-    list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
-    await expect(sandbox.refreshVolumes()).rejects.toThrow('overlaps the workspace mount at /data');
+    list = [{ fileSystemId: 'fs-0abc', mountPath: at }];
+    await expect(sandbox.refreshVolumes()).rejects.toThrow(`overlaps the workspace mount at ${at}`);
     // Suspended meanwhile: the unmount's own command resumes the VM.
     await aws.suspendFromOutside(sandbox.microvmId!);
-    await sandbox.unmount('/data');
-    expect(sandbox.mounts.entries.has('/data')).toBe(false);
-    await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
+    await sandbox.unmount(at);
+    expect(sandbox.mounts.entries.has(at)).toBe(false);
+    await expect(sandbox.unmount(at)).rejects.toThrow(`overlaps the volume at ${at}`);
     // Applied (the apply records its paths, whatever its mount commands do on this host): refused even with a workspace
     // mount entry added at its path.
     await sandbox.refreshVolumes().catch(() => {});
-    sandbox.mounts.add({ '/data': s3Fs() });
-    await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
+    sandbox.mounts.add({ [at]: s3Fs() });
+    await expect(sandbox.unmount(at)).rejects.toThrow(`overlaps the volume at ${at}`);
+  });
+
+  it('gives up a workspace mount that a static volume list names but no apply mounted', async () => {
+    const at = path.join(fs.realpathSync(tmp), 'data');
+    const volumes: { fileSystemId: string; mountPath: string }[] = [];
+    const sandbox = make({ volumes });
+    sandbox.mounts.add({ [at]: s3Fs() });
+    await sandbox._start();
+    volumes.push({ fileSystemId: 'fs-0abc', mountPath: at });
+    await expect(sandbox.refreshVolumes()).rejects.toThrow(`overlaps the workspace mount at ${at}`);
+    await sandbox.unmount(at);
+    expect(sandbox.mounts.entries.has(at)).toBe(false);
+  });
+
+  it('forgets a lost mount that an onMount hook unmounted during the check after a resume', async () => {
+    const at = path.join(fs.realpathSync(tmp), 'data');
+    const sandbox = make();
+    sandbox.mounts.add({ [at]: s3Fs() });
+    await sandbox._start();
+    sandbox.mounts.set(at, { state: 'mounted' });
+    sandbox.mounts.setOnMount(async () => {
+      await sandbox.unmount(at);
+      return false;
+    });
+    await aws.suspendFromOutside(sandbox.microvmId!);
+    expect((await sandbox.executeCommand!('echo ok')).stdout).toBe('ok\n');
   });
 
   it('runs unmount() between volume applies, so none mounts a volume at its path while it unmounts', async () => {
+    const at = path.join(fs.realpathSync(tmp), 'data');
     let listed = 0;
     let list: { fileSystemId: string; mountPath: string }[] = [];
     const sandbox = make({ volumes: async () => (listed++, list) });
@@ -1475,9 +1504,9 @@ describe('LambdaMicrovmSandbox configuration', () => {
       return fetch.call(this, p, o);
     } as never);
     try {
-      const unmounting = sandbox.unmount('/data');
+      const unmounting = sandbox.unmount(at);
       await atCommand;
-      list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
+      list = [{ fileSystemId: 'fs-0abc', mountPath: at }];
       const before = listed;
       const refresh = sandbox.refreshVolumes().catch(() => {});
       await new Promise(r => setTimeout(r, 100));

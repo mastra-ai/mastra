@@ -54,7 +54,7 @@ interface SandboxdProcess {
 
 /**
  * A process in one VM. The handle holds the endpoint of the VM it runs in, never the sandbox's current one: when that
- * VM ends, the handle ends with it (exit 137, or 143 when sandboxd's terminate hook ends the process first) and never reaches a process on a VM that replaced it. It names the
+ * VM ends, the handle ends with it (with the exit sandboxd reported (usually 143, from its terminate hook), else 137) and never reaches a process on a VM that replaced it. It names the
  * process by sandboxd's own id, so a reused OS pid never reattaches it to another process.
  */
 export class LambdaMicrovmProcessHandle extends ProcessHandle {

@@ -140,6 +140,11 @@ export class S3FilesVolumes {
     return [...new Set([...this.#paths, ...this.opts.volumes.map(v => v.mountPath)])];
   }
 
+  /** The paths applies recorded, without a static list's paths that no apply mounted yet. */
+  get applied(): string[] {
+    return this.#paths;
+  }
+
   /** How many volumes the last start mounted. */
   get count(): number {
     return this.#count;
