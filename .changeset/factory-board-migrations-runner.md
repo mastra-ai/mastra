@@ -14,4 +14,4 @@ These are the same changes a project's first load applies. Both record the chang
 
 Until you run the command once, `prepare()` logs these five migrations as pending.
 
-Fixed `--status` and `--dry-run` reporting a database that has never run the migrate command as up to date while listing its migrations as pending. They now report it as not up to date.
+While Factory is still copying cards from before the work-item split, `0002_self_review_switch` is `blocked` for the projects it can't check yet, and the command exits with `2`. Run it again once the copy finishes. `migrateFactoryStorage()` doesn't know the boards your app declares in code, so it also leaves `0002` blocked where it would change a board that isn't one of Factory's own; `factory.migrate()` finishes it.

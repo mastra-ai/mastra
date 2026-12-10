@@ -26,8 +26,11 @@ export interface FactoryMigrationContext {
   cursor: FactoryMigrationCursor | undefined;
   /** The store, only to look up what `prepare` recorded for it. Reads and writes go through `ops`. */
   storage: FactoryStorage;
-  /** The code boards of the Factory running the migration: its configured ones under `factory.migrate()`. */
-  boards: BoardRegistry;
+  /**
+   * The code boards of the Factory running the migration, under `factory.migrate()`. Undefined when
+   * the run has only the store: then only Factory's built-in boards are known.
+   */
+  boards: BoardRegistry | undefined;
   /** Records a problem that doesn't stop the migration. The runner keeps it on the scope's journal row. */
   warn(message: string): void;
 }
@@ -73,11 +76,12 @@ export interface FactoryDataMigration extends MigrationBase {
 export type FactoryMigration = FactorySchemaMigration | FactoryDataMigration;
 
 /**
- * Thrown by a batch that can't run yet for a reason another process clears, such as a background
- * backfill. The runner records the scope `blocked` with the message and doesn't retry it this run.
+ * Thrown by a batch that can't run yet: a background backfill hasn't finished, or the run lacks
+ * something only another entry point has. The runner records the scope `blocked` with the message
+ * and doesn't retry it this run.
  */
-export class MigrationWaiting extends Error {
-  override name = 'MigrationWaiting';
+export class MigrationBlocked extends Error {
+  override name = 'MigrationBlocked';
 }
 
 export const MIGRATION_ID_PATTERN = /^\d{4}_[a-z0-9_]+$/;

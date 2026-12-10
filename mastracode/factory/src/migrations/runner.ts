@@ -1,9 +1,8 @@
 import type { FactoryStorage } from '@mastra/core/storage';
 
-import { createBoardRegistry } from '../boards/registry.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { describeCheck, registerAdditively } from './catalog.js';
-import { MigrationWaiting } from './define.js';
+import { MigrationBlocked } from './define.js';
 import type {
   FactoryDataMigration,
   FactoryMigration,
@@ -139,8 +138,9 @@ export async function runMigrations(options: RunMigrationsOptions): Promise<Migr
 }
 
 class MigrationRun {
-  readonly #boards: BoardRegistry;
-  readonly #prepared = new Set<string>();
+  readonly #boards: BoardRegistry | undefined;
+  /** Each `prepare` once per run, however many migrations share it. */
+  readonly #prepared = new Set<FactoryDataMigration['prepare']>();
 
   constructor(
     private readonly options: RunMigrationsOptions,
@@ -148,7 +148,7 @@ class MigrationRun {
     private readonly now: () => Date,
     private readonly ttlMs: number,
   ) {
-    this.#boards = options.boards ?? createBoardRegistry();
+    this.#boards = options.boards;
   }
 
   private get storage(): FactoryStorage {
@@ -296,9 +296,9 @@ class MigrationRun {
         if (check.state === 'missing') missing.push(collection.name);
         else if (check.state !== 'ready') other.push(`${describeCheck(collection.name, check)}.`);
       }
-      if (missing.length === 0 && other.length === 0 && migration.prepare && !this.#prepared.has(migration.id)) {
+      if (missing.length === 0 && other.length === 0 && migration.prepare && !this.#prepared.has(migration.prepare)) {
         await migration.prepare(this.storage);
-        this.#prepared.add(migration.id);
+        this.#prepared.add(migration.prepare);
       }
     } catch (error) {
       await this.record(migration.id, scopeKey, current => ({ ...current, status: 'failed', error: errorText(error) }));
@@ -376,7 +376,7 @@ class MigrationRun {
           committed = true;
         } catch (error) {
           if (error instanceof MigrationLeaseLost) throw error;
-          if (error instanceof MigrationWaiting) {
+          if (error instanceof MigrationBlocked) {
             await this.record(migration.id, scopeKey, current => ({
               ...current,
               status: 'blocked',

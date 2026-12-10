@@ -3,9 +3,9 @@ import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
 import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
 
 import { ownReviewBoard } from '../boards/project-boards.js';
-import { defaultBoards } from '../boards/registry.js';
+import { createBoardRegistry, defaultBoards } from '../boards/registry.js';
 import type { BoardRegistry } from '../boards/registry.js';
-import { applyBoardMigrationsWith, ConcurrentBoardWrite } from '../storage/domains/boards/base.js';
+import { applyBoardMigrationsWith } from '../storage/domains/boards/base.js';
 import type { BoardMigrationContext, StoredBoardMigration, StoredBoardScope } from '../storage/domains/boards/base.js';
 import {
   FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
@@ -26,10 +26,14 @@ import {
 } from '../storage/domains/work-items/work-item-schema.js';
 import { readLegacyWatermark, readWorkItemSplitMarker } from '../work-items/split-migration.js';
 import { registerAdditively } from './catalog.js';
-import { defineMigration, MigrationWaiting } from './define.js';
+import { defineMigration, MigrationBlocked } from './define.js';
 import type { FactoryDataMigration, FactoryMigrationContext } from './define.js';
 
 const VERSIONS = FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA.name;
+/** Factory's own boards, for a run that has only the store. */
+const BUILT_IN = createBoardRegistry();
+/** What `migrateSelfReviewSwitch` throws while some cards can't be read. */
+const CARDS_UNREAD = "the project's cards can't be read yet";
 const BOARDS = FACTORY_BOARDS_SCHEMA.name;
 
 interface VersionRow extends Record<string, unknown> {
@@ -84,9 +88,9 @@ function scopeWhere(scope: StoredBoardScope) {
  * Whether the migration applies to this Factory at all. A one-board migration rewrites only a
  * board Factory installs by default; a project setting carried into every board always applies.
  */
-function applies(migration: StoredBoardMigration, boards: BoardRegistry): boolean {
+function applies(migration: StoredBoardMigration, boards: BoardRegistry | undefined): boolean {
   if (migration.boardKey === null) return true;
-  const code = boards.get(migration.boardKey);
+  const code = (boards ?? BUILT_IN).get(migration.boardKey);
   return code !== undefined && defaultBoards.includes(code);
 }
 
@@ -116,14 +120,14 @@ async function retiredSettings(
 async function occupiedPhases(
   ops: FactoryStorageOps,
   scope: StoredBoardScope,
-  boards: BoardRegistry,
+  boards: BoardRegistry | undefined,
   pending: boolean,
 ): Promise<ReadonlyMap<string, ReadonlySet<string>> | null> {
   if (pending) return null;
   const occupied = new Map<string, Set<string>>();
   // As the work-items domain asks once its split is done: a board of the project's own under
   // `review`, or open cards still on the retired Review board.
-  const own = ownReviewBoard(boards);
+  const own = ownReviewBoard(boards ?? BUILT_IN);
   const reviewInUse: ReviewBoardInUse = async (reader, project) =>
     (await own(reader, project)) || readReviewBoardInUse(reader, project);
   const cards = new Cards(ops, false, undefined, reviewInUse);
@@ -148,8 +152,15 @@ async function migrationContext(
     retiredSettings: retired,
     occupiedPhases: retired ? await occupiedPhases(ops, scope, ctx.boards, pending) : null,
     codePhases: boardKey => {
-      const code = ctx.boards.get(boardKey);
-      return code ? new Set(Object.keys(code.phases)) : undefined;
+      const code = (ctx.boards ?? BUILT_IN).get(boardKey);
+      if (code) return new Set(Object.keys(code.phases));
+      // Without the app's code boards, this one may be declared in code, which keeps its phases.
+      if (!ctx.boards) {
+        throw new MigrationBlocked(
+          `Board "${boardKey}" may be declared in the app's code, which only factory.migrate() knows; run the migrations through it.`,
+        );
+      }
+      return undefined;
     },
     warn: ctx.warn,
   };
@@ -160,7 +171,7 @@ async function needs(
   ops: FactoryStorageOps,
   scope: StoredBoardScope,
   migration: StoredBoardMigration,
-  boards: BoardRegistry,
+  boards: BoardRegistry | undefined,
 ): Promise<{ version: VersionRow | null } | null> {
   if (!applies(migration, boards)) return null;
   const version = await ops.findOne<VersionRow>(VERSIONS, scopeWhere(scope));
@@ -218,10 +229,10 @@ export function boardMigration(id: string, migration: StoredBoardMigration, prev
         );
       } catch (error) {
         // A migration that needs the cards throws while some can't be read; the backfill clears it.
-        if (!waiting || error instanceof ConcurrentBoardWrite) throw error;
-        throw new MigrationWaiting(
-          `Waiting for the work-item split to copy cards from before it: ${error instanceof Error ? error.message : String(error)}.`,
-        );
+        if (waiting && error instanceof Error && error.message === CARDS_UNREAD) {
+          throw new MigrationBlocked(`Waiting for the work-item split to copy cards from before it: ${CARDS_UNREAD}.`);
+        }
+        throw error;
       }
       return null;
     },

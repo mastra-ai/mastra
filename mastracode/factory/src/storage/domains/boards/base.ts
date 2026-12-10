@@ -554,7 +554,7 @@ function toRecord(row: BoardRow, phases: PhaseRow[]): StoredBoardRecord {
 export type BoardWriteStep = (ops: FactoryStorageOps) => Promise<void>;
 
 /** A compare-and-set inside a write lost to a concurrent writer; the write is retried from fresh reads. */
-export class ConcurrentBoardWrite extends Error {}
+class ConcurrentBoardWrite extends Error {}
 
 /**
  * Each project's boards and their ordered phases. Every write runs in one transaction that also
@@ -1577,7 +1577,11 @@ export async function applyBoardMigrationsWith(
   return changed;
 }
 
-/** Inserts the project's version row if it has none; call it outside the write transaction. */
+/**
+ * Inserts the project's version row if it has none, for a caller of {@link applyBoardMigrationsWith}.
+ * Call it outside the write transaction: a duplicate insert would abort a Postgres one. Inside one,
+ * upsert the row instead, as the runner's board migrations do.
+ */
 export async function ensureBoardVersionRow(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<void> {
   await ensureVersionRow(ops, scope);
 }

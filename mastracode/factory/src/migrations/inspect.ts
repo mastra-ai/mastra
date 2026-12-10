@@ -1,6 +1,5 @@
 import type { FactoryStorage } from '@mastra/core/storage';
 
-import { createBoardRegistry } from '../boards/registry.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { checkCollection, describeCheck, registerIfUnchanged } from './catalog.js';
 import type { FactoryMigration, FactoryMigrationTarget } from './define.js';
@@ -96,7 +95,7 @@ export async function inspectMigrations(options: InspectMigrationsOptions): Prom
     const scoped = filterProjects(projects, projectFilter);
     for (const [index, entry] of summary.entries.entries()) {
       if (entry.status === 'done') continue;
-      await planEntry(storage, migrations, index, entry, scoped, rows, options.boards ?? createBoardRegistry());
+      await planEntry(storage, migrations, index, entry, scoped, rows, options.boards);
     }
   }
   return { ...base, outcome: 'inspected', journal, ...(leasedBy ? { leasedBy } : {}), ...summary };
@@ -110,7 +109,7 @@ async function planEntry(
   entry: MigrationEntryReport,
   projects: readonly ProjectScope[],
   rows: readonly MigrationScopeRow[],
-  boards: BoardRegistry,
+  boards: BoardRegistry | undefined,
 ): Promise<void> {
   const migration = migrations[index]!;
   const collections = migration.kind === 'schema' ? migration.collections : migration.uses;

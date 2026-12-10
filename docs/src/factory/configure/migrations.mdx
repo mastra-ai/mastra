@@ -44,7 +44,7 @@ Factory leaves two cases unchanged, as a server loading the project would:
 - **A Work board your app wrote first:** Where Factory never stored its own Work board in the project, migrations `0001` and `0004` are recorded without changing it. Migrations that carry a project setting into the boards still run.
 - **A project with no boards:** The migrations are recorded as `done`, and the project's first load stores the current boards.
 
-Migration `0002` keeps a self-review phase that still holds cards, or that the board's code declares. It reports the kept phase in the journal's error column while the migration is still `done`. If cards from before the work-item split haven't been copied to the new card tables yet, `0002` is `blocked` for that project, and the command exits with `2`. Factory copies those cards in the background after it starts. Run the command again once the copy finishes.
+Migration `0002` keeps a self-review phase that still holds cards, or that the board's code declares. It reports the kept phase in the journal's error column while the migration is still `done`. If cards from before the work-item split haven't been copied to the new card tables yet, `0002` is `blocked` for that project, and the command exits with `2`. Factory copies those cards in the background after it starts. Run the command again once the copy finishes. To check whether that copy is pending, the board migrations add any missing columns or indexes to the older `work_items` table, as for any table a migration uses.
 
 ## Add a migrate script
 
@@ -109,7 +109,7 @@ The run ends with `Store is up to date.` when every migration is `done` for the 
 | - | - |
 | None | Apply pending migrations. |
 | `--status` | Report where each migration stands. Changes nothing. |
-| `--dry-run` | Report status, plus an estimate of the rows each pending migration would change and any table it needs that doesn't exist yet. Changes nothing. |
+| `--dry-run` | Report status, plus an estimate of the rows each pending migration would change and any table it needs that doesn't exist yet. A project that the run only records as done still counts toward it. Changes nothing. |
 | `--project <orgId>/<projectId>` | Limit per-project migrations to one project. Such a run never marks the whole database as up to date and stops at the first database-wide migration that a full run hasn't finished yet. |
 | `--json` | Print the full report as JSON instead of the summary. |
 

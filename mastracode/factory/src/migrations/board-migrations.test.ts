@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
 import type { FactoryStorage } from '@mastra/core/storage';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { defineBoard } from '../boards/define-board.js';
 import { occupiedPhasesOf, ProjectBoardCache } from '../boards/project-boards.js';
 import { createBoardRegistry } from '../boards/registry.js';
 import { reviewBoard } from '../boards/review.js';
 import { boardDefinitionOf } from '../boards/stored-board.js';
-import { BOARD_MIGRATIONS } from '../boards/work-migrations.js';
+import { BOARD_MIGRATIONS, SELF_REVIEW_MIGRATION, withReviewOutcomes } from '../boards/work-migrations.js';
 import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
 import {
   createLegacyCardTablesForTests,
@@ -15,6 +16,7 @@ import {
   demoteCardsToLegacyForTests,
 } from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
+import { boardMigration } from './board-migration.js';
 import type { FactoryMigration } from './define.js';
 import { CONTROL_MIGRATION_ID, FACTORY_MIGRATIONS_SCHEMA, projectScopeKey } from './journal.js';
 import type { MigrationScopeRow } from './journal.js';
@@ -215,6 +217,48 @@ function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => (resolve = done));
   return { promise, resolve };
+}
+
+/** An app board with a self-review phase, stored as the release before left it. */
+const SHIP: StoredBoardInput = (() => {
+  const phases: StoredBoardInput['phases'] = [
+    { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+    { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: ['check', 'pr'] },
+    {
+      key: 'check',
+      name: 'Check',
+      kind: 'working',
+      runner: { skill: 'factory-self-review', context: 'review' },
+      tools: ['factory_record_review_verdict'],
+      nextPhases: ['build', 'pr'],
+    },
+    {
+      key: 'pr',
+      name: 'Pull request',
+      kind: 'working',
+      runner: { skill: 'factory-review', context: 'review' },
+      tools: ['factory_review_source', 'factory_record_review_verdict'],
+      nextPhases: ['build', 'shipped'],
+    },
+    { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+  ];
+  return { key: 'ship', name: 'Ship', phases: withReviewOutcomes(phases) ?? phases };
+})();
+
+/** The app declaring {@link SHIP} in code, self-review phase included. */
+const SHIP_IN_CODE = defineBoard({
+  id: 'ship',
+  name: SHIP.name,
+  initialPhase: 'inbox',
+  phases: Object.fromEntries(SHIP.phases.map(({ key, ...phase }) => [key, phase])),
+} as Parameters<typeof defineBoard>[0]);
+
+async function shipPhases(storage: FactoryStorage, scope: StoredBoardScope): Promise<string[]> {
+  const rows = await storage.ops.findMany<{ phase_key: string }>('factory_board_phases', {
+    ...whereOf(scope),
+    board_key: 'ship',
+  });
+  return rows.map(row => row.phase_key).sort();
 }
 
 /** Projects across two orgs, as the board migrations meet them in a store from the release before. */
@@ -429,6 +473,86 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
 
     expect(await workPhases(seed.storage, project!.scope)).not.toContain('review');
     expect((await stored(seed.storage, project!.scope)).applied).toEqual(KEYS);
+  });
+
+  it("keeps a self-review phase an app's code declares, and blocks a run that can't see the app's code", async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const seed = await (await createSharedFactoryDatabaseForTests()).connect('app-code-board');
+    const { project } = await seedProjects(seed, {
+      project: { org: 'org-a', boards: [OLD_WORK, SHIP], switches: { self_review_enabled: false } },
+    });
+
+    // migrateFactoryStorage() has only the store: it can't tell whether the app declares the board.
+    const storeOnly = await apply(seed.storage);
+
+    expect(storeOnly).toMatchObject({ outcome: 'finished', complete: false });
+    expect((await journal(seed.storage, project!.scope))['0002_self_review_switch']).toEqual({
+      status: 'blocked',
+      error: expect.stringContaining('Board "ship" may be declared in the app\'s code'),
+    });
+    expect(await shipPhases(seed.storage, project!.scope)).toContain('check');
+    expect((await stored(seed.storage, project!.scope)).applied).toEqual(['work-phase-runners-v1']);
+
+    // factory.migrate() passes its configured boards, as the load path sees them.
+    const withCode = await apply(seed.storage, { boards: createBoardRegistry({ boards: [SHIP_IN_CODE] }) });
+
+    expect(withCode).toMatchObject({ outcome: 'finished', complete: true });
+    expect((await journal(seed.storage, project!.scope))['0002_self_review_switch']).toEqual({
+      status: 'done',
+      error: expect.stringContaining('keeps its self-review phase "check": its code declares it'),
+    });
+    expect(await shipPhases(seed.storage, project!.scope)).toContain('check');
+    expect(await workPhases(seed.storage, project!.scope)).not.toContain('review');
+  });
+
+  it('fails, not blocks, a batch that breaks for another reason while cards are uncopied', async () => {
+    const seed = await (await createSharedFactoryDatabaseForTests()).connect('split-broken');
+    const { project } = await seedProjects(seed, { project: { org: 'org-a', boards: [OLD_WORK], cards: ['intake'] } });
+    await demoteCardsToLegacyForTests(seed.storage, project!.cardIds);
+    // The transform itself breaks, inside the same batch that would wait on the copy.
+    const brokenSwitch = boardMigration(
+      '0002_self_review_switch',
+      {
+        ...SELF_REVIEW_MIGRATION,
+        migrate: () => {
+          throw new Error('Board row is corrupt.');
+        },
+      },
+      '0001_work_phase_runners',
+    );
+    const broken = FACTORY_MIGRATIONS.map(migration =>
+      migration.id === '0002_self_review_switch' ? brokenSwitch : migration,
+    );
+
+    const report = await apply(seed.storage, { migrations: broken });
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: false });
+    expect((await journal(seed.storage, project!.scope))['0002_self_review_switch']).toEqual({
+      status: 'failed',
+      error: 'Board row is corrupt.',
+    });
+  });
+
+  it('gives a project whose boards predate its version row one, and migrates it as its load would', async () => {
+    const loaded = await (await createSharedFactoryDatabaseForTests()).connect('no-version-load');
+    const migrated = await (await createSharedFactoryDatabaseForTests()).connect('no-version-migrate');
+    const setup = { project: { org: 'org-a', boards: [OLD_WORK] } };
+    const { project: viaLoad } = await seedProjects(loaded, setup);
+    const { project: viaRunner } = await seedProjects(migrated, setup);
+    for (const [seed, scope] of [
+      [loaded, viaLoad!.scope],
+      [migrated, viaRunner!.scope],
+    ] as const) {
+      await seed.storage.ops.deleteMany(VERSIONS, whereOf(scope));
+    }
+
+    await load(loaded, viaLoad!.scope);
+    const report = await apply(migrated.storage);
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    const expected = await stored(loaded.storage, viaLoad!.scope);
+    expect(expected.applied).toEqual(KEYS);
+    expect(await stored(migrated.storage, viaRunner!.scope)).toEqual(expected);
   });
 
   it('stops a run whose lease was taken over before it writes another board', async () => {
