@@ -720,8 +720,9 @@ export class ChannelReplyStreamProcessor implements Processor {
     try {
       const ids = memoryIds(requestContext, messageList);
       const render = await this.#resolveRender(ids ? withMemory(requestContext, ids) : requestContext);
-      // Without the chat thread the record stays for the run's end.
-      if (!render) return;
+      // Without the chat thread the record stays for the run's end. A thread that shows reply
+      // text, or doesn't stream, never gets a preview.
+      if (render?.textDisplay !== 'hidden' || !render.streaming?.enabled) return;
       const previews: ReplyPreview[] = [];
       const inContext = contextPreviews(requestContext);
       for (const [key, preview] of inContext ?? []) {
