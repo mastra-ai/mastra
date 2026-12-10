@@ -176,6 +176,30 @@ describe('useChat sendMessage metadata', () => {
     expect(userMessages[0]!.content.metadata?.clientMessageId).toBe('shown-1');
   });
 
+  it('shows one copy of a message sent without a thread id when the subscription route is unavailable', async () => {
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`, () =>
+        HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+      ),
+      http.post(
+        `${TEST_BASE_URL}/api/agents/agent-1/stream`,
+        () =>
+          new HttpResponse(new ReadableStream({ start: controller => controller.close() }), {
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+      ),
+    );
+    const { result } = renderChat();
+
+    await act(async () => {
+      await result.current.sendMessage({ message: 'hello', clientMessageId: 'shown-1' });
+    });
+
+    const userMessages = result.current.messages.filter(message => message.role === 'user');
+    expect(userMessages).toHaveLength(1);
+    expect(userMessages[0]!.content.metadata?.clientMessageId).toBe('shown-1');
+  });
+
   it('leaves the outgoing message unchanged when no metadata is provided', async () => {
     const { requests } = useThreadSignalRoutes();
     const { result } = renderChat();
