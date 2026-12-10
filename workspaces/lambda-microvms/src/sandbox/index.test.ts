@@ -1444,6 +1444,8 @@ describe('LambdaMicrovmSandbox configuration', () => {
     // The list now names the workspace mount's path: the check refuses it, and the mount can still be given up.
     list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
     await expect(sandbox.refreshVolumes()).rejects.toThrow('overlaps the workspace mount at /data');
+    // Suspended meanwhile: the unmount's own command resumes the VM.
+    await aws.suspendFromOutside(sandbox.microvmId!);
     await sandbox.unmount('/data');
     expect(sandbox.mounts.entries.has('/data')).toBe(false);
     await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');

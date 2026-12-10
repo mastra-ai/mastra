@@ -1389,11 +1389,16 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     if (!this.mounts.entries.has(mountPath))
       refuse((await this.#volumes?.currentPaths())?.find(p => overlaps(p, mountPath)));
     // Past the lost-mount check (unmounting one is how a caller gives up on it; the guard stays until it is unmounted),
-    // and past the volume check: a volume list that a failed check refuses for this very mount must not block it.
-    const endpoint = await this.#mountOp.run(true, () => this.#volumeOp.run(true, () => this.endpoint()));
-    // Again with the VM in hand: an apply may have finished meanwhile.
-    refuse(applied());
-    await this.unmountOn(this.mountContext(endpoint), mountPath);
+    // and past the volume check: a volume list that a failed check refuses for this very mount must not block it. Its
+    // commands too, so one that resumes a suspended VM doesn't run that check either.
+    await this.#mountOp.run(true, () =>
+      this.#volumeOp.run(true, async () => {
+        const endpoint = await this.endpoint();
+        // Again with the VM in hand: an apply may have finished meanwhile.
+        refuse(applied());
+        await this.unmountOn(this.mountContext(endpoint), mountPath);
+      }),
+    );
     this.mounts.delete(mountPath);
     this.#lost.delete(mountPath);
   }
