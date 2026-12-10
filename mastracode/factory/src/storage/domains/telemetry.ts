@@ -11,10 +11,19 @@ const INSTALL_IDENTITY: CollectionSchema = {
   uniqueIndexes: [{ name: 'factory_telemetry_install_scope_key', columns: ['scope'] }],
 };
 
+const PR_LIFECYCLE: CollectionSchema = {
+  name: 'factory_telemetry_pr_lifecycle',
+  columns: { id: { type: 'uuid-pk' }, key: { type: 'text' } },
+  uniqueIndexes: [{ name: 'factory_telemetry_pr_lifecycle_key', columns: ['key'] }],
+};
+
+export type FactoryPullRequestMilestone = 'opened' | 'merged';
+
 type InstallRow = { id: string; scope: string };
 
 export class FactoryTelemetryStorage extends FactoryStorageDomain {
   #installId?: Promise<string>;
+  #prReady?: Promise<void>;
 
   constructor() {
     super('telemetry');
@@ -23,7 +32,33 @@ export class FactoryTelemetryStorage extends FactoryStorageDomain {
   async dangerouslyClearAll(): Promise<void> {
     await this.ensureCollections([INSTALL_IDENTITY]);
     await this.ops.deleteMany(INSTALL_IDENTITY.name, {});
+    await this.ensureCollections([PR_LIFECYCLE]);
+    await this.ops.deleteMany(PR_LIFECYCLE.name, {});
     this.#installId = undefined;
+  }
+
+  async claimPullRequestLifecycleTelemetry(
+    scope: string,
+    repositoryId: number,
+    prNumber: number,
+    kind: FactoryPullRequestMilestone,
+  ): Promise<boolean> {
+    await (this.#prReady ??= this.ensureReady()
+      .then(() => this.ensureCollections([PR_LIFECYCLE]))
+      .catch((error: unknown) => {
+        this.#prReady = undefined;
+        throw error;
+      }));
+    try {
+      await this.ops.insertOne(PR_LIFECYCLE.name, {
+        id: randomUUID(),
+        key: JSON.stringify([scope, repositoryId, prNumber, kind]),
+      });
+      return true;
+    } catch (error) {
+      if (error instanceof UniqueViolationError) return false;
+      throw error;
+    }
   }
 
   getInstallId(): Promise<string> {

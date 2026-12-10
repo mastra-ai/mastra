@@ -1195,6 +1195,7 @@ export class MastraFactory {
     });
     const queueHealthStorage = storage.registerDomain(new QueueHealthStorage());
     const telemetry = new FactoryTelemetry(storage.registerDomain(new FactoryTelemetryStorage()));
+    const onPullRequestMilestone = telemetry.pullRequestMilestone.bind(telemetry);
     const onSessionStarted = telemetry.sessionStarted.bind(telemetry);
     // Generic integration storage (connections/subscriptions/settings) — the
     // default persistence surface for integrations without a bespoke domain.
@@ -2674,6 +2675,7 @@ export class MastraFactory {
           // Custom `/web/*` routes (fs / config / integrations / factory / audit).
           ...assembleFactoryApiRoutes({
             onSessionStarted,
+            onPullRequestMilestone,
             authProviderName: auth?.name,
             controllerId: CONTROLLER_ID,
             controller,
@@ -3230,6 +3232,7 @@ export class MastraFactory {
             ...(this.#boardSetup ? { boardSetup: this.#boardSetup } : {}),
             factoryReady,
             domains,
+            onPullRequestMilestone,
             // The Platform GitHub lane only receives pushes through its polling worker.
             ...(this.#environmentBuilds ? { onRepositoryPush: this.#environmentBuilds.onRepositoryPush } : {}),
             ...(githubIntegration ? { sourceControlOwnerId: 'github' } : {}),

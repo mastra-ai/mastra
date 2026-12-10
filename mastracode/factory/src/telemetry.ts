@@ -1,7 +1,7 @@
 import type { WorkItemSource } from '@internal/factory-contract';
 import { PostHog } from 'posthog-node';
 
-import type { FactoryTelemetryStorage } from './storage/domains/telemetry.js';
+import type { FactoryPullRequestMilestone, FactoryTelemetryStorage } from './storage/domains/telemetry.js';
 import type { FactoryWebActivity } from './telemetry-types.js';
 
 let client: PostHog | undefined;
@@ -60,7 +60,9 @@ export function captureFactoryWebActivity(activity: FactoryWebActivity, actor: V
 }
 
 export class FactoryTelemetry {
-  constructor(private readonly storage: Pick<FactoryTelemetryStorage, 'getInstallId'>) {}
+  constructor(
+    private readonly storage: Pick<FactoryTelemetryStorage, 'getInstallId' | 'claimPullRequestLifecycleTelemetry'>,
+  ) {}
 
   async #installScope(): Promise<string> {
     const project = env('MASTRA_PROJECT_ID');
@@ -107,6 +109,27 @@ export class FactoryTelemetry {
       },
       actor,
     );
+  }
+
+  async pullRequestMilestone(
+    kind: FactoryPullRequestMilestone,
+    repositoryId: number,
+    repository: string,
+    prNumber: number,
+  ): Promise<void> {
+    if (!isFactoryTelemetryOptedIn()) return;
+    try {
+      const scope = await this.#installScope();
+      if (!(await this.storage.claimPullRequestLifecycleTelemetry(scope, repositoryId, prNumber, kind))) return;
+      capture(`factory_pr_${kind}`, `factory:system:${scope}`, {
+        ...commonProperties(env('MASTRA_ORGANIZATION_ID')),
+        repository,
+        pr_number: prNumber,
+        $process_person_profile: false,
+      });
+    } catch {
+      // A claim is best effort and never changes webhook processing.
+    }
   }
 
   workItemCreated(source: WorkItemSource, boardId: string, actor?: VerifiedPlatformActor): void {

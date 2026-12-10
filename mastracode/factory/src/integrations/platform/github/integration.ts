@@ -84,7 +84,7 @@ import {
 } from '../../github/session-subscriptions.js';
 import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
-import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
+import { createGithubPullRequestObserver, parseAuthorizedBotsEnv } from '../../github/webhook.js';
 import { logPlatformBootInfo, logPlatformInfo, logPlatformWarn } from '../logging.js';
 import { createPlatformConnectClient, platformErrorStatus } from '../platform-connect.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
@@ -970,6 +970,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
         controller: ctx.controller,
         github: this,
         storage: ctx.storage.generic as unknown as PlatformGithubEventStorage,
+        observePullRequest: createGithubPullRequestObserver(ctx.storage.sourceControl?.projectRepositories, ctx.hooks?.onPullRequestMilestone),
         ingestFactoryEvent: attachGithubRules(this, ctx),
         reconcileFactoryState: this.#pullRequestReconcileEnabled
           ? attachGithubReconciler(this, ctx, input => this.fetchPullRequestState(input))

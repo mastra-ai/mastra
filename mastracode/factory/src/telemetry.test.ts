@@ -11,7 +11,7 @@ vi.mock('posthog-node', () => ({
 }));
 
 const getInstallId = vi.fn<() => Promise<string>>();
-const telemetry = new FactoryTelemetry({ getInstallId });
+const telemetry = new FactoryTelemetry({ getInstallId, claimPullRequestLifecycleTelemetry: async () => true });
 
 beforeEach(() => {
   capture.mockReset();

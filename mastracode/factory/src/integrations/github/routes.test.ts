@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ListIntakeIssuesInput } from '../../capabilities/intake.js';
@@ -40,6 +41,8 @@ const tables: Tables = {
   subscriptions: [],
 };
 
+import { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
+import { SourceControlStorage } from '../../storage/domains/source-control/base.js';
 import { SourceControlStorageInMemory } from '../../storage/domains/source-control/inmemory.js';
 const sourceControlStorage = new SourceControlStorageInMemory();
 
@@ -558,7 +561,9 @@ const testAuth: RouteAuth = {
   isOrganizationAdmin: async () => true,
 };
 
+import { FactoryTelemetryStorage } from '../../storage/domains/telemetry.js';
 import { buildGithubRoutes, ingestLinkedRepositoryBacklog } from './routes.js';
+import { createGithubPullRequestObserver } from './webhook.js';
 
 // ── Fake table helpers ──────────────────────────────────────────────────
 function tableKind(table: any): keyof Tables {
@@ -653,6 +658,7 @@ function buildApp(
   options: {
     controller?: NonNullable<Parameters<typeof buildGithubRoutes>[0]>['controller'];
     stateSigner?: typeof stateSigner | null;
+    observePullRequest?: Parameters<typeof buildGithubRoutes>[0]['observePullRequest'];
     ingestFactoryEvent?: Parameters<typeof buildGithubRoutes>[0]['ingestFactoryEvent'];
   } = {},
 ) {
@@ -763,6 +769,58 @@ function signedGithubWebhookRequest(event: string, payload: Record<string, unkno
 }
 
 describe('webhook route', () => {
+  it('counts signed, linked PR opens and merges once without a controller or subscriptions', async () => {
+    const storage = new LibSQLFactoryStorage({ id: 'pr-telemetry', url: ':memory:' });
+    try {
+      const projects = storage.registerDomain(new FactoryProjectsStorage());
+      const github = storage.registerDomain(new SourceControlStorage()).forIntegration('github');
+      const telemetry = storage.registerDomain(new FactoryTelemetryStorage());
+      await storage.init();
+      const orgId = 'org-1';
+      const userId = 'user-1';
+      const project = await projects.create({ orgId, userId, input: { name: 'PR telemetry' } });
+      const installation = await github.installations.upsert({
+        orgId, connectedByUserId: userId, externalId: '7', accountName: 'octo', accountType: 'organization',
+      });
+      const repository = await github.repositories.upsert({
+        orgId, input: { installationId: installation.id, externalId: '42', slug: 'octo/hello', defaultBranch: 'main' },
+      });
+      const connection = await github.connections.create({
+        orgId, factoryProjectId: project.id, installationId: installation.id, createdByUserId: userId,
+      });
+      const captures: unknown[][] = [];
+      const observePullRequest = createGithubPullRequestObserver(github.projectRepositories, async (...args) => {
+        const [kind, repositoryId, , prNumber] = args;
+        if (await telemetry.claimPullRequestLifecycleTelemetry('scope', repositoryId, prNumber, kind)) captures.push(args);
+      });
+      const app = buildApp(null, { observePullRequest });
+      async function deliver(action: string, merged: boolean, delivery: string, installationId = 7, repositoryId = 42) {
+        const response = await app.request(signedGithubWebhookRequest('pull_request', {
+          action, installation: { id: installationId }, repository: { id: repositoryId, full_name: 'octo/hello' },
+          pull_request: { number: 3, merged },
+        }, { headers: { 'x-github-delivery': delivery } }));
+        expect(response.status).toBe(202);
+      }
+      await deliver('opened', false, 'unlinked-open');
+      await deliver('closed', true, 'unlinked-merge');
+      expect(captures).toEqual([]);
+      await github.projectRepositories.link({ orgId, connectionId: connection.id, repositoryId: repository.id, branch: null });
+      await deliver('opened', false, 'wrong-installation', 8);
+      await deliver('opened', false, 'wrong-repository', 7, 43);
+      await deliver('closed', false, 'unmerged');
+      await deliver('reopened', false, 'reopened');
+      await deliver('opened', false, 'linked-open');
+      await deliver('opened', false, 'redelivered-open');
+      await deliver('closed', true, 'linked-merge');
+      await deliver('closed', true, 'redelivered-merge');
+      await vi.waitFor(() => expect(captures).toEqual([
+        ['opened', 42, 'octo/hello', 3], ['merged', 42, 'octo/hello', 3],
+      ]));
+    } finally {
+      await storage.close();
+    }
+  });
+
   it('accepts a valid signed issues event without guessing a Factory project repository', async () => {
     seedMaterializedProject();
     const logSpy = vi.spyOn(console, 'info').mockImplementation(() => {});

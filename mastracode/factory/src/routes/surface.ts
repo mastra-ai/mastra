@@ -131,6 +131,7 @@ export interface FactoryApiRoutesDeps {
   /** Sandbox surface (enablement, provider label, create callback). */
   sandbox?: FactorySandbox;
   /** Push hand-off for environment builds, present when the sandbox can build templates. */
+  onPullRequestMilestone?: IntegrationHooks['onPullRequestMilestone'];
   onRepositoryPush?: IntegrationHooks['onRepositoryPush'];
   /** Saved-environment hand-off for environment builds, present when the sandbox can build templates. */
   onEnvironmentSaved?: (projectId: string) => void;
@@ -608,6 +609,7 @@ export function buildIntegrationContext(
     stateSigner: StateSigner;
     emitAudit?: AuditEmitter['emit'];
     onSessionStarted?: FactoryTelemetry['sessionStarted'];
+    onPullRequestMilestone?: IntegrationHooks['onPullRequestMilestone'];
     onRepositoryPush?: IntegrationHooks['onRepositoryPush'];
     configVersion: string;
     boardRegistry: BoardRegistry | ProjectBoardSource;
@@ -675,11 +677,12 @@ export function buildIntegrationContext(
           },
         }
       : {}),
-    ...(deps.emitAudit || deps.onRepositoryPush || deps.onSessionStarted
+    ...(deps.emitAudit || deps.onRepositoryPush || deps.onSessionStarted || deps.onPullRequestMilestone
       ? {
           hooks: {
             ...(deps.emitAudit ? { emitAudit: deps.emitAudit } : {}),
             onSessionStarted: deps.onSessionStarted,
+            onPullRequestMilestone: deps.onPullRequestMilestone,
             ...(deps.onRepositoryPush ? { onRepositoryPush: deps.onRepositoryPush } : {}),
           },
         }

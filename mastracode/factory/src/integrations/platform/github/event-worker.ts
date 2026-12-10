@@ -112,6 +112,7 @@ export interface PlatformGithubEventWorkerConfig {
    * worker then re-reads the set on every poll. Defaults to true.
    */
   repositoryChangesShared?: () => boolean;
+  observePullRequest?: import('../../github/webhook.js').GithubPullRequestObserver;
   ingestFactoryEvent?: (event: ParsedGithubWebhook) => Promise<unknown>;
   reconcileFactoryState?: GithubPullRequestReconciler;
   reconcileIssuesFactoryState?: GithubIssueReconciler;
@@ -140,6 +141,7 @@ export class PlatformGithubEventWorker extends MastraWorker {
   readonly #controller: MountedMastraCode['controller'];
   readonly #github: PlatformGithubEventDispatchIntegration;
   readonly #storage: PlatformGithubEventStorage;
+  readonly #observePullRequest: PlatformGithubEventWorkerConfig['observePullRequest'];
   readonly #ingestFactoryEvent: ((event: ParsedGithubWebhook) => Promise<unknown>) | undefined;
   readonly #reconcileFactoryState: GithubPullRequestReconciler | undefined;
   readonly #reconcileIssuesFactoryState: GithubIssueReconciler | undefined;
@@ -182,6 +184,7 @@ export class PlatformGithubEventWorker extends MastraWorker {
     this.#controller = config.controller;
     this.#github = config.github;
     this.#storage = config.storage;
+    this.#observePullRequest = config.observePullRequest;
     this.#ingestFactoryEvent = config.ingestFactoryEvent;
     this.#reconcileFactoryState = config.reconcileFactoryState;
     this.#reconcileIssuesFactoryState = config.reconcileIssuesFactoryState;
@@ -617,6 +620,7 @@ export class PlatformGithubEventWorker extends MastraWorker {
           });
           continue;
         }
+        this.#observePullRequest?.(parsed, repositoryId);
         if (isFactoryIngestedEvent(parsed)) {
           await this.#ingestFactoryEvent?.(parsed);
         } else {

@@ -3,10 +3,14 @@ import type { MountedMastraCode } from '@mastra/code-sdk';
 import type { NotificationPriority } from '@mastra/core/notifications';
 import type { Context } from 'hono';
 import { requestsChangesVerdict } from '../../review-verdict.js';
+import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
+import { isFactoryTelemetryOptedIn } from '../../telemetry.js';
+import type { FactoryTelemetry } from '../../telemetry.js';
 import { announcePullRequest } from '../channel-thread-announcements.js';
 import { resolveSubscriptionSession, subscriptionRunContext } from '../subscription-session.js';
 import type { FactorySessionOwner } from '../subscription-session.js';
 import type { GithubAppIdentity } from './app-identity.js';
+
 import type { GithubIntegration, GithubRepositoryPermission } from './integration.js';
 import { listPullRequestSubscriptionsForWebhook, retirePullRequestSubscription } from './subscriptions.js';
 import type {
@@ -18,6 +22,7 @@ import type {
 export interface GithubWebhookHandlerOptions {
   /** Integration providing webhook-secret verification + collaborator permission checks. */
   github: GithubIntegration;
+  observePullRequest?: GithubPullRequestObserver;
   ingestFactoryEvent?: (event: ParsedGithubWebhook) => Promise<unknown>;
 }
 
@@ -215,6 +220,43 @@ export function normalizeGithubWebhookMetadata(parsed: ParsedGithubWebhook): Git
     senderType: getString(sender?.type),
     installationId: getNumber(installation?.id),
   };
+}
+
+export type GithubPullRequestObserver = (parsed: ParsedGithubWebhook, polledRepositoryId?: number) => void;
+
+export function createGithubPullRequestObserver(
+  repositories: SourceControlStorageHandle['projectRepositories'] | undefined,
+  report: FactoryTelemetry['pullRequestMilestone'] | undefined,
+): GithubPullRequestObserver | undefined {
+  if (!repositories || !report) return undefined;
+  return (parsed, polledRepositoryId) => {
+    if (!isFactoryTelemetryOptedIn() || parsed.event !== 'pull_request') return;
+    void Promise.resolve()
+      .then(async () => {
+        const { action, repository, repositoryId, installationId, pullRequestNumber } =
+          normalizeGithubWebhookMetadata(parsed);
+        const kind =
+          action === 'opened'
+            ? 'opened'
+            : action === 'closed' && getObject(parsed.payload.pull_request)?.merged === true
+              ? 'merged'
+              : undefined;
+        if (!kind || !repository || !/^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i.test(repository)) return;
+        if (!positiveInteger(repositoryId) || !positiveInteger(installationId) || !positiveInteger(pullRequestNumber))
+          return;
+        if (polledRepositoryId !== undefined && polledRepositoryId !== repositoryId) return;
+        const targets = await repositories.listByExternalRepository({
+          installationExternalId: String(installationId),
+          repositoryExternalId: String(repositoryId),
+        });
+        if (targets.length > 0) await report(kind, repositoryId, repository, pullRequestNumber);
+      })
+      .catch(() => {});
+  };
+}
+
+function positiveInteger(value: number | undefined): value is number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0;
 }
 
 function notificationSummary(metadata: GithubWebhookMetadata, label: string): string {
@@ -660,6 +702,7 @@ export async function handleGithubWebhook(
 
   const metadata = normalizeGithubWebhookMetadata(parsed);
   console.info('[GitHub Webhook]', metadata);
+  options.observePullRequest?.(parsed);
 
   if (options.ingestFactoryEvent) {
     await options.ingestFactoryEvent(parsed);

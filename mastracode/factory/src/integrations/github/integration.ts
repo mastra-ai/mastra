@@ -29,8 +29,8 @@ import type { MastraWorker } from '@mastra/core/worker';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
-
 import type { IntegrationConnection } from '../../capabilities/connection.js';
+
 import type {
   CreateIntakeCommentInput,
   GetIntakeIssueInput,
@@ -72,6 +72,7 @@ import {
 } from './session-subscriptions.js';
 import { settleOrAbort } from './settle-or-abort.js';
 import type { GithubSubscriptionStorage } from './subscriptions.js';
+import { createGithubPullRequestObserver } from './webhook.js';
 
 type InputOf<TMethod extends keyof VersionControl> =
   NonNullable<VersionControl[TMethod]> extends (input: infer TInput) => unknown ? TInput : never;
@@ -1372,6 +1373,7 @@ export class GithubIntegration implements FactoryIntegration {
       controller: ctx.controller,
       emitAudit: ctx.hooks?.emitAudit,
       projects: ctx.storage.projects,
+      observePullRequest: createGithubPullRequestObserver(ctx.storage.sourceControl?.projectRepositories, ctx.hooks?.onPullRequestMilestone),
       ingestFactoryEvent,
     });
   }

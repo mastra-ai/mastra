@@ -65,6 +65,7 @@ export interface RepositoryPushEvent {
 
 /** Factory-owned hooks integrations may invoke. */
 export interface IntegrationHooks {
+  onPullRequestMilestone?: FactoryTelemetry['pullRequestMilestone'];
   onSessionStarted?: FactoryTelemetry['sessionStarted'];
   emitAudit?: AuditEmitter['emit'];
   /** Hand a push off for an environment build; never blocks the webhook and never throws. */

@@ -123,6 +123,7 @@ export interface MountGithubRoutesOptions {
   /** Factory projects domain — resolves a project's default triage model. */
   projects?: FactoryProjectsStorage;
   /** Authoritative Factory rule ingress for normalized, signature-verified GitHub deliveries. */
+  observePullRequest?: import('./webhook.js').GithubPullRequestObserver;
   ingestFactoryEvent?: (event: ParsedGithubWebhook) => Promise<unknown>;
 }
 
@@ -472,6 +473,7 @@ export function buildGithubRoutes(options: MountGithubRoutesOptions): ApiRoute[]
       handler: async c => {
         const result = await handleGithubWebhook(loose(c), {
           github,
+          observePullRequest: options.observePullRequest,
           ingestFactoryEvent: options.ingestFactoryEvent,
           ...(options.controller
             ? {
