@@ -541,6 +541,99 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
   120_000,
 );
 
+// A notification wakes an idle session on an API process that runs no workers,
+// so the wake's model step runs on a separate worker process. That worker can
+// only rebuild the session's call-time tools (ask_user, submit_plan) from the
+// run binding the wake stores with its run.
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
+  'finishes a notification wake on a separate worker process with the call-time tools',
+  async () => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-wake-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-wake-'));
+    const workerStop = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    const lastUserText = (request: unknown) => {
+      const messages = (request as { messages?: { role: string; content: unknown }[] }).messages ?? [];
+      const last = messages.at(-1);
+      return last?.role === 'user' ? JSON.stringify(last.content) : '';
+    };
+    // Recorded request bodies are truncated, so the wake's tools are read as it arrives.
+    let wakeTools: string[] | undefined;
+    model.on(
+      {
+        predicate: request => {
+          if (!lastUserText(request).includes('<notification')) return false;
+          const tools = (request as { tools?: { function?: { name?: string }; name?: string }[] }).tools ?? [];
+          wakeTools = tools.map(tool => tool.function?.name ?? tool.name ?? '');
+          return true;
+        },
+      },
+      { content: 'Woken.' },
+    );
+    model.onMessage(/Say hello/, { content: 'Hello.' });
+
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('MASTRA_WORKERS', 'false');
+      const runtime = await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } });
+      const worker = spawnPhaseWorker(connectionString, keyPrefix, workerStop);
+      try {
+        await expect.poll(() => worker.output(), { timeout: 30_000 }).toContain('factory-phase-worker-ready');
+        const sessionId = randomUUID();
+        const response = await runtime.send(
+          'POST',
+          `/web/source-control/projects/${runtime.projectRepository.id}/sessions`,
+          { sessionId },
+        );
+        expect(response.status, await response.text()).toBe(200);
+        const [controller] = Object.values(runtime.mastra.listAgentControllers());
+        const requestContext = phaseUserContext();
+        const session = (await controller!.getSession(sessionId, requestContext))!;
+        await session.state.set({ yolo: true });
+        await session.sendMessage({ content: 'Say hello.', requestContext });
+        const memory = (await runtime.storage.getMastraStorage().getStore('memory'))!;
+        const assistantText = async () => {
+          const { messages } = await memory.listMessages({ threadId: session.thread.getId()!, perPage: false });
+          return JSON.stringify(messages.filter(message => message.role === 'assistant'));
+        };
+        await expect.poll(assistantText, { timeout: 15_000 }).toContain('Hello.');
+        await expect.poll(() => session.stream.isActive(), { timeout: 15_000 }).toBe(false);
+
+        const sent = await controller!
+          .getCurrentAgent(session)
+          .sendNotificationSignal(
+            { source: 'factory', kind: 'task', priority: 'high', summary: 'Check the board.' },
+            { resourceId: session.identity.getResourceId(), threadId: session.thread.getId()! },
+          );
+        expect(sent.decision).toMatchObject({ action: 'deliver' });
+
+        await expect.poll(assistantText, { timeout: 30_000 }).toContain('Woken.');
+        expect(wakeTools).toEqual(expect.arrayContaining(['ask_user', 'submit_plan']));
+        expect(worker.output()).not.toContain('DURABLE_AGENT_TOOLSETS_UNAVAILABLE');
+      } finally {
+        await worker.stop();
+        await runtime.close();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
   'records an approved task in an evented Factory session (owner killed=%s)',
   async crash => {

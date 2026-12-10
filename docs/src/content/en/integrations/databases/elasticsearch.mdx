@@ -14,38 +14,35 @@ The Elasticsearch storage implementation provides agent memory, workflow snapsho
 
 ## Installation
 
-```bash
-npm install @mastra/elasticsearch
+```bash npm2yarn
+npm install @mastra/elasticsearch@latest
 ```
 
 ## Usage
 
-### Using a URL
+Add the cluster URL to `.env`, and an API key if the cluster has security enabled:
 
-```typescript
-import { ElasticSearchStore } from '@mastra/elasticsearch'
-
-const storage = new ElasticSearchStore({
-  id: 'elasticsearch-storage',
-  url: 'http://localhost:9200',
-})
-
-await storage.init()
+```bash title=".env"
+ELASTICSEARCH_URL=https://my-cluster.example.com:9200
+ELASTICSEARCH_API_KEY=your-api-key
 ```
 
-### Using authentication
+`ElasticSearchStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
 
-```typescript
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { ElasticSearchStore } from '@mastra/elasticsearch'
 
-const storage = new ElasticSearchStore({
-  id: 'elasticsearch-storage',
-  url: 'https://my-cluster.example.com:9200',
-  auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
+export const mastra = new Mastra({
+  storage: new ElasticSearchStore({
+    id: 'elasticsearch-storage',
+    url: process.env.ELASTICSEARCH_URL!,
+    auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
+  }),
 })
 ```
 
-`auth` also accepts `{ username, password }` or `{ bearer }`.
+For an unsecured local cluster such as `http://localhost:9200`, omit `auth`. `auth` also accepts `{ username, password }` or `{ bearer }`.
 
 ### Using a pre-configured client
 
@@ -66,7 +63,87 @@ const vector = new ElasticSearchVector({ id: 'elasticsearch-vector', client })
 
 When you provide your own client, `storage.close()` doesn't close it, and you remain responsible for its lifecycle.
 
-## Parameters
+### Adding memory to an agent
+
+```typescript title="src/mastra/agents/elasticsearch-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { ElasticSearchStore } from '@mastra/elasticsearch'
+
+export const elasticsearchAgent = new Agent({
+  id: 'elasticsearch-agent',
+  name: 'Elasticsearch Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new ElasticSearchStore({
+      id: 'elasticsearch-agent-storage',
+      url: process.env.ELASTICSEARCH_URL!,
+      auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
+    }),
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  }),
+})
+```
+
+### Initialization
+
+`Mastra` initializes a store registered as `storage`, so you don't call `init()` yourself. If you use the store directly without Mastra, call `init()` first:
+
+```typescript
+import { ElasticSearchStore } from '@mastra/elasticsearch'
+
+const storage = new ElasticSearchStore({
+  id: 'elasticsearch-storage',
+  url: 'http://localhost:9200',
+})
+
+await storage.init()
+
+// Access domain-specific stores via getStore()
+const memoryStore = await storage.getStore('memory')
+const thread = await memoryStore?.getThreadById({ threadId: '...' })
+```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `ELASTICSEARCH_URL` and the API key.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -126,64 +203,3 @@ await storage.close()
 ```
 
 This only closes clients created by `ElasticSearchStore` from a `url`. User-provided clients are left open.
-
-## Usage example
-
-### Adding memory to an agent
-
-```typescript title="src/mastra/agents/elasticsearch-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { ElasticSearchStore } from '@mastra/elasticsearch'
-
-export const elasticsearchAgent = new Agent({
-  id: 'elasticsearch-agent',
-  name: 'Elasticsearch Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new ElasticSearchStore({
-      id: 'elasticsearch-agent-storage',
-      url: process.env.ELASTICSEARCH_URL!,
-      auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
-    }),
-    options: {
-      lastMessages: 10,
-    },
-  }),
-})
-```
-
-### Using with Mastra instance
-
-```typescript
-import { Mastra } from '@mastra/core'
-import { ElasticSearchStore } from '@mastra/elasticsearch'
-
-const storage = new ElasticSearchStore({
-  id: 'mastra-storage',
-  url: 'http://localhost:9200',
-})
-
-const mastra = new Mastra({
-  storage, // init() called automatically
-})
-```
-
-If using storage directly without Mastra, call `init()` explicitly:
-
-```typescript
-import { ElasticSearchStore } from '@mastra/elasticsearch'
-
-const storage = new ElasticSearchStore({
-  id: 'elasticsearch-storage',
-  url: 'http://localhost:9200',
-})
-
-await storage.init()
-
-// Access domain-specific stores via getStore()
-const memoryStore = await storage.getStore('memory')
-const thread = await memoryStore?.getThreadById({ threadId: '...' })
-```

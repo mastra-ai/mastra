@@ -276,6 +276,8 @@ export const mastra = new Mastra({
 })
 ```
 
+The public route above only receives the request. To deliver webhook events to an agent's thread, use [signal providers](/docs/signals/signal-providers) instead: [`WebhookSignalProvider`](/reference/signals/webhook-signal-provider) handles generic webhooks without a custom subclass.
+
 ### Authentication behavior
 
 - **No auth configured**: All routes (built-in and custom) are public

@@ -205,7 +205,7 @@ function RepositoryRow({
                     {...dragHandleProps}
                     className={cn(
                       buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
-                      'shrink-0',
+                      '-mr-2 shrink-0',
                       disabled && 'pointer-events-none',
                     )}
                     aria-label={`Drag ${label}`}

@@ -18,7 +18,9 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { AgentController, Session } from '@mastra/core/agent-controller';
+import { CONTROLLER_RUN_BINDING_KEY } from '@mastra/core/agent-controller';
+import type { AgentController, ControllerRunBinding, Session } from '@mastra/core/agent-controller';
+import type { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { LocalFilesystem, Workspace } from '@mastra/core/workspace';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -133,11 +135,23 @@ const endingWith = (requests: ChatRequest[], matches: (content: string) => boole
 describe.each(['build', 'plan'])('a wake run in %s mode', modeId => {
   it('sends the same tools, in the same order, and the same system text as a normal turn', async () => {
     const { controller, session, agent, requests, errors } = await start(modeId);
+    // Every run starts with its own request context, which holds the binding a
+    // step on another process rebuilds the run's call-time tools from.
+    const bindings: ControllerRunBinding[] = [];
+    const stream = agent.stream.bind(agent);
+    vi.spyOn(agent, 'stream').mockImplementation((messages, options) => {
+      const binding = (options?.requestContext as RequestContext | undefined)?.getRaw(CONTROLLER_RUN_BINDING_KEY);
+      if (binding) bindings.push({ ...(binding as ControllerRunBinding) });
+      return stream(messages, options);
+    });
 
     await session.sendMessage({ content: 'Hello.' });
     await vi.waitFor(() => expect(session.run.isRunning()).toBe(false), { timeout: 10_000 });
     const turn = endingWith(requests, content => content === 'Hello.');
     expect(turn).toBeDefined();
+    const turnBinding = bindings.at(-1);
+    expect(turnBinding).toBeDefined();
+    const bindingsBeforeWake = bindings.length;
 
     const sent = await agent.sendNotificationSignal(
       { source: 'inbox', kind: 'task', priority: 'high', summary: 'Wake up.' },
@@ -155,6 +169,30 @@ describe.each(['build', 'plan'])('a wake run in %s mode', modeId => {
     expect(systemText(turn!).join('\n')).toContain(modeInstructions);
     expect(toolNames(wake)).toEqual(toolNames(turn!));
     expect(systemText(wake)).toEqual(systemText(turn!));
+    // The wake binds the run to the same controller, agent, session, thread, and
+    // mode as the turn, which is what another process checks before rebuilding it.
+    // Pins and the run's own id are fixed per run.
+    const wakeBinding = bindings.slice(bindingsBeforeWake).at(0);
+    expect(wakeBinding).toBeDefined();
+    const identity = ({
+      controllerId,
+      agentId,
+      sessionId,
+      ownerId,
+      resourceId,
+      threadId,
+      modeId,
+    }: ControllerRunBinding) => ({
+      controllerId,
+      agentId,
+      sessionId,
+      ownerId,
+      resourceId,
+      threadId,
+      modeId,
+    });
+    expect(identity(wakeBinding!)).toEqual(identity(turnBinding!));
+    expect(wakeBinding!.modelId).toBe('fixture-llm/model');
     expect(errors).toEqual([]);
   });
 });
