@@ -1,5 +1,9 @@
-// The action groups are absent: CSS pins them to the box's bottom corners in both layouts.
-const PARTS = '[data-slot="composer-box-content"] > :not([data-slot="composer-actions"])';
+// The action groups are absent: CSS pins them to the box's bottom corners in both layouts. The trailing
+// controls glide too, since detail actions showing or hiding between them shift them along the row.
+const PARTS = [
+  '[data-slot="composer-box-content"] > :not([data-slot="composer-actions"])',
+  '[data-slot="composer-actions-end"] > :not([data-slot="composer-actions-detail"])',
+].join(', ');
 const DETAILS = '[data-slot="composer-actions-detail"] > *';
 const LINE_HIDDEN = '[data-composer-line-hidden]';
 
