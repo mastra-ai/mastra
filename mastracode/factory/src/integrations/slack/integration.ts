@@ -345,6 +345,7 @@ export class SlackIntegration implements FactoryIntegration {
       },
       accountLinks: ctx.storage.channelIdentity,
       projects: ctx.storage.projects,
+      onSessionStarted: ctx.hooks?.onSessionStarted,
       sourceControls,
       modelDefaults: ctx.storage.modelDefaults,
       modelCredentials: ctx.storage.modelCredentials,

@@ -7,9 +7,11 @@ import { registerApiRoute } from '@mastra/core/server';
 import { createSignal } from '@mastra/core/signals';
 import { UniqueViolationError } from '@mastra/core/storage';
 import type { Context } from 'hono';
-
 import { z } from 'zod';
+
+import { getFactoryAuthOrgId, getFactoryAuthUser, getFactoryAuthUserId } from '../auth.js';
 import { reclaimDeletedSessionSandbox } from '../integrations/github/sandbox-release.js';
+import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
 import { isValidGitRef } from '../sandbox/git-ref.js';
 import { isSandboxGoneError } from '../sandbox/session-retirement.js';
 import type { SessionRetirementCoordinator } from '../sandbox/session-retirement.js';
@@ -32,6 +34,7 @@ import type {
   SourceControlStorageHandle,
 } from '../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { FactoryTelemetry } from '../telemetry.js';
 import { answerParkedCall } from '../tools/approval-tools.js';
 import { createSessionOwnerProfileResolver, withOwnerProfile } from './project-sessions.js';
 import type {
@@ -48,6 +51,8 @@ type RouteContext = Context;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export interface SourceControlSessionRoutesOptions {
+  onSessionStarted?: FactoryTelemetry['sessionStarted'];
+  authProviderName?: string;
   auth: RouteAuth;
   sourceControls: readonly SourceControlStorageHandle[];
   projects: Pick<FactoryProjectsStorage, 'get'>;
@@ -497,6 +502,11 @@ function projectSessionRoutes(
           }
         }
 
+        const authUser = getFactoryAuthUser(c);
+        const apiKey = authUser?.apiKeyPermissions !== undefined;
+        const platformUserId =
+          !apiKey && options.authProviderName === PLATFORM_AUTH_PROVIDER ? getFactoryAuthUserId(authUser) : undefined;
+        const actor = platformUserId ? { userId: platformUserId, orgId: getFactoryAuthOrgId(authUser) } : undefined;
         const session = await project.sourceControl.sessions
           .create({
             sessionId,
@@ -508,6 +518,7 @@ function projectSessionRoutes(
             baseBranch,
             title: normalizedTitle,
             visibility,
+            onCreated: () => options.onSessionStarted?.(apiKey ? 'api' : 'web', actor),
           })
           .catch(async error => {
             if (!(error instanceof UniqueViolationError) || !requestedSessionId) throw error;

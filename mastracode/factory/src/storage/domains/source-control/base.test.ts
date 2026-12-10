@@ -942,6 +942,25 @@ describe('SourceControlStorage', () => {
       return { first, second };
     }
 
+    it('reports only the durable winner of concurrent session creation', async () => {
+      const project = await createProject();
+      const { first } = await twoLinks(project.id);
+      const reported: string[] = [];
+      const create = (sessionId: string) =>
+        github.sessions.create({
+          ...sessionInput(sessionId, first.id),
+          factoryProjectId: project.id,
+          onCreated: () => {
+            reported.push(sessionId);
+            throw new Error('telemetry failed');
+          },
+        });
+      const [a, b] = await Promise.all([create('first'), create('second')]);
+      expect(a.sessionId).toBe(b.sessionId);
+      expect((await create('replay')).sessionId).toBe(a.sessionId);
+      expect(reported).toEqual([a.sessionId]);
+    });
+
     it.each(['github-issue', 'github-pr'] as const)(
       'starts %s cards numbered 13 in two repositories and reuses retries (#28048)',
       async source => {

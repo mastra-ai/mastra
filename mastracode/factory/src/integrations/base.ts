@@ -25,8 +25,8 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, IUserProvider } from '@mastra/core/server';
 import type { FactoryStorage } from '@mastra/core/storage';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import type { FactorySandbox } from '@mastra/core/workspace';
+
 import type { BoardRegistry } from '../boards/index.js';
 import type { IntakeItemLookup } from '../boards/intake-lookup.js';
 import type { IntegrationBoardSetup } from '../boards/integration-board-setup.js';
@@ -48,6 +48,7 @@ import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { VoiceSettingsStorage } from '../storage/domains/voice-settings/base.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { FactoryTelemetry } from '../telemetry.js';
 import type { FactoryRunEndInput } from '../tools/reports.js';
 import type { CardSource } from './kept-cards.js';
 
@@ -64,6 +65,7 @@ export interface RepositoryPushEvent {
 
 /** Factory-owned hooks integrations may invoke. */
 export interface IntegrationHooks {
+  onSessionStarted?: FactoryTelemetry['sessionStarted'];
   emitAudit?: AuditEmitter['emit'];
   /** Hand a push off for an environment build; never blocks the webhook and never throws. */
   onRepositoryPush?: (event: RepositoryPushEvent) => void;

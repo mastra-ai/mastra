@@ -179,6 +179,7 @@ export interface EnsureFactorySourceSessionArgs {
    * run has an interactive user — e.g. the person who approved a proposed run.
    */
   attributeToUserId?: string;
+  onCreated?: () => void | Promise<void>;
   /** A pre-generated session id, so a caller can name the branch after it. Defaults to a fresh UUID. */
   sessionId?: string;
   /** Defaults to 'org'. A side session copies its parent's visibility. */
@@ -310,6 +311,7 @@ export async function ensureFactorySourceSession(
     baseBranch: resolved.baseBranch,
     visibility: args.visibility ?? 'org',
     ...(args.origin ? { origin: args.origin } : {}),
+    onCreated: args.onCreated,
   });
   return {
     sessionId: session.sessionId,

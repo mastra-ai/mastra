@@ -13,8 +13,8 @@ import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import type { AgentController } from '@mastra/core/agent-controller';
 import type { ApiRoute, IUserProvider } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
-
 import type { InlineSkill } from '@mastra/core/skills';
+
 import type { FactoryStorage } from '@mastra/core/storage';
 import type { FactorySandbox } from '@mastra/core/workspace';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
@@ -75,6 +75,7 @@ import {
 import type { SourceControlStorage, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { VoiceSettingsStorage } from '../storage/domains/voice-settings/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { FactoryTelemetry } from '../telemetry.js';
 import { buildAutomationRunRoutes } from './automation-runs.js';
 import { BoardRoutes } from './boards.js';
 import { ConfigRoutes } from './config.js';
@@ -112,6 +113,8 @@ export interface IntegrationRegistration {
 }
 
 export interface FactoryApiRoutesDeps {
+  onSessionStarted?: FactoryTelemetry['sessionStarted'];
+  authProviderName?: string;
   controllerId: string;
   controller: AgentController<MastraCodeState>;
   /** Registry of the sessions this process holds, owned by the host so it can watch them too. */
@@ -416,6 +419,7 @@ export async function prepareFactoryRuleBinding(
   input: FactoryBindingPreparationInput,
   intake?: Pick<IntakeStorage, 'getConfig'>,
   owner?: PhaseSessionOwnerSources,
+  onSessionStarted?: FactoryTelemetry['sessionStarted'],
 ): Promise<void> {
   try {
     const sourceControl =
@@ -515,6 +519,7 @@ export async function prepareFactoryRuleBinding(
         projectRepositoryId: repository.projectRepositoryId,
         branch,
         attributeToUserId: ownerUserId,
+        onCreated: () => onSessionStarted?.(input.record.actor?.type === 'github' ? 'github' : 'api'),
       }).catch(error => {
         if (error instanceof FactorySourceSessionResolutionError && error.reason === 'repository') {
           // The card resolved to a linked repository the sandbox will not check out.
@@ -602,6 +607,7 @@ export function buildIntegrationContext(
   > & {
     stateSigner: StateSigner;
     emitAudit?: AuditEmitter['emit'];
+    onSessionStarted?: FactoryTelemetry['sessionStarted'];
     onRepositoryPush?: IntegrationHooks['onRepositoryPush'];
     configVersion: string;
     boardRegistry: BoardRegistry | ProjectBoardSource;
@@ -669,10 +675,11 @@ export function buildIntegrationContext(
           },
         }
       : {}),
-    ...(deps.emitAudit || deps.onRepositoryPush
+    ...(deps.emitAudit || deps.onRepositoryPush || deps.onSessionStarted
       ? {
           hooks: {
             ...(deps.emitAudit ? { emitAudit: deps.emitAudit } : {}),
+            onSessionStarted: deps.onSessionStarted,
             ...(deps.onRepositoryPush ? { onRepositoryPush: deps.onRepositoryPush } : {}),
           },
         }
@@ -861,6 +868,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
     sourceControls.length === 0
       ? []
       : buildSourceControlSessionRoutes({
+          onSessionStarted: deps.onSessionStarted,
+          authProviderName: deps.authProviderName,
           auth: deps.auth,
           sourceControls,
           projects: deps.domains.projects,
@@ -956,6 +965,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
                   customProviders: deps.domains.customProviders,
                   deploymentModelProviders: deps.deploymentModelProviders,
                 },
+                deps.onSessionStarted,
               );
             },
           }

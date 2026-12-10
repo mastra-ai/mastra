@@ -145,6 +145,7 @@ async function ensureConnectorSession(
         attributeToUserId: args.userId,
         sessionId,
         visibility: 'private',
+        onCreated: () => deps.tools.onSessionStarted?.('api'),
       });
       return { sessionId, persisted: true };
     } catch (error) {

@@ -269,10 +269,12 @@ import { QueueHealthStorage } from './storage/domains/queue-health/base.js';
 import { SandboxEnvsStorage } from './storage/domains/sandbox-envs/base.js';
 import { SkillOverridesStorage } from './storage/domains/skill-overrides/base.js';
 import { SourceControlStorage } from './storage/domains/source-control/base.js';
+import { FactoryTelemetryStorage } from './storage/domains/telemetry.js';
 import { UserProfilesStorage } from './storage/domains/user-profiles/base.js';
 import { VoiceSettingsStorage } from './storage/domains/voice-settings/base.js';
 import { WorkItemSplitModeError, WorkItemsStorage } from './storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, Card } from './storage/domains/work-items/base.js';
+import { FactoryTelemetry } from './telemetry.js';
 import {
   createRequestTimingMiddleware,
   bootDiagnosticsEnabled,
@@ -1192,6 +1194,8 @@ export class MastraFactory {
       return undefined;
     });
     const queueHealthStorage = storage.registerDomain(new QueueHealthStorage());
+    const telemetry = new FactoryTelemetry(storage.registerDomain(new FactoryTelemetryStorage()));
+    const onSessionStarted = telemetry.sessionStarted.bind(telemetry);
     // Generic integration storage (connections/subscriptions/settings) — the
     // default persistence surface for integrations without a bespoke domain.
     const integrationStorage = storage.registerDomain(new IntegrationStorage(secretEncryption));
@@ -1866,6 +1870,7 @@ export class MastraFactory {
     let liveSessions: LiveSessions | undefined;
     // One set of storage and services behind the Factory tools, shared by agent sessions and the MCP endpoint.
     const factoryToolDeps: FactoryToolDependencies = {
+      onSessionStarted,
       workItems: workItemsStorage,
       audit: auditStorage,
       boards: boards,
@@ -2667,6 +2672,8 @@ export class MastraFactory {
           ...new TelemetryRoutes({ auth: routeAuth, providerName: auth?.name, publicOrigin, allowedOrigins }).routes(),
           // Custom `/web/*` routes (fs / config / integrations / factory / audit).
           ...assembleFactoryApiRoutes({
+            onSessionStarted,
+            authProviderName: auth?.name,
             controllerId: CONTROLLER_ID,
             controller,
             liveSessions: (liveSessions = liveSessionsTouchingTheFeed(controller, eventBus, sourceControlSessions)),
@@ -3165,6 +3172,7 @@ export class MastraFactory {
       const context = buildIntegrationContext(
         {
           controller: prepared.base.controller,
+          onSessionStarted,
           publicOrigin,
           auth: routeAuth,
           stateSigner,

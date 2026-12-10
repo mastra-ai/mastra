@@ -37,7 +37,7 @@ import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 
 const user = { workosId: 'user-1', organizationId: 'org-1' };
 
-type Viewer = typeof user;
+type Viewer = typeof user & { apiKeyPermissions?: string[] };
 /** Everyone in these tests is an org admin except this member. */
 const MEMBER = { workosId: 'member-1', organizationId: 'org-1' };
 
@@ -51,6 +51,7 @@ function buildApp(
   viewer: Viewer | ((headers: Headers) => Viewer) = user,
   moveThread?: RouteOptions['moveThread'],
   renameThread?: RouteOptions['renameThread'],
+  telemetry?: Pick<RouteOptions, 'onSessionStarted' | 'authProviderName'>,
 ) {
   const app = new Hono();
   app.use('*', async (context, next) => {
@@ -69,6 +70,7 @@ function buildApp(
       users,
       projectSessions: createProjectSessionsReader({ sourceControls, users }),
       audit,
+      ...telemetry,
       ...(workItems ? { workItems } : {}),
       ...(moveThread ? { moveThread } : {}),
       ...(renameThread ? { renameThread } : {}),
@@ -1272,6 +1274,39 @@ describe('source-control session routes', () => {
     // A user session runs under its owner's resource.
     const threads = await controller.queryThreads({ resourceId: 'user-1' });
     expect(threads.map(thread => thread.id)).toEqual([sessionId]);
+  });
+
+  it.each([
+    { provider: 'mastra-studio', apiKey: false, origin: 'web', actor: { userId: 'user-1', orgId: 'org-1' } },
+    { provider: 'mastra-studio', apiKey: true, origin: 'api', actor: undefined },
+    { provider: 'custom', apiKey: false, origin: 'web', actor: undefined },
+  ])('reports only newly created sessions for $provider ($origin)', async ({ provider, apiKey, origin, actor }) => {
+    const { seed, sourceControl, projectRepository } = await seedGitLabRepository();
+    const observed: unknown[][] = [];
+    const app = buildApp(
+      [sourceControl],
+      seed,
+      undefined,
+      undefined,
+      apiKey ? { ...user, apiKeyPermissions: ['write'] } : user,
+      undefined,
+      undefined,
+      {
+        authProviderName: provider,
+        onSessionStarted: (...args) => {
+          observed.push(args);
+        },
+      },
+    );
+    const create = () =>
+      app.request(`/web/source-control/projects/${projectRepository.id}/sessions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: '22222222-2222-4222-8222-222222222222' }),
+      });
+    expect((await create()).status).toBe(200);
+    expect((await create()).status).toBe(200);
+    expect(observed).toEqual([[origin, actor]]);
   });
 
   it('stamps the factory of the link on the session it creates', async () => {

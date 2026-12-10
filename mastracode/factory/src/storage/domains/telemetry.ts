@@ -20,6 +20,12 @@ export class FactoryTelemetryStorage extends FactoryStorageDomain {
     super('telemetry');
   }
 
+  async dangerouslyClearAll(): Promise<void> {
+    await this.ensureCollections([INSTALL_IDENTITY]);
+    await this.ops.deleteMany(INSTALL_IDENTITY.name, {});
+    this.#installId = undefined;
+  }
+
   getInstallId(): Promise<string> {
     return (this.#installId ??= this.#loadInstallId().catch((error: unknown) => {
       this.#installId = undefined;

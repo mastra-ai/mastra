@@ -547,7 +547,7 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         throw new UniqueViolationError('Source-control session branch already exists in this factory');
       }
       const now = new Date();
-      const { origin, ...fields } = input;
+      const { origin, onCreated, ...fields } = input;
       const session: SourceControlSession = {
         id: globalThis.crypto.randomUUID(),
         ...fields,
@@ -566,6 +566,10 @@ export class SourceControlStorageInMemory implements SourceControlStorageHandle 
         updatedAt: now,
       };
       this.sessionsRows.push(session);
+      if (onCreated)
+        void Promise.resolve()
+          .then(onCreated)
+          .catch(() => {});
       return session;
     },
     transferOwner: async ({

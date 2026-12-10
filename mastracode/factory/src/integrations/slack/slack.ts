@@ -14,11 +14,11 @@ import { createSlackAdapter } from '@mastra/slack';
 import type { SlackAdapterChannelConfig } from '@mastra/slack';
 import { Card, CardText, Actions, LinkButton } from 'chat';
 import { FACTORY_INTERACTIVE_KEY } from '../../auth.js';
-
 import {
   primeTenantCredentialsForRequestContext,
   primeTenantCredentialsForTenant,
 } from '../../routes/tenant-credentials.js';
+
 import {
   createSourceControlSessionLookup,
   FactorySourceControlConflictError,
@@ -39,6 +39,7 @@ import type { ModelDefaultsStorage } from '../../storage/domains/model-defaults/
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../../storage/domains/work-items/base.js';
+import type { FactoryTelemetry } from '../../telemetry.js';
 import { FACTORY_SLACK_SENDER_KEY } from '../../tools/scope.js';
 import { ALERT_THREAD_CONTEXT_KEY, ALERT_THREAD_SETTING } from '../alerts/mention.js';
 import type { AlertThreadCard, AlertThreads } from '../alerts/mention.js';
@@ -63,6 +64,7 @@ class SlackSessionStartError extends Error {}
 
 /** Dependencies the Slack channel handlers close over, injected from the web entry. */
 interface SlackChannelDeps extends VoiceClipDeps {
+  onSessionStarted?: FactoryTelemetry['sessionStarted'];
   /**
    * Finds the Mastra Alerts card a Slack thread belongs to, so a mention in an alert's thread is
    * noted on that card and its session starts in the card's Factory project, told about the card.
@@ -468,6 +470,7 @@ export function createChannelResourceIdResolver(
         baseBranch: repo.baseBranch,
         // DMs are the only private origin; channel threads are org-visible.
         visibility: thread.isDM ? 'private' : 'org',
+        ...(deps.onSessionStarted ? { onCreated: () => deps.onSessionStarted?.('slack') } : {}),
       });
       startedSessions.set(message, session.sessionId);
       return memoryResourceId;

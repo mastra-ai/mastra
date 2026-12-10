@@ -411,6 +411,7 @@ export interface CreateSourceControlSessionInput {
   /** The session and thread that started this one as a side session. */
   origin?: { sessionId: string; threadId: string };
   baseBranch: string;
+  onCreated?: () => void | Promise<void>;
 }
 
 /** One repository a session pushed to; the branch and change request it holds there. */
@@ -1784,8 +1785,9 @@ export class SourceControlStorage extends FactoryStorageDomain {
           const existing = await findExisting();
           if (existing) return reuse(existing);
           const now = new Date();
+          let row: SessionDbRow;
           try {
-            const row = await db().insertOne<SessionDbRow>(SESSIONS, {
+            row = await db().insertOne<SessionDbRow>(SESSIONS, {
               session_id: input.sessionId,
               project_repository_id: input.projectRepositoryId,
               factory_project_id: factoryProjectId,
@@ -1808,8 +1810,6 @@ export class SourceControlStorage extends FactoryStorageDomain {
               created_at: now,
               updated_at: now,
             });
-            this.#announceSessions([row]);
-            return toSession(row);
           } catch (error) {
             if (!(error instanceof UniqueViolationError)) throw error;
             const row = await findExisting();
@@ -1824,6 +1824,12 @@ export class SourceControlStorage extends FactoryStorageDomain {
             if (held) throw new SessionBranchHeldError(input.branch, held.session_id);
             throw error;
           }
+          this.#announceSessions([row]);
+          if (input.onCreated)
+            void Promise.resolve()
+              .then(input.onCreated)
+              .catch(() => {});
+          return toSession(row);
         },
         transferOwner: async ({ sessionId, expectedUserId, toUserId }) => {
           let refusedPrivate = false;
