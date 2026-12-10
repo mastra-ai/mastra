@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { release, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -11,7 +11,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 const tsx = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
 const credentials = new URL('./credentials.ts', import.meta.url).href;
 
-describe.runIf(process.platform === 'linux')('login output', { timeout: 30_000 }, () => {
+// WSL opens the browser through PowerShell, not xdg-open.
+const usesXdgOpen = process.platform === 'linux' && !/microsoft|wsl/i.test(release());
+
+describe.runIf(usesXdgOpen)('login output', { timeout: 30_000 }, () => {
   let home: string;
 
   beforeEach(() => {
