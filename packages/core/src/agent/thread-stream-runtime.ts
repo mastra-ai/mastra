@@ -3011,6 +3011,30 @@ export class AgentThreadStreamRuntime {
     state.acceptedIdleMessagesByIdentity.set(identity, { runId, terminalReason: CANCELLED_BEFORE_RUN });
   }
 
+  /**
+   * The accepted identity stops a retry from running the same turn twice. A run
+   * that failed before any model step finished ran no turn, so let a retry of
+   * the message start a new run instead of being answered with this one.
+   */
+  #releaseIdentityIfRunFailsBeforeModelStep(
+    state: AgentThreadRuntimeState,
+    identity: string,
+    runId: string,
+    output: MastraModelOutput<any>,
+  ): void {
+    if (typeof output._waitUntilFinished !== 'function') return;
+    void output
+      ._waitUntilFinished()
+      .then(() => {
+        if (output.status !== 'failed' || output._hasFinishedModelStep()) return;
+        const acceptedMessage = state.acceptedIdleMessagesByIdentity.get(identity);
+        if (acceptedMessage?.runId === runId && !acceptedMessage.admission) {
+          state.acceptedIdleMessagesByIdentity.delete(identity);
+        }
+      })
+      .catch(() => {});
+  }
+
   #isApprovalSuspendedRun(state: AgentThreadRuntimeState, runId: string) {
     return state.approvalSuspendedRunIds.has(runId);
   }
@@ -3999,6 +4023,7 @@ export class AgentThreadStreamRuntime {
         );
         // The run started, so the admission a duplicate is waiting on succeeded.
         settleMessageIdentity?.({ runId });
+        if (messageIdentity) this.#releaseIdentityIfRunFailsBeforeModelStep(state, messageIdentity, runId, output);
         return { runId, output };
       } catch (error) {
         const message = getErrorFromUnknown(error).message;
