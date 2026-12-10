@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { Agent } from '../agent';
 import { MessageList } from '../agent/message-list';
+import type { IFGAProvider } from '../auth/ee/interfaces/fga';
 import { takeEndRunAfterStep } from '../loop/shared/tool-ended-run';
+import { Mastra } from '../mastra';
 import type { ProcessInputStepArgs } from '../processors';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
@@ -889,6 +892,7 @@ describe('streaming reply_in_thread into the thread', () => {
       newThread = false,
       messageList,
       replyLink = link,
+      fga,
     }: {
       thread?: ReturnType<typeof streamingThread>;
       agentTool?: boolean;
@@ -897,8 +901,13 @@ describe('streaming reply_in_thread into the thread', () => {
       messageList?: MessageList;
       /** The adapter's session link, shared by the processor and the tool as hosts configure them. */
       replyLink?: ChannelReplyOptions['link'];
+      /** Tool authorization on the Mastra server the run's agent belongs to. */
+      fga?: IFGAProvider;
     } = {}) {
       const storage = new InMemoryStore();
+      // The agent whose run this is, as every engine hands it to output processors.
+      const agent = new Agent({ id: 'agent', name: 'Agent', instructions: 'Reply.', model: 'openai/gpt-4o-mini' });
+      new Mastra({ agents: { agent }, logger: false, ...(fga ? { server: { fga } } : {}) });
       const memory = (await storage.getStore('memory'))!;
       await memory.saveThread({
         thread: { id: 'thread-1', resourceId: 'resource-1', title: 't', createdAt: new Date(), updatedAt: new Date() },
@@ -923,6 +932,7 @@ describe('streaming reply_in_thread into the thread', () => {
           requestContext,
           messageList,
           abortSignal: run.signal,
+          agent,
         } as any);
       /** The model writes a whole `reply_in_thread` call. */
       const write = async (toolCallId: string, args: Record<string, unknown>) => {
@@ -1151,6 +1161,20 @@ describe('streaming reply_in_thread into the thread', () => {
 
       expect(step.thread.deleted).toEqual(['On it']);
       expect(step.state.finishing).toEqual({});
+    });
+
+    // The tool step authorizes the call (tools:execute) before it posts, and a reply finished here could
+    // not be taken back when that check denies it.
+    it('leaves the post to the tool when tool authorization (FGA) is configured', async () => {
+      const step = await modelStep({ fga: { require: async () => {} } as unknown as IFGAProvider });
+
+      await step.write('c1', { text: 'On it.' });
+      expect(await step.claims()).toBeUndefined();
+      await (await replyTool(step.requestContext)).execute({ text: 'On it.' }, { agent: { toolCallId: 'c1' } });
+
+      expect(step.thread.post).toHaveBeenCalledTimes(1);
+      expect(step.thread.streamed.join('')).toBe('On it.');
+      expect(step.thread.deleted).toEqual([]);
     });
 
     // Only the reply tool from createChannelReplyTool skips approval, so only it is finished before the

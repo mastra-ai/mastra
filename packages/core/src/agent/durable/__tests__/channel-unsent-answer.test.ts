@@ -11,6 +11,8 @@ import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provide
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { FGADeniedError } from '../../../auth/ee/fga-check';
+import type { IFGAProvider } from '../../../auth/ee/interfaces/fga';
 import { InMemoryServerCache } from '../../../cache';
 import type { AgentChannels } from '../../../channels/agent-channels';
 import type { ChatChannelRenderContext } from '../../../channels/output-processor';
@@ -162,7 +164,7 @@ type Engine = 'plain' | 'default' | 'evented';
 type ThreadMessage = { text: string; streamed: boolean; deleted: boolean };
 
 /** What each `reply_in_thread` call of a run returned, in order. */
-type RunReport = { replies: unknown[]; heldForApproval?: string[] };
+type RunReport = { replies: unknown[]; heldForApproval?: string[]; errors?: string[] };
 
 describe('a channel run that answers in plain text', () => {
   const cleanup: Array<() => Promise<unknown>> = [];
@@ -185,6 +187,7 @@ describe('a channel run that answers in plain text', () => {
       slackHoldsStreams = false,
       report,
       requireToolApproval = false,
+      fga,
     }: {
       failPosts?: string[];
       memoryMovesMessages?: boolean;
@@ -204,6 +207,8 @@ describe('a channel run that answers in plain text', () => {
       report?: RunReport;
       /** The run asks approval for every tool call, as a host does when its user hasn't allowed tools. */
       requireToolApproval?: boolean;
+      /** Tool authorization on every process's server, with the run started by a signed-in user. */
+      fga?: IFGAProvider;
     } = {},
   ) {
     const storage = new InMemoryStore();
@@ -319,6 +324,7 @@ describe('a channel run that answers in plain text', () => {
         pubsub,
         cache,
         logger: false,
+        ...(fga ? { server: { fga } } : {}),
         ...(runsSteps ? {} : { workers: false as const }),
       });
       cleanup.push(() => mastra.shutdown());
@@ -336,6 +342,7 @@ describe('a channel run that answers in plain text', () => {
     if (!outsideThread) {
       requestContext.set('channel', { platform: 'slack', eventType: 'message', threadId: OWN_THREAD, userId: 'U1' });
     }
+    if (fga) requestContext.set('user', { id: 'U1' });
     for (const prompt of nextRun.length
       ? ['Make a task list, then write it up.', 'And now?']
       : ['Make a task list, then write it up.']) {
@@ -352,6 +359,7 @@ describe('a channel run that answers in plain text', () => {
       }
       for await (const chunk of output.fullStream) {
         if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
+        if (chunk.type === 'error') report?.errors?.push(String((chunk.payload.error as Error)?.message));
         if (
           (chunk.type === 'tool-result' || chunk.type === 'tool-error') &&
           chunk.payload.toolName === REPLY_TOOL_NAME
@@ -585,6 +593,43 @@ describe('a channel run that answers in plain text', () => {
       expect(report.replies).toEqual([{ posted: true }]);
       expect(report.heldForApproval).toEqual(['note']);
     },
+  );
+
+  // The tool step checks tool authorization (FGA) before it posts. A reply the model step had
+  // already finished could not be taken back when that check denies the call.
+  async function deniedReply(engine: Engine, workers: readonly string[], reads: boolean) {
+    const thread: ThreadMessage[] = [];
+    const report: RunReport = { replies: [], errors: [] };
+    const fga = {
+      require: async (user: unknown, { resource, permission }: { resource: { type: string; id: string } }) => {
+        if (resource.id.endsWith(REPLY_TOOL_NAME)) throw new FGADeniedError(user, resource, permission);
+      },
+    } as unknown as IFGAProvider;
+
+    await run(engine, workers, reads, [{ reply: NOTE }, { text: '' }], { streamsInto: thread, report, fga });
+
+    // A denied tool fails the run on every engine.
+    expect(report.errors).toEqual([
+      expect.stringContaining('cannot tools:execute on tool:answer-agent:reply_in_thread'),
+    ]);
+    expect(thread.filter(message => !message.deleted)).toEqual([]);
+  }
+
+  const deletesDeniedPreview = (engine: Engine, workers: readonly string[]) =>
+    engine !== 'plain' && workers.length === 0;
+
+  it.each(topologies.filter(([, engine, workers]) => deletesDeniedPreview(engine, workers)))(
+    'leaves nothing in the thread when tool authorization denies the reply, on %s',
+    async (_name, engine, workers, reads) => deniedReply(engine, workers, reads),
+  );
+
+  // Not fixed here, and the same before this change, as the tool posts these replies then. On the
+  // plain agent the run's error never reaches the output processors, so the preview is not deleted.
+  // With workers the cause is not yet investigated: the error reaches an output processor, but the
+  // preview stays.
+  it.fails.each(topologies.filter(([, engine, workers]) => !deletesDeniedPreview(engine, workers)))(
+    'leaves nothing in the thread when tool authorization denies the reply, on %s',
+    async (_name, engine, workers, reads) => deniedReply(engine, workers, reads),
   );
 
   // The model step waits on Slack to finish a streamed reply. Every engine must hand the run's
