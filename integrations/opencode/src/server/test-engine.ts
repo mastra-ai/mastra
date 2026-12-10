@@ -23,7 +23,12 @@ export function scriptedModel(text: string | (() => string), error?: Error): Obs
     provider: 'scripted',
     modelId: 'scripted',
     supportedUrls: {},
-    doGenerate: async () => ({ content: [{ type: 'text', text: answer() }], finishReason: 'stop', usage, warnings: [] }),
+    doGenerate: async () => ({
+      content: [{ type: 'text', text: answer() }],
+      finishReason: 'stop',
+      usage,
+      warnings: [],
+    }),
     doStream: async () => {
       const value = answer();
       const parts = [
@@ -99,16 +104,13 @@ export async function addMessages(
   prefix: string,
   start = Date.now() - 60_000,
 ): Promise<MastraDBMessage[]> {
-  const messages = Array.from(
-    { length: count },
-    (_, i): MastraDBMessage => ({
-      id: `${prefix}-${i}`,
-      role: i % 2 === 0 ? 'user' : 'assistant',
-      threadId,
-      createdAt: new Date(start + i * 1000),
-      content: { format: 2, parts: [{ type: 'text', text: `${prefix} message ${i}: `.padEnd(200, 'x') }] },
-    }),
-  );
+  const messages = Array.from({ length: count }, (_, i): MastraDBMessage => ({
+    id: `${prefix}-${i}`,
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    threadId,
+    createdAt: new Date(start + i * 1000),
+    content: { format: 2, parts: [{ type: 'text', text: `${prefix} message ${i}: `.padEnd(200, 'x') }] },
+  }));
   await storage.saveMessages({ messages });
   return messages;
 }

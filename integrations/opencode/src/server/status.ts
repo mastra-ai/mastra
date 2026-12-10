@@ -58,9 +58,9 @@ function initialStatus(sessionID: string): Status {
  * and are reduced into the session's {@link Status} and activity history, the same way Mastra
  * Code's agent controller reduces them (packages/core/src/agent-controller/session.ts) after
  * `omEventFromChunk` has parsed them. Created once per process by the runtime, so every location
- * reads the same sessions.
+ * reads the same sessions. `flushMs` overrides the notification delay for tests.
  */
-export function createStatusStore(): StatusStore {
+export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } = {}): StatusStore {
   const sessions = new Map<string, Session>();
   const listeners = new Set<(change: StatusChange) => void>();
   /** Sessions whose status changed since the last flush. */
@@ -101,7 +101,7 @@ export function createStatusStore(): StatusStore {
   const flush = () => {
     timer = undefined;
     for (const state of sessions.values()) state.activation = undefined;
-    const statuses = [...dirty].map((sessionID) => session(sessionID).status);
+    const statuses = [...dirty].map(sessionID => session(sessionID).status);
     dirty.clear();
     const activities = queued.splice(0);
     for (const status of statuses) notify({ status });
@@ -111,7 +111,7 @@ export function createStatusStore(): StatusStore {
   /** Schedules a flush unless one is pending. */
   const schedule = () => {
     if (timer !== undefined) return;
-    timer = setTimeout(flush, FLUSH_MS);
+    timer = setTimeout(flush, flushMs);
     // A pending flush must not keep a host shutting down alive.
     timer.unref?.();
   };
@@ -162,7 +162,11 @@ export function createStatusStore(): StatusStore {
         update(state, { phase: phaseOf(state) });
         return;
       case 'om_reflection_start':
-        state.cycle = { id: event.cycleId, operation: 'reflection', inputTokens: status.observationTokens };
+        state.cycle = {
+          id: event.cycleId,
+          operation: 'reflection',
+          inputTokens: event.tokensToReflect || status.observationTokens,
+        };
         update(state, { phase: phaseOf(state) });
         return;
       case 'om_observation_end': {
@@ -199,7 +203,10 @@ export function createStatusStore(): StatusStore {
         if (raw.retrying === true) return;
         const operation = event.type === 'om_reflection_failed' ? 'Reflection' : 'Observation';
         state.cycle = undefined;
-        const tokens = typeof raw.tokensAttempted === 'number' && raw.tokensAttempted > 0 ? ` (${formatTokens(raw.tokensAttempted)} tokens)` : '';
+        const tokens =
+          typeof raw.tokensAttempted === 'number' && raw.tokensAttempted > 0
+            ? ` (${formatTokens(raw.tokensAttempted)} tokens)`
+            : '';
         update(state, { phase: phaseOf(state), lastError: { message: event.error, at: now } });
         record(state, { at: now, kind: 'failure', text: `${operation} failed${tokens}: ${event.error}` });
         return;
@@ -210,7 +217,12 @@ export function createStatusStore(): StatusStore {
         return;
       case 'om_buffering_end':
         state.buffering[event.operationType] = false;
-        update(state, { phase: phaseOf(state) });
+        // Background buffering finishes between steps, when no status part follows to count the
+        // new chunk, so it is counted here and the next status part corrects it.
+        update(state, {
+          phase: phaseOf(state),
+          ...(event.operationType === 'observation' ? { bufferedChunks: status.bufferedChunks + 1 } : {}),
+        });
         return;
       case 'om_buffering_failed': {
         state.buffering[event.operationType] = false;
@@ -310,7 +322,7 @@ export function createStatusStore(): StatusStore {
       record(session(sessionID), { ...entry });
     },
     recent(sessionID) {
-      return (sessions.get(sessionID)?.activity ?? []).map((entry) => ({ ...entry }));
+      return (sessions.get(sessionID)?.activity ?? []).map(entry => ({ ...entry }));
     },
     subscribe(listener) {
       listeners.add(listener);
