@@ -1,18 +1,21 @@
 import { createTool, isProviderDefinedTool } from '@mastra/core/tools';
 import type { Tool } from '@mastra/core/tools';
 // psychoscript is pinned to an exact version: a checkpoint only resumes on the build that wrote it.
-import { Runtime, toBytes } from 'psychoscript';
+import type { Runtime } from 'psychoscript';
 import { z } from 'zod/v4';
 import type { CatalogEntry } from './catalog';
 import { CheckpointError, checkpointKey, createCheckpointStore, resolveCache } from './checkpoint';
 import type { CheckpointPhase, CheckpointStore, LoadedCheckpoint } from './checkpoint';
 import { capValue, safeStringify } from './limits';
 import { assertSupportedNode } from './node-version';
+import { createRunner } from './runner';
+import type { ProgramRunner, RunnerOptions, SuspendOutcome } from './runner';
 import { createSession } from './session';
-import type { OuterContext, Session } from './session';
+import type { OuterContext, PendingSuspension, Session } from './session';
 import { resolveSettings } from './settings';
 import type { Settings } from './settings';
 import type { CodeModeSuspendPayload, PsychoscriptCodeModeResult, PsychoscriptToolOptions } from './types';
+import { createWorkerRunner } from './worker-runner';
 
 const inputSchema = z.object({
   code: z.string().describe('The JavaScript program body. Send the code itself, not a markdown code block.'),
@@ -247,7 +250,6 @@ async function runProgram({
   settings: Settings;
   entries: CatalogEntry[];
 }): Promise<PsychoscriptCodeModeResult | undefined> {
-  const logger = ctx.mastra?.getLogger?.();
   let store: CheckpointStore | undefined;
   let checkpoint: LoadedCheckpoint | undefined;
   let approvalGranted = false;
@@ -267,7 +269,6 @@ async function runProgram({
     );
   }
 
-  const outerSignal = ctx.abortSignal;
   const nestedAbort = new AbortController();
   const runStop = new AbortController();
   const session = createSession({
@@ -280,19 +281,46 @@ async function runProgram({
     resumeData,
     approvalGranted,
   });
-  // One runtime per execution: its globals belong to this execution's session, and a checkpoint
-  // resumes in any runtime with the same globals.
-  const runtime = Runtime.make({
-    globals: run => session.attach(run),
-    ...(settings.timeoutMs !== undefined ? { limits: { timeoutMs: settings.timeoutMs } } : {}),
-    // Tool inputs cross like JSON: functions are left out, promises are awaited.
-    translate: { functions: 'drop', promises: 'await' },
-  });
+  const runnerOptions: RunnerOptions = {
+    start: checkpoint
+      ? { bytes: checkpoint.bytes }
+      : { code: stripCodeFence(code), runId: ctx.agent?.toolCallId ?? crypto.randomUUID() },
+    timeoutMs: settings.timeoutMs,
+    catalog: entries,
+    signal: runStop.signal,
+  };
+  const runner =
+    settings.isolation === 'worker'
+      ? createWorkerRunner({ ...runnerOptions, memoryLimitMb: settings.memoryLimitMb }, session.host)
+      : createRunner(runnerOptions, session.host);
+  try {
+    return await driveProgram({ ctx, settings, store, session, runner, runStop, nestedAbort });
+  } finally {
+    runner.dispose();
+  }
+}
 
-  let program = checkpoint
-    ? runtime.resume(checkpoint.bytes)
-    : runtime.program(stripCodeFence(code), { runId: ctx.agent?.toolCallId ?? crypto.randomUUID() });
-  let running = program.run({ signal: runStop.signal });
+/** Runs the program to its end, its suspension or the caller's abort, checkpointing as it goes. */
+async function driveProgram({
+  ctx,
+  settings,
+  store,
+  session,
+  runner,
+  runStop,
+  nestedAbort,
+}: {
+  ctx: OuterContext;
+  settings: Settings;
+  store: CheckpointStore | undefined;
+  session: Session;
+  runner: ProgramRunner;
+  runStop: AbortController;
+  nestedAbort: AbortController;
+}): Promise<PsychoscriptCodeModeResult | undefined> {
+  const logger = ctx.mastra?.getLogger?.();
+  const outerSignal = ctx.abortSignal;
+  let running = runner.run();
 
   let onAbort: (() => void) | undefined;
   const aborted = new Promise<void>(resolve => {
@@ -311,15 +339,21 @@ async function runProgram({
    */
   const takeCheckpoint = async (
     phase: CheckpointPhase,
-    { resumeAfter }: { resumeAfter: boolean },
+    { resumeAfter, pending }: { resumeAfter: boolean; pending?: PendingSuspension },
   ): Promise<{ ended?: Runtime.Result; bytes?: Uint8Array; error?: unknown }> => {
-    const covered = session.pendingSinceCheckpoint();
+    let covered = session.pendingSinceCheckpoint();
     const failed = () => {
       retryAfter = Date.now() + settings.checkpointIntervalMs;
     };
-    let outcome: Runtime.Outcome;
+    let outcome: SuspendOutcome;
     try {
-      outcome = await program.suspend({ maxBytes: settings.maxCheckpointBytes });
+      outcome = await runner.suspend({
+        maxBytes: settings.maxCheckpointBytes,
+        metadata: () => {
+          covered = session.pendingSinceCheckpoint();
+          return session.metadata(pending);
+        },
+      });
     } catch (error) {
       // Too large, or not suspendable right now: the run goes on.
       failed();
@@ -328,10 +362,9 @@ async function runProgram({
     }
     await running.catch(() => {});
     if (outcome.ok !== 'suspended') return { ended: outcome };
-    let bytes: Uint8Array | undefined;
-    let error: unknown;
+    let { bytes, error } = outcome;
     try {
-      bytes = toBytes(outcome.state);
+      if (!bytes) throw error;
       await store!.save(phase, bytes);
       session.checkpointTaken(covered);
       lastCheckpointAt = Date.now();
@@ -341,10 +374,7 @@ async function runProgram({
       failed();
       logger?.warn?.('Code Mode could not save a checkpoint', { error: saveError });
     }
-    if (resumeAfter) {
-      program = runtime.resume(outcome.state);
-      running = program.run({ signal: runStop.signal });
-    }
+    if (resumeAfter) running = runner.resume();
     return { bytes, error };
   };
 
@@ -359,11 +389,13 @@ async function runProgram({
         // Let sibling calls finish, so their results are in the snapshot instead of run again.
         await session.settleRunning(aborted, SETTLE_TIMEOUT_MS);
         session.markSuspended();
-        session.syncMetadata(request);
         const approval = request.kind === 'approval';
         // An approval is stored as pending until the agent run has taken the request: a rerun that
         // still finds it pending asks again instead of treating the checkpoint as an approval.
-        const taken = await takeCheckpoint(approval ? 'pending-approval' : 'suspended', { resumeAfter: false });
+        const taken = await takeCheckpoint(approval ? 'pending-approval' : 'suspended', {
+          resumeAfter: false,
+          pending: request,
+        });
         if (taken.ended) {
           // The program finished without the parked call's result.
           result = taken.ended;
@@ -442,7 +474,6 @@ async function runProgram({
         // Let calls finishing in the same turn of the event loop (a `Promise.all` batch) land first,
         // so they share this checkpoint.
         await new Promise(resolve => setImmediate(resolve));
-        session.syncMetadata();
         const taken = await takeCheckpoint('running', { resumeAfter: true });
         if (taken.ended) {
           result = taken.ended;
@@ -483,7 +514,6 @@ async function runProgram({
           // Graceful shutdown aborts runs still executing; keep the work done so far for a resume.
           // Not fenced: a superseded execution's final checkpoint can overwrite a newer one.
           if (store) {
-            session.syncMetadata();
             const taken = await takeCheckpoint('running', { resumeAfter: false });
             if (taken.ended) {
               result = taken.ended;
@@ -494,7 +524,6 @@ async function runProgram({
           break loop;
         }
         case 'tick': {
-          session.syncMetadata();
           const taken = await takeCheckpoint('running', { resumeAfter: true });
           if (taken.ended) {
             result = taken.ended;

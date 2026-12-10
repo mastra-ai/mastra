@@ -89,6 +89,21 @@ Returns `Tool<{ code: string }, PsychoscriptCodeModeResult>` with the id from `o
     isOptional: true,
   },
   {
+    name: 'isolation',
+    type: "'worker'",
+    description:
+      "Runs each program in its own worker thread. Tools still run on the main thread, with the outer call's context. Starting the worker adds roughly 50 to 100 ms to each `execute` call, not to each tool call inside a program. A program that goes over `memoryLimitMb`, or stops responding for longer than `timeoutMs` (30 seconds when `timeoutMs` is unset), fails with `MemoryLimitExceeded` or `TimeoutExceeded`, and the process keeps running. Meant for servers where one process serves several tenants, or where programs handle content you don't control. Unset by default: programs run on the main thread.",
+    isOptional: true,
+  },
+  {
+    name: 'memoryLimitMb',
+    type: 'number',
+    description:
+      "With `isolation: 'worker'`, the most memory a program can use, in megabytes. Applies to the worker's JavaScript heap, and separately to its binary data such as `Uint8Array`. Setting it without `isolation: 'worker'` throws a `RangeError`.",
+    isOptional: true,
+    defaultValue: '128',
+  },
+  {
     name: 'maxCalls',
     type: 'number',
     description: 'Most nested tool calls one program can start. The first call over it fails the whole program.',
@@ -295,6 +310,7 @@ Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `e
 | - | - |
 | `CheckpointError` | Thrown by `execute` when a checkpoint is malformed, or when resume data arrives for a call with no checkpoint: the checkpoint expired, or `autoResumeSuspendedTools` called the tool again under a new id. Also the result's `error.name` when the program can't be checkpointed to suspend. |
 | `PsychoscriptLimitError` | A program exceeds `maxCalls` or `maxResultBytes`. The result has `success: false` and this error, even when the program caught it. The class has `option` and `value`. |
+| `MemoryLimitExceeded` | The result's `error.name` when a program in a worker (`isolation: 'worker'`) goes over `memoryLimitMb`. |
 
 ## Exports
 

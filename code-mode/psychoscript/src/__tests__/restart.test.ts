@@ -198,8 +198,12 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
     expect(await cache.checkpoints()).toEqual([]);
     await original.graph.mastra.shutdown({ drainTimeout: 50 });
 
-    const [kept] = await cache.checkpoints();
-    expect(kept?.record.phase).toBe('running');
+    // `shutdown()` doesn't wait for the aborted program's checkpoint; with `isolation: 'worker'` the
+    // worker answers a message later.
+    await vi.waitFor(async () => {
+      const [kept] = await cache.checkpoints();
+      expect(kept?.record.phase).toBe('running');
+    });
 
     // What the shut-down process left in storage is what the next process recovers from.
     const recovered = await scenario.restart(await original.checkpoint());

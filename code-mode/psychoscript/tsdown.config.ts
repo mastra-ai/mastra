@@ -33,7 +33,8 @@ function routeRegExpEscape() {
 }
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  // `isolation: 'worker'` starts `worker.js` (or `worker.cjs`) from next to the module that loads it.
+  entry: ['src/index.ts', 'src/worker.ts'],
   format: ['esm', 'cjs'],
   fixedExtension: false,
   nodeProtocol: 'strip',

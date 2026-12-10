@@ -13,6 +13,20 @@ export interface PsychoscriptCodeModeOptions {
    * default: a nested tool bounds its own work, and the run's abort signal cancels everything.
    */
   timeoutMs?: number;
+  /**
+   * `'worker'` runs each program in its own worker thread, started for each `execute` call and
+   * stopped when the program ends or pauses. Tools still run on the main thread, with the outer
+   * call's context. A program that uses more than `memoryLimitMb`, or that stops responding for
+   * longer than `timeoutMs` (30 seconds when it is not set), for example in a regular-expression
+   * match that runs too long, is stopped and fails without affecting the process. Starting the
+   * worker adds roughly 50 to 100 ms to each `execute` call. By default programs run on the main thread.
+   */
+  isolation?: 'worker';
+  /**
+   * With `isolation: 'worker'`, the most memory a program may use, in megabytes: the worker's
+   * JavaScript heap, and separately its binary buffers (`Uint8Array` and the like). @default 128
+   */
+  memoryLimitMb?: number;
   /** Most nested tool calls one program may start. The first call over it fails the whole program. @default 1000 */
   maxCalls?: number;
   /** Most nested tool calls running at once; the rest wait in order. @default 16 */

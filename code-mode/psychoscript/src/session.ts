@@ -2,8 +2,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { isValidationError, MASTRA_TOOL_MARKER } from '@mastra/core/tools';
 import type { MastraToolInvocationOptions, ToolExecutionContext } from '@mastra/core/tools';
 import { makeCoreTool } from '@mastra/core/utils';
-import { Host } from 'psychoscript';
-import type { Json, Run } from 'psychoscript';
+import type { Json } from 'psychoscript';
 import {
   beforeApprovalRejection,
   hasFunctionPolicy,
@@ -12,8 +11,8 @@ import {
   validateNestedInput,
 } from './approval';
 import type { ApprovalTool } from './approval';
-import { describeTool, searchCatalog, suggestNames, toolPath } from './catalog';
 import type { CatalogEntry } from './catalog';
+import { describeTool } from './describe';
 import {
   capJsonString,
   capValue,
@@ -25,6 +24,8 @@ import {
   utf8Length,
 } from './limits';
 import type { LogState } from './limits';
+import { narrowCatalog } from './runner';
+import type { CallData, CallFailure, CallResult, RunnerHost } from './runner';
 import type { Settings } from './settings';
 import { PsychoscriptLimitError } from './types';
 import type { CodeModeCallError, CodeModeProgressEvent, CodeModeToolCall } from './types';
@@ -143,6 +144,10 @@ interface InFlight {
   settled: boolean;
   /** Set when the run ended or parked without this call: its late outcome is ignored. */
   cancelled: boolean;
+  /** The call asked to suspend `execute`: the program never takes its outcome. */
+  parked: boolean;
+  /** The call may have changed something (see `mayMutate`), known once it settled. */
+  mutates: boolean;
   abort: () => void;
 }
 
@@ -178,20 +183,6 @@ function assertApprovalArgsSize(toolName: string, args: unknown): void {
   }
 }
 
-function formatLogArg(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (value === undefined) return 'undefined';
-  return safeStringify(value) ?? String(value);
-}
-
-/** Rejects when `signal` aborts; psychoscript aborts a call's signal when it suspends or ends the run. */
-function untilAborted(signal: AbortSignal): Promise<never> {
-  return new Promise((_resolve, reject) => {
-    if (signal.aborted) reject(signal.reason);
-    else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-  });
-}
-
 class ToolOutputError extends Error {
   constructor(message: string) {
     super(message);
@@ -217,10 +208,10 @@ async function programValue(tool: ExecutableTool, output: unknown): Promise<unkn
 }
 
 /**
- * One execution of `execute`: the program's host globals, its nested calls, logs and progress
- * events. A periodic checkpoint suspends and resumes the program in place, so the session (and the
- * nested calls it has in flight) lives on across it; a resume in a new process restores it from the
- * run metadata.
+ * One execution of `execute`: what the program's host globals reach (see `RunnerHost`), its nested
+ * calls, logs and progress events. A periodic checkpoint suspends and resumes the program in place,
+ * so the session (and the nested calls it has in flight) lives on across it; a resume in a new
+ * process restores it from the run metadata.
  */
 export function createSession({
   entries: available,
@@ -249,7 +240,6 @@ export function createSession({
   // Narrowed on resume to the tools the program started with (see `restore`).
   let entries = available;
   let byName = new Map(entries.map(entry => [entry.name, entry]));
-  let names = entries.map(entry => entry.name);
   const semaphore = createSemaphore(settings.maxConcurrentCalls, abortSignal);
   const executables = new Map<string, ExecutableTool>();
   const inFlight = new Map<string, InFlight>();
@@ -266,11 +256,11 @@ export function createSession({
     delegatedRunIds: {},
     // A resumed run replaces these with what its first execution saw.
     ...(hasFunctionPolicy(ctx) ? { functionPolicy: true } : {}),
-    tools: names,
+    tools: entries.map(entry => entry.name),
   };
   let rowsByKey = new Map<string, Row>();
   let logs = createLogCollector(settings);
-  let run: Run | undefined;
+  let attached = false;
   const sinceCheckpoint: CheckpointCounts = { completed: 0, mutations: 0 };
   let limitError: PsychoscriptLimitError | undefined;
   let events: Promise<void> = Promise.resolve();
@@ -469,6 +459,8 @@ export function createSession({
       promise: undefined as never,
       settled: false,
       cancelled: false,
+      parked: false,
+      mutates: false,
       abort: () => nested.abort(),
     };
 
@@ -556,6 +548,7 @@ export function createSession({
       // with the error the abort caused inside the tool.
       if (record.cancelled) return outcome;
       if (outcome.kind === 'suspend') {
+        record.parked = true;
         state.suspendPayloads[key] = outcome.request.payload;
         if (outcome.request.delegatedRunId) state.delegatedRunIds[key] = outcome.request.delegatedRunId;
         suspensionRequests.push(outcome.request);
@@ -567,9 +560,8 @@ export function createSession({
         } else {
           finishRow(key, 'error', { error: errorOf(outcome.error) });
         }
-        sinceCheckpoint.completed += 1;
         // A failed call may still have changed something, so it counts as well.
-        if (mayMutate(executables.get(entry.name), entry.tool)) sinceCheckpoint.mutations += 1;
+        record.mutates = mayMutate(executables.get(entry.name), entry.tool);
       }
       notify();
       return outcome;
@@ -578,122 +570,13 @@ export function createSession({
     return record;
   };
 
-  const callTool = (entry: CatalogEntry) =>
-    Host.durableFn({
-      // Runs once per call, never on resume: the call is counted and started here, and its tool and
-      // input are kept in the snapshot so a resumed run can start it again if it was still running.
-      start: ([input], call) => {
-        if (abortSignal.aborted) throw Host.fail('AbortError', 'The program was stopped.');
-        state.callCount += 1;
-        if (state.callCount > settings.maxCalls) {
-          const error = trip(
-            new PsychoscriptLimitError(
-              'maxCalls',
-              settings.maxCalls,
-              `the program tried to start call ${state.callCount}`,
-            ),
-          );
-          throw Host.fail(error.name, error.message);
-        }
-        launch(call.key, entry, input);
-        const data: Record<string, Json> = { tool: entry.name };
-        if (input !== undefined) data.input = input as Json;
-        return data;
-      },
-      wait: async (saved, call) => {
-        const data = saved as { tool: string; input?: unknown };
-        let record = inFlight.get(call.key);
-        if (!record) {
-          // Resumed: the call was running or suspended when the checkpoint was taken.
-          const resumed = byName.get(data.tool);
-          if (!resumed) throw Host.fail('ToolError', `Tool "${data.tool}" is no longer available.`);
-          record = launch(call.key, resumed, data.input);
-        }
-        const outcome = await Promise.race([record.promise, untilAborted(call.signal)]);
-        if (outcome.kind === 'suspend') return untilAborted(call.signal);
-        inFlight.delete(call.key);
-        if (outcome.kind === 'ok') return outcome.value;
-        const { message, name } = errorOf(outcome.error);
-        throw Host.fail(name ?? 'ToolError', message);
-      },
-      // The run ended without this call's result: stop the work.
-      cancel: (_data, call) => {
-        const record = inFlight.get(call.key);
-        if (!record) return;
-        record.cancelled = true;
-        record.abort();
-      },
-    });
-
-  const consoleFn = (level: 'log' | 'info' | 'debug' | 'warn' | 'error') =>
-    Host.fn(args => {
-      if (logs.full) return undefined;
-      const text = args.map(formatLogArg).join(' ');
-      const line = level === 'warn' || level === 'error' ? `[${level}] ${text}` : text;
-      if (logs.push(line)) {
-        // An event needs its message; when not even `""` fits the budget, only the result keeps the line.
-        const message = capJsonString(line, settings.maxEventValueBytes);
-        if (message !== undefined) emit({ type: 'code-mode-log', message });
-      }
-      return undefined;
-    });
-
-  const callFns = new Map<string, ReturnType<typeof callTool>>();
-
-  const globals: Record<string, unknown> = {
-    tools: Host.namespace({
-      keys: path => (path.length === 0 ? names : []),
-      resolve: path => {
-        const name = path[0];
-        const entry = path.length === 1 && name !== undefined ? byName.get(name) : undefined;
-        if (!entry) {
-          const shown = path.length === 1 && name !== undefined ? toolPath(name) : `tools.${path.join('.')}`;
-          const suggestions = suggestNames(entries, path.join('.')).map(toolPath);
-          const hint = suggestions.length > 0 ? ` Did you mean ${suggestions.join(', ')}?` : '';
-          return Host.missing(`${shown} is not a tool.${hint} Use search(query) to find tools.`, suggestions);
-        }
-        let fn = callFns.get(entry.name);
-        if (!fn) {
-          fn = callTool(entry);
-          callFns.set(entry.name, fn);
-        }
-        return fn;
-      },
-    }),
-    describe: Host.fn(([name]) => {
-      if (typeof name !== 'string') throw Host.fail('TypeError', 'describe(name) takes a tool name string.');
-      const entry = byName.get(name);
-      if (!entry) {
-        const suggestions = suggestNames(entries, name);
-        const hint = suggestions.length > 0 ? ` Did you mean ${suggestions.map(s => `"${s}"`).join(', ')}?` : '';
-        throw Host.fail('NotFound', `No tool named "${name}".${hint} Use search(query) to find tools.`, suggestions);
-      }
-      return describeTool(entry);
-    }),
-    search: Host.fn(([query, limit]) => {
-      const max = typeof limit === 'number' && limit > 0 ? Math.min(Math.floor(limit), 50) : 10;
-      return searchCatalog(entries, typeof query === 'string' ? query : '', max);
-    }),
-    console: {
-      log: consoleFn('log'),
-      info: consoleFn('info'),
-      debug: consoleFn('debug'),
-      warn: consoleFn('warn'),
-      error: consoleFn('error'),
-    },
-  };
-
   /** Rebuilds the session from a resumed run's metadata, once per execution. */
   const restore = (saved: SessionState) => {
     state = structuredClone(saved);
     state.delegatedRunIds ??= {};
     if (hasFunctionPolicy(ctx)) state.functionPolicy = true;
-    if (state.tools) {
-      const allowed = new Set(state.tools);
-      entries = entries.filter(entry => allowed.has(entry.name));
-      byName = new Map(entries.map(entry => [entry.name, entry]));
-      names = entries.map(entry => entry.name);
-    }
+    entries = narrowCatalog(entries, state);
+    byName = new Map(entries.map(entry => [entry.name, entry]));
     rowsByKey = new Map(state.rows.map(row => [row.key, row]));
     logs = createLogCollector(settings, state.logs);
     const pending = state.pending;
@@ -735,34 +618,103 @@ export function createSession({
     }
   };
 
-  return {
-    /** The run's host globals; psychoscript calls this when a run starts and on every resume. */
-    attach(current: Run): Record<string, unknown> {
-      if (!run && isSessionState(current.metadata)) restore(current.metadata);
-      run = current;
-      return globals;
+  const host: RunnerHost = {
+    attach(metadata) {
+      if (!attached && isSessionState(metadata)) restore(metadata);
+      attached = true;
     },
 
-    /** Copies the session into the run metadata, so the next snapshot carries it. */
-    syncMetadata(pending?: PendingSuspension) {
-      if (!run) return;
+    startCall(key, tool, input): CallFailure | undefined {
+      if (abortSignal.aborted) return { name: 'AbortError', message: 'The program was stopped.' };
+      const entry = byName.get(tool);
+      if (!entry) return { name: 'ToolError', message: `Tool "${tool}" is no longer available.` };
+      state.callCount += 1;
+      if (state.callCount > settings.maxCalls) {
+        const error = trip(
+          new PsychoscriptLimitError(
+            'maxCalls',
+            settings.maxCalls,
+            `the program tried to start call ${state.callCount}`,
+          ),
+        );
+        return { name: error.name, message: error.message };
+      }
+      launch(key, entry, input);
+      return undefined;
+    },
+
+    async waitCall(key, data: CallData): Promise<CallResult> {
+      let record = inFlight.get(key);
+      if (!record) {
+        // Resumed: the call was running or suspended when the checkpoint was taken.
+        const resumed = byName.get(data.tool);
+        if (!resumed) return { ok: false, name: 'ToolError', message: `Tool "${data.tool}" is no longer available.` };
+        record = launch(key, resumed, data.input);
+      }
+      const outcome = await record.promise;
+      if (outcome.kind === 'suspend') return { ok: 'suspended' };
+      if (outcome.kind === 'ok') return { ok: true, value: outcome.value };
+      const { message, name } = errorOf(outcome.error);
+      return { ok: false, name: name ?? 'ToolError', message };
+    },
+
+    // A call counts toward the next checkpoint once the program has its outcome, which is when a
+    // snapshot holds it. In a worker the program takes it a message later than the call settles.
+    callTaken(key) {
+      const record = inFlight.get(key);
+      inFlight.delete(key);
+      if (!record || record.cancelled) return;
+      sinceCheckpoint.completed += 1;
+      if (record.mutates) sinceCheckpoint.mutations += 1;
+      notify();
+    },
+
+    cancelCall(key) {
+      const record = inFlight.get(key);
+      if (!record) return;
+      record.cancelled = true;
+      record.abort();
+    },
+
+    log(line) {
+      if (!logs.push(line)) return;
+      // An event needs its message; when not even `""` fits the budget, only the result keeps the line.
+      const message = capJsonString(line, settings.maxEventValueBytes);
+      if (message !== undefined) emit({ type: 'code-mode-log', message });
+    },
+
+    get logsFull() {
+      return logs.full;
+    },
+
+    describe(name) {
+      return describeTool(byName.get(name)!);
+    },
+  };
+
+  return {
+    host,
+
+    /** The session as JSON for the run metadata, so the next snapshot carries it; `undefined` before the run starts. */
+    metadata(pending?: PendingSuspension): Json | undefined {
+      if (!attached) return undefined;
       capStoredRows();
       state.logs = logs.state();
-      run.metadata = JSON.parse(JSON.stringify(pending ? { ...state, pending } : state));
+      return JSON.parse(JSON.stringify(pending ? { ...state, pending } : state));
     },
 
     get limitError() {
       return limitError;
     },
 
-    /** Calls finished since the last checkpoint, and how many of them may have mutated something. */
+    /** Calls the program took the outcome of since the last checkpoint, and how many of them may have mutated something. */
     pendingSinceCheckpoint(): CheckpointCounts {
       return { ...sinceCheckpoint };
     },
 
     /**
-     * The calls a checkpoint covered, as counted right before its snapshot. Calls that finished
-     * while it was being taken stay pending, so they get one follow-up checkpoint together.
+     * The calls a checkpoint covered, as counted when the run had stopped for its snapshot. Calls
+     * that finished while it was being saved stay pending, so they get one follow-up checkpoint together.
      */
     checkpointTaken(covered: CheckpointCounts) {
       sinceCheckpoint.completed = Math.max(0, sinceCheckpoint.completed - covered.completed);
@@ -795,13 +747,12 @@ export function createSession({
       const deadline = new Promise<true>(resolve => (timer = setTimeout(() => resolve(true), maxWaitMs)));
       try {
         for (;;) {
-          const running = [...inFlight.values()].filter(record => !record.settled).map(record => record.promise);
-          if (running.length === 0) return;
-          const stopped = await Promise.race([
-            Promise.allSettled(running).then(() => false),
-            stop.then(() => true),
-            deadline,
-          ]);
+          // Taken calls are no longer in flight; settled ones count until the program takes them.
+          const waiting = [...inFlight.values()].some(
+            record => !record.settled || (!record.cancelled && !record.parked),
+          );
+          if (!waiting) return;
+          const stopped = await Promise.race([this.wake().then(() => false), stop.then(() => true), deadline]);
           if (stopped) return;
           // Let the program take the results, and maybe start more calls, before looking again.
           await new Promise(resolve => setImmediate(resolve));
