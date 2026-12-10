@@ -1556,7 +1556,8 @@ export class SessionThread {
       }
     }
     // Read before capturing values, so the values and the times they get come from one synchronous step.
-    const newestElsewhere = await this.#newestPreferenceTime([]);
+    // Only unsaved changes get a new time here, so skip the lookup (and its await) when there are none.
+    const newestElsewhere = this.#unsavedPreferences.size > 0 ? await this.#newestPreferenceTime([]) : 0;
     const stampedPreferences = this.#savableSessionPreferences();
     // Preferences changed before this thread existed were not saved anywhere; they get a new time.
     const createdPreferences = stampedPreferences
