@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const createMastraCode = vi.hoisted(() => vi.fn());
@@ -157,12 +159,15 @@ describe('runTui', () => {
   it('explains each command with `mastracode <command> --help` instead of running it', async () => {
     const stdout = captureStdout();
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    // Commands work in the current directory, so asking for help must leave it untouched.
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'mastracode-help-'));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(project);
     const plugin = COMMANDS.find(command => command.name === 'plugin')!;
     const cases = [
       ...COMMANDS.flatMap(command =>
         [command.name, ...(command.aliases ?? [])].map(word => ({ command, argv: [word] })),
       ),
-      // Used to scaffold a plugin into a directory named "--help".
+      // Used to scaffold and register a plugin named "-help" in the project.
       { command: plugin, argv: ['plugin', 'scaffold'] },
     ];
     try {
@@ -180,9 +185,10 @@ describe('runTui', () => {
         expect(createMastraCode).not.toHaveBeenCalled();
         stdout.clear();
       }
-      expect(fs.existsSync('--help')).toBe(false);
+      expect(fs.readdirSync(project)).toEqual([]);
     } finally {
-      fs.rmSync('--help', { recursive: true, force: true });
+      cwd.mockRestore();
+      fs.rmSync(project, { recursive: true, force: true });
       exit.mockRestore();
       stdout.restore();
     }
