@@ -33,16 +33,13 @@
     "command-r7b-arabic-02-2025"
   ],
   "reasoning": {
-    "command-a-plus-05-2026": [
+    "north-mini-code-1-0": [
       {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "min": 1
+        "type": "effort",
+        "values": ["none", "high"]
       }
     ],
-    "north-mini-code-1-0": [
+    "north-mini-code-1.0": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -57,10 +54,13 @@
         "min": 1
       }
     ],
-    "north-mini-code-1.0": [
+    "command-a-plus-05-2026": [
       {
-        "type": "effort",
-        "values": ["none", "high"]
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1
       }
     ]
   }

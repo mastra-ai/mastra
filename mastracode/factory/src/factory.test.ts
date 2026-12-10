@@ -3295,6 +3295,16 @@ describe('MastraFactory.prepare', () => {
     memberships.mockResolvedValue({
       autoPagination: async () => [{ organizationId: 'org_1', role: { slug: 'member' } }],
     } as never);
+    // `org_mine` is the personal org WorkOS made for user_1; `org_theirs` someone else's.
+    const personalOrgs: Record<string, { externalId: string; metadata: Record<string, string> }> = {
+      org_mine: { externalId: 'user_1', metadata: { mastraPersonalOrg: 'true' } },
+      org_fresh: { externalId: 'user_1', metadata: { mastraPersonalOrg: 'true' } },
+      org_theirs: { externalId: 'user_2', metadata: { mastraPersonalOrg: 'true' } },
+      org_tagged: { externalId: 'user_1', metadata: {} },
+    };
+    const getOrganization = vi
+      .spyOn(provider.getWorkOS().organizations, 'getOrganization')
+      .mockImplementation(async id => ({ id, externalId: null, metadata: {}, ...personalOrgs[id] }) as never);
     const config = await prepareFactory({
       storage: fakeStorage(),
       auth: wrap(provider),
@@ -3321,6 +3331,43 @@ describe('MastraFactory.prepare', () => {
     expect(await status(await sign('https://factory.example.com/mcp'))).toBe(401);
     expect(await status(await sign('https://other.factory.mastra.cloud/mcp'))).toBe(401);
     expect(await status(await sign('https://platform.mastra.ai/v1/mcp'))).toBe(401);
+
+    // WorkOS makes a personal org's creator a plain member, but it's theirs to
+    // administer. Someone else's personal org, an org merely tagged with the
+    // caller's id, or one they only view, isn't.
+    const changeSettings = async (orgId: string) => {
+      const res = await app.request('http://localhost/web/factory/projects/p1', {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${await sign(undefined, { org_id: orgId })}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Renamed' }),
+      });
+      return res.status === 403 ? ((await res.json()) as { error: string }).error : res.status;
+    };
+    memberships.mockResolvedValue({
+      autoPagination: async () =>
+        ['org_mine', 'org_theirs', 'org_tagged', 'org_viewed'].map(organizationId => ({
+          organizationId,
+          role: { slug: organizationId === 'org_viewed' ? 'viewer' : 'member' },
+        })),
+    } as never);
+    personalOrgs.org_viewed = { externalId: 'user_1', metadata: { mastraPersonalOrg: 'true' } };
+    // Past every access check, the Factory just has no project p1.
+    expect(await changeSettings('org_mine')).toBe(404);
+    expect(await changeSettings('org_theirs')).toBe('organization_admin_required');
+    expect(await changeSettings('org_tagged')).toBe('organization_admin_required');
+    expect(await changeSettings('org_viewed')).toBe('read_only');
+    // Not knowing whose org it is administers nothing.
+    getOrganization.mockRejectedValueOnce(new Error('WorkOS is down'));
+    memberships.mockResolvedValueOnce({
+      autoPagination: async () => [{ organizationId: 'org_unread', role: { slug: 'member' } }],
+    } as never);
+    expect(await changeSettings('org_unread')).toBe('organization_admin_required');
+    memberships.mockResolvedValue({
+      autoPagination: async () => [{ organizationId: 'org_1', role: { slug: 'member' } }],
+    } as never);
 
     // Without the role, the caller gets nothing rather than a guess.
     memberships.mockRejectedValue(new Error('WorkOS is down'));
@@ -3362,6 +3409,27 @@ describe('MastraFactory.prepare', () => {
         body: { error: 'read_only', message: 'Your access to this Factory is read-only.' },
       });
     }
+
+    // Someone with no org gets a personal one on first sign-in, and administers it from that request on.
+    const userManagement = provider.getWorkOS().userManagement;
+    vi.spyOn(userManagement, 'getUser').mockResolvedValue({ id: 'user_1', email: 'one@example.com' } as never);
+    vi.spyOn(provider.getWorkOS().organizations, 'createOrganization').mockResolvedValue({ id: 'org_fresh' } as never);
+    vi.spyOn(userManagement, 'createOrganizationMembership').mockResolvedValue({} as never);
+    memberships.mockReset().mockImplementation(
+      async options =>
+        ({
+          autoPagination: async () =>
+            (options as { organizationId?: string }).organizationId === 'org_fresh'
+              ? [{ organizationId: 'org_fresh', role: { slug: 'member' } }]
+              : [],
+        }) as never,
+    );
+    const res = await app.request('http://localhost/web/factory/projects/p1', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${await sign(undefined, {})}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Renamed' }),
+    });
+    expect(res.status).toBe(404);
   });
 
   it('registers the per-tenant credential resolver when auth is configured', async () => {

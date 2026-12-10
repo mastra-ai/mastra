@@ -1019,8 +1019,8 @@ export const useChat = ({
       closeThreadSubscription();
       return;
     }
-    // A thread that does not exist yet has nothing to follow, and the server answers its subscription with a 404
-    // that would turn thread signals off; its first send opens the subscription.
+    // A thread that does not exist yet has nothing to follow. Its first send opens the subscription, so a draft
+    // that is never sent holds no live connection.
     if (newThread) {
       if (_threadSubscriptionKeyRef.current !== openSubscriptionKey) closeThreadSubscription();
       return;
