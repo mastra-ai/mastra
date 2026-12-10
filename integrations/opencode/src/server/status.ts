@@ -38,6 +38,23 @@ interface Activation {
   modelChange?: string;
 }
 
+/**
+ * An activity entry with the agent whose model produced it. Widened locally until the contract's
+ * activity schema carries `role`; then this becomes `Activity`.
+ */
+type RoleActivity = Activity & { role?: 'observer' | 'reflector' };
+
+/**
+ * The agent behind an engine operation. Read from the part itself, because the engine's event
+ * parser turns a missing `operationType` into `observation`, and a failure must not name the
+ * Observer when the part does not say so.
+ */
+function roleOf(operationType: unknown): RoleActivity['role'] {
+  if (operationType === 'observation') return 'observer';
+  if (operationType === 'reflection') return 'reflector';
+  return undefined;
+}
+
 /** The status of a session nothing has reported on yet. */
 function initialStatus(sessionID: string): Status {
   return {
@@ -205,14 +222,21 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
       case 'om_reflection_failed': {
         // A retried attempt is not final; the cycle stays open and its end or last failure follows.
         if (raw.retrying === true) return;
-        const operation = event.type === 'om_reflection_failed' ? 'Reflection' : 'Observation';
         state.cycle = undefined;
+        const role = roleOf(raw.operationType);
+        const operation = role === 'reflector' ? 'Reflection' : role === 'observer' ? 'Observation' : 'Memory update';
         const tokens =
           typeof raw.tokensAttempted === 'number' && raw.tokensAttempted > 0
             ? ` (${formatTokens(raw.tokensAttempted)} tokens)`
             : '';
         update(state, { phase: phaseOf(state), lastError: { message: event.error, at: now } });
-        record(state, { at: now, kind: 'failure', text: `${operation} failed${tokens}: ${event.error}` });
+        const entry: RoleActivity = {
+          at: now,
+          kind: 'failure',
+          text: `${operation} failed${tokens}: ${event.error}`,
+          ...(role ? { role } : {}),
+        };
+        record(state, entry);
         return;
       }
       case 'om_buffering_start':
@@ -230,9 +254,16 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
         return;
       case 'om_buffering_failed': {
         state.buffering[event.operationType] = false;
-        const operation = event.operationType === 'reflection' ? 'reflection' : 'observation';
+        const role = roleOf(raw.operationType);
+        const operation = role === 'reflector' ? 'reflection' : role === 'observer' ? 'observation' : 'memory update';
         update(state, { phase: phaseOf(state), lastError: { message: event.error, at: now } });
-        record(state, { at: now, kind: 'failure', text: `Background ${operation} failed: ${event.error}` });
+        const entry: RoleActivity = {
+          at: now,
+          kind: 'failure',
+          text: `Background ${operation} failed: ${event.error}`,
+          ...(role ? { role } : {}),
+        };
+        record(state, entry);
         return;
       }
       case 'om_activation':

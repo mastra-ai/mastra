@@ -113,14 +113,28 @@ describe('memory status of a session', () => {
     });
     await addMessages(storage, 'ses_4', 10, 'msg');
 
+    await om.buffer({ threadId: 'ses_4', writer: store.writer('ses_4') }).catch(() => {});
     await om.observe({ threadId: 'ses_4', writer: store.writer('ses_4'), force: true }).catch(() => {});
 
     const status = store.get('ses_4');
     expect(status.phase).toBe('idle');
     expect(status.lastError?.message).toContain('model not found');
+    // The role tells the TUI which agent's model to change; the text only says what happened.
     const failures = store.recent('ses_4').filter(entry => entry.kind === 'failure');
-    expect(failures).toHaveLength(1);
-    expect(failures[0]!.text).toMatch(/^Observation failed( \([\d.]+k tokens\))?: .*model not found/);
+    expect(failures).toEqual([
+      { at: expect.any(Number), kind: 'failure', role: 'observer', text: expect.stringMatching(/^Background observation failed: .*model not found/) },
+      { at: expect.any(Number), kind: 'failure', role: 'observer', text: expect.stringMatching(/^Observation failed( \([\d.]+k tokens\))?: .*model not found/) },
+    ]);
+  });
+
+  it('leaves the role out of a failure whose part does not say which operation failed', async () => {
+    const store = createStatusStore();
+    await store.writer('ses_9').custom({
+      type: 'data-om-observation-failed',
+      data: { cycleId: 'c1', failedAt: new Date().toISOString(), durationMs: 10, tokensAttempted: 0, error: 'timeout', recordId: 'r1', threadId: 'ses_9' },
+    });
+
+    expect(store.recent('ses_9')).toEqual([{ at: expect.any(Number), kind: 'failure', text: 'Memory update failed: timeout' }]);
   });
 
   it('keeps a reflection running while the engine retries a failed attempt', async () => {
@@ -161,7 +175,9 @@ describe('memory status of a session', () => {
 
     await writer.custom(failed(false));
     expect(store.get('ses_5').phase).toBe('idle');
-    expect(store.recent('ses_5').map(entry => entry.text)).toEqual(['Reflection failed (42k tokens): overloaded']);
+    expect(store.recent('ses_5')).toEqual([
+      { at: expect.any(Number), kind: 'failure', role: 'reflector', text: 'Reflection failed (42k tokens): overloaded' },
+    ]);
   });
 
   it('sends one status event for a burst of parts and merges chunk activations into one entry', async () => {
