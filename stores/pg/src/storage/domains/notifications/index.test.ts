@@ -221,39 +221,6 @@ describe('NotificationsPG', () => {
     expect(grouped.coalescedCount).toBe(2);
   });
 
-  it('skips an update whose ifMatch no longer holds', async () => {
-    const target = { id: 'n-match', threadId: 'thread-1' };
-    await store.createNotification({ ...target, source: 'mastracode', kind: 'manual', summary: 'Verdict' });
-    await store.updateNotification({ ...target, status: 'delivered', deliveredSignalId: 'signal-1' });
-    await store.updateNotification({ ...target, status: 'seen' });
-
-    // The record was read since the caller looked it up; the stale requeue must not land.
-    const stale = await store.updateNotification({
-      ...target,
-      ifMatch: { status: 'delivered', deliveredSignalId: 'signal-1' },
-      status: 'pending',
-      deliveryAttempts: 1,
-    });
-    expect(stale.status).toBe('seen');
-    expect(stale.deliveryAttempts ?? 0).toBe(0);
-
-    await store.updateNotification({ ...target, status: 'delivered', deliveredSignalId: 'signal-2' });
-    const otherSignal = await store.updateNotification({
-      ...target,
-      ifMatch: { status: 'delivered', deliveredSignalId: 'signal-1' },
-      status: 'pending',
-    });
-    expect(otherSignal).toMatchObject({ status: 'delivered', deliveredSignalId: 'signal-2' });
-
-    const matched = await store.updateNotification({
-      ...target,
-      ifMatch: { status: 'delivered', deliveredSignalId: 'signal-2' },
-      status: 'pending',
-      deliveryAttempts: 1,
-    });
-    expect(matched).toMatchObject({ status: 'pending', deliveredSignalId: 'signal-2', deliveryAttempts: 1 });
-  });
-
   it('updates status timestamps and delivery metadata', async () => {
     await store.createNotification({
       id: 'n1',

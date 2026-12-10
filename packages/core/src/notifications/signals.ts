@@ -1,6 +1,5 @@
 import { createSignal } from '../agent/signals';
 import type { AgentSignalAttributes, CreatedAgentSignal } from '../agent/signals';
-import type { MastraMemory } from '../memory';
 import { stripNotificationRoutingRequirement } from './routing';
 import type {
   NotificationPriority,
@@ -73,8 +72,9 @@ export function notificationSummarySignalMetadata(summary: NotificationSummary):
   };
 }
 
-export function createNotificationSignal(notification: NotificationRecord): CreatedAgentSignal {
+export function createNotificationSignal(notification: NotificationRecord, id?: string): CreatedAgentSignal {
   return createSignal({
+    ...(id ? { id } : {}),
     type: 'notification',
     tagName: 'notification',
     contents: notification.summary,
@@ -128,22 +128,4 @@ export function summarizeNotifications(notifications: NotificationRecord[]): Not
       notificationIds: [],
     },
   );
-}
-
-/**
- * A notification put back in the queue after its wake failed still has the
- * signal that wake saved to the thread. Remove it before resending, so the
- * thread holds one copy and that copy has the latest content (a same-key
- * notification may have replaced the summary since).
- */
-export async function removeSavedNotificationSignal(
-  getMemory: (() => Promise<MastraMemory | undefined>) | undefined,
-  record: Pick<NotificationRecord, 'deliveredSignalId'>,
-): Promise<void> {
-  if (!record.deliveredSignalId || !getMemory) return;
-  try {
-    await (await getMemory())?.deleteMessages([record.deliveredSignalId]);
-  } catch {
-    // Not fatal: the resend still delivers, and the thread keeps the old copy too.
-  }
 }

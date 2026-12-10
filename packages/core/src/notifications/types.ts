@@ -119,12 +119,6 @@ export type UpdateNotificationInput = {
   lastDeliveryError?: string;
   deliveredSignalId?: string;
   summarySignalId?: string;
-  /**
-   * Only write when the stored record still has these values, checked as part of
-   * the write. When it doesn't, nothing is written and the current record is
-   * returned unchanged.
-   */
-  ifMatch?: { status: NotificationStatus; deliveredSignalId?: string };
 };
 
 export type UpdateNotificationsStatusInput = {

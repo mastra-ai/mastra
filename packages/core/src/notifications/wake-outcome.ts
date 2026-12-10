@@ -49,19 +49,15 @@ export function requeueNotificationIfWakeFails({
     if (current?.status !== 'delivered' || current.deliveredSignalId !== signalId) return;
 
     const now = new Date();
-    const updated = await storage.updateNotification({
+    await storage.updateNotification({
       id: current.id,
       threadId: current.threadId,
-      // Checked again at write time, so an inbox read landing after the lookup
-      // above isn't overwritten.
-      ifMatch: { status: 'delivered', deliveredSignalId: signalId },
       status: 'pending',
       deliverAt: now,
       ...resolveDeliveryFailureUpdate(current),
       lastDeliveryAttemptAt: now,
       lastDeliveryError: output.error?.message ?? 'Woken run failed before the model read the notification',
     });
-    if (updated.status !== 'pending') return;
     await mastra?.__ensureNotificationDispatchReady();
   })().catch(error => {
     mastra?.getLogger()?.warn(`Failed to requeue notification ${record.id} after its woken run ended early`, { error });
