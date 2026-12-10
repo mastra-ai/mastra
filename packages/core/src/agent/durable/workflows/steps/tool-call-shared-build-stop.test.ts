@@ -29,7 +29,12 @@ import {
   EXECUTION_SUPERSEDED_ERROR_ID,
 } from '../../execution-fence';
 import { ExecutionOwnershipGuard } from '../../execution-ownership-guard';
-import { DURABLE_CONTEXT_SEGMENT_KEY, getRunRegistryEntry, globalRunRegistry } from '../../run-registry';
+import {
+  __coldBuildsSettledForTests,
+  DURABLE_CONTEXT_SEGMENT_KEY,
+  getRunRegistryEntry,
+  globalRunRegistry,
+} from '../../run-registry';
 import { createDurableToolCallStep } from './tool-call';
 
 const AGENT_ID = 'shared-build-stop-agent';
@@ -144,8 +149,11 @@ describe('tool steps waiting for a shared rebuild on a server new to the run', (
       // The rebuild now finishes. Every step that wanted it is gone, so it installs nothing: a step of the
       // next segment on this server must rebuild for its own caller, not find these tools.
       run.worker.state.gate.resolve();
-      await vi.waitFor(() => expect(run.worker.state.builds).toBe(1));
-      await new Promise(resolve => setTimeout(resolve, 20));
+      await Promise.race([
+        __coldBuildsSettledForTests(run.runId, run.worker.mastra),
+        failAfter(5000, 'the rebuild never finished'),
+      ]);
+      expect(run.worker.state.builds).toBe(1);
       const entry = getRunRegistryEntry(run.runId, run.worker.mastra);
       expect(entry?.tools?.lookup).toBeUndefined();
       expect(entry?.toolsSegment).toBeUndefined();

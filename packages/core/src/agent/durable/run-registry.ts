@@ -305,6 +305,9 @@ interface PendingColdBuild {
 /** Cold rebuilds in flight, per unwrapped instance, by run id and build key. */
 const pendingColdBuilds = new WeakMap<Mastra, Map<string, PendingColdBuild>>();
 
+/** Cold rebuilds not settled yet, per unwrapped instance, including ones nobody waits for any more. */
+const unsettledColdBuilds = new WeakMap<Mastra, Set<{ runId: string; settled: Promise<unknown> }>>();
+
 /**
  * Runs `start` once for concurrent callers: a caller that arrives while a build with the same run and
  * key is pending gets that build's promise instead of starting another. The slot is dropped when the
@@ -352,7 +355,15 @@ export function shareColdBuild<T>(
   }
 
   const slot: PendingColdBuild = { promise: Promise.resolve(), joiners: 0, waiting: 1 };
-  slot.promise = start(() => slot.waiting === 0).finally(() => dropSlot(slot));
+  let unsettled = unsettledColdBuilds.get(instance);
+  if (!unsettled) unsettledColdBuilds.set(instance, (unsettled = new Set()));
+  const record = { runId, settled: slot.promise };
+  slot.promise = start(() => slot.waiting === 0).finally(() => {
+    dropSlot(slot);
+    unsettled.delete(record);
+  });
+  record.settled = slot.promise;
+  unsettled.add(record);
   builds.set(slotKey, slot);
   const started = slot.promise as Promise<T>;
   const build = untilAborted(started, signal, () => stopWaiting(slot));
@@ -367,6 +378,13 @@ export function __coldBuildWaitersForTests(runId: string, mastra: Mastra): numbe
     if (slotKey.startsWith(`${runId}\u0000`)) waiting += slot.waiting;
   }
   return waiting;
+}
+
+/** Tests only: resolves once every cold build of `runId` on `mastra` started so far has settled. */
+export async function __coldBuildsSettledForTests(runId: string, mastra: Mastra): Promise<void> {
+  const unsettled = unsettledColdBuilds.get(unwrapMastraTracingProxy(mastra)) ?? [];
+  const ofRun = [...unsettled].filter(build => build.runId === runId);
+  await Promise.allSettled(ofRun.map(build => build.settled));
 }
 
 /** `promise`, or a rejection with the signal's reason as soon as `signal` aborts, after `onAbort` ran. */
