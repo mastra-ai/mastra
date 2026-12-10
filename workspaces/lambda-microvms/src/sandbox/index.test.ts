@@ -1506,6 +1506,27 @@ describe('LambdaMicrovmSandbox configuration', () => {
     expect(aws.calls).toEqual([]);
   });
 
+  it('still unmounts a workspace mount after the volume list adds an overlapping path', async () => {
+    let list: { fileSystemId: string; mountPath: string }[] = [];
+    const sandbox = make({ volumes: async () => list });
+    sandbox.mounts.add({
+      '/data': {
+        id: 'fs-1',
+        name: 'TestFS',
+        provider: 's3',
+        status: 'ready',
+        getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+      } as never,
+    });
+    await sandbox._start();
+    expect(sandbox.mounts.entries.has('/data')).toBe(true);
+    // The list now names /data, which the workspace mount there keeps from being applied: the mount can still go.
+    list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
+    await sandbox.unmount('/data');
+    expect(sandbox.mounts.entries.has('/data')).toBe(false);
+    await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
+  });
+
   it('fails a start with auto-resume and workspace mounts, rather than start without the mounts', async () => {
     const sandbox = make({ idlePolicy: { autoResumeEnabled: true } });
     sandbox.mounts.add({

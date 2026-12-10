@@ -1362,10 +1362,13 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   async unmount(mountPath: string): Promise<void> {
     validateMountPath(mountPath);
     // Not a volume: one detached here stays recorded as mounted, and writes would land on the VM's own disk.
-    // refreshVolumes() removes a volume once `volumes` no longer lists it.
-    const volume = [...(this.#volumes?.paths ?? []), ...((await this.#volumes?.currentPaths()) ?? [])].find(p =>
-      overlaps(p, mountPath),
-    );
+    // refreshVolumes() removes a volume once `volumes` no longer lists it. A workspace mount's own path is always
+    // allowed (giving up on a lost one): no volume is ever applied over one.
+    const volume = this.mounts.entries.has(mountPath)
+      ? undefined
+      : [...(this.#volumes?.paths ?? []), ...((await this.#volumes?.currentPaths()) ?? [])].find(p =>
+          overlaps(p, mountPath),
+        );
     if (volume) {
       throw new Error(`Invalid unmount path: ${mountPath} overlaps the volume at ${volume}. Use refreshVolumes().`);
     }
