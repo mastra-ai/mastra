@@ -31,6 +31,7 @@ import type { ChatAnnotation } from '@/ds/components/ai/annotations';
 import { useComposerCommands } from '@/ds/components/Composer';
 import type { ComposerInputProps } from '@/ds/components/Composer';
 import { useOptionalMessageScroller } from '@/ds/components/MessageScroller';
+import { Txt } from '@/ds/components/Txt';
 
 type ComposerProps = Pick<ComposerInputProps, 'variant'> & {
   /** Leads the status row below the composer, e.g. who is steering this session. */
@@ -69,6 +70,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     commands,
     composerDraft: draft,
     composerRestoring,
+    composerDraftError,
     composerPreview: preview,
     composerInputRef: inputRef,
     setComposerDraft,
@@ -294,7 +296,13 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
   }
 
   return (
-    <SessionComposer
+    <>
+      {composerDraftError && (
+        <Txt variant="caption" role="alert">
+          {composerDraftError}
+        </Txt>
+      )}
+      <SessionComposer
       onSubmit={onSubmit}
       onDrop={onDrop}
       connectionNotice={connectionNotice}
@@ -333,6 +341,7 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
       sendTitle={sendTitle}
       onAbort={() => void actions.abort()}
       status={<StatusLine>{statusLead}</StatusLine>}
-    />
+      />
+    </>
   );
 }

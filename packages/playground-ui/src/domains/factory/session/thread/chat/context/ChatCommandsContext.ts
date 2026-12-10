@@ -15,6 +15,8 @@ export interface ChatCommandsApi {
    * over what was typed, or be left out of what was sent.
    */
   composerRestoring: boolean;
+  /** Why this browser could not save or read back the text. The text stays in the composer either way. */
+  composerDraftError: string | undefined;
   composerPreview: ComposerPreview | undefined;
   composerInputRef: RefObject<HTMLTextAreaElement | null>;
   setComposerDraft: Dispatch<SetStateAction<string>>;

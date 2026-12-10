@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto';
 import '@/test/inert-resize-observer';
 import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { deleteDB, openDB } from 'idb';
 import { http, HttpResponse } from 'msw';
@@ -184,7 +184,14 @@ async function holdDraftStorage() {
   };
 }
 
+/** The tab lets go of an interrupted send's copy once the composer saved its text; a reload before then may add it. */
+async function waitForSavedGiveBack(threadId: string) {
+  await waitFor(() => expect(sessionStorage.getItem(`factory-pending-handoff:${threadId}`)).toBeNull());
+}
+
 afterEach(async () => {
+  // An open session saves its text as it unmounts, so it goes before the store is emptied.
+  cleanup();
   await readThreadDraft('__drain__');
   await deleteDB('mastra-composer-drafts');
   sessionStorage.clear();
@@ -248,6 +255,7 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
     const failed = await openSession({ threadId: 'thread-1', state: handoff });
     await user.type(await screen.findByDisplayValue('Plan the launch'), ' tomorrow');
+    await waitForSavedGiveBack('thread-1');
     failed.close();
 
     for (const reload of ['first', 'second']) {
@@ -259,6 +267,36 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     sessionStorage.clear();
     const newTab = await openSession({ threadId: 'thread-1' });
     expect(newTab.composer).toHaveProperty('value', 'Plan the launch tomorrow');
+  });
+
+  it('gives back a failed send once when the host learns who is signed in after it', async () => {
+    serveAgent({ sendFails: true });
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    const failed = await openSession({ threadId: 'thread-1', state: handoff, viewer: null });
+    await screen.findByDisplayValue('Plan the launch');
+    failed.showViewer(signedIn('user-a'));
+    await waitForComposer(failed.composer);
+    await waitForSavedGiveBack('thread-1');
+    failed.close();
+
+    for (const reload of ['first', 'second']) {
+      const reloaded = await openSession({ threadId: 'thread-1' });
+      expect(reloaded.composer, `${reload} reload`).toHaveProperty('value', 'Plan the launch');
+      reloaded.close();
+    }
+  });
+
+  it('says when the text is too long to save, and keeps it editable', async () => {
+    const user = userEvent.setup();
+    serveAgent();
+    const session = await openSession({ threadId: 'thread-1' });
+    await user.click(session.composer);
+    await user.paste('a'.repeat(50_001));
+
+    const region = screen.getByRole('region', { name: 'Thread composer' });
+    expect((await within(region).findByRole('alert')).textContent).toBe('Draft text exceeds 50,000 characters.');
+    await user.type(session.composer, '{Backspace}');
+    expect(session.composer).toHaveProperty('value', 'a'.repeat(50_000));
   });
 
   it('keeps the text typed before the host knows who is signed in', async () => {
