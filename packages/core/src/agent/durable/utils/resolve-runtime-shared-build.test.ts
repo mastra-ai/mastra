@@ -12,6 +12,7 @@ import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import { wrapMastra } from '../../../observability';
@@ -20,6 +21,7 @@ import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
+import { ensureRemoteAbortListener } from '../abort-transport';
 import { createDurableAgent } from '../create-durable-agent';
 import { DURABLE_CONTEXT_SEGMENT_KEY, getRunRegistryEntry, globalRunRegistry } from '../run-registry';
 import type { RestoreRuntimeTrace } from './resolve-runtime';
@@ -179,8 +181,15 @@ function recordingTrace() {
     error: (options?: { metadata?: Record<string, unknown> }) =>
       ended.push({ how: 'error', metadata: options?.metadata }),
   };
-  const trace: RestoreRuntimeTrace = { caller: 'tool-step', parent: () => ({ createChildSpan: () => span }) as any };
-  return { trace, ended };
+  const opened: Array<{ attributes?: Record<string, unknown> }> = [];
+  const parent = {
+    createChildSpan: (options: { attributes?: Record<string, unknown> }) => {
+      opened.push(options);
+      return span;
+    },
+  };
+  const trace: RestoreRuntimeTrace = { caller: 'tool-step', parent: () => parent as any };
+  return { trace, ended, opened };
 }
 
 function toolStepRebuild(run: Run, options: ToolStepOptions = {}) {
@@ -465,7 +474,8 @@ describe('tool steps that reach a process new to the run together', () => {
     globalRunRegistry.set(run.runId, { isPlaceholder: true, tools: {} } as any, run.worker.mastra);
     const { release, entered } = run.worker.hold();
     const aborts = [new AbortController(), new AbortController()];
-    const builder = toolStepRebuild(run, { abortSignal: aborts[0]!.signal });
+    const { trace, ended } = recordingTrace();
+    const builder = toolStepRebuild(run, { abortSignal: aborts[0]!.signal, restoreTrace: trace });
     await entered;
     const joiner = toolStepRebuild(run, { abortSignal: aborts[1]!.signal });
     for (const abort of aborts) abort.abort(new Error('claim lost'));
@@ -477,6 +487,10 @@ describe('tool steps that reach a process new to the run together', () => {
     const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
     expect(entry.tools).toEqual({});
     expect(entry.toolsSegment).toBeUndefined();
+    // Its span says it wrote nothing, which `starterStoppedWaiting` alone does not.
+    expect(ended).toEqual([
+      { how: 'end', metadata: expect.objectContaining({ starterStoppedWaiting: true, installed: false }) },
+    ]);
 
     // The next segment's step finds no tools, so it builds for its own caller and labels them.
     const next = await toolStepRebuild(run, { segment: 'segment-2' });
@@ -514,6 +528,8 @@ describe('tool steps that reach a process new to the run together', () => {
 
       expect(ended[0]).toMatchObject({ how, metadata: { joinedSteps: 1, starterStoppedWaiting: true } });
       expect(ended[0]!.metadata!.swallowed).toBe(swallowed);
+      // A step still waited when it finished, so it did write to the entry.
+      expect(ended[0]!.metadata!.installed).toBeUndefined();
     },
   );
 
@@ -609,7 +625,7 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
     globalRunRegistry.clear();
   });
 
-  function modelStep(run: Run, segment = 'segment-1') {
+  function modelStep(run: Run, segment = 'segment-1', restoreTrace?: RestoreRuntimeTrace) {
     const { runId, workflowInput, worker } = run;
     return resolveRuntimeDependencies({
       mastra: worker.mastra,
@@ -618,8 +634,28 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
       input: { ...workflowInput, requestContextEntries: snapshotOf(run) },
       requestContext: segmentContext(segment),
       stepSegment: segment,
+      restoreTrace,
     });
   }
+
+  // A tool step seeds a placeholder to hear aborts before it waits for the build, which then fills it. The
+  // model step must read that entry as one the build created: it has tools but no model yet.
+  it('reports the entry a tool step filled as lacking a model, not as a placeholder', async () => {
+    const run = await prepareRun();
+    await ensureRemoteAbortListener(new EventEmitterPubSub(), run.runId, run.worker.mastra);
+    expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.isPlaceholder).toBe(true);
+    await toolStepRebuild(run);
+    const { trace, opened } = recordingTrace();
+
+    await modelStep(run, 'segment-1', trace);
+
+    expect(run.worker.calls.tools).toBe(1);
+    expect(opened).toEqual([
+      expect.objectContaining({
+        attributes: expect.objectContaining({ reason: 'no-model', completesToolStepBuild: true }),
+      }),
+    ]);
+  });
 
   it('reuses their tools, memory and workspace and resolves only the model', async () => {
     const run = await prepareRun();

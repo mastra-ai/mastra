@@ -20,6 +20,7 @@ import { InMemoryStore } from '../../../../storage';
 import { createTool } from '../../../../tools';
 import { PUBSUB_SYMBOL } from '../../../../workflows/constants';
 import { Agent } from '../../../agent';
+import { AGENT_CONTROL_TOPIC } from '../../../streams/constants';
 import { publishAbortRequest } from '../../abort-transport';
 import { createDurableAgent } from '../../create-durable-agent';
 import {
@@ -151,4 +152,38 @@ describe('tool steps waiting for a shared rebuild on a server new to the run', (
       expect(run.worker.state.toolRuns).toBe(0);
     },
   );
+});
+
+describe('the entry a cold tool build fills on a server new to the run', () => {
+  // The step seeds a placeholder to hear aborts before it waits. Once the build fills it, readers of the
+  // placeholder mark must see the entry as before that seed existed, as one the build created.
+  it('is no placeholder, so the per-step abort setup still retries a failed subscription', async () => {
+    const run = await prepareRun();
+    const { guard } = guardForRun(run.runId);
+    run.worker.state.gate.resolve();
+    // The abort subscription made before the build fails once, as a pubsub outage would make it.
+    const subscribe = run.pubsub.subscribe.bind(run.pubsub);
+    let failedOnce = false;
+    vi.spyOn(run.pubsub, 'subscribe').mockImplementation((topic, cb, options) => {
+      if (topic === AGENT_CONTROL_TOPIC(run.runId) && !failedOnce) {
+        failedOnce = true;
+        return Promise.reject(new Error('pubsub down'));
+      }
+      return subscribe(topic, cb, options);
+    });
+
+    const first = await toolStep(run, 'call-1', guard);
+    expect(first).toMatchObject({ result: { q: 'call-1' } });
+    expect(failedOnce).toBe(true);
+    const second = await toolStep(run, 'call-2', guard);
+    expect(second).toMatchObject({ result: { q: 'call-2' } });
+
+    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
+    expect(run.worker.state.builds).toBe(1);
+    expect(entry.tools.lookup).toBeDefined();
+    // A publish refused for lost ownership deletes the entry only while it is still marked a placeholder.
+    expect(entry.isPlaceholder).not.toBe(true);
+    // The tool steps' own per-step setup subscribed again.
+    expect(entry.remoteAbortListener).toBeDefined();
+  });
 });
