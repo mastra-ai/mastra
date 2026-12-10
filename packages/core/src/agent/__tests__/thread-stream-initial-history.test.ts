@@ -1110,6 +1110,30 @@ describe('subscribeToThread withInitialHistory', () => {
     await consumed;
   });
 
+  // A failed attempt's message is saved with its error before the error chunk is stamped, so the chunk can land a
+  // millisecond after the saved message while the `start` history covers is held back.
+  it('reports a failure stamped after its saved message without the start history covers', async () => {
+    const savedAt = Date.now();
+    const stored = [assistantMessage('m1', new Date(savedAt))];
+    const { emit, subscribe, pubsub } = setup(() => stored);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const part = (part: unknown, producedAt: number) =>
+      emit({ type: 'stream-part', runId, streamId, sourceId: 'origin', part, producedAt });
+    await emit({ type: 'run-registered', runId, streamId, streamSeq: 1 });
+    await part({ type: 'start', payload: { messageId: 'm1' } }, savedAt - 10);
+    await part({ type: 'step-start', payload: { messageId: 'm1' } }, savedAt - 5);
+
+    const { subscription, collected, consumed } = await subscribe();
+    await part({ type: 'error', payload: { error: new Error('OVERLOADED') } }, savedAt + 1);
+    await emit({ type: 'run-completed', runId, streamId, status: 'failed', persisted: true });
+    await nextTicks(10);
+
+    expect(collected.map(p => p.type)).toEqual(['thread-history', 'error', 'thread-run-status']);
+    expect(collected[2]).toMatchObject({ payload: { status: 'failed' } });
+    subscription.unsubscribe();
+    await consumed;
+  });
+
   it('drops a tool result already stored but keeps a newer state change', async () => {
     let stored: MastraDBMessage[] = [];
     const { emitRun, subscribe, pubsub } = setup(() => stored);

@@ -10411,7 +10411,14 @@ export class AgentThreadStreamRuntime {
                 ) {
                   const isPrompt =
                     typedPart?.type === 'tool-call-approval' || typedPart?.type === 'tool-call-suspended';
-                  if (heldStart !== undefined && typedPart?.type !== 'start' && !isPrompt) {
+                  // A failure does not release the held start: the failed attempt's message is saved with its
+                  // error before the error chunk is stamped, so history already shows that the run began.
+                  if (
+                    heldStart !== undefined &&
+                    typedPart?.type !== 'start' &&
+                    typedPart?.type !== 'error' &&
+                    !isPrompt
+                  ) {
                     yield heldStart;
                   }
                   if (!isPrompt) heldStart = undefined;
