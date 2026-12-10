@@ -2,18 +2,17 @@ import type { SentMessage } from 'chat';
 import { z } from 'zod';
 
 import type { MessageList } from '../agent/message-list';
+import type { AgentControllerRequestContext } from '../agent-controller/types';
 import type { IMastraLogger } from '../logger/logger';
 import { endRunAfterStep } from '../loop/shared/tool-ended-run';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
-import type { RequestContext } from '../request-context';
-import { toStandardSchema } from '../schema';
+import { RequestContext } from '../request-context';
 import type { MemoryStorage } from '../storage/domains/memory/base';
 import { RunFenceConflictError } from '../storage/run-fencing';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
 import type { ToolExecutionContext } from '../tools/types';
-import { validateToolInput } from '../tools/validation';
 import type { ChannelToolName } from './chat-tools';
 import type { ChatChannelRenderContext } from './output-processor';
 import { DEFAULT_LINK_LABEL, NEW_CHANNEL_THREAD_KEY } from './thread-link-processor';
@@ -72,13 +71,17 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
         'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Set `final` on the message that ends your turn; nothing more is posted after it. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no final post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
       inputSchema: replyInput,
       execute: async (input, context) => {
+        // A worker rebuilds this tool from a request context without the run's memory thread,
+        // so the thread lookup and the session link take the call's own ids.
+        const ids = callMemoryIds(requestContext, context);
+        const renderContext = ids ? withMemory(requestContext, ids) : requestContext;
         // Built before the claim, which takes the link in the same update. A callback that
         // throws fails the call only once the claim shows it is new: a retry of a call that
         // already posted is still skipped.
         let url: string | undefined;
         let linkError: unknown;
         try {
-          url = sessionLink(requestContext, options.link);
+          url = sessionLink(requestContext, options.link, ids);
         } catch (error) {
           linkError = error;
         }
@@ -86,10 +89,6 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
         // step was retried, before the result was saved. Claim the call first so the
         // retry, here or on another process, doesn't post the reply a second time.
         const claim = await claimReply(context, url);
-        if (linkError && claim !== 'taken') {
-          await claim?.release();
-          throw linkError;
-        }
         // A final reply is the answer: once it is out, the run doesn't call the model again. Only
         // in a run the thread started; one from outside it (a web prompt on a linked thread)
         // still answers where it came from.
@@ -99,35 +98,52 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
           return { posted: true };
         };
         const toolCallId = context?.agent?.toolCallId;
-        const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
-        if (toolCallId) replyStreams(requestContext).delete(toolCallId);
         if (claim === 'taken') {
-          // Not a warning: this is also how the tool sees every streamed reply that
-          // ChannelReplyStreamProcessor already finished in the model step.
           context?.mastra
             ?.getLogger()
-            ?.debug('[channels] skipped a reply_in_thread call that an earlier attempt already claimed', {
+            ?.warn('[channels] skipped a reply_in_thread call that an earlier attempt already claimed', {
               runId: context.agent?.runId,
               toolCallId,
             });
-          await streamed?.discard();
           return answered();
         }
+        // The message ChannelReplyStreamProcessor streamed while the model wrote this call, if any.
+        let preview =
+          claim?.preview ??
+          (toolCallId ? takeContextPreview(requestContext, previewKey(context?.agent?.runId, toolCallId)) : undefined);
+        // A claim that could not be written took no preview, and a preview left behind would show next to the reply.
+        if (!claim && !preview) preview = await takeStoredPreview(context);
         let link: string | undefined;
         try {
+          if (linkError) throw linkError;
           link = claim ? (claim.linked ? url : undefined) : claimLinkInContext(requestContext, url);
           if (link) requestContext.set(LINKED_KEY, 'claimed' satisfies LinkState);
           const suffix = link ? `\n\n[${options.link?.label ?? DEFAULT_LINK_LABEL}](${link})` : '';
-          // ChannelReplyStreamProcessor may already be streaming this call's text
-          // into the thread; finish that post rather than posting it again.
-          if (!streamed || !(await streamed.finish(input.text, suffix))) {
-            const render = await resolveRender(requestContext);
+          const body = `${input.text}${suffix}`;
+          // An edit costs a Slack call and marks the message edited, so only a preview that differs gets one.
+          if (preview?.text === body) {
+            preview = undefined;
+          } else {
+            const render = await resolveRender(renderContext);
             if (!render) throw new Error('This session is no longer linked to a chat thread.');
-            await render.chatThread.post({ markdown: `${input.text}${suffix}` });
+            if (preview) {
+              const shown = preview;
+              preview = undefined;
+              try {
+                await render.adapter.editMessage(shown.threadId, shown.id, { markdown: body });
+              } catch (error) {
+                render.logger?.warn('[channels] could not edit a streamed reply; posting it whole', { error });
+                await deletePreview(render, shown);
+                await render.chatThread.post({ markdown: body });
+              }
+            } else {
+              await render.chatThread.post({ markdown: body });
+            }
           }
         } catch (error) {
           if (link) requestContext.set(LINKED_KEY, undefined satisfies LinkState);
           await claim?.release();
+          if (preview) await deletePreview(await resolveRender(renderContext).catch(() => undefined), preview);
           throw error;
         }
         if (link) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
@@ -151,34 +167,162 @@ const KEPT_REPLIES = 100;
 const RELEASE_ATTEMPTS = 3;
 
 /**
- * Drops a finished run's claims so they don't pile up in thread metadata. Its tool
- * steps can't run again once the run is over. Claims are keyed by run, but the run
- * id isn't available here, so this matches the run's call ids.
+ * A streamed post of a `reply_in_thread` call, finished when the model wrote the call. The tool
+ * step, on whichever process runs it, adopts it by id, or it is deleted by id.
+ */
+type ReplyPreview = { id: string; threadId: string; text: string };
+/**
+ * Thread metadata: previews waiting for their tool step, by `runId:toolCallId`. Also the request
+ * context key of the same previews (in a Map) for a run with no memory thread to keep them in.
+ */
+const PREVIEWS_KEY = 'mastra__channelReplyPreviews';
+/** Previews of other runs beyond this are dropped: a run that died left them behind. */
+const KEPT_PREVIEWS = 20;
+
+type MemoryIds = { threadId: string; resourceId?: string };
+
+const previewKey = (runId: string | undefined, toolCallId: string) => `${runId ?? ''}:${toolCallId}`;
+
+function storedPreviews(metadata: Record<string, unknown> | undefined): Record<string, ReplyPreview> {
+  const stored = metadata?.[PREVIEWS_KEY];
+  return stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, ReplyPreview>) : {};
+}
+
+/** The previews without the matching ones, or undefined to remove the key. */
+function withoutPreviews(previews: Record<string, ReplyPreview>, match: (key: string) => boolean) {
+  const rest = Object.entries(previews).filter(([key]) => !match(key));
+  return rest.length ? Object.fromEntries(rest) : undefined;
+}
+
+/** Takes the matching previews out of the thread's metadata. */
+async function takeStoredPreviews(
+  memoryStore: MemoryStorage,
+  { threadId, resourceId }: MemoryIds,
+  match: (key: string) => boolean,
+): Promise<ReplyPreview[]> {
+  let taken: ReplyPreview[] = [];
+  await memoryStore.updateThreadMetadata({
+    id: threadId,
+    resourceId,
+    update: latest => {
+      const previews = storedPreviews(latest.metadata);
+      taken = Object.entries(previews)
+        .filter(([key]) => match(key))
+        .map(([, preview]) => preview);
+      return taken.length ? { [PREVIEWS_KEY]: withoutPreviews(previews, match) } : undefined;
+    },
+  });
+  return taken;
+}
+
+function contextPreviews(requestContext: RequestContext, create = false): Map<string, ReplyPreview> | undefined {
+  const stored = requestContext.get(PREVIEWS_KEY);
+  // A request context rebuilt on another process carries this Map serialized as `{}`.
+  if (stored instanceof Map) return stored as Map<string, ReplyPreview>;
+  if (!create) return undefined;
+  const previews = new Map<string, ReplyPreview>();
+  requestContext.set(PREVIEWS_KEY, previews);
+  return previews;
+}
+
+function takeContextPreview(requestContext: RequestContext, key: string): ReplyPreview | undefined {
+  const previews = contextPreviews(requestContext);
+  const preview = previews?.get(key);
+  previews?.delete(key);
+  return preview;
+}
+
+/** This call's preview from the thread, for a call whose claim could not be written. */
+async function takeStoredPreview(context: ToolExecutionContext | undefined): Promise<ReplyPreview | undefined> {
+  const { toolCallId, threadId, resourceId, runId } = context?.agent ?? {};
+  if (!toolCallId || !threadId) return undefined;
+  try {
+    const memoryStore = await context?.mastra?.getStorage()?.getStore('memory');
+    if (!memoryStore) return undefined;
+    const key = previewKey(runId, toolCallId);
+    return (await takeStoredPreviews(memoryStore, { threadId, resourceId }, k => k === key))[0];
+  } catch (error) {
+    context?.mastra?.getLogger()?.warn('[channels] could not read a streamed reply preview', { error });
+    return undefined;
+  }
+}
+
+async function deletePreview(render: ChatChannelRenderContext | undefined, preview: ReplyPreview): Promise<void> {
+  try {
+    await render?.adapter.deleteMessage(preview.threadId, preview.id);
+  } catch (error) {
+    render?.logger?.warn('[channels] could not delete a streamed reply preview', { error });
+  }
+}
+
+/**
+ * The run's memory thread. A worker's rebuilt request context has no memory, but its model step
+ * has the message list, and a host with an agent controller has the controller's thread.
+ */
+function memoryIds(requestContext: RequestContext, messageList: MessageList | undefined): MemoryIds | undefined {
+  const memory = parseMemoryRequestContext(requestContext);
+  if (memory?.thread?.id) return { threadId: memory.thread.id, resourceId: memory.resourceId };
+  const info = messageList?.serialize().memoryInfo;
+  if (info?.threadId) return { threadId: info.threadId, resourceId: info.resourceId };
+  const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
+  return controller?.threadId ? { threadId: controller.threadId, resourceId: controller.resourceId } : undefined;
+}
+
+/** The call's memory thread, when the tool's request context has none. */
+function callMemoryIds(
+  requestContext: RequestContext,
+  context: ToolExecutionContext | undefined,
+): MemoryIds | undefined {
+  const threadId = context?.agent?.threadId;
+  if (!threadId || parseMemoryRequestContext(requestContext)?.thread?.id) return undefined;
+  return { threadId, resourceId: context?.agent?.resourceId };
+}
+
+/** A copy of the request context with the run's memory thread, so a thread lookup by memory finds the chat thread. */
+function withMemory(requestContext: RequestContext, ids: MemoryIds): RequestContext {
+  if (parseMemoryRequestContext(requestContext)?.thread?.id) return requestContext;
+  const copy = new RequestContext(requestContext.entries());
+  copy.set('MastraMemory', { thread: { id: ids.threadId }, resourceId: ids.resourceId });
+  return copy;
+}
+
+/**
+ * Drops a finished run's claims so they don't pile up in thread metadata, and takes the previews
+ * its tool steps never adopted. Its tool steps can't run again once the run is over. Claims are
+ * keyed by run, but the run id isn't available here, so this matches the run's call ids.
  */
 async function releaseRunReplies(
   memoryStore: MemoryStorage,
-  requestContext: RequestContext,
+  { threadId, resourceId }: MemoryIds,
   steps: OutputResult['steps'],
-): Promise<void> {
-  const memory = parseMemoryRequestContext(requestContext);
-  const threadId = memory?.thread?.id;
-  if (!threadId) return;
+): Promise<ReplyPreview[]> {
   const ids = new Set<string>();
   for (const step of steps) {
     for (const part of step.content ?? []) {
       if (part.type === 'tool-call' && part.toolName === REPLY_TOOL_NAME) ids.add(part.toolCallId);
     }
   }
-  if (!ids.size) return;
+  if (!ids.size) return [];
   const ours = (key: string) => ids.has(key.slice(key.indexOf(':') + 1));
+  let previews: ReplyPreview[] = [];
   await memoryStore.updateThreadMetadata({
     id: threadId,
-    resourceId: memory?.resourceId,
+    resourceId,
     update: latest => {
       const keys = Array.isArray(latest.metadata?.[REPLIES_KEY]) ? (latest.metadata[REPLIES_KEY] as string[]) : [];
-      return keys.some(ours) ? { [REPLIES_KEY]: keys.filter(key => !ours(key)) } : undefined;
+      const stored = storedPreviews(latest.metadata);
+      previews = Object.entries(stored)
+        .filter(([key]) => ours(key))
+        .map(([, preview]) => preview);
+      const released = keys.some(ours);
+      if (!released && !previews.length) return undefined;
+      return {
+        ...(released ? { [REPLIES_KEY]: keys.filter(key => !ours(key)) } : {}),
+        ...(previews.length ? { [PREVIEWS_KEY]: withoutPreviews(stored, ours) } : {}),
+      };
     },
   });
+  return previews;
 }
 
 /**
@@ -190,39 +334,22 @@ async function releaseRunReplies(
  *
  * With a session `url`, the same update takes the thread's link for this call
  * unless another call holds it, so a thread gets one link across processes where
- * the store updates metadata atomically (Postgres, LibSQL).
+ * the store updates metadata atomically (Postgres, LibSQL). It also takes the call's
+ * streamed preview, so one attempt adopts it.
  */
 async function claimReply(
   context: ToolExecutionContext | undefined,
   url: string | undefined,
-): Promise<'taken' | { linked: boolean; release(): Promise<void> } | undefined> {
+): Promise<'taken' | { linked: boolean; preview?: ReplyPreview; release(): Promise<void> } | undefined> {
   const { toolCallId, threadId, resourceId, runId } = context?.agent ?? {};
   const memoryStore = threadId && toolCallId ? await context?.mastra?.getStorage()?.getStore('memory') : undefined;
   if (!memoryStore || !threadId) return undefined;
-  return recordReply({ runId, toolCallId, threadId, resourceId }, memoryStore, context?.mastra?.getLogger(), url);
-}
-
-type ReplyClaim = Awaited<ReturnType<typeof claimReply>>;
-
-interface ReplyCall {
-  runId?: string;
-  toolCallId?: string;
-  threadId: string;
-  resourceId?: string;
-}
-
-/** The claim behind `claimReply`, for a caller that already has the call's ids and store. */
-async function recordReply(
-  { runId, toolCallId, threadId, resourceId }: ReplyCall,
-  memoryStore: MemoryStorage,
-  logger: IMastraLogger | undefined,
-  url: string | undefined,
-): Promise<ReplyClaim> {
-  const key = `${runId ?? ''}:${toolCallId}`;
+  const key = previewKey(runId, toolCallId!);
   const claimed = (metadata: Record<string, unknown> | undefined) =>
     Array.isArray(metadata?.[REPLIES_KEY]) ? (metadata[REPLIES_KEY] as string[]) : [];
   let taken = false;
   let linked = false;
+  let preview: ReplyPreview | undefined;
   let clock: ReplyClock | undefined;
   let previousClock: ReplyClock | undefined;
   try {
@@ -234,12 +361,15 @@ async function recordReply(
         const keys = claimed(latest.metadata);
         taken = keys.includes(key);
         linked = !taken && !!url && !latest.metadata?.[LINK_KEY];
+        const previews = storedPreviews(latest.metadata);
+        preview = taken ? undefined : previews[key];
         if (taken) return undefined;
         clock = runId ? { runId, quietSince: Date.now() } : undefined;
         previousClock = latest.metadata?.[REPLY_CLOCK_KEY] as ReplyClock | undefined;
         return {
           [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES),
           ...(linked ? { [LINK_KEY]: key } : {}),
+          ...(preview ? { [PREVIEWS_KEY]: withoutPreviews(previews, k => k === key) } : {}),
           // Restarts the reply reminder on every process of the run.
           ...(clock ? { [REPLY_CLOCK_KEY]: clock } : {}),
         };
@@ -249,7 +379,7 @@ async function recordReply(
   } catch (error) {
     // A fenced-out worker no longer owns the run; another one does and will post.
     if (error instanceof RunFenceConflictError) throw error;
-    logger?.warn('[channels] could not record a reply; posting it unrecorded', { error });
+    context?.mastra?.getLogger()?.warn('[channels] could not record a reply; posting it unrecorded', { error });
     return undefined;
   }
   if (taken) return 'taken';
@@ -268,6 +398,7 @@ async function recordReply(
   };
   return {
     linked,
+    preview,
     // The post failed, so a retry should post, and the next reply carry the link.
     // A claim left behind would skip that retry.
     release: async () => {
@@ -286,10 +417,12 @@ async function recordReply(
           return;
         } catch (error) {
           if (attempt < RELEASE_ATTEMPTS) continue;
-          logger?.error('[channels] could not release a failed reply; a retry of this call will skip it', {
-            key,
-            error,
-          });
+          context?.mastra
+            ?.getLogger()
+            ?.error('[channels] could not release a failed reply; a retry of this call will skip it', {
+              key,
+              error,
+            });
           return;
         }
       }
@@ -307,13 +440,13 @@ async function recordReply(
 function sessionLink(
   requestContext: RequestContext,
   link: ChannelThreadLinkProcessorOptions | undefined,
-  memoryIds?: { threadId: string; resourceId?: string },
+  ids?: MemoryIds,
 ): string | undefined {
   if (!link || !requestContext.get(NEW_CHANNEL_THREAD_KEY) || requestContext.get(LINKED_KEY) === 'posted') {
     return undefined;
   }
   const memory = parseMemoryRequestContext(requestContext);
-  const { threadId, resourceId } = memoryIds ?? { threadId: memory?.thread?.id, resourceId: memory?.resourceId };
+  const { threadId, resourceId } = ids ?? { threadId: memory?.thread?.id, resourceId: memory?.resourceId };
   return link.link({ requestContext, threadId, resourceId }) || undefined;
 }
 
@@ -323,33 +456,14 @@ function claimLinkInContext(requestContext: RequestContext, url: string | undefi
   return url && !(requestContext.get(LINKED_KEY) as LinkState) ? url : undefined;
 }
 
-/** Live posts of `reply_in_thread` calls whose text is still streaming in, by tool call id. */
-const STREAMS_KEY = 'mastra__channelReplyStreams';
-
-/**
- * Set by reply mode on each model step: whether the step's `reply_in_thread` is the agent's own,
- * which every process can rebuild, rather than reply mode's copy for this step.
- */
-export const AGENT_REPLY_TOOL_KEY = 'mastra__channelAgentReplyTool';
-
 interface ReplyStream {
+  readonly logger?: IMastraLogger;
   /** Show the text decoded from the args so far. */
   update(text: string): void;
-  /** End the post with the validated text. Resolves false if the post failed. */
-  finish(text: string, suffix: string): Promise<boolean>;
-  /** End the post with whatever has been shown, for a call that never ran. */
-  close(): Promise<boolean>;
-  /** End the post and delete it: a preview of a reply that failed or was posted by another process. */
-  discard(): Promise<void>;
-}
-
-function replyStreams(requestContext: RequestContext): Map<string, ReplyStream> {
-  const stored = requestContext.get(STREAMS_KEY);
-  // A request context rebuilt on another process carries this Map serialized as `{}`.
-  if (stored instanceof Map) return stored as Map<string, ReplyStream>;
-  const streams = new Map<string, ReplyStream>();
-  requestContext.set(STREAMS_KEY, streams);
-  return streams;
+  /** What the post shows. */
+  shown(): string;
+  /** End the post with what it shows. Resolves undefined if nothing was shown or the post failed. */
+  end(): Promise<SentMessage | undefined>;
 }
 
 /**
@@ -383,82 +497,62 @@ function openReplyStream({ chatThread, logger }: ChatChannelRenderContext): Repl
     wake?.();
   };
 
-  const end = async () => {
-    closed = true;
-    wake?.();
-    return posted;
-  };
-
   return {
+    logger,
     update(text) {
       const visible = text.trimStart();
       if (!visible.startsWith(sent)) return;
       push(visible.slice(sent.length));
       sent = visible;
     },
-    async finish(text, suffix) {
-      if (text.startsWith(sent)) push(text.slice(sent.length));
-      if (!posted) return false;
-      push(suffix);
-      return !!(await end());
-    },
-    async close() {
-      return !!(await end());
-    },
-    async discard() {
-      const message = await end();
-      try {
-        await message?.delete();
-      } catch (error) {
-        logger?.warn('[channels] could not delete a streamed reply preview', { error });
-      }
+    shown: () => sent,
+    async end() {
+      closed = true;
+      wake?.();
+      return posted;
     },
   };
 }
 
-/** A streamed reply the model step finishes itself, and where its call is recorded. */
-interface FinishingReply {
-  stream: ReplyStream;
-  runId: string;
-  threadId: string;
-  resourceId?: string;
-  memoryStore: MemoryStorage;
-  link?: ChannelThreadLinkProcessorOptions;
-  logger?: IMastraLogger;
+async function deleteSent(message: SentMessage | undefined, logger: IMastraLogger | undefined): Promise<void> {
+  try {
+    await message?.delete();
+  } catch (error) {
+    logger?.warn('[channels] could not delete a streamed reply preview', { error });
+  }
 }
+
+/** Chunks after which a `reply_in_thread` call has not posted: held, declined, failed, or refused by the tool. */
+const NOT_POSTED = new Set<string>(['tool-call-approval', 'tool-output-denied', 'tool-error', 'tool-result']);
 
 /**
  * Streams a `reply_in_thread` call's `text` into the thread while the model is
  * still writing it, so a long reply appears as it is written instead of all at
- * once when the call completes. When the call can be recorded on the run's memory
- * thread, this finishes the post once the model has written the call, and the tool,
- * on whichever process runs it, finds the call recorded and posts nothing. Otherwise
- * the tool finishes the post with the validated text. Runs whose adapter doesn't
- * stream, or that show reply text, are left alone.
+ * once when the call completes. The post ends when the model has written the call,
+ * and its message id is saved for the tool step, which can run on another process:
+ * the tool adopts the message, editing it into the validated reply, and a call that
+ * never posts has it deleted. Runs whose adapter doesn't stream, or that show reply
+ * text, are left alone.
  */
 export class ChannelReplyStreamProcessor implements Processor {
   readonly id = 'channel-reply-stream';
   readonly #resolveRender: RenderResolver;
   readonly #postsUnsentAnswer: (requestContext: RequestContext) => boolean;
   readonly #memoryStore: () => Promise<MemoryStorage | undefined>;
-  readonly #link: (platform: string) => ChannelThreadLinkProcessorOptions | undefined;
 
   /**
    * @param postsUnsentAnswer Whether a run that ends without replying gets its
    * final text posted: only runs that came in on a channel whose adapter uses `replyMode`.
-   * @param memoryStore Where `reply_in_thread` records its calls, cleared when the run ends.
-   * @param link The session link the reply tool on this platform ends a new thread's first reply with.
+   * @param memoryStore Where `reply_in_thread` records its calls and streamed previews, cleared when the run ends.
    */
   constructor(
     resolveRender: RenderResolver,
     postsUnsentAnswer: (requestContext: RequestContext) => boolean = () => false,
     memoryStore: () => Promise<MemoryStorage | undefined> = async () => undefined,
-    link: (platform: string) => ChannelThreadLinkProcessorOptions | undefined = () => undefined,
   ) {
     this.#resolveRender = resolveRender;
     this.#postsUnsentAnswer = postsUnsentAnswer;
     this.#memoryStore = memoryStore;
-    this.#link = link;
   }
 
   async processOutputStream({
@@ -467,109 +561,153 @@ export class ChannelReplyStreamProcessor implements Processor {
     requestContext,
     messageList,
     abortSignal,
-    agent,
   }: ProcessOutputStreamArgs): Promise<ChunkType> {
     if (!requestContext) return part;
+    if (part.runId) state.runId ??= part.runId;
     const args = (state.args ??= {}) as Record<string, string>;
-    const called = (state.called ??= {}) as Record<string, true>;
-    const finishing = (state.finishing ??= {}) as Record<string, FinishingReply>;
+    const streams = (state.streams ??= {}) as Record<string, ReplyStream>;
     if (part.type === 'tool-call-input-streaming-start' && part.payload.toolName === REPLY_TOOL_NAME) {
       // Resolve the thread the same way the tool does, so a run started from
       // the web UI or woken by a signal streams too, not only a channel-started one.
       const render = await this.#resolveRender(requestContext);
       // A static adapter (`streaming: false`) posts each reply whole, so the tool does too.
       if (render?.textDisplay !== 'hidden' || !render.streaming?.enabled) return part;
-      // With tool authorization (FGA) the tool step checks `tools:execute` before it posts, so the
-      // reply's text must not show in the thread before then: the tool posts it whole. A run whose
-      // Mastra can't be reached may have it too, so it gets no preview either.
-      const mastra = agent?.getMastraInstance();
-      if (!mastra || mastra.getServer()?.fga) return part;
       args[part.payload.toolCallId] = '';
-      const stream = openReplyStream(render);
-      let recorded: Omit<FinishingReply, 'stream'> | undefined;
-      try {
-        recorded = await this.#recordedHere(part.runId, requestContext, messageList, render);
-      } catch (error) {
-        // A throw here would fail the whole model step; the tool can still finish this post.
-        render.logger?.warn('[channels] could not decide where to record a streamed reply; leaving it to the tool', {
-          error,
-        });
-      }
-      if (recorded) finishing[part.payload.toolCallId] = { stream, ...recorded };
-      else replyStreams(requestContext).set(part.payload.toolCallId, stream);
+      streams[part.payload.toolCallId] = openReplyStream(render);
     } else if (part.type === 'tool-call-delta' && part.payload.toolCallId in args) {
       const json = (args[part.payload.toolCallId] += part.payload.argsTextDelta);
       const text = partialStringField(json, 'text');
-      const stream =
-        finishing[part.payload.toolCallId]?.stream ?? replyStreams(requestContext).get(part.payload.toolCallId);
-      if (text !== undefined) stream?.update(text);
-    } else if (part.type === 'tool-call' && part.payload.toolCallId in finishing) {
-      const reply = finishing[part.payload.toolCallId]!;
-      try {
-        await finishReply(reply, part.payload.toolCallId, part.payload.args, requestContext, abortSignal);
-      } finally {
-        delete args[part.payload.toolCallId];
-        delete finishing[part.payload.toolCallId];
-      }
-    } else if ((part.type === 'tool-error' || part.type === 'tool-result') && part.payload.toolCallId in args) {
-      // A tool that finished this post took it out of the run's streams. One still here is a
-      // preview: its call failed, or ran on another process, which posted the reply whole.
-      // One this step meant to finish never got its tool-call chunk, so nothing recorded it.
-      const unfinished = finishing[part.payload.toolCallId];
+      if (text !== undefined) streams[part.payload.toolCallId]?.update(text);
+    } else if (part.type === 'tool-call' && part.payload.toolCallId in streams) {
+      const stream = streams[part.payload.toolCallId]!;
       delete args[part.payload.toolCallId];
-      delete called[part.payload.toolCallId];
-      delete finishing[part.payload.toolCallId];
-      if (unfinished) await unfinished.stream.discard();
-      else await discardStream(requestContext, part.payload.toolCallId);
-    } else if (part.type === 'tool-call' && part.payload.toolCallId in args) {
-      called[part.payload.toolCallId] = true;
-    } else if (part.type === 'step-finish') {
-      // A durable tool step runs its result through the output processors on the process
-      // that ran it, so a call that ran on another process never reaches the branch above.
-      // By the step's end its reply was posted, or failed, there; what is left is a preview.
-      // On one process the tool has already taken its stream out of the run's streams.
-      for (const toolCallId of Object.keys(called)) {
-        delete args[toolCallId];
-        delete called[toolCallId];
-        await discardStream(requestContext, toolCallId);
+      delete streams[part.payload.toolCallId];
+      await this.#handOff(stream, part, requestContext, messageList, abortSignal);
+    } else if (NOT_POSTED.has(part.type)) {
+      const { toolCallId, toolName, result } = (
+        part as { payload: { toolCallId: string; toolName?: string; result?: unknown } }
+      ).payload;
+      const posted = part.type === 'tool-result' && (result as { posted?: unknown } | undefined)?.posted === true;
+      if (toolName !== REPLY_TOOL_NAME || posted) {
+        return part;
       }
+      // Runs on the process that ran the tool step, which may not have streamed the call: the
+      // saved preview is all there is to go on.
+      const open = streams[toolCallId];
+      delete args[toolCallId];
+      delete streams[toolCallId];
+      if (open) await deleteSent(await untilAborted(open.end(), abortSignal), open.logger);
+      const key = previewKey(part.runId, toolCallId);
+      await this.#discard(candidate => candidate === key, requestContext, messageList);
     } else if (RUN_END.has(part.type)) {
-      // A call the model finished writing ran, or is held, elsewhere: its post is a preview.
-      // One it never finished will not run, so its post keeps the text shown so far.
-      for (const toolCallId of Object.keys(args)) {
-        if (called[toolCallId]) await discardStream(requestContext, toolCallId);
-        else if (finishing[toolCallId]) await finishing[toolCallId].stream.close();
-        else await closeStream(requestContext, toolCallId);
-      }
+      // A call the model never finished will not run, so its post keeps the text shown so far.
+      for (const stream of Object.values(streams)) await untilAborted(stream.end(), abortSignal);
       state.args = {};
-      state.called = {};
-      state.finishing = {};
+      state.streams = {};
+      // Previews no tool step adopted: their calls never ran (a step that failed or ran again, a
+      // cancelled run). Only this run's, so a nested run's end leaves its parent's alone. A durable
+      // run's error chunk carries no run id, so it comes from the run's earlier chunks.
+      const prefix = previewKey(part.runId || (state.runId as string | undefined), '');
+      await this.#discard(key => key.startsWith(prefix), requestContext, messageList);
     }
     return part;
   }
 
-  /**
-   * Where to record a reply call this step finishes itself, or undefined to leave its post to
-   * the tool. Only for the agent's own tool: reply mode's copy exists only on this process, so
-   * another process fails the call, and each retry of it would post the reply again.
-   */
-  async #recordedHere(
-    runId: string | undefined,
+  /** Ends the post of a call the model has written, and saves it for the call's tool step. */
+  async #handOff(
+    stream: ReplyStream,
+    part: Extract<ChunkType, { type: 'tool-call' }>,
     requestContext: RequestContext,
     messageList: MessageList | undefined,
-    render: ChatChannelRenderContext,
-  ): Promise<Omit<FinishingReply, 'stream'> | undefined> {
-    if (requestContext.get(AGENT_REPLY_TOOL_KEY) !== true || !runId) return undefined;
-    const memoryStore = await this.#memoryStore().catch(() => undefined);
-    if (!memoryStore) return undefined;
-    const memory = parseMemoryRequestContext(requestContext);
-    // A durable model step doesn't restore the run's memory on its request context; its message
-    // list has the thread. The tool records under the same ids, which come from the run's state.
-    const { threadId, resourceId } = memory?.thread?.id
-      ? { threadId: memory.thread.id, resourceId: memory.resourceId }
-      : (messageList?.serialize().memoryInfo ?? {});
-    if (!threadId) return undefined;
-    return { runId, threadId, resourceId, memoryStore, link: this.#link(render.platform), logger: render.logger };
+    abortSignal: AbortSignal | undefined,
+  ): Promise<void> {
+    const { toolCallId, args } = part.payload;
+    const text = (args as { text?: unknown } | undefined)?.text;
+    if (typeof text === 'string') stream.update(text);
+    const ended = stream.end();
+    const message = await untilAborted(ended, abortSignal);
+    if (!message) {
+      // A cancelled run stops waiting on Slack. Its calls won't run, so the post goes once it settles.
+      if (abortSignal?.aborted) void ended.then(sent => deleteSent(sent, stream.logger));
+      return;
+    }
+    const preview: ReplyPreview = { id: message.id, threadId: message.threadId, text: stream.shown().trimEnd() };
+    try {
+      await this.#save(previewKey(part.runId, toolCallId), part.runId, preview, requestContext, messageList);
+    } catch (error) {
+      // The tool would not find this post and would post the reply again.
+      await deleteSent(message, stream.logger);
+      // A fenced-out worker no longer owns the run; another one does.
+      if (error instanceof RunFenceConflictError) throw error;
+      // A throw here would fail the whole model step.
+      stream.logger?.warn('[channels] could not save a streamed reply; the tool posts it whole', { error });
+    }
+  }
+
+  /**
+   * On the run's memory thread, which every process reads. A run without one keeps it on the
+   * request context, so its tool finds it only on this process.
+   */
+  async #save(
+    key: string,
+    runId: string | undefined,
+    preview: ReplyPreview,
+    requestContext: RequestContext,
+    messageList: MessageList | undefined,
+  ): Promise<void> {
+    const ids = memoryIds(requestContext, messageList);
+    const memoryStore = ids ? await this.#memoryStore() : undefined;
+    if (memoryStore && ids) {
+      const ours = previewKey(runId, '');
+      const thread = await memoryStore.updateThreadMetadata({
+        id: ids.threadId,
+        resourceId: ids.resourceId,
+        update: latest => {
+          const previews = { ...storedPreviews(latest.metadata), [key]: preview };
+          // This run's tool steps may still adopt its previews, so only other runs' are dropped.
+          let excess = Object.keys(previews).length - KEPT_PREVIEWS;
+          for (const stored of Object.keys(previews)) {
+            if (excess <= 0) break;
+            if (stored.startsWith(ours)) continue;
+            delete previews[stored];
+            excess--;
+          }
+          return { [PREVIEWS_KEY]: previews };
+        },
+      });
+      if (thread) return;
+    }
+    contextPreviews(requestContext, true)!.set(key, preview);
+  }
+
+  /** Deletes the matching previews of calls that will not post. */
+  async #discard(
+    match: (key: string) => boolean,
+    requestContext: RequestContext,
+    messageList: MessageList | undefined,
+  ): Promise<void> {
+    try {
+      const ids = memoryIds(requestContext, messageList);
+      const render = await this.#resolveRender(ids ? withMemory(requestContext, ids) : requestContext);
+      // Without the chat thread the record stays for the run's end.
+      if (!render) return;
+      const previews: ReplyPreview[] = [];
+      const inContext = contextPreviews(requestContext);
+      for (const [key, preview] of inContext ?? []) {
+        if (!match(key)) continue;
+        inContext!.delete(key);
+        previews.push(preview);
+      }
+      const memoryStore = ids ? await this.#memoryStore() : undefined;
+      if (memoryStore && ids) previews.push(...(await takeStoredPreviews(memoryStore, ids, match)));
+      for (const preview of previews) await deletePreview(render, preview);
+    } catch (error) {
+      if (error instanceof RunFenceConflictError) throw error;
+      (await this.#resolveRender(requestContext).catch(() => undefined))?.logger?.warn(
+        '[channels] could not delete streamed reply previews',
+        { error },
+      );
+    }
   }
 
   /**
@@ -587,7 +725,14 @@ export class ChannelReplyStreamProcessor implements Processor {
     if (result.finishReason !== 'suspended') {
       try {
         const memoryStore = await this.#memoryStore();
-        if (memoryStore) await releaseRunReplies(memoryStore, requestContext, result.steps);
+        const ids = memoryIds(requestContext, messageList);
+        // The finish chunk reaches the processors only while a reader consumes the stream, so
+        // previews left by calls that never posted are also cleared here.
+        const previews = memoryStore && ids ? await releaseRunReplies(memoryStore, ids, result.steps) : [];
+        if (previews.length) {
+          const render = await this.#resolveRender(withMemory(requestContext, ids!));
+          for (const preview of previews) await deletePreview(render, preview);
+        }
       } catch (error) {
         (await this.#resolveRender(requestContext))?.logger?.warn('[channels] could not clear recorded replies', {
           error,
@@ -685,76 +830,6 @@ function postedText(input: unknown): string | undefined {
 
 /** Chunks after which no `reply_in_thread` call of this run will still execute. */
 const RUN_END = new Set<string>(['finish', 'abort', 'error', 'tripwire']);
-
-/**
- * Ends a streamed post whose call will never reach `execute`, keeping the text
- * shown so far, so the platform isn't left with a message that never finishes.
- */
-async function closeStream(requestContext: RequestContext, toolCallId: string): Promise<void> {
-  const streams = replyStreams(requestContext);
-  const stream = streams.get(toolCallId);
-  if (!stream) return;
-  streams.delete(toolCallId);
-  await stream.close();
-}
-
-/** Deletes a streamed post that is only a preview of a reply posted, or failed, elsewhere. */
-async function discardStream(requestContext: RequestContext, toolCallId: string): Promise<void> {
-  const streams = replyStreams(requestContext);
-  const stream = streams.get(toolCallId);
-  streams.delete(toolCallId);
-  await stream?.discard();
-}
-
-/**
- * Finishes a streamed reply once the model has written its call, and records the call so its
- * tool step posts nothing, on any process. A post this can't stand behind is deleted, and the
- * tool decides: it rejects bad arguments, skips a call an earlier attempt owns, and posts a
- * reply it finds unrecorded.
- */
-async function finishReply(
-  reply: FinishingReply,
-  toolCallId: string,
-  args: unknown,
-  requestContext: RequestContext,
-  abortSignal: AbortSignal | undefined,
-): Promise<void> {
-  let claim: ReplyClaim;
-  // Deleting waits for Slack to settle the post. A cancelled run stops waiting; the post is
-  // still deleted once it settles.
-  const discard = async (): Promise<void> => {
-    await untilAborted(reply.stream.discard(), abortSignal);
-  };
-  try {
-    // The tool's own validation, so both sides agree on what it repairs (such as `"final": null`).
-    const input = validateToolInput(toStandardSchema(replyInput), args, REPLY_TOOL_NAME);
-    if (input.error) return await discard();
-    // The ids the call is recorded under: a durable model step may have them only from its message list.
-    const url = sessionLink(requestContext, reply.link, { threadId: reply.threadId, resourceId: reply.resourceId });
-    claim = await recordReply(
-      { runId: reply.runId, toolCallId, threadId: reply.threadId, resourceId: reply.resourceId },
-      reply.memoryStore,
-      reply.logger,
-      url,
-    );
-    // Finishing a post the tool can't find recorded would have it post the reply again.
-    if (!claim || claim === 'taken') return await discard();
-    const suffix = claim.linked ? `\n\n[${reply.link?.label ?? DEFAULT_LINK_LABEL}](${url})` : '';
-    // A cancelled run keeps the claim: the post may still land, and the call won't run.
-    const finished = await untilAborted(reply.stream.finish(input.data.text, suffix), abortSignal);
-    // Slack refused the post, so the tool posts the reply whole.
-    if (finished === false) await claim.release();
-    // As the tool does, so later replies of this context skip building the link.
-    else if (finished && claim.linked) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
-  } catch (error) {
-    if (claim && claim !== 'taken') await claim.release();
-    await discard();
-    // A fenced-out worker no longer owns the run; another one does and will post.
-    if (error instanceof RunFenceConflictError) throw error;
-    // A throw here would fail the whole model step.
-    reply.logger?.warn('[channels] could not finish a streamed reply; leaving it to the tool', { error });
-  }
-}
 
 /** Resolves undefined once the run is cancelled, without waiting for `promise`. */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T | undefined> {
