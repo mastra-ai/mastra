@@ -738,8 +738,9 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix)(
         // Both processes took part: the other one saw the run end as well.
         await expect.poll(holder.output, { timeout: 30_000 }).toContain('factory-phase-held-run-ended');
         await expect.poll(async () => (await fallbackReports()).length, { timeout: 30_000 }).toBeGreaterThan(0);
-        // Room for a second report of that run end to land: unclaimed, it came within 150ms of the first.
-        await new Promise(resolve => setTimeout(resolve, 1_000));
+        // Room for a second report of that run end to land: unclaimed, it came within 150ms of the first
+        // here, and a slower machine needs more.
+        await new Promise(resolve => setTimeout(resolve, 3_000));
         expect(holder.processHandle.exitCode).toBeNull();
         const reports = await fallbackReports();
         expect(reports.map(record => record.summary)).toEqual([expect.stringMatching(/ finished\.$/)]);

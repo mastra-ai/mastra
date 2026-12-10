@@ -167,6 +167,24 @@ async function alreadyReportedDone(
   return last?.kind === 'done' || (last?.kind === 'reply' && last.attributes?.status === 'done');
 }
 
+/**
+ * Whether the report named by `key` already went out on the recipient thread,
+ * from this process or another that holds the session. A pending record is not
+ * a hit on purpose: a send that stored the report and then failed must be
+ * retried, and the retry reuses that record through the dedupe key.
+ */
+async function alreadyDelivered(
+  notifications: FactoryReporting['notifications'],
+  { recipientThreadId, key }: { recipientThreadId: string; key: string },
+): Promise<boolean> {
+  const records = await notifications.listNotifications({
+    threadId: recipientThreadId,
+    source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+    limit: FINAL_REPORT_SCAN,
+  });
+  return records.some(record => record.dedupeKey === key && record.status !== 'pending');
+}
+
 export function reportNotification({
   sender,
   status,
@@ -356,6 +374,10 @@ export async function sendRunEndReport(
     const key = runId ? runEndReportKey(sender.sessionId, runId, recipient.threadId, notification) : undefined;
     const claim = key && reporting.claim ? await reporting.claim(key) : undefined;
     if (claim && !claim.claimed) continue;
+    if (key && (await alreadyDelivered(reporting.notifications, { recipientThreadId: recipient.threadId, key }))) {
+      await claim?.keep();
+      continue;
+    }
     let delivery: FactoryDeliveryResult;
     try {
       // A skipped delivery keeps the claim: it skips for reasons in shared storage, so another process would too.

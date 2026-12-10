@@ -429,6 +429,23 @@ describe('sendRunEndReport', () => {
       attributes: { 'parked-tool': 'ask_user' },
     });
   });
+
+  it('does not tell a follower again when a reloaded session replays a run end it already reported', async () => {
+    // One process with no leases: only the delivered report itself says it went out.
+    const env = reporting();
+    const stageEnd = {
+      sender: SENDER,
+      recipients: [PARENT],
+      since: new Date(Date.now() - 1000),
+      outcome: { status: 'done', boardStarted: true },
+      subject: 'The work session for #7',
+      runId: 'run-1',
+    } as const;
+    await sendRunEndReport(env.reporting, stageEnd);
+    await sendRunEndReport(env.reporting, stageEnd);
+    expect(env.deliveries).toHaveLength(1);
+    expect(await env.notifications.listNotifications({ threadId: PARENT.threadId })).toHaveLength(1);
+  });
 });
 
 // COR-1740: one session can be live in two Factory processes, and each sees the run end.
@@ -571,6 +588,47 @@ describe('sendRunEndReport from two processes holding the same session', () => {
     const records = await backstops(notifications);
     expect(records).toHaveLength(1);
     expect(deliveries?.map(delivery => delivery.notificationId)).toEqual([records[0]!.id]);
+  });
+
+  // These two report a stage's end: a plain `done` would already be skipped on the delivered record.
+  it('tells a follower once when the process that sent the report exits before it could keep its claim', async () => {
+    const { first, second, notifications } = twoProcesses();
+    const claim = first.reporting.claim!;
+    const exitsAfterSending = {
+      ...first.reporting,
+      claim: async (key: string) => ({ ...(await claim(key)), keep: async () => {} }),
+    };
+    const stageEnd = runEnd({ status: 'done', boardStarted: true });
+    await sendRunEndReport(exitsAfterSending, stageEnd);
+    // Asks again after the in-flight window, wins the lapsed claim, and finds the report delivered.
+    await sendRunEndReport(second.reporting, stageEnd);
+    const records = await backstops(notifications);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.coalescedCount ?? 1).toBe(1);
+    expect(second.deliveries).toEqual([]);
+  });
+
+  it('tells a follower once when the send fails after the report was delivered', async () => {
+    const { first, second, notifications } = twoProcesses();
+    const deliveredThenFailed = vi.fn<FactoryReporting['deliver']>(async (target, notification) => {
+      const record = await notifications.createNotification({
+        ...notification,
+        source: 'factory-session',
+        threadId: target.threadId,
+        resourceId: target.sessionId,
+      });
+      await notifications.updateNotification({ id: record.id, threadId: target.threadId, status: 'delivered' });
+      throw new Error('result not persisted');
+    });
+    const stageEnd = runEnd({ status: 'done', boardStarted: true });
+    await expect(sendRunEndReport({ ...first.reporting, deliver: deliveredThenFailed }, stageEnd)).rejects.toThrow(
+      'result not persisted',
+    );
+    await sendRunEndReport(second.reporting, stageEnd);
+    const records = await backstops(notifications);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.coalescedCount ?? 1).toBe(1);
+    expect(second.deliveries).toEqual([]);
   });
 });
 
