@@ -57,6 +57,11 @@ export const activitySchema = z.strictObject({
   at: z.number(),
   kind: z.enum(['activation', 'observation', 'reflection', 'failure', 'revert']),
   text: z.string(),
+  /**
+   * The model role the entry concerns. Failure entries set it, so the UI can tell the user which
+   * agent's model to change (`agents.observer.model` or `agents.reflector.model`).
+   */
+  role: z.enum(['observer', 'reflector']).optional(),
 });
 
 /** An activity entry as the `activity` event carries it. */
