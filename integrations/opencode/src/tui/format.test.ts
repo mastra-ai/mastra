@@ -107,9 +107,9 @@ describe('footer line', () => {
 describe('dialog status summary', () => {
   it('reads as one line with the counter, phase and buffered count', () => {
     expect(statusSummary(ready({ pendingTokens: 30_000, phase: 'buffering', bufferedChunks: 3 }))).toBe(
-      '30/100k 30%, buffering, 3 buffered',
+      'On: 30/100k 30%, buffering, 3 buffered',
     );
-    expect(statusSummary(ready())).toBe('0/100k 0%, idle');
+    expect(statusSummary(ready())).toBe('On: 0/100k 0%, idle');
   });
 
   it('explains an unmanaged session in a sentence', () => {

@@ -164,5 +164,5 @@ export function statusSummary(view: SessionView | undefined): string {
   const parts = [`${line.counter}${line.percent === undefined ? '' : ` ${line.percent}%`}`];
   parts.push(line.label ?? 'idle');
   if (line.buffered) parts.push(`${status.bufferedChunks} buffered`);
-  return parts.join(', ');
+  return `On: ${parts.join(', ')}`;
 }

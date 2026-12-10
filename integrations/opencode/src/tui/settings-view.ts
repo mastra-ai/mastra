@@ -121,6 +121,12 @@ export default function SettingsDialog(props: SettingsProps) {
     ],
   });
 
+  /** The inert server part's message, such as which option is invalid. */
+  const inertNotice = () => {
+    const value = view()?.status;
+    return value === undefined ? undefined : inertMessage(value);
+  };
+
   const status = jsx('box', {
     children: [
       muted(() => (props.sessionID === undefined ? 'Open a session to see its memory.' : statusSummary(view()))),
@@ -138,11 +144,6 @@ export default function SettingsDialog(props: SettingsProps) {
       }),
     ],
   });
-  /** The inert server part's message, such as which option is invalid. */
-  const inertNotice = () => {
-    const value = view()?.status;
-    return value === undefined ? undefined : inertMessage(value);
-  };
 
   const display = (key: ThresholdKey) => {
     const values = settings();
