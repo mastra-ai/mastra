@@ -93,7 +93,7 @@ export async function setCurrentOrgId(orgId: string): Promise<void> {
   await saveCredentials(creds);
 }
 
-function isWSL(): boolean {
+export function isWSL(): boolean {
   if (process.platform !== 'linux') return false;
   try {
     // WSL kernels contain "microsoft" or "WSL" in the version string
@@ -120,20 +120,13 @@ function toBrowserUrl(url: string): string {
   return parsed.href;
 }
 
-/** Whether a browser opened from this process can reach the user's screen. */
-function canOpenBrowser(): boolean {
-  if (process.platform === 'linux' && !isWSL()) {
-    // X forwarding sets DISPLAY and remote editors set BROWSER, so these also cover SSH.
-    return Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY || process.env.BROWSER);
-  }
-  // Over SSH, macOS and Windows would open it on the remote machine's own screen.
-  return !process.env.SSH_CONNECTION;
-}
-
-/** Opens `rawUrl` in the browser. Throws when there is no browser to open or the OS opener fails. */
+/** Opens `rawUrl` in the browser. Throws when the user wouldn't see it open or the OS opener fails. */
 export function openBrowser(rawUrl: string) {
   const url = toBrowserUrl(rawUrl);
-  if (!canOpenBrowser()) throw new Error('No browser available');
+  // Over SSH, macOS and Windows would open it on the remote machine's own screen.
+  if (process.env.SSH_CONNECTION && (process.platform !== 'linux' || isWSL())) {
+    throw new Error('The browser would open on the remote machine');
+  }
   // Openers such as xdg-open print their own errors. Callers print the link instead.
   const stdio = 'ignore';
   // Use execFileSync (shell: false) with argument arrays so the URL is never parsed by a shell.
@@ -153,7 +146,11 @@ export function openBrowser(rawUrl: string) {
       },
     );
   } else {
-    execFileSync('xdg-open', [url], { stdio });
+    // Without a display, xdg-open falls back to terminal browsers (w3m, lynx), which can't finish the sign-in.
+    // `false` makes it fail instead. Not skipped: a custom xdg-open may forward the URL to the user's machine.
+    const { DISPLAY, WAYLAND_DISPLAY, BROWSER } = process.env;
+    const env = DISPLAY || WAYLAND_DISPLAY || BROWSER ? process.env : { ...process.env, BROWSER: 'false' };
+    execFileSync('xdg-open', [url], { stdio, env });
   }
 }
 
