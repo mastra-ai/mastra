@@ -11,6 +11,10 @@ export type RunHookUsage = {
   totalTokens?: number;
   cachedInputTokens?: number;
   cacheCreationInputTokens?: number;
+  /** Cache writes kept for 5 minutes, when the provider prices them separately. */
+  cacheCreationInputTokens5m?: number;
+  /** Cache writes kept for 1 hour, when the provider prices them separately. */
+  cacheCreationInputTokens1h?: number;
   reasoningTokens?: number;
 };
 
@@ -107,6 +111,8 @@ const USAGE_KEYS = [
   'totalTokens',
   'cachedInputTokens',
   'cacheCreationInputTokens',
+  'cacheCreationInputTokens5m',
+  'cacheCreationInputTokens1h',
   'reasoningTokens',
 ] as const;
 
