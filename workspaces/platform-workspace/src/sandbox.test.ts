@@ -1444,6 +1444,42 @@ describe('PlatformSandbox', () => {
       ]);
     });
 
+    it('keeps reattaching through a second sleep, and gives up once reattaching gets nowhere', async () => {
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+        .mockImplementation(async () => leaseResponse());
+      const dropped = {
+        ...transportFailure('[unavailable] the connection ended before the stream completed'),
+        pid: 41,
+      };
+      const runner = vi.fn<E2BExecRunner>(async () => ({ ...dropped, stdout: 'a\n' }));
+      const attach = vi
+        .fn<E2BAttachRunner>()
+        .mockResolvedValueOnce({ ...dropped, stdout: 'b\n' })
+        .mockResolvedValueOnce(execResult({ exitCode: 0, stdout: 'c\n' }));
+      const sandbox = new PlatformSandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        e2bExecRunner: runner,
+        e2bAttachRunner: attach,
+      });
+      await sandbox._start();
+
+      await expect(sandbox.executeCommand('pnpm build', [], { timeout: 0 })).resolves.toMatchObject({
+        exitCode: 0,
+        stdout: 'a\nb\nc\n',
+      });
+
+      attach.mockReset();
+      attach.mockResolvedValue(dropped);
+      await expect(sandbox.executeCommand('pnpm build', [], { timeout: 0 })).rejects.toThrow(/transport failed/i);
+      expect(attach).toHaveBeenCalledTimes(2);
+    });
+
     it('reattaches even for a command that may only be sent once', async () => {
       vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
       const fetchMock = vi

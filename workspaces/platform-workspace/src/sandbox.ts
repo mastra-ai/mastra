@@ -395,6 +395,11 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
   }
 }
 
+/** An attach that drops sooner than this didn't reach a running sandbox. */
+const QUICK_REATTACH_DROP_MS = 10_000;
+/** How many quick drops in a row end the reattaching. */
+const MAX_QUICK_REATTACH_DROPS = 2;
+
 export class PlatformSandbox extends MastraSandbox {
   readonly id: string;
   readonly name = 'PlatformSandbox';
@@ -1097,6 +1102,10 @@ export class PlatformSandbox extends MastraSandbox {
     let stdoutSoFar = '';
     let stderrSoFar = '';
     const startedAt = Date.now();
+    // A long command can outlast several sleeps, so reattaching goes on as long as each
+    // attach ran a while before dropping. Drops that come right back mean the sandbox
+    // can't be reached, so a couple of those in a row end it.
+    let quickDrops = 0;
     // Two attempts by default: initial + one retry. On the second attempt we drop the
     // cached lease so we don't reuse a JWT that may itself be the cause of
     // the transport failure — but only if the cache still holds the same
@@ -1104,7 +1113,11 @@ export class PlatformSandbox extends MastraSandbox {
     // may have already cached a fresh, unrelated lease in between, and we
     // must not discard that.
     // Reattaching doesn't resend the command, so it's allowed even when only one send is.
-    for (let attempt = 0; attempt < (pid === undefined ? attempts : 2); attempt++) {
+    for (
+      let attempt = 0;
+      attempt < attempts || (pid !== undefined && quickDrops < MAX_QUICK_REATTACH_DROPS);
+      attempt++
+    ) {
       if (attempt > 0 && lastLease && this._lease === lastLease) this._lease = null;
       let lease: CachedExecLease;
       try {
@@ -1146,6 +1159,7 @@ export class PlatformSandbox extends MastraSandbox {
         // E2B treats a missing timeoutMs as its 60s default and 0 as no limit.
         ...(effectiveTimeout != null && effectiveTimeout >= 0 && { timeoutMs: effectiveTimeout }),
       };
+      const attemptStartedAt = Date.now();
       const result =
         pid === undefined
           ? await this._e2bExecRunner(lease, execOptions)
@@ -1164,6 +1178,7 @@ export class PlatformSandbox extends MastraSandbox {
       // Any other outcome (real exit code
       // or timed-out) is a valid result and we return it.
       if (result.exitCode !== null || result.timedOut) return lastResult;
+      if (pid !== undefined) quickDrops = Date.now() - attemptStartedAt < QUICK_REATTACH_DROP_MS ? quickDrops + 1 : 0;
       pid ??= result.pid;
     }
 
