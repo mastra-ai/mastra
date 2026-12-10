@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import * as React from 'react';
+import { compile } from 'tailwindcss';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DropdownMenu } from '../DropdownMenu';
@@ -27,30 +28,35 @@ describe('Button', () => {
     expect(baseClasses).not.toContain('transition-all');
   });
 
-  it('switches a toggle in one step and keeps the color fade on a plain button', () => {
+  it('switches a toggle in one step and keeps the color fade on a plain button', async () => {
     render(
       <>
-        <Button aria-pressed={false}>Pressed toggle</Button>
+        <Button aria-pressed={false}>Unpressed</Button>
+        <Button aria-pressed>Pressed</Button>
         <Button role="radio" aria-checked={false}>
-          Radio toggle
+          Unchecked
+        </Button>
+        <Button role="radio" aria-checked>
+          Checked
         </Button>
         <Button>Plain</Button>
       </>,
     );
+    const buttons = [...document.querySelectorAll('button')];
+    const tailwind = await compile('@tailwind utilities;', { base: process.cwd() });
+    const style = document.createElement('style');
+    style.textContent = tailwind.build(buttons.flatMap(button => [...button.classList]));
+    document.head.append(style);
 
-    for (const toggle of [
-      screen.getByRole('button', { name: 'Pressed toggle' }),
-      screen.getByRole('radio', { name: 'Radio toggle' }),
-    ]) {
-      expect(toggle.classList).toContain('[&[aria-pressed]]:transition-none');
-      expect(toggle.classList).toContain('[&[aria-checked]]:transition-none');
-      expect(toggle.hasAttribute('aria-pressed') || toggle.hasAttribute('aria-checked')).toBe(true);
+    for (const name of ['Unpressed', 'Pressed']) {
+      expect(getComputedStyle(screen.getByRole('button', { name })).transitionProperty).toBe('none');
     }
+    for (const name of ['Unchecked', 'Checked']) {
+      expect(getComputedStyle(screen.getByRole('radio', { name })).transitionProperty).toBe('none');
+    }
+    expect(getComputedStyle(screen.getByRole('button', { name: 'Plain' })).transitionProperty).toBe('color');
 
-    const plain = screen.getByRole('button', { name: 'Plain' });
-    expect(plain.classList).toContain('transition-[color]');
-    expect(plain.hasAttribute('aria-pressed')).toBe(false);
-    expect(plain.hasAttribute('aria-checked')).toBe(false);
+    style.remove();
   });
 
   // A filled variant covers what is behind it — card text, a list row, the pill it is
