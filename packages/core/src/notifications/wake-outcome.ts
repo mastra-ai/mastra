@@ -14,8 +14,9 @@ import type { NotificationRecord } from './types';
  * A canceled run is left delivered. A user Stop can't be told apart from other
  * aborts (shutdown, lease loss), and a Stop must not start a new run. The
  * saved signal stays in the thread for the next turn.
- * The retry sends a new signal, so a same-key update made while the record was
- * queued reaches the model; the copy saved by the failed wake stays in the thread.
+ * The retry's signal ID comes from its content: an unchanged retry overwrites the
+ * copy saved by the failed wake, and a same-key update made while the record was
+ * queued is sent as a new signal so the model sees the new text.
  *
  * Only a `wake` carries the run's output. A signal that joined an active run or
  * was acknowledged by a remote owner (`deliver`) can't be observed here.
