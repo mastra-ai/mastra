@@ -634,6 +634,44 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('saves Auto-approve off set from unset before its first thread as newer than an earlier on', async () => {
+    const env = setup(engine);
+    try {
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await onB.state.set({ yolo: false });
+      await onB.state.set({ yolo: true });
+      const onA = await (
+        await env.host()
+      ).createSession({
+        id: 's',
+        ownerId: 'o',
+        resourceId: 'r',
+        resumeLatestThread: false,
+        createInitialThread: false,
+      });
+      // With no thread yet, A clears Auto-approve and then turns it off, after B turned it on.
+      await onA.state.set({ yolo: undefined });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onA.state.set({ yolo: false });
+      const created = await onA.thread.create();
+
+      // A tie would leave the restored value to thread order; A's off must be strictly newer.
+      const memory = (await env.storage.getStore('memory'))!;
+      const yoloAt = async (threadId: string) => {
+        const metadata = (await memory.getThreadById({ threadId }))?.metadata ?? {};
+        const key = Object.keys(metadata).find(k => k.startsWith('sessionPreferences_'))!;
+        return metadata[key] as { yolo: unknown; savedAts: Record<string, number> };
+      };
+      const saved = await yoloAt(created.id);
+      expect(saved.yolo).toBe(false);
+      expect(saved.savedAts.yolo).toBeGreaterThan((await yoloAt(onB.thread.getId()!)).savedAts.yolo!);
+      await onA.thread.refreshSessionPreferences();
+      expect(onA.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('saves preferences on a branch thread', async () => {
     const env = setup(engine);
     try {

@@ -4181,10 +4181,6 @@ class SessionState<TState = unknown> {
       for (const key of SESSION_PERSISTED_STATE_KEYS) {
         if (changedKeys.includes(key)) this.#writtenSessionKeys.add(key);
       }
-      if (!persistSetting) {
-        const unsaved = SESSION_PERSISTED_STATE_KEYS.filter(key => changedKeys.includes(key));
-        if (unsaved.length > 0) this.#onUnsavedPreferences?.(unsaved);
-      }
     }
     const autoApproveTurnedOff =
       !hydrating &&
@@ -4193,6 +4189,11 @@ class SessionState<TState = unknown> {
       state.yolo !== true;
     // Only the host portion of a validated snapshot is shared across bindings.
     this.#state = validatedState;
+    // After the assignment, so the handler reads the new values.
+    if (!hydrating && !persistSetting) {
+      const unsaved = SESSION_PERSISTED_STATE_KEYS.filter(key => changedKeys.includes(key));
+      if (unsaved.length > 0) this.#onUnsavedPreferences?.(unsaved);
+    }
     // Start clearing before the event goes out: the in-memory grants drop right
     // away, so a client that re-reads grants on `state_changed` sees them gone.
     // Other settings save best-effort, but turning Auto-approve off must stick:
