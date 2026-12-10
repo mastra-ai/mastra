@@ -1,6 +1,6 @@
 ---
-'@mastra/playground-ui': patch
-'@mastra/react': patch
+'@mastra/playground-ui': minor
+'@mastra/react': minor
 ---
 
 Fixed flicker when the first message of a new agent session is sent.
