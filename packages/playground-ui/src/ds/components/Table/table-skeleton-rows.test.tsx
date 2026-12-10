@@ -29,4 +29,18 @@ describe('TableSkeletonRows', () => {
     if (!first) throw new Error('no rows');
     expect(within(first).getAllByRole('cell', { hidden: true })).toHaveLength(3);
   });
+
+  it('keeps the loaded columns alignment', () => {
+    render(
+      <Table aria-busy>
+        <Tbody>
+          <TableSkeletonRows columns={[{}, { align: 'end' }]} rows={1} />
+        </Tbody>
+      </Table>,
+    );
+
+    const [name, created] = screen.getAllByRole('cell', { hidden: true });
+    expect(name?.getAttribute('align')).not.toBe('right');
+    expect(created?.getAttribute('align')).toBe('right');
+  });
 });

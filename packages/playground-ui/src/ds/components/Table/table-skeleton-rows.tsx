@@ -1,10 +1,14 @@
+import type { ComponentProps } from 'react';
 import { Cell } from './Cells';
 import { Row } from './Table';
 import { LOADING_ROWS, SkeletonCell } from '@/ds/components/Skeleton/skeleton-cell';
 
+/** The loaded column's own cell props, so a right-aligned or hidden column loads the same way. */
+export type TableSkeletonColumn = Pick<ComponentProps<typeof Cell>, 'align' | 'className'>;
+
 export interface TableSkeletonRowsProps {
-  /** How many columns the loaded table has, so every cell has a placeholder. */
-  columns: number;
+  /** How many columns the loaded table has, or one entry per column when some are aligned or hidden. */
+  columns: number | TableSkeletonColumn[];
   /** Placeholder rows; pass the page size when the table is paginated. */
   rows?: number;
 }
@@ -21,11 +25,18 @@ export interface TableSkeletonRowsProps {
  * ```
  */
 export function TableSkeletonRows({ columns, rows = LOADING_ROWS }: TableSkeletonRowsProps) {
+  const cells: TableSkeletonColumn[] =
+    typeof columns === 'number' ? Array.from({ length: columns }, () => ({})) : columns;
+
   return Array.from({ length: rows }, (_, row) => (
     <Row key={row} aria-hidden>
-      {Array.from({ length: columns }, (_, column) => (
-        <Cell key={column}>
-          <SkeletonCell row={row} column={column} />
+      {cells.map(({ align, className }, column) => (
+        <Cell key={column} align={align} className={className}>
+          <SkeletonCell
+            row={row}
+            column={column}
+            className={align === 'end' || align === 'right' ? 'ml-auto' : undefined}
+          />
         </Cell>
       ))}
     </Row>

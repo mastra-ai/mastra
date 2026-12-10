@@ -17,4 +17,4 @@ export type { TableSortButtonProps, TableSortDirection } from './table-sort-butt
 export { TableRowButton } from './table-row-button';
 export type { TableRowButtonProps } from './table-row-button';
 export { TableSkeletonRows } from './table-skeleton-rows';
-export type { TableSkeletonRowsProps } from './table-skeleton-rows';
+export type { TableSkeletonColumn, TableSkeletonRowsProps } from './table-skeleton-rows';

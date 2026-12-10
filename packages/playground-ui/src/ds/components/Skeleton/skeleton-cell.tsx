@@ -1,11 +1,10 @@
 import { SkeletonText } from './skeleton-text';
-import { cn } from '@/lib/utils';
 
 /** Rows a loading table or list shows by default: about a page of a typical list, so most grow little or not at all. */
 export const LOADING_ROWS = 10;
 
-// Caps, not widths: the bar fills its cell up to the cap, so it never sets a column's width or overflows a narrow one.
-const CELL_WIDTHS = ['max-w-24', 'max-w-16', 'max-w-20', 'max-w-28', 'max-w-14'] as const;
+const COLUMN_WIDTHS = [8, 5, 6, 5.5, 7, 4.5] as const;
+const ROW_SCALES = [1, 0.8, 0.92, 0.7, 0.86, 0.76, 0.96] as const;
 
 export interface SkeletonCellProps {
   row: number;
@@ -15,14 +14,20 @@ export interface SkeletonCellProps {
 
 /**
  * The placeholder inside one table or list cell while rows load. `Table` and `DataList` both use it, so every loading
- * row looks the same: a text-height bar, one width per column, so the loading rows read as the table's columns.
- * `row` is kept for callers; the width doesn't depend on it.
+ * row looks the same: a text-height bar, wider or narrower by column and a little uneven down the rows, like the text
+ * it stands for. Widths are fixed per cell, so a re-render never moves a bar.
  */
-export function SkeletonCell({ column, className }: SkeletonCellProps) {
+export function SkeletonCell({ row, column, className }: SkeletonCellProps) {
+  const columnWidth = COLUMN_WIDTHS[column % COLUMN_WIDTHS.length] ?? COLUMN_WIDTHS[0];
+  // Offset by column, so the columns don't shrink and grow together.
+  const rowScale = ROW_SCALES[(row + column * 3) % ROW_SCALES.length] ?? ROW_SCALES[0];
+
   return (
     <SkeletonText
       lineClassName="min-w-0"
-      className={cn('w-full', CELL_WIDTHS[(column * 2) % CELL_WIDTHS.length], className)}
+      // A cap, not a width: the bar fills its cell up to it, so it never widens a column or overflows a narrow one.
+      style={{ maxWidth: `${columnWidth * rowScale}rem` }}
+      className={className ? `w-full ${className}` : 'w-full'}
     />
   );
 }
