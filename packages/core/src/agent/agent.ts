@@ -8324,7 +8324,8 @@ export class Agent<
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
     /**
      * @internal Memory and workspace the caller resolved for `requestContext` with nothing run
-     * since (cold rebuilds, recovery). Tool assembly uses them instead of resolving them again.
+     * since (cold rebuilds, recovery). Tool assembly uses them instead of resolving them again, unless
+     * a source wrote to the context before their first use; then it resolves its own.
      */
     resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
     /** Parent of the `agent:prepare-tools` span. Without it, tool assembly is not traced. */
@@ -8455,13 +8456,14 @@ export class Agent<
         Promise.resolve(model ?? this.getModel({ requestContext })),
         onModelResolved,
       ));
-    // Workspace and memory follow the same rule: resolved at first use, where the sources
-    // resolved them before, and shared by every later source of this assembly even if the
-    // request context changes in between. The first call returns the getter's own promise.
-    // Instances the caller resolved are used only while the context still holds the entries it had when
-    // this assembly started: a source that wrote to it first (a `tools` callback setting a route) gets a
-    // fresh lookup, as it would without them. The copy is taken here, not when the caller resolved each
-    // value, so writes between those lookups and this call (a resolver's own) are not seen.
+    // Workspace and memory are each settled once, at first use, where the sources resolved them
+    // before. That first use takes the instance the caller handed down only if the context still
+    // holds the entries it had when this assembly started; otherwise (a `tools` callback set a route)
+    // it resolves its own, as it would with nothing handed down, and the first call returns the
+    // getter's own promise. Whichever it settles on is then shared by every later source of this
+    // assembly, even if the context changes after that first use. The entries are copied here, not
+    // when the caller resolved each value, so writes between those lookups and this call (a
+    // resolver's own) are not seen.
     const entriesAtStart = resolvedRuntime && contextEntriesOf(requestContext);
     const handedDown = <T>(value: T | undefined): Promise<T | undefined> | undefined => {
       const now = entriesAtStart && contextEntriesOf(requestContext);

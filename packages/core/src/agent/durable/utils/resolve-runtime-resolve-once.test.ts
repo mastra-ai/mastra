@@ -87,9 +87,12 @@ describe('cold rebuild on a worker new to the run', () => {
       pubsub = new EventEmitterPubSub(),
       recovery = false,
       routedMemory,
+      failModel = false,
     }: {
       /** The `tools` function writes a route, and the memory function returns this once it is set. */
       routedMemory?: MockMemory;
+      /** The model lookup throws. */
+      failModel?: boolean;
       writesContext?: boolean;
       failTools?: boolean;
       model?: MockLanguageModelV2;
@@ -99,12 +102,17 @@ describe('cold rebuild on a worker new to the run', () => {
     } = {},
   ) {
     const calls = { workspace: 0, memory: 0 };
+    let modelLookups = 0;
     const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
     const agent = new Agent({
       id: AGENT_ID,
       name: AGENT_ID,
       instructions: 'You are a helpful assistant.',
-      model: model as LanguageModelV2,
+      model: () => {
+        modelLookups++;
+        if (failModel) throw new Error('model registry unreachable');
+        return model as LanguageModelV2;
+      },
       workspace: ({ requestContext }) => {
         calls.workspace++;
         if (writesContext) requestContext.set('workspace-resolution', calls.workspace);
@@ -144,7 +152,8 @@ describe('cold rebuild on a worker new to the run', () => {
     // Registering the agent resolves the workspace once with an empty context; not part of a run.
     calls.workspace = 0;
     calls.memory = 0;
-    return { mastra, durableAgent, calls };
+    modelLookups = 0;
+    return { mastra, durableAgent, calls, modelLookups: () => modelLookups };
   }
 
   async function prepareRun(worker: Parameters<typeof createProcess>[2] = {}) {
@@ -205,11 +214,45 @@ describe('cold rebuild on a worker new to the run', () => {
     });
 
     expect(worker.calls).toEqual({ workspace: 1, memory: 1 });
+    // The model the tools are built for, resolved before the tools function as at run start. It is not
+    // stored: the entry stays one the model step completes.
+    expect(worker.modelLookups()).toBe(1);
     const entry = getRunRegistryEntry(runId, worker.mastra)!;
+    expect(entry.model).toBeUndefined();
     expect(entry.workspace).toBe(rebuilt!.workspace);
     await writeThroughTools(rebuilt!.tools);
     await expect(probeIn(entry.workspace)).resolves.toBe('written by a rebuilt tool');
   });
+
+  // The lookup made for the tool build does not decide the outcome: a failure is left to the tool
+  // build, which resolves the model where a source asks (here the workspace tools), as before. That
+  // rebuild then recovers without processors and fails with a processor rebuild error when it restores
+  // them, both as before.
+  it.each([
+    { rehydrateProcessors: false, fails: false },
+    { rehydrateProcessors: true, fails: true },
+  ])(
+    'handles a tool step whose model lookup fails as before (processors: $rehydrateProcessors)',
+    async ({ rehydrateProcessors, fails }) => {
+      const { runId, workflowInput, worker } = await prepareRun({ failModel: true });
+
+      const rebuilt = rebuildRunToolsFromMastra({
+        mastra: worker.mastra,
+        runId,
+        agentId: AGENT_ID,
+        state: workflowInput.state,
+        options: workflowInput.options,
+        requestContextEntries: workflowInput.requestContextEntries,
+        rehydrateProcessors,
+      });
+
+      if (fails) {
+        await expect(rebuilt).rejects.toThrow('Failed to rebuild processor pipeline');
+      } else {
+        await expect(rebuilt).resolves.toBeUndefined();
+      }
+    },
+  );
 
   // A resolver that writes the context is never kept by the memo, so only the instances the rebuild
   // hands to tool assembly keep the tools and the registry on one workspace and one lookup. The

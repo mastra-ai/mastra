@@ -985,9 +985,15 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // restored context is unchanged. Closed in `finally`, before the span ends.
       closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
-      // Resolved before the tools, as preparation resolves them, so the step runs on the model or model
-      // list, memory and workspace the run started with. The tools close over the same instances unless
-      // the `tools` function writes the context first; then they resolve their own, as they did at run start.
+      // The controller's toolsets are built before the run's preparation, so a controller tools callback
+      // writes the context before anything resolves; restore them first here too.
+      const toolsets = await restore.phase('toolsets', () =>
+        restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
+      );
+      // Resolved before the agent's tools, as preparation resolves them, so the step runs on the model or
+      // model list, memory and workspace the run started with. The tools close over the same instances
+      // unless the agent's `tools` function writes the context first; then they resolve their own, as they
+      // did at run start.
       const resolvedModel: MastraLanguageModel | undefined = await restore.phase('model', () =>
         (agent as any).getModel?.({ requestContext: resolveRequestContext }),
       );
@@ -999,9 +1005,6 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
       );
 
-      const toolsets = await restore.phase('toolsets', () =>
-        restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
-      );
       tools = await restore.phase('tools', () =>
         agent.getToolsForExecution({
           runId,
@@ -1341,8 +1344,27 @@ async function buildRunTools(
     // runs synchronously before it, so nothing reads the context while the scope is open.
     closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
-    // Resolved before the tools, as preparation resolves them. The tools close over the same instances
-    // unless the `tools` function writes the context first; then they resolve their own.
+    // The controller's toolsets are built before the run's preparation, so a controller tools callback
+    // writes the context before anything resolves; restore them first here too.
+    const toolsets = await restore.phase('toolsets', () =>
+      restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
+    );
+    // Resolved before the agent's tools, as preparation resolves them, so tools built for a model (web
+    // search) are built for the run's model. Only handed to tool assembly: the entry gets no model, so
+    // the model step still completes it. A tool step never needed the model, so a failed lookup is not
+    // its failure: assembly then resolves the model itself, as it did before, where a source asks.
+    const model: MastraLanguageModel | undefined = await restore.phase('model', async () => {
+      try {
+        return await (agent as any).getModel?.({ requestContext: resolveRequestContext });
+      } catch (error) {
+        logger?.debug?.(
+          `[DurableAgent:${agentId}] Tool rebuild could not resolve the model for run ${runId}: ${error}`,
+        );
+        return undefined;
+      }
+    });
+    // The tools close over the same instances unless the agent's `tools` function writes the context
+    // first; then they resolve their own.
     const memory: MastraMemory | undefined = await restore.phase('memory', () =>
       (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
     );
@@ -1350,9 +1372,6 @@ async function buildRunTools(
       (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
     );
 
-    const toolsets = await restore.phase('toolsets', () =>
-      restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
-    );
     // Recorded with the tools, so a model step reuses them only with a model they fit.
     let toolsModel: ToolsModelFields | undefined;
     const tools = await restore.phase('tools', () =>
@@ -1367,10 +1386,11 @@ async function buildRunTools(
         clientTools: execOptions?.clientTools as ToolsInput | undefined,
         backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
         backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
+        ...(model ? { model } : {}),
         resolvedRuntime: { memory, workspace },
         prepareSpanParent: restore.span,
-        onModelResolved: model => {
-          toolsModel = toolsModelFields(model);
+        onModelResolved: resolved => {
+          toolsModel = toolsModelFields(resolved);
         },
       }),
     );
