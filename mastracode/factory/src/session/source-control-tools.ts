@@ -6,7 +6,6 @@ import {
   workItemBranch,
   workItemBranchSource,
 } from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
@@ -309,7 +308,7 @@ export async function createSourceControlTools({
      * Why the card's phase refuses `tool` for `target`; `undefined` when the call may go ahead
      * (the phase grants it, another repository than the card's, or its change request is already open).
      */
-    phaseToolRefusal(tool: FactoryPhaseTool, target: ChangeTarget): Promise<string | undefined>;
+    phaseToolRefusal(tool: string, target: ChangeTarget): Promise<string | undefined>;
     /** Records `target` as the card's repository when the card names none. */
     recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
     /** Records this run's context as the author of the card's change request, when `target` is the card's repository. */

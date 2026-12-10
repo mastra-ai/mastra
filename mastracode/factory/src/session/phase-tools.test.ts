@@ -81,10 +81,29 @@ describe('phase tools on a board definition', () => {
       { exitTool: { id: OPEN, approved: 'ship', refused: 'ship' } },
       'exitTool reports "ship" both when approved and when refused',
     ],
+    ['an empty tool id', { tools: [''] }, 'A tool id uses letters, digits, `_` and `-`.'],
+    ['a malformed tool id', { tools: ['deploy preview'] }, 'A tool id uses letters, digits, `_` and `-`.'],
+    ['a tool granted twice', { tools: [OPEN, OPEN] }, 'A phase grants each tool once.'],
+    ['tools that are not a list', { tools: OPEN }, 'Pass a list of tool ids.'],
     ['the retired exit outcome field', { exitTool: { id: OPEN, outcome: 'ship' } }, 'exitTool must be a tool name'],
   ])('rejects %s', (_case, qa, message) => {
     expect(() => deliveryBoard(qa)).toThrow(BoardDefinitionError);
     expect(() => deliveryBoard(qa)).toThrow(message);
+  });
+
+  it('grants any session tool by id, including custom and Connect tools', () => {
+    const board = deliveryBoard({
+      tools: [OPEN, 'source_control_review_change_request', 'deploy_preview', 'linear_create_issue'],
+      exitTool: { id: OPEN, approved: 'ship', refused: 'fix' },
+    });
+    expect(board.phases.qa).toMatchObject({
+      tools: [OPEN, 'source_control_review_change_request', 'deploy_preview', 'linear_create_issue'],
+    });
+  });
+
+  it('grants nothing for an empty list', () => {
+    const board = deliveryBoard({ tools: [], exitTool: { id: OPEN, approved: 'ship', refused: 'fix' } });
+    expect(board.phases.qa).not.toHaveProperty('tools');
   });
 
   it('rejects tools on a phase that is not working', () => {

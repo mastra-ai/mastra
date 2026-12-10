@@ -9,7 +9,7 @@ import type {
   StoredPhaseOutcome,
   StoredPhaseRecord,
 } from '../storage/domains/boards/base.js';
-import { MAX_OUTCOMES, REVIEW_CONTEXT } from './define-board.js';
+import { MAX_OUTCOMES, RETIRED_PHASE_TOOLS, REVIEW_CONTEXT } from './define-board.js';
 import type { OutcomeCounts } from './phase-outcomes.js';
 import { boardDefinitionOf, storedNextPhases } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
@@ -283,9 +283,6 @@ export const WORK_PHASE_RUNNERS_MIGRATION: StoredBoardMigration = {
   boardKey: workBoard.id,
   migrate: board => migrateWorkPhaseRunners(board),
 };
-
-/** The review tools phases granted before reviews ended with outcomes. */
-const RETIRED_PHASE_TOOLS: ReadonlySet<string> = new Set(['factory_record_review_verdict', 'factory_review_source']);
 
 /**
  * A stored board's review phases. On a board stored before `review-outcomes-v1`, as the retired

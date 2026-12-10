@@ -1,5 +1,4 @@
 import { isPullRequestCard, workItemSource } from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
 
 import type { RequestContext } from '@mastra/core/request-context';
 import { REVIEW_CONTEXT } from '../boards/define-board.js';
@@ -46,7 +45,7 @@ export async function phaseToolRefusal(options: {
   requestContext: RequestContext | undefined;
   workItems: WorkItemsStorage;
   boards: BoardRegistry | ProjectBoardSource;
-  tool: FactoryPhaseTool;
+  tool: string;
   target: ChangeTarget;
 }): Promise<string | undefined> {
   const bound = await boundCard(options.requestContext, options.workItems);

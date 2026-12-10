@@ -4,7 +4,6 @@ import {
   cardRuleGroupSchema,
   MAX_BOARD_IDENTIFIER_LENGTH,
 } from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
 import type { StoredBoardResponse } from '@mastra/client-js';
 import { phaseRunFieldsValid } from '../board/phase-run-fields';
 
@@ -22,7 +21,7 @@ type CodeBehaviour = StoredBoardInfo['codeBehaviour'];
 export const DEFAULT_SESSION = 'work';
 
 /** The restricted tools a working phase can grant, as the phase editor names them. */
-export const PHASE_TOOLS: readonly { id: FactoryPhaseTool; label: string }[] = [
+export const PHASE_TOOLS: readonly { id: string; label: string }[] = [
   { id: CREATE_CHANGE_REQUEST_TOOL, label: 'Opens change requests' },
 ];
 
