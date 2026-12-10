@@ -8441,8 +8441,10 @@ export class Agent<
     // it resolves its own, as it would with nothing handed down, and the first call returns the
     // getter's own promise. Whichever it settles on is then shared by every later source of this
     // assembly, even if the context changes after that first use. The entries are copied here, not
-    // when the caller resolved each value, so writes between those lookups and this call (a
-    // resolver's own) are not seen.
+    // when the caller resolved each value, so a write between those lookups and this call is not
+    // seen. Callers therefore resolve after everything that runs first at run start (controller
+    // toolsets, default options, which they pass as `resolvedDefaultOptions`); what remains between
+    // is the resolvers' own writes, which must not count as a change.
     const entriesAtStart = resolvedRuntime && contextEntriesOf(requestContext);
     const handedDown = <T>(value: T | undefined): Promise<T | undefined> | undefined => {
       const now = entriesAtStart && contextEntriesOf(requestContext);
@@ -14201,6 +14203,16 @@ export class Agent<
     }
 
     const wrapped = this.agentForExecution;
+    // Evaluated before anything resolves, as at run start, so what a `defaultOptions` function writes to
+    // the context reaches the lookups below. A failure is left to tool assembly, which evaluates them
+    // again and fails as it did before.
+    let resolvedDefaultOptions: AgentExecutionOptionsBase<any> | undefined;
+    try {
+      resolvedDefaultOptions = ((await wrapped.getDefaultOptions({ requestContext })) ??
+        {}) as AgentExecutionOptionsBase<any>;
+    } catch {
+      resolvedDefaultOptions = undefined;
+    }
     let model;
     try {
       model = await wrapped.getModel({ requestContext });
@@ -14277,6 +14289,7 @@ export class Agent<
         threadId,
         resourceId,
         requestContext,
+        ...(resolvedDefaultOptions ? { resolvedDefaultOptions } : {}),
         ...(model ? { model } : {}),
         resolvedRuntime: { memory, workspace },
         memoryConfig: workflowInput.state?.memoryConfig,

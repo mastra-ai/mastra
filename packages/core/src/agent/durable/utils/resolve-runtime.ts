@@ -23,6 +23,7 @@ import type { CoreTool, RequireToolApproval, ToolApprovalContext } from '../../.
 import { refreshStepToolsForCaller } from '../../../utils';
 import type { Workspace } from '../../../workspace';
 import type { Agent } from '../../agent';
+import type { AgentExecutionOptionsBase } from '../../agent.types';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
 import { SaveQueueManager } from '../../save-queue';
@@ -43,6 +44,14 @@ import type {
 } from '../types';
 import { leavesOutputProcessorsToCaller } from './call-output-processors';
 import { createRunMessageList } from './run-message-list';
+
+/** The agent's default options for a cold rebuild, evaluated once and handed to tool assembly. */
+async function resolveDefaultOptions(
+  agent: { getDefaultOptions?: (options: { requestContext: RequestContext }) => unknown },
+  requestContext: RequestContext,
+): Promise<AgentExecutionOptionsBase<any>> {
+  return ((await agent.getDefaultOptions?.({ requestContext })) ?? {}) as AgentExecutionOptionsBase<any>;
+}
 
 async function restoreWorkerToolsets(
   mastra: Mastra,
@@ -719,6 +728,12 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       const toolsets = await restore.phase('toolsets', () =>
         restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
       );
+      // The agent's default options are evaluated before anything resolves at run start too, so what a
+      // `defaultOptions` function writes to the context reaches the lookups below. Timed with the tools,
+      // which evaluated them before.
+      const resolvedDefaultOptions = await restore.phase('tools', () =>
+        resolveDefaultOptions(agent, resolveRequestContext),
+      );
       // Resolved before the agent's tools, as preparation resolves them, so the step runs on the model or
       // model list, memory and workspace the run started with. The tools close over the same instances
       // unless the agent's `tools` function writes the context first; then they resolve their own, as they
@@ -746,6 +761,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
           clientTools: input.options?.clientTools as ToolsInput | undefined,
           backgroundTaskEnabled: Boolean(backgroundTasks!.backgroundTaskManager),
           backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
+          resolvedDefaultOptions,
           ...(resolvedModel ? { model: resolvedModel } : {}),
           resolvedRuntime: { memory: rebuiltMemory, workspace: rebuiltWorkspace },
           prepareSpanParent: restore.span,
@@ -992,6 +1008,10 @@ export async function rebuildRunToolsFromMastra(options: {
     const toolsets = await restore.phase('toolsets', () =>
       restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
     );
+    // As in resolveRuntimeDependencies: default options before any lookup, timed with the tools.
+    const resolvedDefaultOptions = await restore.phase('tools', () =>
+      resolveDefaultOptions(agent, resolveRequestContext),
+    );
     // Resolved before the agent's tools, as preparation resolves them, so tools built for a model (web
     // search) are built for the run's model. Only handed to tool assembly: the entry gets no model, so
     // the model step still completes it. A tool step never needed the model, so a failed lookup is not
@@ -1027,6 +1047,7 @@ export async function rebuildRunToolsFromMastra(options: {
         clientTools: execOptions?.clientTools as ToolsInput | undefined,
         backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
         backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
+        resolvedDefaultOptions,
         ...(model ? { model } : {}),
         resolvedRuntime: { memory, workspace },
         prepareSpanParent: restore.span,

@@ -20,6 +20,7 @@ import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
+import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage/mock';
 import { createTool, webSearchTool } from '../../../tools';
 import { LocalFilesystem, Workspace } from '../../../workspace';
@@ -84,8 +85,18 @@ afterEach(async () => {
  * @returns The model calls (`host:model`), the memory and workspace each tool call received
  * (`host:memory`, `host:workspace`), the route each workspace resolution saw (`host:route`), and the
  * web search tool each tool assembly built (`host:tool id`)
+ * @param routeIn - Who sets the route: the agent's `tools` function, or its `defaultOptions` function,
+ * which runs before anything resolves and sets it to a function the run's saved context cannot carry
  */
-async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = false } = {}) {
+async function routedRun(
+  gateAt: Gate['at'],
+  {
+    modelList = false,
+    webSearch = false,
+    routeIn = 'tools',
+  }: { modelList?: boolean; webSearch?: boolean; routeIn?: 'tools' | 'defaults' } = {},
+) {
+  const ROUTE = () => 'routed';
   const calls: string[] = [];
   const webSearchBuilt: string[] = [];
   const toolMemory: string[] = [];
@@ -118,7 +129,8 @@ async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = fa
         filesystem: new LocalFilesystem({ basePath: join(basePath, `${host}-routed`) }),
       }),
     };
-    const routed = (requestContext: { get: (key: string) => unknown }) => requestContext.get('route') === 'from-tools';
+    const routed = (requestContext: { get: (key: string) => unknown }) =>
+      requestContext.get('route') === 'from-tools' || requestContext.get('route') === ROUTE;
     const agent = new Agent({
       id: 'cold-route-agent',
       name: 'Cold Route Agent',
@@ -133,8 +145,20 @@ async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = fa
         workspaceResolutions.push(`${host}:${route}`);
         return workspaces[route];
       },
+      ...(routeIn === 'defaults'
+        ? {
+            defaultOptions: ({
+              requestContext,
+            }: {
+              requestContext: { set: (key: string, value: unknown) => void };
+            }) => {
+              requestContext.set('route', ROUTE);
+              return {};
+            },
+          }
+        : {}),
       tools: ({ requestContext }) => {
-        requestContext.set('route', 'from-tools');
+        if (routeIn === 'tools') requestContext.set('route', 'from-tools');
         return {
           ...(webSearch ? { web_search: webSearchTool } : {}),
           lookup: createTool({
@@ -177,6 +201,8 @@ async function routedRun(gateAt: Gate['at'], { modelList = false, webSearch = fa
     runId,
     maxSteps: 3,
     memory: { thread: 'thread-1', resource: 'user-1' },
+    // The call's own context: without one, the call evaluates the defaults on a context of their own.
+    ...(routeIn === 'defaults' ? { requestContext: new RequestContext() } : {}),
   });
   const read = output.getFullOutput();
   if (gateAt !== 'none') {
@@ -227,6 +253,27 @@ describe('a cold rebuild of an agent whose tools function writes the model, memo
       expect(toolMemory).toEqual(['B:routed']);
       expect(toolWorkspace).toEqual(['B:primary']);
       expect(workspaceResolutions).toContain('B:routed');
+    },
+    30_000,
+  );
+
+  // A `defaultOptions` function runs before anything resolves at run start, so everything is routed.
+  // A worker new to the run evaluates the defaults before its lookups too.
+  it('runs one instance on what a defaultOptions function routes to', async () => {
+    const { calls, toolMemory, toolWorkspace } = await routedRun('none', { routeIn: 'defaults' });
+    expect(calls).toEqual(['A:routed', 'A:routed']);
+    expect(toolMemory).toEqual(['A:routed']);
+    expect(toolWorkspace).toEqual(['A:routed']);
+  }, 30_000);
+
+  it.each(['tool', 'model'] as const)(
+    'gives a worker new to the run what a defaultOptions function routes to (gate in the %s call)',
+    async gateAt => {
+      const { calls, toolMemory, toolWorkspace } = await routedRun(gateAt, { routeIn: 'defaults' });
+      expect(calls).toEqual(['A:routed', 'B:routed']);
+      const host = gateAt === 'tool' ? 'A' : 'B';
+      expect(toolMemory).toEqual([`${host}:routed`]);
+      expect(toolWorkspace).toEqual([`${host}:routed`]);
     },
     30_000,
   );
