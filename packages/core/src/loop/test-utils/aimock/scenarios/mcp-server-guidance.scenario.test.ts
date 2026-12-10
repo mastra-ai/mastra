@@ -62,6 +62,29 @@ describeForAllEngines('AIMock loop scenario: MCP server guidance', engine => {
     expect(system).toEqual([INSTR, `## Guidance from MCP server "tickets"\n\n${GUIDANCE}`]);
   });
 
+  it('sends a per-call system message after the MCP guidance', async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: 'ok' });
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      instructions: INSTR,
+      tools: { lookupTicket: ticketTool },
+    });
+
+    const result: any = await agent.stream('hi', { system: 'CALL_SYSTEM' });
+    const output = result.output ?? result;
+    for await (const _ of result.fullStream) {
+      // drain
+    }
+    expect(await output.text).toBe('ok');
+
+    const body = llm.getRequests()[0]!.body as any;
+    const system = (body.messages as Array<{ role: string; content: unknown }>)
+      .filter(m => m.role === 'system' || m.role === 'developer')
+      .map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+    expect(system).toEqual([INSTR, `## Guidance from MCP server "tickets"\n\n${GUIDANCE}`, 'CALL_SYSTEM']);
+  });
+
   // A file-routed agent's tools are static, so there is no `tools` resolver for a processor to steer.
   // Non-durable agents resolve tools alongside input processors, so they never see the selection yet.
   const itSelectsTools = engine === 'fs' ? it.skip : engine === 'normal' ? it.fails : it;
