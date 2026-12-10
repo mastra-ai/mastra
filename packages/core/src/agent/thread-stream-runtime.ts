@@ -5496,6 +5496,18 @@ export class AgentThreadStreamRuntime {
         return parkedProduced.agent.abortRunStream(runId);
       }
       if (state.threadKeysByRunId.get(runId) === key) {
+        // A durable run that already started, from a wake the session did not send (an agent-level signal or
+        // notification), reads no recorded abort: its agent's stop ends it here or on the worker executing it.
+        // A local teardown leaves it running.
+        const startedDurable = state.threadRunsById.get(runId);
+        if (
+          !options.localOnly &&
+          startedDurable?.agent.__hasDurableExecution?.() &&
+          startedDurable.agent.abortRunStream
+        ) {
+          startedDurable.agent.abortRunStream(runId);
+          return true;
+        }
         // Reserved locally (a sendSignal wake that has not prepared its run yet):
         // record the abort intent so preparation aborts the run before it starts.
         this.abortRun(runId, resolvedPubSub, abortOptions);
