@@ -82,7 +82,7 @@ export class LazyNotificationsStorage extends NotificationsStorage {
 
 export type PostToolObserver = (context: ToolAfterHookContext) => void | Promise<void>;
 
-/** Runs before a tool call executes. The call waits for it to settle; it cannot replace the call or its result. */
+/** Runs before a tool call executes. The call waits for it to settle; throwing from it fails the call without running the tool. */
 export type PreToolGate = (context: ToolHookContext) => void | Promise<void>;
 
 export function createToolHooks(

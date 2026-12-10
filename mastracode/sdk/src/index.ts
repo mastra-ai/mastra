@@ -340,7 +340,9 @@ export interface MastraCodeConfig {
   /**
    * Runs before every tool call executes, including one resumed by an approval. The call waits
    * for it to settle, so an embedder can hold tools back while it changes something they depend on.
-   * It cannot replace the call or its result.
+   * It cannot replace the call's result; throwing from it fails the call without running the tool.
+   * It covers this agent's own tool calls: a subagent that is not forked runs its tools on an
+   * agent of its own, which this gate (like the `PreToolUse` hooks) does not see.
    */
   preToolGate?: PreToolGate;
   /**
