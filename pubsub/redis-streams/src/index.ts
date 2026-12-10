@@ -505,9 +505,15 @@ export interface RedisStreamsPubSubConfig {
    */
   reclaimIdleMs?: number;
   /**
-   * Maximum number of times a single event will be redelivered via nack
-   * before it is dropped (acked without republish). Defaults to 5. Set to
-   * `Infinity` to disable the cap (events redeliver forever on every nack).
+   * Maximum number of deliveries of a single event. A nack on the last one
+   * drops the event (acks it without republishing) instead of retrying.
+   * Defaults to 5. Set to `Infinity` to disable the cap (events redeliver
+   * forever on every nack).
+   *
+   * Every delivery counts, including a takeover by the reclaim loop after a
+   * consumer died without settling. The cap is only checked on a nack, so an
+   * event that kills every consumer it reaches is bounded only by a handler
+   * that checks `deliveryAttempt` itself, as the evented workflow engine does.
    *
    * `0` is treated as `Infinity` with a one-time warn for back-compat;
    * prefer `Infinity` to disable the cap explicitly.
@@ -1300,9 +1306,15 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         // that sorts after them. Walk pages with an exclusive start id until
         // the page comes back short or the claim batch is full.
         //
-        // Each entry's delivery count is kept for the redelivery's attempt
-        // number: a consumer that died mid-handler never nacked, so the
-        // payload still carries the attempt it was read with.
+        // Each claimed entry's delivery count goes with it to #deliverMessage,
+        // which adds it to the payload's attempt number (see there for why
+        // the count is split between the two). The count is Redis's own;
+        // `deliveries` only carries it from this XPENDING page to the XCLAIM
+        // results below and is rebuilt on every tick. It is read before the
+        // XCLAIM bumps it, so it is the number of deliveries before this one
+        // and costs no extra round trip. If a sibling claims an entry between
+        // the two calls, the XCLAIM's min-idle check leaves the entry out and
+        // its count is never used.
         const ids: string[] = [];
         const deliveries = new Map<string, number>();
         let start = '-';
@@ -1818,7 +1830,42 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
   }
 
-  /** `priorDeliveries` is how many times the group already delivered this entry, for a reclaimed one. */
+  /**
+   * Hands one stream entry to the subscription's handler.
+   *
+   * `priorDeliveries` is how many times the group already delivered this
+   * entry. The reclaim loop passes it for an entry it took over from another
+   * consumer; a first read passes nothing. It is added to the payload's
+   * `deliveryAttempt`, so the handler sees how many times this message has
+   * really been handed out.
+   *
+   * `deliveryAttempt` is one count kept in two places. Redis counts
+   * deliveries per stream entry, but a nack doesn't keep the entry: it
+   * republishes the message as a new entry carrying `deliveryAttempt + 1`,
+   * and the new entry's Redis counter starts over. So the payload carries the
+   * deliveries of every earlier entry of the message, the Redis counter
+   * carries the deliveries of this one, and their sum is the total. Without
+   * the Redis part, a consumer that dies mid-handler (it never nacks) leaves
+   * the next consumer the same attempt number, and a message that kills every
+   * consumer it reaches never runs out of attempts. For example:
+   *
+   *   A reads entry 1 (payload 1, no prior deliveries)  -> attempt 1, A dies
+   *   B takes entry 1 over (payload 1, 1 prior)         -> attempt 2, B nacks
+   *   the nack writes entry 2 with payload 3
+   *   C reads entry 2 (payload 3, no prior deliveries)  -> attempt 3
+   *
+   * Takeovers and nacks count toward the same limits on purpose (this
+   * transport's `maxDeliveryAttempts`, and the budget of any handler that
+   * checks `deliveryAttempt`): either way the message was handed out and
+   * didn't finish. Separate budgets would let a message that alternates
+   * between failing and crashing run longer, and the Redis counter can't tell
+   * a crash the message caused from a deploy killing the process anyway.
+   *
+   * Keeping the count in one place would change behaviour elsewhere: a nack
+   * that left the entry pending for the reclaim loop would make every retry
+   * wait for a reclaim tick, and a takeover that republished the message
+   * instead of claiming it would add a write and a read per takeover.
+   */
   async #deliverMessage(
     sub: Subscription,
     streamId: string,
@@ -1905,6 +1952,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // after a sibling's reclaim a late nack must neither add a second copy
       // nor ack the sibling's entry. If it fails, the original stays pending
       // so the reclaim loop (or another consumer) picks it up on a future tick.
+      // `attempt` already includes takeovers of this entry (see
+      // #deliverMessage), so the new entry's payload carries them even though
+      // its Redis delivery counter starts over.
       const next: Event = {
         ...event,
         deliveryAttempt: attempt + 1,
