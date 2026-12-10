@@ -1,5 +1,6 @@
 import { isSystemReminderMessage } from '../../memory/system-reminders';
 import type { MastraDBMessage, MastraMessagePart } from '../message-list';
+import { isUserAuthoredMessage } from '../signals';
 
 const USER_TEXT_LIMIT = 1_000;
 const ASSISTANT_TEXT_LIMIT = 2_000;
@@ -67,9 +68,14 @@ export function buildPromptSuggestionTranscript(
 ): PromptSuggestionTranscript | null {
   const turns: Turn[] = [];
   for (const message of messages) {
-    if (message.role !== 'user' && message.role !== 'assistant') continue;
     if (isSystemReminderMessage(message)) continue;
-    const speaker: Speaker = message.role === 'user' ? 'User' : 'Assistant';
+    // A live agent-controller session stores what the user typed as `user` signals.
+    const speaker: Speaker | undefined = isUserAuthoredMessage(message)
+      ? 'User'
+      : message.role === 'assistant'
+        ? 'Assistant'
+        : undefined;
+    if (!speaker) continue;
     let turn = turns.at(-1);
     if (!turn || turn.speaker !== speaker) {
       turn = { speaker, texts: [], tools: [], files: 0, pendingTool: false, lastMessageId: message.id };

@@ -74,6 +74,23 @@ describe('buildPromptSuggestionTranscript', () => {
     expect(transcript?.text).toBe('User: Plan my week\nAssistant: Done. Add the gym?');
   });
 
+  it('reads what the user typed in an agent-controller session, which stores it as a signal', () => {
+    const transcript = buildPromptSuggestionTranscript(
+      [
+        message('s1', 'signal', [text('Plan a weekend in Lisbon')], {
+          signal: { id: 's1', type: 'user', tagName: 'user' },
+        }),
+        message('s2', 'signal', [text('<task-state>2 open</task-state>')], {
+          signal: { id: 's2', type: 'state', tagName: 'task-state' },
+        }),
+        message('a1', 'assistant', [text('Two days or three?')]),
+      ],
+      12,
+    );
+
+    expect(transcript?.text).toBe('User: Plan a weekend in Lisbon\nAssistant: Two days or three?');
+  });
+
   it('returns null while the thread is not waiting on the user', () => {
     const user = message('u1', 'user', [text('Deploy it')]);
     // The user spoke last.
