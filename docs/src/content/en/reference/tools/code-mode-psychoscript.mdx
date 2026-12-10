@@ -251,7 +251,7 @@ Counts, durations and sizes must be integers: counts and durations at least 1, b
     name: 'memoryLimitMb',
     type: 'number',
     description:
-      "The most memory a program can use, in megabytes. Applies to the worker's JavaScript heap, and separately to its binary data such as `Uint8Array`.",
+      "The most memory a program can use, in megabytes. Applies to the worker's JavaScript heap, and separately to its binary data such as `Uint8Array`. Node.js ignores the heap limit of a worker when the process runs with `--max-old-space-size`, including through `NODE_OPTIONS`. The limit on binary data still applies.",
     isOptional: true,
     defaultValue: '128',
   },
