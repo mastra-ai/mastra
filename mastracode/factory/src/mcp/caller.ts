@@ -51,7 +51,7 @@ export function createWorkosMcpCallerResolver(userManagement: UserManagement): M
   };
 }
 
-type PlatformMemberDirectory = Pick<MastraAuthStudio, 'getCurrentMember' | 'pinnedOrganizationId'>;
+type PlatformMemberDirectory = Pick<MastraAuthStudio, 'canListMembers' | 'getCurrentMember' | 'pinnedOrganizationId'>;
 
 /**
  * Resolves MCP callers against the Platform org's member list, so they act
@@ -59,11 +59,12 @@ type PlatformMemberDirectory = Pick<MastraAuthStudio, 'getCurrentMember' | 'pinn
  * name the org but not the caller's role in it. The list is at most a minute
  * old, so a demotion or removal counts within a minute; throws when it can't
  * be fetched. It covers the org the deployment is pinned to, so a token for
- * any other org gets no access.
+ * any other org gets no access, and so does everyone when the deployment has
+ * no Platform credential to list members with.
  */
 export function createPlatformMcpCallerResolver(directory: PlatformMemberDirectory): McpCallerResolver {
   return async ({ userId, orgId }) => {
-    if (orgId !== directory.pinnedOrganizationId) return { userId, orgId, access: null };
+    if (orgId !== directory.pinnedOrganizationId || !directory.canListMembers) return { userId, orgId, access: null };
     const user = await directory.getCurrentMember(userId);
     if (!user) return null;
     return {

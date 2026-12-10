@@ -1030,6 +1030,11 @@ export class MastraFactory {
     const workosAuth = authProviders(auth).find((p): p is MastraAuthWorkos => p instanceof MastraAuthWorkos);
     const studioAuth = authProviders(auth).find((p): p is MastraAuthStudio => p instanceof MastraAuthStudio);
     const pinnedOrganizationId = studioAuth?.pinnedOrganizationId;
+    if (mcpEnabled && !workosAuth && pinnedOrganizationId && !studioAuth?.canListMembers) {
+      console.warn(
+        '[factory] MCP sign-ins get no access: looking up their role needs MASTRA_PLATFORM_ACCESS_TOKEN or MASTRA_PLATFORM_SECRET_KEY.',
+      );
+    }
     const routeAuth = createFactoryRouteAuth(auth, authOptions);
 
     // Explicit integrations win. Platform credentials fill only missing

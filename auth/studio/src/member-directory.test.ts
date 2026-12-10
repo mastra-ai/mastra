@@ -239,6 +239,27 @@ describe('MastraAuthStudio member lookup', () => {
     await expect(createAuth().getCurrentMember('user_alice')).rejects.toThrow();
   });
 
+  it('waits ten seconds after a failed fetch before asking the shared API again for an access lookup', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const auth = createAuth();
+    failMemberList = true;
+    await expect(auth.getCurrentMember('user_alice')).rejects.toThrow();
+    const requestsAfterFailure = memberListRequests.length;
+
+    failMemberList = false;
+    advanceClock(9_000);
+    await expect(auth.getCurrentMember('user_alice')).rejects.toThrow();
+    expect(memberListRequests).toHaveLength(requestsAfterFailure);
+
+    advanceClock(1_000);
+    expect(await auth.getCurrentMember('user_alice')).toEqual(expect.objectContaining({ id: 'user_alice' }));
+  });
+
+  it('says whether it has a credential to list members with', () => {
+    expect(createAuth(null).canListMembers).toBe(false);
+    expect(createAuth().canListMembers).toBe(true);
+  });
+
   it('uses the deployment platform token from the environment', async () => {
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', TOKEN);
     const auth = createAuth(null);

@@ -756,7 +756,10 @@ describe('Factory MCP server', () => {
     });
     vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'platform-key');
     const studio = new MastraAuthStudio({ sharedApiUrl: `${await serve(platform)}/v1`, organizationId: 'org-1' });
-    const { url, authServer } = await setup({ resolveCaller: createPlatformMcpCallerResolver(studio) });
+    const { url, authServer } = await setup({
+      resolveCaller: createPlatformMcpCallerResolver(studio),
+      organizationId: 'org-1',
+    });
     const token = (sub: string, orgId = 'org-1') => authServer.sign({ sub, org_id: orgId });
     const tools = async (bearerToken: string) => {
       const response = await claudeRequest(url, 'tools/list', {}, bearerToken);
@@ -774,7 +777,9 @@ describe('Factory MCP server', () => {
     expect((await tools(bob)).names).toContain('factory_update_work_item');
     // Not a member of the org, or signed in to another org: refused.
     expect((await tools(await token('mallory'))).status).toBe(401);
-    expect((await tools(await token('bob', 'org-2'))).status).toBe(403);
+    const otherOrg = await claudeRequest(url, 'tools/list', {}, await token('bob', 'org-2'));
+    expect(otherOrg.status).toBe(403);
+    expect(otherOrg.body).toEqual({ error: 'organization_forbidden' });
 
     // With the list cached, a demotion and a removal count within a minute.
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -790,6 +795,25 @@ describe('Factory MCP server', () => {
     const outage = await claudeRequest(url, 'tools/list', {}, bob);
     expect(outage.status).toBe(500);
     expect(outage.headers.get('WWW-Authenticate')).toBeNull();
+  });
+
+  it('on Platform auth without a Platform credential, OAuth callers get no access rather than an error', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', '');
+    vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', '');
+    const studio = new MastraAuthStudio({ sharedApiUrl: 'http://127.0.0.1:9/v1', organizationId: 'org-1' });
+    const { url, authServer } = await setup({
+      resolveCaller: createPlatformMcpCallerResolver(studio),
+      organizationId: 'org-1',
+    });
+
+    const response = await claudeRequest(
+      url,
+      'tools/list',
+      {},
+      await authServer.sign({ sub: 'alice', org_id: 'org-1' }),
+    );
+    expect(response.status).toBe(403);
+    expect(response.body).toEqual({ error: 'forbidden' });
   });
 
   it('the audit trail names who made a change from Claude', async () => {
