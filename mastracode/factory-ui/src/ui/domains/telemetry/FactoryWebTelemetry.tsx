@@ -6,7 +6,7 @@ import { useApiConfig } from '../../../api/config';
 import { useFactoryAuth } from '../../../hooks/useFactoryAuth';
 import { telemetryPage } from './telemetry-page';
 
-/** No persistence, anonymous tracking, input contents, or background heartbeat. */
+/** No persisted browser identifier, input contents, or background heartbeat. */
 export function FactoryWebTelemetry() {
   const { baseUrl } = useApiConfig();
   const { data: auth } = useFactoryAuth();
@@ -14,8 +14,8 @@ export function FactoryWebTelemetry() {
   const lastView = useRef<string | undefined>(undefined);
   const lastInteraction = useRef<{ userId: string; at: number } | undefined>(undefined);
   const page = telemetryPage(pathname);
-  const userId = auth?.user?.userId;
-  const enabled = auth?.authenticated && auth.telemetryEnabled === true;
+  const userId = auth?.authEnabled === false ? 'installation' : auth?.user?.userId;
+  const enabled = auth?.telemetryEnabled === true && (auth.authenticated || auth.authEnabled === false);
 
   useEffect(() => {
     if (!enabled || !userId || !page) return;

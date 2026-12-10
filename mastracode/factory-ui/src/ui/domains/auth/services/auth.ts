@@ -122,7 +122,17 @@ export function signUpWithPassword(
 export async function fetchAuthState(baseUrl: string): Promise<FactoryAuthState> {
   const res = await fetch(`${baseUrl}/auth/me`, { headers: { Accept: 'application/json' }, credentials: 'include' });
   if (res.status === 404) {
-    return { authEnabled: false, authenticated: false };
+    const data: unknown = await res.json().catch(() => undefined);
+    const telemetryEnabled =
+      typeof data === 'object' &&
+      data !== null &&
+      'authEnabled' in data &&
+      data.authEnabled === false &&
+      'authenticated' in data &&
+      data.authenticated === false &&
+      'telemetryEnabled' in data &&
+      data.telemetryEnabled === true;
+    return { authEnabled: false, authenticated: false, ...(telemetryEnabled ? { telemetryEnabled } : {}) };
   }
   if (res.status === 401 || res.status === 403) {
     return { authEnabled: true, authenticated: false };

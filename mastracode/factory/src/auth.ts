@@ -23,7 +23,7 @@ import {
   isPlatformAuthSupportedHost,
 } from './platform-auth-host.js';
 import type { RouteAuth } from './routes/route.js';
-import { isFactoryTelemetryEnabled } from './telemetry.js';
+import { isFactoryTelemetryOptedIn } from './telemetry.js';
 import { timedAboveThreshold } from './timing.js';
 
 const ORGANIZATION_ID_HEADER = 'X-Mastra-Organization-Id';
@@ -903,7 +903,7 @@ async function handleAuthMe(
   if (!access) return c.json({ error: 'forbidden' }, 403);
   return c.json({
     authenticated: true,
-    telemetryEnabled: isFactoryTelemetryEnabled(provider.name),
+    telemetryEnabled: isFactoryTelemetryOptedIn(),
     user: {
       userId: getFactoryAuthUserId(user),
       email: user.email,
@@ -1225,7 +1225,8 @@ export function buildAuthDisabledRoutes(): ApiRoute[] {
     registerApiRoute('/auth/me', {
       method: 'GET',
       requiresAuth: false,
-      handler: c => c.json({ authEnabled: false, authenticated: false }, 404),
+      handler: c =>
+        c.json({ authEnabled: false, authenticated: false, telemetryEnabled: isFactoryTelemetryOptedIn() }, 404),
     }),
   ];
 }

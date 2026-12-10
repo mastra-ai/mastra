@@ -2671,7 +2671,13 @@ export class MastraFactory {
                 tools: factoryToolDeps,
               })
             : []),
-          ...new TelemetryRoutes({ auth: routeAuth, providerName: auth?.name, publicOrigin, allowedOrigins }).routes(),
+          ...new TelemetryRoutes({
+            auth: routeAuth,
+            providerName: auth?.name,
+            publicOrigin,
+            allowedOrigins,
+            onAnonymousActivity: telemetry.anonymousWebActivity.bind(telemetry),
+          }).routes(),
           // Custom `/web/*` routes (fs / config / integrations / factory / audit).
           ...assembleFactoryApiRoutes({
             onSessionStarted,

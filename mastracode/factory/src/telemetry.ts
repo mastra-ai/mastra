@@ -10,10 +10,6 @@ export function isFactoryTelemetryOptedIn(): boolean {
   return !['1', 'true', 'yes'].includes(env('MASTRA_TELEMETRY_DISABLED')?.toLowerCase() ?? '');
 }
 
-export function isFactoryTelemetryEnabled(providerName: string | undefined): boolean {
-  return providerName === 'mastra-studio' && isFactoryTelemetryOptedIn();
-}
-
 function env(name: string): string | undefined {
   return process.env[name]?.trim() || undefined;
 }
@@ -46,7 +42,7 @@ export type FactorySessionOrigin = 'web' | 'slack' | 'github' | 'cron' | 'api';
 
 /** Identity is resolved by the server. This never aliases existing CLI or platform profiles. */
 export function captureFactoryWebActivity(activity: FactoryWebActivity, actor: VerifiedPlatformActor): void {
-  if (!isFactoryTelemetryEnabled('mastra-studio')) return;
+  if (!isFactoryTelemetryOptedIn()) return;
   try {
     capture('factory_web_activity', `factory:platform:${actor.userId}`, {
       ...commonProperties(actor.orgId),

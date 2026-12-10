@@ -64,6 +64,18 @@ afterEach(() => {
 });
 
 describe('Factory usage capture', () => {
+  it.each([
+    { status: 200, body: { ...enabledAuth, provider: 'custom' }, count: 1 },
+    { status: 404, body: { authEnabled: false, authenticated: false, telemetryEnabled: true }, count: 1 },
+    { status: 404, body: { telemetryEnabled: true }, count: 0 },
+  ])('samples only authenticated or explicitly enabled anonymous activity (%j)', async ({ status, body, count }) => {
+    server.use(http.get(`${TEST_BASE_URL}/auth/me`, () => HttpResponse.json(body, { status })));
+    renderTelemetry();
+    if (count) await waitFor(() => expect(captured).toEqual([{ activity: 'page_view', page: 'work' }]));
+    await settle();
+    expect(captured).toHaveLength(count);
+  });
+
   it('records one visible view under StrictMode without IDs, URLs, queries, or profile data', async () => {
     renderTelemetry();
     await waitFor(() => expect(captured).toEqual([{ activity: 'page_view', page: 'work' }]));

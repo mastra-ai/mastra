@@ -1147,6 +1147,7 @@ describe('MastraFactory.prepare', () => {
       'custom-providers',
       'sandbox-envs',
       'queue-health',
+      'telemetry',
       'integrations',
       'projects',
       'source-control',
@@ -3150,7 +3151,7 @@ describe('MastraFactory.prepare', () => {
     expect(authRoutes.map(r => [r.method, r.path])).toEqual([['GET', '/auth/me']]);
     const json = vi.fn((payload: unknown, status: number) => ({ payload, status }));
     authRoutes[0]!.handler({ json } as never);
-    expect(json).toHaveBeenCalledWith({ authEnabled: false, authenticated: false }, 404);
+    expect(json).toHaveBeenCalledWith({ authEnabled: false, authenticated: false, telemetryEnabled: true }, 404);
   });
 
   it('installs the auth gate, profile recorder, session access guard and tenant credential primer when auth is configured', async () => {

@@ -3,8 +3,11 @@ import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 
+import { getFactoryAuthUser } from '../auth.js';
+import { PLATFORM_AUTH_PROVIDER } from '../platform-auth-host.js';
 import { FACTORY_WEB_PAGES } from '../telemetry-types.js';
-import { captureFactoryWebActivity, isFactoryTelemetryEnabled } from '../telemetry.js';
+import { captureFactoryWebActivity, isFactoryTelemetryOptedIn } from '../telemetry.js';
+import type { FactoryTelemetry } from '../telemetry.js';
 import { Route } from './route.js';
 import type { RouteDependencies } from './route.js';
 
@@ -23,6 +26,7 @@ function localContext(context: unknown): Context {
 
 interface TelemetryRoutesDeps extends RouteDependencies {
   providerName?: string;
+  onAnonymousActivity: FactoryTelemetry['anonymousWebActivity'];
   publicOrigin: string;
   allowedOrigins: string[];
 }
@@ -39,22 +43,22 @@ export class TelemetryRoutes extends Route<TelemetryRoutesDeps> {
         middleware: (context, next) => limitBody(localContext(context), next),
         handler: async context => {
           const c = localContext(context);
-          if (!this.deps.auth.enabled()) return c.body(null, 401);
-          await this.deps.auth.ensureUser(c);
-          const actor = this.deps.auth.tenant(c);
-          if (!actor?.userId) return c.body(null, 401);
+          const authEnabled = this.deps.auth.enabled();
+          if (authEnabled) await this.deps.auth.ensureUser(c);
+          const actor = authEnabled ? this.deps.auth.tenant(c) : undefined;
+          if (authEnabled && !actor?.userId) return c.body(null, 401);
           const origin = c.req.header('Origin');
-          if (origin && !origins.has(origin)) return c.body(null, 403);
+          if (origin ? !origins.has(origin) : !authEnabled) return c.body(null, 403);
           if (c.req.header('Content-Type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
             return c.body(null, 415);
           }
           const parsed = activitySchema.safeParse(await c.req.json().catch(() => undefined));
           if (!parsed.success) return c.body(null, 400);
-          if (!isFactoryTelemetryEnabled(this.deps.providerName)) return c.body(null, 204);
+          if (!isFactoryTelemetryOptedIn()) return c.body(null, 204);
 
           // Bound capture rate and memory per process; this is not a distributed
           // quota or a promise of exactly-once delivery.
-          const key = JSON.stringify([actor.orgId, actor.userId]);
+          const key = actor ? JSON.stringify([actor.orgId, actor.userId]) : 'installation';
           const now = Date.now();
           const previous = this.budgets.get(key);
           if (previous && previous.until > now) {
@@ -69,7 +73,15 @@ export class TelemetryRoutes extends Route<TelemetryRoutesDeps> {
             }
             this.budgets.set(key, { until: now + 60_000, count: 1 });
           }
-          captureFactoryWebActivity(parsed.data, actor);
+          if (
+            actor &&
+            this.deps.providerName === PLATFORM_AUTH_PROVIDER &&
+            getFactoryAuthUser(c)?.apiKeyPermissions === undefined
+          ) {
+            captureFactoryWebActivity(parsed.data, actor);
+          } else {
+            this.deps.onAnonymousActivity(parsed.data);
+          }
           return c.body(null, 204);
         },
       }),

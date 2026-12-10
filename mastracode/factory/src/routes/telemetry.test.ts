@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildAuthRoutes } from '../auth.js';
 import type { FactoryAuthUser } from '../auth.js';
+import { FactoryTelemetry } from '../telemetry.js';
 import { TelemetryRoutes } from './telemetry.js';
 import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
 import type { TestAuthUser } from './test-utils.js';
@@ -25,8 +26,13 @@ function buildApp(options: { user?: TestAuthUser; enabled?: boolean; providerNam
     if (options.user) c.set('factoryAuthUser', options.user);
     await next();
   });
+  const telemetry = new FactoryTelemetry({
+    getInstallId: async () => 'test-install',
+    claimPullRequestLifecycleTelemetry: async () => false,
+  });
   const routes = new TelemetryRoutes({
     auth: fakeRouteAuth({ enabled: options.enabled }),
+    onAnonymousActivity: telemetry.anonymousWebActivity.bind(telemetry),
     providerName: options.providerName ?? 'mastra-studio',
     publicOrigin: 'http://localhost:4111',
     allowedOrigins: ['http://localhost:5173'],
@@ -109,9 +115,24 @@ describe('Factory web activity', () => {
     ]);
   });
 
-  it.each([{}, { user, enabled: false }])('rejects unauthenticated or no-auth usage (%j)', async options => {
+  it('rejects unauthenticated usage on an auth-enabled Factory', async () => {
+    const options = {};
     expect((await buildApp(options).request('/web/telemetry/activity', request())).status).toBe(401);
     expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('requires an allowed Origin on auth-disabled installs and captures anonymously', async () => {
+    const app = buildApp({ enabled: false });
+    expect((await app.request('/web/telemetry/activity', request())).status).toBe(403);
+    expect(
+      (await app.request('/web/telemetry/activity', request(body, { Origin: 'https://elsewhere.invalid' }))).status,
+    ).toBe(403);
+    expect(capture).not.toHaveBeenCalled();
+    expect(
+      (await app.request('/web/telemetry/activity', request(body, { Origin: 'http://localhost:4111' }))).status,
+    ).toBe(204);
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+    expect(capture.mock.calls[0]?.[0].distinctId).toBe('factory:system:install:test-install');
   });
 
   it.each(['1', 'true', ' YES '])('honors the telemetry opt-out (%s)', async value => {
@@ -122,7 +143,10 @@ describe('Factory web activity', () => {
 
   it('does not merge custom-provider accounts with platform accounts', async () => {
     await buildApp({ user, providerName: 'workos' }).request('/web/telemetry/activity', request());
-    expect(capture).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce());
+    expect(capture.mock.calls[0]?.[0]).toMatchObject({ distinctId: 'factory:system:install:test-install' });
+    expect(capture.mock.calls[0]?.[0].properties?.platform_user_id).toBeUndefined();
+    expect(capture.mock.calls[0]?.[0].properties?.platform_org_id).not.toBe(user.organizationId);
   });
 
   it.each([
@@ -197,8 +221,8 @@ describe('authenticated telemetry capability', () => {
     });
   });
 
-  it('does not enable capture for custom providers or signed-out visitors', async () => {
-    expect(await (await authApp('workos').request('/auth/me')).json()).toMatchObject({ telemetryEnabled: false });
+  it('advertises capture to authenticated custom providers but not signed-out visitors', async () => {
+    expect(await (await authApp('workos').request('/auth/me')).json()).toMatchObject({ telemetryEnabled: true });
     expect(await (await authApp('mastra-studio', false).request('/auth/me')).json()).toEqual({
       authenticated: false,
       user: null,

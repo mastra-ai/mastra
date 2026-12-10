@@ -327,7 +327,7 @@ describe('mountFactoryAuth with an explicit custom provider', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       authenticated: true,
-      telemetryEnabled: false,
+      telemetryEnabled: true,
       user: { userId: 'user_fake', email: 'fake@example.com', organizationId: 'org_fake', access: 'write' },
       provider: 'fake',
     });
@@ -470,6 +470,6 @@ describe('buildAuthDisabledRoutes', () => {
 
     expect(res.status).toBe(404);
     expect(res.headers.get('content-type')).toContain('application/json');
-    expect(await res.json()).toEqual({ authEnabled: false, authenticated: false });
+    expect(await res.json()).toEqual({ authEnabled: false, authenticated: false, telemetryEnabled: true });
   });
 });
