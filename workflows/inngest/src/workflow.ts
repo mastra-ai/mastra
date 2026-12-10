@@ -760,7 +760,11 @@ export class InngestWorkflow<
                     durableAgentInput.state?.scopeGrant,
                   ),
                 },
-                { agentVersionId: durableAgentInput.agentVersionId, logger: this.logger },
+                {
+                  agentVersionId: durableAgentInput.agentVersionId,
+                  logger: this.logger,
+                  options: durableAgentInput.options,
+                },
                 error,
                 getRunRegistryEntry(durableAgentInput.runId, mastra)?.completedStepsUsage,
               );

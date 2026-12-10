@@ -1,9 +1,11 @@
 import type { IMastraLogger } from '../../../logger';
+import type { LoopConfig } from '../../../loop/types';
 import type { Mastra } from '../../../mastra';
 import type { RequestContext } from '../../../request-context';
 import type { Agent } from '../../agent';
 import { restoreRequestContext } from '../../request-context-snapshot';
 import {
+  attempt,
   fireRunHooks,
   runHookError,
   runHookEventId,
@@ -22,17 +24,77 @@ import type {
   RunStepFinishEvent,
 } from '../../run-hooks';
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
-import type { DurableToolCallOutput } from '../types';
+import type { DurableToolCallOutput, RunRegistryEntry } from '../types';
 import type { StepRecord } from '../workflows/shared/iteration-state';
 import type { AccumulatedUsage } from '../workflows/shared/schemas';
 import { resolveRunAgent } from './resolve-runtime';
+import { restoreRunDefaults, RUN_DEFAULT_SLOTS, runSources } from './run-defaults';
+import type { ReportCallback, RunOptions } from './run-defaults';
 
 /**
- * Where the Agent whose run hooks fire comes from: `agent` when the caller has it, otherwise the agent in the
- * run registry, or the one Mastra loads by the event's `agentId` and `agentVersionId`. `logger` reports hooks
- * that fail.
+ * Where the Agent whose run hooks and `defaultOptions` report callbacks fire comes from: `agent` when the
+ * caller has it, otherwise the agent in the run registry, or the one Mastra loads by the event's `agentId`
+ * and `agentVersionId`. `options` are the run's serialized options, which say which report callbacks the run
+ * took from `defaultOptions`; read from the run registry when absent. `logger` reports hooks and callbacks
+ * that fail. `stepContext` is the request context of the step that fires them, which names the segment it
+ * runs in, so callbacks resolved for another segment's caller are resolved again. `entry` is the run's registry
+ * entry, when the caller read it before the registry dropped it.
  */
-type AgentLookup = { agent?: Agent<any, any, any, any>; agentVersionId?: string; logger?: IMastraLogger };
+type AgentLookup = {
+  agent?: Agent<any, any, any, any>;
+  agentVersionId?: string;
+  logger?: IMastraLogger;
+  options?: RunOptions;
+  stepContext?: RequestContext;
+  entry?: RunRegistryEntry;
+};
+
+type ReportEvent<K extends ReportCallback> = Omit<Parameters<NonNullable<LoopConfig<any>[K]>>[0], 'eventId'>;
+
+/** Builds a report callback's event, only when there is a callback to fire. */
+export type ReportEventBuilder<K extends ReportCallback> = () => ReportEvent<K> | Promise<ReportEvent<K>>;
+
+/**
+ * Fires report callback `name` of the Agent's `defaultOptions` when the run took it from there, from the
+ * process running the step, with the run hooks' event id. One the call passed is fired by the caller's
+ * stream instead. Never throws: a failing callback doesn't fail the run, and one that hasn't settled
+ * within 30 seconds stops holding it up.
+ */
+async function fireDefaultReportCallback<K extends ReportCallback>(
+  name: K,
+  { eventId, mastra, runId, agentId, requestContext }: RunHookEvent,
+  { agentVersionId, logger, options, stepContext, entry = getRunRegistryEntry(runId, mastra) }: AgentLookup,
+  report: ReportEventBuilder<K> | undefined,
+): Promise<void> {
+  if (!report) return;
+  options ??= { optionSources: entry?.optionSources };
+  if (runSources(options)?.[name] !== 'defaults') return;
+  try {
+    const defaults = await restoreRunDefaults({
+      mastra,
+      runId,
+      agentId,
+      agentVersionId,
+      options,
+      requestContext: () => requestContext,
+      stepContext,
+      logger,
+      entry,
+    });
+    const callback = defaults[RUN_DEFAULT_SLOTS[name]] as
+      | ((event: ReportEvent<K> & { eventId: string }) => unknown)
+      | undefined;
+    if (callback) {
+      const event = { ...(await report()), eventId };
+      await attempt(() => callback(event));
+    }
+  } catch (error) {
+    logger?.error?.(`[DurableAgent:${agentId}] Run ${runId}: the defaultOptions ${name} callback failed`, {
+      eventId,
+      error,
+    });
+  }
+}
 
 async function loadRunHookLevels(
   { mastra, runId, agentId, requestContext }: RunHookEvent,
@@ -79,8 +141,9 @@ export async function fireDurableRunHooks<K extends RunHookName>(
 }
 
 /**
- * Reports the last of `steps`, the step the run just finished. A failed step is reported by onError.
- * The event id counts the run's steps, so every engine names a step the same way.
+ * Reports the last of `steps`, the step the run just finished, to the run hooks and then to the
+ * defaults' `onStepFinish`. A failed step is reported by onError. The event id counts the run's steps,
+ * so every engine names a step the same way.
  */
 export async function fireDurableStepFinishHooks(
   event: Omit<RunHookEvent, 'eventId'>,
@@ -90,19 +153,23 @@ export async function fireDurableStepFinishHooks(
     steps,
     accumulatedUsage,
     servedBy,
+    report,
   }: {
     finishReason: string;
     steps: readonly StepRecord[];
     accumulatedUsage: AccumulatedUsage | undefined;
     servedBy: RunStepFinishEvent['model'];
+    /** The defaults' `onStepFinish` event. */
+    report?: ReportEventBuilder<'onStepFinish'>;
   },
 ): Promise<void> {
   if (finishReason === 'error') return;
   const step = steps.at(-1);
+  const eventId = runHookEventId(event.runId, 'step', steps.length);
   await fireDurableRunHooks(
     'onStepFinish',
     {
-      eventId: runHookEventId(event.runId, 'step', steps.length),
+      eventId,
       ...event,
       finishReason,
       text: step?.tripwire || finishReason === 'retry' ? '' : (step?.text ?? ''),
@@ -114,11 +181,12 @@ export async function fireDurableStepFinishHooks(
     },
     lookup,
   );
+  await fireDefaultReportCallback('onStepFinish', { eventId, ...event }, lookup, report);
 }
 
 /**
- * Reports a run that ended. A failed run is reported by onError, where it failed; an aborted one
- * by onAbort.
+ * Reports a run that ended, to the run hooks and then to the defaults' `onFinish`. A failed run is
+ * reported by onError, where it failed; an aborted one by onAbort.
  */
 export async function fireDurableFinishHooks(
   event: Omit<RunHookEvent, 'eventId'>,
@@ -127,21 +195,27 @@ export async function fireDurableFinishHooks(
     finishReason,
     text,
     accumulatedUsage,
-  }: { finishReason: string; text: string; accumulatedUsage: AccumulatedUsage | undefined },
+    report,
+    reportAbort,
+  }: {
+    finishReason: string;
+    text: string;
+    accumulatedUsage: AccumulatedUsage | undefined;
+    /** The defaults' `onFinish` event. */
+    report?: ReportEventBuilder<'onFinish'>;
+    /** The defaults' `onAbort` event, for an aborted run. */
+    reportAbort?: ReportEventBuilder<'onAbort'>;
+  },
 ): Promise<void> {
   if (finishReason === 'error') return;
-  if (finishReason === 'abort') return fireDurableAbortHooks(event, lookup);
+  if (finishReason === 'abort') return fireDurableAbortHooks(event, lookup, reportAbort);
+  const eventId = runHookEventId(event.runId, 'finish');
   await fireDurableRunHooks(
     'onFinish',
-    {
-      eventId: runHookEventId(event.runId, 'finish'),
-      ...event,
-      finishReason,
-      text,
-      totalUsage: runHookUsage(accumulatedUsage),
-    },
+    { eventId, ...event, finishReason, text, totalUsage: runHookUsage(accumulatedUsage) },
     lookup,
   );
+  await fireDefaultReportCallback('onFinish', { eventId, ...event }, lookup, report);
 }
 
 /**
@@ -157,12 +231,24 @@ export function recordCompletedStepsUsage(
   if (entry) entry.completedStepsUsage = runHookUsage(accumulatedUsage);
 }
 
-/** Reports a run that was aborted. Every process that reports the abort sends the same event id. */
-export async function fireDurableAbortHooks(event: Omit<RunHookEvent, 'eventId'>, lookup: AgentLookup): Promise<void> {
-  await fireDurableRunHooks('onAbort', { eventId: runHookEventId(event.runId, 'abort'), ...event }, lookup);
+/**
+ * Reports a run that was aborted, to the run hooks and then to the defaults' `onAbort`. Every process
+ * that reports the abort sends the same event id.
+ */
+export async function fireDurableAbortHooks(
+  event: Omit<RunHookEvent, 'eventId'>,
+  lookup: AgentLookup,
+  report: ReportEventBuilder<'onAbort'> = () => ({ steps: [], text: '' }),
+): Promise<void> {
+  const eventId = runHookEventId(event.runId, 'abort');
+  await fireDurableRunHooks('onAbort', { eventId, ...event }, lookup);
+  await fireDefaultReportCallback('onAbort', { eventId, ...event }, lookup, report);
 }
 
-/** Reports a run that failed. Every process that reports the failure sends the same event id. */
+/**
+ * Reports a run that failed, to the run hooks and then to the defaults' `onError`. Every process that
+ * reports the failure sends the same event id.
+ */
 export async function fireDurableErrorHooks(
   event: Omit<RunHookEvent, 'eventId'>,
   lookup: AgentLookup,
@@ -170,10 +256,11 @@ export async function fireDurableErrorHooks(
   totalUsage?: AccumulatedUsage | RunHookUsage,
   failedStepUsage?: RunHookUsage,
 ): Promise<void> {
+  const eventId = runHookEventId(event.runId, 'error');
   await fireDurableRunHooks(
     'onError',
     {
-      eventId: runHookEventId(event.runId, 'error'),
+      eventId,
       ...event,
       error: runHookError(error),
       ...(failedStepUsage && Object.keys(failedStepUsage).length ? { usage: failedStepUsage } : {}),
@@ -181,6 +268,14 @@ export async function fireDurableErrorHooks(
     },
     lookup,
   );
+  await fireDefaultReportCallback('onError', { eventId, ...event }, lookup, () => ({ error: reportedError(error) }));
+}
+
+/** A failure as `onError` receives it: an Error, or the string the run failed with. */
+function reportedError(error: unknown): Error | string {
+  if (error instanceof Error || typeof error === 'string') return error;
+  const message = (error as { message?: unknown } | undefined)?.message;
+  return Object.assign(new Error(typeof message === 'string' ? message : String(error)), error);
 }
 
 /**

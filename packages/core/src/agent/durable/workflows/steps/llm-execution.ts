@@ -740,7 +740,12 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               scopeGrant,
             ),
           },
-          { agentVersionId: typedInput.agentVersionId, logger },
+          {
+            agentVersionId: typedInput.agentVersionId,
+            logger,
+            options: typedInput.options,
+            stepContext: params.requestContext,
+          },
           reportedError,
           // A failed attempt that reported no usage adds nothing; it must not leave earlier totals unknown.
           Object.keys(failedUsage).length

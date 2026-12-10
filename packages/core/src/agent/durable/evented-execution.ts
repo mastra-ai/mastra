@@ -459,7 +459,7 @@ export async function settleEventedDurableExecution(mastra: Mastra, event: Event
           resourceId: claim.resourceId ?? input?.state?.resourceId,
           requestContext: context,
         },
-        { agentVersionId: input?.agentVersionId, logger: mastra.getLogger?.() },
+        { agentVersionId: input?.agentVersionId, logger: mastra.getLogger?.(), options: input?.options },
         error,
         getRunRegistryEntry(event.runId, mastra)?.completedStepsUsage,
       );
