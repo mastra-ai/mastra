@@ -263,8 +263,6 @@ describe('installed board catalog', () => {
       name: 'Release Preview',
       title: 'Release Preview',
       initialPhase: 'queued',
-      // No phase reviews or builds, so the board has no pull request loop: only its terminal phase finishes cards.
-      flow: { completed: 'shipped', canceled: 'shipped' },
       phases: [
         {
           id: 'queued',
@@ -293,31 +291,26 @@ describe('installed board catalog', () => {
     });
   });
 
-  it("names the phase playing each part of each board's pull request loop", async () => {
+  it('sends no loop parts, only the phases a client reads them from', async () => {
     const app = buildApp(orgUser, undefined, undefined, createBoardRegistry());
     const body = await (await app.request(`/web/factory/projects/${PROJECT_ID}/boards`)).json();
     expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(body)).toEqual(body);
-    // Factory's Work has no Triage, so its flow names none.
-    expect(body.boards[0].flow).not.toHaveProperty('triage');
-    expect(body.boards[0]).toMatchObject({
-      id: 'work',
-      flow: { build: 'execute', pullRequestReview: 'pr-review', completed: 'done', canceled: 'canceled' },
+    const work = body.boards[0];
+    expect(work.id).toBe('work');
+    expect(work).not.toHaveProperty('flow');
+    expect(work).not.toHaveProperty('default');
+    // Work's review runs in the review context and has an outcome that keeps the card there: that
+    // is what makes it the board's pull request review.
+    expect(work.phases.find((phase: { id: string }) => phase.id === 'pr-review')).toMatchObject({
+      kind: 'working',
+      context: 'review',
+      outcomes: expect.arrayContaining([expect.objectContaining({ to: 'pr-review' })]),
     });
-    // A project's Work that kept Triage names it.
-    const older = await (await buildApp(orgUser).request(`/web/factory/projects/${PROJECT_ID}/boards`)).json();
-    expect(older.boards[0]).toMatchObject({
-      id: 'work',
-      flow: {
-        triage: 'triage',
-        build: 'execute',
-        pullRequestReview: 'pr-review',
-        completed: 'done',
-        canceled: 'canceled',
-      },
+    expect(work.phases.find((phase: { id: string }) => phase.id === 'execute')).toMatchObject({
+      kind: 'working',
+      context: 'work',
+      nextPhases: expect.arrayContaining(['pr-review']),
     });
-    // Which board is the default is DEFAULT_BOARD_ID, and the build context is the build phase's own.
-    expect(body.boards[0]).not.toHaveProperty('default');
-    expect(body.boards[0].flow).not.toHaveProperty('buildContext');
   });
 
   it('sends the conditions a phase starts and approves its exit tool under', async () => {

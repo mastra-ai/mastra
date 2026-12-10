@@ -161,7 +161,8 @@ export interface UpsertKnowledgeSequenceItemInput {
    * The `[[ref]]`s in `body` as core resolved them, rows as {@link KnowledgePageBodyLink} (one per ref
    * key, refs at most `MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH` long). Not the item's own `links`. Written in
    * the item's transaction when the upsert creates or updates the item; an unchanged, ignored or refused
-   * item writes none. Left out, the item's rows stay as they are; `[]` clears them.
+   * item writes none. Left out, the item's rows stay as they are; `[]` clears them. Rewriting a stored
+   * item's rows bumps its link revision, as {@link KnowledgeSequencesStorage.replaceItemLinks} does.
    */
   bodyLinks?: KnowledgePageBodyLink[];
   /** A JSON object of at most {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes. */
@@ -582,15 +583,25 @@ export abstract class KnowledgeSequencesStorage {
   /**
    * Replaces the body-link rows of one item (an empty list clears them), as core re-resolves them
    * after pages are created, moved, renamed or deleted. Rows are keyed by (`sequenceId`, `itemId`,
-   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing.
-   * When `expectedVersion` is supplied, a missing or changed item leaves its links untouched.
+   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing,
+   * but bumps the item's link revision ({@link getItemLinkRevisions}). When `expectedVersion` is
+   * supplied, a missing or changed item leaves its links untouched; when `expectedLinkRevision` is,
+   * so does a link revision that moved on. Returns whether it wrote.
    */
   abstract replaceItemLinks(input: {
     sequenceId: string;
     itemId: string;
     expectedVersion?: number;
+    expectedLinkRevision?: number;
     bodyLinks: KnowledgePageBodyLink[];
-  }): Promise<void>;
+  }): Promise<boolean>;
+  /**
+   * The link revision of each stored item in `itemIds` (missing ones are left out): a counter that
+   * every rewrite of a stored item's body-link rows bumps. Core reads it before it re-resolves an
+   * item's links and passes it back as `expectedLinkRevision`, so a re-resolution that read the store
+   * before a newer one wrote can't overwrite it.
+   */
+  abstract getItemLinkRevisions(input: { sequenceId: string; itemIds: string[] }): Promise<Map<string, number>>;
   /**
    * Items (distinct, unfiltered: core-internal) with a body link whose `ref` is in `refs`
    * (resolved or not), starts with a ref followed by `@`, resolved to a page in `toPageIds`, or that has any

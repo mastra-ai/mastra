@@ -210,6 +210,28 @@ type NormalizedObservationalMemoryConfig = MemoryObservationalMemoryOptions & {
   retrieval?: boolean | { vector?: boolean; scope?: 'thread' | 'resource'; instructions?: string };
 };
 
+type MessageMutationOperation<T> = (
+  validatedMessages: MastraDBMessage[],
+  existingMessagesById: Map<string, MastraDBMessage>,
+) => Promise<T>;
+
+/**
+ * How a mutation's attempt outside the branch tree ended: it ran; a thread turned out to be in a branch tree
+ * (nothing was written, and the stored rows it read come back); or the batch does not fit that path.
+ */
+type OutsideBranchTreeAttempt<T> =
+  | { kind: 'applied'; result: T }
+  | { kind: 'found-branch-tree'; existingMessages: MastraDBMessage[] }
+  | { kind: 'not-eligible' };
+
+const NOT_ELIGIBLE = { kind: 'not-eligible' } as const;
+
+/** A thread a batch writes to, with the resource its messages claim for it. */
+type ClaimedOwner = { id: string; resourceId: string };
+
+/** What chooses a mutation's locks: the stored rows, the threads it touches, and whether any is in a branch tree. */
+type LockScope = { existingMessages: MastraDBMessage[]; ownerThreadIds: string[]; touchesBranchTree: boolean };
+
 /*
  * Compatibility note: the working-memory and system-reminder helpers below are
  * intentionally copied from @mastra/core instead of imported from
@@ -898,6 +920,7 @@ export class Memory extends MastraMemory {
       hideSignals,
       filter,
       includeTotal,
+      include: callerInclude,
     } = args;
     const config = this.getMergedThreadConfig(threadConfig || {});
     const semanticRecallEnabled = Boolean(config.semanticRecall);
@@ -1184,6 +1207,12 @@ export class Memory extends MastraMemory {
         );
       }
 
+      if (callerInclude?.length) {
+        const known = new Set(rawMessages.map(message => message.id));
+        const included = await this.readCallerIncludedMessages(memoryStore, threadId, resourceId, callerInclude);
+        rawMessages = [...rawMessages, ...included.filter(message => !known.has(message.id))];
+      }
+
       const list = new MessageList({ threadId, resourceId }).add(rawMessages, 'memory');
 
       // Always return mastra-db format (V2)
@@ -1316,52 +1345,42 @@ export class Memory extends MastraMemory {
   private async withValidatedMessageMutation<T>(
     memoryStore: MemoryStorage,
     messages: MastraDBMessage[],
-    operation: (validatedMessages: MastraDBMessage[], existingMessagesById: Map<string, MastraDBMessage>) => Promise<T>,
+    operation: MessageMutationOperation<T>,
     generatedMessageIds: readonly string[] = [],
     threadToCreate?: StorageThreadType,
     requireThreadCreation = false,
   ): Promise<T> {
-    const existingMessages = await memoryStore.listMessagesById({ messageIds: messages.map(message => message.id) });
-    const initialExistingById = new Map(existingMessages.messages.map(message => [message.id, message]));
-    const ownerThreadIds = [
-      ...new Set(
-        [
-          ...messages.map(message => message.threadId),
-          ...existingMessages.messages.map(message => message.threadId),
-          threadToCreate?.id,
-        ].filter((threadId): threadId is string => Boolean(threadId)),
-      ),
-    ];
-    // Only the threads the messages belong to, and their direct branches, decide whether a
-    // mutation touches the branch tree; the rest of the resource is never read.
-    const loadOwnerThreads = async () => {
-      const byId = new Map<string, StorageThreadType>();
-      for (const threadId of ownerThreadIds) {
-        const thread = await memoryStore.getThreadById({ threadId });
-        if (thread) byId.set(thread.id, thread);
-      }
-      return byId;
-    };
-    const ownerHasBranchTree = async (owners: Map<string, StorageThreadType>) => {
-      for (const owner of owners.values()) {
-        if (parseThreadBranchMetadata(owner) || (await hasChildThread(memoryStore, owner))) return true;
-      }
-      return false;
-    };
-    const initialOwners = await loadOwnerThreads();
-    const keys = [
-      ...((await ownerHasBranchTree(initialOwners))
-        ? await this.getBranchMutationThreadLockKeys(memoryStore, ownerThreadIds)
-        : []),
-      ...(threadToCreate ? [`thread:${threadToCreate.id}`] : []),
-      ...messages.flatMap(message => [
-        `message:${message.id}`,
-        ...(message.threadId ? [`thread:${message.threadId}`] : []),
-      ]),
-    ];
+    // Everything the attempt outside the branch tree does not apply takes the general path below: batches
+    // in a branch tree, batches that do not fit that attempt, and thread creation, done under the locks.
+    let foundBranchTree: { existingMessages: MastraDBMessage[] } | undefined;
+    if (!threadToCreate) {
+      const attempt = await this.mutateThreadsOutsideBranchTree(memoryStore, messages, operation, generatedMessageIds);
+      if (attempt.kind === 'applied') return attempt.result;
+      if (attempt.kind === 'found-branch-tree') foundBranchTree = attempt;
+    }
+
+    let lockScope: LockScope;
+    if (foundBranchTree) {
+      // The attempt read the stored rows under its locks and saw the branch tree, so nothing is read again here.
+      const { existingMessages } = foundBranchTree;
+      const ownerThreadIds = this.ownerThreadIds(messages, existingMessages, threadToCreate);
+      lockScope = { existingMessages, ownerThreadIds, touchesBranchTree: true };
+    } else {
+      lockScope = await this.readLockScope(memoryStore, messages, threadToCreate);
+    }
+    const branchTreeLockKeys = lockScope.touchesBranchTree
+      ? await this.getBranchMutationThreadLockKeys(memoryStore, lockScope.ownerThreadIds)
+      : [];
+    const createdThreadLockKeys = threadToCreate ? [`thread:${threadToCreate.id}`] : [];
+    const keys = [...branchTreeLockKeys, ...createdThreadLockKeys, ...this.messageLockKeys(messages)];
+    const initialExistingById = new Map(lockScope.existingMessages.map(message => [message.id, message]));
     return this.withBranchMutationLocks(keys, async () => {
-      const threadById = await loadOwnerThreads();
-      if (!threadToCreate && generatedMessageIds.length === 0 && !(await ownerHasBranchTree(threadById))) {
+      const threadById = await this.loadThreadsById(memoryStore, lockScope.ownerThreadIds);
+      if (
+        !threadToCreate &&
+        generatedMessageIds.length === 0 &&
+        !(await this.anyThreadInBranchTree(memoryStore, threadById))
+      ) {
         return operation(messages, initialExistingById);
       }
       const shouldCreateThread = Boolean(threadToCreate && !threadById.has(threadToCreate.id));
@@ -1389,129 +1408,14 @@ export class Memory extends MastraMemory {
       }
       const refreshedMessages = await memoryStore.listMessagesById({ messageIds: messages.map(message => message.id) });
       const existingById = new Map(refreshedMessages.messages.map(message => [message.id, message]));
-      const generatedIds = new Set(generatedMessageIds);
-      const mixedTrustedBatch = generatedIds.size > 0 && generatedIds.size < messages.length;
-      const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
-      const generatedLowerBoundByThread = new Map<string, number>();
-      const validatedMessages: MastraDBMessage[] = [];
-
-      for (const inputMessage of messages) {
-        let message = inputMessage;
-        if (!message.id || !message.threadId) {
-          throw createThreadBranchError('BRANCH_INVALID_REQUEST', 'Branch-tree messages require IDs and thread IDs.');
-        }
-        const owner = threadById.get(message.threadId);
-        const ownerBranch = owner ? parseThreadBranchMetadata(owner) : null;
-        if (ownerBranch?.state === 'pending') {
-          throw createThreadBranchError('BRANCH_NOT_FOUND', 'The requested thread branch is unavailable.');
-        }
-        if (!owner || owner.resourceId !== message.resourceId) {
-          throw createThreadBranchError(
-            'BRANCH_MUTATION_CONFLICT',
-            'A message cannot change thread or resource ownership.',
-          );
-        }
-        const stored = existingById.get(message.id);
-        // A queued signal row moving into its own thread is new to that thread, not a moved message.
-        const existing = stored && isOwnQueuedSignalRow(stored, message.threadId) ? undefined : stored;
-        if (existing && (existing.threadId !== message.threadId || existing.resourceId !== message.resourceId)) {
-          throw createThreadBranchError(
-            'BRANCH_MUTATION_CONFLICT',
-            'A message cannot change thread or resource ownership.',
-          );
-        }
-
-        const ownerReadyChildren = readyChildBranchPoints.get(message.threadId) ?? [];
-        const participatesInBranchTree = Boolean(ownerBranch) || ownerReadyChildren.length > 0;
-        const existingGenerated = generatedIds.has(message.id) && existing;
-        if (generatedIds.has(message.id)) {
-          if (existing) {
-            message = { ...message, createdAt: existing.createdAt };
-          } else if (participatesInBranchTree || mixedTrustedBatch) {
-            if (!generatedLowerBoundByThread.has(message.threadId)) {
-              const tail = await memoryStore.listMessages({
-                threadId: message.threadId,
-                page: 0,
-                perPage: 1,
-                orderBy: { field: 'createdAt', direction: 'DESC' },
-              });
-              const latest = tail.messages[0];
-              let lowerBound = latest ? new Date(latest.createdAt).getTime() : -Infinity;
-              if (ownerBranch) lowerBound = Math.max(lowerBound, ownerBranch.branchPointCreatedAt.getTime());
-              for (const child of ownerReadyChildren) {
-                lowerBound = Math.max(lowerBound, child.branchPointCreatedAt.getTime());
-              }
-              generatedLowerBoundByThread.set(message.threadId, lowerBound);
-            }
-            const previousAccepted = latestTupleByThread.get(message.threadId);
-            const minimumTimestamp = Math.max(
-              generatedLowerBoundByThread.get(message.threadId)! + 1,
-              (previousAccepted?.createdAt.getTime() ?? -Infinity) + 1,
-            );
-            if (message.createdAt.getTime() < minimumTimestamp) {
-              message = { ...message, createdAt: new Date(minimumTimestamp) };
-            }
-          }
-        }
-
-        const previousAccepted = latestTupleByThread.get(message.threadId!);
-        // A row re-saved at its stored timestamp keeps its stored place, which generated-message
-        // normalization may already have put before a generated row from an earlier save.
-        const unchangedStoredRow =
-          existing && new Date(existing.createdAt).getTime() === new Date(message.createdAt).getTime();
-        if (
-          !existingGenerated &&
-          !unchangedStoredRow &&
-          mixedTrustedBatch &&
-          previousAccepted &&
-          compareMessageTuples(message, previousAccepted) <= 0
-        ) {
-          throw createThreadBranchError(
-            'BRANCH_MUTATION_CONFLICT',
-            'A mixed generated-message batch must preserve same-thread tuple order.',
-          );
-        }
-        if (
-          !previousAccepted ||
-          (!existingGenerated && compareMessageTuples(message, previousAccepted) > 0) ||
-          (existingGenerated && compareMessageTuples(existing!, previousAccepted) > 0)
-        ) {
-          const watermark = existingGenerated ? existing! : message;
-          latestTupleByThread.set(message.threadId!, { createdAt: new Date(watermark.createdAt), id: watermark.id });
-        }
-
-        if (ownerBranch) {
-          const lowerBound = {
-            createdAt: ownerBranch.branchPointCreatedAt,
-            id: ownerBranch.branchPointMessageId,
-          };
-          if (compareMessageTuples(message, lowerBound) <= 0) {
-            throw createThreadBranchError(
-              'BRANCH_MUTATION_CONFLICT',
-              'A branch-owned message must sort after its branch point.',
-            );
-          }
-        }
-
-        for (const descendantEdge of ownerReadyChildren) {
-          const cutoff = {
-            createdAt: descendantEdge.branchPointCreatedAt,
-            id: descendantEdge.branchPointMessageId,
-          };
-          const existingWasReferenced = existing ? compareMessageTuples(existing, cutoff) <= 0 : false;
-          const resultWouldBeReferenced = compareMessageTuples(message, cutoff) <= 0;
-          if (
-            (existingWasReferenced && !isDeepStrictEqual(existing, message)) ||
-            (!existingWasReferenced && resultWouldBeReferenced)
-          ) {
-            throw createThreadBranchError(
-              'BRANCH_MUTATION_CONFLICT',
-              'A message mutation cannot rewrite a referenced branch prefix.',
-            );
-          }
-        }
-        validatedMessages.push(message);
-      }
+      const validatedMessages = await this.validateMessageMutation({
+        memoryStore,
+        messages,
+        generatedMessageIds,
+        threadById,
+        readyChildBranchPoints,
+        existingById,
+      });
 
       if (!shouldCreateThread || !threadToCreate) return operation(validatedMessages, existingById);
       const workingMemoryValue = threadToCreate.metadata?.workingMemory;
@@ -1569,6 +1473,342 @@ export class Memory extends MastraMemory {
         throw error;
       }
     });
+  }
+
+  /**
+   * The unlocked reads that choose a mutation's locks: the stored rows, the threads the mutation touches, and
+   * whether any of them is in a branch tree.
+   */
+  private async readLockScope(
+    memoryStore: MemoryStorage,
+    messages: MastraDBMessage[],
+    threadToCreate: StorageThreadType | undefined,
+  ): Promise<LockScope> {
+    const stored = await memoryStore.listMessagesById({ messageIds: messages.map(message => message.id) });
+    const ownerThreadIds = this.ownerThreadIds(messages, stored.messages, threadToCreate);
+    const owners = await this.loadThreadsById(memoryStore, ownerThreadIds);
+    const touchesBranchTree = await this.anyThreadInBranchTree(memoryStore, owners);
+    return { existingMessages: stored.messages, ownerThreadIds, touchesBranchTree };
+  }
+
+  /** The threads a mutation touches: those it writes to, those its stored rows are in, and one it creates. */
+  private ownerThreadIds(
+    messages: MastraDBMessage[],
+    existingMessages: MastraDBMessage[],
+    threadToCreate: StorageThreadType | undefined,
+  ): string[] {
+    const threadIds = new Set<string>();
+    for (const message of [...messages, ...existingMessages]) {
+      if (message.threadId) threadIds.add(message.threadId);
+    }
+    if (threadToCreate?.id) threadIds.add(threadToCreate.id);
+    return [...threadIds];
+  }
+
+  private async loadThreadsById(
+    memoryStore: MemoryStorage,
+    threadIds: string[],
+  ): Promise<Map<string, StorageThreadType>> {
+    const byId = new Map<string, StorageThreadType>();
+    for (const threadId of threadIds) {
+      const thread = await memoryStore.getThreadById({ threadId });
+      if (thread) byId.set(thread.id, thread);
+    }
+    return byId;
+  }
+
+  /**
+   * Only the threads a mutation touches, and their direct branches, decide whether it touches the branch
+   * tree; the rest of the resource is never read.
+   */
+  private async anyThreadInBranchTree(memoryStore: MemoryStorage, threads: Map<string, StorageThreadType>) {
+    for (const thread of threads.values()) {
+      if (parseThreadBranchMetadata(thread) || (await hasChildThread(memoryStore, thread))) return true;
+    }
+    return false;
+  }
+
+  private messageLockKeys(messages: MastraDBMessage[]): string[] {
+    const keys: string[] = [];
+    for (const message of messages) {
+      keys.push(`message:${message.id}`);
+      if (message.threadId) keys.push(`thread:${message.threadId}`);
+    }
+    return keys;
+  }
+
+  /**
+   * Runs a mutation of threads outside any branch tree under their message and thread locks alone.
+   * Branch creation takes the source thread's lock too, so the threads, their branches and the stored rows
+   * are read under that lock: a branch created before it is seen here, and one created after it sees the
+   * written rows. Nothing is written when a thread is in a branch tree or the batch does not fit this path.
+   */
+  private async mutateThreadsOutsideBranchTree<T>(
+    memoryStore: MemoryStorage,
+    messages: MastraDBMessage[],
+    operation: MessageMutationOperation<T>,
+    generatedMessageIds: readonly string[],
+  ): Promise<OutsideBranchTreeAttempt<T>> {
+    const owners = this.ownersClaimedByMessages(messages);
+    if (!owners) return NOT_ELIGIBLE;
+
+    return this.withBranchMutationLocks(this.messageLockKeys(messages), async () => {
+      const { ownerStates, storedRows } = await this.readOwnersAndStoredRows(memoryStore, owners, messages);
+      const threadById = this.ownerThreadsStoredAsClaimed(ownerStates);
+      if (!threadById) return NOT_ELIGIBLE;
+      if (!this.storedRowsStayInWrittenThreads(storedRows, threadById, messages)) return NOT_ELIGIBLE;
+      // Branches are checked before branch metadata, so corrupt metadata throws only when no owner has a branch.
+      const ownerHasBranches = ownerStates.some(owner => owner.hasBranches);
+      if (ownerHasBranches || [...threadById.values()].some(thread => parseThreadBranchMetadata(thread) !== null)) {
+        return { kind: 'found-branch-tree', existingMessages: storedRows };
+      }
+
+      const existingById = new Map(storedRows.map(message => [message.id, message]));
+      if (generatedMessageIds.length === 0) {
+        const result = await operation(messages, existingById);
+        return { kind: 'applied', result };
+      }
+      const validatedMessages = await this.validateMessageMutation({
+        memoryStore,
+        messages,
+        generatedMessageIds,
+        threadById,
+        readyChildBranchPoints: new Map(), // no thread here has a branch
+        existingById,
+      });
+      const result = await operation(validatedMessages, existingById);
+      return { kind: 'applied', result };
+    });
+  }
+
+  /**
+   * Each thread the batch writes to, with the resource its messages claim, or `undefined` when the batch does
+   * not fit the path outside the branch tree: a message without an id, thread or resource, or one thread's
+   * messages claiming two resources.
+   */
+  private ownersClaimedByMessages(messages: MastraDBMessage[]): ClaimedOwner[] | undefined {
+    const resourceIdByThread = new Map<string, string>();
+    for (const message of messages) {
+      if (!message.id || !message.threadId || !message.resourceId) return undefined;
+      const claimed = resourceIdByThread.get(message.threadId);
+      if (claimed !== undefined && claimed !== message.resourceId) return undefined;
+      resourceIdByThread.set(message.threadId, message.resourceId);
+    }
+    return [...resourceIdByThread].map(([id, resourceId]) => ({ id, resourceId }));
+  }
+
+  /** Each owner thread and whether it has branches, and the stored rows: independent reads sent together. */
+  private async readOwnersAndStoredRows(
+    memoryStore: MemoryStorage,
+    owners: ClaimedOwner[],
+    messages: MastraDBMessage[],
+  ) {
+    const readOwner = async (owner: ClaimedOwner) => {
+      const [thread, hasBranches] = await Promise.all([
+        memoryStore.getThreadById({ threadId: owner.id }),
+        hasChildThread(memoryStore, owner),
+      ]);
+      return { ...owner, thread, hasBranches };
+    };
+    const [ownerStates, stored] = await Promise.all([
+      Promise.all(owners.map(readOwner)),
+      memoryStore.listMessagesById({ messageIds: messages.map(message => message.id) }),
+    ]);
+    return { ownerStates, storedRows: stored.messages };
+  }
+
+  /**
+   * The owner threads by ID when each is stored under the resource its messages claim. Branches were looked up
+   * under that resource, so the lookup only counts for a thread stored there.
+   */
+  private ownerThreadsStoredAsClaimed(
+    ownerStates: Array<ClaimedOwner & { thread: StorageThreadType | null }>,
+  ): Map<string, StorageThreadType> | undefined {
+    const threadById = new Map<string, StorageThreadType>();
+    for (const owner of ownerStates) {
+      if (!owner.thread || owner.thread.resourceId !== owner.resourceId) return undefined;
+      threadById.set(owner.thread.id, owner.thread);
+    }
+    return threadById;
+  }
+
+  /**
+   * Whether every stored row is in a thread being written, or in the signal queue of the thread its message is
+   * saved to. A row elsewhere means the mutation moves it between threads, which this path does not handle.
+   */
+  private storedRowsStayInWrittenThreads(
+    storedRows: MastraDBMessage[],
+    threadById: Map<string, StorageThreadType>,
+    messages: MastraDBMessage[],
+  ): boolean {
+    const writtenThreadIdByMessageId = new Map(messages.map(message => [message.id, message.threadId!]));
+    return storedRows.every(
+      row =>
+        Boolean(row.threadId) &&
+        (threadById.has(row.threadId!) || isOwnQueuedSignalRow(row, writtenThreadIdByMessageId.get(row.id)!)),
+    );
+  }
+
+  private async validateMessageMutation({
+    memoryStore,
+    messages,
+    generatedMessageIds,
+    threadById,
+    readyChildBranchPoints,
+    existingById,
+  }: {
+    memoryStore: MemoryStorage;
+    messages: MastraDBMessage[];
+    generatedMessageIds: readonly string[];
+    threadById: Map<string, StorageThreadType>;
+    /** The branch points of each thread's ready branches; rows at or before one are referenced. */
+    readyChildBranchPoints: Map<string, InternalThreadBranchMetadata[]>;
+    existingById: Map<string, MastraDBMessage>;
+  }): Promise<MastraDBMessage[]> {
+    const generatedIds = new Set(generatedMessageIds);
+    const mixedTrustedBatch = generatedIds.size > 0 && generatedIds.size < messages.length;
+    const latestTupleByThread = new Map<string, { createdAt: Date; id: string }>();
+    const latestGeneratedTupleByThread = new Map<string, { createdAt: Date; id: string }>();
+    const generatedLowerBoundByThread = new Map<string, number>();
+    const validatedMessages: MastraDBMessage[] = [];
+
+    for (const inputMessage of messages) {
+      let message = inputMessage;
+      if (!message.id || !message.threadId) {
+        throw createThreadBranchError('BRANCH_INVALID_REQUEST', 'Branch-tree messages require IDs and thread IDs.');
+      }
+      const owner = threadById.get(message.threadId);
+      const ownerBranch = owner ? parseThreadBranchMetadata(owner) : null;
+      if (ownerBranch?.state === 'pending') {
+        throw createThreadBranchError('BRANCH_NOT_FOUND', 'The requested thread branch is unavailable.');
+      }
+      if (!owner || owner.resourceId !== message.resourceId) {
+        throw createThreadBranchError(
+          'BRANCH_MUTATION_CONFLICT',
+          'A message cannot change thread or resource ownership.',
+        );
+      }
+      const stored = existingById.get(message.id);
+      // A queued signal row moving into its own thread is new to that thread, not a moved message.
+      const existing = stored && isOwnQueuedSignalRow(stored, message.threadId) ? undefined : stored;
+      if (existing && (existing.threadId !== message.threadId || existing.resourceId !== message.resourceId)) {
+        throw createThreadBranchError(
+          'BRANCH_MUTATION_CONFLICT',
+          'A message cannot change thread or resource ownership.',
+        );
+      }
+
+      const ownerReadyChildren = readyChildBranchPoints.get(message.threadId) ?? [];
+      const participatesInBranchTree = Boolean(ownerBranch) || ownerReadyChildren.length > 0;
+      const existingGenerated = generatedIds.has(message.id) && existing;
+      if (generatedIds.has(message.id)) {
+        if (existing) {
+          message = { ...message, createdAt: existing.createdAt };
+        } else if (participatesInBranchTree || mixedTrustedBatch) {
+          if (!generatedLowerBoundByThread.has(message.threadId)) {
+            const tail = await memoryStore.listMessages({
+              threadId: message.threadId,
+              page: 0,
+              perPage: 1,
+              orderBy: { field: 'createdAt', direction: 'DESC' },
+            });
+            const latest = tail.messages[0];
+            let lowerBound = latest ? new Date(latest.createdAt).getTime() : -Infinity;
+            if (ownerBranch) lowerBound = Math.max(lowerBound, ownerBranch.branchPointCreatedAt.getTime());
+            for (const child of ownerReadyChildren) {
+              lowerBound = Math.max(lowerBound, child.branchPointCreatedAt.getTime());
+            }
+            generatedLowerBoundByThread.set(message.threadId, lowerBound);
+          }
+          const previousAccepted = latestTupleByThread.get(message.threadId);
+          const minimumTimestamp = Math.max(
+            generatedLowerBoundByThread.get(message.threadId)! + 1,
+            (previousAccepted?.createdAt.getTime() ?? -Infinity) + 1,
+          );
+          if (message.createdAt.getTime() < minimumTimestamp) {
+            message = { ...message, createdAt: new Date(minimumTimestamp) };
+          }
+        }
+      }
+
+      // An earlier mixed save may have moved a stored row; a later copy of it can still carry its
+      // old timestamp. Keep the stored one, since some adapters overwrite it and others ignore it.
+      if (existing && mixedTrustedBatch && !generatedIds.has(message.id)) {
+        message = { ...message, createdAt: existing.createdAt };
+      }
+
+      const previousAccepted = latestTupleByThread.get(message.threadId!);
+      const previousGenerated = latestGeneratedTupleByThread.get(message.threadId!);
+      // A row re-saved at its stored timestamp keeps its stored place, which generated-message
+      // normalization may already have put before a generated row from an earlier save.
+      const unchangedStoredRow =
+        existing && new Date(existing.createdAt).getTime() === new Date(message.createdAt).getTime();
+      // Only a generated row's place depends on the rows before it, so a row the caller lists after a
+      // generated row must sort after it. Other rows may be out of order with each other, as they may
+      // in a batch without generated rows: a signal anchored before another input row is one.
+      if (
+        !generatedIds.has(message.id) &&
+        !unchangedStoredRow &&
+        mixedTrustedBatch &&
+        previousGenerated &&
+        compareMessageTuples(message, previousGenerated) <= 0
+      ) {
+        throw createThreadBranchError(
+          'BRANCH_MUTATION_CONFLICT',
+          'A mixed generated-message batch must preserve same-thread tuple order.',
+        );
+      }
+      if (
+        !previousAccepted ||
+        (!existingGenerated && compareMessageTuples(message, previousAccepted) > 0) ||
+        (existingGenerated && compareMessageTuples(existing!, previousAccepted) > 0)
+      ) {
+        const watermark = existingGenerated ? existing! : message;
+        latestTupleByThread.set(message.threadId!, { createdAt: new Date(watermark.createdAt), id: watermark.id });
+      }
+      if (generatedIds.has(message.id)) {
+        const generatedTuple = existingGenerated ? existing! : message;
+        if (!previousGenerated || compareMessageTuples(generatedTuple, previousGenerated) > 0) {
+          latestGeneratedTupleByThread.set(message.threadId!, {
+            createdAt: new Date(generatedTuple.createdAt),
+            id: generatedTuple.id,
+          });
+        }
+      }
+
+      if (ownerBranch) {
+        const lowerBound = {
+          createdAt: ownerBranch.branchPointCreatedAt,
+          id: ownerBranch.branchPointMessageId,
+        };
+        if (compareMessageTuples(message, lowerBound) <= 0) {
+          throw createThreadBranchError(
+            'BRANCH_MUTATION_CONFLICT',
+            'A branch-owned message must sort after its branch point.',
+          );
+        }
+      }
+
+      for (const descendantEdge of ownerReadyChildren) {
+        const cutoff = {
+          createdAt: descendantEdge.branchPointCreatedAt,
+          id: descendantEdge.branchPointMessageId,
+        };
+        const existingWasReferenced = existing ? compareMessageTuples(existing, cutoff) <= 0 : false;
+        const resultWouldBeReferenced = compareMessageTuples(message, cutoff) <= 0;
+        if (
+          (existingWasReferenced && !isDeepStrictEqual(existing, message)) ||
+          (!existingWasReferenced && resultWouldBeReferenced)
+        ) {
+          throw createThreadBranchError(
+            'BRANCH_MUTATION_CONFLICT',
+            'A message mutation cannot rewrite a referenced branch prefix.',
+          );
+        }
+      }
+      validatedMessages.push(message);
+    }
+    return validatedMessages;
   }
 
   private async assertMessagesCanBeDeleted(memoryStore: MemoryStorage, messages: MastraDBMessage[]): Promise<void> {
@@ -3581,6 +3821,7 @@ ${workingMemory}`;
             blockAfter: omConfig.observation.blockAfter,
             previousObserverTokens: omConfig.observation.previousObserverTokens,
             instruction: omConfig.observation.instruction,
+            inputProcessors: omConfig.observation.inputProcessors,
             threadTitle: omConfig.observation.threadTitle,
             observeAttachments: omConfig.observation.observeAttachments,
             observeReasoning: omConfig.observation.observeReasoning,
@@ -3601,6 +3842,7 @@ ${workingMemory}`;
             bufferActivation: omConfig.reflection.bufferActivation,
             blockAfter: omConfig.reflection.blockAfter,
             instruction: omConfig.reflection.instruction,
+            inputProcessors: omConfig.reflection.inputProcessors,
             continuationHints: omConfig.reflection.continuationHints,
             extract: omConfig.reflection.extract,
           }
@@ -5393,6 +5635,31 @@ Notes:
 
   protected override getMessageHistoryReader() {
     return async (input: StorageListMessagesInput) => queryThreadMessages(await this.getMemoryStore(), input);
+  }
+
+  /**
+   * Reads the messages a `recall` caller asked for by id, with the context around them.
+   *
+   * Storage resolves an include by message id, so it can name a message on any thread of the
+   * resource. The caller is authorized for the recalled thread only, so whatever the semantic
+   * recall scope, only messages on that thread or on its branch path are kept.
+   */
+  private async readCallerIncludedMessages(
+    memoryStore: MemoryStorage,
+    threadId: string,
+    resourceId: string | undefined,
+    include: NonNullable<StorageListMessagesInput['include']>,
+  ): Promise<MastraDBMessage[]> {
+    const { messages } = await queryThreadMessages(memoryStore, {
+      threadId,
+      resourceId,
+      perPage: 0,
+      include,
+      includeTotal: false,
+    });
+    const segments = await this.resolveSemanticBranchSegments(memoryStore, threadId, undefined);
+    const readable = new Set([threadId, ...(segments ?? []).map(segment => segment.thread.id)]);
+    return messages.filter(message => !!message.threadId && readable.has(message.threadId));
   }
 
   /**

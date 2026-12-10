@@ -2,7 +2,7 @@
  * Reports from sessions doing the work back to whoever follows it: a side
  * session's origin, or every subscriber of a work item. The agent reports with
  * `factory_message_origin`; when a run ends without one, the run-end backstop
- * sends it, so each run produces exactly one final report per recipient.
+ * sends it.
  */
 
 import type {
@@ -149,6 +149,8 @@ export async function repeatsLastFailure(
  * already says it is done. A session woken again after it finished (a PR it
  * subscribed to gets comments, reviews and CI results) ends each of those runs
  * with nothing new to say, so the follower hears "finished" once, not per wake.
+ * Skipped for a run that took a kickoff: a card runs all its stages in one
+ * session, so that `done` belongs to an earlier stage.
  */
 async function alreadyReportedDone(
   notifications: FactoryReporting['notifications'],
@@ -227,7 +229,11 @@ export async function workItemReportAttributes(
 }
 
 export type FactoryRunOutcome =
-  | { status: 'done' }
+  | {
+      status: 'done';
+      /** The run took a board kickoff, so its end is a stage's end and not a wake's. */
+      boardStarted?: boolean;
+    }
   | { status: 'failed'; reason: string; failureCode?: string }
   | {
       status: 'blocked';
@@ -319,6 +325,7 @@ export async function sendRunEndReport(
     }
     if (
       outcome.status === 'done' &&
+      !outcome.boardStarted &&
       (await alreadyReportedDone(reporting.notifications, {
         senderSessionId: sender.sessionId,
         recipientThreadId: recipient.threadId,

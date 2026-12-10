@@ -34,6 +34,7 @@ import { SandboxEnvsStorage } from './domains/sandbox-envs/base.js';
 import { SkillOverridesStorage } from './domains/skill-overrides/base.js';
 import { SourceControlStorage } from './domains/source-control/base.js';
 import { UserPreferencesStorage } from './domains/user-preferences/base.js';
+import { UserProfilesStorage } from './domains/user-profiles/base.js';
 import { VoiceSettingsStorage } from './domains/voice-settings/base.js';
 import { WorkItemsStorage } from './domains/work-items/base.js';
 import { bumpBoardVersions } from './domains/work-items/board-version.js';
@@ -201,6 +202,7 @@ export interface FactoryStorageTestSeed<T extends FactoryStorage = FactoryStorag
   skillOverrides: SkillOverridesStorage;
   voiceSettings: VoiceSettingsStorage;
   openRuns: OpenRunsStorage;
+  userProfiles: UserProfilesStorage;
 }
 
 /**
@@ -239,6 +241,7 @@ export async function createFactoryStorageForTests(
   const skillOverrides = storage.registerDomain(new SkillOverridesStorage());
   const voiceSettings = storage.registerDomain(new VoiceSettingsStorage());
   const openRuns = storage.registerDomain(new OpenRunsStorage());
+  const userProfiles = storage.registerDomain(new UserProfilesStorage());
   await storage.init();
   onTestFinished(() => storage.close());
   return {
@@ -261,6 +264,7 @@ export async function createFactoryStorageForTests(
     skillOverrides,
     voiceSettings,
     openRuns,
+    userProfiles,
   };
 }
 

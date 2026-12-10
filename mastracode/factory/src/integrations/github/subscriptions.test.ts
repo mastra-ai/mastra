@@ -1,8 +1,20 @@
+import { randomUUID } from 'node:crypto';
+
+import { UniqueViolationError } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { IntegrationStorage } from '../../storage/domains/integrations/base.js';
+import { createIsolatedFactoryPostgresForTests } from '../../storage/test-utils.js';
+import {
+  changeRequestTargetKey,
+  retirePullRequestSubscription,
+  subscribeToPullRequest,
+  unsubscribeFromPullRequest,
+} from './subscriptions.js';
 import type { GithubSubscriptionStorage, SubscribeToPullRequestInput } from './subscriptions.js';
+
+const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
 
 describe('GitHub signal subscription store', () => {
   let backend: LibSQLFactoryStorage;
@@ -180,5 +192,76 @@ describe('GitHub signal subscription store', () => {
     await subscribeToPullRequest(baseInput, storage);
 
     expect(await listPullRequestSubscriptions({ ...baseInput, orgId: 'org-b' }, storage)).toEqual([]);
+  });
+});
+
+describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub pull request subscribe on %s', backend => {
+  /**
+   * A GitHub subscription handle on real storage, closed when the test ends. On Postgres each call
+   * gets its own schema, dropped when the test ends, so parallel test files never race to create
+   * the same table on a fresh database.
+   */
+  async function openStorage(): Promise<GithubSubscriptionStorage> {
+    const factoryStorage =
+      backend === 'postgres'
+        ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
+        : new LibSQLFactoryStorage({ id: 'github-subscriptions-test', url: ':memory:' });
+    const integrations = factoryStorage.registerDomain(new IntegrationStorage());
+    await factoryStorage.init();
+    onTestFinished(() => factoryStorage.close());
+    return integrations.forIntegration('github');
+  }
+
+  /** A subscribe input for a pull request and session no other test uses. */
+  function freshInput(): SubscribeToPullRequestInput {
+    const sessionId = `session-${randomUUID()}`;
+    return {
+      orgId: `org-${randomUUID()}`,
+      installationExternalId: '17',
+      projectRepositoryId: 'project-a',
+      repositoryExternalId: randomUUID(),
+      repositorySlug: 'octo/hello',
+      changeRequestId: '42',
+      sessionId,
+      ownerId: 'user-a',
+      resourceId: 'resource-a',
+      threadId: sessionId,
+      source: 'auto-gh-pr-create',
+    };
+  }
+
+  it('keeps one row when the same session subscribes twice at once', async () => {
+    const storage = await openStorage();
+    const input = freshInput();
+
+    const [first, second] = await Promise.all([
+      subscribeToPullRequest(input, storage),
+      subscribeToPullRequest(input, storage),
+    ]);
+
+    expect(second.id).toBe(first.id);
+    expect(await storage.subscriptions.listByTarget(changeRequestTargetKey(input))).toHaveLength(1);
+  });
+
+  it("reopens and unsubscribes the session's row recorded under another resource, out of another organization's reach", async () => {
+    const storage = await openStorage();
+    const input = freshInput();
+    const moved = { ...input, resourceId: 'resource-b' };
+    const otherOrg = { ...input, orgId: `org-${randomUUID()}` };
+    const first = await subscribeToPullRequest(input, storage);
+    await retirePullRequestSubscription(first.id, 'closed', storage);
+
+    const again = await subscribeToPullRequest(moved, storage);
+    await expect(subscribeToPullRequest(otherOrg, storage)).rejects.toBeInstanceOf(UniqueViolationError);
+    await unsubscribeFromPullRequest(otherOrg, storage);
+
+    expect([again.id, again.status]).toEqual([first.id, 'open']);
+    const rows = await storage.subscriptions.listByTarget(changeRequestTargetKey(input));
+    expect(rows.map(row => [row.id, row.orgId, row.resourceId, row.status])).toEqual([
+      [first.id, input.orgId, input.resourceId, 'open'],
+    ]);
+
+    await unsubscribeFromPullRequest(moved, storage);
+    expect(await storage.subscriptions.listByTarget(changeRequestTargetKey(input))).toEqual([]);
   });
 });

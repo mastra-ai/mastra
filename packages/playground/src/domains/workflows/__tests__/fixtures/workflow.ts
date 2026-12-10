@@ -13,6 +13,20 @@ export const weatherWorkflow: GetWorkflowResponse = {
   allSteps: {},
 };
 
+export const OTHER_WORKFLOW_ID = 'traffic-workflow';
+
+export const trafficWorkflow: GetWorkflowResponse = {
+  ...weatherWorkflow,
+  name: 'Traffic report',
+  description: 'Reports the traffic',
+};
+
+/** What `GET /api/workflows` answers: the registered workflows by registry key. */
+export const twoWorkflows: Record<string, GetWorkflowResponse> = {
+  [WORKFLOW_ID]: { ...weatherWorkflow, name: 'Weather report' },
+  [OTHER_WORKFLOW_ID]: trafficWorkflow,
+};
+
 export const noSchedules: ListSchedulesResponse = { schedules: [] };
 
 export const twoSchedules: ListSchedulesResponse = {

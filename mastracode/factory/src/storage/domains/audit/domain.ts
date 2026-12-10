@@ -23,6 +23,7 @@ import { getFactoryAuthUser } from '../../../auth.js';
 import { loose } from '../../../routes/route.js';
 import type { RouteAuth } from '../../../routes/route.js';
 import type { FactoryProjectsStorage } from '../projects/base.js';
+import type { SourceControlSession } from '../source-control/base.js';
 import { ACTOR_PROFILE_METADATA_KEY, auditActorProfile } from './base.js';
 import type {
   AuditActorProfileInput,
@@ -68,6 +69,13 @@ interface FactorySessionState {
   projectRepositoryId?: string;
 }
 
+/** Reads the Factory session row an agent event is attributed to. */
+export interface AuditSessionLookup {
+  getBySessionId(
+    sessionId: string,
+  ): Promise<Pick<SourceControlSession, 'orgId' | 'factoryProjectId' | 'projectRepositoryId'> | null>;
+}
+
 function readStoredActorProfile(metadata: Record<string, unknown> | undefined): AuditActorProfileInput | undefined {
   if (!metadata) return undefined;
   const raw = metadata[ACTOR_PROFILE_METADATA_KEY];
@@ -92,6 +100,13 @@ export interface AuditDomainOptions {
   sinks?: AuditSink[];
   /** Resolve the acting tenant for agent-emitted events from the request context. */
   agentTenant?: (requestContext: RequestContext) => { orgId?: string; userId?: string } | undefined;
+  /**
+   * Factory session rows, read on every agent event. Session state is writable
+   * by the session's user, so a row that exists decides the project and
+   * session state is used only when the session has no row. Without this
+   * option, agent events take the project from session state.
+   */
+  sessions?: AuditSessionLookup;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -159,14 +174,16 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
   readonly #users: AuditDomainOptions['users'];
   readonly #sinks: AuditSink[];
   readonly #agentTenant: AuditDomainOptions['agentTenant'];
+  readonly #sessions: AuditDomainOptions['sessions'];
 
-  constructor({ auth, audit, projects, users, sinks = [], agentTenant }: AuditDomainOptions) {
+  constructor({ auth, audit, projects, users, sinks = [], agentTenant, sessions }: AuditDomainOptions) {
     this.#auth = auth;
     this.#audit = audit;
     this.#projects = projects;
     this.#users = users;
     this.#sinks = sinks;
     this.#agentTenant = agentTenant;
+    this.#sessions = sessions;
 
     const ids = new Set<string>();
     for (const sink of this.#sinks) {
@@ -233,6 +250,10 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
     }
   }
 
+  /**
+   * Record an agent event under the session's project. Errors are logged and
+   * never thrown, so a failed audit write cannot fail the agent's tool call.
+   */
   async emitAgent({
     requestContext,
     input,
@@ -248,8 +269,14 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
       const orgId = tenant?.orgId;
       const userId = tenant?.userId;
       const threadId = context?.threadId;
-      const state = context?.getState();
-      if (!orgId || !userId || !threadId || !state?.factoryProjectId) return;
+      if (!context || !orgId || !userId || !threadId) return;
+      const project = await this.#agentProject({
+        sessionId: context.sessionId,
+        orgId,
+        state: context.getState(),
+        action: input.action,
+      });
+      if (!project?.factoryProjectId) return;
 
       const modelId = context.session.modelId?.trim();
       await this.record({
@@ -263,8 +290,8 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
           startedBy: userId,
           ...(modelId ? { modelId } : {}),
         },
-        factoryProjectId: state.factoryProjectId,
-        projectRepositoryId: state.projectRepositoryId,
+        factoryProjectId: project.factoryProjectId,
+        projectRepositoryId: project.projectRepositoryId,
         context: {},
       });
     } catch (err) {
@@ -273,6 +300,62 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  /**
+   * The project and repository link an agent event is filed under, or
+   * `undefined` when the event must not be recorded. Only Factory writes the
+   * session row, while the session's user can write any session state key, so
+   * a row that exists decides alone: its project and link, or no event when it
+   * belongs to another organization or has no project. State is used only for
+   * sessions without a row, such as chat channel sessions.
+   */
+  async #agentProject({
+    sessionId,
+    orgId,
+    state,
+    action,
+  }: {
+    sessionId: string;
+    orgId: string;
+    state: FactorySessionState | undefined;
+    action: AuditAction;
+  }): Promise<FactorySessionState | undefined> {
+    const fromState = { factoryProjectId: state?.factoryProjectId, projectRepositoryId: state?.projectRepositoryId };
+    if (!this.#sessions) return fromState;
+
+    // One storage read per agent event. Factory's lookup reads every
+    // source-control provider's sessions table in parallel.
+    let row: Awaited<ReturnType<AuditSessionLookup['getBySessionId']>>;
+    try {
+      row = await this.#sessions.getBySessionId(sessionId);
+    } catch (err) {
+      // Drop the event. Falling back to state would accept a forged project
+      // exactly when the row cannot be checked, and a storage failure that
+      // breaks this read usually breaks the audit write as well.
+      console.warn('[Audit] Dropped agent audit event: session lookup failed', {
+        action,
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    }
+    if (!row) return fromState;
+    if (row.orgId !== orgId) {
+      console.warn('[Audit] Dropped agent audit event: session belongs to another organization', {
+        action,
+        sessionId,
+      });
+      return undefined;
+    }
+    // Null only on rows the backfill could not resolve. State cannot fill the
+    // gap, because a forged project there would pass unchecked.
+    if (!row.factoryProjectId) {
+      console.warn('[Audit] Dropped agent audit event: session row has no project', { action, sessionId });
+      return undefined;
+    }
+    // The row's repository link stays paired with the row's project, even when null.
+    return { factoryProjectId: row.factoryProjectId, projectRepositoryId: row.projectRepositoryId ?? undefined };
   }
 
   async #resolveActorProfiles(

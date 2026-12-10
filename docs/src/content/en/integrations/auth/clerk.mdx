@@ -6,6 +6,8 @@ packages:
   - "@mastra/client-js"
   - "@mastra/connect"
   - "@mastra/core"
+setup_prompt:
+  connect: additive
 ---
 
 import Tabs from "@theme/Tabs";
@@ -217,3 +219,30 @@ Once `MastraClient` is configured with the Clerk access token, you can send auth
     ```
   </TabItem>
 </Tabs>
+
+### Verify the setup
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Call a protected route without credentials:
+
+   ```bash
+   curl -i http://localhost:4111/api/agents
+   ```
+
+   The response is `401 Unauthorized`.
+
+1. Repeat the request with a Clerk session token (see [Retrieving the access token](#retrieving-the-access-token)):
+
+   ```bash
+   curl -i http://localhost:4111/api/agents \
+     -H "Authorization: Bearer <token>"
+   ```
+
+   The response is `200 OK` with a JSON object of your agents.
+
+1. If you configured [Studio SSO](#studio-sso), open [Studio](http://localhost:4111) in a signed-out browser session, select **Sign in with Clerk**, and confirm Studio loads after Clerk redirects back.

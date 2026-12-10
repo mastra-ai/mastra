@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { MastraAuthStudio } from '@mastra/auth-studio';
 import { MCPClient } from '@mastra/mcp';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -18,7 +19,7 @@ import { createSourceControlSessionLookup } from '../session/factory-session.js'
 import { AuditDomain } from '../storage/domains/audit/domain.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import type { FactoryToolDependencies } from '../tools/index.js';
-import { createWorkosMcpCallerResolver } from './caller.js';
+import { createPlatformMcpCallerResolver, createWorkosMcpCallerResolver } from './caller.js';
 import type { McpCallerResolver } from './caller.js';
 import { ACTIVITY_SETTLE_MS } from './events.js';
 import {
@@ -177,7 +178,10 @@ async function setup(
   const seed = await createFactoryStorageForTests();
   const authServer = await startAuthorizationServer({ path: options.issuerPath });
   for (const [name, user] of Object.entries(USERS)) {
-    signedTokens.set(name, await authServer.sign({ sub: user.userId, ...(user.orgId ? { org_id: user.orgId } : {}) }));
+    signedTokens.set(
+      name,
+      await authServer.sign({ sub: user.userId, ...(user.orgId ? { org_id: user.orgId, role: 'member' } : {}) }),
+    );
   }
   // The MCP endpoint checks its own tokens; the audit domain's route auth is never consulted here.
   const auth: RouteAuth = {
@@ -283,7 +287,7 @@ async function setup(
       });
     }
   };
-  return { ...seed, project, item, base, authServer, url: mcpUrl(base), createSessions };
+  return { ...seed, project, item, base, authServer, url: mcpUrl(base), createSessions, github: sourceControl };
 }
 
 const servers: Server[] = [];
@@ -291,6 +295,8 @@ const clients: MCPClient[] = [];
 /** Ends responses a hanging authorization server is holding open, so its server can close. */
 const hangingResponses: Array<() => void> = [];
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
   hangingResponses.splice(0).forEach(end => end());
   await Promise.all(clients.splice(0).map(client => client.disconnect()));
   await Promise.all(servers.splice(0).map(server => new Promise(resolve => server.close(resolve))));
@@ -415,7 +421,7 @@ function workosDirectory(members: Record<string, string[]>, down = { users: fals
       return {
         data: (members[userId] ?? [])
           .filter(orgId => orgId === organizationId)
-          .map(orgId => ({ organizationId: orgId })),
+          .map(orgId => ({ organizationId: orgId, role: { slug: 'member' } })),
       };
     },
   };
@@ -449,7 +455,7 @@ describe('Factory MCP server', () => {
 
   it('refuses tokens not issued for this endpoint', async () => {
     const { url, authServer } = await setup();
-    const claims = { sub: 'alice', org_id: 'org-1' };
+    const claims = { sub: 'alice', org_id: 'org-1', role: 'member' };
     const refused = {
       // A Platform login: no audience, valid everywhere Platform accepts a login.
       'Platform login': await authServer.sign(claims, { audience: null }),
@@ -485,7 +491,10 @@ describe('Factory MCP server', () => {
   it('a client still set up with the old /mcp URL is redirected and keeps its token', async () => {
     const { base, authServer } = await setup();
     // Signed in before the endpoint moved, so the token names the old URL.
-    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1' }, { audience: `${PUBLIC_ORIGIN}/mcp` });
+    const token = await authServer.sign(
+      { sub: 'alice', org_id: 'org-1', role: 'member' },
+      { audience: `${PUBLIC_ORIGIN}/mcp` },
+    );
 
     const redirect = await fetch(`${base}/mcp?toolsets=all`, { method: 'POST', redirect: 'manual' });
     expect(redirect.status).toBe(308);
@@ -532,6 +541,48 @@ describe('Factory MCP server', () => {
     const unknown = await claudeRequest(url, 'tools/list', {}, 'sk_revoked');
     expect(unknown.status).toBe(401);
     expect(unknown.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
+  });
+
+  it('a read-only caller gets the lookups and none of the changes', async () => {
+    const keys: Record<string, McpCaller> = {
+      sk_reader: { userId: 'alice', orgId: 'org-1', access: 'read' },
+      sk_nothing: { userId: 'alice', orgId: 'org-1', access: null },
+    };
+    const { url, item, project, authServer, createSessions, github } = await setup({
+      authenticateBearer: async token => keys[token] ?? null,
+    });
+    // With a repository linked, a caller's first request files their connector session.
+    await createSessions([]);
+    const names = (body: { result: { tools: Array<{ name: string }> } } | undefined) =>
+      body?.result.tools.map(tool => tool.name) ?? [];
+
+    const list = await claudeRequest(url, 'tools/list', {}, 'sk_reader');
+    expect(list.status).toBe(200);
+    expect(names(list.body)).toEqual(
+      expect.arrayContaining(['factory_list_work_items', 'factory_inspect_work_item', 'search', 'fetch']),
+    );
+    expect(names(list.body)).not.toContain('factory_update_work_item');
+    expect(names(list.body)).not.toContain('factory_start_session');
+    const call = await claudeRequest(
+      url,
+      'tools/call',
+      { name: 'factory_update_work_item', arguments: { workItem: item.id, title: 'Renamed by a reader' } },
+      'sk_reader',
+    );
+    expect(call.body?.error ?? call.body?.result.isError).toBeTruthy();
+    // Looking around files nothing: a reader gets no connector session of their own.
+    const connector = connectorSessionId('org-1', 'alice', project.id);
+    expect(await github.sessions.getBySessionId(connector)).toBeNull();
+
+    // A key whose scope grants nothing in the Factory is refused outright.
+    expect((await claudeRequest(url, 'tools/list', {}, 'sk_nothing')).status).toBe(403);
+
+    // A viewer signing in with OAuth is read-only too.
+    const viewer = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'viewer' });
+    expect(names((await claudeRequest(url, 'tools/list', {}, viewer)).body)).not.toContain('factory_update_work_item');
+    const member = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'member' });
+    expect(names((await claudeRequest(url, 'tools/list', {}, member)).body)).toContain('factory_update_work_item');
+    expect(await github.sessions.getBySessionId(connector)).not.toBeNull();
   });
 
   it("serves an organization's first project when it has created others since", async () => {
@@ -584,7 +635,7 @@ describe('Factory MCP server', () => {
     expect((await claudeRequest(url, 'server/discover', {}, 'token-alice')).status).toBe(200);
 
     await authServer.rotateKeys('/oauth2/jwks-2026');
-    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1' });
+    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'member' });
     // Once the metadata is read again, the Factory finds the new key at the new URL.
     await new Promise(resolve => setTimeout(resolve, 150));
     expect((await claudeRequest(url, 'server/discover', {}, token)).status).toBe(200);
@@ -680,6 +731,89 @@ describe('Factory MCP server', () => {
     const { url } = await setup({ resolveCaller: workosDirectory({}) });
     // `mallory` isn't in the directory at all.
     expect((await claudeRequest(url, 'server/discover', {}, 'token-mallory')).status).toBe(401);
+  });
+
+  it('on Platform auth, an OAuth caller acts with the role they have in the UI, checked every minute', async () => {
+    // AuthKit's OAuth tokens name the org but carry no role, so it comes from Platform's member list.
+    const roles: Record<string, string> = { alice: 'viewer', bob: 'admin' };
+    let membersDown = false;
+    const platform = new Hono();
+    platform.get('/v1/org/members', c => {
+      if (membersDown) return c.json({ error: 'unavailable' }, 503);
+      if (c.req.header('Authorization') !== 'Bearer platform-key' || c.req.header('x-organization-id') !== 'org-1') {
+        return c.json({ error: 'unauthorized' }, 401);
+      }
+      return c.json({
+        members: Object.entries(roles).map(([userId, role]) => ({
+          userId,
+          email: `${userId}@example.com`,
+          firstName: userId,
+          lastName: null,
+          profilePictureUrl: null,
+          role,
+        })),
+      });
+    });
+    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'platform-key');
+    const studio = new MastraAuthStudio({ sharedApiUrl: `${await serve(platform)}/v1`, organizationId: 'org-1' });
+    const { url, authServer } = await setup({
+      resolveCaller: createPlatformMcpCallerResolver(studio),
+      organizationId: 'org-1',
+    });
+    const token = (sub: string, orgId = 'org-1') => authServer.sign({ sub, org_id: orgId });
+    const tools = async (bearerToken: string) => {
+      const response = await claudeRequest(url, 'tools/list', {}, bearerToken);
+      return {
+        status: response.status,
+        names: (response.body?.result?.tools ?? []).map((tool: { name: string }) => tool.name),
+      };
+    };
+    const [alice, bob] = [await token('alice'), await token('bob')];
+
+    const viewer = await tools(alice);
+    expect(viewer.status).toBe(200);
+    expect(viewer.names).toContain('factory_list_work_items');
+    expect(viewer.names).not.toContain('factory_update_work_item');
+    expect((await tools(bob)).names).toContain('factory_update_work_item');
+    // Not a member of the org, or signed in to another org: refused.
+    expect((await tools(await token('mallory'))).status).toBe(401);
+    const otherOrg = await claudeRequest(url, 'tools/list', {}, await token('bob', 'org-2'));
+    expect(otherOrg.status).toBe(403);
+    expect(otherOrg.body).toEqual({ error: 'organization_forbidden' });
+
+    // With the list cached, a demotion and a removal count within a minute.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    roles.bob = 'viewer';
+    delete roles.alice;
+    vi.setSystemTime(Date.now() + 60_000);
+    expect((await tools(bob)).names).not.toContain('factory_update_work_item');
+    expect((await tools(alice)).status).toBe(401);
+
+    // A member list that can't be fetched is an outage, not a bad sign-in.
+    membersDown = true;
+    vi.setSystemTime(Date.now() + 60_000);
+    const outage = await claudeRequest(url, 'tools/list', {}, bob);
+    expect(outage.status).toBe(500);
+    expect(outage.headers.get('WWW-Authenticate')).toBeNull();
+  });
+
+  it('on Platform auth without a Platform credential, OAuth callers get no access rather than an error', async () => {
+    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', '');
+    vi.stubEnv('MASTRA_PLATFORM_SECRET_KEY', '');
+    const studio = new MastraAuthStudio({ sharedApiUrl: 'http://127.0.0.1:9/v1', organizationId: 'org-1' });
+    const { url, authServer } = await setup({
+      resolveCaller: createPlatformMcpCallerResolver(studio),
+      organizationId: 'org-1',
+    });
+
+    const response = await claudeRequest(
+      url,
+      'tools/list',
+      {},
+      await authServer.sign({ sub: 'alice', org_id: 'org-1' }),
+    );
+    expect(response.status).toBe(403);
+    expect(response.body).toEqual({ error: 'forbidden' });
   });
 
   it('the audit trail names who made a change from Claude', async () => {

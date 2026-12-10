@@ -117,7 +117,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/xai',
-          label: 'xAI',
+          label: 'SpaceXSI',
         },
         {
           type: 'doc',
@@ -288,6 +288,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/arcee',
           label: 'Arcee',
+        },
+        {
+          type: 'doc',
+          id: 'providers/liquid',
+          label: 'Architect Inference',
         },
         {
           type: 'doc',
@@ -823,11 +828,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/kunavo',
           label: 'Kunavo',
-        },
-        {
-          type: 'doc',
-          id: 'providers/liquid',
-          label: 'Liquid Inference',
         },
         {
           type: 'doc',

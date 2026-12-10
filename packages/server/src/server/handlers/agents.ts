@@ -2261,6 +2261,35 @@ function readStringField<Field extends string>(
   return typeof value === 'string' ? value : undefined;
 }
 
+/**
+ * The Mastra Gateway's credits for this server's key, read from the gateway, which decides when they block requests
+ * (its own provider keys, BYOK, keep a $0 balance from blocking). Undefined when the gateway can't say.
+ */
+async function readGatewayCredits(mastra: Context['mastra']): Promise<ProviderListItem['credits']> {
+  // Duck-typed: an older `@mastra/core` gateway has no `fetchCredits`.
+  const gateway = Object.values(mastra?.listGateways() ?? {}).find(candidate => candidate.id === 'mastra') as
+    | { fetchCredits?: () => Promise<{ outOfCredits: boolean; topUpUrl?: string } | undefined> }
+    | undefined;
+  // Only whether credits block requests, and where to add them: the balance stays between the server and the gateway.
+  const credits = gateway
+    ?.fetchCredits?.()
+    .then(answer => answer && { outOfCredits: answer.outOfCredits, topUpUrl: answer.topUpUrl });
+  if (!credits) return undefined;
+  // Best effort: the provider list never waits on the gateway longer than this.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), GATEWAY_CREDITS_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([credits, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** How long the provider list waits for the gateway's credits before it answers without them. */
+const GATEWAY_CREDITS_DEADLINE_MS = 1_500;
+
 export const GET_PROVIDERS_ROUTE = createRoute({
   method: 'GET',
   path: '/agents/providers',
@@ -2273,8 +2302,9 @@ export const GET_PROVIDERS_ROUTE = createRoute({
   requiresPermission: ['agents:read'],
   handler: async ({ mastra }) => {
     try {
-      const providers = await buildProvidersList(mastra);
-      return { providers };
+      const [providers, credits] = await Promise.all([buildProvidersList(mastra), readGatewayCredits(mastra)]);
+      if (!credits) return { providers };
+      return { providers: providers.map(provider => (provider.id === 'mastra' ? { ...provider, credits } : provider)) };
     } catch (error) {
       return handleError(error, 'Error fetching providers');
     }

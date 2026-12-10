@@ -4,13 +4,11 @@
  * domain, and the project's boards.
  */
 
-import type { FactoryRuleBoardFlow } from '@internal/factory-contract';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 
 import type { Context } from 'hono';
 import { FACTORY_AGENTS } from '../boards/board-agents.js';
-import { boardFlow } from '../boards/index.js';
 import { phaseOutcomes } from '../boards/phase-outcomes.js';
 import type { ProjectBoardSource, StoredBoardDetails } from '../boards/project-boards.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -72,7 +70,6 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
               title: board.name,
               ...(board.description !== undefined ? { description: board.description } : {}),
               initialPhase: board.initialPhase,
-              flow: catalogFlow(boardFlow(board)),
               phases: Object.entries(board.phases).map(([phaseId, phase]) => ({
                 id: phaseId,
                 name: phase.name,
@@ -98,6 +95,8 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
                               ...(phase.exitTool.autoApproveWhen
                                 ? { autoApproveWhen: phase.exitTool.autoApproveWhen }
                                 : {}),
+                              approved: phase.exitTool.approved,
+                              ...(phase.exitTool.refused !== undefined ? { refused: phase.exitTool.refused } : {}),
                             },
                           }
                         : {}),
@@ -132,16 +131,5 @@ function catalogDetails(details: StoredBoardDetails | undefined) {
     source: details.source,
     editable: details.editable,
     ...(details.problems.length > 0 ? { problems: details.problems } : {}),
-  };
-}
-
-function catalogFlow(flow: FactoryRuleBoardFlow) {
-  return {
-    ...(flow.triage ? { triage: flow.triage } : {}),
-    ...(flow.build ? { build: flow.build } : {}),
-    ...(flow.selfReview ? { selfReview: flow.selfReview } : {}),
-    ...(flow.pullRequestReview ? { pullRequestReview: flow.pullRequestReview } : {}),
-    ...(flow.completed ? { completed: flow.completed.phase } : {}),
-    ...(flow.canceled ? { canceled: flow.canceled.phase } : {}),
   };
 }

@@ -42,9 +42,16 @@ export interface PanelPhase {
   runner?: PanelPhaseRunner | null;
   autoStart?: boolean;
   autoStartWhen?: PanelRuleGroup | null;
-  exitTool?: { id: string; autoApprove?: boolean; autoApproveWhen?: PanelRuleGroup } | null;
-  tools?: readonly string[] | null;
+  exitTool?: {
+    id: string;
+    autoApprove?: boolean;
+    autoApproveWhen?: PanelRuleGroup;
+    approved?: string;
+    refused?: string;
+  } | null;
   outcomes?: readonly PanelPhaseOutcome[] | null;
+  /** Session tools the phase grants, by id. */
+  tools?: readonly string[] | null;
 }
 
 /** A phase rule a half-filled condition row can hold. */

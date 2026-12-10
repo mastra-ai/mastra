@@ -1,14 +1,20 @@
 {
-  "temperature": ["solar-mini4", "solar-pro4"],
-  "structuredOutput": ["solar-mini4", "solar-pro4"],
+  "temperature": ["solar-mini-4-5", "solar-mini4", "solar-pro4"],
+  "structuredOutput": ["solar-mini-4-5", "solar-mini4", "solar-pro4"],
   "reasoning": {
-    "solar-mini4": [
+    "solar-pro4": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "solar-pro4": [
+    "solar-mini-4-5": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "solar-mini4": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
