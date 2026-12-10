@@ -292,6 +292,38 @@ describe('an approval replayed from a run another process holds, answered on tha
     await replaying;
   });
 
+  it('does not offer it again when Stop lands while a failed answer to its re-offer is checked', async () => {
+    const { agent, session, events, workflows } = await setup();
+    let listed = true;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(
+      async () => (listed ? storedApproval : { runs: [] }) as never,
+    );
+    storeRunStatus(workflows, () => (listed ? 'suspended' : 'pending'));
+    const approve = vi.spyOn(session, 'approveToolCall').mockImplementation(async (_args, onDispatch) => {
+      onDispatch?.();
+      // Stop is pressed while the resume fails. The replayed run has ended, so
+      // there is no run controller left to fire, only the abort request.
+      session.run.requestAbort();
+      throw new Error('resume failed');
+    });
+    const offers = () => events.filter(event => event.type === 'tool_approval_required').length;
+
+    const replaying = replay(session, approvalChunk);
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true));
+    listed = false;
+    await vi.waitFor(() => expect(session.approval.list()).toEqual([]), { timeout: 5_000 });
+    await replaying;
+    // The answer elsewhere rolls back, and the call is offered here again.
+    listed = true;
+    await vi.waitFor(() => expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(true), { timeout: 5_000 });
+
+    expect(session.respondToToolApproval({ toolCallId: 'call-1', decision: 'approve' })).toEqual({ accepted: true });
+    await vi.waitFor(() => expect(approve).toHaveBeenCalledTimes(1));
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(session.approval.isArmed({ toolCallId: 'call-1' })).toBe(false);
+    expect(offers()).toBe(2);
+  });
+
   it("leaves another thread's pending card with the same call id", async () => {
     const { agent, session } = await setup();
     let listed = true;

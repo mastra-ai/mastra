@@ -1130,7 +1130,9 @@ export class SessionRunEngine {
                 deferredAbort ||
                 binding.abortSignal?.aborted ||
                 this.#session.run.bindingGeneration() !== armedBindingGeneration ||
-                (dispatchAttempted && !(await this.#confirmAwaitingApproval(agent, binding, toolCallId, stillBound)))
+                (dispatchAttempted && !(await this.#confirmAwaitingApproval(agent, binding, toolCallId, stillBound))) ||
+                // Stop may land while the resume fails or storage is read.
+                !canOffer()
               ) {
                 throw error;
               }
