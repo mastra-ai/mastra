@@ -303,44 +303,44 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
         </Txt>
       )}
       <SessionComposer
-      onSubmit={onSubmit}
-      onDrop={onDrop}
-      connectionNotice={connectionNotice}
-      busy={busy || chatPreparing || startingDraft}
-      suggestions={commandMenu.suggestionsProps}
-      annotations={<ComposerAnnotations />}
-      images={images}
-      onRemoveImage={removeImage}
-      onAddFiles={addFiles}
-      attachDisabled={attachDisabled}
-      input={{
-        ...commandMenu.inputProps,
-        ref: inputRef,
-        onKeyDown: onComposerKeyDown,
-        onPaste,
-        placeholder,
-        disabled: textareaDisabled,
-        readOnly: preview !== undefined || startingDraft || composerRestoring,
-        style: preview ? { height: preview.height } : undefined,
-        variant,
-      }}
-      actions={
-        <>
-          <ModelPicker />
-          {voice && (
-            <ComposerVoiceButton
-              voice={voice}
-              disabled={textareaDisabled || preview !== undefined || startingDraft}
-              dictation={dictation}
-            />
-          )}
-        </>
-      }
-      showAbort={liveRun && !hasSubmittableDraft}
-      sendDisabled={sendDisabled || !hasSubmittableDraft}
-      sendTitle={sendTitle}
-      onAbort={() => void actions.abort()}
-      status={<StatusLine>{statusLead}</StatusLine>}
+        onSubmit={onSubmit}
+        onDrop={onDrop}
+        connectionNotice={connectionNotice}
+        busy={busy || chatPreparing || startingDraft}
+        suggestions={commandMenu.suggestionsProps}
+        annotations={<ComposerAnnotations />}
+        images={images}
+        onRemoveImage={removeImage}
+        onAddFiles={addFiles}
+        attachDisabled={attachDisabled}
+        input={{
+          ...commandMenu.inputProps,
+          ref: inputRef,
+          onKeyDown: onComposerKeyDown,
+          onPaste,
+          placeholder,
+          disabled: textareaDisabled,
+          readOnly: preview !== undefined || startingDraft || composerRestoring,
+          style: preview ? { height: preview.height } : undefined,
+          variant,
+        }}
+        actions={
+          <>
+            <ModelPicker />
+            {voice && (
+              <ComposerVoiceButton
+                voice={voice}
+                disabled={textareaDisabled || preview !== undefined || startingDraft}
+                dictation={dictation}
+              />
+            )}
+          </>
+        }
+        showAbort={liveRun && !hasSubmittableDraft}
+        sendDisabled={sendDisabled || !hasSubmittableDraft}
+        sendTitle={sendTitle}
+        onAbort={() => void actions.abort()}
+        status={<StatusLine>{statusLead}</StatusLine>}
       />
     </>
   );
