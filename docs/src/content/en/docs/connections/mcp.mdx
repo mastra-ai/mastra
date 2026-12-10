@@ -233,8 +233,8 @@ Create an `MCPServer` to expose Mastra primitives to external MCP clients:
 ```typescript title="src/mastra/mcp/server.ts"
 import { MCPServer } from '@mastra/mcp'
 import { assistant } from '../agents/assistant'
-import { weatherTool } from '../tools/weather'
-import { weatherWorkflow } from '../workflows/weather'
+import { weatherTool } from '../tools/weather-tool'
+import { weatherWorkflow } from '../workflows/weather-workflow'
 
 export const mcpServer = new MCPServer({
   id: 'my-mcp-server',
