@@ -1019,7 +1019,10 @@ export class AgentControllerSession extends BaseResource {
   // Permissions
   // ---------------------------------------------------------------------------
 
-  /** Get the current permission rules (per-category and per-tool policies). */
+  /**
+   * Get the current permission rules (per-category and per-tool policies), plus
+   * the "Always allow" grants that apply to the session's current thread.
+   */
   async getPermissions(): Promise<PermissionRules> {
     return this.request(`${this.base()}/permissions`);
   }
@@ -1038,6 +1041,18 @@ export class AgentControllerSession extends BaseResource {
       method: 'PUT',
       body: { toolName, policy },
     });
+  }
+
+  /**
+   * Remove an "Always allow" grant for a tool category from the session's
+   * current thread. Resolves `revoked: false` when the thread had no such grant.
+   */
+  async revokeCategoryGrant(category: ToolCategory): Promise<{ revoked: boolean }> {
+    const { revoked } = await this.request<{ ok: true; revoked: boolean }>(
+      `${this.base()}/permissions/grants/categories/${encodeURIComponent(category)}`,
+      { method: 'DELETE' },
+    );
+    return { revoked };
   }
 
   /**

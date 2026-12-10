@@ -20,12 +20,6 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "minimax-m3.1-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "deepseek-v4.1-flash-abliterated": [
       {
         "type": "effort",
@@ -33,6 +27,12 @@
       }
     ],
     "glm-5.3-flash-abliterated": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "minimax-m3.1-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

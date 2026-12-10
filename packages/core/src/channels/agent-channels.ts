@@ -1381,6 +1381,7 @@ export class AgentChannels {
         new ChannelReplyModeProcessor({
           resolveRender: (requestContext, state) => this.resolveRunRender(requestContext, state),
           adapter: platform => this.adapterConfigs[platform],
+          memoryStore: async () => this.getMastra()?.getStorage()?.getStore('memory'),
         }),
       );
     }
@@ -1441,11 +1442,14 @@ export class AgentChannels {
         new ChannelThreadLinkProcessor(requestContext => {
           // `channel` survives the request-context snapshot a replica restores; the
           // render context does not, so read the platform from the entry that does
-          // and a restored run still links the thread it answers in (#31310).
+          // and a restored run still links the thread it answers in (#31310). For
+          // the same reason the text display comes from the adapter config: hidden
+          // text never reaches the thread, so there is nothing to link.
           const platform =
             (requestContext.get('channel') as ChannelContext | undefined)?.platform ??
             (requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined)?.platform;
-          return platform ? threadLinkOptions(this.adapterConfigs[platform]?.threadLink) : undefined;
+          const cfg = platform ? this.adapterConfigs[platform] : undefined;
+          return cfg && cfg.textDisplay !== 'hidden' ? threadLinkOptions(cfg.threadLink) : undefined;
         }),
       );
     }
@@ -2557,11 +2561,11 @@ export class AgentChannels {
     }
     const memoryStore = await mastra.getStorage()?.getStore('memory');
     if (!memoryStore) return;
-    // Re-read so keys other writers set since `thread` was loaded survive.
-    const current = (await memoryStore.getThreadById({ threadId: thread.id }))?.metadata ?? metadata;
-    await memoryStore.patchThread({
+    // Only these two keys: the stores merge them into the latest metadata, so keys other
+    // writers set meanwhile (reply claims, the reply reminder's clock) survive.
+    await memoryStore.updateThreadMetadata({
       id: thread.id,
-      metadata: { ...current, [LAST_SENDER_KEY]: sender, [IS_DM_KEY]: chatThread.isDM },
+      update: () => ({ [LAST_SENDER_KEY]: sender, [IS_DM_KEY]: chatThread.isDM }),
     });
   }
 

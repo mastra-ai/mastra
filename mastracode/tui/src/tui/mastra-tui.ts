@@ -1796,7 +1796,12 @@ export class MastraTUI {
     const modePack = result.modePack;
     const modes = this.state.controller.listModes();
 
-    await this.state.session.state.set({ yolo: result.yolo });
+    try {
+      await this.state.session.state.set({ yolo: result.yolo });
+    } catch (error) {
+      // Turning Auto-approve off can fail to save; finish onboarding and say so.
+      showError(this.state, error instanceof Error ? error.message : String(error));
+    }
     if (this.stopped) return;
 
     const settings = loadSettings();

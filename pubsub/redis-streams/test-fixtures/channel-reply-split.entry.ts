@@ -7,7 +7,9 @@ import { Agent } from '../../../packages/core/src/agent/index.ts';
 import type { ChatChannelRenderContext } from '../../../packages/core/src/channels/output-processor.ts';
 import { ChannelReplyModeProcessor } from '../../../packages/core/src/channels/reply-mode.ts';
 import { ChannelReplyStreamProcessor, createChannelReplyTool } from '../../../packages/core/src/channels/reply-tool.ts';
+import { markNewChannelThread } from '../../../packages/core/src/channels/thread-link-processor.ts';
 import { Mastra } from '../../../packages/core/src/mastra/index.ts';
+import { RequestContext } from '../../../packages/core/src/request-context/index.ts';
 import { OrchestrationWorker } from '../../../packages/core/src/worker/index.ts';
 import { RedisStreamsPubSub } from '../src/index.ts';
 
@@ -67,6 +69,8 @@ const render = {
   chatThread,
 } as unknown as ChatChannelRenderContext;
 const resolveRender = async () => render;
+// With LINK=1 the run starts a new channel thread, whose first reply ends with this link.
+const link = process.env.LINK === '1' ? { link: () => 'https://example.test/session' } : undefined;
 
 let release!: () => void;
 let entered!: () => void;
@@ -140,7 +144,7 @@ const agent = new Agent({
   // As Factory registers it, so a process that didn't run the model step can rebuild it.
   ...(process.env.NO_AGENT_TOOL === '1'
     ? {}
-    : { tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender }) }),
+    : { tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender, link }) }),
   inputProcessors: [new ChannelReplyModeProcessor({ resolveRender, adapter: () => ({ replyMode: 'tool' }) })],
   outputProcessors: [new ChannelReplyStreamProcessor(resolveRender, () => false)],
   durable: { executionEngine: 'evented' },
@@ -176,9 +180,11 @@ if (role === 'worker') {
   console.info(`worker-ready:${process.pid}`);
   setInterval(() => {}, 1000);
 } else {
+  const requestContext = new RequestContext();
+  if (link) markNewChannelThread(requestContext);
   const output = await mastra
     .getAgent('slack-agent')
-    .stream('Post the replies.', { memory: { thread: `${prefix}-thread`, resource: 'team' } });
+    .stream('Post the replies.', { memory: { thread: `${prefix}-thread`, resource: 'team' }, requestContext });
   const chunks: any[] = [];
   const read = (async () => {
     for await (const chunk of output.fullStream) chunks.push(chunk);
