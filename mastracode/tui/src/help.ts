@@ -14,14 +14,24 @@ interface Row {
   help: string;
 }
 
-/** The help column for `rows`: three spaces after the widest label. */
+/** A label wider than this sits alone on its line, so one long label cannot push the help of every row in its block to the right. */
+const MAX_LABEL_WIDTH = 40;
+
+/** The help column for `rows`: three spaces after the widest label that fits within `MAX_LABEL_WIDTH`. */
 function helpColumn(rows: readonly Row[]): number {
-  return Math.max(...rows.map(row => row.label.length)) + 3;
+  const fitting = rows.filter(row => row.label.length <= MAX_LABEL_WIDTH);
+  return Math.max(...fitting.map(row => row.label.length)) + 3;
 }
 
-/** Rows as an indented two-column block, the help column at `width` (by default, three spaces after the widest label). */
+/** One row: its help at column `width`, or on the next line when the label reaches that column. */
+function renderRow({ label, help }: Row, width: number): string {
+  if (label.length + 3 > width) return `  ${label}\n  ${' '.repeat(width)}${help}`;
+  return `  ${label.padEnd(width)}${help}`;
+}
+
+/** Rows as an indented two-column block, the help column at `width` (by default, from `helpColumn`). */
 function renderRows(rows: readonly Row[], width = helpColumn(rows)): string {
-  return rows.map(({ label, help }) => `  ${label.padEnd(width)}${help}`).join('\n');
+  return rows.map(row => renderRow(row, width)).join('\n');
 }
 
 function optionRows(options: Record<string, CliOption>): Row[] {

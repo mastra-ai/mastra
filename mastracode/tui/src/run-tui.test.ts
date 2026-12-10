@@ -134,8 +134,14 @@ describe('runTui', () => {
 
         const text = stdout.text();
         const lines = text.split('\n');
-        const listed = (label: string, help: string) =>
-          lines.some(line => line.startsWith(`  ${label}`) && line.endsWith(help));
+        // A long label sits alone on its line, with its help alone on the next one.
+        const helpLine = (label: string, help: string) => {
+          const index = lines.findIndex(line => line.startsWith(`  ${label}`));
+          if (index === -1) return undefined;
+          if (lines[index].endsWith(help)) return lines[index];
+          return lines[index + 1]?.trim() === help ? lines[index + 1] : undefined;
+        };
+        const listed = (label: string, help: string) => helpLine(label, help) !== undefined;
         expect(text).toContain('mastracode --acp [--dangerous-auto-approve]');
         expect(text).toContain('mastracode resume <thread-id>');
         expect(text).toContain('mastracode --prompt <text> [options]');
@@ -149,6 +155,13 @@ describe('runTui', () => {
         // The interactive and ACP options share one help column.
         const helpColumns = options.map(option => lines.find(line => line.endsWith(option.help))!.indexOf(option.help));
         expect(new Set(helpColumns).size, `help columns ${helpColumns.join(', ')}`).toBe(1);
+        // A long command goes on its own line instead of pushing every command's summary to the right.
+        const commandColumns = COMMANDS.map(command => {
+          const summary = describeCommand(command);
+          return helpLine(command.name, summary)!.indexOf(summary);
+        });
+        expect(new Set(commandColumns).size, `command columns ${commandColumns.join(', ')}`).toBe(1);
+        expect(commandColumns[0]).toBeLessThanOrEqual(45);
         expect(text).toContain('Headless (non-interactive) mode options:');
         expect(text).toMatch(/^ {2}--output, -o /m);
         expect(createMastraCode).not.toHaveBeenCalled();
