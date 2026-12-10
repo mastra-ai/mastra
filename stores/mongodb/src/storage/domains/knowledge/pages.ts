@@ -1993,6 +1993,10 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   /** Deletes every document but keeps the collections, indexes and schema-version marker. */
   async clearAll(): Promise<void> {
     await this.#tx(async session => {
+      const state = await this.#c('state');
+      await state.db
+        .collection<{ _id: string; n: number }>(state.collectionName)
+        .deleteMany({ _id: /^scope-lock:/ }, { session });
       for (const name of ['activity', 'pins', 'notes', 'links', 'pages'] as const) {
         await (await this.#c(name)).deleteMany({}, { session });
       }

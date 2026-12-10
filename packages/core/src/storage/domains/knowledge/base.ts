@@ -30,6 +30,8 @@ export interface KnowledgeStorageCapabilities {
   supportsPinKinds?: boolean;
   /** The adapter implements {@link KnowledgeStorage.transaction}. */
   supportsTransactions?: boolean;
+  /** Atomically checks materializeScope.expectedParentId before expanding children or templates. */
+  supportsExpectedParent?: boolean;
   /**
    * The adapter enforces {@link KnowledgeTransactionOptions.deadlineAt}. Without it, the option is
    * ignored and nothing bounds how long a transaction runs.

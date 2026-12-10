@@ -212,7 +212,7 @@ A rule with `role: 'none'` hides the scope from every run that holds its princip
 
 A parent-bound denial must use params that every grant binds. A `self` grant or exact-address grant binds only the target scope's params, not its parent's params. Declarations that combine these grants with a parent-only denial fail at startup.
 
-On MongoDB, placing a scope with a parent-bound `none` rule requires transactions. Use a replica set or another transaction-capable deployment. Other scope placements keep their existing deployment requirements.
+On MongoDB, placing a scope requires transactions when a parent-bound `none` rule matches a principal held by the run. Use a replica set or another transaction-capable deployment. Other scope placements keep their existing deployment requirements.
 
 These fail at startup:
 

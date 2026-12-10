@@ -4,7 +4,11 @@ import type {
   KnowledgeReadScope,
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
-import { KnowledgeConflictError, parseKnowledgePageRef } from '../storage/domains/knowledge';
+import {
+  KnowledgeConflictError,
+  KnowledgeUnsupportedCapabilityError,
+  parseKnowledgePageRef,
+} from '../storage/domains/knowledge';
 import {
   assertKnowledgeExclusive,
   knowledgeAccessDenials,
@@ -358,8 +362,8 @@ export class KnowledgeScopeRuntime {
   }
 
   // A stale parent row (its address now matches another declaration) must not bind belongsTo rules.
-  async #currentParentAddress(storage: KnowledgeStorage, scope: KnowledgePage): Promise<string | undefined> {
-    if (!scope.parentId) return undefined;
+  async #currentParentAddress(storage: KnowledgeStorage, scope: KnowledgePage): Promise<string | null | undefined> {
+    if (!scope.parentId) return null;
     const parent = await storage.getPage({ id: scope.parentId, read: 'all' });
     return parent && this.#isCurrent(parent) ? (parent.address ?? undefined) : undefined;
   }
@@ -635,6 +639,15 @@ export class KnowledgeScopeRuntime {
     const existing = await lookUp(address);
     if (existing) this.#assertCurrent(existing);
     let parentId = existing?.parentId;
+    const potentialDenials = knowledgeAccessDenials(this.compiled, run.principals, { address });
+    const checkParent = [...match.compiled.denials, ...match.concreteDenials].some(
+      denial =>
+        denial.parentBound.length > 0 &&
+        potentialDenials.some(match => match.rule === denial.principal.key && match.declaredOn === denial.declaredOn),
+    );
+    if (checkParent && !storage.getCapabilities().supportsExpectedParent) {
+      throw new KnowledgeUnsupportedCapabilityError('atomic scope placement');
+    }
     const belongsTo = match.compiled.belongsTo;
     if (belongsTo) {
       const candidates = this.#belongsToCandidates(match, run.held);
@@ -690,12 +703,6 @@ export class KnowledgeScopeRuntime {
     ) {
       return existing;
     }
-    const potentialDenials = knowledgeAccessDenials(this.compiled, run.principals, { address });
-    const checkParent = [...match.compiled.denials, ...match.concreteDenials].some(
-      denial =>
-        denial.parentBound.length > 0 &&
-        potentialDenials.some(match => match.rule === denial.principal.key && match.declaredOn === denial.declaredOn),
-    );
     const templateCount = declaration.pages?.length ?? 0;
     const result = await storage.materializeScope({
       address,

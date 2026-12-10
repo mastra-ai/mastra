@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { KnowledgeUnsupportedCapabilityError } from '../../storage/domains/knowledge';
 import { InMemoryStore } from '../../storage/mock';
 import { compileKnowledgeScopes, KnowledgeDeclarationError } from '../declarations';
 import { KnowledgeScopeRuntime } from '../scope-runtime';
@@ -20,6 +21,47 @@ const declarations = {
 };
 
 describe('parent-aware scope placement', () => {
+  it.each([false, true])('requires adapter support only for guarded placement: %s', async guarded => {
+    const storage = (await new InMemoryStore().getStore('knowledge'))!;
+    await storage.init();
+    const capabilities = storage.getCapabilities();
+    vi.spyOn(storage, 'getCapabilities').mockReturnValue({ ...capabilities, supportsExpectedParent: false });
+    const materialize = vi.spyOn(storage, 'materializeScope');
+    const runtime = new KnowledgeScopeRuntime(
+      declarations,
+      async () => storage,
+      () => {},
+    );
+    const principals = guarded ? ['team:o2:t1', 'audience:o1:public'] : ['team:o2:t1'];
+    const placement = runtime.materializeScope('project:p1', principals, { author: 'test' });
+    if (guarded) {
+      await expect(placement).rejects.toThrow(KnowledgeUnsupportedCapabilityError);
+      expect(materialize).not.toHaveBeenCalled();
+      expect(await storage.getScopesByAddress(['project:p1', 'team:o2:t1'])).toEqual([]);
+    } else {
+      expect((await placement).address).toBe('project:p1');
+    }
+  });
+  it('does not report a parent denial or grant for a known-unlinked scope', async () => {
+    const storage = (await new InMemoryStore().getStore('knowledge'))!;
+    await storage.init();
+    await storage.materializeScope({
+      address: 'project:p1',
+      declaration: 'project:$projectId',
+      name: 'Project',
+      provenance: { author: 'test' },
+    });
+    const runtime = new KnowledgeScopeRuntime(
+      declarations,
+      async () => storage,
+      () => {},
+    );
+    const explanation = await runtime.explainAccess(['team:o1:t1', 'audience:o1:public'], { scope: 'project:p1' });
+    expect(explanation.denials).toEqual([]);
+    expect(explanation.reasons).toEqual([]);
+    expect(explanation.role).toBeNull();
+  });
+
   it('refuses self grants that cannot bind a parent denial', () => {
     expect(() =>
       compileKnowledgeScopes({

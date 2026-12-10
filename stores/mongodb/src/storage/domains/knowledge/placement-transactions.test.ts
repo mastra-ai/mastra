@@ -1,12 +1,63 @@
 import { KnowledgeUnsupportedCapabilityError } from '@mastra/core/storage';
-import { MongoClient, ObjectId } from 'mongodb';
+import { Collection, MongoClient, ObjectId } from 'mongodb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MongoDBConnector } from '../../connectors/MongoDBConnector';
-import { MongoKnowledgePages } from './pages';
+import { MongoKnowledgePages, MONGO_KNOWLEDGE_PAGES_COLLECTIONS } from './pages';
+import { KnowledgeMongoDB } from './index';
 
 describe('scope placement without transactions', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([false, true])('advertises expected-parent support only after the deployment probe: %s', async supported => {
+    const connector = MongoDBConnector.fromConnectionHandler({
+      async getCollection() {
+        throw new Error('unexpected database access');
+      },
+      async close() {},
+    });
+    vi.spyOn(MongoKnowledgePages.prototype, 'init').mockResolvedValue();
+    const probe = vi.spyOn(connector, 'supportsTransactions').mockResolvedValue(supported);
+    const storage = new KnowledgeMongoDB({ connector });
+    expect(storage.getCapabilities().supportsExpectedParent).toBe(false);
+    await storage.init();
+    expect(probe).toHaveBeenCalledOnce();
+    expect(storage.getCapabilities().supportsExpectedParent).toBe(supported);
+  });
+
+  it('clears address-bearing placement locks without removing the schema marker', async () => {
+    const client = new MongoClient('mongodb://localhost:27017');
+    const state = client.db('placement-test').collection(MONGO_KNOWLEDGE_PAGES_COLLECTIONS.state);
+    const other = client.db('placement-test').collection('other');
+    const deleteState = vi
+      .spyOn(Collection.prototype, 'deleteMany')
+      .mockResolvedValue({ acknowledged: true, deletedCount: 1 });
+    const connector = MongoDBConnector.fromConnectionHandler({
+      async getCollection(name) {
+        return name === state.collectionName ? state : other;
+      },
+      async close() {
+        await client.close();
+      },
+    });
+    vi.spyOn(connector, 'withTransaction').mockImplementation(fn => fn(undefined));
+    const pages = new MongoKnowledgePages({
+      connector,
+      bounds: async () => ({
+        assertKnowledgePageDescriptionWithinBound() {},
+        assertKnowledgeNoteTextWithinBound() {},
+      }),
+    });
+    try {
+      await pages.clearAll();
+      expect(deleteState).toHaveBeenCalledWith({ _id: /^scope-lock:/ }, { session: undefined });
+      const selector = deleteState.mock.calls[0]![0] as { _id: RegExp };
+      expect(selector._id.test('scope-lock:project:p1')).toBe(true);
+      expect(selector._id.test('schema')).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
 
   it('keeps ordinary existing-scope placement available without transactions', async () => {
     const client = new MongoClient('mongodb://localhost:27017');
