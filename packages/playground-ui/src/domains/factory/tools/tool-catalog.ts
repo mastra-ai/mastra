@@ -35,7 +35,8 @@ export interface CatalogConnection {
 
 /**
  * The catalog in groups: source control, Factory, custom tools, then Connect tools by the connection their name
- * starts with. Granted ids the catalog doesn't list come last, marked unavailable, so they can still be removed;
+ * starts with. With `connections` given, a Connect tool no connection owns is left out; without them, Connect
+ * tools share one group. Granted ids the catalog doesn't list come last, marked unavailable, so they can still be removed;
  * when the catalog is `partial`, they're marked unchecked instead, since they may be among the tools that failed to load.
  */
 export function catalogGroups(
@@ -65,9 +66,11 @@ export function catalogGroups(
       byConnection.set(key, found);
     }
     groups.push(...byConnection.values());
-    if (other.length > 0) groups.push({ key: 'connect', label: GROUP_LABELS.connect, tools: other });
+    if (other.length > 0 && !options.connections)
+      groups.push({ key: 'connect', label: GROUP_LABELS.connect, tools: other });
   }
-  const listed = new Set(tools.map(tool => tool.id));
+  // A granted Connect tool whose connection is gone counts as missing, so the grant still shows.
+  const listed = new Set(groups.flatMap(group => group.tools.map(tool => tool.id)));
   const missing = [...new Set(options.granted ?? [])].filter(id => !listed.has(id));
   // A partial catalog (some tools failed to load) can't tell a removed tool from one it couldn't list.
   if (missing.length > 0 && options.partial) {
@@ -130,4 +133,10 @@ export function grantSummary(toolId: string, boards: readonly CatalogGrantBoard[
 export type ToolCatalogState =
   | { status: 'pending' }
   | { status: 'error'; onRetry: () => void }
-  | { status: 'success'; tools: readonly FactoryCatalogTool[]; problem?: string };
+  | {
+      status: 'success';
+      tools: readonly FactoryCatalogTool[];
+      problem?: string;
+      /** The project's live Connect connections; a Connect tool none of them owns isn't shown. */
+      connections?: readonly CatalogConnection[];
+    };

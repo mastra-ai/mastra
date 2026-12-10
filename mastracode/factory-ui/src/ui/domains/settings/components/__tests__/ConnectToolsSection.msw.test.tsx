@@ -57,7 +57,10 @@ function signInToOrganization(organizationId: string) {
 
 describe('Mastra Connect tools settings', () => {
   it('lists every session tool in groups with counts, and the board phases that grant each', async () => {
-    serveConnections([connectionFixture('linear', 'Linear')]);
+    serveConnections([
+      connectionFixture('linear', 'Linear'),
+      { ...connectionFixture('slack', 'Slack'), status: 'needs_reauth' },
+    ]);
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/tools`, () =>
         HttpResponse.json({
@@ -65,6 +68,8 @@ describe('Mastra Connect tools settings', () => {
             ...FACTORY_SESSION_TOOLS.filter(entry => entry.group === 'source_control'),
             { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview.', group: 'custom' },
             { id: 'linear_create_issue', label: 'linear_create_issue', description: null, group: 'connect' },
+            { id: 'slack_post_message', label: 'slack_post_message', description: null, group: 'connect' },
+            { id: 'notion_search', label: 'notion_search', description: null, group: 'connect' },
           ],
         }),
       ),
@@ -108,6 +113,9 @@ describe('Mastra Connect tools settings', () => {
     expect(screen.getByRole('button', { name: 'Custom tools: 1 tool' })).toBeInTheDocument();
     // A Connect tool sits under the connection its name starts with.
     expect(screen.getByRole('button', { name: 'Linear: 1 tool' })).toBeInTheDocument();
+    // Only live connections' tools show: none for a connection that needs reconnecting, or one no connection owns.
+    expect(screen.queryByRole('button', { name: /^Slack:/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Mastra Connect:/ })).not.toBeInTheDocument();
 
     const review = screen.getByText('Reviews change requests').closest('li');
     await waitFor(() => expect(review).toHaveTextContent('Only in Work › Self-review, PR review'));

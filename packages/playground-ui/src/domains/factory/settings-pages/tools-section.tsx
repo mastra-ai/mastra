@@ -138,7 +138,7 @@ export function ToolsSection() {
       {tools.catalog && (
         <CatalogList
           catalog={tools.catalog}
-          connections={connections.status === 'success' ? connections.connections : []}
+          connections={connections.status === 'success' ? connections.connections : undefined}
         />
       )}
       {connections.status === 'pending' ? (
@@ -252,7 +252,8 @@ function CatalogList({
   connections,
 }: {
   catalog: SettingsToolCatalog;
-  connections: SettingsToolConnection[];
+  /** Unset while the connections load or can't be listed, so Connect tools then share one group. */
+  connections: SettingsToolConnection[] | undefined;
 }) {
   const { state, boards } = catalog;
   if (state.status === 'pending') {
@@ -270,10 +271,10 @@ function CatalogList({
     );
   }
   const groups = catalogGroups(state.tools, {
-    connections: connections.map(connection => ({
-      integrationId: connection.integrationId,
-      name: connection.providerName,
-    })),
+    // Connect gives sessions only the tools of live connections.
+    connections: connections
+      ?.filter(connection => connection.status === 'active')
+      .map(connection => ({ integrationId: connection.integrationId, name: connection.providerName })),
   });
   return (
     <SettingsContainer>

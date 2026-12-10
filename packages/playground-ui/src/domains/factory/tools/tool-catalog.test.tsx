@@ -39,10 +39,25 @@ describe('catalogGroups', () => {
       ['Factory', ['factory_list_work_items']],
       ['Custom tools', ['deploy_preview']],
       ['Linear', ['linear_create_issue']],
-      ['Mastra Connect', ['slack_post']],
       ['Not available', ['removed_tool']],
     ]);
     expect(groups.at(-1)?.tools[0]).toMatchObject({ unavailable: true });
+  });
+
+  it('puts Connect tools in one group when the connections are unknown', () => {
+    expect(
+      catalogGroups(catalog)
+        .find(group => group.key === 'connect')
+        ?.tools.map(tool => tool.id),
+    ).toEqual(['linear_create_issue', 'slack_post']);
+  });
+
+  it('shows a granted Connect tool whose connection is gone as not available, so it can be taken back', () => {
+    const groups = catalogGroups(catalog, {
+      granted: ['slack_post'],
+      connections: [{ integrationId: 'linear', name: 'Linear' }],
+    });
+    expect(groups.at(-1)).toMatchObject({ label: 'Not available', tools: [{ id: 'slack_post', unavailable: true }] });
   });
 
   it("doesn't call a granted tool unavailable when some tools failed to load", () => {

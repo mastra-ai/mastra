@@ -73,6 +73,10 @@ export const server = setupServer(
   http.get('*/web/incidentio/status', () => HttpResponse.json({ error: 'not_found' }, { status: 404 })),
   // Ambient tool catalog: Factory's own session tools; catalog tests override it with `server.use(...)`.
   http.get('*/web/factory/tools', () => HttpResponse.json({ tools: FACTORY_SESSION_TOOLS })),
+  // Ambient: Connect tools are off (no Platform project), so the catalog's Connect tools share one group.
+  http.get('*/web/integrations/platform/connect-tools', () =>
+    HttpResponse.json({ error: 'connect_tools_off', reason: 'no_project_id' }, { status: 404 }),
+  ),
   // Ambient tool list for the Mastra Connect tools section; tool-list tests override it with `server.use(...)`.
   http.get('*/web/integrations/platform/connect-tools/tools', () =>
     HttpResponse.json({ toolsSource: 'default', tools: [] }),
