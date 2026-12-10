@@ -203,7 +203,11 @@ export class ChannelReplyReminderProcessor implements Processor {
 
     const seen = new Set(reminder.seenCalls ?? []);
     const calls = replyCalls(messageList.get.response.db());
-    if (calls.some(id => !seen.has(id))) reminder.quietSince = now;
+    if (calls.some(id => !seen.has(id))) {
+      reminder.quietSince = now;
+      // The shared path won't count this reply again, and storage never heard of it.
+      if (reminder.clock) reminder.clock = { ...reminder.clock, quietSince: now };
+    }
     reminder.seenCalls = calls;
 
     const silentFor = now - reminder.quietSince;

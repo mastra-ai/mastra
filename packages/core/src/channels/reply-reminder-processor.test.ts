@@ -375,6 +375,24 @@ describe('ChannelReplyReminderProcessor on a run that several workers step', () 
     expect(await w.step()).toContain('since you last posted');
   });
 
+  it("does not nudge right after a reply from the agent's own reply tool seen while storage was failing", async () => {
+    const { memory } = await sharedThread();
+    const getThreadById = vi.spyOn(memory, 'getThreadById');
+    const w = worker(memory);
+    await w.step();
+
+    advance(4 * MINUTE);
+    w.messageList.add(toolMessage('call-1', REPLY_TOOL_NAME), 'response');
+    getThreadById.mockRejectedValueOnce(new Error('connection reset'));
+    expect(await w.step()).toBeUndefined();
+
+    // Storage is back, and still holds the clock from before that reply.
+    advance(MINUTE);
+    expect(await w.step()).toBeUndefined();
+    advance(4 * MINUTE);
+    expect(await w.step()).toContain('since you last posted');
+  });
+
   it('picks the shared clock up again once a missing thread row appears, without a read on every step', async () => {
     const memory = (await new InMemoryStore().getStore('memory'))!;
     const getThreadById = vi.spyOn(memory, 'getThreadById');
