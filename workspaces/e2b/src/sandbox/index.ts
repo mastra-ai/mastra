@@ -350,10 +350,9 @@ export class E2BSandbox extends MastraSandbox<Sandbox> {
     });
 
     this.id = options.id ?? this.generateId();
+    // How long E2B keeps the VM alive. It doesn't limit commands: one runs until
+    // it exits or its own `timeout`.
     this.timeout = options.timeout ?? 300_000; // 5 minutes;
-    // Bounds commands that run to completion. Background processes get no
-    // default: a dev server is meant to keep running.
-    this.defaultCommandTimeout = this.timeout;
     this.templateSpec = options.template;
     this.metadata = options.metadata ?? {};
     this.network = options.network;

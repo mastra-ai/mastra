@@ -1101,23 +1101,32 @@ describe('E2BSandbox', () => {
         vi.useRealTimers();
       });
 
-      it.each([
-        ['the provider default', {}, undefined, 300_000],
-        ['the configured sandbox timeout', { timeout: 900_000 }, undefined, 900_000],
-        ['a per-command timeout over the default', { timeout: 900_000 }, 5_000, 5_000],
-      ])('stops a command run to completion after %s', async (_name, config, timeout, killsAt) => {
+      it('stops a command run to completion at the timeout it was given', async () => {
         const killed = runForever();
-        const sandbox = new E2BSandbox(config);
+        const sandbox = new E2BSandbox({ timeout: 900_000 });
         await sandbox._start();
         vi.useFakeTimers();
 
-        void sandbox.executeCommand!('npm test', [], timeout ? { timeout } : {});
-        await vi.advanceTimersByTimeAsync(killsAt - 1);
+        void sandbox.executeCommand!('npm test', [], { timeout: 5_000 });
+        await vi.advanceTimersByTimeAsync(4_999);
         expect(killed).toEqual([]);
         await vi.advanceTimersByTimeAsync(1);
         expect(killed).toEqual([4242]);
         // E2B stops it a little later on its own if the host is gone.
-        expect(deadlines).toEqual([killsAt + 5_000]);
+        expect(deadlines).toEqual([10_000]);
+      });
+
+      // The sandbox `timeout` is how long the VM lives, not how long a command may run.
+      it("doesn't limit a command by the sandbox's lifetime", async () => {
+        const killed = runForever();
+        const sandbox = new E2BSandbox({ timeout: 60_000 });
+        await sandbox._start();
+        vi.useFakeTimers();
+
+        void sandbox.executeCommand!('npm test');
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+        expect(killed).toEqual([]);
+        expect(deadlines).toEqual([0]);
       });
 
       // A dev server started in the background is meant to keep running.
