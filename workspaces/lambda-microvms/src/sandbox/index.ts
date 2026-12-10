@@ -496,6 +496,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
           `Sandbox ${this.id}: ${e.paths.join(', ')} no longer listed as mounted on MicroVM ${vm}; ending it and starting a new one`,
         );
         await this.terminate(vm);
+        // Its handles end now (137): a launch that fails below would otherwise leave them paused, with no record left.
+        this.processes.vmEnded(vm, 'it held a volume no longer listed');
         await this.registry.delete(this.id, vm);
         this._endpoint = undefined;
         this.#volumes.reset();
@@ -742,6 +744,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       vm.state === 'RUNNING' || vm.state === 'SUSPENDED' || vm.state === 'SUSPENDING' || vm.state === 'PENDING';
     if (alive && this.current(vm)) return record;
     if (alive) await this.terminate(record.microvmId);
+    this.processes.vmEnded(record.microvmId, alive ? 'it was on another image, so it was ended' : 'the VM had ended');
     await this.registry.delete(this.id, record.microvmId);
     return undefined;
   }
@@ -830,6 +833,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       if (replaceOlder && e instanceof ProtocolMismatchError && e.protocol < SANDBOXD_PROTOCOL) {
         this.logger.warn(`${e.message} Ending MicroVM ${record.microvmId} and starting a new one.`);
         await this.terminate(record.microvmId);
+        this.processes.vmEnded(record.microvmId, 'its sandboxd was older than this package, so it was ended');
         await this.registry.delete(this.id, record.microvmId);
         return false;
       }

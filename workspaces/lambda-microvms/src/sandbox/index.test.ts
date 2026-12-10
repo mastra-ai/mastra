@@ -729,6 +729,25 @@ describe('LambdaMicrovmSandbox start', () => {
     expect((await registry.get('sandbox-1'))?.microvmId).toBe('mvm-2');
   });
 
+  it('ends the handles of a VM it replaced, even when the launch of the new one fails', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 30');
+    await sandbox._stop();
+    await until(() => aws.vm('mvm-1').state === 'SUSPENDED');
+    // The VM is found on an older sandboxd at the next start and ended; the launch that would replace it fails.
+    let first = true;
+    aws.rewriteStatus = s => {
+      const old = first;
+      first = false;
+      return old ? { ...s, protocol: 0 } : s;
+    };
+    aws.failNext('RunMicrovm', awsError('ServiceException'));
+    await expect(sandbox.start()).rejects.toThrow();
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    const ended = await h.wait();
+    expect(ended.exitCode).toBe(137);
+  });
+
   it('replaces a registered VM whose sandboxd still asks for the key protocol 2 took from the run hook', async () => {
     await make().start();
     // Protocol 2 answered 401 EKEY, its protocol unsaid, to a caller without its key.
