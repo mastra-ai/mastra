@@ -1506,7 +1506,10 @@ describe('PlatformSandbox', () => {
         .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
         .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.first' }))
         .mockResolvedValueOnce(leaseResponse({ jwt: 'jwt.second' }));
-      const runner = vi.fn<E2BExecRunner>(async () => ({ ...transportFailure('[unavailable] sandbox paused'), pid: 41 }));
+      const runner = vi.fn<E2BExecRunner>(async () => ({
+        ...transportFailure('[unavailable] sandbox paused'),
+        pid: 41,
+      }));
       const attach = vi.fn<E2BAttachRunner>(async () => transportFailure('[unavailable] sandbox paused'));
 
       const sandbox = new PlatformSandbox({
