@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 
 import { occupiedPhasesOf, ProjectBoardCache } from '../boards/project-boards.js';
 import { createBoardRegistry } from '../boards/registry.js';
+import { reviewBoard } from '../boards/review.js';
+import { boardDefinitionOf } from '../boards/stored-board.js';
 import { BOARD_MIGRATIONS } from '../boards/work-migrations.js';
 import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
 import { createSharedFactoryDatabaseForTests, demoteCardsToLegacyForTests } from '../storage/test-utils.js';
@@ -79,6 +81,10 @@ const DOCS: StoredBoardInput = {
   ],
 };
 
+/** The retired Review board as an earlier release seeded it. */
+const REVIEW_SEED: StoredBoardInput = boardDefinitionOf(reviewBoard);
+const REVIEW_OPEN = REVIEW_SEED.phases.find(phase => phase.kind !== 'terminal')!.key;
+
 const KEYS = BOARD_MIGRATIONS.map(migration => migration.key);
 const VERSIONS = 'factory_board_definition_versions';
 
@@ -89,7 +95,7 @@ interface ProjectSetup {
   boards?: StoredBoardInput[];
   /** Overrides the version row's `seeded_boards`; null is a project stored before the list. */
   seeded?: string[] | null;
-  /** Phases of Work that hold a card. */
+  /** Phases that hold a card: Work's by key, another board's as `board:phase`. */
   cards?: string[];
 }
 
@@ -115,16 +121,17 @@ async function seedProjects(seed: FactoryStorageTestSeed, setups: Record<string,
       await seed.storage.ops.updateMany(VERSIONS, whereOf(scope), { seeded_boards: setup.seeded });
     }
     const cardIds: string[] = [];
-    for (const stage of setup.cards ?? []) {
+    for (const placement of setup.cards ?? []) {
+      const [board, stage] = placement.includes(':') ? placement.split(':') : ['work', placement];
       const { item } = await seed.workItems.upsert({
         orgId: setup.org,
         userId: 'user-1',
         factoryProjectId: project.id,
         input: {
-          board: 'work',
+          board,
           externalSource: { integrationId: 'github', type: 'issue', externalId: `github-issue:${randomUUID()}` },
           title: 'Fix issue',
-          stages: [stage],
+          stages: [stage!],
           sessions: {},
           metadata: {},
         },
@@ -214,6 +221,8 @@ const PRE_MIGRATION: Record<string, ProjectSetup> = {
   automatic: { org: 'org-b', boards: [OLD_WORK], switches: { auto_run_enabled: true, self_review_enabled: true } },
   // Stored before Factory recorded which boards it seeded; never loaded by a Factory since.
   dormant: { org: 'org-b', boards: [OLD_WORK], seeded: null },
+  // Still holds an open card on the retired Review board an earlier release seeded.
+  reviewing: { org: 'org-b', boards: [OLD_WORK, REVIEW_SEED], cards: [`review:${REVIEW_OPEN}`] },
   // An app wrote Work, and its own board, before Factory stored any: one-board migrations leave Work alone.
   appFirst: { org: 'org-a', boards: [OLD_WORK, DOCS], seeded: [] },
 };

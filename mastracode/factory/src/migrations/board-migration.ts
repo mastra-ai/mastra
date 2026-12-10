@@ -15,6 +15,8 @@ import {
 import { FACTORY_PROJECTS_SCHEMA } from '../storage/domains/projects/base.js';
 import type { RetiredAutomationSettings } from '../storage/domains/projects/base.js';
 import { Cards } from '../storage/domains/work-items/cards.js';
+import { readReviewBoardInUse } from '../storage/domains/work-items/legacy-review.js';
+import type { ReviewBoardInUse } from '../storage/domains/work-items/legacy-review.js';
 import {
   FACTORY_BOARD_ITEMS_SCHEMA,
   FACTORY_WORK_ITEM_SOURCES_SCHEMA,
@@ -106,7 +108,12 @@ async function occupiedPhases(
 ): Promise<ReadonlyMap<string, ReadonlySet<string>> | null> {
   if (pending) return null;
   const occupied = new Map<string, Set<string>>();
-  const cards = new Cards(ops, false, undefined, ownReviewBoard(boards));
+  // As the work-items domain asks once its split is done: a board of the project's own under
+  // `review`, or open cards still on the retired Review board.
+  const own = ownReviewBoard(boards);
+  const reviewInUse: ReviewBoardInUse = async (reader, project) =>
+    (await own(reader, project)) || readReviewBoardInUse(reader, project);
+  const cards = new Cards(ops, false, undefined, reviewInUse);
   for (const card of await cards.findMany(scopeWhere(scope))) {
     const board = card.board ?? DEFAULT_BOARD_ID;
     const phases = occupied.get(board) ?? new Set<string>();
