@@ -1,6 +1,6 @@
 import { describeFactorySandbox, isFactorySandbox, normalizeFactorySandboxSettings } from '@mastra/core/workspace';
 import type { FactorySandboxContext } from '@mastra/core/workspace';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PlatformFactorySandbox } from './factory-sandbox.js';
 import { createRepoTemplate } from './repo-template.js';
@@ -54,9 +54,6 @@ async function identity(resolver: ReturnType<typeof createRepoTemplate>) {
 }
 
 describe('PlatformFactorySandbox', () => {
-  // The client reads SANDBOX_PROVIDER when the option is absent; the runner's
-  // environment must not decide whether a PlatformSandbox can be constructed.
-  beforeEach(() => vi.stubEnv('SANDBOX_PROVIDER', 'e2b'));
   afterEach(() => vi.unstubAllEnvs());
 
   it('is a branded FactorySandbox describing cpu, memory, docker, idle timeout and public ports', () => {
@@ -445,6 +442,50 @@ describe('PlatformFactorySandbox', () => {
         status: 'failed',
         error: 'apt-get exited 100',
       });
+    });
+
+    it("reads one page of a failed build's log from the offset", async () => {
+      const entry = (message: string) => ({ timestamp: '2026-11-30T00:00:00.000Z', level: 'error', message });
+      const pages: Record<string, unknown[]> = {
+        '4': [entry('step 1'), entry('step 2')],
+        '6': [entry('boom')],
+        '7': [],
+      };
+      const urls: URL[] = [];
+      const fetchMock = vi.fn(async (url: string | URL) => {
+        const read = new URL(String(url));
+        urls.push(read);
+        const offset = read.searchParams.get('logsOffset');
+        return new Response(
+          JSON.stringify({
+            templateId: 'tpl_1',
+            status: 'failed',
+            updatedAt: '2026-11-30T00:00:00.000Z',
+            error: 'Template build failed',
+            failedStep: '8',
+            ...(offset !== null && { logEntries: pages[offset] }),
+          }),
+          { status: 200 },
+        );
+      });
+      const sandbox = buildSandbox(fetchMock as unknown as typeof fetch);
+
+      const build = await sandbox.builds!.get(listContext(), {}, 'tpl_1', { logsOffset: 4 });
+
+      expect(build).toEqual({
+        buildId: 'tpl_1',
+        templateId: 'tpl_1',
+        status: 'failed',
+        error: 'Template build failed',
+        failedStep: '8',
+        logs: ['[2026-11-30T00:00:00.000Z] [error] step 1', '[2026-11-30T00:00:00.000Z] [error] step 2'],
+      });
+      expect(urls.map(url => url.searchParams.get('logsOffset'))).toEqual(['4']);
+
+      urls.length = 0;
+      await sandbox.builds!.get(listContext(), {}, 'tpl_1');
+      expect(urls).toHaveLength(1);
+      expect(urls[0]!.searchParams.has('logsOffset')).toBe(false);
     });
 
     it('reports a build Platform does not have as unknown', async () => {

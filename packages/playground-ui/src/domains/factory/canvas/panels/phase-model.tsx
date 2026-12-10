@@ -64,7 +64,7 @@ export function PhaseModel({
   if (modelPacks.status === 'loading') {
     return (
       <PanelRow label={LABEL}>
-        <Skeleton className="h-5 w-24 motion-reduce:before:animate-none" />
+        <Skeleton className="h-5 w-24" />
       </PanelRow>
     );
   }
@@ -73,7 +73,7 @@ export function PhaseModel({
     return (
       <PanelRow label={LABEL}>
         <div role="alert" className="flex min-w-0 items-center gap-1">
-          <Txt as="span" variant="caption" className="text-destructive-foreground">
+          <Txt as="span" variant="caption" tone="destructive">
             Couldn&apos;t load
           </Txt>
           <Button variant="ghost" size="icon-sm" aria-label="Retry" tooltip="Retry" onClick={modelPacks.onRetry}>

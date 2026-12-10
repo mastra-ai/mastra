@@ -4,6 +4,7 @@ import { isRestoredWorkerControllerContext } from '../../../agent-controller/wor
 import { ErrorCategory, ErrorDomain, MastraError } from '../../../error';
 import { resolveModelConfig } from '../../../llm/model/resolve-model';
 import type { MastraLanguageModel } from '../../../llm/model/shared.types';
+import type { IMastraLogger } from '../../../logger';
 import type { StreamInternal } from '../../../loop/types';
 import type { Mastra } from '../../../mastra';
 import { resolveAgentById } from '../../../mastra/resolve-agent';
@@ -18,6 +19,7 @@ import type {
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext, withoutLiveRequestKeys } from '../../../request-context';
 import { getNeedsApprovalFn, isApprovalExempt } from '../../../tools/toolchecks';
 import type { CoreTool, RequireToolApproval, ToolApprovalContext } from '../../../tools/types';
+import { refreshStepToolsForCaller } from '../../../utils';
 import type { Workspace } from '../../../workspace';
 import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
@@ -55,6 +57,36 @@ async function restoreWorkerToolsets(
     if (tools) toolsets[key] = Object.fromEntries(Object.entries(tools).filter(([name]) => allowed.has(name)));
   }
   return toolsets;
+}
+
+/**
+ * The approval policy for a tool step a controller worker runs from a rebuilt
+ * session. The serialized workflow input only carries a `true` shadow of the
+ * controller's per-call policy, so without this every call would park. Returns
+ * `undefined` when the step does not belong to a restored controller. When the
+ * controller is restored but its policy can't be rebuilt, asks rather than
+ * guessing.
+ */
+export async function restoreWorkerApprovalPolicy(
+  mastra: Mastra | undefined,
+  context: RequestContext,
+  logger?: IMastraLogger,
+): Promise<RequireToolApproval | undefined> {
+  const controller = context.get('controller') as AgentControllerRequestContext | undefined;
+  if (!isRestoredWorkerControllerContext(controller)) return;
+  try {
+    const policy = mastra?.getAgentControllerById(controller.controllerId)?.__restoreWorkerApprovalPolicy(context);
+    if (policy !== undefined) return policy;
+    logger?.warn?.('Could not rebuild the approval policy for a worker tool step; asking for approval', {
+      controllerId: controller.controllerId,
+    });
+  } catch (error) {
+    logger?.warn?.('Failed to rebuild the approval policy for a worker tool step; asking for approval', {
+      controllerId: controller.controllerId,
+      error,
+    });
+  }
+  return true;
 }
 
 /**
@@ -132,33 +164,52 @@ export interface ResolveRuntimeOptions {
 
 export { restoreRequestContext };
 
-/** Rebuild a hydrated entry's starting tools for the caller of the segment now running. */
-async function rebuildToolsForSegment(
+/**
+ * Rebuild an entry's tools for the caller of the segment now running: the suspended step's tools,
+ * so an approved call runs with this caller, and the tools later steps start from.
+ */
+export async function rebuildToolsForSegment(
   mastra: Mastra,
   entry: RunRegistryEntry,
   {
     runId,
     agentId,
-    input,
+    agentVersionId,
+    state,
+    options,
     requestContext,
-  }: { runId: string; agentId: string; input: DurableAgenticWorkflowInput; requestContext: RequestContext },
+  }: {
+    runId: string;
+    agentId: string;
+    agentVersionId?: string;
+    state: Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'memoryConfig'>;
+    options?: DurableAgenticWorkflowInput['options'];
+    requestContext: RequestContext;
+  },
 ): Promise<Record<string, CoreTool>> {
-  const resolved = await resolveRunAgent(mastra, agentId, runId, input.agentVersionId);
+  const resolved = await resolveRunAgent(mastra, agentId, runId, agentVersionId);
   const agent = isDurableAgentLike(resolved) && resolved.agent !== resolved ? resolved.agent : resolved;
-  entry.baseTools = await agent.getToolsForExecution({
+  const callerTools = await agent.getToolsForExecution({
     runId,
-    threadId: input.state.threadId,
-    resourceId: input.state.resourceId,
+    threadId: state.threadId,
+    resourceId: state.resourceId,
     requestContext,
-    memoryConfig: input.state.memoryConfig,
-    autoResumeSuspendedTools: input.options?.autoResumeSuspendedTools,
-    clientTools: input.options?.clientTools as ToolsInput | undefined,
+    memoryConfig: state.memoryConfig,
+    autoResumeSuspendedTools: options?.autoResumeSuspendedTools,
+    clientTools: options?.clientTools as ToolsInput | undefined,
+    // A controller worker rebuilds its controller's toolsets, as the cold rebuilds below do.
+    toolsets: await restoreWorkerToolsets(mastra, requestContext, options?.toolsetToolNames),
     delegation: entry.delegation,
     methodType: entry.methodType ?? 'stream',
     backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
-    backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
+    backgroundTaskPolicy: options?.backgroundTaskPolicy,
     model: entry.model,
   });
+  entry.tools = refreshStepToolsForCaller(entry.tools ?? {}, callerTools, requestContext);
+  entry.baseTools = callerTools;
+  entry.requestTools = callerTools;
+  // The rebuilt tools close over this context and write to it (e.g. the delegation bail flag).
+  entry.toolsRequestContext = requestContext;
   return entry.baseTools;
 }
 
@@ -283,7 +334,9 @@ async function rebuildProcessorPipeline(options: {
 export async function resolveRunMemory(options: {
   mastra: Mastra;
   runId: string;
-  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'>;
+  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'> & {
+    state?: Pick<SerializableDurableState, 'scopeGrant'>;
+  };
   requestContext?: RequestContext;
 }): Promise<MastraMemory | undefined> {
   const { mastra, runId, input } = options;
@@ -291,7 +344,12 @@ export async function resolveRunMemory(options: {
   if (entry?.memory) return entry.memory;
   const agent = await resolveRunAgent(mastra, input.agentId, runId, input.agentVersionId);
   return agent.getMemory({
-    requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext),
+    requestContext: restoreRequestContext(
+      input.requestContextEntries,
+      options.requestContext,
+      undefined,
+      input.state?.scopeGrant,
+    ),
   });
 }
 
@@ -480,8 +538,15 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       tools = await rebuildToolsForSegment(mastra, globalEntry, {
         runId,
         agentId,
-        input,
-        requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext),
+        agentVersionId: input.agentVersionId,
+        state: input.state,
+        options: input.options,
+        requestContext: restoreRequestContext(
+          input.requestContextEntries,
+          options.requestContext,
+          undefined,
+          input.state?.scopeGrant,
+        ),
       });
       globalEntry.toolsSegment = stepSegment;
     }
@@ -494,7 +559,12 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // the workflow input (mirrors durable-agent.ts resume handling), so
       // request-scoped tools / workspace / memory / processors resolve with
       // the same configuration as the original call site.
-      const resolveRequestContext = restoreRequestContext(input.requestContextEntries, options.requestContext);
+      const resolveRequestContext = restoreRequestContext(
+        input.requestContextEntries,
+        options.requestContext,
+        undefined,
+        input.state?.scopeGrant,
+      );
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
 
       tools = await agent.getToolsForExecution({
@@ -720,7 +790,12 @@ export async function rebuildRunToolsFromMastra(options: {
     const processorAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
     // Restore the caller's request context so request-scoped tools, workspace
     // and memory resolve with the same configuration as the original call.
-    const resolveRequestContext = restoreRequestContext(requestContextEntries, requestContext);
+    const resolveRequestContext = restoreRequestContext(
+      requestContextEntries,
+      requestContext,
+      undefined,
+      state.scopeGrant,
+    );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
 
     const tools = await agent.getToolsForExecution({

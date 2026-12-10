@@ -220,6 +220,36 @@ describe('a transcript drawn by a host that plugs in no slots', () => {
     expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-size', { size: 'L' }, 'suspension-size');
   });
 
+  // A free-text answer starting with "y" grants access, so a nested request_access is shown the way a
+  // direct one is: marked as waiting, with no form to approve it from.
+  it('marks a Code Mode program parked on a nested request_access as waiting, without a form to approve it', () => {
+    const args = { code: 'await tools.request_access({ path: "/srv/shared" });' };
+    drawWithoutSlots([
+      assistantCalling('assistant-1', 'call-exec', 'execute', args),
+      {
+        kind: 'suspension',
+        id: 'suspension-exec',
+        toolCallId: 'call-exec',
+        toolName: 'execute',
+        args,
+        suspendPayload: {
+          type: 'code-mode-suspended',
+          checkpoint: 'ckpt-1',
+          call: { key: 'k1', tool: 'request_access' },
+          suspendPayload: { kind: 'sandbox_access_request', path: '/srv/shared', reason: 'Read logs' },
+          toolCalls: [],
+          resumeSchema: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+        },
+      },
+    ]);
+
+    const row = screen.getByRole('group', { name: 'Waiting for input: Request access' });
+    expect(within(row).getByText('/srv/shared')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
+    expect(screen.queryByRole('button', { name: /allow|deny/i })).toBeNull();
+  });
+
   describe('when the suspended call has no tool row on screen', () => {
     const standalone = (resumeSchema: object): TimelineEntry => ({
       kind: 'suspension',

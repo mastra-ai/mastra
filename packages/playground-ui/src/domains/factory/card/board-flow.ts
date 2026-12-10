@@ -1,11 +1,11 @@
-import { boardIdOf, DEFAULT_BOARD_ID } from '@internal/factory-contract';
+import { boardIdOf, CREATE_CHANGE_REQUEST_TOOL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
 import type { BoardPhaseKind, InstalledBoardInfo } from '@mastra/client-js';
 
 import { phaseIconKind } from '../board/board-icons';
 
-/** A board as the catalog sends it: its phases, and which of them plays each part of the pull request loop. */
+/** A board as the catalog sends it: its phases. */
 export type BoardInfo = Pick<InstalledBoardInfo, 'id' | 'title' | 'initialPhase' | 'phases'> &
-  Partial<Pick<InstalledBoardInfo, 'name' | 'flow'>>;
+  Partial<Pick<InstalledBoardInfo, 'name'>>;
 
 type BoardPhaseInfo = InstalledBoardInfo['phases'][number];
 
@@ -33,6 +33,49 @@ export function allowsMove(board: BoardInfo, from: string, to: string): boolean 
   return phase?.nextPhases?.includes(to) === true || phase?.transitions.some(t => t.to === to) === true;
 }
 
+/** The session context review phases run in. */
+const REVIEW_CONTEXT = 'review';
+
+/** Which phase plays each part of the pull request loop; a part the board has no phase for is absent. */
+export interface BoardParts {
+  triage?: string;
+  build?: string;
+  selfReview?: string;
+  pullRequestReview?: string;
+  completed?: string;
+  canceled?: string;
+}
+
+/**
+ * The parts of the pull request loop a board's phases play, read from what they declare, as Factory
+ * reads them: self-review is the review phase that grants opening a change request, pull request review the
+ * other review phase with an outcome that keeps the card in it, build the last working phase that
+ * moves into a review, triage the first working phase in neither of their contexts, completed the
+ * board's first terminal phase and canceled the next one, or completed again when it has only one.
+ */
+export function boardParts(board: BoardInfo | undefined): BoardParts {
+  if (!board) return {};
+  const contextOf = (phase: BoardPhaseInfo) => phase.context ?? phase.role;
+  const working = board.phases.filter(phase => phase.kind === 'working');
+  const reviews = working.filter(phase => contextOf(phase) === REVIEW_CONTEXT);
+  const selfReview = reviews.find(phase => phase.tools?.includes(CREATE_CHANGE_REQUEST_TOOL))?.id;
+  const pullRequestReview = reviews.find(
+    phase => phase.id !== selfReview && phase.outcomes?.some(outcome => outcome.to === phase.id),
+  )?.id;
+  const build = working.findLast(
+    phase => contextOf(phase) !== REVIEW_CONTEXT && reviews.some(review => allowsMove(board, phase.id, review.id)),
+  );
+  const buildContext = build ? contextOf(build) : undefined;
+  const triage = build
+    ? working.find(phase => contextOf(phase) !== REVIEW_CONTEXT && contextOf(phase) !== buildContext)?.id
+    : undefined;
+  const [completed, canceled = completed] = board.phases
+    .filter(phase => phase.kind === 'terminal')
+    .map(phase => phase.id);
+  const parts = { triage, build: build?.id, selfReview, pullRequestReview, completed, canceled };
+  return Object.fromEntries(Object.entries(parts).filter(([, phase]) => phase !== undefined));
+}
+
 export interface BoardLoop {
   /** The resting phase new cards land in. */
   rest: string;
@@ -50,8 +93,9 @@ export interface BoardLoop {
 
 /** The loop a board runs, read from the parts the server named; undefined when the board runs none. */
 export function boardLoop(board: BoardInfo | undefined): BoardLoop | undefined {
-  const flow = board?.flow;
-  if (!board || !flow || (flow.build === undefined && flow.pullRequestReview === undefined)) return undefined;
+  if (!board) return undefined;
+  const flow = boardParts(board);
+  if (flow.build === undefined && flow.pullRequestReview === undefined) return undefined;
   const contextOf = (phase: string | undefined) =>
     phase === undefined ? undefined : (phaseOf(board, phase)?.context ?? phaseOf(board, phase)?.role);
   const seat = (phase: string | undefined) => {

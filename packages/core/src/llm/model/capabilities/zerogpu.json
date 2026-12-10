@@ -29,9 +29,13 @@
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "qwen3-30b-a3b-fp8": [
+    "deepseek-v4.1-flash": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "glm-5.3-flash": [
@@ -40,7 +44,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3.6-35b-a3b": [
+    "qwen3-30b-a3b-fp8": [
       {
         "type": "toggle"
       }
@@ -51,13 +55,9 @@
         "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "qwen3.6-35b-a3b": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }

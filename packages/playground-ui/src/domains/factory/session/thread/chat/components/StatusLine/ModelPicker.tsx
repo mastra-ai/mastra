@@ -25,6 +25,8 @@ import {
   ProviderBrandIcon,
 } from '@/domains/factory';
 import { ModelPicker as SharedModelPicker } from '@/domains/llm';
+import { useGatewayCredits } from '@/domains/llm/gateway-credits-context';
+import { withGatewayCreditsNotice } from '@/domains/llm/gateway-credits-picker-notice';
 import { Metadata } from '@/ds/components/Metadata';
 import { Skeleton } from '@/ds/components/Skeleton';
 import { toast } from '@/ds/components/Toaster';
@@ -133,6 +135,7 @@ function ModelMenu({
   const { LinkComponent, links } = useSessionHost();
   const factoryId = useChatModelFactoryId();
   const organizationScoped = useOrganizationScopedFactory();
+  const credits = useGatewayCredits();
   const catalog = models ?? [];
   const selected = catalog.find(option => option.id === activeModelId);
   const selectedProvider = selected?.provider ?? activeModelId?.split('/')[0];
@@ -143,7 +146,7 @@ function ModelMenu({
 
   return (
     <SharedModelPicker
-      providers={modelPickerProviders(catalog)}
+      providers={withGatewayCreditsNotice(modelPickerProviders(catalog), credits)}
       value={value}
       onValueChange={({ provider, model }) => {
         const modelId = findPickerModel(catalog, { provider, model })?.id;
@@ -226,8 +229,8 @@ export function ModelPicker() {
   if (!activeModelId && (isLoading || status === 'connecting')) {
     return (
       <div role="status" aria-label="Loading model" className="flex items-center gap-1.5">
-        <Skeleton className="size-4 rounded-full motion-reduce:before:animate-none" />
-        <Skeleton data-composer-line-hidden className="h-3.5 w-20 motion-reduce:before:animate-none" />
+        <Skeleton shape="circle" tone="subtle" className="size-4" />
+        <Skeleton data-composer-line-hidden tone="subtle" className="h-3.5 w-20" />
       </div>
     );
   }
@@ -259,7 +262,7 @@ export function ModelPicker() {
       {fallbackNotice && (
         <Tooltip>
           <TooltipTrigger render={<span role="img" aria-label={fallbackNotice} className="flex shrink-0" />}>
-            <IconArrowsRepeatRightLeft aria-hidden className="size-icon-sm text-warning-foreground" />
+            <IconArrowsRepeatRightLeft aria-hidden tone="warning" className="size-icon-sm" />
           </TooltipTrigger>
           <TooltipContent>{fallbackNotice}</TooltipContent>
         </Tooltip>

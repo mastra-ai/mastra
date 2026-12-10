@@ -1,3 +1,4 @@
+import { TablePagination } from '@mastra/playground-ui/components/Table';
 import { FeedbackThread } from '@mastra/playground-ui/domains/traces/components/feedback-thread';
 import { useUpdateFeedbackReviewStatus } from '@mastra/react/hooks/feedback';
 import { useDeleteFeedback, useTraceFeedback } from '@mastra/react/hooks/traces';
@@ -35,7 +36,10 @@ export function TurnFeedbackList({ traceId }: { traceId: string }) {
         onDelete={feedbackId => remove.mutateAsync({ feedbackId })}
         onMarkReviewed={feedbackId => updateReviewStatus.mutateAsync({ feedbackId, reviewStatus: 'reviewed' })}
       />
-      <FeedbackThread.Pagination
+      <TablePagination
+        aria-label="Feedback pages"
+        numbers={false}
+        align="start"
         page={shownPage}
         hasMore={shown.pagination?.hasMore ?? false}
         onPageChange={page => setPaging({ page, shownBefore: shownPage })}

@@ -49,11 +49,16 @@ export function KpisWidget({
   return (
     <div className="group/metrics-card relative">
       {figures}
-      <Card className="pointer-events-none absolute -top-4 left-3 z-10 flex items-center gap-0.5 p-0.5 opacity-0 transition-opacity duration-fast group-hover/metrics-card:pointer-events-auto group-hover/metrics-card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-popup-open:pointer-events-auto has-data-popup-open:opacity-100 motion-reduce:transition-none pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
-        {dragHandle && <MetricsCard.DragHandle {...dragHandle} className="my-0" />}
-        {alertButton}
-        {actions}
-      </Card>
+      {/* Hover reveal: the wrapper fades the floating card in and lets it take the pointer only while shown. */}
+      <div className="pointer-events-none absolute -top-4 left-3 z-10 opacity-0 transition-opacity duration-fast group-hover/metrics-card:pointer-events-auto group-hover/metrics-card:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 has-data-popup-open:pointer-events-auto has-data-popup-open:opacity-100 motion-reduce:transition-none pointer-coarse:pointer-events-auto pointer-coarse:opacity-100">
+        <Card>
+          <div className="flex items-center gap-0.5 p-0.5">
+            {dragHandle && <MetricsCard.DragHandle {...dragHandle} className="my-0" />}
+            {alertButton}
+            {actions}
+          </div>
+        </Card>
+      </div>
     </div>
   );
 }

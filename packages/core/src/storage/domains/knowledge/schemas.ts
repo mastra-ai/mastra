@@ -1,0 +1,415 @@
+import { isJsonValue, parseKnowledgeSequenceTime } from './json';
+
+/**
+ * A property schema name, as `propertySchemas` keys it and a sequence's `itemSchema` names it:
+ * lowercase letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters.
+ */
+export const KNOWLEDGE_SCHEMA_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** At most this many property schemas in one Knowledge. */
+export const MAX_KNOWLEDGE_PROPERTY_SCHEMAS = 50;
+/** At most this many characters in a property schema's `description`. */
+export const MAX_KNOWLEDGE_PROPERTY_SCHEMA_DESCRIPTION = 500;
+/** An item type key: lowercase letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters. */
+export const KNOWLEDGE_SEQUENCE_ITEM_TYPE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/** At most this many properties in one properties schema. */
+export const MAX_KNOWLEDGE_SEQUENCE_SCHEMA_PROPERTIES = 50;
+/** At most this many entries in a scalar array property, and the largest `maxItems`. */
+export const MAX_KNOWLEDGE_SEQUENCE_SCHEMA_ARRAY_ITEMS = 1000;
+/** At most this many declared types in one property schema. */
+export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES = 50;
+/** At most this many bytes for a property schema's `types`, and for its `propertiesSchema`, as JSON. */
+export const MAX_KNOWLEDGE_SEQUENCE_DECLARATION_BYTES = 64 * 1024;
+/** At most this many levels of objects and arrays in a declaration, the outer object counting as one. */
+export const MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH = 64;
+export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPE_LABEL = 80;
+export const MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPE_DESCRIPTION = 500;
+
+/** One property of a properties schema: a scalar, an ISO 8601 `date` string, or an array of scalars. */
+export type KnowledgeSequencePropertySchema =
+  | { type: 'string'; enum?: string[]; description?: string }
+  | { type: 'number'; enum?: number[]; description?: string }
+  | { type: 'boolean'; description?: string }
+  | { type: 'date'; description?: string }
+  | {
+      type: 'array';
+      items: { type: 'string' | 'number' };
+      /** At most {@link MAX_KNOWLEDGE_SEQUENCE_SCHEMA_ARRAY_ITEMS}, which is also the default. */
+      maxItems?: number;
+      description?: string;
+    };
+
+/**
+ * A small JSON Schema subset for item properties, the same one page properties will use. Keys it
+ * doesn't name are allowed and unchecked (`additionalProperties` is always true).
+ */
+export interface KnowledgeSequencePropertiesSchema {
+  type: 'object';
+  /** At most {@link MAX_KNOWLEDGE_SEQUENCE_SCHEMA_PROPERTIES}. */
+  properties: Record<string, KnowledgeSequencePropertySchema>;
+  /** Keys of `properties` an item must have. */
+  required?: string[];
+}
+
+/** A declared item type: how to show it, and the schema its items' properties must meet, if any. */
+export interface KnowledgeSequenceItemType {
+  label?: string;
+  description?: string;
+  propertiesSchema?: KnowledgeSequencePropertiesSchema;
+  /**
+   * Hides items of this type from every run that isn't an owner of the sequence's scope, until that
+   * scope's `itemTypeAccess` lists the type. It can only hide, never grant, so any schema source may set it.
+   */
+  sensitive?: true;
+}
+
+/** Declared item types by type key. Items may also use types that aren't declared; those are free-form. */
+export type KnowledgeSequenceItemTypes = Record<string, KnowledgeSequenceItemType>;
+
+/**
+ * A named property schema, declared in Knowledge config `propertySchemas`: the properties of one
+ * kind of record. A sequence names one for its items (`itemSchema`). Untyped records use
+ * `propertiesSchema`; a record whose type `types` declares with its own `propertiesSchema` uses that;
+ * any other type is free-form.
+ */
+export interface KnowledgePropertySchema {
+  /** At most {@link MAX_KNOWLEDGE_PROPERTY_SCHEMA_DESCRIPTION} characters. */
+  description?: string;
+  /** The schema for untyped records. */
+  propertiesSchema?: KnowledgeSequencePropertiesSchema;
+  /** Declared types by type key. Records may also use types not declared here; those are free-form. */
+  types?: KnowledgeSequenceItemTypes;
+}
+
+/** An item field breaks the item rules (no content, a field over its limit, a bad type key). Nothing was written. */
+export class KnowledgeSequenceItemInvalidError extends TypeError {
+  constructor(
+    readonly field: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'KnowledgeSequenceItemInvalidError';
+  }
+}
+
+/**
+ * The item's properties don't meet the schema that applies to it: its type's, or the sequence's for
+ * an untyped item. Names the type (null when untyped) and the first failing key. Nothing was written.
+ */
+export class KnowledgeSequenceItemPropertiesError extends KnowledgeSequenceItemInvalidError {
+  constructor(
+    readonly itemType: string | null,
+    readonly key: string,
+    problem: string,
+  ) {
+    super(
+      'properties',
+      `A sequence item's ${JSON.stringify(key)} property ${problem} (${itemType ? `type ${JSON.stringify(itemType)}` : 'untyped item'}).`,
+    );
+    this.name = 'KnowledgeSequenceItemPropertiesError';
+  }
+}
+
+/** A property schema, or a sequence's `itemSchema` name, breaks the schema rules or a limit. Nothing was written. */
+export class KnowledgeSequenceSchemaInvalidError extends TypeError {
+  constructor(
+    readonly path: string,
+    message: string,
+  ) {
+    super(`Knowledge ${path} ${message}`);
+    this.name = 'KnowledgeSequenceSchemaInvalidError';
+  }
+}
+
+/**
+ * A sequence item write came without `resolvedSchema`. Pass the schema the sequence's `itemSchema`
+ * names, resolved from config, or `null` for free-form. Nothing was written.
+ */
+export class KnowledgeSchemaRequiredError extends TypeError {
+  constructor() {
+    super(
+      'A sequence item write needs resolvedSchema: the schema its itemSchema names, or null for free-form properties.',
+    );
+    this.name = 'KnowledgeSchemaRequiredError';
+  }
+}
+
+function schemaInvalid(path: string, message: string): never {
+  throw new KnowledgeSequenceSchemaInvalidError(path, message);
+}
+
+function checkKeys(value: object, allowed: string[], path: string): void {
+  for (const key of Object.keys(value))
+    if (!allowed.includes(key)) schemaInvalid(path, `takes no ${JSON.stringify(key)}.`);
+}
+
+function checkDescription(value: unknown, path: string): void {
+  if (value === undefined) return;
+  if (typeof value !== 'string' || value.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPE_DESCRIPTION) {
+    schemaInvalid(path, `must be a string of at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPE_DESCRIPTION} characters.`);
+  }
+}
+
+function checkPropertySchema(value: unknown, path: string): void {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) schemaInvalid(path, 'must be an object.');
+  const property = value as Record<string, unknown>;
+  checkDescription(property.description, `${path}.description`);
+  switch (property.type) {
+    case 'string':
+    case 'number': {
+      checkKeys(property, ['type', 'enum', 'description'], path);
+      if (property.enum === undefined) return;
+      if (
+        !Array.isArray(property.enum) ||
+        property.enum.length === 0 ||
+        !property.enum.every(entry =>
+          property.type === 'string' ? typeof entry === 'string' : typeof entry === 'number' && Number.isFinite(entry),
+        )
+      ) {
+        schemaInvalid(`${path}.enum`, `must be a non-empty list of ${property.type}s.`);
+      }
+      return;
+    }
+    case 'boolean':
+    case 'date':
+      checkKeys(property, ['type', 'description'], path);
+      return;
+    case 'array': {
+      checkKeys(property, ['type', 'items', 'maxItems', 'description'], path);
+      const items = property.items as Record<string, unknown> | undefined;
+      if (!items || typeof items !== 'object' || (items.type !== 'string' && items.type !== 'number')) {
+        schemaInvalid(`${path}.items`, "must be { type: 'string' } or { type: 'number' }.");
+      }
+      checkKeys(items, ['type'], `${path}.items`);
+      const { maxItems } = property;
+      if (
+        maxItems !== undefined &&
+        (!Number.isInteger(maxItems) ||
+          (maxItems as number) < 0 ||
+          (maxItems as number) > MAX_KNOWLEDGE_SEQUENCE_SCHEMA_ARRAY_ITEMS)
+      ) {
+        schemaInvalid(
+          `${path}.maxItems`,
+          `must be a whole number from 0 to ${MAX_KNOWLEDGE_SEQUENCE_SCHEMA_ARRAY_ITEMS}.`,
+        );
+      }
+      return;
+    }
+    default:
+      schemaInvalid(`${path}.type`, "must be 'string', 'number', 'boolean', 'date' or 'array'.");
+  }
+}
+
+function checkPropertiesSchema(value: unknown, path: string): void {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) schemaInvalid(path, 'must be an object.');
+  const schema = value as Record<string, unknown>;
+  checkKeys(schema, ['type', 'properties', 'required'], path);
+  if (schema.type !== 'object') schemaInvalid(`${path}.type`, "must be 'object'.");
+  const properties = schema.properties;
+  if (!properties || typeof properties !== 'object' || Array.isArray(properties)) {
+    schemaInvalid(`${path}.properties`, 'must be an object.');
+  }
+  const keys = Object.keys(properties);
+  if (keys.length > MAX_KNOWLEDGE_SEQUENCE_SCHEMA_PROPERTIES) {
+    schemaInvalid(`${path}.properties`, `are at most ${MAX_KNOWLEDGE_SEQUENCE_SCHEMA_PROPERTIES}.`);
+  }
+  for (const key of keys)
+    checkPropertySchema((properties as Record<string, unknown>)[key], `${path}.properties.${key}`);
+  if (schema.required !== undefined) {
+    if (
+      !Array.isArray(schema.required) ||
+      !schema.required.every(key => typeof key === 'string' && keys.includes(key))
+    ) {
+      schemaInvalid(`${path}.required`, 'must list keys of properties.');
+    }
+  }
+}
+
+function checkDeclarationSize(value: unknown, path: string): void {
+  if (new TextEncoder().encode(JSON.stringify(value)).length > MAX_KNOWLEDGE_SEQUENCE_DECLARATION_BYTES) {
+    schemaInvalid(path, `is at most ${MAX_KNOWLEDGE_SEQUENCE_DECLARATION_BYTES} bytes as JSON.`);
+  }
+}
+
+/**
+ * Checks one property schema (plain JSON, the schema subset, the limits) and returns it with absent
+ * parts left out. `path` prefixes error paths, e.g. `propertySchemas.slack-message`.
+ * Refuses with {@link KnowledgeSequenceSchemaInvalidError}.
+ */
+export function checkKnowledgeSchema(input: unknown, path = 'schema'): KnowledgePropertySchema {
+  if (!isPlainDataObject(input)) schemaInvalid(path, 'must be a plain JSON object.');
+  const schema = input as Record<string, unknown>;
+  checkKeys(schema, ['description', 'propertiesSchema', 'types'], path);
+  for (const key of ['propertiesSchema', 'types'] as const) {
+    if (schema[key] != null) checkDeclarationJson(schema[key], `${path}.${key}`, 'must be plain JSON.');
+  }
+  if (schema.description !== undefined) {
+    if (
+      typeof schema.description !== 'string' ||
+      schema.description.length > MAX_KNOWLEDGE_PROPERTY_SCHEMA_DESCRIPTION
+    ) {
+      schemaInvalid(
+        `${path}.description`,
+        `must be a string of at most ${MAX_KNOWLEDGE_PROPERTY_SCHEMA_DESCRIPTION} characters.`,
+      );
+    }
+  }
+  const { propertiesSchema, types } = schema;
+  if (propertiesSchema != null) {
+    checkDeclarationSize(propertiesSchema, `${path}.propertiesSchema`);
+    checkPropertiesSchema(propertiesSchema, `${path}.propertiesSchema`);
+  }
+  if (types != null) {
+    if (typeof types !== 'object' || Array.isArray(types))
+      schemaInvalid(`${path}.types`, 'must be a plain JSON object.');
+    checkDeclarationSize(types, `${path}.types`);
+    const keys = Object.keys(types);
+    if (keys.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES) {
+      schemaInvalid(`${path}.types`, `are at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES}.`);
+    }
+    for (const key of keys) {
+      const at = `${path}.types.${key}`;
+      if (!KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(key)) schemaInvalid(at, 'must be keyed by an item type key.');
+      const entry = (types as Record<string, unknown>)[key];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) schemaInvalid(at, 'must be an object.');
+      const declared = entry as Record<string, unknown>;
+      checkKeys(declared, ['label', 'description', 'propertiesSchema', 'sensitive'], at);
+      if (declared.sensitive !== undefined && declared.sensitive !== true)
+        schemaInvalid(`${at}.sensitive`, 'must be true.');
+      if (
+        declared.label !== undefined &&
+        (typeof declared.label !== 'string' || declared.label.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPE_LABEL)
+      ) {
+        schemaInvalid(
+          `${at}.label`,
+          `must be a string of at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPE_LABEL} characters.`,
+        );
+      }
+      checkDescription(declared.description, `${at}.description`);
+      if (declared.propertiesSchema !== undefined)
+        checkPropertiesSchema(declared.propertiesSchema, `${at}.propertiesSchema`);
+    }
+  }
+  return {
+    ...(schema.description !== undefined ? { description: schema.description as string } : {}),
+    ...(propertiesSchema != null ? { propertiesSchema: propertiesSchema as KnowledgeSequencePropertiesSchema } : {}),
+    ...(types != null ? { types: types as KnowledgeSequenceItemTypes } : {}),
+  };
+}
+
+/** Refuses a property schema name that breaks {@link KNOWLEDGE_SCHEMA_NAME}. */
+export function checkKnowledgeSchemaName(name: unknown, path = 'itemSchema'): asserts name is string {
+  if (typeof name !== 'string' || !KNOWLEDGE_SCHEMA_NAME.test(name)) {
+    schemaInvalid(
+      path,
+      'must be a schema name: lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64.',
+    );
+  }
+}
+
+/**
+ * Checks a whole `propertySchemas` map: at most {@link MAX_KNOWLEDGE_PROPERTY_SCHEMAS} entries, each
+ * named by {@link KNOWLEDGE_SCHEMA_NAME} and passing {@link checkKnowledgeSchema}.
+ */
+export function checkKnowledgeSchemas(input: unknown): Record<string, KnowledgePropertySchema> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    schemaInvalid('propertySchemas', 'must be a plain object keyed by schema name.');
+  }
+  const names = Object.keys(input);
+  if (names.length > MAX_KNOWLEDGE_PROPERTY_SCHEMAS) {
+    schemaInvalid('propertySchemas', `are at most ${MAX_KNOWLEDGE_PROPERTY_SCHEMAS}.`);
+  }
+  const out: Record<string, KnowledgePropertySchema> = {};
+  for (const name of names) {
+    checkKnowledgeSchemaName(name, `propertySchemas.${name}`);
+    out[name] = checkKnowledgeSchema((input as Record<string, unknown>)[name], `propertySchemas.${name}`);
+  }
+  return out;
+}
+
+/**
+ * The one properties schema a record's properties must meet: its type's when the schema declares that
+ * type with one; the schema's own `propertiesSchema` for an untyped record; otherwise none (free-form).
+ */
+export function knowledgePropertiesSchemaFor(
+  resolvedSchema: KnowledgePropertySchema | null,
+  type: string | null,
+): KnowledgeSequencePropertiesSchema | null {
+  if (!resolvedSchema) return null;
+  if (type === null) return resolvedSchema.propertiesSchema ?? null;
+  return resolvedSchema.types?.[type]?.propertiesSchema ?? null;
+}
+
+function checkItemProperties(
+  schema: KnowledgeSequencePropertiesSchema,
+  type: string | null,
+  properties: Record<string, unknown> | null,
+): void {
+  const required = new Set(schema.required ?? []);
+  for (const [key, property] of Object.entries(schema.properties)) {
+    const fail = (problem: string): never => {
+      throw new KnowledgeSequenceItemPropertiesError(type, key, problem);
+    };
+    if (!properties || !Object.hasOwn(properties, key)) {
+      if (required.has(key)) fail('is required');
+      continue;
+    }
+    const value = properties[key];
+    switch (property.type) {
+      case 'string':
+      case 'number':
+        if (property.type === 'string' ? typeof value !== 'string' : typeof value !== 'number') {
+          fail(`must be a ${property.type}`);
+        }
+        if (property.enum && !(property.enum as unknown[]).includes(value)) fail('is not one of its allowed values');
+        break;
+      case 'boolean':
+        if (typeof value !== 'boolean') fail('must be a boolean');
+        break;
+      case 'date':
+        if (typeof value !== 'string' || !parseKnowledgeSequenceTime(value)) fail('must be an ISO 8601 date');
+        break;
+      case 'array': {
+        const max = property.maxItems ?? MAX_KNOWLEDGE_SEQUENCE_SCHEMA_ARRAY_ITEMS;
+        if (!Array.isArray(value)) fail(`must be a list of ${property.items.type}s`);
+        if ((value as unknown[]).length > max) fail(`takes at most ${max} entries`);
+        if (!(value as unknown[]).every(entry => typeof entry === property.items.type)) {
+          fail(`must be a list of ${property.items.type}s`);
+        }
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Checks a record's properties against the properties schema that applies to it
+ * ({@link knowledgePropertiesSchemaFor}). `resolvedSchema` is the schema body, null for free-form.
+ * Refuses with {@link KnowledgeSequenceItemPropertiesError}.
+ */
+export function checkKnowledgeProperties(input: {
+  resolvedSchema: KnowledgePropertySchema | null;
+  type: string | null;
+  properties: Record<string, unknown> | null;
+}): void {
+  const schema = knowledgePropertiesSchemaFor(input.resolvedSchema, input.type);
+  if (schema) checkItemProperties(schema, input.type, input.properties);
+}
+
+/** Refuses a declaration part that isn't plain JSON or nests too deep. */
+/** A plain object whose own keys are all enumerable string data properties, so reading them runs no code. */
+function isPlainDataObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  return Reflect.ownKeys(value).every(key => {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)!;
+    return typeof key === 'string' && descriptor.enumerable && 'value' in descriptor;
+  });
+}
+
+function checkDeclarationJson(value: unknown, path: string, message: string): void {
+  const json = isJsonValue(value, MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH);
+  if (json === 'too-deep') schemaInvalid(path, `nests at most ${MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH} levels.`);
+  if (!json) schemaInvalid(path, message);
+}

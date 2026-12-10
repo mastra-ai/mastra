@@ -18,7 +18,7 @@ export function TracesListCustomHeaderCell({ field }: { field: TraceCustomColumn
   const filterValues = onFilterByField ? distinctCustomColumnValues(rows, field) : [];
   if (!onFilterByField || filterValues.length === 0) return <TracesDataList.TopCell>{label}</TracesDataList.TopCell>;
   return (
-    <TracesDataList.TopCell className="overflow-visible">
+    <TracesDataList.TopCell interactive>
       <DropdownMenu>
         <DropdownMenu.Trigger
           render={
@@ -35,7 +35,7 @@ export function TracesListCustomHeaderCell({ field }: { field: TraceCustomColumn
           <DropdownMenu.Label>Filter by value</DropdownMenu.Label>
           {filterValues.map(value => (
             <DropdownMenu.Item key={value} onSelect={() => onFilterByField(field, value)}>
-              <Txt as="span" variant="body-sm" font="mono" className="min-w-0 truncate">
+              <Txt as="span" variant="body-sm" font="mono" truncate className="min-w-0">
                 {value}
               </Txt>
             </DropdownMenu.Item>

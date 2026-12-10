@@ -1735,6 +1735,35 @@ describe('Observer Agent Helpers', () => {
       expect(formatted).toContain('Here is my answer');
     });
 
+    it('leaves reasoning out when includeReasoning is false', () => {
+      const user = createTestMessage('Which revision of the drawing is current?', 'user');
+      const answer = createTestMessage('ignored', 'assistant');
+      answer.content = {
+        format: 2,
+        parts: [
+          { type: 'reasoning' as any, reasoning: 'I need to think about this carefully' },
+          { type: 'text', text: 'Here is my answer' },
+        ],
+      };
+      const thinking = createTestMessage('ignored', 'assistant');
+      thinking.content = {
+        format: 2,
+        parts: [{ type: 'reasoning' as any, reasoning: 'I should open the drawing and read the revision block.' }],
+      };
+
+      const formatted = formatMessagesForObserver([user, answer, thinking], { includeReasoning: false });
+      const history = buildObserverHistoryMessage([user, answer, thinking], { includeReasoning: false }) as any;
+      const historyText = history.content.map((part: any) => part.text ?? '').join('\n');
+
+      for (const text of [formatted, historyText]) {
+        expect(text).not.toContain('think about this carefully');
+        expect(text).not.toContain('revision block');
+        expect(text).not.toMatch(/^Reasoning\b/m);
+        expect(text).toContain('Here is my answer');
+        expect(text).toContain('Which revision of the drawing is current?');
+      }
+    });
+
     it('should skip obscured/encrypted reasoning parts', () => {
       const msg = createTestMessage('ignored', 'assistant');
       msg.content = {
@@ -3506,6 +3535,159 @@ describe('Observer Agent Helpers', () => {
       );
     });
 
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning sends reasoning to the Observer: $sent',
+      async ({ observeReasoning, sent }) => {
+        let capturedPrompt: any;
+
+        const om = new ObservationalMemory({
+          storage: createInMemoryStorage(),
+          observation: {
+            messageTokens: 1000,
+            bufferTokens: false,
+            model: 'test-model',
+            ...(observeReasoning === undefined ? {} : { observeReasoning }),
+          },
+          reflection: { observationTokens: 1000 },
+        });
+
+        vi.spyOn(om.observer as any, 'createAgent').mockReturnValue({
+          stream: async (prompt: any) => {
+            capturedPrompt = prompt;
+            return {
+              getFullOutput: async () => ({
+                text: '<observations>\n- user asked about the drawing\n</observations>',
+                usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+              }),
+            };
+          },
+        });
+
+        const user = createTestMessage('Which revision of the drawing is current?', 'user');
+        const assistant = createTestMessage('ignored', 'assistant');
+        assistant.content = {
+          format: 2,
+          parts: [
+            { type: 'reasoning' as any, reasoning: 'I should open the drawing and read the revision block.' },
+            { type: 'text', text: 'Revision C is current.' },
+          ],
+        };
+
+        await om.observer.call(undefined, [user, assistant]);
+
+        const promptText = capturedPrompt[0].content.map((part: any) => part.text ?? '').join('\n');
+        expect(promptText).toContain('Revision C is current.');
+        if (sent) {
+          expect(promptText).toContain('Reasoning: I should open the drawing and read the revision block.');
+        } else {
+          expect(promptText).not.toContain('revision block');
+          expect(promptText).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
+
+    const createReasoningOm = (observeReasoning: boolean | undefined) =>
+      new ObservationalMemory({
+        storage: createInMemoryStorage(),
+        scope: 'resource',
+        observation: {
+          messageTokens: 1000,
+          bufferTokens: false,
+          model: 'test-model',
+          ...(observeReasoning === undefined ? {} : { observeReasoning }),
+        },
+        reflection: { observationTokens: 1000 },
+      });
+
+    const createReasoningReply = (threadId: string) => {
+      const assistant = createTestMessage('ignored', 'assistant', `${threadId}-reply`);
+      assistant.threadId = threadId;
+      assistant.content = {
+        format: 2,
+        parts: [
+          { type: 'reasoning' as any, reasoning: `Private plan for ${threadId}: check the revision block.` },
+          { type: 'text', text: `Reply for ${threadId}: Revision C is current.` },
+        ],
+      };
+      return assistant;
+    };
+
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning sends reasoning to the multi-thread Observer: $sent',
+      async ({ observeReasoning, sent }) => {
+        let capturedPrompt: any;
+        const om = createReasoningOm(observeReasoning);
+
+        // Capture the request, then stop: only the prompt matters here.
+        vi.spyOn(om.observer as any, 'createAgent').mockReturnValue({
+          stream: async (prompt: any) => {
+            capturedPrompt = prompt;
+            throw new Error('prompt captured');
+          },
+        });
+
+        await expect(
+          om.observer.callMultiThread(
+            undefined,
+            new Map([
+              ['thread-1', [createReasoningReply('thread-1')]],
+              ['thread-2', [createReasoningReply('thread-2')]],
+            ]),
+            ['thread-1', 'thread-2'],
+          ),
+        ).rejects.toThrow('prompt captured');
+
+        const promptText = capturedPrompt[0].content.map((part: any) => part.text ?? '').join('\n');
+        expect(promptText).toContain('Reply for thread-1: Revision C is current.');
+        expect(promptText).toContain('Reply for thread-2: Revision C is current.');
+        if (sent) {
+          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-1: check the revision block\./m);
+          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-2: check the revision block\./m);
+        } else {
+          expect(promptText).not.toContain('Private plan');
+          expect(promptText).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
+
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning puts sibling-thread reasoning in actor context: $sent',
+      async ({ observeReasoning, sent }) => {
+        const om = createReasoningOm(observeReasoning);
+
+        const context: string = await (om as any).formatUnobservedContextBlocks(
+          new Map([
+            ['current-thread', [createReasoningReply('current-thread')]],
+            ['sibling-thread', [createReasoningReply('sibling-thread')]],
+          ]),
+          'current-thread',
+          undefined,
+        );
+
+        expect(context).toContain('<other-conversation');
+        expect(context).toContain('Reply for sibling-thread: Revision C is current.');
+        expect(context).not.toContain('current-thread');
+        if (sent) {
+          expect(context).toMatch(/^Reasoning\b.*Private plan for sibling-thread: check the revision block\./m);
+        } else {
+          expect(context).not.toContain('Private plan');
+          expect(context).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
+
     it('auto mode resolves function-based observer model and drops attachments for text-only models', async () => {
       let capturedPrompt: any;
 
@@ -3973,7 +4155,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'anthropic', modelId: 'claude-opus-4-6', model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
     });
 
     it('serializes auto as selection metadata without resolving it as a routed model', async () => {
@@ -3993,7 +4175,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'openai', modelId: 'gpt-5.5', model: 'openai/gpt-5.5' },
         }),
-      ).resolves.toMatchObject({ model: 'google/gemini-2.5-flash' });
+      ).resolves.toMatchObject({ model: 'google/gemini-3.5-flash-lite' });
     });
 
     it.each([
@@ -4245,7 +4427,7 @@ describe('Observer Agent Helpers', () => {
 
     it('routes the pick through resolveModel with the request context', async () => {
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
       const resolveModel = vi.fn(async () => routedModel);
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
       const requestContext = new RequestContext();
@@ -4255,7 +4437,7 @@ describe('Observer Agent Helpers', () => {
         currentModel: { model: 'anthropic/claude-opus-4-6' },
       });
 
-      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
       expect(resolved.model).toBe(routedModel);
     });
 
@@ -4269,6 +4451,32 @@ describe('Observer Agent Helpers', () => {
 
       expect(resolved.model).toBe(actorModel);
       expect(resolveModel).not.toHaveBeenCalled();
+    });
+
+    it('routes the provider pick through resolveModel for an actor router that exposes no id', async () => {
+      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
+      // A host-scoped gateway, like the request-scoped router Mastra Code builds: the router has
+      // no id because the id alone can't rebuild its route, but the host's resolveModel can.
+      const actorModel = new ModelRouterLanguageModel('anthropic/claude-opus-5-5', [
+        {
+          id: 'host-gateway',
+          name: 'Host gateway',
+          handlesModel: (modelId: string) => modelId === 'anthropic/claude-opus-5-5',
+        } as any,
+      ]);
+      expect(actorModel.id).toBeUndefined();
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
+      const resolveModel = vi.fn(async () => routedModel);
+      const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
+      const requestContext = new RequestContext();
+
+      const resolved = await (om as any).resolveObservationModel(1, {
+        requestContext,
+        currentModel: { model: actorModel },
+      });
+
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
+      expect(resolved.model).toBe(routedModel);
     });
 
     it('lets a dynamic model function choose auto or a concrete model per request', async () => {
@@ -4287,7 +4495,7 @@ describe('Observer Agent Helpers', () => {
           requestContext: autoContext,
           currentModel: { model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
       await expect(
         (om as any).resolveObservationModel(1, {
           requestContext: pinnedContext,
@@ -4312,7 +4520,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
         }),
-      ).resolves.toMatchObject({ model: 'deepseek/deepseek-v4-flash' });
+      ).resolves.toMatchObject({ model: 'deepseek/deepseek-flash' });
       await expect(
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
@@ -7452,6 +7660,116 @@ Ask about favorite Italian dishes
     expect(systemMessage).toBeDefined();
     expect(systemMessage.content).toContain(customInstruction);
   });
+
+  const markSystemPrompt = (calls: string[], name: string) => ({
+    id: `mark-${name}`,
+    processLLMRequest: ({ prompt }: { prompt: any[] }) => {
+      calls.push(name);
+      return {
+        prompt: prompt.map(message =>
+          message.role === 'system' ? { ...message, providerOptions: { test: { marked: name } } } : message,
+        ),
+      };
+    },
+  });
+
+  const observerOutput = `<observations>
+- User likes pizza
+</observations>
+<current-task>
+- Primary: Discussing food preferences
+</current-task>`;
+
+  const textResult = (text: string) => ({
+    rawCall: { rawPrompt: null, rawSettings: {} },
+    finishReason: 'stop' as const,
+    usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    content: [{ type: 'text' as const, text }],
+    warnings: [],
+  });
+
+  it("runs the observation config's input processors on the observer's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult(observerOutput);
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'observer')],
+      },
+      reflection: { observationTokens: 10000 },
+      scope: 'thread',
+    });
+    await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['observer']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'observer' } });
+  });
+
+  it("runs the reflection config's input processors on the reflector's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({ doGenerate: async () => textResult(observerOutput) }) as any,
+      },
+      reflection: {
+        observationTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult('<observations>\n- User likes pizza\n</observations>');
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'reflector')],
+      },
+      scope: 'thread',
+    });
+    const record = await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+    await storage.updateActiveObservations({
+      id: record.id,
+      observations: '- Existing observation 1\n- Existing observation 2',
+      tokenCount: 50000,
+      lastObservedAt: new Date(Date.now() - 60_000),
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['reflector']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'reflector' } });
+  });
 });
 
 describe('Scenario: Cross-session memory (resource scope)', () => {
@@ -9862,6 +10180,7 @@ describe('Resource Scope: other-conversation blocks after observation', () => {
       ].join('\n\n'),
       tokenCount: 50,
       lastObservedAt: threadAObservedAt, // Resource-level cursor set to Thread A's observation time
+      observedMessageIds: ['msg-a-1', 'msg-a-2'],
     });
 
     // Verify setup: resource-level lastObservedAt is set

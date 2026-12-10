@@ -61,14 +61,18 @@ function SkillUses({ uses, Link }: { uses: readonly SettingsSkillUse[]; Link: Li
     );
   }
   return (
-    <Txt as="span" variant="meta" tone="muted" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-      Runs in
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <Txt as="span" variant="meta" tone="muted">
+        Runs in
+      </Txt>
       {uses.map(use => (
-        <Link key={use.key} href={use.href} className={`text-foreground ${linkStyle}`}>
-          {use.board} › {use.phase}
-        </Link>
+        <Txt key={use.key} as="span" variant="meta">
+          <Link href={use.href} className={`text-foreground ${linkStyle}`}>
+            {use.board} › {use.phase}
+          </Link>
+        </Txt>
       ))}
-    </Txt>
+    </span>
   );
 }
 

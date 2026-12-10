@@ -7,7 +7,7 @@ description: "Browse Kunavo model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/kunavo.svg" alt="Kunavo logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Kunavo
 
-Access 19 Kunavo models through Mastra's model router. Authentication is handled automatically using the `KUNAVO_API_KEY` environment variable.
+Access 23 Kunavo models through Mastra's model router. Authentication is handled automatically using the `KUNAVO_API_KEY` environment variable.
 
 Learn more in the [Kunavo documentation](https://kunavo.com/docs/quickstart?utm_source=models.dev&utm_medium=directory).
 
@@ -236,6 +236,54 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 0.7,
     "outputCost": 4.2
+  },
+  {
+    "model": "kunavo/gpt-6-1-sol",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.8,
+    "outputCost": 4
+  },
+  {
+    "model": "kunavo/gpt-6-1-terra",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.4,
+    "outputCost": 2
+  },
+  {
+    "model": "kunavo/gpt-6-2-astra",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 3.2,
+    "outputCost": 16
+  },
+  {
+    "model": "kunavo/gpt-6-2-sol",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.8,
+    "outputCost": 4
   },
   {
     "model": "kunavo/gpt-6-astra",

@@ -161,7 +161,7 @@ export function buildBackgroundTaskWorkflow(manager: BackgroundTaskManager) {
       let pendingSuspend: { data?: unknown; suspendOptions?: SuspendOptions } | undefined;
       const wrappedSuspend = async (data?: unknown, suspendOptions?: SuspendOptions) => {
         pendingSuspend = { data, suspendOptions };
-        manager.noteSuspendRequested(taskId, data);
+        return manager.noteSuspendRequested(taskId, data);
       };
       const suspendRun = async ({ data, suspendOptions }: { data?: unknown; suspendOptions?: SuspendOptions }) => {
         // A worker whose task was cancelled or taken over must not save its

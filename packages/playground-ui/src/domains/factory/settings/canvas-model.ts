@@ -5,7 +5,7 @@ import type {
   IntakeSkippedResponse,
   IntakeTestResponse,
 } from '@mastra/client-js';
-import type { StoredPhaseInfo, RuleEvent } from '..';
+import type { BoardParts, StoredPhaseInfo, RuleEvent } from '..';
 import {
   boardFlow,
   arrivalFallback,
@@ -25,9 +25,8 @@ import {
 } from '..';
 
 export type RuleSkips = IntakeSkippedResponse['skipped'][number];
-export type BoardFlowParts = NonNullable<InstalledBoardInfo['flow']>;
+export type BoardFlowParts = BoardParts;
 type IntakeOrderBoard = IntakeOrderResponse['boards'][number];
-type Evaluator = IntakeOrderResponse['evaluator'];
 
 /** Triggers new items arrive on come first, so the intake line plugs into the top of a phase's rules. */
 const LANE_ORDER = LANE_SECTIONS.flatMap(section => section.events);
@@ -154,9 +153,15 @@ export function movesOnItsOwn(phase: StoredPhaseInfo, phases: readonly StoredPha
   if (phase.kind !== 'working') return new Set();
   const outcomes = phase.outcomes ?? defaultOutcomes(phase, phases);
   if (!phase.exitTool) return new Set(outcomes.map(outcome => outcome.to));
-  if (!phase.exitTool.autoApprove) return new Set();
-  const exit = exitToolOutcome(outcomes, phases);
-  return new Set(exit ? [exit.to] : []);
+  const exit = exitToolOutcome(outcomes, phase.exitTool.approved);
+  const autoApprove = phase.exitTool.autoApprove === true;
+  // An approval that maps to no outcome holds every outcome the agent reports until the call is approved.
+  if (!exit) return new Set(autoApprove ? outcomes.map(outcome => outcome.to) : []);
+  // The exit tool holds its approved move and keeps its refusal's to itself; the phase's other outcomes are the agent's.
+  const others = outcomes
+    .filter(outcome => outcome.key !== exit.key && outcome.key !== phase.exitTool?.refused)
+    .map(outcome => outcome.to);
+  return new Set([...others, ...(autoApprove ? [exit.to] : [])]);
 }
 
 export interface SessionSpan {
@@ -210,8 +215,7 @@ function listed(names: readonly string[]): string {
 }
 
 /** Where a board stands in the intake order, under a title naming new issues and pull requests. */
-export function intakeSentence(order: readonly IntakeOrderBoard[], evaluator: Evaluator, boardKey: string): string {
-  if (evaluator === 'route-list') return 'Still filed by the old route list until someone saves an order.';
+export function intakeSentence(order: readonly IntakeOrderBoard[], boardKey: string): string {
   const at = order.findIndex(board => board.boardKey === boardKey);
   if (at === -1) return 'Not in the intake order: none reach this board.';
   const before = order.slice(0, at).map(board => board.name);
@@ -225,7 +229,6 @@ interface FallbackContext {
   /** This board's rules, every one: a disabled rule still takes a close from Factory's own mapping. */
   boardRules: readonly IntakeRouteInfo[];
   order?: readonly IntakeOrderBoard[];
-  evaluator?: Evaluator;
   phaseName: (key: string | undefined) => string | undefined;
   flow?: BoardFlowParts;
 }
@@ -234,15 +237,13 @@ interface FallbackContext {
 export function triggerFallback(event: RuleEvent, context: FallbackContext): string | undefined {
   const lane = laneRules(context.boardRules, event);
   if (catchAllIndex(lane, event) !== -1) return undefined;
-  if (isOpenedLane(event)) {
-    return context.evaluator === 'route-list'
-      ? 'Otherwise: the old route list decides'
-      : arrivalFallback(context.order, context.boardKey);
-  }
+  if (isOpenedLane(event)) return arrivalFallback(context.order, context.boardKey);
   const completed = context.phaseName(context.flow?.completed);
   if (event === 'work_item.closed' && lane.length === 0 && completed) {
     const canceled = context.phaseName(context.flow?.canceled);
-    return canceled ? `No rule: ${completed}, or ${canceled} if not planned` : `No rule: ${completed}`;
+    return canceled && canceled !== completed
+      ? `No rule: ${completed}, or ${canceled} if not planned`
+      : `No rule: ${completed}`;
   }
   if (event === 'pull_request.merged' && completed) return `Otherwise: Factory moves it to ${completed}`;
   // Merges and closes still fall back to the integration's move; opens, pushes and review requests

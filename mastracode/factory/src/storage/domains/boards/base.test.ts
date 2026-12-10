@@ -96,7 +96,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
       name: 'Build',
       description: 'Builds it.',
       kind: 'working',
-      tools: null,
       runner: { skill: 'ship-it', context: 'work', instructions: 'Be careful.' },
       nextPhases: ['intake', 'done'],
       outcomes: [{ key: 'ship', label: 'Shipped', to: 'done' }],
@@ -138,7 +137,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
     expect((await boards.list(scope))[0]!.phases[1]).toEqual(created.phases[1]);
   });
 
-  it('reads back the Factory tools a phase grants', async () => {
+  it('reads back the retired tools a phase was stored with, for the board migrations, and none where it had none', async () => {
     const { boards, scope } = await setup();
     const input = board('release');
     input.phases = [
@@ -150,7 +149,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('StoredBoardsSto
     const created = await boards.create(scope, input, 'user-1');
 
     expect(created.phases[1]).toMatchObject({ tools: ['factory_record_review_verdict', 'factory_review_source'] });
-    expect(created.phases[0]).toMatchObject({ tools: null });
+    expect(created.phases[0]).not.toHaveProperty('tools');
     expect((await boards.list(scope))[0]!.phases[1]).toEqual(created.phases[1]);
   });
 

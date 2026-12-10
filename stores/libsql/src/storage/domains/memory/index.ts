@@ -1568,7 +1568,7 @@ export class MemoryLibSQL extends MemoryStorage {
 
       const limitValue = perPageInput === false ? total : perPage;
       const dataResult = await this.#client.execute({
-        sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} ${baseQuery} ORDER BY "${field}" ${direction} LIMIT ? OFFSET ?`,
+        sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} ${baseQuery} ORDER BY "${field}" ${direction}, id ${direction} LIMIT ? OFFSET ?`,
         args: [...queryParams, limitValue, offset],
       });
 
@@ -2375,7 +2375,7 @@ export class MemoryLibSQL extends MemoryStorage {
       lastBufferedAtTime: row.lastBufferedAtTime ? new Date(String(row.lastBufferedAtTime)) : null,
       config: row.config ? JSON.parse(row.config) : {},
       metadata: row.metadata ? JSON.parse(row.metadata) : undefined,
-      observedMessageIds: row.observedMessageIds ? JSON.parse(row.observedMessageIds) : undefined,
+      observedMessageIds: parseObservedMessageIds(row.observedMessageIds),
       observedTimezone: row.observedTimezone || undefined,
       supersededBy: row.supersededBy ?? null,
     };
@@ -2521,6 +2521,7 @@ export class MemoryLibSQL extends MemoryStorage {
     observations: string,
     tokenCount: number,
     newRecordId: string | undefined,
+    snapshotMetadata?: Record<string, unknown>,
   ): Promise<ObservationalMemoryRecord | typeof OM_CAS_CONFLICT> {
     const stored = storedRow.record;
     const id = newRecordId ?? crypto.randomUUID();
@@ -2551,7 +2552,8 @@ export class MemoryLibSQL extends MemoryStorage {
       lastBufferedAtTokens: stored.lastBufferedAtTokens,
       lastBufferedAtTime: stored.lastBufferedAtTime,
       config: stored.config,
-      metadata: stored.metadata,
+      // The caller's staged metadata (the durable observation cursor) is newer than the stored copy.
+      metadata: snapshotMetadata ? { ...(stored.metadata ?? {}), ...snapshotMetadata } : stored.metadata,
       observedTimezone: stored.observedTimezone,
       supersededBy: null,
     };
@@ -2955,7 +2957,13 @@ export class MemoryLibSQL extends MemoryStorage {
           });
           // The text was rewritten (not only appended to) since the snapshot: the reflection is stale.
           if (!plan) return stored;
-          return this.#rollOverObservationalMemory(row, plan.observations, plan.tokenCount, input.newRecordId);
+          return this.#rollOverObservationalMemory(
+            row,
+            plan.observations,
+            plan.tokenCount,
+            input.newRecordId,
+            currentRecord.metadata,
+          );
         },
         'createReflectionGeneration',
       );
@@ -3687,4 +3695,14 @@ export class MemoryLibSQL extends MemoryStorage {
       );
     }
   }
+}
+
+/**
+ * Databases that gained the observedMessageIds column through a migration got a '{}' default, so rows
+ * written without the column (such as reflection generations) read back as an object. Only arrays count.
+ */
+function parseObservedMessageIds(value: unknown): string[] | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  const parsed = JSON.parse(value);
+  return Array.isArray(parsed) ? parsed : undefined;
 }
