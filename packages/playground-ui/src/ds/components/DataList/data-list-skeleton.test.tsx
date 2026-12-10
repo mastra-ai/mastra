@@ -10,6 +10,13 @@ describe('DataListSkeleton', () => {
     const top = container.querySelector('.data-list-top');
     expect(top?.children).toHaveLength(4);
   });
+
+  it('shows the column labels it is given while the rows load', () => {
+    const { container } = render(<DataListSkeleton columns="auto 1fr auto" headers={['Name', 'Region', null]} />);
+    const top = container.querySelector('.data-list-top');
+    expect(top?.children).toHaveLength(3);
+    expect(top?.textContent).toBe('NameRegion');
+  });
 });
 
 describe('DataList.LoadingRows', () => {

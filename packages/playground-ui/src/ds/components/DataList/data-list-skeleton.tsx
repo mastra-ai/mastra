@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { DataListCell } from './data-list-cells';
 import { useDataListColumnCount } from './data-list-reorder-context';
 import { DataListRoot } from './data-list-root';
@@ -74,18 +75,21 @@ export type DataListSkeletonProps = {
   /** Announced while loading, e.g. "Loading datasets". */
   label?: string;
   columns?: string;
+  /** The loaded list's column labels, one per column; leave a column without a label empty. */
+  headers?: ReactNode[];
   numberOfRows?: number;
   fit?: DataListFit;
   variant?: DataListVariant;
 };
 
 /**
- * A whole placeholder list, for hosts that can't render the list's real header yet.
- * Prefer the real list with `DataList.LoadingRows`, so column labels show while loading.
+ * A whole loading list, for hosts that don't have the real one mounted yet. Pass `headers` so the column labels show
+ * from the first frame; where the real list is already there, use `DataList.LoadingRows` inside it instead.
  */
 export function DataListSkeleton({
   label = 'Loading',
   columns = 'auto 1fr auto auto',
+  headers,
   numberOfRows = LOADING_ROWS,
   fit,
   variant,
@@ -99,7 +103,11 @@ export function DataListSkeleton({
         <DataListTop>
           {columnParts.map((_, colIdx) => (
             <DataListTopCell key={colIdx}>
-              <SkeletonBar width={headerWidths[colIdx % headerWidths.length] ?? headerWidths[0]} className="h-3" />
+              {headers ? (
+                headers[colIdx]
+              ) : (
+                <SkeletonBar width={headerWidths[colIdx % headerWidths.length] ?? headerWidths[0]} className="h-3" />
+              )}
             </DataListTopCell>
           ))}
         </DataListTop>
