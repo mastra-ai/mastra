@@ -148,7 +148,10 @@ function tooltipAnchor(
   return { x: box.block.x + box.block.width / 2, y: box.cy, at: box.segment.start, segment: box.segment };
 }
 
-/** The lanes and segments. Other props land on the element around the SVG, e.g. a `role="slider"` with its keys. */
+/**
+ * The lanes and segments. Other props land on the element around the SVG, e.g. a `role="slider"` with its keys.
+ * A focusable plot draws no outline: with keyboard focus the active segment stands out and the tooltip sits beside it.
+ */
 export function HypnogramPlot({
   onScrub,
   tooltip,
@@ -171,7 +174,7 @@ export function HypnogramPlot({
     <div
       ref={ref}
       {...props}
-      className={cn('relative col-start-2 row-start-1 rounded-sm', className)}
+      className={cn('relative col-start-2 row-start-1 rounded-sm outline-hidden', className)}
       style={{ height: lanes.length * HYPNOGRAM_LANE_HEIGHT }}
       onFocus={event => {
         setKeyboard(focusVisible(event.currentTarget));
