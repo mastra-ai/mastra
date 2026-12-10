@@ -714,9 +714,15 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // restored context is unchanged. Closed in `finally`, before the span ends.
       closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
-      // Resolved before the tools, as preparation resolves them, so the step runs on the model or model
-      // list, memory and workspace the run started with. The tools close over the same instances unless
-      // the `tools` function writes the context first; then they resolve their own, as they did at run start.
+      // The controller's toolsets are built before the run's preparation, so a controller tools callback
+      // writes the context before anything resolves; restore them first here too.
+      const toolsets = await restore.phase('toolsets', () =>
+        restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
+      );
+      // Resolved before the agent's tools, as preparation resolves them, so the step runs on the model or
+      // model list, memory and workspace the run started with. The tools close over the same instances
+      // unless the agent's `tools` function writes the context first; then they resolve their own, as they
+      // did at run start.
       const resolvedModel: MastraLanguageModel | undefined = await restore.phase('model', () =>
         (agent as any).getModel?.({ requestContext: resolveRequestContext }),
       );
@@ -728,9 +734,6 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
       );
 
-      const toolsets = await restore.phase('toolsets', () =>
-        restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
-      );
       tools = await restore.phase('tools', () =>
         agent.getToolsForExecution({
           runId,
@@ -984,8 +987,13 @@ export async function rebuildRunToolsFromMastra(options: {
     // runs synchronously before it, so nothing reads the context while the scope is open.
     closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
-    // Resolved before the tools, as preparation resolves them. The tools close over the same instances
-    // unless the `tools` function writes the context first; then they resolve their own.
+    // The controller's toolsets are built before the run's preparation, so a controller tools callback
+    // writes the context before anything resolves; restore them first here too.
+    const toolsets = await restore.phase('toolsets', () =>
+      restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
+    );
+    // Resolved before the agent's tools, as preparation resolves them. The tools close over the same
+    // instances unless the agent's `tools` function writes the context first; then they resolve their own.
     const memory: MastraMemory | undefined = await restore.phase('memory', () =>
       (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
     );
@@ -993,9 +1001,6 @@ export async function rebuildRunToolsFromMastra(options: {
       (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
     );
 
-    const toolsets = await restore.phase('toolsets', () =>
-      restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
-    );
     const tools = await restore.phase('tools', () =>
       agent.getToolsForExecution({
         runId,
