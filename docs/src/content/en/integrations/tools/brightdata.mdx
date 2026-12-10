@@ -56,7 +56,7 @@ All factory functions accept `BrightDataClientOptions`, exported from `@mastra/b
     name: 'timeout',
     type: 'number',
     description:
-      'Request timeout in milliseconds. Zero, negative and non-finite values fall back to `120000`. When you call the client from `getBrightDataClient()` directly, a per-request `timeout` overrides it. The search and fetch tools always use the client timeout.',
+      'Request timeout in milliseconds. Zero, negative and non-finite values fall back to `120000`. Values above `2147483647` (about 24.8 days) overflow the Node.js timer and abort the request after 1 ms. When you call the client from `getBrightDataClient()` directly, a per-request `timeout` overrides it. The search and fetch tools always use the client timeout.',
     isOptional: true,
     defaultValue: '120000',
   },
