@@ -207,7 +207,7 @@ import { peekSessionSandbox } from './sandbox/session-sandbox.js';
 import { createPlaintextFactorySecretEncryption } from './secret-encryption.js';
 import type { FactorySecretEncryption } from './secret-encryption.js';
 import { handleServerError } from './server-error.js';
-import { FactoryCheckoutHoldProcessor } from './session/checkout-hold.js';
+import { FactoryCheckoutHoldProcessor, holdToolCallForCheckout } from './session/checkout-hold.js';
 import { resolveFactoryCredentialTenant, resolveFactoryModelPolicy } from './session/credential-policy.js';
 import { environmentSlugs, resolveSessionRepositories } from './session/environment-repositories.js';
 import { FactoryEnvironmentStateProcessor } from './session/environment-state-processor.js';
@@ -2521,6 +2521,8 @@ export class MastraFactory {
           }
           return tools;
         },
+        // A tool call resumed by an approval reaches its tool without a model step, so the checkout hold is checked here too.
+        preToolGate: holdToolCallForCheckout,
         postToolObserver: async (toolContext: IntegrationPostToolContext) => {
           const requestContext = (toolContext.context as { requestContext?: RequestContext } | undefined)
             ?.requestContext;

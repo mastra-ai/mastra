@@ -12,7 +12,7 @@ import type {
 } from '@mastra/core/notifications';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MastraCompositeStore } from '@mastra/core/storage';
-import type { ToolAfterHookContext, ToolHooks } from '@mastra/core/tools';
+import type { ToolAfterHookContext, ToolHookContext, ToolHooks } from '@mastra/core/tools';
 import { jsonSchema } from 'ai';
 import type { HookManager } from '../hooks/index.js';
 import type { McpManager } from '../mcp/index.js';
@@ -82,11 +82,21 @@ export class LazyNotificationsStorage extends NotificationsStorage {
 
 export type PostToolObserver = (context: ToolAfterHookContext) => void | Promise<void>;
 
-export function createToolHooks(hookManager?: HookManager, postToolObserver?: PostToolObserver): ToolHooks | undefined {
-  if (!hookManager && !postToolObserver) return undefined;
+/** Runs before a tool call executes. The call waits for it to settle; it cannot replace the call or its result. */
+export type PreToolGate = (context: ToolHookContext) => void | Promise<void>;
+
+export function createToolHooks(
+  hookManager?: HookManager,
+  postToolObserver?: PostToolObserver,
+  preToolGate?: PreToolGate,
+): ToolHooks | undefined {
+  if (!hookManager && !postToolObserver && !preToolGate) return undefined;
 
   return {
-    beforeToolCall: async ({ toolName, input }) => {
+    beforeToolCall: async context => {
+      // Ahead of the user's own hooks: nothing about the call runs until the embedder lets it through.
+      await preToolGate?.(context);
+      const { toolName, input } = context;
       if (!hookManager) return;
       const preResult = await hookManager.runPreToolUse(toolName, input);
       if (!preResult.allowed) {

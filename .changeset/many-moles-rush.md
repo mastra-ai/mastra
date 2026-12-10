@@ -4,6 +4,6 @@
 
 Added a **Rebase merge request** button to the workspace panel of GitLab sessions. When GitLab says a merge request a session opened must be rebased, the session's owner or an organization admin can rebase it from Factory: GitLab rebases the branch, then the session's checkout moves onto the rebased branch, so the agent's next push is no longer rejected.
 
-The rebase stops before anything changes when the session has uncommitted changes or commits it never pushed, and while the agent is working; a run that starts during the rebase waits for the rebased checkout. Untracked and ignored local files are never overwritten. A conflict, or a source branch protected from force push, is reported with GitLab's reason. Nothing is force-pushed from the sandbox.
+The rebase stops before anything changes when the session has uncommitted changes or commits it never pushed, and while the agent is working; a run that starts during the rebase, or a tool call approved during it, waits for the rebased checkout. Untracked and ignored local files are never overwritten. A conflict, or a source branch protected from force push, is reported with GitLab's reason. Nothing is force-pushed from the sandbox.
 
 Backed by two new routes, `GET /web/user-sessions/:sessionId/change-request` and `POST /web/user-sessions/:sessionId/change-request/rebase`, and an optional `rebasePullRequest` method on the `VersionControl` contract, implemented for GitLab.
