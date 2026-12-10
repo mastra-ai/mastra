@@ -43,6 +43,7 @@ import {
   GET_AGENT_CONTROLLER_OM_RECORD_ROUTE,
   GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE,
   GET_AGENT_CONTROLLER_GOAL_ROUTE,
+  SUGGEST_AGENT_CONTROLLER_PROMPT_ROUTE,
   GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
   SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE,
   SET_AGENT_CONTROLLER_GOAL_ROUTE,
@@ -3360,6 +3361,13 @@ describe('agent-controller routes', () => {
         expected: { value: { goal: undefined } },
       },
       { name: 'DELETE goal', route: CLEAR_AGENT_CONTROLLER_GOAL_ROUTE, body: {}, expected: ok },
+      {
+        // The controller's agent has suggestions off, so no model is called.
+        name: 'POST prompt-suggestion',
+        route: SUGGEST_AGENT_CONTROLLER_PROMPT_ROUTE,
+        body: {},
+        expected: { value: { suggestion: null } },
+      },
       {
         name: 'PUT permissions/category',
         route: SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,

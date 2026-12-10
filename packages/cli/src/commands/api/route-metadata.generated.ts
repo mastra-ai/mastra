@@ -352,6 +352,23 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "POST /agents/:agentId/threads/:threadId/prompt-suggestion": {
+    "method": "POST",
+    "path": "/agents/:agentId/threads/:threadId/prompt-suggestion",
+    "pathParams": [
+      "agentId",
+      "threadId"
+    ],
+    "queryParams": [
+      "resourceId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /agents/:agentId/threads/signals/cancel": {
     "method": "POST",
     "path": "/agents/:agentId/threads/signals/cancel",
@@ -7585,6 +7602,23 @@ export const API_ROUTE_METADATA = {
   "DELETE /agent-controller/:controllerId/sessions/:sessionId/goal": {
     "method": "DELETE",
     "path": "/agent-controller/:controllerId/sessions/:sessionId/goal",
+    "pathParams": [
+      "controllerId",
+      "sessionId"
+    ],
+    "queryParams": [
+      "sessionScope"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "POST /agent-controller/:controllerId/sessions/:sessionId/prompt-suggestion": {
+    "method": "POST",
+    "path": "/agent-controller/:controllerId/sessions/:sessionId/prompt-suggestion",
     "pathParams": [
       "controllerId",
       "sessionId"

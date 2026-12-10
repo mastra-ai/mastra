@@ -26,6 +26,7 @@ import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
 import {
   agentObjectiveResponseSchema,
+  agentPromptSuggestionResponseSchema,
   setAgentObjectiveBodySchema,
   updateAgentObjectiveBodySchema,
 } from '../schemas/agents';
@@ -2393,6 +2394,47 @@ export const CLEAR_AGENT_CONTROLLER_GOAL_ROUTE = createRoute({
       return { ok: true };
     } catch (error) {
       return handleError(error, 'error clearing controller goal');
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Prompt suggestions
+// ---------------------------------------------------------------------------
+
+export const SUGGEST_AGENT_CONTROLLER_PROMPT_ROUTE = createRoute({
+  method: 'POST',
+  path: '/agent-controller/:controllerId/sessions/:sessionId/prompt-suggestion',
+  queryParamSchema: sessionQuerySchema,
+  responseType: 'json' as const,
+  pathParamSchema: sessionPathParams,
+  responseSchema: agentPromptSuggestionResponseSchema,
+  summary: "Suggest the user's next prompt",
+  description:
+    'Predicts the message the user is likely to send next on the session\u2019s thread, from the agent\u2019s latest reply. Returns null when the current agent has prompt suggestions turned off, no thread is selected, the thread is not waiting on the user, or no message is clearly likely.',
+  tags: ['AgentController'],
+  requiresAuth: true,
+  requiresPermission: 'agent-controller:execute',
+  handler: async ({ mastra, controllerId, sessionId, requestContext, abortSignal }) => {
+    try {
+      const controller = getAgentControllerOrThrow(mastra, controllerId);
+      const session = await getExistingSession(controller, sessionId, requestContext);
+      await authorizeActiveControllerSession({
+        mastra,
+        controller,
+        session,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
+      if (typeof session.suggestNextPrompt !== 'function') {
+        throw new HTTPException(501, {
+          message:
+            'Prompt suggestions require a newer @mastra/core version. Upgrade @mastra/core alongside @mastra/server.',
+        });
+      }
+      return { suggestion: await session.suggestNextPrompt({ requestContext, abortSignal }) };
+    } catch (error) {
+      return handleError(error, 'error suggesting next prompt');
     }
   },
 });

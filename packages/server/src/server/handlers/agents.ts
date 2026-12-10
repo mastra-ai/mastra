@@ -83,6 +83,7 @@ import {
   subscribeAgentThreadBodySchema,
   abortAgentThreadBodySchema,
   agentObjectiveResponseSchema,
+  agentPromptSuggestionResponseSchema,
   agentThreadPathParams,
   agentThreadQuerySchema,
   setAgentObjectiveBodySchema,
@@ -748,6 +749,8 @@ export interface SerializedAgent {
   modelId?: string;
   modelVersion?: string;
   supportsMemory?: boolean;
+  /** True when the agent can suggest the user's next prompt after each reply */
+  promptSuggestions?: boolean;
   /** False when the model list comes from a function and cannot be reordered or edited */
   modelListEditable?: boolean;
   modelList?: Array<
@@ -1222,6 +1225,7 @@ async function formatAgentList({
     ...getAgentModelRef(agent.model, llm),
     modelVersion: model?.specificationVersion,
     supportsMemory,
+    promptSuggestions: !!agent.__getPromptSuggestionsConfig?.(),
     defaultOptions,
     modelList,
     modelListEditable: modelList ? typeof agent.model !== 'function' : undefined,
@@ -1625,6 +1629,7 @@ async function formatAgent({
     ...getAgentModelRef(agent.model, llm),
     modelVersion: model?.specificationVersion,
     supportsMemory,
+    promptSuggestions: !!agent.__getPromptSuggestionsConfig?.(),
     modelList,
     modelListEditable: modelList ? typeof agent.model !== 'function' : undefined,
     defaultOptions,
@@ -3302,6 +3307,48 @@ export const CLEAR_AGENT_THREAD_OBJECTIVE_ROUTE = createRoute({
       return { goal: undefined };
     } catch (error) {
       return handleError(error, 'error clearing thread goal');
+    }
+  },
+});
+
+export const SUGGEST_AGENT_THREAD_PROMPT_ROUTE = createRoute({
+  method: 'POST',
+  path: '/agents/:agentId/threads/:threadId/prompt-suggestion',
+  responseType: 'json' as const,
+  pathParamSchema: agentThreadPathParams,
+  queryParamSchema: agentThreadQuerySchema,
+  responseSchema: agentPromptSuggestionResponseSchema,
+  summary: "Suggest the user's next prompt",
+  description:
+    "Predicts the message the user is likely to send next in a memory thread, from the agent's latest reply. Returns null when the agent has prompt suggestions turned off, the thread is not waiting on the user, or no message is clearly likely.",
+  tags: ['Agents', 'Memory'],
+  requiresAuth: true,
+  requiresPermission: 'agents:execute',
+  handler: async ({ mastra, agentId, threadId, resourceId, requestContext, abortSignal }) => {
+    try {
+      const target = await getObjectiveAgent({
+        mastra,
+        agentId,
+        threadId,
+        resourceId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
+      if (typeof target.agent.suggestNextPrompt !== 'function') {
+        throw new HTTPException(501, {
+          message:
+            'Prompt suggestions require a newer @mastra/core version. Upgrade @mastra/core alongside @mastra/server.',
+        });
+      }
+      const suggestion = await target.agent.suggestNextPrompt({
+        threadId: target.threadId,
+        ...(target.resourceId ? { resourceId: target.resourceId } : {}),
+        requestContext,
+        abortSignal,
+      });
+      return { suggestion };
+    } catch (error) {
+      return handleError(error, 'error suggesting next prompt');
     }
   },
 });

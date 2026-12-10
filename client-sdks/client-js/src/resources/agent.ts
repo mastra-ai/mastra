@@ -39,6 +39,8 @@ import type {
   AbortAgentThreadParams,
   AgentThreadObjectiveParams,
   AgentThreadObjectiveResponse,
+  SuggestNextPromptParams,
+  SuggestNextPromptResponse,
   SetAgentThreadObjectiveParams,
   UpdateAgentThreadObjectiveParams,
   CancelQueuedAgentMessagesParams,
@@ -1162,6 +1164,19 @@ export class Agent extends BaseResource {
   /** Removes the goal from a memory thread. */
   clearObjective(params: AgentThreadObjectiveParams): Promise<AgentThreadObjectiveResponse> {
     return this.request<AgentThreadObjectiveResponse>(this.objectivePath(params), { method: 'DELETE' });
+  }
+
+  /**
+   * Predicts the message the user is likely to send next in a memory thread, from the agent's latest
+   * reply. `suggestion` is null when the agent has suggestions turned off or no message is clearly likely.
+   */
+  suggestNextPrompt(params: SuggestNextPromptParams): Promise<SuggestNextPromptResponse> {
+    const { threadId, resourceId, abortSignal } = params;
+    const query = resourceId ? `?${new URLSearchParams({ resourceId })}` : '';
+    return this.request<SuggestNextPromptResponse>(
+      `/agents/${this.agentId}/threads/${encodeURIComponent(threadId)}/prompt-suggestion${query}`,
+      { method: 'POST', ...(abortSignal ? { signal: abortSignal } : {}) },
+    );
   }
 
   /** Cancels pending thread signals and propagates requested IDs through shared PubSub. */
