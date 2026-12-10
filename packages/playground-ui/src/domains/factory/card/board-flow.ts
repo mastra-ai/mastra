@@ -61,7 +61,8 @@ export function boardParts(board: BoardInfo | undefined): BoardParts {
   const reviews = working.filter(phase => contextOf(phase) === REVIEW_CONTEXT);
   // The phase ending with `factory_self_review` keeps the part when an earlier review phase also grants the tool.
   const granting = reviews.filter(phase => phase.tools?.includes(CREATE_CHANGE_REQUEST_TOOL));
-  const selfReview = (granting.find(phase => phase.exitTool?.id === 'factory_self_review') ?? granting[0])?.id;
+  const endsWith = (tool: string) => granting.find(phase => phase.exitTool?.id === tool);
+  const selfReview = (endsWith('factory_self_review') ?? endsWith(CREATE_CHANGE_REQUEST_TOOL) ?? granting[0])?.id;
   const pullRequestReview = reviews.find(
     phase => phase.id !== selfReview && phase.outcomes?.some(outcome => outcome.to === phase.id),
   )?.id;

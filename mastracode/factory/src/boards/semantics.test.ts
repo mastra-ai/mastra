@@ -114,7 +114,7 @@ describe('workItemPhaseSemantics', () => {
 
 describe("a board's loop phases", () => {
   it('keeps self-review on the phase ending with factory_self_review when an earlier review phase grants opening change requests too', () => {
-    const board = (qaGrants: boolean) =>
+    const board = (qaGrants: boolean, exit = 'factory_self_review') =>
       defineBoard({
         id: 'ship',
         name: 'Ship',
@@ -134,7 +134,7 @@ describe("a board's loop phases", () => {
             kind: 'working',
             runner: { context: 'review' },
             tools: ['source_control_create_change_request'],
-            exitTool: { id: 'factory_self_review', autoApprove: true },
+            exitTool: exit === 'factory_self_review' ? { id: exit, autoApprove: true } : { id: exit, approved: 'ship' },
             outcomes: [
               { key: 'fix', label: 'Needs fixes', to: 'make' },
               { key: 'ship', label: 'Ship', to: 'shipped' },
@@ -146,6 +146,8 @@ describe("a board's loop phases", () => {
       });
     expect(selfReviewPhase(board(false))).toBe('self-review');
     expect(selfReviewPhase(board(true))).toBe('self-review');
+    // A self-review that ends by opening the change request keeps the part too.
+    expect(selfReviewPhase(board(true, 'source_control_create_change_request'))).toBe('self-review');
   });
 
   it('never takes a second pull request review phase for self-review', () => {

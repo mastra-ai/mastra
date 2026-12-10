@@ -82,7 +82,7 @@ function phaseEntries(board: InstalledBoard): [string, BoardPhase<string>][] {
 
 /**
  * The board's self-review: a review-context phase that grants opening a change request
- * ({@link CREATE_CHANGE_REQUEST_TOOL}), preferring the one that ends with `factory_self_review`, so
+ * ({@link CREATE_CHANGE_REQUEST_TOOL}), preferring the one that ends with `factory_self_review`, then one ending with opening it, so
  * granting the tool to an earlier review phase doesn't take the part from it; otherwise the first.
  * It reviews the author's branch and opens the change request once it approves.
  */
@@ -91,8 +91,9 @@ export function selfReviewPhase(board: InstalledBoard | undefined): string | und
   const granting = phaseEntries(board).filter(
     ([, phase]) => reviews(phase) && grantsTool(phase, CREATE_CHANGE_REQUEST_TOOL),
   );
-  return (granting.find(([, phase]) => phase.kind === 'working' && phase.exitTool?.id === SELF_REVIEW_EXIT_TOOL) ??
-    granting[0])?.[0];
+  const endsWith = (tool: string) =>
+    granting.find(([, phase]) => phase.kind === 'working' && phase.exitTool?.id === tool);
+  return (endsWith(SELF_REVIEW_EXIT_TOOL) ?? endsWith(CREATE_CHANGE_REQUEST_TOOL) ?? granting[0])?.[0];
 }
 
 const SELF_REVIEW_EXIT_TOOL = 'factory_self_review';
