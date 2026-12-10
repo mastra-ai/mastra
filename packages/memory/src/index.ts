@@ -634,9 +634,9 @@ function endMemorySpan(span: MemorySpan, options: Parameters<AnySpan['end']>[0])
 }
 
 /** Ends a memory operation's span with its error, which the caller then rethrows unchanged. */
-function failMemorySpan(span: MemorySpan, error: unknown): void {
+function failMemorySpan(span: MemorySpan, error: unknown, metadata?: Record<string, unknown>): void {
   try {
-    span?.error({ error: error as Error, endSpan: true });
+    span?.error({ error: error as Error, endSpan: true, ...(metadata ? { metadata } : {}) });
   } catch {
     // Tracing must never replace the operation's error.
   }
@@ -3012,6 +3012,7 @@ ${workingMemory}`;
     const span = this.createMemorySpan('save', observabilityContext, undefined, {
       messageCount: messages.length,
     });
+    const phasesMs = { mutationChecks: 0, write: 0, validate: 0, vectors: 0 };
 
     try {
       // System messages are runtime instructions and should never be stored in memory.
@@ -3036,7 +3037,6 @@ ${workingMemory}`;
       }
 
       const memoryStore = await this.getMemoryStore();
-      const phasesMs = { mutationChecks: 0, write: 0, validate: 0, vectors: 0 };
       const result = await this.writeValidatedMessages(
         memoryStore,
         dbMessages,
@@ -3048,15 +3048,19 @@ ${workingMemory}`;
       const persistedMessages = result.messages;
 
       const vectorsStartedAt = Date.now();
-      const usage =
-        this.vector && config.semanticRecall && !skipVectors
-          ? await this.writeMessageVectors({
-              items: persistedMessages.map(message => ({ message })),
-              config,
-              embeddedMessages,
-            })
-          : undefined;
-      phasesMs.vectors = Date.now() - vectorsStartedAt;
+      let usage: { tokens: number } | undefined;
+      try {
+        usage =
+          this.vector && config.semanticRecall && !skipVectors
+            ? await this.writeMessageVectors({
+                items: persistedMessages.map(message => ({ message })),
+                config,
+                embeddedMessages,
+              })
+            : undefined;
+      } finally {
+        phasesMs.vectors = Date.now() - vectorsStartedAt;
+      }
 
       const saveResult = { ...result, usage };
 
@@ -3072,7 +3076,7 @@ ${workingMemory}`;
 
       return saveResult;
     } catch (error) {
-      failMemorySpan(span, error);
+      failMemorySpan(span, error, { phasesMs });
       throw error;
     }
   }
@@ -3090,29 +3094,40 @@ ${workingMemory}`;
     thread?: StorageThreadType,
     requireThreadCreation?: boolean,
   ) {
+    // Each part's time is recorded also when it rejects, so a slow save that fails still shows where it waited.
     const mutationStartedAt = Date.now();
+    let writeStartedAt: number | undefined;
     return this.withValidatedMessageMutation(
       memoryStore,
       messages,
       async (validatedMessages, existingById) => {
-        const writeStartedAt = Date.now();
-        phasesMs.mutationChecks = writeStartedAt - mutationStartedAt;
-        const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
-        const validateStartedAt = Date.now();
-        phasesMs.write = validateStartedAt - writeStartedAt;
-        await this.validateCanonicalPersistedMessages(
-          memoryStore,
-          validatedMessages,
-          existingById,
-          storageResult.messages,
-        );
-        phasesMs.validate = Date.now() - validateStartedAt;
-        return storageResult;
+        const startedWrite = Date.now();
+        writeStartedAt = startedWrite;
+        phasesMs.mutationChecks = startedWrite - mutationStartedAt;
+        let validateStartedAt: number | undefined;
+        try {
+          const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
+          validateStartedAt = Date.now();
+          phasesMs.write = validateStartedAt - startedWrite;
+          await this.validateCanonicalPersistedMessages(
+            memoryStore,
+            validatedMessages,
+            existingById,
+            storageResult.messages,
+          );
+          return storageResult;
+        } finally {
+          if (validateStartedAt === undefined) phasesMs.write = Date.now() - startedWrite;
+          else phasesMs.validate = Date.now() - validateStartedAt;
+        }
       },
       generatedMessageIds,
       thread,
       requireThreadCreation,
-    );
+    ).finally(() => {
+      // The guard failed before the write: its time belongs to the checks.
+      if (writeStartedAt === undefined) phasesMs.mutationChecks = Date.now() - mutationStartedAt;
+    });
   }
 
   private prepareMessagesForPersistence(messages: MastraDBMessage[]): MastraDBMessage[] {
@@ -3587,7 +3602,7 @@ ${workingMemory}`;
       );
       endMemorySpan(span, { output: { success: true }, metadata: { phasesMs } });
     } catch (error) {
-      failMemorySpan(span, error);
+      failMemorySpan(span, error, { phasesMs });
       throw error;
     }
   }
