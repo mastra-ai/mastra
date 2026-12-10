@@ -626,9 +626,9 @@ export class KnowledgeScopeRuntime {
       throw new KnowledgeDeclarationError(`Knowledge scope "${address}" does not match a declared scope type.`);
     if (ancestors.includes(address))
       throw new KnowledgeDeclarationError(`Knowledge scope placement cycle at "${address}".`);
-    // A hidden scope looks missing to this run, and the run never creates it. A `belongsTo` scope is
-    // checked once placed, since its `none` rules can bind through the parent.
-    if (!match.compiled.belongsTo && this.#denied(run.principals, address)) throw new KnowledgeNotFoundError(address);
+    // Parent-bound rules need the owner's placement before a template child can be checked.
+    if (!match.compiled.child && !match.compiled.belongsTo && this.#denied(run.principals, address))
+      throw new KnowledgeNotFoundError(address);
     const storage = run.storage ?? (await this.getStorage());
     const known = run.known;
     const lookUp = async (scope: string) =>
@@ -637,7 +637,9 @@ export class KnowledgeScopeRuntime {
         : (await storage.getScopesByAddress([scope]))[0];
     if (match.compiled.child) {
       const parentAddress = address.slice(0, address.lastIndexOf('/'));
-      await this.#materialize(parentAddress, principals, provenance, [...ancestors, address], run);
+      const owner = await this.#materialize(parentAddress, principals, provenance, [...ancestors, address], run);
+      if (this.#denied(run.principals, address, await this.#currentParentAddress(storage, owner)))
+        throw new KnowledgeNotFoundError(address);
       const child = known?.byAddress.get(address) ?? (await storage.getScopesByAddress([address]))[0];
       if (!child) throw new Error(`Knowledge template child "${address}" was not materialized.`);
       return child;
