@@ -132,6 +132,26 @@ Knowledge needs `scopes`: declare the scopes its runs hold, e.g. `scopes: { ...k
 
 ## Methods
 
+### Host search
+
+#### `searchPages()`
+
+Searches pages and notes from host code. Sequence items aren't included.
+
+```typescript
+const hits = await knowledge.searchPages({
+  query: 'reimbursement policy',
+  read: { addresses: ['org:acme'], prefixes: [], children: [] },
+  limit: 20,
+})
+```
+
+Pass `read` from the host's authenticated access policy, not from request input. Use `'all'` only for trusted host operations. Optional `scopeIds` narrows the search to stored scope IDs. An empty array returns no results. `limit` defaults to 20 and accepts positive integers, capped at 100.
+
+Returns `KnowledgePageSearchHit[]`: each hit contains a `page`. Note hits also contain a `note`. Without `vector` and `embedder`, this method uses keyword search, like `searchKnowledgeExplorerPages()`. With both configured, it runs keyword and semantic searches concurrently and combines their ranks. It reads semantic candidates from storage under `read` before returning them. Deleted or inaccessible candidates are excluded.
+
+If semantic search fails, the method logs a warning and returns keyword results. Keyword search errors still propagate to the caller. To enable hybrid search in an HTTP or MCP handler, update the handler to call this method explicitly.
+
 ### Tools
 
 #### `createTools()`
