@@ -78,19 +78,21 @@ function box(segment: HypnogramSegment, lane: number, width: number): HypnogramB
  * Lays the bars end to end where a short one, held at its minimum width, would run into the next one:
  * segments come one at a time, so two bars never overlap and the band between them sits where one hands
  * over. Forward, a bar starts no earlier than the one before it ends; back from the right edge, it ends no
- * later than the next one starts.
+ * later than the next one starts. When the bars can't all have the minimum width, they share the plot
+ * evenly instead, so none is pushed out past its left edge.
  */
 function lineUp(bars: readonly HypnogramBox[], width: number) {
+  const min = Math.max(0, Math.min(MIN_WIDTH, (width - 2 * PAD) / bars.length));
   let prev: HypnogramBox | undefined;
   for (const b of bars) {
     if (prev) b.x0 = Math.max(b.x0, prev.x1);
-    b.x1 = Math.max(b.x1, b.x0 + MIN_WIDTH);
+    b.x1 = Math.max(b.x1, b.x0 + min);
     prev = b;
   }
   let next: HypnogramBox | undefined;
   for (const b of bars.toReversed()) {
     b.x1 = Math.min(b.x1, next ? next.x0 : width - PAD);
-    b.x0 = Math.min(b.x0, b.x1 - MIN_WIDTH);
+    b.x0 = Math.min(b.x0, b.x1 - min);
     b.block.x = b.x0;
     b.block.width = b.x1 - b.x0;
     next = b;

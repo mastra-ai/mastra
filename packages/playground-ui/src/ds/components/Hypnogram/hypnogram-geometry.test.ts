@@ -79,6 +79,17 @@ describe('hypnogramGeometry', () => {
     ]);
   });
 
+  it('fits a run too crowded for the minimum width inside the plot, sharing the room evenly', () => {
+    const crowded = Array.from({ length: 80 }, (_, index) =>
+      segment(String(index), index % 2 ? 'deep' : 'awake', index / 80, (index + 1) / 80),
+    );
+    const { boxes } = hypnogramGeometry(lanes, crowded, 204);
+
+    expect(boxes.map(({ x0, x1 }) => [x0, x1])).toEqual(
+      Array.from({ length: 80 }, (_, index) => [2 + index * 2.5, 4.5 + index * 2.5]),
+    );
+  });
+
   it('shares one container between segments that follow each other in a lane', () => {
     const { shells, joins } = hypnogramGeometry(
       lanes,
