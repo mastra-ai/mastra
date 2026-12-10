@@ -32,14 +32,22 @@ The KV storage implementation provides a globally distributed, serverless key-va
 
 ```typescript
 import { CloudflareKVStorage } from '@mastra/cloudflare/kv'
+import {
+  TABLE_MESSAGES,
+  TABLE_SCORERS,
+  TABLE_THREADS,
+  TABLE_WORKFLOW_SNAPSHOT,
+} from '@mastra/core/storage'
 
 // --- Example 1: Using Workers Binding ---
 const storageWorkers = new CloudflareKVStorage({
   id: 'cloudflare-workers-storage',
   bindings: {
-    threads: THREADS_KV, // KVNamespace binding for threads table
-    messages: MESSAGES_KV, // KVNamespace binding for messages table
-    // Add other tables as needed
+    [TABLE_THREADS]: THREADS_KV, // KVNamespace binding for the threads table
+    [TABLE_MESSAGES]: MESSAGES_KV,
+    [TABLE_WORKFLOW_SNAPSHOT]: WORKFLOW_SNAPSHOT_KV,
+    [TABLE_SCORERS]: SCORERS_KV,
+    // ...one binding for each other table name
   },
   keyPrefix: 'dev_', // Optional: isolate keys per environment
 })
@@ -65,8 +73,9 @@ const storageRest = new CloudflareKVStorage({
   },
   {
     name: 'bindings',
-    type: 'Record<string, KVNamespace>',
-    description: 'Cloudflare Workers KV bindings (for Workers runtime)',
+    type: 'Record<TABLE_NAMES, KVNamespace>',
+    description:
+      'Cloudflare Workers KV bindings (for Workers runtime), keyed by table name constants from `@mastra/core/storage` such as `TABLE_THREADS` (`"mastra_threads"`), not by short names like `threads`. The type expects a binding for every table name. The constructor throws if `TABLE_THREADS`, `TABLE_MESSAGES`, `TABLE_WORKFLOW_SNAPSHOT` or `TABLE_SCORERS` is missing.',
     isOptional: true,
   },
   {
