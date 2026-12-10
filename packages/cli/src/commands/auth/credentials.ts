@@ -120,25 +120,40 @@ function toBrowserUrl(url: string): string {
   return parsed.href;
 }
 
+/** Whether a browser opened from this process can reach the user's screen. */
+function canOpenBrowser(): boolean {
+  if (process.platform === 'linux' && !isWSL()) {
+    // X forwarding sets DISPLAY and remote editors set BROWSER, so these also cover SSH.
+    return Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY || process.env.BROWSER);
+  }
+  // Over SSH, macOS and Windows would open it on the remote machine's own screen.
+  return !process.env.SSH_CONNECTION;
+}
+
+/** Opens `rawUrl` in the browser. Throws when there is no browser to open or the OS opener fails. */
 export function openBrowser(rawUrl: string) {
   const url = toBrowserUrl(rawUrl);
+  if (!canOpenBrowser()) throw new Error('No browser available');
+  // Openers such as xdg-open print their own errors. Callers print the link instead.
+  const stdio = 'ignore';
   // Use execFileSync (shell: false) with argument arrays so the URL is never parsed by a shell.
   if (process.platform === 'darwin') {
-    execFileSync('open', [url]);
+    execFileSync('open', [url], { stdio });
   } else if (process.platform === 'win32') {
     // Not `cmd /c start`: cmd.exe would treat `&`, `|` etc. in the URL as command separators.
-    execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', url]);
+    execFileSync('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio });
   } else if (isWSL()) {
     // Pass the URL through the environment so it is never parsed as PowerShell code.
     execFileSync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', 'Start-Process -FilePath $env:MASTRA_OPEN_URL'],
       {
+        stdio,
         env: { ...process.env, MASTRA_OPEN_URL: url },
       },
     );
   } else {
-    execFileSync('xdg-open', [url]);
+    execFileSync('xdg-open', [url], { stdio });
   }
 }
 
@@ -326,7 +341,6 @@ function listenForInput({ onSkip, onPaste }: { onSkip?: () => void; onPaste: (te
 
 async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): Promise<Credentials> {
   signal?.throwIfAborted();
-  console.info('\n   Logging in to Mastra...\n');
 
   const server = createServer();
   const state = Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(16))).toString('hex');
@@ -342,26 +356,22 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
 
   const loginUrl = `${MASTRA_PLATFORM_API_URL}/v1/auth/login?product=cli&cli_port=${port}&state=${state}&source=${options.source ?? 'mastra-cli'}`;
 
-  // Always print the link: the opened browser may not be the one the user sees (SSH, containers, dev boxes).
-  console.info(`   Opening browser. If it doesn't open, visit:\n   ${loginUrl}\n`);
+  // Always print the link, and before opening it: the opened browser may not be the one the user sees (SSH,
+  // containers, dev boxes). It stays alone on one line, so it can be clicked or copied when the terminal wraps it.
+  console.info(`\n   Sign in to Mastra:\n   ${loginUrl}\n`);
   try {
     openBrowser(loginUrl);
+    console.info(`   Opened in your browser.`);
   } catch {
-    console.info(`   Could not open browser automatically. Open the URL above.\n`);
+    console.info(`   Open the link in a browser to continue.`);
     if (isWSL()) {
-      console.info(`   Note: If login times out, ensure localhost forwarding is enabled in your .wslconfig.\n`);
+      console.info(`   If sign-in times out, enable localhost forwarding in your .wslconfig.`);
     }
   }
   if (process.stdin.isTTY) {
-    console.info(
-      `   Signing in on another device? If the page fails to load after sign-in, paste its URL here and press Enter.\n`,
-    );
+    console.info(`   If the page fails to load after sign-in, paste its URL here and press Enter.`);
   }
-  console.info(
-    options.skipOnInput
-      ? `   Waiting for browser sign-in. Press any key to skip this step.\n`
-      : `   Waiting for browser sign-in...\n`,
-  );
+  console.info(`\n   Waiting for sign-in...${options.skipOnInput ? ' Press any key to skip.' : ''}\n`);
 
   const result = await new Promise<CallbackResult>((resolve, reject) => {
     let settled = false;

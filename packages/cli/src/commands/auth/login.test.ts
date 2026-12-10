@@ -117,6 +117,9 @@ beforeEach(() => {
   // Reset the module cache so the dynamic import picks up vi.mock factories.
   // Without this, isolate:false lets a cached credentials.js bypass the mocks.
   vi.resetModules();
+  // openBrowser only runs the opener when a browser can reach the user's screen.
+  vi.stubEnv('BROWSER', 'test-browser');
+  vi.stubEnv('SSH_CONNECTION', '');
   execFileSyncMock.mockReset();
   selectMock.mockReset();
 });
@@ -238,9 +241,7 @@ describe('login() server lifecycle', () => {
       await expect(loginPromise).rejects.toBeInstanceOf(LoginCancelledError);
       expect(stdin.setRawMode).toHaveBeenNthCalledWith(1, true);
       expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
-      expect(console.info).toHaveBeenCalledWith(
-        expect.stringContaining('Waiting for browser sign-in. Press any key to skip this step.'),
-      );
+      expect(console.info).toHaveBeenCalledWith(expect.stringContaining('Press any key to skip'));
     } finally {
       stdin.restore();
     }

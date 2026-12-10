@@ -155,7 +155,12 @@ describe('openBrowser', () => {
     Object.defineProperty(process, 'platform', { value: platform, configurable: true });
   }
 
+  beforeEach(() => {
+    vi.stubEnv('SSH_CONNECTION', '');
+  });
+
   afterEach(() => {
+    vi.unstubAllEnvs();
     setPlatform(originalPlatform);
     vi.doUnmock('node:child_process');
   });
@@ -176,7 +181,7 @@ describe('openBrowser', () => {
 
     openBrowser('https://example.com/login?a=1&b=2');
 
-    expect(execFileSync).toHaveBeenCalledWith('open', ['https://example.com/login?a=1&b=2']);
+    expect(execFileSync).toHaveBeenCalledWith('open', ['https://example.com/login?a=1&b=2'], expect.anything());
   });
 
   it('does not route the URL through cmd.exe on Windows', async () => {
@@ -185,10 +190,11 @@ describe('openBrowser', () => {
 
     openBrowser('https://example.com/login?a=1&calc.exe');
 
-    expect(execFileSync).toHaveBeenCalledWith('rundll32.exe', [
-      'url.dll,FileProtocolHandler',
-      'https://example.com/login?a=1&calc.exe',
-    ]);
+    expect(execFileSync).toHaveBeenCalledWith(
+      'rundll32.exe',
+      ['url.dll,FileProtocolHandler', 'https://example.com/login?a=1&calc.exe'],
+      expect.anything(),
+    );
     expect(execFileSync.mock.calls.some(([cmd]) => /^cmd/i.test(String(cmd)))).toBe(false);
   });
 
@@ -201,4 +207,16 @@ describe('openBrowser', () => {
     const [, args] = execFileSync.mock.calls[0]!;
     expect(args).toEqual(['http://localhost:3000/a%20b%22$(touch%20x)%60id%60']);
   });
+
+  it.each(['darwin', 'win32'] as const)(
+    'does not open a browser on the remote screen over SSH (%s)',
+    async platform => {
+      setPlatform(platform);
+      vi.stubEnv('SSH_CONNECTION', '192.0.2.1 50000 192.0.2.2 22');
+      const { openBrowser, execFileSync } = await loadWithMockedExec();
+
+      expect(() => openBrowser('https://example.com')).toThrow();
+      expect(execFileSync).not.toHaveBeenCalled();
+    },
+  );
 });
