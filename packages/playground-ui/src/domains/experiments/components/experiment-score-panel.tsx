@@ -1,6 +1,7 @@
 'use client';
 
 import type { ClientScoreRowData } from '@mastra/client-js';
+import { scorerNameOf } from './scorer-names';
 import { Button } from '@/ds/components/Button';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { IconGauge } from '@/ds/icons/central/IconGauge';
@@ -26,7 +27,7 @@ function isCodeBasedScorer(score: ClientScoreRowData): boolean {
 
 export function ExperimentScorePanel({ score, onNext, onPrevious, onClose, onShowTrace }: ExperimentScorePanelProps) {
   return (
-    <DataPanel open={!!score} onClose={onClose} title={score ? `Score ${score.scorerId}` : 'Score'} depth={2}>
+    <DataPanel open={!!score} onClose={onClose} title={score ? `Score ${scorerNameOf(score)}` : 'Score'} depth={2}>
       {score && (
         <ExperimentScorePanelBody
           score={score}
