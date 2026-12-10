@@ -47,7 +47,10 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
       children: [{ address: 'docs:parent/internal', declaration: 'docs:$orgId/internal', name: 'Internal' }],
     });
     const child = (await store.listChildScopes({ parentId: scope.id })).pages[0]!;
+    expect(await store.countChildScopes({ parentIds: [scope.id], read: 'all' })).toEqual({ [scope.id]: 1 });
     await store.retireScope({ id: child.id, expectedVersion: child.version, deletedBy: 'host' });
+    expect(await store.listChildScopes({ parentId: scope.id })).toMatchObject({ pages: [] });
+    expect(await store.countChildScopes({ parentIds: [scope.id], read: 'all' })).toEqual({ [scope.id]: 0 });
     expect(await knowledge.deleteScope({ scope: 'docs:parent', expectedPages: 1 })).toMatchObject({
       status: 'completed',
       deleted: 1,

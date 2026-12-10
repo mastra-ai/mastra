@@ -48,7 +48,10 @@ it('deletes a parent scope after its child scope retires', async () => {
     children: [{ address: 'docs:acme/internal', declaration: 'docs:$orgId/internal', name: 'Internal' }],
   });
   const child = (await storage.listChildScopes({ parentId: scope.id })).pages[0]!;
+  expect(await storage.countChildScopes({ parentIds: [scope.id], read: 'all' })).toEqual({ [scope.id]: 1 });
   await storage.retireScope({ id: child.id, expectedVersion: child.version, deletedBy: 'host' });
+  expect(await storage.listChildScopes({ parentId: scope.id })).toMatchObject({ pages: [] });
+  expect(await storage.countChildScopes({ parentIds: [scope.id], read: 'all' })).toEqual({ [scope.id]: 0 });
   expect(await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1 })).toMatchObject({
     status: 'completed',
     deleted: 1,
