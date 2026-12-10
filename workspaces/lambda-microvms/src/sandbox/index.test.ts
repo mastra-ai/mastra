@@ -29,6 +29,7 @@ import {
   launchSandboxd,
 } from '../testing/fake-lambda-microvms';
 import type { FakeLambdaMicrovms, FakeLambdaMicrovmsOptions } from '../testing/fake-lambda-microvms';
+import { Endpoint } from './endpoint';
 import { GREP_TEXT_EXTENSIONS, LambdaMicrovmFilesystem } from './filesystem';
 import type { LambdaMicrovmProcessHandle } from './process-manager';
 import { DEFAULT_COMMAND_TIMEOUT_MS, LambdaMicrovmProcessManager } from './process-manager';
@@ -213,6 +214,44 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     expect(found?.stdout).toBe('out\n');
     expect((await again.processes.list()).find(p => p.pid === h.pid)).toBeUndefined();
   });
+
+  it('gives two lookups at once of a finished process its output and exit code, from a new manager', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('echo out');
+    await h.wait();
+    const again = make();
+    await again.start();
+    // The exit code each lookup returned with, read as it returns.
+    const lookup = () => again.processes.get(h.pid).then(found => found?.exitCode);
+    expect(await Promise.all([lookup(), lookup()])).toEqual([0, 0]);
+  });
+
+  it('dismisses a finished process whose output a new manager could not read in time, once it reads it', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('echo out');
+    await h.wait();
+    const again = make();
+    await again.start();
+    // The first output poll answers only after the lookup stopped waiting for it.
+    const json = Endpoint.prototype.json;
+    let slowed = false;
+    vi.spyOn(Endpoint.prototype, 'json').mockImplementation(async function (this: Endpoint, p: string, o?: never) {
+      if (!slowed && p.endsWith('/output')) {
+        slowed = true;
+        await new Promise(r => setTimeout(r, 5_500));
+      }
+      return json.call(this, p, o);
+    } as never);
+    try {
+      const found = await again.processes.get(h.pid);
+      expect(found?.exitCode).toBeUndefined();
+      await until(() => found?.exitCode !== undefined);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect((await again.processes.list()).find(p => p.pid === h.pid)).toBeUndefined();
+    expect(await again.processes.get(h.pid)).toBeUndefined();
+  }, 15_000);
 
   it('gives two lookups of one pid at once the same handle, so stopping the sandbox pauses its only reader', async () => {
     const sandbox = make();

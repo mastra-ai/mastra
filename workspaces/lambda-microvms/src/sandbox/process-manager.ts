@@ -84,6 +84,11 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
     this.#done = this.#pump().then(code => (this.#reportExit(code), code));
   }
 
+  /** Settles when the reader finishes: the process is done, and its output and exit code are read. */
+  get done(): Promise<number> {
+    return this.#done;
+  }
+
   /** Wait (up to `ms`) for the reader to finish: for a process already done, its one poll reads the output and the exit. */
   async settled(ms: number): Promise<void> {
     let t: ReturnType<typeof setTimeout> | undefined;
@@ -293,6 +298,8 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
    * another VM's sandboxd gives out again, so list() leaves out only these.
    */
   readonly #dismissed = new Set<string>();
+  /** Handles a lookup made for a process sandboxd already reported done. */
+  readonly #closed = new WeakSet<LambdaMicrovmProcessHandle>();
 
   constructor({ defaultTimeout = DEFAULT_COMMAND_TIMEOUT_MS, ...options }: LambdaMicrovmProcessManagerOptions = {}) {
     super(options);
@@ -353,11 +360,24 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
 
   override async get(pid: string, options?: { release?: boolean }): Promise<ProcessHandle | undefined> {
     const handle = await this.#find(pid);
-    // Core's get() dismisses an exited process once it is read (unless `release: false`), by pid: kept here by record.
-    if (handle instanceof LambdaMicrovmProcessHandle && handle.exitCode !== undefined && options?.release !== false) {
-      this.#dismissed.add(`${handle.endpoint.target.microvmId}/${handle.ref}`);
-    }
+    if (!(handle instanceof LambdaMicrovmProcessHandle)) return handle;
+    // One sandboxd reported done comes back with its output and exit code read, as from the manager that spawned it, so
+    // the get() that reads it dismisses it. Every lookup of it waits, not only the one that made the handle.
+    if (this.#closed.has(handle)) await handle.settled(SETTLE_MS);
+    if (options?.release === false) return handle;
+    // Core's get() dismisses an exited process once it is read, by pid: kept here by record.
+    if (handle.exitCode !== undefined) this.#dismissed.add(`${handle.endpoint.target.microvmId}/${handle.ref}`);
+    // Done, but its output not read in time: dismissed once it is, as this read would have.
+    else if (this.#closed.has(handle)) void handle.done.then(() => this.#dismiss(pid, handle));
     return handle;
+  }
+
+  /** Dismiss a handle that was read after it ended, as core's get() does, unless the pid is someone else's by now. */
+  #dismiss(pid: string, handle: LambdaMicrovmProcessHandle): void {
+    this.#dismissed.add(`${handle.endpoint.target.microvmId}/${handle.ref}`);
+    if (this._tracked.get(pid) !== handle) return;
+    this._tracked.delete(pid);
+    this._dismissed.add(pid);
   }
 
   async #find(pid: string): Promise<ProcessHandle | undefined> {
@@ -389,9 +409,7 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     const handle = new LambdaMicrovmProcessHandle(pid, known.id, endpoint, undefined);
     handle.command = known.command;
     this._tracked.set(pid, handle);
-    // One sandboxd reports done is returned with its output and exit code read, as from the manager that spawned it, so
-    // the get() that reads it dismisses it.
-    if (known.running === false) await handle.settled(SETTLE_MS);
+    if (known.running === false) this.#closed.add(handle);
     return handle;
   }
 
