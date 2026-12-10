@@ -384,7 +384,7 @@ describe('card session', () => {
     await waitFor(() =>
       expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-2', {
         replace: true,
-        state: { continuesTranscript: true },
+        state: { continuesTranscript: 'w1' },
       }),
     );
   });
@@ -435,7 +435,7 @@ describe('card session', () => {
     await waitFor(() =>
       expect(host.navigate).toHaveBeenCalledWith('/sessions/thread-new', {
         replace: true,
-        state: expect.objectContaining({ handoffPrompt: 'Fix it', continuesTranscript: true }),
+        state: expect.objectContaining({ handoffPrompt: 'Fix it', continuesTranscript: 'w1' }),
       }),
     );
     expect(createSession).toHaveBeenCalledTimes(1);
@@ -578,7 +578,8 @@ describe('card session', () => {
       routeKind: 'user-thread',
       sessionId: 'session-new',
       threadId: THREAD,
-      location: { pathname: '/sessions/session-new', search: '', state: { continuesTranscript: true } },
+      // The state the draft's first prompt navigates with: it names the card it continues.
+      location: { pathname: '/sessions/session-new', search: '', state: { continuesTranscript: 'w1' } },
     });
     rerender(frameTree(threadHost));
 
@@ -590,6 +591,24 @@ describe('card session', () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByRole('group', { name: 'Card stage' })).toBe(stage);
     expect(within(panel).getByText('Fix the login redirect')).toBeTruthy();
+  });
+
+  it("shows the card's stage on a thread its card's draft opened, even where the frame mounts with the thread", async () => {
+    serveCard(card);
+    holdSessionCards({ ...card, sessions: { chat: { sessionId: 'session-new', threadId: THREAD } } });
+    renderWithProviders(
+      frameTree(
+        sessionHost({
+          routeKind: 'user-thread',
+          sessionId: 'session-new',
+          threadId: THREAD,
+          location: { pathname: '/sessions/session-new', search: '', state: { continuesTranscript: 'w1' } },
+        }),
+      ),
+    );
+
+    const stage = await screen.findByRole('group', { name: 'Card stage' });
+    expect(within(stage).getByRole('button', { name: 'Change stage from Backlog' })).toBeTruthy();
   });
 
   it("doesn't show the card it drafted over a session it went to without starting", async () => {

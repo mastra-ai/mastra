@@ -40,6 +40,13 @@ export function continuesTranscript(state: unknown): boolean {
   return typeof state === 'object' && state !== null && CONTINUES_TRANSCRIPT in state;
 }
 
+/** The card whose draft a navigation continues into its thread; undefined for any other navigation. */
+export function continuedCardDraftId(state: unknown): string | undefined {
+  if (typeof state !== 'object' || state === null || !(CONTINUES_TRANSCRIPT in state)) return undefined;
+  const continued = state[CONTINUES_TRANSCRIPT];
+  return typeof continued === 'string' ? continued : undefined;
+}
+
 /**
  * Whether the router holds a navigation until the thread's reads land: one that continues the
  * transcript without a prompt to hand over, as when a draft opens a card's session someone else
@@ -51,9 +58,10 @@ export function holdsThreadNavigation(state: unknown): boolean {
 
 export function useContinueIntoThread() {
   const continueInto = useContext(TranscriptContinuationContext);
-  const { navigate, links } = useSessionHost();
+  const { navigate, links, workItemId } = useSessionHost();
   return (thread: ThreadSession, state?: object) => {
     continueInto?.(thread);
-    navigate(links.thread(thread), { replace: true, state: { ...state, [CONTINUES_TRANSCRIPT]: true } });
+    // A card's draft names its card, so the thread's frame shows that card until it reads the session's.
+    navigate(links.thread(thread), { replace: true, state: { ...state, [CONTINUES_TRANSCRIPT]: workItemId ?? true } });
   };
 }
