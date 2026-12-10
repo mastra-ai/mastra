@@ -328,7 +328,12 @@ describe('a worker that cannot rebuild what the run needs', () => {
       // Only the model step's rebuild (resolveRuntimeDependencies) fails on B; the tool step's rebuild
       // (rebuildRunToolsFromMastra) lists the processors too, and must succeed so it installs them.
       inputProcessors: () => {
-        if (host === 'B' && new Error().stack?.includes('resolveRuntimeDependencies')) {
+        // The rebuild's phases add frames, so read past the default ten.
+        const limit = Error.stackTraceLimit;
+        Error.stackTraceLimit = 100;
+        const stack = new Error().stack ?? '';
+        Error.stackTraceLimit = limit;
+        if (host === 'B' && stack.includes('resolveRuntimeDependencies')) {
           throw new Error('processor store unreachable');
         }
         return [];

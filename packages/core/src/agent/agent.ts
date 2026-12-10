@@ -106,6 +106,7 @@ import type {
   SendNotificationSignalInput,
 } from '../notifications/types';
 import type {
+  AnySpan,
   DefinitionSource,
   TracingProperties,
   ObservabilityContext,
@@ -8319,6 +8320,11 @@ export class Agent<
     resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
     /** Parent of the `agent:prepare-tools` span. Without it, tool assembly is not traced. */
     tracingContext?: TracingContext;
+    /**
+     * @internal Parent of the `agent:prepare-tools` span only. Unlike `tracingContext`, the built
+     * tools do not keep it as their fallback context, so a span that ends before they run can be used.
+     */
+    prepareSpanParent?: AnySpan;
   }): Promise<Record<string, CoreTool>> {
     const requestContext = options.requestContext ?? new RequestContext();
     const defaultOptions = options.resolvedDefaultOptions ?? (await this.getDefaultOptions({ requestContext }));
@@ -8361,6 +8367,7 @@ export class Agent<
       runMessages: options.runMessages,
       resolvedRuntime: options.resolvedRuntime,
       tracingContext: options.tracingContext,
+      prepareSpanParent: options.prepareSpanParent,
     });
   }
 
@@ -8387,6 +8394,7 @@ export class Agent<
     model,
     runMessages,
     resolvedRuntime,
+    prepareSpanParent,
     ...rest
   }: {
     toolsets?: ToolsetsInput;
@@ -8410,6 +8418,7 @@ export class Agent<
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     runMessages?: MastraDBMessage[];
     resolvedRuntime?: { memory?: MastraMemory; workspace?: AnyWorkspace };
+    prepareSpanParent?: AnySpan;
   } & Partial<ObservabilityContext>): Promise<Record<string, CoreTool>> {
     const observabilityContext = resolveObservabilityContext(rest);
     let mastraProxy = undefined;
@@ -8434,7 +8443,7 @@ export class Agent<
     const getAssemblyMemory = () => (memorySnapshot ??= this.getMemory({ requestContext }));
 
     // Tool sources resolve before the first model call; name the slow ones so a trace shows what held the run up.
-    const prepareSpan = observabilityContext.tracingContext?.currentSpan?.createChildSpan({
+    const prepareSpan = (prepareSpanParent ?? observabilityContext.tracingContext?.currentSpan)?.createChildSpan({
       type: SpanType.GENERIC,
       name: 'agent:prepare-tools',
     });
