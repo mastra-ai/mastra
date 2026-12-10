@@ -8,8 +8,11 @@ import { cardRuleGroupSchema, ruleGroupSchema } from '../rules/rule-group.js';
 /** The tool that opens a pull or merge request. */
 export const CREATE_CHANGE_REQUEST_TOOL = 'source_control_create_change_request';
 
-/** The most tools one phase grants. */
-export const MAX_PHASE_TOOLS = 64;
+/**
+ * The most tools one phase grants: a sanity bound on the stored list, well above the session tools a deployment has,
+ * since the board editor can grant a whole group of tools to every phase that keeps it.
+ */
+export const MAX_PHASE_TOOLS = 512;
 
 /** The longest tool id: model providers refuse tool names past 64 characters. */
 export const MAX_TOOL_ID_LENGTH = 64;
@@ -25,7 +28,7 @@ export const phaseToolsSchema = z
       .regex(/^[a-zA-Z0-9_-]+$/, 'A tool id uses letters, digits, `_` and `-`.')
       .max(MAX_TOOL_ID_LENGTH, `A tool id is at most ${MAX_TOOL_ID_LENGTH} characters.`),
   )
-  .max(MAX_PHASE_TOOLS)
+  .max(MAX_PHASE_TOOLS, `A phase grants at most ${MAX_PHASE_TOOLS} tools.`)
   .refine(tools => new Set(tools).size === tools.length, 'A phase grants each tool once.');
 
 const thinkingLevelSchema = z.enum(MODEL_THINKING_LEVELS);
