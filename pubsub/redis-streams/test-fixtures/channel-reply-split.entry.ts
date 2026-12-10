@@ -58,6 +58,8 @@ const chatThread = {
       process.exit(1);
     }
     return {
+      id,
+      threadId: slackKey,
       delete: async () => {
         await redis.sAdd(`${slackKey}:deleted`, id);
       },
@@ -65,10 +67,25 @@ const chatThread = {
   },
 };
 
+/** Edits and deletes by message id, as Slack's API does from any process. */
+const adapter = {
+  async editMessage(threadId: string, id: string, { markdown }: { markdown: string }) {
+    if (threadId !== slackKey) throw new Error('channel_not_found');
+    await redis.hSet(`${slackKey}:text`, id, markdown);
+    await redis.sAdd(`${slackKey}:edited`, id);
+    return { id, threadId, raw: {} };
+  },
+  async deleteMessage(threadId: string, id: string) {
+    if (threadId !== slackKey) throw new Error('channel_not_found');
+    await redis.sAdd(`${slackKey}:deleted`, id);
+  },
+};
+
 const render = {
   platform: 'slack',
   textDisplay: 'hidden',
   streaming: { enabled: true },
+  adapter,
   chatThread,
 } as unknown as ChatChannelRenderContext;
 const resolveRender = async () => render;
@@ -147,16 +164,13 @@ const agent = new Agent({
   // As Factory registers it, so a process that didn't run the model step can rebuild it.
   ...(process.env.NO_AGENT_TOOL === '1'
     ? {}
-    : {
-        tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender, link, streaming: true }),
-      }),
+    : { tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender, link }) }),
   inputProcessors: [new ChannelReplyModeProcessor({ resolveRender, adapter: () => ({ replyMode: 'tool' }) })],
   outputProcessors: [
     new ChannelReplyStreamProcessor(
       resolveRender,
       () => false,
       async () => storage.getStore('memory'),
-      () => link,
     ),
   ],
   durable: { executionEngine: 'evented' },
