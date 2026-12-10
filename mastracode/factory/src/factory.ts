@@ -2816,9 +2816,11 @@ export class MastraFactory {
           buildToolCatalogRoute(routeAuth, {
             // The built-ins extraTools offers a person's session on this deployment.
             builtins: () => {
-              // Sessions get Factory's tools once the source-control domain is ready; its own tools also need a provider.
-              const factoryTools = storage.isDomainReady('source-control');
-              const sourceControl = factoryTools && sourceControlToolProviders.length > 0;
+              // Sessions get Factory's tools once the board engine runs and the source-control domain is ready;
+              // its own source-control tools need a provider instead.
+              const sourceControlReady = storage.isDomainReady('source-control');
+              const factoryTools = sourceControlReady && workItemsStorage !== undefined && boardEngine !== undefined;
+              const sourceControl = sourceControlReady && sourceControlToolProviders.length > 0;
               const sandboxTools =
                 factoryTools &&
                 sessionRetirement !== undefined &&

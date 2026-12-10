@@ -63,6 +63,9 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
       const catalog: FactoryToolCatalog = { tools: builtins };
       const problems: string[] = [];
       const requestContext = (c.get('requestContext' as never) as RequestContext | undefined) ?? new RequestContext();
+      // Resolve as the caller's sessions do, under the signed-in user, never an identity the client sent.
+      const tenant = auth.enabled() ? auth.tenant(c) : undefined;
+      if (tenant) requestContext.set('user', { workosId: tenant.userId, organizationId: tenant.orgId });
       // Sessions merge integration tools after Factory's own, then the configured or Connect tools,
       // skipping a name an earlier source took; the catalog lists what that leaves.
       // A name set to nothing gives sessions no tool, so it isn't listed; an integration's still claims the

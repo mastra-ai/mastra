@@ -1,5 +1,6 @@
 import { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 import type { FactoryCatalogTool } from '@internal/factory-contract';
+import { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
@@ -214,6 +215,32 @@ describe('GET /web/factory/tools', () => {
       ],
     });
     expect(resolveTools).toHaveBeenCalledOnce();
+  });
+
+  it('resolves tools as the signed-in caller, whatever identity the request carried', async () => {
+    const seen: unknown[] = [];
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('factoryAuthUser' as never, { workosId: 'user-1', organizationId: 'org-1' } as never);
+      const forged = new RequestContext();
+      forged.set('user', { workosId: 'someone-else', organizationId: 'org-9' });
+      c.set('requestContext' as never, forged as never);
+      await next();
+    });
+    mountApiRoutes(app, [
+      buildToolCatalogRoute(fakeRouteAuth({ enabled: true }), {
+        builtins: () => [],
+        extra: {
+          group: 'custom',
+          resolveTools: async ({ requestContext }) => {
+            seen.push(requestContext.get('user'));
+            return {};
+          },
+        },
+      }),
+    ]);
+    await app.request('/web/factory/tools');
+    expect(seen).toEqual([{ workosId: 'user-1', organizationId: 'org-1' }]);
   });
 
   it("keeps Factory's tools listed and says why when the other tools can't be resolved", async () => {

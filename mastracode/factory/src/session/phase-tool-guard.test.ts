@@ -218,6 +218,32 @@ describe('the phase tool guard', () => {
     await expect((refused[DEPLOY] as { execute: () => Promise<unknown> }).execute()).rejects.toThrow('Not here.');
   });
 
+  it('keeps a metadata getter and a method backed by a private field working on the wrapped tool', async () => {
+    class PrivateTool {
+      #description = 'Deploy a preview.';
+      get description() {
+        return this.#description;
+      }
+      describe() {
+        return this.#description;
+      }
+      async execute() {
+        return { ok: this.#description };
+      }
+    }
+    const wrapped = guardPhaseTools({ [DEPLOY]: new PrivateTool() } as never, async () => undefined)[
+      DEPLOY
+    ] as PrivateTool;
+    expect(wrapped.description).toBe('Deploy a preview.');
+    expect(wrapped.describe()).toBe('Deploy a preview.');
+    await expect(wrapped.execute()).resolves.toEqual({ ok: 'Deploy a preview.' });
+    const refused = guardPhaseTools({ [DEPLOY]: new PrivateTool() } as never, async () => 'Not here.')[
+      DEPLOY
+    ] as PrivateTool;
+    expect(refused.description).toBe('Deploy a preview.');
+    await expect(refused.execute()).rejects.toThrow('Not here.');
+  });
+
   it('keeps each tool what it was apart from the check', () => {
     const { tools } = sessionTools();
     const wrapped = guardPhaseTools(tools, async () => undefined);

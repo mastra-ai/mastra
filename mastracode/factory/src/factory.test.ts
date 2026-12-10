@@ -1745,6 +1745,35 @@ describe('MastraFactory.prepare', () => {
     ]);
   });
 
+  it("leaves Factory's tools out of the catalog when sessions can't get them for want of a board engine", async () => {
+    const storage = fakeStorage();
+    vi.spyOn(storage, 'isDomainReady').mockImplementation(domain => domain !== 'work-items');
+    const config = await prepareFactory({
+      storage,
+      auth: null,
+      tools: {
+        factory_list_work_items: createTool({
+          id: 'factory_list_work_items',
+          description: 'My own work-item lister',
+          execute: async () => ({}),
+        }),
+      },
+    });
+    const routes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = new Hono();
+    mountApiRoutes(app as never, routes);
+
+    const { tools } = (await (await app.request('/web/factory/tools')).json()) as {
+      tools: { id: string; group: string; description: string }[];
+    };
+    expect(tools.filter(tool => tool.group === 'factory')).toEqual([]);
+    // With no Factory tool under that name, sessions get the configured one, so the catalog lists it.
+    expect(tools).toContainEqual(expect.objectContaining({ id: 'factory_list_work_items', group: 'custom' }));
+  });
+
   describe('configured tools', () => {
     type ExtraTools = (args: { requestContext: RequestContext }) => Promise<Record<string, any>>;
 

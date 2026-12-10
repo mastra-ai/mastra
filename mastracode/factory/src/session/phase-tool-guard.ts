@@ -22,21 +22,26 @@ export function guardPhaseTools(
       guarded[name] = tool;
       continue;
     }
-    // Keep the tool's prototype, so class-based tools keep their methods, and copy it by descriptor with
-    // `execute` as an own property, so no inherited getter-only or fixed property is ever assigned through.
-    const copy = Object.create(Object.getPrototypeOf(tool) as object, {
-      ...Object.getOwnPropertyDescriptors(tool),
-      execute: {
-        value: async (...args: unknown[]) => {
-          const reason = await refusal(name);
-          if (reason) throw new Error(reason);
-          return (execute as (...args: unknown[]) => unknown).apply(tool, args);
-        },
-        writable: true,
-        enumerable: true,
-        configurable: true,
+    const guardedExecute = async (...args: unknown[]) => {
+      const reason = await refusal(name);
+      if (reason) throw new Error(reason);
+      return (execute as (...args: unknown[]) => unknown).apply(tool, args);
+    };
+    // A proxy, not a copy: every other property, getters and methods included, still reads from the tool
+    // itself, so a getter or method backed by a private field keeps working.
+    const copy = new Proxy(tool as object, {
+      get: (target, property) => {
+        if (property === 'execute') return guardedExecute;
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
       },
-    }) as object;
+      getOwnPropertyDescriptor: (target, property) => {
+        const descriptor = Reflect.getOwnPropertyDescriptor(target, property);
+        return property === 'execute' && descriptor?.configurable
+          ? { ...descriptor, get: undefined, set: undefined, value: guardedExecute, writable: true }
+          : descriptor;
+      },
+    });
     guarded[name] = copy as IntegrationTools[string];
   }
   return guarded;
