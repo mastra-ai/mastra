@@ -838,41 +838,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       return [];
     }
     await ensureVersionRow(this.ops, scope);
-    return this.#transact(async ops => {
-      const current = (await ops.findOne<VersionRow>(VERSIONS, scopeWhere(scope)))!;
-      const applied = current.applied_migrations ?? [];
-      const pending = migrations.filter(({ key }) => !applied.includes(key));
-      if (pending.length === 0) return [];
-      const project = await context(ops);
-      const changed: AppliedBoardMigration[] = [];
-      for (const migration of pending) {
-        const rows =
-          migration.boardKey === null
-            ? await ops.findMany<BoardRow>(BOARDS, scopeWhere(scope))
-            : await ops.findMany<BoardRow>(BOARDS, { ...scopeWhere(scope), board_key: migration.boardKey });
-        for (const row of rows) {
-          // A migration of one board rewrites Factory's own; an app's board under its key keeps its settings.
-          if (migration.boardKey !== null && isAppBoard(row.created_by)) continue;
-          const phases = await ops.findMany<PhaseRow>(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
-          const result = migration.migrate(toRecord(row, phases), project);
-          if (!result) continue;
-          await writeBoard(ops, scope, row, { ...result.board, key: row.board_key }, MIGRATION_ACTOR);
-          changed.push({ key: migration.key, boardKey: row.board_key, filled: result.filled });
-        }
-      }
-      const updated = await ops.updateMany(
-        VERSIONS,
-        { ...scopeWhere(scope), version: current.version },
-        {
-          applied_migrations: [...applied, ...pending.map(({ key }) => key)],
-          // Only a rewritten board is news to the other replicas' caches.
-          version: changed.length > 0 ? randomUUID() : current.version,
-          updated_at: new Date(),
-        },
-      );
-      if (updated !== 1) throw new ConcurrentBoardWrite();
-      return changed;
-    });
+    return this.#transact(ops => applyBoardMigrationsWith(ops, scope, migrations, context));
   }
 
   /** Rewrites a board to `definition` (Factory's current one for its key), raising its revision. */
@@ -1562,6 +1528,58 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       }
     }
   }
+}
+
+/**
+ * The body of {@link StoredBoardsStorage.applyBoardMigrations} on a caller's transaction: runs each
+ * pending migration, records the keys on the version row, and throws {@link ConcurrentBoardWrite}
+ * when that row's version moved, so the caller's transaction rolls back the board writes with it.
+ * The project's version row must exist ({@link ensureBoardVersionRow}).
+ */
+export async function applyBoardMigrationsWith(
+  ops: FactoryStorageOps,
+  scope: StoredBoardScope,
+  migrations: readonly StoredBoardMigration[],
+  context: (ops: FactoryStorageOps) => Promise<BoardMigrationContext> = async () => EMPTY_MIGRATION_CONTEXT,
+): Promise<AppliedBoardMigration[]> {
+  const current = (await ops.findOne<VersionRow>(VERSIONS, scopeWhere(scope)))!;
+  const applied = current.applied_migrations ?? [];
+  const pending = migrations.filter(({ key }) => !applied.includes(key));
+  if (pending.length === 0) return [];
+  const project = await context(ops);
+  const changed: AppliedBoardMigration[] = [];
+  for (const migration of pending) {
+    const rows =
+      migration.boardKey === null
+        ? await ops.findMany<BoardRow>(BOARDS, scopeWhere(scope))
+        : await ops.findMany<BoardRow>(BOARDS, { ...scopeWhere(scope), board_key: migration.boardKey });
+    for (const row of rows) {
+      // A migration of one board rewrites Factory's own; an app's board under its key keeps its settings.
+      if (migration.boardKey !== null && isAppBoard(row.created_by)) continue;
+      const phases = await ops.findMany<PhaseRow>(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
+      const result = migration.migrate(toRecord(row, phases), project);
+      if (!result) continue;
+      await writeBoard(ops, scope, row, { ...result.board, key: row.board_key }, MIGRATION_ACTOR);
+      changed.push({ key: migration.key, boardKey: row.board_key, filled: result.filled });
+    }
+  }
+  const updated = await ops.updateMany(
+    VERSIONS,
+    { ...scopeWhere(scope), version: current.version },
+    {
+      applied_migrations: [...applied, ...pending.map(({ key }) => key)],
+      // Only a rewritten board is news to the other replicas' caches.
+      version: changed.length > 0 ? randomUUID() : current.version,
+      updated_at: new Date(),
+    },
+  );
+  if (updated !== 1) throw new ConcurrentBoardWrite();
+  return changed;
+}
+
+/** Inserts the project's version row if it has none; call it outside the write transaction. */
+export async function ensureBoardVersionRow(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<void> {
+  await ensureVersionRow(ops, scope);
 }
 
 async function readVersion(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<string | null> {
