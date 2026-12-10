@@ -6,7 +6,6 @@ import type {
   KnowledgeNote,
   KnowledgePage,
   KnowledgePageActivityEvent,
-  KnowledgePageSearchHit,
   KnowledgePinKind,
   KnowledgeStorage,
   KnowledgeSequenceItemRecord,
@@ -78,6 +77,8 @@ import type { KnowledgeRunContext } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import { encodeKnowledgeScopeId } from './scope-address';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
+import { fuse, readSemanticPageHit } from './search';
+import type { SearchHit } from './search';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
 import { knowledgeEmbedFailedWarning } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
@@ -137,9 +138,6 @@ function pageEmbedFailed(storage: KnowledgeStorage, page: KnowledgePage): () => 
     return knowledgeEmbedFailedWarning(`page "${refs.get(page.id) ?? page.id}"`);
   };
 }
-
-/** Reciprocal-rank constant: results ranked well by either list rise; neither list's scores need comparing. */
-const RRF_K = 60;
 
 /** Which tools to build. `pins` adds `knowledge_pin`. @internal */
 export interface KnowledgePageToolGroups {
@@ -772,31 +770,6 @@ async function requireAudienceAuthority(run: KnowledgeRun, audience: string[]): 
   }
 }
 
-type SearchHit = KnowledgePageSearchHit | { type: 'item'; item: KnowledgeSequenceItemRecord; page: KnowledgePage };
-
-const hitKey = (hit: SearchHit) =>
-  hit.type === 'page' ? `page:${hit.page.id}` : hit.type === 'note' ? `note:${hit.note.id}` : `item:${hit.item.id}`;
-
-/** Reciprocal rank fusion of ranked lists, best `max` first. */
-function fuse(lists: SearchHit[][], max: number): SearchHit[] {
-  const fused = new Map<string, { hit: SearchHit; score: number }>();
-  for (const list of lists) {
-    list.forEach((hit, rank) => {
-      const key = hitKey(hit);
-      const item = fused.get(key) ?? { hit, score: 0 };
-      if (hit.type === 'item' && item.hit.type === 'item' && hit.item.version > item.hit.item.version) {
-        item.hit = hit;
-      }
-      item.score += 1 / (RRF_K + rank + 1);
-      fused.set(key, item);
-    });
-  }
-  return [...fused.values()]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, max)
-    .map(item => item.hit);
-}
-
 function searchTool(host: KnowledgePageToolHost) {
   return createTool({
     id: 'knowledge_search',
@@ -923,14 +896,7 @@ function searchTool(host: KnowledgePageToolHost) {
               return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
             }
             if (itemsOnly) return null;
-            if (candidate.kind === 'page') {
-              const page = await run.storage.getPage({ id: candidate.id, read: run.read });
-              return page && !page.deletedAt && !page.isScope && inScope(page) ? { type: 'page', page } : null;
-            }
-            const note = await run.storage.getNote({ id: candidate.id, read: run.read });
-            if (!note || note.deletedAt) return null;
-            const page = await run.storage.getPage({ id: note.pageId, read: run.read });
-            return page && !page.deletedAt && inScope(page) ? { type: 'note', page, note } : null;
+            return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
           })
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {

@@ -719,7 +719,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       await this.#c('pages')
     )
       .aggregate([
-        { $match: { isScope: true, declaration: { $type: 'string' } } },
+        { $match: { isScope: true, deletedAt: null, declaration: { $type: 'string' } } },
         { $group: { _id: '$declaration', scopes: { $sum: 1 } } },
       ])
       .toArray();
@@ -739,6 +739,7 @@ export class MongoKnowledgePages implements KnowledgePageStore {
         .find(
           {
             isScope: true,
+            deletedAt: null,
             $or: [{ declaration: input.from }, { declaration: { $regex: `^${escapeRegex(`${input.from}/`)}` } }],
           },
           { projection: { _id: 0, id: 1, address: 1, declaration: 1 }, session },
