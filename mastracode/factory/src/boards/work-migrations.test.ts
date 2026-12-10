@@ -19,6 +19,7 @@ import {
   WORK_REVIEW_TOOLS_MIGRATION,
   withReviewOutcomes,
   workSeedWithSelfReview,
+  WORK_BUILD_HAND_OFF_MIGRATION,
 } from './work-migrations.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
@@ -640,7 +641,10 @@ describe('Work review tools migration', () => {
     ]);
 
     expect(await toolsOf(boards, scope, 'work', 'pr-review')).toEqual(REVIEW_TOOLS);
-    expect(await toolsOf(boards, scope, 'work', 'execute')).toEqual(['source_control_create_change_request']);
+    expect(await toolsOf(boards, scope, 'work', 'execute')).toEqual([
+      'source_control_create_change_request',
+      'source_control_hand_off_change_request',
+    ]);
     const compiled = compileStoredBoard((await boards.get(scope, 'work'))!);
     expect(compiled.phases['pr-review']).toMatchObject({ tools: REVIEW_TOOLS });
     // Recorded: a person who later clears Review's tools keeps them cleared.
@@ -668,5 +672,54 @@ describe('Work review tools migration', () => {
   it("gives a new project's Work the same grant without rewriting it", () => {
     const review = workSeedWithTriage().phases.find(phase => phase.key === 'pr-review');
     expect(review?.tools).toEqual(REVIEW_TOOLS);
+  });
+});
+
+describe('Work build hand-off migration', () => {
+  const HAND_OFF = 'source_control_hand_off_change_request';
+
+  /** A project whose Work row Factory stored before Building granted the hand-off, migrated up to then. */
+  async function stored(tools: string[] | null = ['source_control_create_change_request']) {
+    const storage = new LibSQLFactoryStorage({ id: `work-build-hand-off-${randomUUID()}`, url: ':memory:' });
+    const boards = storage.registerDomain(new StoredBoardsStorage());
+    await storage.init();
+    onTestFinished(() => storage.close());
+    const scope: StoredBoardScope = { orgId: `org-${randomUUID()}`, factoryProjectId: 'project-1' };
+    await boards.seedBoards(scope, [workSeedWithTriage()]);
+    await boards.applyBoardMigrations(
+      scope,
+      BOARD_MIGRATIONS.filter(migration => migration !== WORK_BUILD_HAND_OFF_MIGRATION),
+    );
+    const { key: _key, ...input } = editPhase(workSeedWithTriage(), 'execute', { tools });
+    const row = (await boards.get(scope, 'work'))!;
+    await boards.replace(scope, 'work', input, { expectedRevision: row.revision, actor: 'test' });
+    return { boards, scope };
+  }
+
+  const building = async (boards: StoredBoardsStorage, scope: StoredBoardScope) =>
+    (await boards.get(scope, 'work'))!.phases.find(phase => phase.key === 'execute')!;
+
+  it("grants an older Work's Building the hand-off beside the create tool, once", async () => {
+    const { boards, scope } = await stored();
+
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([
+      { key: 'work-build-hand-off-v1', boardKey: 'work', filled: ['execute.tools'] },
+    ]);
+    const phase = await building(boards, scope);
+    expect(phase.tools).toEqual(['source_control_create_change_request', HAND_OFF]);
+    expect(phase.exitTool ?? null).toBeNull();
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
+  });
+
+  it('leaves a Building that grants no tools open to every tool', async () => {
+    const { boards, scope } = await stored(null);
+
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
+    expect((await building(boards, scope)).tools ?? null).toBeNull();
+  });
+
+  it("gives a new project's Work the hand-off grant without rewriting it", () => {
+    const execute = workSeedWithTriage().phases.find(phase => phase.key === 'execute');
+    expect(execute?.tools).toEqual(['source_control_create_change_request', HAND_OFF]);
   });
 });

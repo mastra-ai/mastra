@@ -1557,6 +1557,90 @@ describe('createSourceControlTools', () => {
 
 // Each test spawns dozens of Git processes, which can exceed the default 5s
 // timeout while the rest of the suite saturates the CPU.
+describe('source_control_hand_off_change_request', () => {
+  const HEAD = 'a'.repeat(40);
+  const openPr = (id: string, headBranch = 'factory/issue-1') => ({
+    id,
+    url: `https://gitlab.com/acme/repo/-/merge_requests/${id}`,
+    state: 'open' as const,
+    merged: false,
+    headBranch,
+    headSha: HEAD,
+  });
+
+  async function handOff(listed: ReturnType<typeof openPr>[] = []) {
+    const setup = await fixture();
+    const listPullRequests = vi.fn(async () => ({ pullRequests: listed, nextCursor: null }));
+    const createComment = vi.fn(async (input: { pullRequestId: string }) => ({
+      id: 'note-1',
+      url: `https://gitlab.com/acme/repo/-/merge_requests/${input.pullRequestId}#note_1`,
+    }));
+    // The change request the create call opened is open from the session branch.
+    const getPullRequest = vi.fn(async ({ pullRequestId }: { pullRequestId: string }) => openPr(pullRequestId));
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [
+        {
+          id: 'gitlab',
+          storage: setup.storage,
+          versionControl: { ...setup.versionControl, listPullRequests, createComment, getPullRequest },
+        },
+      ],
+      audit: setup.audit,
+    });
+    const call = (input: Record<string, unknown>) =>
+      (tools.source_control_hand_off_change_request!.execute as any)({
+        title: 'Ship it',
+        summary: 'Fixed the null check the review found; unit tests pass.',
+        ...input,
+      });
+    return { ...setup, createComment, listPullRequests, call };
+  }
+
+  it('opens the change request when none is open from the session branch', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('9', 'someone/else')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('comments what changed on the change request it opened before, instead of opening another', async () => {
+    const { call, createPullRequest, createComment } = await handOff();
+    await call({});
+
+    await expect(call({ headSha: HEAD })).resolves.toMatchObject({
+      handedOff: 'commented',
+      changeRequestId: '17',
+      commentUrl: 'https://gitlab.com/acme/repo/-/merge_requests/17#note_1',
+    });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pullRequestId: '17',
+        body: `Updated at ${HEAD}.\n\nFixed the null check the review found; unit tests pass.`,
+      }),
+    );
+  });
+
+  it('finds an open change request from the session branch another session opened', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('9', 'someone/else'), openPr('21')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'commented', changeRequestId: '21' });
+    expect(createPullRequest).not.toHaveBeenCalled();
+    expect(createComment).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '21' }));
+  });
+
+  it('comments nothing when the change request is not at the head the build pushed', async () => {
+    const { call, createComment } = await handOff([openPr('21')]);
+
+    await expect(call({ headSha: 'f'.repeat(40) })).rejects.toThrow(
+      `The change request is at ${HEAD}, not ${'f'.repeat(40)}. Push your work, then hand it off again.`,
+    );
+    expect(createComment).not.toHaveBeenCalled();
+  });
+});
+
 describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%s)', { timeout: 10_000 }, provider => {
   const roots: string[] = [];
   const templates = new Map<string, { root: string; base: string }>();

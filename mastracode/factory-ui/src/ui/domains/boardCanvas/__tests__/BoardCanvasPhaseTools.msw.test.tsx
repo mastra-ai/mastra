@@ -63,6 +63,7 @@ describe("Granting a phase's tools from the catalog", () => {
     const phases = saved.mock.calls[0][0].phases;
     expect(phases?.find(phase => phase.key === 'execute')?.tools).toEqual([
       'source_control_create_change_request',
+      'source_control_hand_off_change_request',
       'source_control_review_change_request',
     ]);
     expect(phases?.find(phase => phase.key === 'pr-review')?.tools).toEqual(REVIEW_TOOLS);
@@ -80,8 +81,9 @@ describe("Granting a phase's tools from the catalog", () => {
     const merge = await tools.findByRole('switch', { name: 'Review: merges change requests' });
     expect(merge).toBeChecked();
     await user.click(merge);
+    // Building alone opens and hands off change requests, and now Review keeps merging from itself.
     expect(
-      tools.getByRole('button', { name: `Source control: ${SOURCE_CONTROL.length - 2} of ${SOURCE_CONTROL.length}` }),
+      tools.getByRole('button', { name: `Source control: ${SOURCE_CONTROL.length - 3} of ${SOURCE_CONTROL.length}` }),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -93,7 +95,11 @@ describe("Granting a phase's tools from the catalog", () => {
     }
     const compiled = compileStoredBoard(storedBoardInputSchema.parse({ key: 'work', name: 'Work', phases }));
     expect(compiled.phases.execute).toMatchObject({
-      tools: ['source_control_create_change_request', 'source_control_merge_change_request'],
+      tools: [
+        'source_control_create_change_request',
+        'source_control_hand_off_change_request',
+        'source_control_merge_change_request',
+      ],
     });
   });
 
@@ -116,7 +122,7 @@ describe("Granting a phase's tools from the catalog", () => {
     const phases = saved.mock.calls[0][0].phases;
     // Review's two tools were the ones Building couldn't call; now both phases grant them.
     expect([...(phases.find(phase => phase.key === 'execute')?.tools ?? [])].sort()).toEqual(
-      ['source_control_create_change_request', ...REVIEW_TOOLS].sort(),
+      ['source_control_create_change_request', 'source_control_hand_off_change_request', ...REVIEW_TOOLS].sort(),
     );
     expect(phases.find(phase => phase.key === 'pr-review')?.tools).toEqual(REVIEW_TOOLS);
   });
@@ -143,7 +149,9 @@ describe("Granting a phase's tools from the catalog", () => {
         phases: storedWorkBoard().board.phases.map(phase =>
           phase.key === 'pr-review'
             ? { ...phase, tools: null, exitTool: { ...phase.exitTool, id: 'source_control_create_change_request' } }
-            : phase,
+            : phase.key === 'execute'
+              ? { ...phase, tools: ['source_control_create_change_request'] }
+              : phase,
         ),
       }),
     );

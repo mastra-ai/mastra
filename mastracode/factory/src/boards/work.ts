@@ -1,4 +1,4 @@
-import { DEFAULT_BOARD_ID } from '@internal/factory-contract';
+import { CREATE_CHANGE_REQUEST_TOOL, DEFAULT_BOARD_ID, HAND_OFF_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import { compileBoardDefinition } from './define-board.js';
 import type { BoardPhaseDefinition } from './define-board.js';
 
@@ -66,8 +66,10 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
       // Review once the builder opened the change request; Planning again when the build shows
       // the plan was wrong.
       nextPhases: ['pr-review', 'planning', 'done', 'canceled'],
-      // Work has no self-review phase, so the builder opens the change request itself.
-      tools: ['source_control_create_change_request'],
+      // Work has no self-review phase, so the builder opens the change request itself. It ends the
+      // phase by handing off: opening the change request, or, back from review, commenting on it with
+      // what changed. Either way the card goes to Review.
+      tools: [CREATE_CHANGE_REQUEST_TOOL, HAND_OFF_CHANGE_REQUEST_TOOL],
       outcomes: [
         { key: 'review', label: 'Change request opened for review', to: 'pr-review' },
         { key: 'replan', label: 'The plan proved wrong', to: 'planning' },
