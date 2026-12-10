@@ -99,12 +99,19 @@ describe.each([false, true])(
       await Promise.all(hosts.splice(0).map(host => host.shutdown()));
     });
 
-    /** Starts `api`, `w1` and `w2`. `failFirstBuild` makes the first `tools` call on `w2` throw. */
-    async function threeServers({ failFirstBuild = false }: { failFirstBuild?: boolean } = {}) {
+    /**
+     * Starts `api`, `w1` and `w2`. `failFirstBuild` makes the first `tools` call on `w2` throw; `w2BuildMs`
+     * is how long that first call takes. `w2BuildStarted` resolves when it starts.
+     */
+    async function threeServers({
+      failFirstBuild = false,
+      w2BuildMs = BUILD_MS,
+    }: { failFirstBuild?: boolean; w2BuildMs?: number } = {}) {
       const storage = new InMemoryStore();
       const bus = new RoutingPubSub(acrossProcesses);
       const cache = new InMemoryServerCache();
       const { model, prompts } = scriptedModel(bus);
+      const w2BuildStarted = Promise.withResolvers<void>();
       const builds: Array<{ host: string; requestContext: RequestContext }> = [];
       const toolRuns: Array<{ host: string; city: string; toolCallId?: string; builtBy?: unknown }> = [];
       const instance = async (host: string) => {
@@ -128,7 +135,11 @@ describe.each([false, true])(
             builds.push({ host, requestContext });
             // Marks the context this build's tools close over, so a call shows whose build it runs with.
             requestContext.set(BUILT_BY_KEY, `${host} build ${builds.length}`);
-            if (host === 'w2') await new Promise(resolve => setTimeout(resolve, BUILD_MS));
+            if (host === 'w2') {
+              const first = builds.filter(build => build.host === 'w2').length === 1;
+              w2BuildStarted.resolve();
+              await new Promise(resolve => setTimeout(resolve, first ? w2BuildMs : BUILD_MS));
+            }
             if (failFirstBuild && host === 'w2' && builds.filter(build => build.host === 'w2').length === 1) {
               throw new Error('tool store unreachable');
             }
@@ -171,7 +182,7 @@ describe.each([false, true])(
       const api = await instance('api');
       await instance('w1');
       const w2 = await instance('w2');
-      return { api, w2, storage, prompts, builds, toolRuns };
+      return { api, w2, storage, prompts, builds, toolRuns, w2BuildStarted: w2BuildStarted.promise };
     }
 
     const restoreSpans = () =>
@@ -238,7 +249,8 @@ describe.each([false, true])(
         expect(toolRuns.map(run => run.builtBy)).toEqual(toolRuns.map(() => sharedBuild));
         const seen = resultsSeen(prompts[1]!);
         for (let n = 1; n <= PARALLEL_CALLS; n++) expect(seen.get(`call-${n}`)).toContain(`City ${n}`);
-        // The tool results reached the thread through the shared build's save queue.
+        // The thread holds every result. The model step after the calls saved them, through the save
+        // queue it kept from the shared build; the tool steps' own save queue is not used on this path.
         expect((await savedToolResults(storage)).sort()).toEqual(calls.map(n => `call-${n}`).sort());
         // Every model call, including the two on w2 after the cold tool steps, had its input processor.
         expect(prompts).toHaveLength(3);
@@ -279,6 +291,32 @@ describe.each([false, true])(
       // The model step's full rebuild installed the tools, and the call of the next turn ran with them.
       expect(toolRuns.map(run => run.city)).toEqual([`City ${PARALLEL_CALLS + 1}`]);
     });
+
+    // The thread is aborted from the server that started the run while the ten calls wait for the build on
+    // the server new to the run. They stop at once instead of waiting for the build, none of the tools runs,
+    // and the build, which then belongs to nobody, leaves no tools in that server's entry. Before this
+    // change the run finished only after the build, and its tools ran: all 11 calls with
+    // `deliversAcrossProcesses: false` (the run then finished with `stop`), some with `true`.
+    it('a run aborted while its calls wait for the build stops them, and no tool runs', async () => {
+      const BUILD_HELD_MS = 3000;
+      const { api, w2, builds, toolRuns, w2BuildStarted } = await threeServers({ w2BuildMs: BUILD_HELD_MS });
+
+      const output = await api.getAgent('weather').stream('weather?', { maxSteps: 5, ...memoryOptions });
+      await w2BuildStarted;
+      const abortedAt = Date.now();
+      await api.getAgent('weather').abortThreadStream({ threadId: THREAD_ID, resourceId: 'user-1' });
+
+      const reason = await output.finishReason;
+      const stoppedAfterMs = Date.now() - abortedAt;
+      // Wait past the end of the build, so a tool that would run after it has had the chance to.
+      await new Promise(resolve => setTimeout(resolve, BUILD_HELD_MS));
+      expect(reason).toBe('aborted');
+      expect(stoppedAfterMs).toBeLessThan(BUILD_HELD_MS / 2);
+      expect(toolRuns).toEqual([]);
+      // The abandoned build finished after the run stopped; whatever the entry holds, it is not its tools.
+      const abandonedBuild = builds.filter(build => build.host === 'w2')[0]!;
+      expect(globalRunRegistry.get(output.runId, w2)?.toolsRequestContext).not.toBe(abandonedBuild.requestContext);
+    }, 30_000);
 
     it('every call waiting on a build that fails with processors to rebuild fails the run, once', async () => {
       const { api, builds, toolRuns } = await threeServers({ failFirstBuild: true });
