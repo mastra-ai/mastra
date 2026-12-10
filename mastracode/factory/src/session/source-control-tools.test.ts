@@ -1559,17 +1559,20 @@ describe('createSourceControlTools', () => {
 // timeout while the rest of the suite saturates the CPU.
 describe('source_control_hand_off_change_request', () => {
   const HEAD = 'a'.repeat(40);
-  const openPr = (id: string, headBranch = 'factory/issue-1') => ({
+  const openPr = (id: string, headBranch = 'factory/issue-1', headRepositoryExternalId?: string) => ({
     id,
     url: `https://gitlab.com/acme/repo/-/merge_requests/${id}`,
     state: 'open' as const,
     merged: false,
     headBranch,
     headSha: HEAD,
+    ...(headRepositoryExternalId ? { headRepositoryExternalId } : {}),
   });
 
   async function handOff(listed: ReturnType<typeof openPr>[] = []) {
     const setup = await fixture();
+    // The provider opens it at the head the build pushed.
+    setup.createPullRequest.mockImplementation(async () => openPr('17') as any);
     const listPullRequests = vi.fn(async () => ({ pullRequests: listed, nextCursor: null }));
     const createComment = vi.fn(async (input: { pullRequestId: string }) => ({
       id: 'note-1',
@@ -1592,6 +1595,7 @@ describe('source_control_hand_off_change_request', () => {
       (tools.source_control_hand_off_change_request!.execute as any)({
         title: 'Ship it',
         summary: 'Fixed the null check the review found; unit tests pass.',
+        headSha: HEAD,
         ...input,
       });
     return { ...setup, createComment, listPullRequests, call };
@@ -1609,7 +1613,7 @@ describe('source_control_hand_off_change_request', () => {
     const { call, createPullRequest, createComment } = await handOff();
     await call({});
 
-    await expect(call({ headSha: HEAD })).resolves.toMatchObject({
+    await expect(call({})).resolves.toMatchObject({
       handedOff: 'commented',
       changeRequestId: '17',
       commentUrl: 'https://gitlab.com/acme/repo/-/merge_requests/17#note_1',
@@ -1638,6 +1642,29 @@ describe('source_control_hand_off_change_request', () => {
       `The change request is at ${HEAD}, not ${'f'.repeat(40)}. Push your work, then hand it off again.`,
     );
     expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens its own change request when the open one from that branch name comes from a fork', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('21', 'factory/issue-1', 'fork-1')]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
+    expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens or comments nothing when two open change requests come from the session branch', async () => {
+    const { call, createPullRequest, createComment } = await handOff([openPr('21'), openPr('22')]);
+
+    await expect(call({})).rejects.toThrow('2 open change requests come from factory/issue-1');
+    expect(createPullRequest).not.toHaveBeenCalled();
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('needs the pushed head, so a hand-off always names the commit it hands over', async () => {
+    const { call, createPullRequest } = await handOff();
+
+    await expect(call({ headSha: undefined })).resolves.toMatchObject({ error: true });
+    expect(createPullRequest).not.toHaveBeenCalled();
   });
 });
 

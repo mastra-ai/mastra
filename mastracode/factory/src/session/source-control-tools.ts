@@ -16,7 +16,7 @@ import { z } from 'zod';
 import { getFactoryAuthOrgId, getFactoryAuthUserFromContext, getFactoryAuthUserId } from '../auth.js';
 import { boardForWorkItem } from '../boards/semantics.js';
 import type { IntegrationConnection } from '../capabilities/connection.js';
-import type { CommitCheck, CommitCheckStatus, VersionControl } from '../capabilities/version-control.js';
+import type { CommitCheck, CommitCheckStatus, PullRequest, VersionControl } from '../capabilities/version-control.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import {
   ensureLocalBranch,
@@ -518,33 +518,50 @@ export async function createSourceControlTools({
     return created;
   };
 
-  /** The open change request from the session branch in this repository, if there is one. */
+  /**
+   * The open change request from the session branch of this repository, if there is one. A recorded one is
+   * checked first; otherwise every open one is listed, and a lookup that can't rule one out fails rather than
+   * open a second.
+   */
   const openChangeRequestFor = async (target: SessionTarget) => {
     const ref = await reference(target);
-    const isOurs = (pr: { state: string; merged: boolean; headBranch: string } | null) =>
-      !!pr && pr.state === 'open' && !pr.merged && pr.headBranch === target.session.branch;
+    const isOurs = (pr: PullRequest | null): pr is PullRequest =>
+      !!pr &&
+      pr.state === 'open' &&
+      !pr.merged &&
+      pr.headBranch === target.session.branch &&
+      (pr.headRepositoryExternalId === undefined || pr.headRepositoryExternalId === target.repository.externalId);
     const rows = await target.provider.storage.sessionRepositories.listBySession({
       sessionId: target.session.sessionId,
     });
     const recorded = rows.find(row => row.projectRepositoryId === target.projectRepository.id)?.changeRequestId;
     if (recorded) {
       const pr = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: recorded });
-      if (pr && isOurs(pr)) return pr;
+      if (isOurs(pr)) return pr;
     }
+    const found: PullRequest[] = [];
     let cursor: string | undefined;
-    for (let page = 0; page < 5; page++) {
+    for (let page = 0; page < 20; page++) {
       const { pullRequests, nextCursor } = await target.provider.versionControl.listPullRequests({
         ...ref,
         state: 'open',
         includeDrafts: true,
         ...(cursor !== undefined ? { cursor } : {}),
       });
-      const found = pullRequests.find(isOurs);
-      if (found) return found;
-      if (!nextCursor) return undefined;
+      found.push(...pullRequests.filter(isOurs));
+      if (!nextCursor) {
+        if (found.length > 1) {
+          throw new Error(
+            `${found.length} open change requests come from ${target.session.branch} (${found.map(pr => pr.url).join(', ')}); close the extra ones, then hand off again.`,
+          );
+        }
+        return found[0];
+      }
       cursor = nextCursor;
     }
-    return undefined;
+    throw new Error(
+      `${target.repository.slug} has more open change requests than Factory checks, so it can't tell whether one comes from ${target.session.branch}; ask the person which change request to update.`,
+    );
   };
 
   return {
@@ -682,8 +699,7 @@ export async function createSourceControlTools({
         headSha: z
           .string()
           .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
-          .optional()
-          .describe('The full commit you pushed. The call fails when the change request is elsewhere.'),
+          .describe('The full commit you pushed. The call fails when the change request is at another commit.'),
       }),
       execute: async input => {
         const target = await targetFor(input);
@@ -697,7 +713,7 @@ export async function createSourceControlTools({
             headSha: created.headSha,
           };
         }
-        if (input.headSha && open.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
+        if (open.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
           throw new Error(
             `The change request is at ${open.headSha}, not ${input.headSha.toLowerCase()}. Push your work, then hand it off again.`,
           );
