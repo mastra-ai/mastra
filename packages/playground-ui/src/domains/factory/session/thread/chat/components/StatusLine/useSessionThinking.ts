@@ -8,15 +8,16 @@ import {
   ALL_THINKING_LEVEL_OPTIONS,
   DEFAULT_SOURCE_LABELS,
   thinkingLevelOptionsForModel,
+  UNSET_THINKING_LEVEL_LABEL,
 } from '../../services/thinkingLevels';
-import type { EffectiveThinkingLevel } from '../../services/thinkingLevels';
+import type { AgentThinkingDefault, EffectiveThinkingLevel } from '../../services/thinkingLevels';
 import type { ThinkingLevelOption } from '@/ds/components/ThinkingLevel';
 import { toast } from '@/ds/components/Toaster';
 
 /** `waiting` while the chat engine is still reading what the level depends on. */
 type SessionThinkingState =
   | { unavailableReason: string; waiting: boolean }
-  | { effective: EffectiveThinkingLevel; source: string; resettable: boolean };
+  | { effective: EffectiveThinkingLevel | AgentThinkingDefault; source: string; resettable: boolean };
 
 function sessionThinkingState(
   modelId: string | undefined,
@@ -45,7 +46,9 @@ function showFailure(fallback: string) {
 
 function levelSummary(options: ThinkingLevelOption<ThinkingLevelSetting>[], state: SessionThinkingState) {
   if ('unavailableReason' in state) return state.waiting ? 'loading' : 'unavailable';
-  return options.find(option => option.value === state.effective.level)?.label ?? state.effective.level;
+  const { level } = state.effective;
+  if (!level) return UNSET_THINKING_LEVEL_LABEL;
+  return options.find(option => option.value === level)?.label ?? level;
 }
 
 /** The session's thinking level for `modelId`, shared by the controls on and inside the model picker. */
