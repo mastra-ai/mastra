@@ -1045,7 +1045,7 @@ SystemMessage types: string | string[] | CoreSystemMessage | CoreSystemMessage[]
     type: 'RunHooks',
     isOptional: true,
     description:
-      "Callbacks for this agent's runs: step finish, finish, error, suspend, and generated title. On durable engines they run in whichever process runs the step, so they keep firing when the run continues in another process. Hooks set on `Mastra` run first, then these. See Run hooks below.",
+      "Callbacks for this agent's runs: step finish, finish, error, abort, suspend, and generated title. On durable engines they run in whichever process runs the step, so they keep firing when the run continues in another process. Hooks set on `Mastra` run first, then these. See Run hooks below.",
   },
   {
     name: 'transform',
@@ -1331,6 +1331,13 @@ The step that reaches an event waits for its hooks. A hook that throws or takes 
     isOptional: true,
     description:
       "Called when the run fails. Receives `error` as `{ name, message, id? }`, the failed step's `usage` when it reported any, and `totalUsage`, the usage of the run's steps including the failed one. On durable engines, `totalUsage` is the total as of the last step the reporting process ran. It's empty when that process ran none of them, for example when other workers ran every step of an evented run. On Inngest, a run that exceeds its deadline can be reported twice with the same `eventId`, by the worker and by the calling process, each with the total as of the last step it ran.",
+  },
+  {
+    name: 'onAbort',
+    type: '(event: RunAbortEvent) => void | Promise<void>',
+    isOptional: true,
+    description:
+      'Called when the run is aborted, while it runs or while it waits suspended. Receives only the shared event fields: `onStepFinish` already reported each step that finished before the abort. A run that passes its `timeout.totalMs` deadline is reported by `onError` instead.',
   },
   {
     name: 'onSuspend',
