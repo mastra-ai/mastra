@@ -12,6 +12,8 @@
  * the existing global behavior unchanged.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import type { RequestContext } from '@mastra/core/request-context';
 import type { RequestContextReader } from '../auth/account-routing-context.js';
 import type { CredentialStore } from '../auth/types.js';
@@ -165,7 +167,15 @@ export function setCredentialStoreProvider(
 
 /** Refresh authority before a fresh model invocation; cloned contexts inherit only an opaque token. */
 export async function prepareCredentialTenant(requestContext?: RequestContext): Promise<void> {
-  if (!credentialTenantResolver) return;
+  await preparePolicy(requestContext);
+}
+
+/**
+ * {@link prepareCredentialTenant}, returning the policy token it left on the context for its caller:
+ * the one it reused, the one it installed, or the newer one that superseded it.
+ */
+async function preparePolicy(requestContext?: RequestContext): Promise<object | undefined> {
+  if (!credentialTenantResolver) return undefined;
   if (!requestContext) throw new Error('Tenant model resolution requires a request context.');
   const inheritedToken = requestContext.get(CREDENTIAL_POLICY_KEY);
   const inheritedPolicy =
@@ -202,7 +212,7 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
     } catch {
       // A store's refresh must not fail a preparation that needs no lookup.
     }
-    return;
+    return inheritedToken as object;
   }
   const token = {};
   requestContext.set(CREDENTIAL_POLICY_KEY, token);
@@ -232,6 +242,8 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
   }
   install(tenant);
   if (!tenant) throw unresolvedTenantError(sourceContext, Boolean(inheritedPolicy));
+  // This preparation's install, or a newer one's if that installed first.
+  return requestContext.get(CREDENTIAL_POLICY_KEY) as object;
 }
 
 /**
@@ -267,10 +279,26 @@ export function withCredentialTenantPreparation<T>(
   resolve: (ctx: { requestContext: RequestContext }) => T | Promise<T>,
 ) {
   return async (ctx: { requestContext: RequestContext }): Promise<T> => {
-    await prepareCredentialTenant(ctx.requestContext);
-    return resolve(ctx);
+    const token = await preparePolicy(ctx.requestContext);
+    if (!token) return resolve(ctx);
+    // The caller reads the policy its own preparation left, even if a preparation of the same context
+    // that started since holds the slot with its pending token. Only while `resolve` runs: work it
+    // leaves behind reads the context's current policy.
+    const owned: OwnedPolicy = { context: ctx.requestContext, token, active: true };
+    try {
+      return await ownedPolicy.run(owned, () => resolve(ctx));
+    } finally {
+      owned.active = false;
+    }
   };
 }
+
+interface OwnedPolicy {
+  context: RequestContext;
+  token: object;
+  active: boolean;
+}
+const ownedPolicy = new AsyncLocalStorage<OwnedPolicy>();
 
 /**
  * Whether a tenant provider is registered. Used to disable the
@@ -314,7 +342,11 @@ export function resolveCredentialScope(requestContext?: RequestContext): Credent
  */
 export function resolveTenantFromRequestContext(requestContext?: RequestContextReader): CredentialTenant | undefined {
   if (!credentialTenantResolver) return resolveAuthenticatedCredentialTenant(requestContext);
-  const token = requestContext?.get(CREDENTIAL_POLICY_KEY);
+  const owned = ownedPolicy.getStore();
+  const token =
+    owned?.active && requestContext && owned.context === requestContext
+      ? owned.token
+      : requestContext?.get(CREDENTIAL_POLICY_KEY);
   return token && typeof token === 'object' ? trustedTenants.get(token)?.tenant : undefined;
 }
 

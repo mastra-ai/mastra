@@ -10,7 +10,7 @@ import type { MastraCodeState } from '@mastra/code-sdk/schema';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { InlineSkillSource } from '@mastra/core/skills';
 import type { InlineSkill } from '@mastra/core/skills';
-import { LocalSkillSource, Workspace } from '@mastra/core/workspace';
+import { LocalSkillSource, WORKSPACE_TOOLS, Workspace } from '@mastra/core/workspace';
 import type {
   FactorySandbox,
   SandboxStartHook,
@@ -101,7 +101,11 @@ const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled:
 
 /** The Factory UI renders plans only from `.artifacts/`, so every session writes them there. */
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
-const FACTORY_WORKSPACE_TOOLS = createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR);
+const FACTORY_WORKSPACE_TOOLS = {
+  ...createMastraCodeWorkspaceTools(false, FACTORY_PLANS_DIR),
+  // Sessions get their own `restart_sandbox`, whose recreate also clears the session's stored sandbox records.
+  [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { enabled: false },
+};
 const bundleDirectory = dirname(fileURLToPath(import.meta.url));
 const bundledFactorySkillsPath = join(bundleDirectory, 'factory-skills');
 export const BUNDLED_FACTORY_SKILLS_PATH =
@@ -976,21 +980,10 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       skillExtension?.id ?? null,
       session.orgId,
       repository.id,
-      tokenRepositoryIds,
+      // With their names: `mint` writes them into the credential note, and a renamed repository
+      // keeps its id.
+      tokenRepositoryIds.map(id => [id, repositorySlug(id)]),
     ]);
-    const currentRefreshTarget = getGithubRefreshTarget(requestContext);
-    const refreshTargetCurrent =
-      currentRefreshTarget !== undefined && githubRefreshTargetKeys.get(currentRefreshTarget) === refreshTargetKey;
-    if (githubProvider && !refreshTargetCurrent) {
-      const target = {
-        orgId: session.orgId,
-        repositoryId: repository.id,
-        // Bound below once the minter exists; a refresh re-mints the same set.
-        ...(tokenRepositoryIds.length > 1 ? { mint: () => getRepositoryToken() } : {}),
-      };
-      githubRefreshTargetKeys.set(target, refreshTargetKey);
-      registerGithubRefreshTarget(requestContext, target);
-    }
 
     // Construct (or fetch) the session's memoized sandbox instance.
     // Construction is cheap and side-effect-free by the callback contract —
@@ -1566,6 +1559,22 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       }
       return lines.join(' ');
     };
+    // Published only now that its `mint` can run: a resolution that failed earlier (the sandbox
+    // could not be constructed) would otherwise leave its request a target whose minter never existed,
+    // and a retry on the same request would keep it.
+    const currentRefreshTarget = getGithubRefreshTarget(requestContext);
+    const refreshTargetCurrent =
+      currentRefreshTarget !== undefined && githubRefreshTargetKeys.get(currentRefreshTarget) === refreshTargetKey;
+    if (githubProvider && !refreshTargetCurrent) {
+      const target = {
+        orgId: session.orgId,
+        repositoryId: repository.id,
+        // A refresh re-mints the same set.
+        ...(tokenRepositoryIds.length > 1 ? { mint: () => getRepositoryToken() } : {}),
+      };
+      githubRefreshTargetKeys.set(target, refreshTargetKey);
+      registerGithubRefreshTarget(requestContext, target);
+    }
     const resolveGithubPatKind = async (): Promise<GithubPatKind> => {
       if (!workItems) return 'default';
       try {

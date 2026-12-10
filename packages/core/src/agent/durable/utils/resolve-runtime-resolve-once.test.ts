@@ -88,7 +88,10 @@ describe('cold rebuild on a worker new to the run', () => {
       recovery = false,
       routedMemory,
       failModel = false,
+      withWorkspace = true,
     }: {
+      /** Without a workspace, no tool source asks for the model. */
+      withWorkspace?: boolean;
       /** The `tools` function writes a route, and the memory function returns this once it is set. */
       routedMemory?: MockMemory;
       /** The model lookup throws. */
@@ -115,6 +118,7 @@ describe('cold rebuild on a worker new to the run', () => {
       },
       workspace: ({ requestContext }) => {
         calls.workspace++;
+        if (!withWorkspace) return undefined;
         if (writesContext) requestContext.set('workspace-resolution', calls.workspace);
         return new Workspace({
           id: `workspace-${calls.workspace}`,
@@ -222,6 +226,26 @@ describe('cold rebuild on a worker new to the run', () => {
     expect(entry.workspace).toBe(rebuilt!.workspace);
     await writeThroughTools(rebuilt!.tools);
     await expect(probeIn(entry.workspace)).resolves.toBe('written by a rebuilt tool');
+  });
+
+  // No tool source of this agent asks for the model, so before the tool build looked it up, a model
+  // that cannot be resolved never reached a tool step. The lookup made for the tool build must not
+  // change that.
+  it('builds the tools of a tool step whose model lookup fails when no tool source needs the model', async () => {
+    const { runId, workflowInput, worker } = await prepareRun({ failModel: true, withWorkspace: false });
+
+    const rebuilt = await rebuildRunToolsFromMastra({
+      mastra: worker.mastra,
+      runId,
+      agentId: AGENT_ID,
+      state: workflowInput.state,
+      options: workflowInput.options,
+      requestContextEntries: workflowInput.requestContextEntries,
+    });
+
+    expect(worker.modelLookups()).toBe(1);
+    expect(rebuilt).toBeDefined();
+    expect(rebuilt!.memory).toBe(getRunRegistryEntry(runId, worker.mastra)?.memory);
   });
 
   // The lookup made for the tool build does not decide the outcome: a failure is left to the tool

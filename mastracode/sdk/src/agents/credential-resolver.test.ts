@@ -511,6 +511,57 @@ describe('credential store provider registry', () => {
       lookup.resolve(tenant);
       await next;
     });
+
+    // The same with no yield in between: the new preparation starts before the reusing caller's
+    // continuation runs.
+    it('leaves the reusing caller its tenant when another preparation of the context starts at once', async () => {
+      const { resolver, ctx } = preparedSession();
+      await prepareCredentialTenant(ctx);
+      const read = withCredentialTenantPreparation(({ requestContext }) =>
+        resolveTenantFromRequestContext(requestContext),
+      );
+      const lookup = deferred<typeof tenant>();
+      resolver.mockReturnValueOnce(lookup.promise);
+
+      const reused = read({ requestContext: ctx });
+      (ctx.get('controller') as { threadId: string }).threadId = 'thread-2';
+      const next = prepareCredentialTenant(ctx);
+
+      expect(await reused).toEqual(tenant);
+      // Outside the caller's own read, the context holds the newer preparation's pending policy.
+      expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
+      lookup.resolve(tenant);
+      await next;
+    });
+  });
+
+  // A full lookup installs its policy, then its caller resumes; a preparation that starts in between
+  // must not leave that caller reading its pending token.
+  it('leaves a caller whose lookup resolved its tenant when another preparation starts before it resumes', async () => {
+    const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'factory' as const };
+    const first = deferred<typeof tenant>();
+    const second = deferred<typeof tenant>();
+    const resolver = vi
+      .fn(async (_context: RequestContext) => tenant)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    setCredentialStoreProvider(() => fakeStore({}), resolver);
+    const ctx = new RequestContext();
+    const read = withCredentialTenantPreparation(({ requestContext }) =>
+      resolveTenantFromRequestContext(requestContext),
+    );
+
+    const reader = read({ requestContext: ctx });
+    // Registered after the preparation awaits the lookup, so it runs right after the install.
+    let next: Promise<void> | undefined;
+    void first.promise.then(() => {
+      next = prepareCredentialTenant(ctx);
+    });
+    first.resolve(tenant);
+
+    expect(await reader).toEqual(tenant);
+    second.resolve(tenant);
+    await next;
   });
 
   it('retains the trusted origin during concurrent preparations of a stripped context', async () => {

@@ -42,7 +42,7 @@ export interface PlatformBrowserCapabilities {
   region: string;
   stealth: boolean;
   liveView: { readOnly: boolean } | null;
-  recording: { formats: ('mp4' | 'rrweb')[] } | null;
+  recording: { formats: ('mp4' | 'rrweb' | 'hls')[] } | null;
   activityLog: boolean;
   maxIdleTimeoutSeconds: number;
   maxDurationSeconds: number | null;
@@ -69,7 +69,7 @@ export interface PlatformBrowserActivity {
 
 export interface PlatformBrowserRecording {
   recordingId: string;
-  format: 'mp4' | 'rrweb';
+  format: 'mp4' | 'rrweb' | 'hls';
   status: 'recording' | 'ready' | 'failed';
   startedAt: string | null;
   endedAt: string | null;

@@ -4,6 +4,8 @@ description: "Connect a Mastra agent to Slack channels and direct messages, conf
 packages:
   - "@mastra/core"
   - "@mastra/connect"
+setup_prompt:
+  connect: alternative
 ---
 
 import Tabs from "@theme/Tabs";
@@ -274,7 +276,7 @@ Update the request URLs in Slack:
 1. Select **Save Changes**.
 1. If Slack asks you to reinstall the app, open **OAuth & Permissions** and select **Reinstall to Workspace**.
 
-### Try it in Slack
+### Test it in Slack
 
 Open a direct message with the Slack bot user and send a message. Direct messages work because the manifest includes the `message.im` event and `im:*` scopes.
 

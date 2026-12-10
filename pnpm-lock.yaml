@@ -1549,8 +1549,8 @@ importers:
         specifier: ^10.4.0
         version: 10.4.0
       redis:
-        specifier: ^5.12.3
-        version: 5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
+        specifier: ^6.4.0
+        version: 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -6720,8 +6720,8 @@ importers:
   pubsub/redis-streams:
     dependencies:
       redis:
-        specifier: 5.12.3
-        version: 5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
+        specifier: 6.4.0
+        version: 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
     devDependencies:
       '@ai-sdk/openai-v5':
         specifier: npm:@ai-sdk/openai@2.0.139
@@ -8522,8 +8522,8 @@ importers:
   stores/redis:
     dependencies:
       redis:
-        specifier: 5.12.3
-        version: 5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
+        specifier: 6.4.0
+        version: 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
     devDependencies:
       '@internal/lint':
         specifier: workspace:*
@@ -19416,15 +19416,15 @@ packages:
     resolution: {integrity: sha512-Px/Hwhhyk2PubCA4ZaRFsfvwxhbxXsetJyvqC6aFFi8WhJhA+oVC33aTzuAeWmM3fhb4/8ce8YsHXI1d6ChcKg==}
     hasBin: true
 
-  '@redis/bloom@5.12.3':
-    resolution: {integrity: sha512-XgEX64JuoNsEeH3mZurmX/cfqrbJZBZeYDiUybzd1uPK/XfisqX2WnsgjR3qRlPZN995oi5EMT4vKkvLKwzlNQ==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/bloom@6.4.0':
+    resolution: {integrity: sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
-      '@redis/client': ^5.12.3
+      '@redis/client': ^6.4.0
 
-  '@redis/client@5.12.3':
-    resolution: {integrity: sha512-EFw4mJ5wgqtWRUhdxEiRsZ6StZi12PG1MMcRLXUZ2j4N2ymIOupLiL2tA22CobMyrfKlGOiwwzK+U+gGvgVruA==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/client@6.4.0':
+    resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
       '@node-rs/xxhash': ^1.1.0
       '@opentelemetry/api': '>=1 <2'
@@ -19434,23 +19434,23 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@redis/json@5.12.3':
-    resolution: {integrity: sha512-HjKbazxaB4K2FcVewLE8DAmfyxlCpEaRdfj7CYuEK/hJb8oAWIA/ZnK98r5xp6E3P2yW2s/Payjhp7BSpFr+MA==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/json@6.4.0':
+    resolution: {integrity: sha512-Dtxn3c2u5H5r3MA6kMrFI6iSOo4BIwibwkep94BMBD5ba1Eik1UYIwInX9lZ10RdUT4+BD7ZS9lAoORBvXUEYg==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
-      '@redis/client': ^5.12.3
+      '@redis/client': ^6.4.0
 
-  '@redis/search@5.12.3':
-    resolution: {integrity: sha512-NRHipjwbFRLTUWkRSjDI7DQhn8I+goOpConP7RN6GTcVh2xg1eP6BrKiCJKdfUpM9VjctFBYDrnfivA8VJgSsg==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/search@6.4.0':
+    resolution: {integrity: sha512-B4L2OD5BMwbOYewQ9KGJfukLUkRQz1gc91TEOxz76KLeJsLbHB0XXa7sKMNoB3JURPWvhuY0PE04fHQVYZPZKg==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
-      '@redis/client': ^5.12.3
+      '@redis/client': ^6.4.0
 
-  '@redis/time-series@5.12.3':
-    resolution: {integrity: sha512-V7M6Axcbiinzo7ZriL7/TC9wWaY22wJyVhUiWLHoegAo5eZLNxCQTKEl+0e/Q5sTU20FTAP1MJleGZGBMRP38w==}
-    engines: {node: '>= 18.19.0'}
+  '@redis/time-series@6.4.0':
+    resolution: {integrity: sha512-5QpeIlX/r0h0//JfJ8h4/Il9i0SGHhnOkdcocOhFDp0pb8VgVCEkxeCkUx8IR3g3rlq+uiPIf4NCueveHS9Vbw==}
+    engines: {node: '>= 20.0.0'}
     peerDependencies:
-      '@redis/client': ^5.12.3
+      '@redis/client': ^6.4.0
 
   '@redocly/ajv@8.18.3':
     resolution: {integrity: sha512-l42u0of3hY98sN2A+M4qTX1O/KrpgGH32Hu9kP2GtHyD5Dfqq86PKFLe5dwaD8DEnNmlOlll2BAmeEtf0DaySg==}
@@ -23629,10 +23629,6 @@ packages:
 
   cluster-key-slot@1.1.1:
     resolution: {integrity: sha512-rwHwUfXL40Chm1r08yrhU3qpUvdVlgkKNeyeGPOxnW8/SyVDvgRaed/Uz54AqWNaTCAThlj6QAs3TZcKI0xDEw==}
-    engines: {node: '>=0.10.0'}
-
-  cluster-key-slot@1.1.2:
-    resolution: {integrity: sha512-RMr0FhtfXemyinomL4hrWcYJxmX6deFdCxpJzhDttxgO1+bcCnkk+9drydLVDmAMG7NE6aN/fl4F7ucU/90gAA==}
     engines: {node: '>=0.10.0'}
 
   cmake-js@8.0.0:
@@ -29754,9 +29750,9 @@ packages:
     resolution: {integrity: sha512-1qny3OExCf0UvUV/5wpYKf2YwPcOqXzkwKKSmKHiE6ZMQs5heeE/c8eXK+PNllPvmjgAbfnsbpkGZWy8cBpn9w==}
     engines: {node: '>=4'}
 
-  redis@5.12.3:
-    resolution: {integrity: sha512-dL9GfnhQrfu49ugu7guMQshMLGWfXXgSKwFtxDoWvW52tynUolB6V/NopEppZiBavaz62+AJrLDywmdEPJg98w==}
-    engines: {node: '>= 18.19.0'}
+  redis@6.4.0:
+    resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
+    engines: {node: '>= 20.0.0'}
 
   redux-thunk@3.1.0:
     resolution: {integrity: sha512-NW2r5T6ksUKXCabzhL9z+h206HQw/NJkcLm1GPImRQ8IzfXwRGqjVhKJGauHirT0DAuyy6hjdnMZaRoAcy0Klw==}
@@ -42984,28 +42980,26 @@ snapshots:
       prompts: 2.4.2
       tinyexec: 1.3.1
 
-  '@redis/bloom@5.12.3(@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
+  '@redis/bloom@6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
     dependencies:
-      '@redis/client': 5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
+      '@redis/client': 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
 
-  '@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)':
-    dependencies:
-      cluster-key-slot: 1.1.2
+  '@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)':
     optionalDependencies:
       '@node-rs/xxhash': 1.7.8
       '@opentelemetry/api': 1.10.0
 
-  '@redis/json@5.12.3(@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
+  '@redis/json@6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
     dependencies:
-      '@redis/client': 5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
+      '@redis/client': 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
 
-  '@redis/search@5.12.3(@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
+  '@redis/search@6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
     dependencies:
-      '@redis/client': 5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
+      '@redis/client': 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
 
-  '@redis/time-series@5.12.3(@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
+  '@redis/time-series@6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))':
     dependencies:
-      '@redis/client': 5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
+      '@redis/client': 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
 
   '@redocly/ajv@8.18.3':
     dependencies:
@@ -47286,8 +47280,6 @@ snapshots:
   clsx@2.1.1: {}
 
   cluster-key-slot@1.1.1: {}
-
-  cluster-key-slot@1.1.2: {}
 
   cmake-js@8.0.0(supports-color@10.2.2):
     dependencies:
@@ -54812,13 +54804,13 @@ snapshots:
 
   redis-errors@1.2.0: {}
 
-  redis@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0):
+  redis@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0):
     dependencies:
-      '@redis/bloom': 5.12.3(@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
-      '@redis/client': 5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
-      '@redis/json': 5.12.3(@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
-      '@redis/search': 5.12.3(@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
-      '@redis/time-series': 5.12.3(@redis/client@5.12.3(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
+      '@redis/bloom': 6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
+      '@redis/client': 6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0)
+      '@redis/json': 6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
+      '@redis/search': 6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
+      '@redis/time-series': 6.4.0(@redis/client@6.4.0(@node-rs/xxhash@1.7.8)(@opentelemetry/api@1.10.0))
     transitivePeerDependencies:
       - '@node-rs/xxhash'
       - '@opentelemetry/api'

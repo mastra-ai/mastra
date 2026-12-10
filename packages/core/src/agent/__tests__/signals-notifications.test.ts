@@ -648,6 +648,93 @@ describe('Agent signals: state and notification signals', () => {
     }
   });
 
+  it('defers an immediate notification whose signal is blocked, without counting a delivery attempt', async () => {
+    const notifications = new InMemoryNotificationsStorage();
+    const storage = new MastraCompositeStore({ id: 'blocked-notification-storage', domains: { notifications } });
+    const agent = new Agent({
+      id: 'blocked-notification-agent',
+      name: 'Blocked Notification Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('unused'),
+    });
+    const mastra = new Mastra({ agents: { blockedNotificationAgent: agent }, storage, logger: false });
+    const ensureDispatch = vi.spyOn(mastra, '__ensureNotificationDispatchReady').mockResolvedValue(undefined as any);
+    const sendSignal = vi.spyOn(agentThreadStreamRuntime, 'sendSignal').mockImplementation(
+      (_agent, signal) =>
+        ({
+          accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+          signal,
+        }) as any,
+    );
+
+    try {
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'ci-status', priority: 'urgent', summary: 'Blocked notification' },
+        { resourceId: 'notification-user', threadId: 'notification-thread' },
+      );
+
+      const stored = await notifications.getNotification({ threadId: 'notification-thread', id: result.record.id });
+      expect(stored).toMatchObject({ status: 'pending' });
+      expect(stored?.deliveredSignalId).toBeUndefined();
+      expect(stored?.deliveryAttempts ?? 0).toBe(0);
+      expect(stored?.lastDeliveryError).toBeUndefined();
+      // The thread was not reachable: the record stays due so the dispatcher retries it.
+      expect(stored?.deliverAt).toBeInstanceOf(Date);
+      expect(ensureDispatch).toHaveBeenCalled();
+      await expect(notifications.listDueNotifications({ now: new Date(Date.now() + 1000) })).resolves.toMatchObject([
+        { id: result.record.id },
+      ]);
+    } finally {
+      sendSignal.mockRestore();
+      ensureDispatch.mockRestore();
+    }
+  });
+
+  it('keeps a notification summary due when its signal is blocked, without counting a delivery attempt', async () => {
+    const notifications = new InMemoryNotificationsStorage();
+    const storage = new MastraCompositeStore({ id: 'blocked-summary-storage', domains: { notifications } });
+    const agent = new Agent({
+      id: 'blocked-summary-agent',
+      name: 'Blocked Summary Agent',
+      instructions: 'Test',
+      model: createTextStreamModel('unused'),
+      notifications: {
+        deliveryPolicy: {
+          decide: ({ now }) => ({ action: 'summarize', summaryAt: now, reason: 'test-summary-now' }),
+        },
+      },
+    });
+    const mastra = new Mastra({ agents: { blockedSummaryAgent: agent }, storage, logger: false });
+    const ensureDispatch = vi.spyOn(mastra, '__ensureNotificationDispatchReady').mockResolvedValue(undefined as any);
+    const sendSignal = vi.spyOn(agentThreadStreamRuntime, 'sendSignal').mockImplementation(
+      (_agent, signal) =>
+        ({
+          accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+          signal,
+        }) as any,
+    );
+
+    try {
+      const result = await agent.sendNotificationSignal(
+        { source: 'github', kind: 'ci-status', priority: 'medium', summary: 'Blocked summary' },
+        { resourceId: 'summary-user', threadId: 'summary-thread' },
+      );
+
+      const stored = await notifications.getNotification({ threadId: 'summary-thread', id: result.record.id });
+      expect(stored).toMatchObject({ status: 'pending' });
+      expect(stored?.summarySignalId).toBeUndefined();
+      expect(stored?.deliveryAttempts ?? 0).toBe(0);
+      expect(stored?.summaryAt).toBeInstanceOf(Date);
+      expect(ensureDispatch).toHaveBeenCalled();
+      await expect(notifications.listDueNotifications({ now: new Date(Date.now() + 1000) })).resolves.toMatchObject([
+        { id: result.record.id },
+      ]);
+    } finally {
+      sendSignal.mockRestore();
+      ensureDispatch.mockRestore();
+    }
+  });
+
   it('batches active high notifications for full delivery and active medium or low notifications for summaries', async () => {
     let releaseFirst!: () => void;
     const firstFinished = new Promise<void>(resolve => {

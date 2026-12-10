@@ -1,3 +1,4 @@
+import type { MastraAuthStudio } from '@mastra/auth-studio';
 import type { MastraAuthWorkos } from '@mastra/auth-workos';
 import { factoryAccess } from '../access.js';
 import type { McpCaller } from './token.js';
@@ -46,6 +47,35 @@ export function createWorkosMcpCallerResolver(userManagement: UserManagement): M
         ...(user.profilePictureUrl ? { avatarUrl: user.profilePictureUrl } : {}),
       },
       access: factoryAccess({ roles, rolesReported: true }),
+    };
+  };
+}
+
+type PlatformMemberDirectory = Pick<MastraAuthStudio, 'canListMembers' | 'getCurrentMember' | 'pinnedOrganizationId'>;
+
+/**
+ * Resolves MCP callers against the Platform org's member list, so they act
+ * with the role they have when signed in to the UI: AuthKit's OAuth tokens
+ * name the org but not the caller's role in it. The list is at most a minute
+ * old, so a demotion or removal counts within a minute; throws when it can't
+ * be fetched. It covers the org the deployment is pinned to, so a token for
+ * any other org gets no access, and so does everyone when the deployment has
+ * no Platform credential to list members with.
+ */
+export function createPlatformMcpCallerResolver(directory: PlatformMemberDirectory): McpCallerResolver {
+  return async ({ userId, orgId }) => {
+    if (orgId !== directory.pinnedOrganizationId || !directory.canListMembers) return { userId, orgId, access: null };
+    const user = await directory.getCurrentMember(userId);
+    if (!user) return null;
+    return {
+      userId: user.id,
+      orgId,
+      profile: {
+        ...(user.name ? { name: user.name } : {}),
+        ...(user.email ? { email: user.email } : {}),
+        ...(user.avatarUrl ? { avatarUrl: user.avatarUrl } : {}),
+      },
+      access: factoryAccess({ roles: user.role ? [user.role] : [], rolesReported: true }),
     };
   };
 }

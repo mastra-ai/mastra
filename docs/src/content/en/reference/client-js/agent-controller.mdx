@@ -289,7 +289,13 @@ Read, set, update, and clear the goal for the session's thread. `setGoal` accept
 
 ### `getPermissions()`, `setPermissionForCategory(category, policy)`, `setPermissionForTool(toolName, policy)`
 
-Read and set the per-category and per-tool approval policies.
+Read and set the per-category and per-tool approval policies. `getPermissions()` also returns `grants`: the categories and tools that run without asking on the current thread, including "Always allow" choices.
+
+### `revokeCategoryGrant(category)`
+
+Revokes an "Always allow" category grant on the session's current thread, so tools in that category follow the category's policy again.
+
+Returns: `Promise<{ revoked: boolean }>`. `revoked` is `false` when the thread had no grant for that category.
 
 ### `getResourceIds()`, `setResourceId(newResourceId)`
 
