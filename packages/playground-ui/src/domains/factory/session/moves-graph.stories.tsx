@@ -162,3 +162,18 @@ export const JustMoved: Story = {
     ),
   },
 };
+
+/**
+ * Dozens of one-minute moves between two long stays: the quick stays keep a minimum width and the long
+ * ones still take their share of the time, so the axis, the bars and the time under the pointer agree.
+ */
+export const ManyQuickMoves: Story = {
+  args: {
+    history: history([
+      ['planning', 140],
+      ...Array.from({ length: 80 }, (_, index): [string, number] => [index % 2 ? 'review' : 'execute', 1]),
+      ['review', 100],
+      ['done', 0],
+    ]),
+  },
+};

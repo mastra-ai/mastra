@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { MovesGraph } from './moves-graph';
@@ -51,6 +52,27 @@ describe('MovesGraph', () => {
 
     fireEvent.pointerLeave(plot);
     expect(screen.queryByText('Agent working')).toBeNull();
+  });
+
+  it("marks the hovered stay as the selection when tabbing in, with a line apart from the pointer's", async () => {
+    const user = userEvent.setup();
+    const { container } = render(<MovesGraph history={history} phases={phases} now={now} />);
+    const plot = screen.getByRole('slider', { name: 'Moves' });
+
+    fireEvent.pointerMove(plot, { clientX: 60, clientY: 14 });
+    expect(container.querySelector('[data-hypnogram-caret]')).toBeNull();
+
+    await user.tab();
+    expect(document.activeElement).toBe(plot);
+    expect(container.querySelector('[data-hypnogram-caret]')).not.toBeNull();
+    expect(container.querySelector('line[stroke-dasharray]')).toBeNull();
+    expect(screen.getByText('Parked, no agent').closest('[data-slot="chart-tooltip"]')?.textContent).toContain(
+      'Intake',
+    );
+    expect(plot.getAttribute('aria-valuetext')).toMatch(/^Intake, 30m, entered .+, Parked, no agent$/);
+
+    await user.keyboard('{ArrowRight}');
+    expect(screen.getByText('Agent working').closest('[data-slot="chart-tooltip"]')?.textContent).toContain('Planning');
   });
 
   it('follows the arrow keys from a hovered stay, in the tooltip and for screen readers', () => {
