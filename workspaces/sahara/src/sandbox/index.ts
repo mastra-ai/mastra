@@ -126,8 +126,10 @@ export interface SaharaSandboxOptions extends Omit<MastraSandboxOptions, 'proces
    */
   commandTimeoutMs?: number;
   /**
-   * How long a start, or a call to a sandbox that is resuming, may wait for the
-   * sandbox to run. Without it, until it runs or its start fails.
+   * How long a start, or a resume, may wait for the sandbox to run, and how
+   * long any other call may spend waiting to be sent again once it had no
+   * answer. A call the sandbox is answering, such as a long command's output,
+   * is not bounded by it. Without it, until the sandbox runs or its start fails.
    */
   readyTimeoutMs?: number;
   /**
@@ -746,17 +748,29 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
    * the client's 30 s. A call that had no answer, or that the install said to
    * send again later, is sent again while a read of the sandbox says it is
    * still there (paused, resuming, starting), and once more after the read says
-   * it runs. Only `readyTimeoutMs` bounds it. A sandbox that is gone is left
-   * to `retryOnDead`.
+   * it runs. Only `readyTimeoutMs` bounds it: from the first call of a
+   * `wake`, which resumes the sandbox, and otherwise from the first failure.
+   * A call sent to a sandbox that runs is not cut short by it, so a long one,
+   * such as a wait for a command, is not failed while it goes on. A sandbox
+   * that is gone is left to `retryOnDead`.
    */
-  async reach<T>(call: (sandboxId: string) => Promise<T>, sandboxId?: string): Promise<T> {
+  async reach<T>(
+    call: (sandboxId: string) => Promise<T>,
+    sandboxId?: string,
+    options?: { wake?: boolean },
+  ): Promise<T> {
     const id = sandboxId ?? this.connection().sandboxId;
-    const deadline = this.#readyTimeoutMs === undefined ? undefined : Date.now() + this.#readyTimeoutMs;
+    const bound = (): number | undefined =>
+      this.#readyTimeoutMs === undefined ? undefined : Date.now() + this.#readyTimeoutMs;
+    let deadline = options?.wake === true ? bound() : undefined;
+    // Whether the call goes to a sandbox not yet running, which holds it.
+    let held = options?.wake === true;
     let onceMore = true;
     for (;;) {
       try {
-        return await within(call(id), deadline);
+        return await within(call(id), held ? deadline : undefined);
       } catch (error) {
+        deadline ??= bound();
         const after = againAfter(error);
         if (after === undefined || error instanceof ReadyTimeoutError) {
           throw error;
@@ -771,6 +785,7 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
         if (sandbox === undefined || GONE.has(sandbox.phase) || sandbox.diagnosis?.cause === 'start_failing') {
           throw error;
         }
+        held = sandbox.phase !== 'ready';
         if (sandbox.phase === 'ready') {
           // A call with no answer is sent once more to a ready sandbox; one the
           // install asked to be sent again later is sent again, whatever the
@@ -821,13 +836,14 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
         return fn();
       }
       this.logger.debug(`${LOG_PREFIX} ${this.#sandboxId} is gone; starting another`);
-      this.#stopHeartbeat();
-      this.#sandboxId = undefined;
       // A call made by the start in flight (its onStart hook) cannot wait for
-      // that start: fail it, so the start settles and a later call starts again.
+      // that start: fail it, and leave the sandbox as it is, so the start
+      // settles and a later call meets the gone sandbox and starts again.
       if (this._startPromise !== undefined) {
         throw error;
       }
+      this.#stopHeartbeat();
+      this.#sandboxId = undefined;
       this.status = 'stopped';
       this.#retrying = true;
       try {
@@ -850,7 +866,7 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
   async #resumeSandbox(sandboxId: string): Promise<Sandbox> {
     let refused: ApiError | undefined;
     try {
-      await this.reach(id => this.client.listFiles(id, '/', { depth: 0 }), sandboxId);
+      await this.reach(id => this.client.listFiles(id, '/', { depth: 0 }), sandboxId, { wake: true });
     } catch (error) {
       // An answer from the guest, whatever it says, may be one from a sandbox
       // that runs; what the sandbox is now is read below.

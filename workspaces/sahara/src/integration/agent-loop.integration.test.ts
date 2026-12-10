@@ -10,8 +10,15 @@ import { DONE, PORT, agentLoop, agentLoopScript, jsonOf, pidOf, served, textOf }
 import { RUN_LABEL, TEST_MS, client, run, sandbox, skip, sweepOwnRun, webDomain } from '../../test/install';
 import { ScriptedModel } from '../../test/scripted-model';
 import { SANDBOX_LABEL } from '../index';
+import type { SaharaSandbox } from '../index';
 
 afterAll(sweepOwnRun);
+
+/** Destroy every sandbox, whatever happens to the others; the run sweep is the fallback. */
+async function destroyAll(made: SaharaSandbox[]): Promise<unknown[]> {
+  const outcomes = await Promise.allSettled(made.map(box => box._destroy()));
+  return outcomes.flatMap(outcome => (outcome.status === 'rejected' ? [outcome.reason] : []));
+}
 
 test(
   'a Mastra agent makes a sandbox, works its files, serves a port, pauses and resumes it, and forks a checkpoint, all by tool calls',
@@ -116,17 +123,16 @@ test(
       assert.equal(forked.phase, 'ready');
       assert.equal(forked.labels[RUN_LABEL], run);
       assert.equal((await client().sandbox(sandboxId)).boot, paused['boot']);
-    } finally {
-      // Every destroy is tried; the run sweep is the fallback for any that fail.
-      const failed = (await Promise.allSettled([...forks, box].map(made => made._destroy()))).filter(
-        (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected',
-      );
-      if (failed.length > 0) {
-        throw new AggregateError(
-          failed.map(outcome => outcome.reason),
-          `${failed.length} sandbox(es) were not destroyed`,
-        );
-      }
+    } catch (error) {
+      // A failed teardown is reported with the test's own failure, not instead of it.
+      const teardown = await destroyAll([...forks, box]);
+      throw teardown.length > 0
+        ? new AggregateError([error, ...teardown], 'the test failed, and so did its teardown')
+        : error;
+    }
+    const teardown = await destroyAll([...forks, box]);
+    if (teardown.length > 0) {
+      throw new AggregateError(teardown, `${teardown.length} sandbox(es) were not destroyed`);
     }
   },
 );

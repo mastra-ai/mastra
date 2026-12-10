@@ -264,12 +264,14 @@ export class SaharaFilesystem extends MastraFilesystem {
       `mkdir -p -- ${quote(posix.dirname(to))}`,
       options?.overwrite === false
         ? // A file is linked to its new name, which fails when something is
-          // there, and then unlinked from its old one. A directory is moved
-          // with mv -n, which leaves it where it was when the target is taken.
+          // there, and then unlinked from its old one. A file that cannot be
+          // linked there (another filesystem, or one with no hard links) and a
+          // directory are moved with mv -n, which leaves them where they were
+          // when the target is taken.
           [
-            `if [ ! -d "$s" ] || [ -L "$s" ]; then ln -T -- "$s" "$d" 2>/dev/null || exit ${EXIT.exists}; rm -f -- "$s"; exit 0; fi`,
+            `if [ ! -d "$s" ] || [ -L "$s" ]; then if ln -T -- "$s" "$d" 2>/dev/null; then rm -f -- "$s"; exit 0; fi; if [ -e "$d" ] || [ -L "$d" ]; then exit ${EXIT.exists}; fi; fi`,
             `mv -n -T -- "$s" "$d"`,
-            `if [ -e "$s" ]; then exit ${EXIT.exists}; fi`,
+            `if [ -e "$s" ] || [ -L "$s" ]; then exit ${EXIT.exists}; fi`,
           ].join('\n')
         : `mv -f -T -- "$s" "$d"`,
     ];

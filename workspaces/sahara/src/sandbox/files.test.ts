@@ -15,6 +15,7 @@ import {
   SandboxAbortError,
   StaleFileError,
 } from '@mastra/core/workspace';
+import { TransportError } from '@sahara-sh/client';
 import { afterAll, test } from 'vitest';
 
 import { FakeInstall, realShell, sandboxOn } from '../../test/fake-install';
@@ -236,18 +237,20 @@ test('appends race without losing one, and an append whose answer was lost is no
   assert.equal(text.length, 3);
   assert.deepEqual([...text].sort(), ['a', 'b', 'c']);
 
-  // The first write lands, its answer is lost, and the one sent again is refused.
-  const write = fake.writeFile.bind(fake);
+  // The append command starts, its answer is lost, and it is sent again: the
+  // install knows it by its id, so the bytes are added once.
+  const start = fake.startCommand.bind(fake);
   let lost = true;
-  fake.writeFile = async (id, path, bytes, options) => {
-    const done = await write(id, path, bytes, options);
-    if (lost) {
+  fake.startCommand = async (id, command, run) => {
+    const started = await start(id, command, run);
+    if (lost && run.shell?.includes('>>')) {
       lost = false;
-      return write(id, path, bytes, options);
+      throw new TransportError('the answer was lost');
     }
-    return done;
+    return started;
   };
   await files.appendFile('/log.txt', 'd');
+  assert.equal(lost, false);
   assert.equal((await readFile(join(root, 'log.txt'), 'utf8')).length, 4);
 });
 

@@ -140,17 +140,24 @@ import { SaharaSandbox } from '@mastra/sahara'
 const sandbox = new SaharaSandbox({ id: 'verify-setup' })
 await sandbox._start()
 try {
-  const result = await sandbox.executeCommand('echo', ['Sandbox works'])
+  // SaharaSandbox always provides executeCommand, which the base type marks optional
+  const result = await sandbox.executeCommand!('echo', ['Sandbox works'])
   console.log(result.stdout.trim())
 } finally {
   await sandbox._destroy()
 }
 ```
 
-Run it:
+Run it with the variables from your `.env` file:
 
 ```bash
 npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+If you exported the variables in your shell instead, leave out the flag:
+
+```bash
+npx tsx src/verify-sandbox.ts
 ```
 
 The script prints `Sandbox works`. The output comes from `echo` in the microVM, so it shows that the install is reachable and the token is accepted.
@@ -221,7 +228,8 @@ The script prints `Sandbox works`. The output comes from `echo` in the microVM, 
   {
     name: 'readyTimeoutMs',
     type: 'number',
-    description: 'How long a start or a resume may wait for the sandbox to run.',
+    description:
+      'How long a start or a resume may wait for the sandbox to run, and how long a call with no answer is sent again. A long call to a running sandbox is not cut short.',
     isOptional: true,
   },
   {
