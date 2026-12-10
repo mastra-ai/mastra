@@ -55,7 +55,8 @@ All factory functions accept `BrightDataClientOptions`, exported from `@mastra/b
   {
     name: 'timeout',
     type: 'number',
-    description: 'Request timeout in milliseconds. A per-request `timeout` overrides it.',
+    description:
+      'Request timeout in milliseconds. Zero, negative and non-finite values fall back to `120000`. When you call the client from `getBrightDataClient()` directly, a per-request `timeout` overrides it. The search and fetch tools always use the client timeout.',
     isOptional: true,
     defaultValue: '120000',
   },
