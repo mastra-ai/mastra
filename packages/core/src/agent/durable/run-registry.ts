@@ -367,6 +367,11 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, o
       onAbort();
       reject(signal.reason);
     };
+    // The caller's `start` may have aborted the signal before this listener existed; it would never fire.
+    if (signal.aborted) {
+      abort();
+      return;
+    }
     signal.addEventListener('abort', abort, { once: true });
     void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
