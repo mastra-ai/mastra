@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { workItemBranch } from '@internal/factory-contract';
+import { FACTORY_SESSION_TOOLS, workItemBranch } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { RequestContext } from '@mastra/core/request-context';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -839,6 +839,18 @@ describe('createSourceControlTools', () => {
     const review = await build('gitlab', mrBranch);
     expect(review).toHaveProperty('source_control_refresh_change_request_checkout');
     expect(review).toHaveProperty('source_control_push_branch');
+  });
+
+  it('offers exactly the source control tools the tool catalog lists', async () => {
+    const setup = await fixture('gitlab');
+    setup.storage.sessionsRows[0]!.branch = 'factory/gitlab-mr-17-abc123';
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+      audit: setup.audit,
+    });
+    const listed = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'source_control').map(tool => tool.id);
+    expect(Object.keys(tools).sort()).toEqual([...listed].sort());
   });
 
   it('refreshes a bound GitLab merge-request checkout to the provider-reported head', async () => {

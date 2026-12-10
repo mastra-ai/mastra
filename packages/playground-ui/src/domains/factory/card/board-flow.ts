@@ -48,7 +48,8 @@ export interface BoardParts {
 
 /**
  * The parts of the pull request loop a board's phases play, read from what they declare, as Factory
- * reads them: self-review is the review phase that grants opening a change request, pull request review the
+ * reads them: self-review is the review phase that grants opening a change request (the one ending with
+ * `factory_self_review` when several do), pull request review the
  * other review phase with an outcome that keeps the card in it, build the last working phase that
  * moves into a review, triage the first working phase in neither of their contexts, completed the
  * board's first terminal phase and canceled the next one, or completed again when it has only one.
@@ -58,7 +59,10 @@ export function boardParts(board: BoardInfo | undefined): BoardParts {
   const contextOf = (phase: BoardPhaseInfo) => phase.context ?? phase.role;
   const working = board.phases.filter(phase => phase.kind === 'working');
   const reviews = working.filter(phase => contextOf(phase) === REVIEW_CONTEXT);
-  const selfReview = reviews.find(phase => phase.tools?.includes(CREATE_CHANGE_REQUEST_TOOL))?.id;
+  // The phase ending with `factory_self_review` keeps the part when an earlier review phase also grants the tool.
+  const granting = reviews.filter(phase => phase.tools?.includes(CREATE_CHANGE_REQUEST_TOOL));
+  const endsWith = (tool: string) => granting.find(phase => phase.exitTool?.id === tool);
+  const selfReview = (endsWith('factory_self_review') ?? endsWith(CREATE_CHANGE_REQUEST_TOOL) ?? granting[0])?.id;
   const pullRequestReview = reviews.find(
     phase => phase.id !== selfReview && phase.outcomes?.some(outcome => outcome.to === phase.id),
   )?.id;
