@@ -1863,15 +1863,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           structuredOutput?.schema && !structuredOutput.model
             ? { ...structuredOutput, schema: wrapSchemaWithNullTransform(structuredOutput.schema as any) as any }
             : undefined;
-        const structuredOutputFor = (answering: MastraLanguageModel, answeringOptions?: SharedProviderOptions) =>
-          nullTransformedOutput &&
+        const convertsNulls = (answering: MastraLanguageModel, answeringOptions?: SharedProviderOptions) =>
           // The primary keeps the provider-name check agents have always applied to it; any other
           // model goes by whether its request is sent as strict json_schema.
-          (answering === models[0]?.model
+          answering === models[0]?.model
             ? needsNullToUndefined(answering, answeringOptions)
-            : usesOpenAIStrictJsonSchema(answering, answeringOptions))
-            ? nullTransformedOutput
-            : structuredOutput;
+            : usesOpenAIStrictJsonSchema(answering, answeringOptions);
         const currentStep: {
           messageId: string;
           model: MastraLanguageModel;
@@ -1890,10 +1887,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           activeTools,
           providerOptions: attemptProviderOptions,
           modelSettings: resolvedModelSettings,
-          structuredOutput: structuredOutputFor(model, attemptProviderOptions),
+          structuredOutput:
+            nullTransformedOutput && convertsNulls(model, attemptProviderOptions)
+              ? nullTransformedOutput
+              : structuredOutput,
           workspace,
         };
-        const offeredStructuredOutput = currentStep.structuredOutput;
         const rotateResponseMessageId = () => {
           currentMessageId = rotateLoopResponseMessageId(currentMessageId);
           currentStep.messageId = currentMessageId;
@@ -2135,9 +2134,18 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           }
         }
 
-        // A schema the processors left alone follows the model they settled on.
-        if (currentStep.structuredOutput === offeredStructuredOutput) {
-          currentStep.structuredOutput = structuredOutputFor(currentStep.model, currentStep.providerOptions);
+        // A schema the processors left alone follows the model they settled on, also when they
+        // passed the options on as a copy. A schema of their own stays as they set it.
+        const settledOutput = currentStep.structuredOutput;
+        if (
+          nullTransformedOutput &&
+          settledOutput &&
+          (settledOutput.schema === nullTransformedOutput.schema || settledOutput.schema === structuredOutput?.schema)
+        ) {
+          const schema = convertsNulls(currentStep.model, currentStep.providerOptions)
+            ? nullTransformedOutput.schema
+            : structuredOutput?.schema;
+          if (settledOutput.schema !== schema) currentStep.structuredOutput = { ...settledOutput, schema };
         }
 
         // Publish activeTools to the run scope so toolCallStep can enforce them.
