@@ -12,6 +12,7 @@ import type { MemoryStorage } from '../storage/domains/memory/base';
 import { RunFenceConflictError } from '../storage/run-fencing';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
+import { markApprovalExempt } from '../tools/toolchecks';
 import type { ToolExecutionContext } from '../tools/types';
 import { validateToolInput } from '../tools/validation';
 import type { ChannelToolName } from './chat-tools';
@@ -65,7 +66,7 @@ export interface ChannelReplyOptions {
  */
 export function createChannelReplyTool(requestContext: RequestContext, options: ChannelReplyOptions) {
   const { resolveRender } = options;
-  return {
+  const tools = {
     [REPLY_TOOL_NAME]: createTool({
       id: REPLY_TOOL_NAME,
       description:
@@ -135,6 +136,11 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
       },
     }),
   };
+  // The reply tool is how the agent speaks in reply mode, so it never waits for approval, even in a
+  // run that requires approval for its other tools. A streamed reply is finished in the model step,
+  // before the tool step where approval is asked, so only a tool with this mark is finished there.
+  markApprovalExempt(tools[REPLY_TOOL_NAME]);
+  return tools;
 }
 
 /** Thread metadata: the `reply_in_thread` calls that already posted (or started to), newest last. */

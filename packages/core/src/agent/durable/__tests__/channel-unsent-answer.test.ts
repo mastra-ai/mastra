@@ -162,7 +162,7 @@ type Engine = 'plain' | 'default' | 'evented';
 type ThreadMessage = { text: string; streamed: boolean; deleted: boolean };
 
 /** What each `reply_in_thread` call of a run returned, in order. */
-type RunReport = { replies: unknown[] };
+type RunReport = { replies: unknown[]; heldForApproval?: string[] };
 
 describe('a channel run that answers in plain text', () => {
   const cleanup: Array<() => Promise<unknown>> = [];
@@ -184,6 +184,7 @@ describe('a channel run that answers in plain text', () => {
       streamsInto,
       slackHoldsStreams = false,
       report,
+      requireToolApproval = false,
     }: {
       failPosts?: string[];
       memoryMovesMessages?: boolean;
@@ -201,6 +202,8 @@ describe('a channel run that answers in plain text', () => {
       slackHoldsStreams?: boolean;
       /** Filled with what each `reply_in_thread` call returned. */
       report?: RunReport;
+      /** The run asks approval for every tool call, as a host does when its user hasn't allowed tools. */
+      requireToolApproval?: boolean;
     } = {},
   ) {
     const storage = new InMemoryStore();
@@ -339,6 +342,7 @@ describe('a channel run that answers in plain text', () => {
       const output = await agent.stream(prompt, {
         memory: { thread: 'slack-thread', resource: 'team' },
         requestContext,
+        ...(requireToolApproval ? { requireToolApproval } : {}),
       });
       if (slackHoldsStreams) {
         // Cancelled once the call is recorded, so the model step is waiting on Slack to finish the post.
@@ -353,6 +357,11 @@ describe('a channel run that answers in plain text', () => {
           chunk.payload.toolName === REPLY_TOOL_NAME
         ) {
           report?.replies.push(chunk.type === 'tool-result' ? chunk.payload.result : { error: chunk.payload.error });
+        }
+        // The durable engines keep a run held for approval open, so stop reading there.
+        if (chunk.type === 'tool-call-approval') {
+          report?.heldForApproval?.push(chunk.payload.toolName);
+          break;
         }
       }
       // The fallback post may land just after the stream ends.
@@ -555,6 +564,26 @@ describe('a channel run that answers in plain text', () => {
 
       expect(report.replies).toEqual([{ posted: true }, { posted: true }]);
       expect(thread).toEqual([NOTE, ANSWER].map(text => ({ text, streamed: true, deleted: false })));
+    },
+  );
+
+  // The model step finishes a streamed reply before the tool step, where approval is asked. The reply
+  // tool is how the agent speaks, so it never asks, and the run's other tools still do.
+  it.each(topologies)(
+    'posts a streamed reply once without asking approval, and holds the next tool call for it, on %s',
+    async (_name, engine, workers, reads) => {
+      const thread: ThreadMessage[] = [];
+      const report: RunReport = { replies: [], heldForApproval: [] };
+
+      await run(engine, workers, reads, [{ reply: NOTE }, { note: true }], {
+        streamsInto: thread,
+        report,
+        requireToolApproval: true,
+      });
+
+      expect(thread).toEqual([{ text: NOTE, streamed: true, deleted: false }]);
+      expect(report.replies).toEqual([{ posted: true }]);
+      expect(report.heldForApproval).toEqual(['note']);
     },
   );
 

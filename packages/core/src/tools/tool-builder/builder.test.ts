@@ -4,12 +4,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { MastraError, ErrorDomain, ErrorCategory } from '../../error';
 import { noopLogger } from '../../logger';
-import { runBeforeApprovalChecks } from '../../loop/workflows/agentic-execution/tool-approval-verdict';
+import {
+  resolveToolApprovalVerdict,
+  runBeforeApprovalChecks,
+} from '../../loop/workflows/agentic-execution/tool-approval-verdict';
 import { SpanType } from '../../observability';
 import type { AnySpan } from '../../observability';
 import { RequestContext } from '../../request-context';
 import { createTool } from '../../tools';
-import { isProviderDefinedTool, isVercelTool } from '../toolchecks';
+import { isProviderDefinedTool, isVercelTool, markApprovalExempt } from '../toolchecks';
 import { CoreToolBuilder } from './builder';
 
 describe('CoreToolBuilder FGA', () => {
@@ -581,6 +584,31 @@ describe('MCP Tool Tracing', () => {
       expect(builtTool.requireApproval).toBe(true);
       // Options-derived function wins; the instance fallback only fills gaps.
       expect((builtTool as any).needsApprovalFn).toBe(optionsFn);
+    });
+
+    // The approval check reads the converted tool, so a tool marked exempt before conversion,
+    // such as channels' reply_in_thread, must stay exempt from a run's requireToolApproval.
+    it.each([
+      ['skips approval for a tool marked exempt', true, false],
+      ['still asks approval for an unmarked tool', false, true],
+    ])('%s once it is converted, in a run that requires approval', async (_name, exempt, held) => {
+      const tool = createTool({
+        id: 'reply',
+        description: 'Reply',
+        inputSchema: z.object({ text: z.string() }),
+        execute: async () => ({ posted: true }),
+      });
+      if (exempt) markApprovalExempt(tool);
+
+      const builtTool = new CoreToolBuilder({ originalTool: tool as any, options: { name: 'reply' } }).build();
+
+      await expect(
+        resolveToolApprovalVerdict({
+          tool: builtTool,
+          requireToolApproval: true,
+          context: { toolName: 'reply', args: { text: 'hi' } } as any,
+        }),
+      ).resolves.toBe(held);
     });
   });
 });

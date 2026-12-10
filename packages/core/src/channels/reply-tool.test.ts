@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { MessageList } from '../agent/message-list';
 import { takeEndRunAfterStep } from '../loop/shared/tool-ended-run';
+import type { ProcessInputStepArgs } from '../processors';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
 import { RunFenceConflictError } from '../storage/run-fencing';
+import { createTool } from '../tools';
 
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
+import { ChannelReplyModeProcessor } from './reply-mode';
 import {
   AGENT_REPLY_TOOL_KEY,
   ChannelReplyStreamProcessor,
@@ -1147,6 +1151,44 @@ describe('streaming reply_in_thread into the thread', () => {
 
       expect(step.thread.deleted).toEqual(['On it']);
       expect(step.state.finishing).toEqual({});
+    });
+
+    // Only the reply tool from createChannelReplyTool skips approval, so only it is finished before the
+    // tool step. A `reply_in_thread` an agent builds itself posts in its own tool step, after approval.
+    it.each([
+      ['the reply tool from createChannelReplyTool', true],
+      ['a reply_in_thread tool the agent built itself', false],
+    ])('finishes the post in the model step only for %s', async (_name, fromChannels) => {
+      const step = await modelStep();
+      const own = fromChannels
+        ? createChannelReplyTool(step.requestContext, { resolveRender: stashed })[REPLY_TOOL_NAME]
+        : createTool({
+            id: REPLY_TOOL_NAME,
+            description: 'Post in the thread',
+            inputSchema: z.object({ text: z.string() }),
+            execute: async () => ({ posted: true }),
+          });
+      await new ChannelReplyModeProcessor({
+        resolveRender: async requestContext => stashed(requestContext!),
+        adapter: () => ({ replyMode: 'tool' }),
+      }).processInputStep({
+        messageList: new MessageList({}),
+        requestContext: step.requestContext,
+        tools: { [REPLY_TOOL_NAME]: own },
+        state: {},
+      } as unknown as ProcessInputStepArgs);
+
+      await step.write('c1', { text: 'On it.' });
+
+      expect(step.requestContext.get(AGENT_REPLY_TOOL_KEY)).toBe(fromChannels);
+      expect(await step.claims()).toEqual(fromChannels ? ['run-1:c1'] : undefined);
+      if (!fromChannels) {
+        // Left on the request context for the tool, which finishes it in place.
+        await (await replyTool(step.requestContext)).execute({ text: 'On it.' }, { agent: { toolCallId: 'c1' } });
+      }
+      expect(step.thread.post).toHaveBeenCalledTimes(1);
+      expect(step.thread.streamed.join('')).toBe('On it.');
+      expect(step.thread.deleted).toEqual([]);
     });
 
     // Reply mode's own copy of the tool exists only on the process that ran the model step, and a
