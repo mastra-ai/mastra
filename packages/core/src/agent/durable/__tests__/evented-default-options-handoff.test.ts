@@ -1,8 +1,8 @@
 /**
  * COR-1727: an evented run's later steps can run on a process that did not start it. Everything the
  * run takes from the Agent's `defaultOptions` applies on whichever process runs the step: decision
- * callbacks, input, output and error processors, tool hooks, the tool payload transform, the MCP
- * context and the thread title callback. The built-in processors keep their run state across the move.
+ * callbacks, input, output and error processors, delegation and tool hooks, the tool payload
+ * transform, the MCP context and the thread title callback. The built-in processors keep their run state across the move.
  *
  * Two Mastra instances share one storage and one pubsub. A starts the run and reads its stream; to
  * hand the rest of the run to B, A stops its workers while its first model step is still running.
@@ -27,12 +27,16 @@ import type { PublicAgentExecutionOptions } from '../../agent.types';
 import type { AgentConfig } from '../../types';
 
 /**
- * Every step calls `note`, after writing `text` when given; the first is held open until `hold`
- * resolves. With `failAfterFirst`, every later step fails with a 400 instead.
+ * Every step calls `tool` (`note` unless given), after writing `text` when given; the first is held
+ * open until `hold` resolves. With `failAfterFirst`, every later step fails with a 400 instead.
  */
 function model(
   gate: { entered: () => void; hold?: Promise<void> },
-  { failAfterFirst, text }: { failAfterFirst: boolean; text?: string },
+  {
+    failAfterFirst,
+    text,
+    tool = { name: 'note', input: { text: 'hi' } },
+  }: { failAfterFirst: boolean; text?: string; tool?: { name: string; input: unknown } },
 ) {
   let call = 0;
   const llm = new MockLanguageModelV2({
@@ -61,7 +65,7 @@ function model(
               { type: 'text-end', id: `t-${call}` },
             ] satisfies LanguageModelV2StreamPart[])
           : []),
-        { type: 'tool-call', toolCallId: `call-${call}`, toolName: 'note', input: JSON.stringify({ text: 'hi' }) },
+        { type: 'tool-call', toolCallId: `call-${call}`, toolName: tool.name, input: JSON.stringify(tool.input) },
         { type: 'finish', finishReason: 'tool-calls', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
       ];
       return { stream: convertArrayToReadableStream(parts), rawCall: { rawPrompt: null, rawSettings: {} } };
@@ -79,6 +83,28 @@ const titleModel = new MockLanguageModelV2({
     rawCall: { rawPrompt: null, rawSettings: {} },
   }),
 });
+
+/** A subagent that answers every prompt with `Noted`. */
+const helper = () =>
+  new Agent({
+    id: 'helper',
+    name: 'Helper',
+    description: 'Takes notes',
+    instructions: 'Take notes.',
+    model: new MockLanguageModelV2({
+      doStream: async () => ({
+        stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: 'helper', modelId: 'mock', timestamp: new Date(0) },
+          { type: 'text-start', id: 'helper' },
+          { type: 'text-delta', id: 'helper', delta: 'Noted' },
+          { type: 'text-end', id: 'helper' },
+          { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        ]),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    }),
+  });
 
 const errorRecorder = (id: string, ran: string[], host: string): ErrorProcessor => ({
   id,
@@ -105,6 +131,7 @@ const outputRecorder = (id: string, ran: string[], host: string): OutputProcesso
 
 type HostConfig = {
   model?: AgentConfig['model'];
+  agents?: Record<string, Agent>;
   errorProcessors?: ErrorProcessor[];
   inputProcessors?: InputProcessor[];
   outputProcessors?: OutputProcessor[];
@@ -130,12 +157,15 @@ describe("an evented run's defaultOptions on a process that did not start it", (
     handOff,
     failAfterFirst = false,
     text,
+    tool,
     agentConfig,
     streamOptions,
   }: {
     handOff: boolean;
     failAfterFirst?: boolean;
     text?: string;
+    /** The tool every step calls, `note` unless given. */
+    tool?: { name: string; input: unknown };
     /** `llm` is the model the run's steps call, held open on the first step to hand the run off. */
     agentConfig: (host: string, llm: LanguageModelV2) => HostConfig;
     streamOptions: Record<string, unknown>;
@@ -149,13 +179,11 @@ describe("an evented run's defaultOptions on a process that did not start it", (
     const modelStarted = new Promise<void>(resolve => (entered = resolve));
     const { llm, calls } = model(
       { entered, hold: handOff ? new Promise<void>(resolve => (release = resolve)) : undefined },
-      { failAfterFirst, text },
+      { failAfterFirst, text, tool },
     );
     const instance = (host: string) => {
-      const { model, onNote, inputProcessors, outputProcessors, errorProcessors, memory, defaultOptions } = agentConfig(
-        host,
-        llm,
-      );
+      const { model, agents, onNote, inputProcessors, outputProcessors, errorProcessors, memory, defaultOptions } =
+        agentConfig(host, llm);
       const agent = new Agent({
         id: 'defaults-agent',
         name: 'Defaults agent',
@@ -172,6 +200,7 @@ describe("an evented run's defaultOptions on a process that did not start it", (
             },
           }),
         },
+        agents,
         inputProcessors,
         outputProcessors,
         errorProcessors,
@@ -353,6 +382,27 @@ describe("an evented run's defaultOptions on a process that did not start it", (
       });
 
       expect(seen).toEqual([`before@${later}`, `before@${later}`]);
+    });
+
+    it.each(where)('run the delegation hooks $where', async ({ handOff, later }) => {
+      const seen: string[] = [];
+      await run({
+        handOff,
+        tool: { name: 'agent-helper', input: { prompt: 'Take a note.' } },
+        agentConfig: host => ({
+          agents: { helper: helper() },
+          defaultOptions: {
+            delegation: {
+              onDelegationStart: ({ primitiveId }) => {
+                seen.push(`${primitiveId}@${host}`);
+              },
+            },
+          },
+        }),
+        streamOptions: { maxSteps: 2 },
+      });
+
+      expect(seen).toEqual([`helper@${later}`, `helper@${later}`]);
     });
 
     it.each(where)('transform tool payloads $where', async ({ handOff, later }) => {
