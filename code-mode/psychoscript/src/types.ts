@@ -14,19 +14,18 @@ export interface PsychoscriptCodeModeOptions {
    */
   timeoutMs?: number;
   /**
-   * `'worker'` runs each program in its own worker thread, started for each `execute` call and
-   * stopped when the program ends or pauses. Tools still run on the main thread, with the outer
-   * call's context. A program that uses more than `memoryLimitMb`, or that stops responding for
-   * longer than `timeoutMs` (30 seconds when it is not set), for example in a regular-expression
-   * match that runs too long, is stopped and fails without affecting the process. Starting the
-   * worker adds roughly 50 to 100 ms to each `execute` call. By default programs run on the main thread.
+   * Where programs run. `'in-process'` runs them on the main thread. `'worker'` runs each program
+   * in its own worker thread, started for each `execute` call and stopped when the program ends or
+   * pauses; tools still run on the main thread, with the outer call's context. A worker program
+   * that uses more than `workerOptions.memoryLimitMb`, or that stops responding for longer than
+   * `timeoutMs` (30 seconds when it is not set), for example in a regular-expression match that
+   * runs too long, is stopped and fails without affecting the process. Starting the worker adds
+   * roughly 50 to 100 ms to each `execute` call.
+   * @default 'in-process'
    */
-  isolation?: 'worker';
-  /**
-   * With `isolation: 'worker'`, the most memory a program may use, in megabytes: the worker's
-   * JavaScript heap, and separately its binary buffers (`Uint8Array` and the like). @default 128
-   */
-  memoryLimitMb?: number;
+  isolation?: 'in-process' | 'worker';
+  /** Only used with `isolation: 'worker'`; setting it otherwise throws. */
+  workerOptions?: PsychoscriptWorkerOptions;
   /** Most nested tool calls one program may start. The first call over it fails the whole program. @default 1000 */
   maxCalls?: number;
   /** Most nested tool calls running at once; the rest wait in order. @default 16 */
@@ -85,6 +84,16 @@ export interface PsychoscriptCodeModeOptions {
    * @default 16000000
    */
   maxCheckpointBytes?: number;
+}
+
+/** Options for `isolation: 'worker'`. */
+export interface PsychoscriptWorkerOptions {
+  /**
+   * The most memory a program may use, in megabytes: the worker's JavaScript heap, and separately
+   * its binary buffers (`Uint8Array` and the like).
+   * @default 128
+   */
+  memoryLimitMb?: number;
 }
 
 export interface PsychoscriptToolOptions extends PsychoscriptCodeModeOptions {

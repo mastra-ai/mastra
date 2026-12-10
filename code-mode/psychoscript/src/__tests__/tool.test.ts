@@ -388,6 +388,13 @@ describe('concurrency and limits', () => {
     const base = { tools: {} };
     expect(() => createPsychoscriptTool({ ...base, maxCalls: 0 })).toThrow(/maxCalls/);
     expect(() => createPsychoscriptTool({ ...base, timeoutMs: 1.5 })).toThrow(/timeoutMs/);
+    expect(() => createPsychoscriptTool({ ...base, isolation: 'thread' as never })).toThrow(/isolation/);
+    expect(() =>
+      createPsychoscriptTool({ ...base, isolation: 'in-process', workerOptions: { memoryLimitMb: 64 } }),
+    ).toThrow(/workerOptions/);
+    expect(() => createPsychoscriptTool({ ...base, isolation: 'worker', workerOptions: { memoryLimitMb: 0 } })).toThrow(
+      /workerOptions\.memoryLimitMb/,
+    );
   });
 });
 

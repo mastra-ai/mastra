@@ -20,6 +20,14 @@ export interface ToolDescription {
   output: string;
 }
 
+/** The tools a restored run may call: the ones it started with, kept in its metadata. */
+export function narrowCatalog<T extends CatalogItem>(entries: T[], metadata: unknown): T[] {
+  const saved = metadata as { v?: unknown; tools?: unknown } | null | undefined;
+  if (saved?.v !== 1 || !Array.isArray(saved.tools)) return entries;
+  const allowed = new Set(saved.tools);
+  return entries.filter(entry => allowed.has(entry.name));
+}
+
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /** How the program calls a tool: `tools.name` for identifiers, `tools["name"]` otherwise. */

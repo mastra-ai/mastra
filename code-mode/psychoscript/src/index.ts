@@ -12,6 +12,7 @@ export type {
   PsychoscriptCodeModeOptions,
   PsychoscriptCodeModeResult,
   PsychoscriptToolOptions,
+  PsychoscriptWorkerOptions,
 } from './types';
 export { CheckpointError } from './checkpoint';
 export { PsychoscriptCodeModeProcessor } from './processor';

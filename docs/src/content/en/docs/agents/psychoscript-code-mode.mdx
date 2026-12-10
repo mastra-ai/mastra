@@ -209,6 +209,22 @@ new PsychoscriptCodeModeProcessor({
 
 `timeoutMs` is how long one program can run, and `maxCalls` is how many tool calls it can start. The [reference](/reference/tools/psychoscript-code-mode#options) lists every option and its default.
 
+## Isolation
+
+By default, a program runs in your server's process. psychoscript confines it there: a program has no file, network, or process access, and it can only call the agent's tools. This default is the right choice for almost every agent.
+
+Set `isolation: 'worker'` when programs handle content you can't trust and other users share the process, for example a server that runs agents for several tenants. Each program then runs in its own worker thread with a memory limit, and a program that hangs is stopped without affecting other requests. Tools still run on the main thread.
+
+```typescript
+new PsychoscriptCodeModeProcessor({
+  isolation: 'worker',
+  workerOptions: { memoryLimitMb: 128 },
+  timeoutMs: 30_000,
+})
+```
+
+Starting the worker adds 50 to 100 ms to each `execute` call.
+
 ## Mastra Code, Factory, and Studio
 
 Studio shows the calls a program made under its `execute` call, and the approval or form of the tool a program waits on.

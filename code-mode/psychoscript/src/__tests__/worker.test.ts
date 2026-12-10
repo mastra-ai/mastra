@@ -69,7 +69,7 @@ describe('a program in a worker thread', () => {
       rssGrowthMb,
     } = await watchMainThread(() =>
       run(`const parts = []; while (true) parts.push('x'.repeat(100000) + parts.length);`, {
-        memoryLimitMb: 64,
+        workerOptions: { memoryLimitMb: 64 },
         // A backstop: unbounded, this loop takes gigabytes in a few seconds.
         timeoutMs: 3_000,
       }),
@@ -89,7 +89,7 @@ describe('a program in a worker thread', () => {
       rssGrowthMb,
     } = await watchMainThread(() =>
       run(`const chunks = []; while (true) chunks.push(new Uint8Array(10_000_000).fill(1));`, {
-        memoryLimitMb: 64,
+        workerOptions: { memoryLimitMb: 64 },
         // A backstop: unbounded, this loop takes gigabytes a second.
         timeoutMs: 1_000,
       }),

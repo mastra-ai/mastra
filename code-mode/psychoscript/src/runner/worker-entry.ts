@@ -1,16 +1,16 @@
-/** Worker entry for `isolation: 'worker'`: runs the program with the shared runner, and relays the host over the port. */
+/** Worker entry for `isolation: 'worker'`: runs the program with `InProcessRunner`, and relays its host over the port. */
 import { workerData } from 'node:worker_threads';
 import type { Json } from 'psychoscript';
-import { createRunner } from './runner';
-import type { CallResult, RunnerHost, RunOutcome } from './runner';
-import { errorData, HEARTBEAT_MS, MEMORY_EXIT_CODE } from './worker-runner';
-import type { FromWorker, ToWorker, WorkerData } from './worker-runner';
+import { InProcessRunner } from './in-process';
+import { errorData, HEARTBEAT_MS, MEMORY_EXIT_CODE } from './worker';
+import type { FromWorker, ToWorker, WorkerData } from './worker';
+import type { CallResult, RunnerHost, RunOutcome } from '.';
 
 const { port, heartbeat, start, timeoutMs, catalog, described, memoryLimitBytes } = workerData as WorkerData;
 const post = (message: FromWorker, transfer?: ArrayBuffer[]) => port.postMessage(message, transfer);
 
 // psychoscript yields to the event loop between slices, so this runs while a program does. The
-// buffer check backs up the main thread's (see `createWorkerRunner`) on Node.js versions without
+// buffer check backs up the main thread's (see `WorkerRunner`) on Node.js versions without
 // `worker.getHeapStatistics()`; it only runs between slices, which native-heavy code makes long.
 const beat = () => {
   if (process.memoryUsage().arrayBuffers > memoryLimitBytes) process.exit(MEMORY_EXIT_CODE);
@@ -18,7 +18,8 @@ const beat = () => {
 };
 // The first beat starts the main thread's watchdog, before the program can block the thread.
 beat();
-setInterval(beat, HEARTBEAT_MS);
+// The port keeps the worker alive while the program runs; the heartbeat must not.
+setInterval(beat, HEARTBEAT_MS).unref();
 
 const waits = new Map<number, (result: CallResult) => void>();
 const metadataWaits = new Map<number, (metadata: Json | undefined) => void>();
@@ -47,7 +48,7 @@ const host: RunnerHost = {
 };
 
 const stop = new AbortController();
-const runner = createRunner({ start, timeoutMs, catalog, signal: stop.signal }, host);
+const runner = new InProcessRunner({ start, timeoutMs, catalog, signal: stop.signal }, host);
 
 const report = (run: number, running: Promise<RunOutcome>) =>
   running.then(

@@ -19,15 +19,16 @@ export function resolveSettings(options: PsychoscriptCodeModeOptions) {
   assertLimit(options.runningCheckpointTtlMs, 'runningCheckpointTtlMs', 1);
   assertLimit(options.suspendedCheckpointTtlMs, 'suspendedCheckpointTtlMs', 1);
   assertLimit(options.maxCheckpointBytes, 'maxCheckpointBytes', 1);
-  assertLimit(options.memoryLimitMb, 'memoryLimitMb', 1);
-  if (options.isolation !== undefined && options.isolation !== 'worker') {
+  const isolation = options.isolation ?? 'in-process';
+  if (isolation !== 'in-process' && isolation !== 'worker') {
     throw new RangeError(
-      `@mastra/psychoscript option "isolation" must be 'worker'; received ${String(options.isolation)}`,
+      `@mastra/psychoscript option "isolation" must be 'in-process' or 'worker'; received ${String(isolation)}`,
     );
   }
-  if (options.memoryLimitMb !== undefined && options.isolation !== 'worker') {
-    throw new RangeError(`@mastra/psychoscript option "memoryLimitMb" needs isolation: 'worker'`);
+  if (options.workerOptions !== undefined && isolation !== 'worker') {
+    throw new RangeError(`@mastra/psychoscript option "workerOptions" needs isolation: 'worker'`);
   }
+  assertLimit(options.workerOptions?.memoryLimitMb, 'workerOptions.memoryLimitMb', 1);
   return {
     id: options.id ?? DEFAULT_TOOL_ID,
     description: options.description ?? EXECUTE_TOOL_DESCRIPTION,
@@ -47,8 +48,8 @@ export function resolveSettings(options: PsychoscriptCodeModeOptions) {
     runningCheckpointTtlMs: options.runningCheckpointTtlMs ?? 60 * 60 * 1000,
     suspendedCheckpointTtlMs: options.suspendedCheckpointTtlMs ?? 7 * 24 * 60 * 60 * 1000,
     maxCheckpointBytes: options.maxCheckpointBytes ?? 16_000_000,
-    isolation: options.isolation,
-    memoryLimitMb: options.memoryLimitMb ?? 128,
+    isolation,
+    workerOptions: { memoryLimitMb: options.workerOptions?.memoryLimitMb ?? 128 },
   };
 }
 

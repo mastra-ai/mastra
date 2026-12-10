@@ -8,14 +8,13 @@ import { CheckpointError, checkpointKey, createCheckpointStore, resolveCache } f
 import type { CheckpointPhase, CheckpointStore, LoadedCheckpoint } from './checkpoint';
 import { capValue, safeStringify } from './limits';
 import { assertSupportedNode } from './node-version';
-import { createRunner } from './runner';
-import type { ProgramRunner, RunnerOptions, SuspendOutcome } from './runner';
-import { createSession } from './session';
-import type { OuterContext, PendingSuspension, Session } from './session';
+import { createProgramRunner } from './runner';
+import type { ProgramRunner, SuspendOutcome } from './runner';
+import { Session } from './session';
+import type { OuterContext, PendingSuspension } from './session';
 import { resolveSettings } from './settings';
 import type { Settings } from './settings';
 import type { CodeModeSuspendPayload, PsychoscriptCodeModeResult, PsychoscriptToolOptions } from './types';
-import { createWorkerRunner } from './worker-runner';
 
 const inputSchema = z.object({
   code: z.string().describe('The JavaScript program body. Send the code itself, not a markdown code block.'),
@@ -271,7 +270,7 @@ async function runProgram({
 
   const nestedAbort = new AbortController();
   const runStop = new AbortController();
-  const session = createSession({
+  const session = new Session({
     entries,
     settings,
     ctx,
@@ -281,18 +280,18 @@ async function runProgram({
     resumeData,
     approvalGranted,
   });
-  const runnerOptions: RunnerOptions = {
-    start: checkpoint
-      ? { bytes: checkpoint.bytes }
-      : { code: stripCodeFence(code), runId: ctx.agent?.toolCallId ?? crypto.randomUUID() },
-    timeoutMs: settings.timeoutMs,
-    catalog: entries,
-    signal: runStop.signal,
-  };
-  const runner =
-    settings.isolation === 'worker'
-      ? createWorkerRunner({ ...runnerOptions, memoryLimitMb: settings.memoryLimitMb }, session.host)
-      : createRunner(runnerOptions, session.host);
+  const runner = createProgramRunner(
+    settings,
+    {
+      start: checkpoint
+        ? { bytes: checkpoint.bytes }
+        : { code: stripCodeFence(code), runId: ctx.agent?.toolCallId ?? crypto.randomUUID() },
+      timeoutMs: settings.timeoutMs,
+      catalog: entries,
+      signal: runStop.signal,
+    },
+    session,
+  );
   try {
     return await driveProgram({ ctx, settings, store, session, runner, runStop, nestedAbort });
   } finally {

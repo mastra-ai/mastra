@@ -92,18 +92,32 @@ Approval and `suspend()` need an agent run. When you call the tool's `execute` d
   },
   {
     name: 'isolation',
-    type: "'worker'",
+    type: "'in-process' | 'worker'",
     description:
-      "Runs each program in its own worker thread. Tools still run on the main thread, with the outer call's context. Starting the worker adds roughly 50 to 100 ms to each `execute` call, not to each tool call inside a program. A program that goes over `memoryLimitMb`, or stops responding for longer than `timeoutMs` (30 seconds when `timeoutMs` is unset), fails with `MemoryLimitExceeded` or `TimeoutExceeded`, and the process keeps running. Meant for servers where one process serves several tenants, or where programs handle content you don't control. Unset by default: programs run on the main thread.",
+      "Where programs run. `'in-process'` runs them on the main thread. `'worker'` runs each program in its own worker thread, and tools still run on the main thread with the outer call's context. It adds roughly 50 to 100 ms to each `execute` call, not to each tool call inside a program. Use it on servers where one process serves several tenants, or where programs handle content you don't control. A worker program that goes over `workerOptions.memoryLimitMb`, or stops responding for longer than `timeoutMs` (30 seconds when `timeoutMs` is unset), fails with `MemoryLimitExceeded` or `TimeoutExceeded`, and the process keeps running.",
     isOptional: true,
+    defaultValue: "'in-process'",
   },
   {
-    name: 'memoryLimitMb',
-    type: 'number',
-    description:
-      "With `isolation: 'worker'`, the most memory a program can use, in megabytes. Applies to the worker's JavaScript heap, and separately to its binary data such as `Uint8Array`. Setting it without `isolation: 'worker'` throws a `RangeError`.",
+    name: 'workerOptions',
+    type: 'PsychoscriptWorkerOptions',
+    description: "Options for `isolation: 'worker'`. Setting them with any other `isolation` throws a `RangeError`.",
     isOptional: true,
-    defaultValue: '128',
+    properties: [
+      {
+        type: 'PsychoscriptWorkerOptions',
+        parameters: [
+          {
+            name: 'memoryLimitMb',
+            type: 'number',
+            description:
+              "The most memory a program can use, in megabytes. Applies to the worker's JavaScript heap, and separately to its binary data such as `Uint8Array`.",
+            isOptional: true,
+            defaultValue: '128',
+          },
+        ],
+      },
+    ],
   },
   {
     name: 'maxCalls',
@@ -317,7 +331,7 @@ Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `e
 | - | - |
 | `CheckpointError` | Thrown by `execute` when a checkpoint is malformed, or when resume data arrives for a call with no checkpoint: the checkpoint expired, or `autoResumeSuspendedTools` called the tool again under a new id. Also the result's `error.name` when the program can't be checkpointed to suspend. |
 | `PsychoscriptLimitError` | A program exceeds `maxCalls` or `maxResultBytes`. The result has `success: false` and this error, even when the program caught it. The class has `option` and `value`. |
-| `MemoryLimitExceeded` | The result's `error.name` when a program in a worker (`isolation: 'worker'`) goes over `memoryLimitMb`. |
+| `MemoryLimitExceeded` | The result's `error.name` when a program in a worker (`isolation: 'worker'`) goes over `workerOptions.memoryLimitMb`. |
 
 ## Exports
 
@@ -331,7 +345,7 @@ Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `e
 | `TRUNCATION_MARKER` | The text that ends a truncated value. |
 | `CheckpointError`, `PsychoscriptLimitError` | See [Errors](#errors). |
 
-Types: `PsychoscriptCodeModeOptions`, `PsychoscriptCodeModeProcessorOptions`, `PsychoscriptToolOptions`, `PsychoscriptCodeModeResult`, `CodeModeToolCall`, `CodeModeCallError`, `CodeModeProgressEvent`, `CodeModeCallStartEvent`, `CodeModeCallEndEvent`, `CodeModeLogEvent`, and `CodeModeSuspendPayload`.
+Types: `PsychoscriptCodeModeOptions`, `PsychoscriptCodeModeProcessorOptions`, `PsychoscriptToolOptions`, `PsychoscriptWorkerOptions`, `PsychoscriptCodeModeResult`, `CodeModeToolCall`, `CodeModeCallError`, `CodeModeProgressEvent`, `CodeModeCallStartEvent`, `CodeModeCallEndEvent`, `CodeModeLogEvent`, and `CodeModeSuspendPayload`.
 
 ## Related
 
