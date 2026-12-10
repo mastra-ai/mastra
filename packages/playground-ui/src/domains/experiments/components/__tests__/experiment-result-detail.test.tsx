@@ -77,7 +77,7 @@ describe('ExperimentResultDetail', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Accuracy' }));
 
-      expect(await screen.findByText('Score Accuracy')).toBeTruthy();
+      expect(await screen.findByText('Score accuracy')).toBeTruthy();
     });
   });
 });
