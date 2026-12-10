@@ -47,8 +47,8 @@ export const DEFAULT_MEDIA_TYPES: string[] = ['image/png', 'image/jpeg', 'image/
 /**
  * Default cap (in bytes) on inline media results. Payloads larger than this
  * fall back to text-only output instead of being fully base64-encoded into
- * the model context (and persisted in storage on rehydration). 10 MiB is
- * roughly aligned with provider per-image/per-pdf limits.
+ * the model context (and persisted in storage on rehydration). Images must
+ * also fit MAX_IMAGE_BASE64_BYTES once encoded, which this cap alone allows past.
  */
 export const DEFAULT_MAX_MEDIA_BYTES = 10 * 1024 * 1024;
 
@@ -101,6 +101,15 @@ export function contentMediaType(bytes: Uint8Array, declared: string): string | 
  * a 400, and since the tool result is stored with the thread, every later call in it fails the same way.
  */
 export const MAX_IMAGE_SIDE_PX = 8000;
+
+/**
+ * Largest image, once base64-encoded, that the Claude API accepts: 10 MB (Amazon Bedrock allows 5 MB).
+ * Read as decimal megabytes, the smaller reading, so that no image the API refuses gets through.
+ */
+export const MAX_IMAGE_BASE64_BYTES = 10_000_000;
+
+/** Largest image file that fits MAX_IMAGE_BASE64_BYTES once base64-encoded, which takes 4 bytes per 3. */
+export const MAX_IMAGE_FILE_BYTES = (MAX_IMAGE_BASE64_BYTES / 4) * 3;
 
 type ImageSize = { width: number; height: number };
 
@@ -156,16 +165,38 @@ const IMAGE_SIZE_READERS: Record<string, (bytes: Buffer) => ImageSize | undefine
   'image/jpeg': jpegSize,
 };
 
+/** Why an image can't go to the model as a media part, and how to make a copy that can. */
+export type OversizedImage = {
+  /** What is too large, e.g. `9256x2562 px, larger than the 8000 px per side ...`. */
+  note: string;
+  /** What a copy must meet, e.g. `Downscale a copy so neither side exceeds 8000 px`. */
+  fix: string;
+};
+
 /**
  * Why an image can't go to the model as a media part because of its size, or undefined when it can.
- * An image whose header can't be read is let through, as before this check existed.
+ * An image whose header can't be read is let through on its pixel size, as before this check existed.
  */
-export function oversizedImageNote(bytes: Uint8Array, mediaType: string): string | undefined {
+export function oversizedImage(bytes: Uint8Array, mediaType: string): OversizedImage | undefined {
   // Read the layout the bytes have: a screenshot's declared type is not checked against its content.
-  const readSize = IMAGE_SIZE_READERS[contentMediaType(bytes, mediaType) ?? ''];
+  const detected = contentMediaType(bytes, mediaType);
+  const readSize = IMAGE_SIZE_READERS[detected ?? ''];
   const size = readSize?.(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
-  if (!size || Math.max(size.width, size.height) <= MAX_IMAGE_SIDE_PX) return undefined;
-  return `${size.width}x${size.height} px, larger than the ${MAX_IMAGE_SIDE_PX} px per side that providers such as Anthropic accept, so it was not sent as media`;
+  if (size && Math.max(size.width, size.height) > MAX_IMAGE_SIDE_PX) {
+    return {
+      note: `${size.width}x${size.height} px, larger than the ${MAX_IMAGE_SIDE_PX} px per side that providers such as Anthropic accept, so it was not sent as media`,
+      fix: `Downscale a copy so neither side exceeds ${MAX_IMAGE_SIDE_PX} px`,
+    };
+  }
+  if (!(detected ?? mediaType).toLowerCase().startsWith('image/')) return undefined;
+  const base64Bytes = Math.ceil(bytes.byteLength / 3) * 4;
+  if (base64Bytes > MAX_IMAGE_BASE64_BYTES) {
+    return {
+      note: `${base64Bytes} bytes once base64-encoded, more than the ${MAX_IMAGE_BASE64_BYTES} per image that providers such as Anthropic accept, so it was not sent as media`,
+      fix: `Downscale or recompress a copy so the file is at most ${MAX_IMAGE_FILE_BYTES} bytes`,
+    };
+  }
+  return undefined;
 }
 
 /** Whether a whole file is UTF-8 text: no NUL bytes and no invalid sequences. */

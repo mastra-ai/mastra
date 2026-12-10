@@ -13,7 +13,7 @@ import { WORKSPACE_TOOLS } from '../../constants';
 import type { SandboxComputer, WorkspaceSandbox } from '../../sandbox';
 import { Workspace } from '../../workspace';
 import { computerScreenshotTool } from '../computer-screenshot';
-import { isMediaToolResult, mediaToModelOutput } from '../media';
+import { MAX_IMAGE_FILE_BYTES, isMediaToolResult, mediaToModelOutput } from '../media';
 import { pngHeader } from '../test-utils/image-headers';
 import { createWorkspaceTools } from '../tools';
 import type { WorkspaceToolsConfig } from '../types';
@@ -198,6 +198,21 @@ describe('computer_screenshot tool', () => {
     const result = await emitted[WORKSPACE_TOOLS.COMPUTER.SCREENSHOT].execute({}, { workspace });
 
     expect(result).toMatch(/ — screenshot 10240x2880 px, .*, so it was not sent as media\.$/);
+  });
+
+  // Anthropic rejects an image over 10 MB once base64-encoded. A 5K display's PNG screenshot can be that large.
+  it('falls back to text when the screenshot is over 10 MB once base64-encoded', async () => {
+    const header = pngHeader(5120, 2880);
+    const computer = createMockComputer({
+      screenshot: vi.fn(async () => ({
+        data: new Uint8Array(Buffer.concat([header, Buffer.alloc(MAX_IMAGE_FILE_BYTES + 1 - header.length)])),
+        mediaType: 'image/png' as const,
+      })),
+    });
+    const { workspace, emitted } = await setup(computer);
+    const result = await emitted[WORKSPACE_TOOLS.COMPUTER.SCREENSHOT].execute({}, { workspace });
+
+    expect(result).toMatch(/ — screenshot 10000004 bytes once base64-encoded, .*, so it was not sent as media\.$/);
   });
 
   it('throws when the sandbox lacks the computer capability', async () => {

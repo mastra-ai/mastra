@@ -767,7 +767,7 @@ The `read_file` tool accepts `mediaTypes` and `maxMediaBytes` options to control
     name: 'maxMediaBytes',
     type: 'number',
     description:
-      'Maximum file size (in bytes) to inline as a media part. Files larger than this fall back to metadata-only output rather than being fully base64-encoded into context and persisted in storage on rehydration.',
+      'Maximum file size (in bytes) to inline as a media part. Files larger than this fall back to metadata-only output rather than being fully base64-encoded into context and persisted in storage on rehydration. Images also fall back above 7,500,000 bytes, which is 10 MB once base64-encoded and the most Anthropic accepts per image, whatever this is set to.',
     isOptional: true,
     defaultValue: '10 * 1024 * 1024 (10 MiB)',
   },

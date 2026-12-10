@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { WORKSPACE_TOOLS } from '../../constants';
 import { LocalFilesystem } from '../../filesystem';
 import { Workspace } from '../../workspace';
-import { MEDIA_SNIFF_BYTES } from '../media';
+import { MAX_IMAGE_BASE64_BYTES, MAX_IMAGE_FILE_BYTES, MEDIA_SNIFF_BYTES } from '../media';
 import { jpegHeader, pngHeader } from '../test-utils/image-headers';
 import { createWorkspaceTools } from '../tools';
 
@@ -210,6 +210,29 @@ describe('workspace_read_file', () => {
       /^panorama\.jpg \(\d+ bytes, image\/jpeg\) — 9256x2562 px, larger than the 8000 px per side .*, so it was not sent as media\. Downscale a copy/,
     );
     expect(square).toMatchObject({ __workspaceMedia: true, mediaType: 'image/jpeg' });
+  });
+
+  // Anthropic rejects an image over 10 MB once base64-encoded, and the stored result then fails every later
+  // call in the thread. A retina screenshot saved as PNG gets there under the 10 MiB maxMediaBytes default.
+  it('returns metadata and a smaller-copy hint for an image over 10 MB once base64-encoded, and sends one at the limit', async () => {
+    const screenshot = (bytes: number) => {
+      const header = pngHeader(3024, 7000);
+      return Buffer.concat([header, Buffer.alloc(bytes - header.length)]);
+    };
+    await fs.writeFile(path.join(tempDir, 'page.png'), screenshot(MAX_IMAGE_FILE_BYTES + 1));
+    await fs.writeFile(path.join(tempDir, 'fits.png'), screenshot(MAX_IMAGE_FILE_BYTES));
+    const workspace = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) });
+    const tools = await createWorkspaceTools(workspace);
+    const readFile = tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE];
+
+    const page = await readFile.execute({ path: 'page.png' }, { workspace });
+    const fits = (await readFile.execute({ path: 'fits.png' }, { workspace })) as any;
+
+    expect(page).toBe(
+      'page.png (7500001 bytes, image/png) — 10000004 bytes once base64-encoded, more than the 10000000 per image that providers such as Anthropic accept, so it was not sent as media. Downscale or recompress a copy so the file is at most 7500000 bytes, then read the copy.',
+    );
+    expect(fits).toMatchObject({ __workspaceMedia: true, mediaType: 'image/png' });
+    expect(fits.data).toHaveLength(MAX_IMAGE_BASE64_BYTES);
   });
 
   it('should return a media tool result for PDFs with no explicit encoding', async () => {

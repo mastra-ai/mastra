@@ -7,11 +7,10 @@ import type { MediaToolResult } from './media';
 import {
   DEFAULT_MAX_MEDIA_BYTES,
   DEFAULT_MEDIA_TYPES,
-  MAX_IMAGE_SIDE_PX,
   contentMediaType,
   isUtf8Text,
   mediaToModelOutput,
-  oversizedImageNote,
+  oversizedImage,
 } from './media';
 import { applyTokenLimit } from './output-helpers';
 import { startWorkspaceSpan } from './tracing';
@@ -202,10 +201,10 @@ export const readFileTool = createTool({
           const bytes = Buffer.from(base64, 'base64');
           const mediaType = contentMediaType(bytes, stat.mimeType!);
           if (mediaType && shouldReturnAsMedia(mediaType)) {
-            const oversized = oversizedImageNote(bytes, mediaType);
+            const oversized = oversizedImage(bytes, mediaType);
             if (oversized) {
               span.end({ success: true }, { bytesTransferred: 0 });
-              return `${stat.path} (${stat.size} bytes, ${mediaType}) — ${oversized}. Downscale a copy so neither side exceeds ${MAX_IMAGE_SIDE_PX} px, then read the copy.`;
+              return `${stat.path} (${stat.size} bytes, ${mediaType}) — ${oversized.note}. ${oversized.fix}, then read the copy.`;
             }
             const header = `${stat.path} (${stat.size} bytes, ${mediaType})`;
             span.end({ success: true }, { bytesTransferred: stat.size });

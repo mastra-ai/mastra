@@ -22,7 +22,7 @@ import {
   contentMediaType,
   isUtf8Text,
   mediaToModelOutput,
-  oversizedImageNote,
+  oversizedImage,
 } from '../tools/media';
 import { startSkillSpan } from '../tools/tracing';
 import type { Skill, SkillsContext, WorkspaceSkills } from './types';
@@ -286,9 +286,9 @@ function createSkillReadTool(skills: WorkspaceSkills) {
             if (bytes.length > DEFAULT_MAX_MEDIA_BYTES) {
               return `Binary file: ${fullPath} (${bytes.length} bytes)`;
             }
-            const oversized = oversizedImageNote(bytes, mediaType);
+            const oversized = oversizedImage(bytes, mediaType);
             if (oversized) {
-              return `Binary file: ${fullPath} (${bytes.length} bytes) — ${oversized}.`;
+              return `Binary file: ${fullPath} (${bytes.length} bytes) — ${oversized.note}.`;
             }
             return {
               __workspaceMedia: true,
