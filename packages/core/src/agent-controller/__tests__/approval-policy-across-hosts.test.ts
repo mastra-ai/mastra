@@ -640,6 +640,59 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('keeps a later change unsaved when an older save completes after a newer one cleared the setting', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const first = onA.thread.requireId();
+      await onA.state.set({ yolo: true });
+      const second = (await onA.thread.create()).id;
+
+      const memory = (await env.storage.getStore('memory'))!;
+      const write = memory.saveThread.bind(memory);
+      let entered!: () => void;
+      const writing = new Promise<void>(resolve => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      let blocked = false;
+      let secondWrites = 0;
+      // A's save to its first thread waits; on its second thread one save lands, then the next fails.
+      const slow = vi.spyOn(memory, 'saveThread').mockImplementation(async input => {
+        if (input.thread.id === first && !blocked) {
+          blocked = true;
+          entered();
+          await released;
+        }
+        if (input.thread.id === second && secondWrites++ === 1) throw new Error('storage down');
+        return write(input);
+      });
+      try {
+        const older = onA.thread.saveSessionPreferences({ threadId: first, changedKeys: ['yolo'] });
+        await writing;
+        await onA.thread.saveSessionPreferences({ threadId: second, changedKeys: ['yolo'] });
+        await onA.state.set({ yolo: false }).catch(() => undefined);
+        release();
+        await older;
+      } finally {
+        slow.mockRestore();
+      }
+      expect(onA.state.get().yolo).toBe(false);
+
+      // The failed off change is still unsaved, so the next thread saves it as newest.
+      const created = await onA.thread.create();
+      const yoloSavedAt = async (id: string) => {
+        const metadata = (await memory.getThreadById({ threadId: id }))?.metadata ?? {};
+        const key = Object.keys(metadata).find(name => name.startsWith('sessionPreferences_'))!;
+        return (metadata[key] as { savedAts: Record<string, number> }).savedAts.yolo!;
+      };
+      expect(await yoloSavedAt(created.id)).toBeGreaterThan(
+        Math.max(await yoloSavedAt(first), await yoloSavedAt(second)),
+      );
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('adopts a later Auto-approve off from another host after its own on failed to save', async () => {
     const env = setup(engine);
     try {
@@ -742,6 +795,45 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       await onB.permissions.setForTool({ toolName: 'lookup', policy: 'ask' });
 
       expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('asks once another host stops allowing the tool, even when a local save protects a preference mid-refresh', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      await onA.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      await onB.state.set({ smartEditing: false });
+      await onB.permissions.setForTool({ toolName: 'lookup', policy: 'ask' });
+
+      // A local save of Smart editing starts after A's refresh picked B's values, before they apply.
+      const state = onA.state as unknown as {
+        adoptSaved: (updates: () => Promise<object>, ...rest: unknown[]) => Promise<boolean>;
+      };
+      const adopt = state.adoptSaved.bind(state);
+      const spy = vi.spyOn(state, 'adoptSaved').mockImplementationOnce((updates, ...rest) =>
+        adopt(
+          async () => {
+            const picked = await updates();
+            onA.thread.markPreferencesUnsaved(['smartEditing']);
+            return picked;
+          },
+          ...rest,
+        ),
+      );
+      try {
+        await onA.thread.refreshSessionPreferences();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(onA.permissions.getRules().tools.lookup).toBe('ask');
+      expect(onA.resolveToolApproval('lookup', threadId)).toBe('ask');
     } finally {
       await env.stop();
     }

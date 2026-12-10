@@ -739,11 +739,12 @@ export class SessionThread {
   /**
    * Preference keys changed on this host that no save has stored yet: a change made before the
    * session had a thread, one whose save is still writing, or one whose save failed. The next save
-   * gives them a new time, and a refresh leaves them alone until a save of them succeeds, so a
-   * value saved elsewhere never replaces this host's unsaved change. Each key's count goes up on
-   * every change, so a save only clears the changes it carried.
+   * gives them a new time, and a refresh leaves them alone while their save is writing, so a value
+   * saved elsewhere never replaces this host's unsaved change mid-write. Each change gets a new
+   * generation that is never reused, so a save only clears the changes it carried.
    */
   #unsavedPreferences = new Map<string, number>();
+  #preferenceGeneration = 0;
   /**
    * The time a failed save gave each unsaved change. A refresh keeps the unsaved value only against
    * stored values saved at or before it, so a change another host saves later still wins. Cleared
@@ -840,7 +841,7 @@ export class SessionThread {
   /** Record session preferences changed on this host that were not saved. */
   markPreferencesUnsaved(keys: readonly string[]): void {
     for (const key of keys) {
-      this.#unsavedPreferences.set(key, (this.#unsavedPreferences.get(key) ?? 0) + 1);
+      this.#unsavedPreferences.set(key, ++this.#preferenceGeneration);
       this.#failedPreferenceAt.delete(key);
     }
   }
@@ -1069,24 +1070,29 @@ export class SessionThread {
       return updates;
     };
     try {
-      await (this.#owner.state as SessionState).adoptSaved(
-        newer,
-        () => {
-          if (!result.found) return;
-          const current = this.#owner.state.get() as Record<string, unknown>;
-          // A failed change replaced by a later one saved elsewhere is no longer this host's to save.
-          for (const key of adopted) {
-            this.#unsavedPreferences.delete(key);
-            this.#failedPreferenceAt.delete(key);
-          }
-          // Learn a stored time only once its value is live, so a skipped value can still be adopted later.
-          for (const [key, time] of Object.entries(result.keySavedAt)) {
-            if (!adopted.includes(key) && current[key] !== result.values[key]) continue;
-            this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
-          }
-        },
-        () => !adopted.some(keep),
-      );
+      // A direct save can protect a preference while the update validates, cancelling it. Retry, so
+      // the other values in it, such as a saved deny rule, still apply to this turn.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const applied = await (this.#owner.state as SessionState).adoptSaved(
+          newer,
+          () => {
+            if (!result.found) return;
+            const current = this.#owner.state.get() as Record<string, unknown>;
+            // A failed change replaced by a later one saved elsewhere is no longer this host's to save.
+            for (const key of adopted) {
+              this.#unsavedPreferences.delete(key);
+              this.#failedPreferenceAt.delete(key);
+            }
+            // Learn a stored time only once its value is live, so a skipped value can still be adopted later.
+            for (const [key, time] of Object.entries(result.keySavedAt)) {
+              if (!adopted.includes(key) && current[key] !== result.values[key]) continue;
+              this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
+            }
+          },
+          () => !adopted.some(keep),
+        );
+        if (applied || !adopted.some(keep)) break;
+      }
     } catch {
       // Saved preference no longer valid for the current state schema.
     }
