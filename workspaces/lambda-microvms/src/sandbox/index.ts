@@ -1362,18 +1362,21 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   async unmount(mountPath: string): Promise<void> {
     validateMountPath(mountPath);
     // Not a volume: one detached here stays recorded as mounted, and writes would land on the VM's own disk.
-    // refreshVolumes() removes a volume once `volumes` no longer lists it. A workspace mount's own path is always
-    // allowed (giving up on a lost one): no volume is ever applied over one.
-    const volume = this.mounts.entries.has(mountPath)
-      ? undefined
-      : [...(this.#volumes?.paths ?? []), ...((await this.#volumes?.currentPaths()) ?? [])].find(p =>
-          overlaps(p, mountPath),
-        );
-    if (volume) {
-      throw new Error(`Invalid unmount path: ${mountPath} overlaps the volume at ${volume}. Use refreshVolumes().`);
-    }
+    // refreshVolumes() removes a volume once `volumes` no longer lists it. A volume only listed, not yet applied, may
+    // name a workspace mount's own path: that mount can still be given up, as nothing else is mounted there.
+    const refuse = (volume: string | undefined) => {
+      if (volume) {
+        throw new Error(`Invalid unmount path: ${mountPath} overlaps the volume at ${volume}. Use refreshVolumes().`);
+      }
+    };
+    const applied = () => this.#volumes?.paths.find(p => overlaps(p, mountPath));
+    refuse(applied());
+    if (!this.mounts.entries.has(mountPath))
+      refuse((await this.#volumes?.currentPaths())?.find(p => overlaps(p, mountPath)));
     // Past the lost-mount check: unmounting one is how a caller gives up on it. The guard stays until it is unmounted.
     const endpoint = await this.#mountOp.run(true, () => this.endpoint());
+    // Again with the VM in hand: an apply may have finished meanwhile.
+    refuse(applied());
     await this.unmountOn(this.mountContext(endpoint), mountPath);
     this.mounts.delete(mountPath);
     this.#lost.delete(mountPath);

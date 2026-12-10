@@ -69,6 +69,14 @@ const grepTool = async (filesystem: LambdaMicrovmFilesystem | LocalFilesystem, a
   const tools = await createWorkspaceTools(workspace);
   return tools[WORKSPACE_TOOLS.FILESYSTEM.GREP]!.execute!(args as never, { workspace } as never);
 };
+const s3Fs = () =>
+  ({
+    id: 'fs-1',
+    name: 'TestFS',
+    provider: 's3',
+    status: 'ready',
+    getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+  }) as never;
 const count = (name: string, from = 0) => aws.calls.slice(from).filter(c => c === name).length;
 const until = async (ok: () => boolean, ms = 5_000) => {
   for (const end = Date.now() + ms; !ok();) {
@@ -1538,6 +1546,17 @@ describe('LambdaMicrovmSandbox configuration', () => {
     list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
     await sandbox.unmount('/data');
     expect(sandbox.mounts.entries.has('/data')).toBe(false);
+    await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
+  });
+
+  it('refuses to unmount an applied volume, even where a workspace mount entry was added at its path', async () => {
+    let list: { fileSystemId: string; mountPath: string }[] = [];
+    const sandbox = make({ volumes: async () => list });
+    await sandbox._start();
+    list = [{ fileSystemId: 'fs-0abc', mountPath: '/data' }];
+    // The apply checks the list and records its paths, whatever the mount commands then do on this host.
+    await sandbox.refreshVolumes().catch(() => {});
+    sandbox.mounts.add({ '/data': s3Fs() });
     await expect(sandbox.unmount('/data')).rejects.toThrow('overlaps the volume at /data');
   });
 
