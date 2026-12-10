@@ -79,6 +79,26 @@ describe('Memory', () => {
       expect(om?.config.observation).toMatchObject({ maxRetries: 1, failurePolicy: 'continue' });
       expect(om?.config.reflection).toMatchObject({ maxRetries: 0, failurePolicy: 'continue' });
     });
+
+    it('passes observer and reflector input processors to the observational-memory engine', async () => {
+      const observerProcessors = [{ id: 'observer-cache' }];
+      const reflectorProcessors = [{ id: 'reflector-cache' }];
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            model: 'test-model',
+            observation: { inputProcessors: observerProcessors },
+            reflection: { inputProcessors: reflectorProcessors },
+          },
+        },
+      });
+
+      const om = (await memory.omEngine) as any;
+
+      expect(om.observationConfig.inputProcessors).toBe(observerProcessors);
+      expect(om.reflectionConfig.inputProcessors).toBe(reflectorProcessors);
+    });
   });
 
   describe('settled', () => {
@@ -3304,7 +3324,14 @@ describe('Memory', () => {
       const memory = memoryWithOMAndWMState();
       const rc = new RequestContext();
       const processors = await memory.getInputProcessors([], rc);
-      expect(processors.find(p => p.id === 'observational-memory')).toBeDefined();
+      const processor = processors.find(p => p.id === 'observational-memory');
+      expect(processor).toEqual(
+        expect.objectContaining({
+          getHistory: expect.any(Function),
+          getRecord: expect.any(Function),
+          waitForBuffering: expect.any(Function),
+        }),
+      );
     });
 
     it('attaches observational-memory output processor when requestContext has no MastraMemory', async () => {
@@ -3522,6 +3549,7 @@ describe('Memory', () => {
             observation: {
               observeAttachments: 'auto',
               bufferOnIdle: true,
+              observeReasoning: false,
             },
           },
         },
@@ -3531,6 +3559,7 @@ describe('Memory', () => {
 
       expect(engine?.getObservationConfig().observeAttachments).toBe('auto');
       expect(engine?.getObservationConfig().bufferOnIdle).toBe(true);
+      expect(engine?.getObservationConfig().observeReasoning).toBe(false);
     });
 
     it('passes continuationHints to the ObservationalMemory engine on both pipelines', async () => {

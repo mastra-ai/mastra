@@ -22,6 +22,13 @@ function canReset(sandbox: object): sandbox is Resettable {
   return typeof (sandbox as Partial<Resettable>)._reset === 'function';
 }
 
+/** Replaces the workspace sandbox's environment through its `_reset()`. */
+export async function resetWorkspaceSandbox(context: ToolExecutionContext): Promise<void> {
+  const { sandbox } = requireSandbox(context);
+  if (!canReset(sandbox)) throw new Error("This sandbox can't be recreated.");
+  await sandbox._reset();
+}
+
 /**
  * A tool the agent calls to replace a sandbox that stopped working. The run
  * keeps its sandbox instance; the next command starts a fresh environment
@@ -45,9 +52,7 @@ export function createRecreateSandboxTool(options: RecreateSandboxToolOptions = 
       if (options.reset) {
         await options.reset({ reason, context });
       } else {
-        const { sandbox } = requireSandbox(context);
-        if (!canReset(sandbox)) throw new Error("This sandbox can't be recreated.");
-        await sandbox._reset();
+        await resetWorkspaceSandbox(context);
       }
       return { recreated: true, next: 'Your next command starts a fresh sandbox.' };
     },

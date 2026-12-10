@@ -1,14 +1,25 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { UniqueViolationError } from '@mastra/core/storage';
+import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { PgFactoryStorage, PostgresStore } from '@mastra/pg';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createFactorySecretEncryption } from '../../../secret-encryption.js';
 import type { FactorySecretEncryption } from '../../../secret-encryption.js';
-import { IntegrationStorage } from './base.js';
+import {
+  INTEGRATION_CONNECTIONS_SCHEMA,
+  INTEGRATION_SETTINGS_SCHEMA,
+  INTEGRATION_SUBSCRIPTIONS_SCHEMA,
+  IntegrationStorage,
+} from './base.js';
 import type { IntegrationStorageHandle } from './base.js';
+
+const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
 
 interface TestConnection {
   accessToken: string;
@@ -146,6 +157,123 @@ describe('IntegrationStorage', () => {
       await store.settings.save('org-1', 'user-1', { projectIds: ['p1'] });
       expect(await domain.forIntegration('linear').settings.get('org-1', 'user-1')).toBeNull();
     });
+  });
+});
+
+describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStorage subscriptions on %s', backend => {
+  /**
+   * An empty database that several storage instances (replicas, restarts) open in turn. When the
+   * test ends, every instance is closed before the database is dropped.
+   */
+  async function emptyDatabase(): Promise<() => FactoryStorage> {
+    const opened: FactoryStorage[] = [];
+    let create: () => FactoryStorage;
+    let drop: () => Promise<void>;
+    if (backend === 'postgres') {
+      const admin = new PostgresStore({ id: 'integrations-admin', connectionString: postgresUrl!, disableInit: true });
+      const schema = `integrations_test_${randomUUID().replaceAll('-', '')}`;
+      await admin.pool.query(`CREATE SCHEMA "${schema}"`);
+      const url = new URL(postgresUrl!);
+      url.searchParams.set('options', `-c search_path=${schema}`);
+      create = () => new PgFactoryStorage({ id: 'integrations-test', connectionString: url.toString() });
+      drop = async () => {
+        await admin.pool.query(`DROP SCHEMA "${schema}" CASCADE`);
+        await admin.close();
+      };
+    } else {
+      const dir = mkdtempSync(join(tmpdir(), 'factory-integrations-'));
+      create = () => new LibSQLFactoryStorage({ id: 'integrations-test', url: `file:${join(dir, 'factory.db')}` });
+      // The temp directory is left to the OS, as in the encryption test below: on Windows libSQL
+      // keeps the database file locked until the process exits, so removing it here throws EPERM.
+      drop = async () => {};
+    }
+    onTestFinished(async () => {
+      await Promise.all(opened.map(storage => storage.close()));
+      await drop();
+    });
+    return () => {
+      const storage = create();
+      opened.push(storage);
+      return storage;
+    };
+  }
+
+  const target = 'change-request:17:99:42';
+
+  /**
+   * A database written by a release before the unique index, with a way to insert subscription
+   * rows the index would reject. Postgres can fail two replicas that both create a missing table,
+   * so the old release creates every table, as it does in production.
+   */
+  async function legacyDatabase() {
+    const open = await emptyDatabase();
+    const legacy = open();
+    await legacy.init();
+    await legacy.ensureCollections([
+      INTEGRATION_CONNECTIONS_SCHEMA,
+      { ...INTEGRATION_SUBSCRIPTIONS_SCHEMA, uniqueIndexes: [] },
+      INTEGRATION_SETTINGS_SCHEMA,
+    ]);
+
+    /**
+     * Insert one open GitHub subscription row on `target` and return its id. The thread is the
+     * session, as for Factory sessions, so a null session also leaves the thread null like
+     * provenance rows.
+     */
+    const insert = async (session: string | null) =>
+      (
+        await legacy.ops.insertOne<{ id: string }>('integration_subscriptions', {
+          integration_id: 'github',
+          org_id: 'org-1',
+          target_key: target,
+          session_id: session,
+          resource_id: 'resource-1',
+          thread_id: session,
+          status: 'open',
+          data: {},
+          created_at: new Date(),
+          updated_at: new Date(),
+        })
+      ).id;
+    return { open, insert };
+  }
+
+  it('adds the index to a database from before it and then allows one row per session', async () => {
+    const { open, insert } = await legacyDatabase();
+    const existing = [await insert('session-1'), await insert(null), await insert(null)];
+
+    const storage = open();
+    const github = storage.registerDomain(new IntegrationStorage()).forIntegration('github');
+    await storage.init();
+
+    expect(storage.isDomainReady('integrations')).toBe(true);
+    await expect(
+      github.subscriptions.create({ orgId: 'org-1', targetKey: target, sessionId: 'session-1', threadId: 'session-1' }),
+    ).rejects.toBeInstanceOf(UniqueViolationError);
+    // Rows without a session, such as provenance rows, share a target and stay allowed.
+    await github.subscriptions.create({ orgId: 'org-1', targetKey: target });
+    expect((await github.subscriptions.listByTarget(target)).map(row => row.id)).toEqual(
+      expect.arrayContaining(existing),
+    );
+    expect(await github.subscriptions.listByTarget(target)).toHaveLength(4);
+  });
+
+  // A unique index covers rows written before it, so duplicates from an older release make the
+  // DDL fail. They are left in place, and a failed init would take every integration down.
+  it('starts without the index, leaving the rows alone, when older rows hold duplicates', async () => {
+    const { open, insert } = await legacyDatabase();
+    const duplicates = [await insert('session-1'), await insert('session-1')];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+
+    const storage = open();
+    const github = storage.registerDomain(new IntegrationStorage()).forIntegration('github');
+    await storage.init();
+
+    expect(storage.isDomainReady('integrations')).toBe(true);
+    expect((await github.subscriptions.listByTarget(target)).map(row => row.id).sort()).toEqual([...duplicates].sort());
+    // The log line is the only sign an operator gets that the index is missing.
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not create the unique index'));
   });
 });
 

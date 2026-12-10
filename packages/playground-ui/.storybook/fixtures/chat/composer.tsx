@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { reviewCommands } from './commands';
 import type { ChatFile, Phase } from './data';
+import { ComposerAttachmentList } from '@/domains/chat/attachments/composer-attachment-list';
 import { UserFilePartRenderer } from '@/domains/chat/messages/renderers/user-file-part-renderer';
 import { Button } from '@/ds/components/Button';
 import {
   Composer,
   ComposerActions,
-  ComposerAttachments,
   ComposerBox,
   ComposerInput,
   ComposerRing,
@@ -150,7 +150,7 @@ export function ConversationComposer({ phase, busy, onSend, onStop }: Conversati
         <ComposerBox sendingPulseKey={sentCount}>
           <ComposerSuggestions {...commands.suggestionsProps} />
           {files.length > 0 && (
-            <ComposerAttachments aria-label="Draft attachments" className="flex flex-wrap gap-2 px-3 pt-3">
+            <ComposerAttachmentList>
               {files.map(file => (
                 <div key={file.id} className="flex min-w-0 items-center gap-1">
                   {file.part ? (
@@ -177,7 +177,7 @@ export function ConversationComposer({ phase, busy, onSend, onStop }: Conversati
                   </Button>
                 </div>
               ))}
-            </ComposerAttachments>
+            </ComposerAttachmentList>
           )}
           <ComposerInput
             {...commands.inputProps}

@@ -58,7 +58,7 @@ export function BrowserViewPanel() {
   return (
     <div
       className={cn(
-        'fixed inset-0 z-50 flex items-center justify-center p-5',
+        'fixed inset-0 z-50 flex items-center justify-center p-4',
         'bg-black/60 backdrop-blur-sm transition-opacity duration-200',
         isModal ? 'opacity-100' : 'pointer-events-none opacity-0',
       )}
@@ -81,13 +81,9 @@ export function BrowserViewPanel() {
         onClick={e => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
-          <IconGlobe className="size-icon-md shrink-0 text-muted-foreground" />
+          <IconGlobe tone="muted" className="size-icon-md shrink-0" />
           <div className={cn(raisedSurfaceStyle, 'min-w-0 flex-1 rounded-md px-3 py-1.5')}>
-            <Txt
-              as="span"
-              tone={currentUrl ? 'ink' : 'muted'}
-              className={cn('block truncate', !currentUrl && 'italic')}
-            >
+            <Txt as="span" tone={currentUrl ? 'ink' : 'muted'} truncate className="block">
               {currentUrl || 'No URL'}
             </Txt>
           </div>

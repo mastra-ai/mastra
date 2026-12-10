@@ -154,6 +154,21 @@ describe('Knowledge template pages belong to config', () => {
     expect((await read('org:acme#policies/refund')).id).toBe(refund.id);
   });
 
+  it('creates under a template page by a path in name, as with an explicit parent', async () => {
+    const { call, read } = setup();
+    const byPath = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'policies/refund/Exceptions' });
+    expect(byPath.page.ref).toBe('org:acme#policies/refund/Exceptions');
+    const byParent = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      parent: 'org:acme#policies',
+      name: 'Travel',
+      key: 'travel',
+    });
+    expect(byParent.page.ref).toBe('org:acme#policies/travel');
+    expect((await read('org:acme#policies/refund')).name).toBe('Refund policy');
+  });
+
   it('keeps a template page editable: body, name, description and notes', async () => {
     const { call, read } = setup();
     await call('knowledge_page', {

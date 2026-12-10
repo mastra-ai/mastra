@@ -277,6 +277,7 @@ async function runMemory(params: RunParams, run: RunIdentity): Promise<MastraMem
       run.requestContextEntries,
       params.requestContext,
       getLiveRunRequestContext(entry, run.runId, params.requestContext),
+      run.state?.scopeGrant,
     ),
   });
 }

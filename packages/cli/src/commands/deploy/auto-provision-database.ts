@@ -17,6 +17,7 @@
  */
 
 import * as p from '@clack/prompts';
+import { isInteractive } from '../../utils/interactive.js';
 import { defaultDatabaseName } from '../db/db.js';
 import type { DatabaseKind, ProjectDatabase } from '../db/platform-api.js';
 import { attachDatabase, DB_ENV_VAR_NAMES, fetchDatabaseCatalog, pollDatabaseUntilReady } from '../db/platform-api.js';
@@ -49,10 +50,6 @@ export interface AutoProvisionResult {
   newlyManagedEnvVarNames: string[];
   /** Databases we attached in this run (for later summaries). */
   provisioned: ProjectDatabase[];
-}
-
-function isInteractive(): boolean {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !process.env.CI;
 }
 
 function collectAutofixes(issues: PreflightIssue[]): Map<DatabaseKind, PreflightAutofix[]> {

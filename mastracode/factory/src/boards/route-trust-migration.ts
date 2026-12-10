@@ -75,10 +75,54 @@ export function withPullRequestTrustConditions(route: {
     );
   }
 
+  return narrowed(route.when, added);
+}
+
+/**
+ * Key the close migration is recorded under on a project's route lock row, so it runs once.
+ */
+export const PULL_REQUEST_CLOSE_MIGRATION = 'pull-request-close-working';
+
+/**
+ * The close handler once skipped an outsider's linked pull request nobody picked as the card's
+ * working one: closing it settled nothing about the issue's card. A close of such a pull request
+ * now moves the card only where a rule says, so this writes that skip into each rule on
+ * `pull_request.closed`: it matches the pull request's own card, or the pull request the card
+ * works on. Left out when the rule already tests `pullRequest.working`, or only matches a pull
+ * request's own card. Returns the new conditions, or undefined when the rule needs none.
+ */
+export function withWorkingPullRequestOnClose(route: {
+  on: readonly RouteEvent[];
+  when: RuleGroup | null;
+}): RuleGroup | undefined {
+  if (!route.on.includes('pull_request.closed') || testsField(route.when, 'pullRequest.working')) return undefined;
+  const ownCard = { field: 'source.kind', operator: 'equals', value: 'pull_request' } as const;
+  if (
+    route.when?.operator === 'AND' &&
+    route.when.conditions.some(
+      condition =>
+        !('conditions' in condition) &&
+        condition.field === ownCard.field &&
+        condition.operator === ownCard.operator &&
+        condition.value === ownCard.value,
+    )
+  ) {
+    return undefined;
+  }
+  return narrowed(route.when, [
+    onlyFor(
+      route.on,
+      ['pull_request.closed'],
+      [ownCard, { field: 'pullRequest.working', operator: 'equals', value: true }],
+    ),
+  ]);
+}
+
+function narrowed(when: RuleGroup | null, added: Array<RuleCondition | RuleGroup>): RuleGroup | undefined {
   if (added.length === 0) return undefined;
-  if (!route.when) return { operator: 'AND', conditions: added };
-  if (route.when.operator === 'AND') return { operator: 'AND', conditions: [...route.when.conditions, ...added] };
-  return { operator: 'AND', conditions: [route.when, ...added] };
+  if (!when) return { operator: 'AND', conditions: added };
+  if (when.operator === 'AND') return { operator: 'AND', conditions: [...when.conditions, ...added] };
+  return { operator: 'AND', conditions: [when, ...added] };
 }
 
 /**

@@ -78,6 +78,7 @@ type MemoryConfig = {
         threadTitle: boolean;
         instruction: string;
         observeAttachments: unknown;
+        observeReasoning?: boolean;
       };
       reflection: {
         bufferActivation: unknown;
@@ -226,7 +227,6 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).toHaveBeenLastCalledWith('google/gemini-3.8-flash', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
 
     // Memory routes its auto pick through Mastra Code's credential-aware resolver.
@@ -234,7 +234,6 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).toHaveBeenLastCalledWith('openai/gpt-5.4-mini', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
   });
 
@@ -346,6 +345,22 @@ describe('getDynamicMemory', () => {
       observerModelSelection: 'openai/session-observer',
       reflectorModelSelection: 'openai/session-reflector',
     });
+  });
+
+  it('leaves assistant reasoning out of the Observer input', async () => {
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('thread');
+
+    const { getDynamicMemory } = await import('./memory.js');
+    const memory = getDynamicMemory(
+      { storage: true } as never,
+      undefined as never,
+    )({
+      requestContext: createRequestContext({}) as never,
+    }) as unknown as { config: MemoryConfig };
+
+    expect(memory.config.options.observationalMemory.observation.observeReasoning).toBe(false);
   });
 
   it('applies the Factory row thresholds and observe-attachments over session state', async () => {
@@ -676,12 +691,10 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).toHaveBeenNthCalledWith(1, 'openai/gpt-5.4-mini', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
     expect(resolveModelMock).toHaveBeenNthCalledWith(2, 'anthropic/claude-sonnet-4-5', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
   });
 });

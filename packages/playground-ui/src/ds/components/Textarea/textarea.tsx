@@ -5,6 +5,7 @@ import * as React from 'react';
 import {
   deprecatedErrorAria,
   fieldErrorRim,
+  inlineFieldStyle,
   inputSurfaceAndFocusStyle,
   resolveFieldVariant,
   sharedFormElementDisabledStyle,
@@ -29,15 +30,36 @@ const textareaVariants = cva(
       variant: {
         default: cn(inputSurfaceAndFocusStyle, 'rounded-xl', sharedFormElementDisabledStyle),
         unstyled: unstyledFormElementStyle,
+        // Text edited where it's shown (a description under a title): no frame at rest, a light fill on hover and
+        // focus, the field's focus rim, no resize handle.
+        inline: cn(inlineFieldStyle, 'resize-none'),
+        // The message field of a prompt box: the box around it draws the frame and shows focus (`focus-within`),
+        // so the field has neither. Body text, no resize handle.
+        prompt: cn(unstyledFormElementStyle, 'resize-none', sharedFormElementDisabledStyle),
       },
       // Text roles mirror the Input size scale so a Textarea reads at the same size as a
       // sibling Input: a field value is 400 weight at every height.
       size: {
         sm: 'px-2 py-1.5 text-caption',
-        md: 'px-2.5 py-1.5 text-body-sm',
+        // The md Input's inset, so the text lines up with an Input stacked above or below.
+        md: 'px-[.75em] py-1.5 text-body-sm',
         lg: 'px-3 py-2 text-body',
       },
+      autoGrow: {
+        true: 'field-sizing-content resize-none',
+        false: '',
+      },
+      align: {
+        start: 'text-start',
+        center: 'text-center',
+        end: 'text-end',
+      },
     },
+    compoundVariants: [
+      { variant: 'prompt', class: 'text-body' },
+      // A large prompt box is the roomy one a page opens on: 16px from its sides and top.
+      { variant: 'prompt', size: 'lg', class: 'p-4' },
+    ],
     defaultVariants: {
       variant: 'default',
       size: 'md',
@@ -52,12 +74,20 @@ export type TextareaProps = Omit<React.ComponentProps<'textarea'>, 'size'> &
     testId?: string;
     /** @deprecated Wrap the control in `<Field invalid>`, or set `aria-invalid` on a control outside a `Field`. */
     error?: boolean;
+    /** Grows with its text instead of scrolling (up to a `max-h-*` from the call site), with no resize handle. */
+    autoGrow?: boolean;
+    /** The edge the text sits on, as on Input: `center` for a description set under a centered title. */
+    align?: 'start' | 'center' | 'end';
   };
 
-function Textarea({ className, size, testId, variant, error, ...props }: TextareaProps) {
+function Textarea({ className, size, testId, variant, error, autoGrow, align, ...props }: TextareaProps) {
   return (
     <TextareaControl
-      className={cn(textareaVariants({ variant: resolveFieldVariant(variant), size }), fieldErrorRim, className)}
+      className={cn(
+        textareaVariants({ variant: resolveFieldVariant(variant), size, autoGrow, align }),
+        fieldErrorRim,
+        className,
+      )}
       data-testid={testId}
       {...deprecatedErrorAria(error)}
       {...props}

@@ -1,0 +1,186 @@
+name: Upload snapshot tarballs to Google Artifact Registry
+
+# The only job that can write to Google Artifact Registry. google-publish.yml
+# builds and packs a branch with no Google access, then calls this file at
+# @main. The gar-npm-publish Workload Identity pool accepts this file at
+# refs/heads/main and nothing else, so a branch can't change what runs with
+# the write credential: editing its own copy of either workflow changes the
+# job_workflow_ref Google sees, and the token exchange is refused.
+#
+# Branch code built the tarballs, so they are checked before anything is
+# uploaded: a known package name, a 0.0.0-<tag>-<timestamp> snapshot version
+# under a non-release tag, and no publishConfig that could change the tag or
+# send the token to another registry. A snapshot can't replace a version npm
+# has, can't move latest, and can't reach another registry.
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Artifact holding the .tgz files to upload
+        required: true
+        type: string
+      tag:
+        description: Snapshot dist-tag
+        required: true
+        type: string
+      dry_run:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      GCP_WORKLOAD_IDENTITY_PROVIDER:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
+  GCP_SERVICE_ACCOUNT: npm-publisher@mastra-cloud.iam.gserviceaccount.com
+
+jobs:
+  upload:
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
+      - name: Download tarballs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/tarballs
+
+      - name: Check tarballs
+        env:
+          TAG: ${{ inputs.tag }}
+          TARBALLS: ${{ runner.temp }}/tarballs
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { TAG, TARBALLS } = process.env;
+          const fail = message => {
+            console.log(`::error::${message}`);
+            process.exit(1);
+          };
+          // npm refuses tags that are semver ranges, such as v1 or x.
+          if (
+            !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(TAG) ||
+            /^(latest|next|alpha|beta|rc|stable)$/.test(TAG) ||
+            /^v*(?:[xX]|0|[1-9][0-9]*)$/.test(TAG)
+          ) {
+            fail(`"${TAG}" is not a snapshot tag.`);
+          }
+          const unscoped = new Set(['mastra', 'create-mastra', 'mastracode', 'create-factory']);
+          const files = fs.readdirSync(TARBALLS).filter(file => file.endsWith('.tgz'));
+          if (files.length === 0) fail('No tarballs to upload.');
+          const versions = new Set();
+          const names = new Set();
+          for (const file of files) {
+            const manifest = JSON.parse(
+              execFileSync('tar', ['-xzOf', path.join(TARBALLS, file), 'package/package.json'], { encoding: 'utf8' }),
+            );
+            const id = `${manifest.name}@${manifest.version} (${file})`;
+            if (!/^@mastra\/[a-z0-9][a-z0-9._-]*$/.test(manifest.name) && !unscoped.has(manifest.name)) {
+              fail(`${id}: not a Mastra package.`);
+            }
+            if (!new RegExp(`^0\\.0\\.0-${TAG}-\\d{14}$`).test(manifest.version)) {
+              fail(`${id}: not a 0.0.0-${TAG}-<timestamp> snapshot version.`);
+            }
+            const publishConfig = Object.keys(manifest.publishConfig ?? {}).filter(key => key !== 'access');
+            if (publishConfig.length) fail(`${id}: publishConfig sets ${publishConfig.join(', ')}.`);
+            if (names.has(manifest.name)) fail(`${id}: more than one tarball for ${manifest.name}.`);
+            names.add(manifest.name);
+            versions.add(manifest.version);
+          }
+          if (versions.size !== 1) fail(`Expected one snapshot version, got ${[...versions].join(', ')}.`);
+          console.log(`${files.length} tarball(s), all ${[...versions][0]}`);
+          NODE
+
+      # Workload Identity Federation: GitHub's OIDC token for this job is
+      # exchanged for a short-lived token of a service account that can only
+      # write to the mastra-npm repository. No stored credentials.
+      - name: Authenticate to Google Cloud
+        id: gcp
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          # projects/<project number>/locations/global/workloadIdentityPools/gar-npm-publish/providers/github
+          # A secret only to keep the project number out of the repo.
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Upload tarballs
+        env:
+          TAG: ${{ inputs.tag }}
+          TARBALLS: ${{ runner.temp }}/tarballs
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISH_REGISTRY_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gar.npmrc
+          # With id-token: write, npm first tries an npm OIDC token exchange;
+          # Artifact Registry takes no such token.
+          ACTIONS_ID_TOKEN_REQUEST_URL: ''
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ''
+        run: |
+          echo "${GAR_NPM_REGISTRY#https:}:_authToken=${PUBLISH_REGISTRY_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
+          node <<'NODE'
+          const { execFileSync, spawn } = require('node:child_process');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { TAG, TARBALLS, DRY_RUN, GAR_NPM_REGISTRY, PUBLISH_REGISTRY_TOKEN } = process.env;
+          const files = fs.readdirSync(TARBALLS).filter(file => file.endsWith('.tgz'));
+          const npmPublish = file =>
+            new Promise(resolve => {
+              const args = ['publish', file, '--registry', GAR_NPM_REGISTRY, '--tag', TAG, '--access', 'public', '--ignore-scripts'];
+              if (DRY_RUN === 'true') args.push('--dry-run');
+              const child = spawn('npm', args, { stdio: 'inherit' });
+              child.on('close', code => resolve(code === 0));
+            });
+          const upload = async file => {
+            const tarball = path.join(TARBALLS, file);
+            const { name, version } = JSON.parse(
+              execFileSync('tar', ['-xzOf', tarball, 'package/package.json'], { encoding: 'utf8' }),
+            );
+            const url = `${GAR_NPM_REGISTRY}${name.replace('/', '%2f')}/${version}`;
+            const isPublished = async () =>
+              (await fetch(url, { headers: { authorization: `Bearer ${PUBLISH_REGISTRY_TOKEN}` } })).ok;
+            // A re-run skips what an earlier attempt uploaded.
+            if (await isPublished()) {
+              console.log(`${name}@${version} is already published`);
+              return true;
+            }
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              if (await npmPublish(tarball)) return true;
+              // The upload may have landed even though npm reported a failure.
+              if (DRY_RUN !== 'true' && (await isPublished())) {
+                console.log(`${name}@${version} was published despite the error`);
+                return true;
+              }
+              await new Promise(resolve => setTimeout(resolve, attempt * 5000));
+            }
+            console.log(`::error::Could not publish ${name}@${version}`);
+            return false;
+          };
+          (async () => {
+            const queue = [...files];
+            const results = [];
+            await Promise.all(
+              Array.from({ length: 8 }, async () => {
+                while (queue.length) results.push(await upload(queue.shift()));
+              }),
+            );
+            if (results.includes(false)) process.exit(1);
+            console.log(`${DRY_RUN === 'true' ? 'Checked' : 'Published'} ${files.length} package(s) under ${TAG}`);
+          })();
+          NODE

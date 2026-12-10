@@ -200,9 +200,18 @@ export class ConnectClient {
     });
   }
 
-  /** Starts a connect session whose connection is born linked to the project. */
-  async createConnectSession(integrationId: string, input: { projectId?: string } = {}): Promise<ConnectSession> {
-    return createProjectConnectSession(this.#client, this.#requireProject(input.projectId), integrationId);
+  /**
+   * Starts a connect session whose connection is born linked to the project.
+   * `connectionConfig` carries settings the platform requires up front, such as
+   * a self-hosted GitLab instance's `hostname`.
+   */
+  async createConnectSession(
+    integrationId: string,
+    input: { projectId?: string; connectionConfig?: Record<string, string> } = {},
+  ): Promise<ConnectSession> {
+    return createProjectConnectSession(this.#client, this.#requireProject(input.projectId), integrationId, {
+      ...(input.connectionConfig ? { connectionConfig: input.connectionConfig } : {}),
+    });
   }
 
   createReconnectSession(connectionId: string): Promise<ConnectSession> {

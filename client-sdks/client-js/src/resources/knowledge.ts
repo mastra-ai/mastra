@@ -2,16 +2,29 @@ import type {
   KnowledgeGraphScopeGrant,
   KnowledgePageGraph,
   KnowledgePageView,
+  KnowledgeResolvedItemSchema,
   KnowledgeTreeChildren,
 } from '@mastra/core/knowledge';
-import type { KnowledgePageActivityEvent, KnowledgePageSearchHit } from '@mastra/core/storage';
+import type {
+  KnowledgeItemLinkWindowItem,
+  KnowledgePageActivityEvent,
+  KnowledgePageSearchHit,
+  KnowledgeSequenceItemRecord,
+  KnowledgeSequenceRecord,
+} from '@mastra/core/storage';
 import type { ClientOptions, Serialized } from '../types';
 import { createSseJsonTransform } from '../utils/stream-transforms';
 
 import { BaseResource } from './base';
 
 export type KnowledgeTreeResponse = Serialized<KnowledgeTreeChildren>;
-export type KnowledgePageResponse = Serialized<KnowledgePageView>;
+export type KnowledgePageResponse = Serialized<KnowledgePageView> & {
+  /**
+   * Set when the page is a sequence: how it orders its items and the named item schema, resolved from Knowledge
+   * config at read time. Read its items with `sequence()`. Absent from older servers.
+   */
+  sequence?: Pick<KnowledgeSequenceRecord, 'orderBy'> & { itemSchema: KnowledgeResolvedItemSchema | null };
+};
 export type KnowledgeGraphResponse = Serialized<KnowledgePageGraph> & {
   /** Declared access grants onto the scopes shown; absent from servers on an older core. */
   grants?: Array<KnowledgeGraphScopeGrant & { principalLabel?: string }>;
@@ -26,6 +39,15 @@ export interface KnowledgePageLinksResponse {
   pages: Serialized<KnowledgePageView['page']>[];
   truncated: boolean;
 }
+/** The links in and out of some items on one timeline, with what sits at their other ends. */
+export interface KnowledgeItemLinksResponse {
+  /** Each readable asked-for item once, in the order asked; `more` per direction says more links follow. */
+  items: KnowledgeItemLinkWindowItem[];
+  /** The readable pages at the other ends, other than the timeline itself. */
+  pages: Serialized<KnowledgePageView['page']>[];
+  /** Title and type of up to 40 readable items at the other ends. */
+  endItems: Array<{ pageId: string; itemId: string; title: string | null; type: string | null }>;
+}
 export interface KnowledgeSearchResponse {
   results: Serialized<KnowledgePageSearchHit>[];
 }
@@ -33,10 +55,15 @@ export interface KnowledgeActivityResponse {
   events: Serialized<KnowledgePageActivityEvent>[];
   nextCursor?: string;
 }
+export interface KnowledgeSequenceResponse {
+  items: Serialized<KnowledgeSequenceItemRecord>[];
+  /** Null when there are no more items, and always null for a keyword search. */
+  nextCursor: string | null;
+}
 
 /** One committed write the caller can read. Ids they can't read are left out; re-read what changed. */
 export interface KnowledgeChangeNotice {
-  kind: 'scope' | 'page' | 'note' | 'pin';
+  kind: 'scope' | 'page' | 'note' | 'pin' | 'item';
   op: string;
   pageId?: string;
   scopeId?: string;
@@ -101,6 +128,15 @@ export class Knowledge extends BaseResource {
     return this.request(`${this.base}/pages/${encodeURIComponent(pageId)}/links${query(params)}`);
   }
 
+  /**
+   * The links in and out of up to 20 items on one timeline page, `limit` per direction shared between the
+   * items. Rejects with 404 when the page is not a readable timeline, and 501 where there is no link index.
+   */
+  itemLinks(pageId: string, params: { itemIds: string[]; limit?: number }): Promise<KnowledgeItemLinksResponse> {
+    const search = query({ itemId: params.itemIds, limit: params.limit });
+    return this.request(`${this.base}/pages/${encodeURIComponent(pageId)}/item-links${search}`);
+  }
+
   /** Pages and notes matching `searchQuery`, optionally only within the given scope page ids. */
   search(searchQuery: string, params: { scopeIds?: string[]; limit?: number } = {}): Promise<KnowledgeSearchResponse> {
     return this.request(
@@ -113,6 +149,39 @@ export class Knowledge extends BaseResource {
     params: { scopeId?: string; pageId?: string; cursor?: string; limit?: number } = {},
   ): Promise<KnowledgeActivityResponse> {
     return this.request(`${this.base}/activity${query(params)}`);
+  }
+
+  /**
+   * A sequence page's items in the sequence's order (newest first on a timeline, first position first on a
+   * position sequence), paged with `cursor`, narrowed to `since`/`until` (ISO date-times, timeline sequences
+   * only), or item `types` and `untyped`. With `q`, the items matching those keywords
+   * instead, best first and not paged. List results include tombstones unless `includeDeleted: false`.
+   * Rejects with 400 for a date range on a position sequence, 404 when the
+   * page is not a sequence, and 501 where the store has no sequences.
+   */
+  sequence(
+    pageId: string,
+    params: {
+      itemId?: string;
+      since?: string;
+      until?: string;
+      order?: 'desc' | 'asc';
+      types?: string[];
+      untyped?: boolean;
+      includeDeleted?: boolean;
+      q?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
+  ): Promise<KnowledgeSequenceResponse> {
+    const { types, untyped, includeDeleted, ...rest } = params;
+    const search = query({
+      ...rest,
+      type: types,
+      untyped: untyped === undefined ? undefined : String(untyped),
+      includeDeleted: includeDeleted === undefined ? undefined : String(includeDeleted),
+    });
+    return this.request(`${this.base}/pages/${encodeURIComponent(pageId)}/sequence${search}`);
   }
 
   /**

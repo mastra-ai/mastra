@@ -6,6 +6,11 @@ on:
       head_sha:
         required: true
         type: string
+      stores:
+        description: Optional JSON array of store directory names to run; empty runs all discovered stores.
+        required: false
+        type: string
+        default: ''
       skip_jobs:
         description: Tier keys (job:<key>) this PR skips; see scripts/test-tiers/select.mjs.
         required: false
@@ -55,6 +60,7 @@ jobs:
       - id: set-stores
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SELECTED_STORES: ${{ inputs.stores }}
           SKIP_JOBS: ${{ inputs.skip_jobs }}
         run: |
           STORES=$(ls -d stores/*/ | grep -v '_test-utils' | cut -f2 -d'/' | jq -R -s -c 'split("\n")[:-1]')
@@ -62,6 +68,10 @@ jobs:
           if [[ -n "$INVALID_STORES" ]]; then
             echo "::error::Invalid store names: $INVALID_STORES"
             exit 1
+          fi
+
+          if [[ -n "$SELECTED_STORES" && "$SELECTED_STORES" != "[]" ]]; then
+            STORES=$(jq -c -n --argjson all "$STORES" --argjson selected "$SELECTED_STORES" '[$all[] | select(. as $s | $selected | index($s))]')
           fi
 
           # Check if we should include vectorize tests

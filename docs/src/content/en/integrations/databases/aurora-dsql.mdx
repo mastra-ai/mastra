@@ -14,8 +14,8 @@ Aurora DSQL doesn't support PostgreSQL extensions (`CREATE EXTENSION`), includin
 
 ## Installation
 
-```bash copy
-npm install @mastra/dsql@beta
+```bash npm2yarn
+npm install @mastra/dsql@latest
 ```
 
 ## Prerequisites
@@ -25,23 +25,135 @@ npm install @mastra/dsql@beta
 
 ## Usage
 
-```typescript copy showLineNumbers
-import { DSQLStore } from '@mastra/dsql'
+Add the cluster endpoint to `.env`:
 
-const storage = new DSQLStore({
-  id: 'my-dsql-store',
-  host: 'abc123.dsql.us-east-1.on.aws',
-  // region is auto-detected from host, or specify explicitly:
-  // region: 'us-east-1',
-  // user: 'admin', // default
-  // database: 'postgres', // default
-})
-
-// Initialize the store (creates tables if needed)
-await storage.init()
+```bash title=".env"
+DSQL_HOST=abc123.dsql.us-east-1.on.aws
 ```
 
-## Parameters
+`DSQLStore` authenticates with IAM. It generates connection tokens from the AWS SDK default credential provider chain (environment variables such as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, `~/.aws` profiles, or an instance role), unless you pass `customCredentialsProvider`. The identity needs permission to connect to the cluster as the `admin` role or the `user` you configure.
+
+Register the store as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { DSQLStore } from '@mastra/dsql'
+
+export const mastra = new Mastra({
+  storage: new DSQLStore({
+    id: 'dsql-storage',
+    host: process.env.DSQL_HOST!,
+    // region is auto-detected from host, or specify explicitly:
+    // region: 'us-east-1',
+    // user: 'admin', // default
+    // database: 'postgres', // default
+  }),
+})
+```
+
+Mastra calls `init()` on registered storage before it uses it, which creates the tables. If you use the store without Mastra, call `await storage.init()` yourself.
+
+### Adding memory to an agent
+
+To add Aurora DSQL memory to an agent use the `Memory` class and create a new `storage` key using `DSQLStore`. The `host` should point to your Aurora DSQL cluster endpoint.
+
+```typescript title="src/mastra/agents/example-dsql-agent.ts" copy showLineNumbers
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { DSQLStore } from '@mastra/dsql'
+
+export const dsqlAgent = new Agent({
+  id: 'dsql-agent',
+  name: 'DSQL Agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new DSQLStore({
+      id: 'dsql-agent-storage',
+      host: process.env.DSQL_HOST!,
+    }),
+    options: {
+      generateTitle: true, // Explicitly enable automatic title generation
+    },
+  }),
+})
+```
+
+### Using the agent
+
+Use `memory.options` to scope recall on the follow-up request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget. Semantic recall needs a vector store, which Aurora DSQL doesn't provide, so this example uses recency-based recall only.
+
+```typescript title="src/test-dsql-agent.ts" copy showLineNumbers
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('dsql-agent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `DSQL_HOST` and that your AWS credentials can connect to the cluster.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -307,77 +419,6 @@ Aurora DSQL uses optimistic concurrency control (OCC) and may return retriable O
 
 Individual connections are limited to about 60 minutes. The default `maxLifetimeSeconds: 3300` ensures connections are recycled before hitting this limit.
 
-## Usage example
-
-### Adding memory to an agent
-
-To add Aurora DSQL memory to an agent use the `Memory` class and create a new `storage` key using `DSQLStore`. The `host` should point to your Aurora DSQL cluster endpoint.
-
-```typescript title="src/mastra/agents/example-dsql-agent.ts" copy showLineNumbers
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { DSQLStore } from '@mastra/dsql'
-
-export const dsqlAgent = new Agent({
-  id: 'dsql-agent',
-  name: 'DSQL Agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new DSQLStore({
-      id: 'dsql-agent-storage',
-      host: process.env.DSQL_HOST!,
-    }),
-    options: {
-      generateTitle: true, // Explicitly enable automatic title generation
-    },
-  }),
-})
-```
-
-### Using the agent
-
-Use `memoryOptions` to scope recall for this request. Set `lastMessages: 5` to limit recency-based recall, and use `semanticRecall` to fetch the `topK: 3` most relevant messages, including `messageRange: 2` neighboring messages for context around each match.
-
-```typescript title="src/test-dsql-agent.ts" copy showLineNumbers
-import 'dotenv/config'
-
-import { mastra } from './mastra'
-
-const threadId = '123'
-const resourceId = 'user-456'
-
-const agent = mastra.getAgent('dsql-agent')
-
-const message = await agent.stream('My name is Mastra', {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-})
-
-await message.textStream.pipeTo(new WritableStream())
-
-const stream = await agent.stream("What's my name?", {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
-    semanticRecall: {
-      topK: 3,
-      messageRange: 2,
-    },
-  },
-})
-
-for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk)
-}
-```
-
 ## Index management
 
 Aurora DSQL storage provides index management capabilities to optimize query performance.
@@ -394,7 +435,7 @@ Aurora DSQL storage automatically creates composite indexes during initializatio
 - `mastra_ai_spans_spantype_startedat_idx`: (spanType, startedAt)
 - `mastra_scores_trace_id_span_id_created_at_idx`: (traceId, spanId, createdAt)
 
-Aurora DSQL creates these indexes asynchronously using `CREATE INDEX ASYNC`. Because index creation is asynchronous, new indexes may not be immediately available after `init()`. The store will continue to function without them, but queries may be slower until index creation completes.
+Aurora DSQL creates these indexes with `CREATE INDEX ASYNC`. The store waits for each index job to complete, for up to 60 seconds, before `init()` continues. If a job fails or times out, the store logs a warning and continues to work without that index.
 
 ### Creating custom indexes
 

@@ -64,7 +64,11 @@ export const moderatedAgent = new Agent({
 Processors run in the order they appear in the array:
 
 ```typescript
-inputProcessors: [new UnicodeNormalizer(), new PromptInjectionDetector(), new ModerationProcessor()]
+inputProcessors: [
+  new UnicodeNormalizer(),
+  new PromptInjectionDetector({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+  new ModerationProcessor({ model: '__GATEWAY_OPENAI_MODEL_LUNA__' }),
+]
 ```
 
 For output processors, the order determines the sequence of transformations applied to the model's response.
@@ -453,6 +457,7 @@ const agent = new Agent({
   id: 'my-agent',
   name: 'my-agent',
   model: '__GATEWAY_OPENAI_MODEL__',
+  instructions: 'You are a helpful assistant.',
   inputProcessors: [new TokenLimiter(127000)],
 })
 ```
@@ -730,7 +735,7 @@ Signals sent from `processInputStep()` follow the same interrupt and wait rules 
 ```typescript title="src/mastra/processors/agents-md-reminder.ts"
 import type { Processor, ProcessInputStepArgs } from '@mastra/core/processors'
 
-export const agentsMdReminderProcessor: Processor = {
+export const agentsMdReminderProcessor = {
   id: 'agents-md-reminder',
   async processInputStep({ messageList, sendSignal }: ProcessInputStepArgs) {
     const messages = messageList.get.all.db()
@@ -754,7 +759,7 @@ export const agentsMdReminderProcessor: Processor = {
 
     return messageList
   },
-}
+} satisfies Processor
 ```
 
 The model receives this context as:
@@ -957,6 +962,7 @@ const moderationWorkflow = createWorkflow({
 const agent = new Agent({
   id: 'moderated-agent',
   name: 'Moderated Agent',
+  instructions: 'You are a helpful assistant.',
   model: '__GATEWAY_OPENAI_MODEL__',
   inputProcessors: [moderationWorkflow],
 })
@@ -1021,17 +1027,24 @@ For `StreamErrorRetryProcessor`, its own `maxRetries` (default `1`) bounds retri
 All processors expose an `onViolation` property that fires whenever a policy violation is detected, both when `abort()` is called (block strategy) and when a processor issues a warning (warn strategy). Use it for alerting, logging, or side effects without affecting the processor's main logic:
 
 ```typescript title="src/mastra/processors/violation-logging.ts"
-import { ModerationProcessor, TokenCostControl } from '@mastra/core/processors'
+import {
+  ModerationProcessor,
+  TokenCostControl,
+  type ProcessorViolation,
+} from '@mastra/core/processors'
 
-const moderation = new ModerationProcessor({
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
-  strategy: 'block',
-})
-
-moderation.onViolation = ({ processorId, message, detail }) => {
-  // Log to external monitoring, send alerts, update dashboards
-  monitor.track('processor_violation', { processorId, message, detail })
-}
+const moderation = Object.assign(
+  new ModerationProcessor({
+    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    strategy: 'block',
+  }),
+  {
+    onViolation: ({ processorId, message, detail }: ProcessorViolation) => {
+      // Log to external monitoring, send alerts, update dashboards
+      monitor.track('processor_violation', { processorId, message, detail })
+    },
+  },
+)
 
 const tokenCostControl = new TokenCostControl({
   maxCost: 10.0,

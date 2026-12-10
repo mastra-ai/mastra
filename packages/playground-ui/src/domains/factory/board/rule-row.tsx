@@ -23,16 +23,16 @@ export function RuleRow({
   const destination = rule.target.moveToBoardKey ?? rule.target.boardKey;
   const away = destination !== boardId ? boards?.find(board => board.id === destination) : undefined;
   return (
-    <li className="flex min-w-0 flex-col gap-0.5 rounded-md bg-fill-subtle px-2.5 py-2">
-      <Txt as="span" variant="caption" tone="muted" className="truncate">
+    <li className="flex min-w-0 flex-col gap-0.5 rounded-md bg-fill-subtle px-3 py-2">
+      <Txt as="span" variant="caption" tone="muted" truncate>
         {elsewhere && `${home ? boardName(home) : rule.target.boardKey}: `}
         {rule.on.map(event => laneText(event).label).join(' or ')}
       </Txt>
-      <Txt as="span" variant="body-sm" className="truncate">
+      <Txt as="span" variant="body-sm" truncate>
         {describeRule(rule.when, phaseOptions(home))}
       </Txt>
       {destination !== boardId && (
-        <Txt as="span" variant="caption" tone="muted" className="truncate">
+        <Txt as="span" variant="caption" tone="muted" truncate>
           To{' '}
           {[away ? boardName(away) : destination, phaseName(away, rule.target.phaseKey) ?? rule.target.phaseKey]
             .filter(Boolean)

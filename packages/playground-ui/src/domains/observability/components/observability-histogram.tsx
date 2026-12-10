@@ -74,7 +74,7 @@ export type ObservabilityHistogramStateProps = Pick<ObservabilityHistogramProps,
 export function ObservabilityHistogramSkeleton({ label }: ObservabilityHistogramStateProps) {
   return (
     <section aria-label={label} aria-busy className="shrink-0">
-      <Skeleton className="w-full rounded-md" style={{ height: CHART_HEIGHT }} />
+      <Skeleton shape="box" className="w-full" style={{ height: CHART_HEIGHT }} />
     </section>
   );
 }

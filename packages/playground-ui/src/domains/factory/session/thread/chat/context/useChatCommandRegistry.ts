@@ -270,8 +270,8 @@ export function useChatCommandRegistry(prefillComposer: (draft: string) => void)
             requiresSession: true,
             execute: async rawArguments => {
               if (rawArguments) {
-                localUser(rawArguments);
-                await followUp(rawArguments);
+                const shownMessageId = localUser(rawArguments);
+                await followUp(rawArguments, { shownMessageId });
               }
             },
           },

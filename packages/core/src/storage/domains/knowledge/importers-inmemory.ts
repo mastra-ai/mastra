@@ -252,7 +252,15 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     if (owner && (owner.bindingId !== node.bindingId || owner.sourceId !== node.sourceId)) {
       throw new Error(`Knowledge page ${node.pageId} is already mapped to another imported node`);
     }
-    this.#s.nodes.set(key(node.bindingId, node.sourceId), structuredClone({ ...node, updatedAt: new Date() }));
+    this.#s.nodes.set(
+      key(node.bindingId, node.sourceId),
+      structuredClone({
+        ...node,
+        template: node.template ?? null,
+        fingerprint: node.fingerprint ?? null,
+        updatedAt: new Date(),
+      }),
+    );
   }
   async deleteNode(bindingId: string, sourceId: string) {
     this.#s.nodes.delete(key(bindingId, sourceId));
@@ -265,7 +273,10 @@ export class InMemoryKnowledgeImportersStorage extends KnowledgeImportersStorage
     for (const d of input.deletes) next.delete(key(d.bindingId, d.sourceId));
     const updatedAt = new Date();
     for (const node of input.saves) {
-      next.set(key(node.bindingId, node.sourceId), structuredClone({ ...node, updatedAt }));
+      next.set(
+        key(node.bindingId, node.sourceId),
+        structuredClone({ ...node, template: node.template ?? null, fingerprint: node.fingerprint ?? null, updatedAt }),
+      );
     }
     const byPage = new Map<string, string>();
     for (const [k, node] of next) {

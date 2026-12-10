@@ -1,3 +1,4 @@
+import { claimControllerRunContext } from '../agent-controller/worker-run-binding';
 import { getErrorFromUnknown } from '../error';
 import { withAck } from '../events/acking-callback';
 import { EventEmitterPubSub } from '../events/event-emitter';
@@ -6,6 +7,7 @@ import type { LeaseProvider, PubSub } from '../events/pubsub';
 import { reachesOtherProcesses } from '../events/reach';
 import type { EventCallback } from '../events/types';
 import { AGENTIC_LOOP_WORKFLOW_ID } from '../loop/loop-builder';
+import { persistGeneratedMessages } from '../memory/internal';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { MastraDBMessage } from '../memory/types';
 import {
@@ -905,6 +907,15 @@ type AgentThreadRuntimeState = {
    * signal id, since callers may choose signal ids and two threads can queue the same one.
    */
   claimedQueuedMessages: ReturnType<typeof createRecentRequests<ClaimedQueuedMessage>>;
+  /**
+   * Streams this process registered on a thread. A retained backend replays a registration to every later
+   * subscription, including one opened after the run ended here and its record was dropped, and the ending process
+   * of a produced run may not have published the run's end yet. Such a replay names a run nothing consumes: it is
+   * still shown, but never becomes the thread's active run again. A stream is listed again when its run ends here, so
+   * newer registrations can't push it out before then. The suspended-run sweep drops a record without ending its run,
+   * so it removes the stream from this set.
+   */
+  registeredStreamIds: ReturnType<typeof createRecentRequests<true>>;
   claimedThreadOwners: Map<string, ClaimedThreadOwner<any>>;
   advertisedThreadPeers: Map<string, AdvertisedThreadPeer>;
   watchedThreadStreamIds: Set<string>;
@@ -1076,6 +1087,18 @@ export type ProducedThreadPart = {
   producedAt?: number;
 };
 
+/** A registered stream of a run, as one subscription knows it. */
+type RunHalfRegistration = {
+  streamSeq: number;
+  /** A registration that can still be discarded. It answers nothing until its stream shows it ran. */
+  tentative?: boolean;
+  sourceId?: string;
+  generation?: number;
+  order: number;
+  /** The sequence is a follower's placeholder until the stream's registration supplies the real one. */
+  provisional?: boolean;
+};
+
 type SerializableAgentSignal = AgentSignal & Pick<CreatedAgentSignal, 'id' | 'createdAt'>;
 
 type AgentThreadStreamRuntimeEvent =
@@ -1093,6 +1116,8 @@ type AgentThreadStreamRuntimeEvent =
       signalsStored?: boolean;
       /** The stream's producers write it to the thread (see {@link AgentThreadRunRecord.produced}). Absent: relayed. */
       mode?: 'produced';
+      /** The registration can still be discarded: the stream answers the run's suspension only once it runs. */
+      discardable?: boolean;
     }
   | {
       type: 'stream-part';
@@ -1270,6 +1295,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     handledIdleSignals: createRecentRequests<HandledIdleSignal>(),
     acceptedIdleMessagesByIdentity: createRecentRequests<AcceptedIdleMessage>(),
     claimedQueuedMessages: createRecentRequests<ClaimedQueuedMessage>(),
+    registeredStreamIds: createRecentRequests<true>(),
     claimedThreadOwners: new Map(),
     advertisedThreadPeers: new Map(),
     watchedThreadStreamIds: new Set(),
@@ -1875,9 +1901,9 @@ export class AgentThreadStreamRuntime {
 
   /**
    * Start a background timer that renews the cross-process lease at
-   * TTL/3 intervals while the run is still going. If the lease is lost
-   * (e.g. expired due to clock skew or pubsub outage) the renewal stops
-   * and the run is aborted, since a successor may already own the thread.
+   * TTL/3 intervals while the run is still going. A refused renewal takes
+   * back a lease nobody holds; once another owner holds it the renewal
+   * stops and the run is aborted, since a successor may own the thread.
    *
    * A renewal that rejects or never settles proves nothing either way, so
    * the run also keeps a local deadline one TTL after the send time of its
@@ -1912,15 +1938,10 @@ export class AgentThreadStreamRuntime {
             // A renewal that settles after the run ended or re-registered speaks for no live run, and must not
             // leave a rejecting fence behind for a later run with this id.
             if (state.leaseRenewalTimers.get(runId) !== timer) return;
-            // Answered after the lease had already run out by this process's own clock, the renewal may have found the
-            // lease lapsed only because this process was late (a stall under load, even one that began after the
-            // renewal went out); it can take it back if nobody else did. Answered while the lease should still have
-            // been live, it means the backend lost or gave away a live lease, and another process may already own the
-            // thread: stop this run instead of letting it keep calling the model and tools beside its successor.
-            const confirmed = state.leaseDeadlines.get(runId)?.confirmedSentAt;
-            const lapsedHere = confirmed === undefined || Date.now() >= confirmed + AGENT_THREAD_LEASE_TTL_MS;
-            const retaken = lapsedHere ? this.#retakeLease(pubsub, key, runId, timer) : Promise.resolve(false);
-            void retaken.then(kept => {
+            // The lease lapsed while this process was late (a stall under load), or the backend lost it while it
+            // was live (a Redis eviction, say). Either way the run takes it back if nobody else did, and stops
+            // only when another owner holds the thread.
+            void this.#retakeLease(pubsub, key, runId, timer).then(kept => {
               if (kept || state.leaseRenewalTimers.get(runId) !== timer) return;
               this.#stopLeaseRenewal(pubsub, runId, timer);
               this.#abortLeaseLostRun(state, runId);
@@ -1965,7 +1986,7 @@ export class AgentThreadStreamRuntime {
    * Checked before each tool call. Renewals run every TTL/3, so a lease that was
    * taken over is otherwise only noticed after the run may have called tools beside
    * its successor. A backend that can't answer leaves the decision to the deadline.
-   * A lease that lapsed past the run's deadline with no other owner is taken back rather than stopping the run.
+   * A lease with no owner, lapsed or lost by the backend, is taken back rather than stopping the run.
    */
   #leaseFence(
     pubsub: PubSub,
@@ -2019,11 +2040,9 @@ export class AgentThreadStreamRuntime {
         const covering = state.leaseDeadlines.get(runId);
         if (covering && Date.now() < covering.confirmedSentAt + AGENT_THREAD_LEASE_TTL_MS) return;
       }
-      // Past the deadline with no owner, or no answer: the lease lapsed while this process was late, and is this
-      // run's again if nobody took it. No owner before the deadline means the backend lost a live lease.
-      const current = state.leaseDeadlines.get(runId);
-      const pastDeadline = !current || Date.now() >= current.confirmedSentAt + AGENT_THREAD_LEASE_TTL_MS;
-      if (typeof owner !== 'string' && pastDeadline && (await this.#retakeLease(pubsub, key, runId, timer))) return;
+      // No owner, or no answer past the deadline: the lease lapsed while this process was late or the backend lost
+      // it, and is this run's again if nobody took it.
+      if (typeof owner !== 'string' && (await this.#retakeLease(pubsub, key, runId, timer))) return;
       // Only the registration that owns this fence may stop the run.
       if (state.leaseRenewalTimers.get(runId) === timer) {
         this.#stopLeaseRenewal(pubsub, runId, timer);
@@ -2072,8 +2091,9 @@ export class AgentThreadStreamRuntime {
   /**
    * Takes back a lease that lapsed while its run was still going because this process was late:
    * it stalled past the TTL, so a renewal went out after the lease had run out, or not at all
-   * before the deadline. A free lease is acquired under a token unique to this attempt and then
-   * handed to the run id; a lease still held under the run id is taken again under it. A run another process
+   * before the deadline. It also takes back a live lease the backend lost, as Redis evicts keys
+   * with a TTL under memory pressure. A free lease is acquired under a token unique to this
+   * attempt and then handed to the run id; a lease still held under the run id is taken again under it. A run another process
    * took over under a different id is still stopped. A retake granted after this run gave up
    * releases only a grant made under its own token: a lease under the run id may be a successor's
    * (a durable recover takes the run under the same id), so it is left to expire.
@@ -2243,6 +2263,16 @@ export class AgentThreadStreamRuntime {
           void leaseProvider.releaseLease(key, expectedOwner).catch(() => {});
         }
         return false;
+      }
+      // A lease that was still live by this process's clock was lost by the backend; keep that visible.
+      if (sentAt < lapsedAt) {
+        state.threadRunsById
+          .get(runId)
+          ?.agent.__getLogger?.()
+          ?.warn?.('Took back a thread lease the lease backend lost while it was live', {
+            thread: describeThreadKey(key),
+            runId,
+          });
       }
       this.#armLeaseDeadline(pubsub, key, runId, takenSentAt);
       return true;
@@ -4088,7 +4118,6 @@ export class AgentThreadStreamRuntime {
     state.forwardedIdleLeaseChecks.set(key, check);
   }
 
-  /** Whether the thread lease may still name `runId`: it does, or the backend could not say. */
   /**
    * Wait until the thread lease no longer names `runId`, for a produced run whose end this process read before the
    * workers that run it released the thread: their settle releases it after the run's last step. Polls as
@@ -4104,6 +4133,7 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /** Whether the thread lease may still name `runId`: it does, or the backend could not say. */
   async #leaseMayStillName(pubsub: PubSub | undefined, key: string, runId: string): Promise<boolean> {
     const { provider } = this.#resolveLeaseProvider(pubsub);
     try {
@@ -4813,7 +4843,9 @@ export class AgentThreadStreamRuntime {
     const controllerContext = requestContext?.get('controller');
     if (requestContext && typeof controllerContext === 'object' && controllerContext !== null) {
       const preparedRequestContext = new RequestContext(requestContext.entries());
-      preparedRequestContext.set('controller', { ...controllerContext, abortSignal: abortController.signal });
+      // A run started from another run's context reads its own model and pins, not that run's.
+      const runControllerContext = claimControllerRunContext(preparedRequestContext, controllerContext, options.runId);
+      preparedRequestContext.set('controller', { ...runControllerContext, abortSignal: abortController.signal });
       return {
         ...options,
         abortSignal: abortController.signal,
@@ -4954,12 +4986,20 @@ export class AgentThreadStreamRuntime {
     }
     if (storageBacked) {
       // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
-      // check of the store acquires it fresh.
+      // check of the store acquires it fresh. A produced run counts as parked once its approval part is read, which
+      // can be before its worker saved the suspension under the run's claim: the check waits until that claim is no
+      // longer live, so a follow-up doesn't take the lease from the worker. A failed close still waits for the claim.
       const queued = this.#hasPendingThreadWork(state, key);
       if (!queued) this.#releaseEndedStoredRun(state, pubsub, key, record);
       const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: !queued });
-      if (closing) void closing.then(check, check);
-      else check();
+      const claimReleased = record.produced
+        ? this.#waitForRunClaimRelease(record, this.#claimWaitWanted(pubsub, state, key, record))
+        : undefined;
+      if (closing || record.produced) {
+        void Promise.allSettled([closing, claimReleased]).then(([, wait]) => {
+          if (wait.status !== 'fulfilled' || wait.value !== false) check();
+        });
+      } else check();
       return true;
     }
     if (this.#hasPendingThreadWork(state, key)) {
@@ -5539,6 +5579,7 @@ export class AgentThreadStreamRuntime {
     state.handledIdleSignals.clear();
     state.acceptedIdleMessagesByIdentity.clear();
     state.claimedQueuedMessages.clear();
+    state.registeredStreamIds.clear();
     for (const claim of [...state.claimedThreadOwners.values()]) {
       claim.unsubscribe();
     }
@@ -5934,6 +5975,82 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
+   * Wait until the execution claim of a produced run that ended here is no longer live, before a check of its stored
+   * leftovers starts a follow-up that takes the thread lease. This process can read the run's end while the run's last
+   * step is still settling: the worker that ran it renews and may reclaim the thread lease under the same owner until
+   * its settle releases the claim, and a follow-up that took the lease meanwhile makes that worker lose the run, which
+   * then ends failed although it finished. A free lease the worker simply takes back. A run settled here releases its
+   * claim in this process right after its end, and a run whose claim already lapsed or was released (never dispatched,
+   * settled, parked) goes on at once. Without run fencing nothing records the claim, and the run goes on as before.
+   *
+   * A claim that is live, or that can't be read in time, is read again: the stored input waits in storage meanwhile,
+   * so nothing is lost. A dead worker's claim stops being live once its lease expires, so the wait ends on its own.
+   * It is given up when `wanted` turns false: the thread's state here was replaced, or another run holds the thread,
+   * which then takes the stored input. It is given up too once the run's Mastra shuts down, checked before each read
+   * and before the check goes on: an ended run has no record left for the runtime's shutdown to stop, and a follow-up
+   * must not start in a process that is stopping. The stored input then waits for the thread's next run.
+   * @param wanted - Whether the check this wait guards is still wanted
+   * @returns Whether to go on with the check
+   */
+  async #waitForRunClaimRelease(run: EndedThreadRun, wanted: () => boolean): Promise<boolean> {
+    for (;;) {
+      if (this.#runHostShuttingDown(run)) return false;
+      const claim = await this.#readRunClaimInTime(run);
+      // Checked again after the read, which can take a while, and before a released claim lets the check go on.
+      if (!wanted()) return false;
+      if (claim === 'released' || claim === 'unfenced') return true;
+      await new Promise(resolve => {
+        const retry = setTimeout(resolve, DURABLE_THREAD_CLAIM_POLL_MS);
+        retry.unref?.();
+      });
+    }
+  }
+
+  /**
+   * One read of a run's execution claim, bounded as {@link #readLeaseOwnerInTime} bounds a lease read: store
+   * resolution and the ownership read share one deadline. `unknown` when they fail or don't answer in time, which
+   * says nothing about the claim; `unfenced` when storage has no run fencing to record one.
+   */
+  async #readRunClaimInTime(run: EndedThreadRun): Promise<'live' | 'released' | 'unknown' | 'unfenced'> {
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const read = (async function readRunClaim() {
+      const store = await run.agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
+      if (!store || !(await store.supportsRunFencing())) return 'unfenced' as const;
+      return (await store.getRunOwnership({ runId: run.runId }))?.live === true
+        ? ('live' as const)
+        : ('released' as const);
+    })();
+    return Promise.race([
+      read,
+      new Promise<'unknown'>(resolve => {
+        giveUp = setTimeout(() => resolve('unknown'), AGENT_THREAD_LEASE_RENEW_INTERVAL_MS);
+        giveUp.unref?.();
+      }),
+    ])
+      .catch(() => 'unknown' as const)
+      .finally(() => clearTimeout(giveUp));
+  }
+
+  /**
+   * Whether a check that waits for `run`'s claim, for the thread at `key`, is still wanted: the run's Mastra isn't
+   * shutting down, the thread's state here is still `state`, and no other run holds the thread.
+   */
+  #claimWaitWanted(pubsub: PubSub | undefined, state: AgentThreadRuntimeState, key: string, run: EndedThreadRun) {
+    return () => {
+      if (this.#runHostShuttingDown(run)) return false;
+      const active = state.activeThreadRunIds.get(key);
+      return (
+        this.#statesByPubSub.get(this.#getPubSub(pubsub)) === state && (active === undefined || active === run.runId)
+      );
+    };
+  }
+
+  /** Whether the Mastra instance `run`'s agent belongs to has started shutting down. */
+  #runHostShuttingDown(run: EndedThreadRun): boolean {
+    return run.agent.getMastraInstance?.()?.__shuttingDown === true;
+  }
+
+  /**
    * A run's record exists: a storage-backed run moves what was queued here
    * while it was only reserved into its store, joining the thread's writes
    * now, so sends to the registered run stay behind those inserts. Its
@@ -6271,9 +6388,8 @@ export class AgentThreadStreamRuntime {
     if (signal.transient) return;
     const memory = await agent.getMemory({ requestContext });
     if (!memory) return;
-    await memory.saveMessages({
-      messages: [signal.toDBMessage({ resourceId, threadId })],
-    });
+    const message = signal.toDBMessage({ resourceId, threadId });
+    await persistGeneratedMessages(memory, { messages: [message] }, [message.id]);
   }
 
   #broadcastPersistedSignal(
@@ -6348,6 +6464,7 @@ export class AgentThreadStreamRuntime {
 
     state.threadRunsById.set(runId, record);
     state.threadRunsByStreamId.set(streamId, record);
+    state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(runId, key);
     state.activeThreadStreamIds.set(key, streamId);
     const registered = this.#publishAndWait(pubsub, key, {
@@ -6439,6 +6556,8 @@ export class AgentThreadStreamRuntime {
       if (now - record.suspendedAt <= AGENT_SUSPENDED_RUN_TTL_MS) continue;
       state.threadRunsByStreamId.delete(streamId);
       state.watchedThreadStreamIds.delete(streamId);
+      // Dropping the record is not the run's end, so its stream keeps no ended-here mark.
+      state.registeredStreamIds.delete(streamId);
       // A same-instance resume re-registers the run under a newer streamId, so a
       // record that is no longer the run's current record is just the superseded
       // older stream: dropping its stream entry above is enough. Only the current
@@ -7120,6 +7239,7 @@ export class AgentThreadStreamRuntime {
     }
     state.threadRunsById.set(output.runId, record);
     state.threadRunsByStreamId.set(streamId, record);
+    state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(output.runId, key);
     state.activeThreadRunIds.set(key, output.runId);
     state.activeThreadStreamIds.set(key, streamId);
@@ -7171,6 +7291,7 @@ export class AgentThreadStreamRuntime {
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
         ...(record.produced ? { mode: 'produced' as const } : {}),
+        ...(registrationOptions?.discardIfUnregistered ? { discardable: true } : {}),
       });
       // Registered: the resume answers the run's suspension now (see #attachInvocationOutput).
       if (registrationOptions?.discardIfUnregistered) this.#clearResumedSuspension(state, output.runId, runOptions);
@@ -7294,6 +7415,7 @@ export class AgentThreadStreamRuntime {
 
     state.threadRunsById.set(output.runId, record);
     state.threadRunsByStreamId.set(streamId, record);
+    state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(output.runId, key);
     state.activeThreadRunIds.set(key, output.runId);
     state.activeThreadStreamIds.set(key, streamId);
@@ -7531,6 +7653,10 @@ export class AgentThreadStreamRuntime {
       record.lifecycle = 'completed';
       this.#clearSuspendedRun(state, record.runId);
       state.threadRunsByStreamId.delete(record.streamId);
+      // The list keeps only the newest streams, so newer runs can push out a long run's stream before it ends. Listing
+      // it again as it ends means it only has to stay listed until the worker puts the end on the thread.
+      state.registeredStreamIds.delete(record.streamId);
+      state.registeredStreamIds.set(record.streamId, true);
       // A same-instance resume leaves the run's suspended half registered under
       // its older streamId. Once the run ends both halves are saved, so drop it,
       // or a later subscriber is handed that half again as if it were new.
@@ -7666,9 +7792,16 @@ export class AgentThreadStreamRuntime {
         } else if (this.#isStorageBacked(record)) {
           // A storage-backed run's leftovers are only known to the store. The lease is released first, as for
           // any run with nothing queued here, since a read can outlast this run's hold on it; a check that finds
-          // leftovers takes the lease again.
+          // leftovers takes the lease again. A produced run's worker may still be settling it under that lease, and
+          // a follow-up taking the lease meanwhile makes it lose the run: the check waits until the run's claim is no
+          // longer live. The release itself is harmless to the worker, which takes a free lease back.
           this.#releaseEndedStoredRun(state, pubsub, key, record);
-          void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: true });
+          const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: true });
+          if (record.produced) {
+            void this.#waitForRunClaimRelease(record, this.#claimWaitWanted(pubsub, state, key, record)).then(go => {
+              if (go) check();
+            });
+          } else check();
         } else {
           this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner);
         }
@@ -9090,6 +9223,7 @@ export class AgentThreadStreamRuntime {
     const noteRemoteSignalsStored = (runId: string, signalsStored: boolean) =>
       state.storedSignals.noteRemoteRun(runId, signalsStored);
     const markActiveIfLive = async (runId: string, streamId: string, local: boolean): Promise<boolean> => {
+      if (!local && state.registeredStreamIds.get(streamId)) return false;
       if (!local && !(await this.#hasLiveThreadLease(resolvedPubSub, key, runId))) return false;
       state.activeThreadRunIds.set(key, runId);
       state.activeThreadStreamIds.set(key, streamId);
@@ -9272,19 +9406,19 @@ export class AgentThreadStreamRuntime {
       }
 
       const registered = registeredSeqsByRunId.get(runId);
-      let oldestUnmatched: { streamId: string; streamSeq: number } | undefined;
-      let newestTracked: { streamId: string; streamSeq: number } | undefined;
-      for (const [registeredStreamId, streamSeq] of registered ?? []) {
+      let oldestUnmatched: { streamId: string; half: RunHalfRegistration } | undefined;
+      let newestTracked: { streamId: string; half: RunHalfRegistration } | undefined;
+      for (const [registeredStreamId, half] of registered ?? []) {
         if (terminalEventStreamIds.has(registeredStreamId)) continue;
-        if (oldestUnmatched === undefined || streamSeq < oldestUnmatched.streamSeq) {
-          oldestUnmatched = { streamId: registeredStreamId, streamSeq };
+        if (oldestUnmatched === undefined || isLaterHalf(oldestUnmatched.half, half)) {
+          oldestUnmatched = { streamId: registeredStreamId, half };
         }
         const tracked =
           remoteRuns.has(registeredStreamId) ||
           deferredRunsByStreamId.has(registeredStreamId) ||
           remoteRunLeaseWatchTokens.has(registeredStreamId);
-        if (tracked && (newestTracked === undefined || streamSeq > newestTracked.streamSeq)) {
-          newestTracked = { streamId: registeredStreamId, streamSeq };
+        if (tracked && (newestTracked === undefined || isLaterHalf(half, newestTracked.half))) {
+          newestTracked = { streamId: registeredStreamId, half };
         }
       }
       const resolvedStreamId =
@@ -9346,8 +9480,35 @@ export class AgentThreadStreamRuntime {
       for (const [olderStreamId, older] of generationsByStreamId) {
         if (older.runId !== runId || older.generation >= generation) continue;
         generationsByStreamId.delete(olderStreamId);
+        // streamSeq is per process, so a recovering process can register a lower one than the
+        // stream it supersedes. Forget the superseded sequence so it can't mark the recovered
+        // stream as an answered half and drop its outcome.
+        registeredSeqsByRunId.get(runId)?.delete(olderStreamId);
         supersededStreamIds.add(olderStreamId);
         discardStream(runId, olderStreamId);
+      }
+    };
+
+    // `olderOnly` keeps segments ordered after the given one: a resume's output can arrive after a later resume registered.
+    const retireEarlierSegments = (runId: string, streamId: string, olderOnly = false) => {
+      const registered = registeredSeqsByRunId.get(runId);
+      const half = registered?.get(streamId);
+      for (const [staleStreamId, staleHalf] of registered ?? []) {
+        if (staleStreamId === streamId || terminalEventStreamIds.has(staleStreamId)) continue;
+        if (olderOnly && (half === undefined || !isLaterHalf(half, staleHalf))) continue;
+        const staleRun = remoteRuns.get(staleStreamId);
+        if (!staleRun || staleRun.done) continue;
+        supersededStreamIds.add(staleStreamId);
+        if (deferredRunsByStreamId.has(staleStreamId)) {
+          discardDeferredRun(staleStreamId);
+          continue;
+        }
+        stopRemoteRunLeaseWatch(staleStreamId);
+        remoteRunSuspensionPrompts.delete(staleStreamId);
+        staleRun.done = true;
+        while (staleRun.waiters.length) staleRun.waiters.shift()?.();
+        while (staleRun.finishWaiters.length) staleRun.finishWaiters.shift()?.();
+        remoteRuns.delete(staleStreamId);
       }
     };
 
@@ -9364,6 +9525,20 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if ('streamId' in data && data.streamId !== undefined && supersededStreamIds.has(data.streamId)) return;
+      // Output or an end from a discardable registration's stream shows it ran: it answers the run's suspension now.
+      if (
+        (data.type === 'stream-part' ||
+          data.type === 'run-completed' ||
+          data.type === 'run-suspended' ||
+          data.type === 'run-aborted' ||
+          data.type === 'run-failed') &&
+        data.streamId !== undefined &&
+        registeredSeqsByRunId.get(data.runId)?.get(data.streamId)?.tentative
+      ) {
+        registeredSeqsByRunId.get(data.runId)!.get(data.streamId)!.tentative = false;
+        noteRunHalf(data.runId);
+        retireEarlierSegments(data.runId, data.streamId, true);
+      }
       if (
         (data.type === 'run-completed' || data.type === 'run-aborted') &&
         data.superseded &&
@@ -9379,7 +9554,13 @@ export class AgentThreadStreamRuntime {
         const registrationRedelivery = handledRegistrationEventIds.has(event.id);
         handledRegistrationEventIds.add(event.id);
         const firstRegistration = !registeredSeqsByRunId.get(data.runId)?.has(data.streamId);
-        noteRunHalf(data.runId, { streamId: data.streamId, streamSeq: data.streamSeq });
+        noteRunHalf(data.runId, {
+          streamId: data.streamId,
+          streamSeq: data.streamSeq,
+          sourceId: data.sourceId,
+          generation: data.generation,
+          tentative: data.discardable,
+        });
         // A redelivered registration for a stream that already ended must not
         // restore the finished run as the thread's active run.
         if (registrationRedelivery && terminalEventStreamIds.has(data.streamId)) {
@@ -9442,10 +9623,15 @@ export class AgentThreadStreamRuntime {
         // A later registration of the run (a recovery by another release) can say otherwise.
         if (!local && data.signalsStored === true) remoteStoredRegisteredRunIds.add(data.runId);
         else if (!local) remoteStoredRegisteredRunIds.delete(data.runId);
+        // A stream this process registered and no longer holds a record of ended here: the replay is still shown,
+        // but the run takes no sends.
+        const endedHere = !localRecord && state.registeredStreamIds.get(data.streamId) === true;
         if (live) {
-          state.activeThreadRunIds.set(key, data.runId);
-          state.activeThreadStreamIds.set(key, data.streamId);
-          if (!local) {
+          if (!endedHere) {
+            state.activeThreadRunIds.set(key, data.runId);
+            state.activeThreadStreamIds.set(key, data.streamId);
+          }
+          if (!local && !endedHere) {
             state.remoteThreadKeysByRunId.set(data.runId, key);
             if (state.threadControlSubscriptions.get(key)?.observers) state.unobservedRemoteRunIds.delete(data.runId);
             if (data.agentId) state.remoteAgentIdsByRunId.set(data.runId, data.agentId);
@@ -9457,23 +9643,10 @@ export class AgentThreadStreamRuntime {
           // under the same runId would otherwise keep it looking alive and
           // queue the new segment behind it forever. Order by arrival, not
           // streamSeq: sequences restart at 1 in a recovering process, and
-          // redeliveries of a segment never retire others.
-          for (const staleStreamId of firstRegistration ? (registeredSeqsByRunId.get(data.runId)?.keys() ?? []) : []) {
-            if (staleStreamId === data.streamId || terminalEventStreamIds.has(staleStreamId)) continue;
-            const staleRun = remoteRuns.get(staleStreamId);
-            if (!staleRun || staleRun.done) continue;
-            supersededStreamIds.add(staleStreamId);
-            if (deferredRunsByStreamId.has(staleStreamId)) {
-              discardDeferredRun(staleStreamId);
-              continue;
-            }
-            stopRemoteRunLeaseWatch(staleStreamId);
-            remoteRunSuspensionPrompts.delete(staleStreamId);
-            staleRun.done = true;
-            while (staleRun.waiters.length) staleRun.waiters.shift()?.();
-            while (staleRun.finishWaiters.length) staleRun.finishWaiters.shift()?.();
-            remoteRuns.delete(staleStreamId);
-          }
+          // redeliveries of a segment never retire others. A discardable registration resumes a parked segment, which
+          // did not die and may still be delivering its suspension; that segment stays if the resume is discarded.
+          // It retires them once its own output shows it ran.
+          if (firstRegistration && !data.discardable) retireEarlierSegments(data.runId, data.streamId);
         }
         // A stream-part that arrived first may have found the run live and enqueued its proxy already, and a broker
         // redelivers a registration of a stream still running. This subscriber already reads the stream: a new proxy
@@ -9599,6 +9772,15 @@ export class AgentThreadStreamRuntime {
       if (data.type === 'run-discarded') {
         endStream(data.streamId);
         discardStream(data.runId, data.streamId);
+        // A discarded stream never ran, so it answered nothing: forget it, and recheck the parked half against the
+        // run's remaining streams.
+        if (registeredSeqsByRunId.get(data.runId)?.delete(data.streamId)) {
+          const suspendedStreamId = suspendedStreamIdsByRunId.get(data.runId);
+          if (suspendedStreamId !== undefined && !storedEndedStreamIds.has(suspendedStreamId)) {
+            answeredStreamIds.delete(suspendedStreamId);
+          }
+          noteRunHalf(data.runId);
+        }
         // A session that subscribed here while a resume's registration was pending was seeded with that resume's
         // stream, not the parked one it replaced. The failed registration restored the parked record before announcing
         // the discard, so read that record now: it carries the run's suspension and pending approval.
@@ -9609,8 +9791,6 @@ export class AgentThreadStreamRuntime {
           parked.lifecycle === 'suspended' &&
           state.activeThreadStreamIds.get(key) === parked.streamId
         ) {
-          // The discarded stream never answered the parked one's prompt, so it no longer counts as a later half.
-          registeredSeqsByRunId.get(data.runId)?.delete(data.streamId);
           answeredStreamIds.delete(parked.streamId);
           localStreamIds.add(parked.streamId);
           enqueueRun(parked);
@@ -9664,7 +9844,10 @@ export class AgentThreadStreamRuntime {
           (storedStatus === 'missing' && historicalSuspension) ||
           (storedStatus !== undefined && storedStatus !== 'missing' && TERMINAL_STORED_RUN_STATUSES.has(storedStatus));
         // Its prompt was answered; keep the history but drop the stale prompt.
-        if (suspendedRunEnded) answeredStreamIds.add(eventStreamId);
+        if (suspendedRunEnded) {
+          answeredStreamIds.add(eventStreamId);
+          storedEndedStreamIds.add(eventStreamId);
+        }
         if (deferredRecord) {
           deferredRunsByStreamId.delete(eventStreamId);
           const bufferedRun = remoteRuns.get(eventStreamId);
@@ -9765,8 +9948,22 @@ export class AgentThreadStreamRuntime {
     const subscribedAt = Date.now();
     const storedStreamIds = new Set<string>();
     const suspendedStreamIdsByRunId = new Map<string, string>();
-    /** streamSeq of each registered stream, per run. */
-    const registeredSeqsByRunId = new Map<string, Map<string, number>>();
+    /** Each registered stream of a run, in the order this subscription learned of them. */
+    const registeredSeqsByRunId = new Map<string, Map<string, RunHalfRegistration>>();
+    let registrationOrder = 0;
+    // Read lazily: creating the source id early changes this runtime's self-echo checks.
+    const getLocalSourceId = () => this.#getSourceId();
+    // Whether `a` is a later half of its run than `b`. `streamSeq` counts per process, so it
+    // only orders streams from the same source. Across processes, storage ownership claims
+    // order them by generation; pubsub leases carry no generation, so without both generations
+    // fall back to the order the registrations reached this subscription.
+    const isLaterHalf = (a: RunHalfRegistration, b: RunHalfRegistration) => {
+      if (a.sourceId !== undefined && a.sourceId === b.sourceId) return a.streamSeq > b.streamSeq;
+      if (a.generation !== undefined && b.generation !== undefined && a.generation !== b.generation) {
+        return a.generation > b.generation;
+      }
+      return a.order > b.order;
+    };
     /** Registered streams already matched to an explicit or legacy terminal event. */
     const terminalEventStreamIds = new Set<string>();
     /** Terminal deliveries whose lifecycle side effects completed successfully. */
@@ -9775,24 +9972,54 @@ export class AgentThreadStreamRuntime {
     const handledRegistrationEventIds = new Set<string>();
     /** Suspended halves whose run has since resumed: their prompts are already answered. */
     const answeredStreamIds = new Set<string>();
+    /** Suspensions storage reports as ended; a discard must not revive their prompt. */
+    const storedEndedStreamIds = new Set<string>();
     // A run registering a later stream means its suspension was answered. A
     // lagging publisher can deliver that registration before the suspended
     // half's `run-suspended`, so check whichever arrives second. Only a later
     // stream answers: a resumed half that suspends again is still pending.
-    function noteRunHalf(runId: string, registration?: { streamId: string; streamSeq: number }) {
-      const registered = registeredSeqsByRunId.get(runId) ?? new Map<string, number>();
+    function noteRunHalf(
+      runId: string,
+      registration?: {
+        streamId: string;
+        streamSeq: number;
+        sourceId?: string;
+        generation?: number;
+        provisional?: boolean;
+        tentative?: boolean;
+      },
+    ) {
+      const registered = registeredSeqsByRunId.get(runId) ?? new Map<string, RunHalfRegistration>();
       if (registration) {
-        registered.set(registration.streamId, registration.streamSeq);
+        const { streamId, streamSeq, sourceId, generation, provisional, tentative } = registration;
+        // A stream's sequence never changes; a later sighting only fills in what an earlier one lacked,
+        // and a registration replaces a placeholder sequence.
+        const known = registered.get(streamId);
+        const replacesPlaceholder = known?.provisional && !provisional;
+        registered.set(
+          streamId,
+          known
+            ? {
+                ...known,
+                streamSeq: replacesPlaceholder ? streamSeq : known.streamSeq,
+                sourceId: known.sourceId ?? sourceId,
+                generation: known.generation ?? generation,
+                provisional: known.provisional && provisional,
+                // Only a sighting that says whether the stream can still be discarded changes it.
+                tentative: tentative === undefined ? known.tentative : known.tentative && tentative,
+              }
+            : { streamSeq, sourceId, generation, order: ++registrationOrder, provisional, tentative },
+        );
         const settledStreamId = settledRunIds.get(runId);
         if (settledStreamId && settledStreamId !== registration.streamId) settledRunIds.delete(runId);
       }
       registeredSeqsByRunId.set(runId, registered);
       const suspendedStreamId = suspendedStreamIdsByRunId.get(runId);
       if (suspendedStreamId === undefined) return;
-      const suspendedSeq = registered.get(suspendedStreamId);
-      for (const [streamId, streamSeq] of registered) {
-        if (streamId === suspendedStreamId) continue;
-        if (suspendedSeq === undefined || streamSeq > suspendedSeq) answeredStreamIds.add(suspendedStreamId);
+      const suspendedHalf = registered.get(suspendedStreamId);
+      for (const [streamId, half] of registered) {
+        if (streamId === suspendedStreamId || half.tentative) continue;
+        if (suspendedHalf === undefined || isLaterHalf(half, suspendedHalf)) answeredStreamIds.add(suspendedStreamId);
       }
     }
 
@@ -9803,9 +10030,13 @@ export class AgentThreadStreamRuntime {
       // A run registers a later stream only after this one ended, so its
       // prompts were answered even if `run-suspended` hasn't arrived yet.
       const registered = registeredSeqsByRunId.get(runId);
-      const seq = registered?.get(streamId);
-      if (seq !== undefined && [...registered!.values()].some(other => other > seq)) return true;
+      const half = registered?.get(streamId);
+      if (half !== undefined && [...registered!.values()].some(other => !other.tentative && isLaterHalf(other, half))) {
+        return true;
+      }
       const current = state.threadRunsById.get(runId);
+      // A local resume whose registration is still pending can be discarded, leaving this half parked.
+      if (current?.replacedParkedRecord?.streamId === streamId) return false;
       return current !== undefined && current.streamId !== streamId && current.lifecycle !== 'suspended';
     };
 
@@ -10090,7 +10321,18 @@ export class AgentThreadStreamRuntime {
             }
             // A local run can be read before its `run-registered` event arrives.
             noteGeneration(run.runId, run.streamId, run.generation, run.supersedes);
-            noteRunHalf(run.runId, { streamId: run.streamId, streamSeq: run.streamSeq });
+            noteRunHalf(run.runId, {
+              streamId: run.streamId,
+              streamSeq: run.streamSeq,
+              // Remote runs pass through here too; only a local run is this process's own stream.
+              sourceId: run.createSubscriberStream ? getLocalSourceId() : undefined,
+              generation: run.generation,
+              // A remote run seen before its registration carries a placeholder sequence.
+              provisional: !run.createSubscriberStream,
+              // A local resume whose registration is still pending can be discarded. Reading a remote run says nothing
+              // about whether it ran; its own parts and end events do.
+              tentative: run.createSubscriberStream ? run.replacedParkedRecord !== undefined : undefined,
+            });
             // Local registered runs expose createSubscriberStream, while remote runs are
             // already per-subscription streams. Do not silently skip locked streams here:
             // a locked fallback stream means a caller is sharing a non-multicast stream.
