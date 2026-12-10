@@ -104,6 +104,7 @@ import type {
   NotificationRecord,
   SendNotificationSignalInput,
 } from '../notifications/types';
+import { requeueNotificationIfWakeFails } from '../notifications/wake-outcome';
 import type {
   DefinitionSource,
   TracingProperties,
@@ -11770,6 +11771,13 @@ export class Agent<
         status: 'delivered',
         deliveredSignalId: result.signal.id,
         deliveryReason: decision.reason,
+      });
+      requeueNotificationIfWakeFails({
+        mastra: this.#mastra,
+        storage: notifications,
+        record: updated,
+        signalId: result.signal.id,
+        accepted: delivered,
       });
 
       results.push({
