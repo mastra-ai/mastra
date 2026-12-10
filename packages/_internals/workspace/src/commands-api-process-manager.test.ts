@@ -46,7 +46,13 @@ class HostCommands implements CommandsApi {
 
   async run(
     command: string,
-    opts: Listener & { stdin?: boolean; cwd?: string; envs?: Record<string, string>; user?: string; timeoutMs?: number },
+    opts: Listener & {
+      stdin?: boolean;
+      cwd?: string;
+      envs?: Record<string, string>;
+      user?: string;
+      timeoutMs?: number;
+    },
   ) {
     this.calls.push('run');
     this.runUsers.push(opts.user);

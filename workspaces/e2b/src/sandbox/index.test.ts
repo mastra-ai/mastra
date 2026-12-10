@@ -1084,11 +1084,13 @@ describe('E2BSandbox', () => {
       const runForever = () => {
         const killed: number[] = [];
         deadlines.length = 0;
-        mockSandbox.commands.run.mockImplementation(async (_cmd: string, opts?: any) => {
+        mockSandbox.commands.run.mockImplementation(async (cmd: string, opts?: any) => {
+          // The kill first stops what the process started; that script ends at once.
+          if (cmd.startsWith('kill -STOP')) return { pid: 1, wait: async () => ({ exitCode: 0 }), kill: vi.fn() };
           deadlines.push(opts?.timeoutMs);
           return { pid: 4242, wait: () => new Promise(() => {}), kill: vi.fn() };
         });
-        (mockSandbox.commands as any).kill = vi.fn(async (pid: number) => {
+        mockSandbox.commands.kill.mockImplementation(async (pid: number) => {
           killed.push(pid);
           return true;
         });
@@ -1096,7 +1098,6 @@ describe('E2BSandbox', () => {
       };
 
       afterEach(() => {
-        delete (mockSandbox.commands as any).kill;
         vi.useRealTimers();
       });
 
