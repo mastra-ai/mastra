@@ -18,15 +18,14 @@ import { randomBytes } from 'node:crypto';
 import { createFilesystemTestSuite, createSandboxTestSuite } from '@internal/workspace-test-utils';
 import type { WorkspaceFilesystem } from '@mastra/core/workspace';
 import { S3Filesystem } from '@mastra/s3';
-import { Client } from '@sahara-sh/client';
 import { describe, it } from 'vitest';
 
+import { client, skip } from '../../test/install';
 import { SaharaSandbox } from './index';
 import type { SaharaSandboxOptions } from './index';
 
-const api = process.env.SAHARA_API;
-const token = process.env.SAHARA_API_TOKEN;
-const hasSaharaCredentials = !!api && !!token;
+// The shared harness: it fails the file when SAHARA_REQUIRE_INSTALL is 1 and no install is named.
+const hasSaharaCredentials = !skip;
 
 /** The run's name: every sandbox carries it as the label `mastra-test-run`, and the global setup sweeps it. */
 const run = process.env.SAHARA_TEST_RUN ?? `r${randomBytes(6).toString('hex')}`;
@@ -88,7 +87,7 @@ if (hasSaharaCredentials) {
     killSandboxExternally: async made => {
       const sandboxId = (made as SaharaSandbox).sandboxId;
       if (sandboxId !== undefined) {
-        await new Client(api, token).close(sandboxId);
+        await client().close(sandboxId);
       }
     },
     capabilities: {

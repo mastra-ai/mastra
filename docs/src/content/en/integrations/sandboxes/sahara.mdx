@@ -46,7 +46,7 @@ Name the install in one of three ways.
 
 Add a `SaharaSandbox` to a workspace, with its filesystem, and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/code-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { SaharaSandbox } from '@mastra/sahara'
@@ -92,6 +92,12 @@ await fork._start() // the same files and the same running processes as project-
 
 `mount()` mounts an `@mastra/s3` or `@mastra/gcs` filesystem at a path in the sandbox. The guest runs mountpoint-s3 or gcsfuse, and the credentials stay in the guest's memory. The mount is kept through a pause and a resume, and through a live move to another host.
 
+Install `@mastra/s3` for this example (or `@mastra/gcs` for a GCS bucket):
+
+```bash npm2yarn
+npm install @mastra/s3
+```
+
 ```typescript
 import { S3Filesystem } from '@mastra/s3'
 
@@ -104,6 +110,50 @@ mountpoint-s3 writes a new file from its start to its end and replaces files who
 ### Public addresses
 
 `networking.getPortUrl(port)` opens a port at a public web address under the install's web domain. It returns `null` on an install that has no web domain.
+
+### Editor provider
+
+Register the provider with `MastraEditor` to hydrate stored sandbox configs into runtime instances. Install `@mastra/editor` first:
+
+```bash npm2yarn
+npm install @mastra/editor
+```
+
+```typescript title="src/mastra/editor.ts"
+import { MastraEditor } from '@mastra/editor'
+import { saharaSandboxProvider } from '@mastra/sahara'
+
+const editor = new MastraEditor({
+  sandboxes: { sahara: saharaSandboxProvider },
+})
+```
+
+See the [Sandbox provider reference](/reference/editor/sandbox-provider) for details on registering custom sandbox providers.
+
+## Verify the setup
+
+Run one command in a sandbox and remove the sandbox afterward:
+
+```typescript title="src/verify-sandbox.ts"
+import { SaharaSandbox } from '@mastra/sahara'
+
+const sandbox = new SaharaSandbox({ id: 'verify-setup' })
+await sandbox._start()
+try {
+  const result = await sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await sandbox._destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. The output comes from `echo` in the microVM, so it shows that the install is reachable and the token is accepted.
 
 ## Constructor parameters
 
@@ -213,18 +263,3 @@ mountpoint-s3 writes a new file from its start to its end and replaces files who
   },
 ]}
 />
-
-## Editor provider
-
-Register the provider with `MastraEditor` to hydrate stored sandbox configs into runtime instances:
-
-```typescript
-import { MastraEditor } from '@mastra/editor'
-import { saharaSandboxProvider } from '@mastra/sahara'
-
-const editor = new MastraEditor({
-  sandboxes: { [saharaSandboxProvider.id]: saharaSandboxProvider },
-})
-```
-
-See the [Sandbox provider reference](/reference/editor/sandbox-provider) for details on registering custom sandbox providers.

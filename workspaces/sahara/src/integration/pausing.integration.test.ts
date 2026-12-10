@@ -11,7 +11,7 @@ afterAll(sweepOwnRun);
 // A process that keeps a count in its memory and writes it out, so that one
 // that started again would count from 1.
 const COUNTER =
-  'n=0; echo $$ > /tmp/counter.pid; while :; do n=$((n+1)); echo $n > /tmp/counter.n; echo $n; sleep 0.2; done';
+  'n=0; echo $$ > /tmp/counter.pid; while :; do n=$((n+1)); echo $n > /tmp/counter.n.tmp; mv -f /tmp/counter.n.tmp /tmp/counter.n; echo $n; sleep 0.2; done';
 
 test(
   'stop() pauses the sandbox and kills nothing; start() resumes it, and the process counts on',

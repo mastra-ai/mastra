@@ -50,6 +50,7 @@ test(
       assert.match(answer('listBefore'), /notes\.txt/);
       assert.match(answer('listBefore'), /server\.py/);
       assert.match(answer('statServer'), /server\.py/);
+      assert.match(answer('statServer'), /Type: file/);
       assert.match(answer('listAfter'), /server\.py/);
       assert.doesNotMatch(answer('listAfter'), /notes\.txt/);
 
@@ -116,10 +117,16 @@ test(
       assert.equal(forked.labels[RUN_LABEL], run);
       assert.equal((await client().sandbox(sandboxId)).boot, paused['boot']);
     } finally {
-      for (const made of forks) {
-        await made._destroy();
+      // Every destroy is tried; the run sweep is the fallback for any that fail.
+      const failed = (await Promise.allSettled([...forks, box].map(made => made._destroy()))).filter(
+        (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected',
+      );
+      if (failed.length > 0) {
+        throw new AggregateError(
+          failed.map(outcome => outcome.reason),
+          `${failed.length} sandbox(es) were not destroyed`,
+        );
       }
-      await box._destroy();
     }
   },
 );

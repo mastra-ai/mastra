@@ -20,7 +20,9 @@ afterAll(sweepOwnRun);
 
 const bucket = process.env.SAHARA_MOUNT_S3_BUCKET;
 const region = process.env.SAHARA_MOUNT_S3_REGION ?? 'us-east-1';
-const prefix = `${process.env.SAHARA_MOUNT_S3_PREFIX ?? ''}${run}-scenario`;
+// Normalized once, as S3Filesystem stores it (no leading or trailing slash), so
+// the logged cleanup URLs name the keys the mount wrote.
+const prefix = `${process.env.SAHARA_MOUNT_S3_PREFIX ?? ''}${run}-scenario`.replace(/^\/+|\/+$/g, '');
 const MOUNT = '/mnt/bucket';
 
 /** Read the sandbox until it holds a host other than `from` and is ready. The test's own timeout bounds it. */

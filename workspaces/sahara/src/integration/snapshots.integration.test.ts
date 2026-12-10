@@ -10,7 +10,7 @@ import { RUN_LABEL, TEST_MS, client, run, sandbox, sh, skip, sweepOwnRun } from 
 afterAll(sweepOwnRun);
 
 const COUNTER =
-  'n=0; echo $$ > /tmp/counter.pid; while :; do n=$((n+1)); echo $n > /tmp/counter.n; echo $n; sleep 0.2; done';
+  'n=0; echo $$ > /tmp/counter.pid; while :; do n=$((n+1)); echo $n > /tmp/counter.n.tmp; mv -f /tmp/counter.n.tmp /tmp/counter.n; echo $n; sleep 0.2; done';
 
 test(
   'a fork of a checkpoint goes on with the processes and the disk, and the source runs on',

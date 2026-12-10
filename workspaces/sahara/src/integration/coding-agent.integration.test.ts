@@ -33,7 +33,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 http.server.HTTPServer(("", ${PORT}), Handler).serve_forever()
 `;
-const CURL = `until curl -fsS http://127.0.0.1:${PORT}/; do sleep 0.2; done`;
+// At most 60 s of tries, 2 s each; a server that never binds fails the command.
+const CURL = `ok=; for i in $(seq 1 300); do curl -fsS -m 2 http://127.0.0.1:${PORT}/ && ok=1 && break; sleep 0.2; done; test -n "$ok"`;
 const SANDBOX = WORKSPACE_TOOLS.SANDBOX;
 const FILES = WORKSPACE_TOOLS.FILESYSTEM;
 const DONE = 'Done.';
@@ -109,7 +110,7 @@ test(
         {
           name: 'check',
           tool: SANDBOX.EXECUTE_COMMAND,
-          input: () => ({ command: `${CURL}; echo; test -f /root/project/server.py && echo files-kept` }),
+          input: () => ({ command: `${CURL} && echo && test -f /root/project/server.py && echo files-kept` }),
         },
       ],
       project,
