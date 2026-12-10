@@ -372,6 +372,12 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
     // stream ran a while before dropping. Drops that come right back mean the sandbox
     // can't be reached, so a couple of those in a row end it.
     let quickDrops = 0;
+    // Reattach tries this wait made, reported when it gives up.
+    let attempts = 0;
+    const reattach = () => {
+      attempts++;
+      return this.reattach();
+    };
     for (;;) {
       const attachedAt = Date.now();
       try {
@@ -394,7 +400,7 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         // A sleeping sandbox refuses the lease it slept under, and that refusal drops it,
         // so the second try mints a fresh lease, which wakes the sandbox.
         const reattached =
-          quickDrops < MAX_QUICK_REATTACH_DROPS ? ((await this.reattach()) ?? (await this.reattach())) : undefined;
+          quickDrops < MAX_QUICK_REATTACH_DROPS ? ((await reattach()) ?? (await reattach())) : undefined;
         if (reattached === 'ended') throw new ProcessEndedUnseenError(error);
         if (!reattached) {
           // Couldn't reach the VM: it may still be running, so leave it unexited
@@ -405,7 +411,7 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
             {
               sandboxId: this.manager.sandbox.sandboxId,
               command: this.command ?? '',
-              attempts: quickDrops,
+              attempts,
               closeReason: error.message,
             },
           );
