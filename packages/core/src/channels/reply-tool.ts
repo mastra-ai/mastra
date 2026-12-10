@@ -176,7 +176,7 @@ const RELEASE_ATTEMPTS = 3;
  * A streamed post of a `reply_in_thread` call, finished when the model wrote the call. The tool
  * step, on whichever process runs it, adopts it by id, or it is deleted by id.
  */
-type ReplyPreview = { id: string; threadId: string; text: string };
+type ReplyPreview = { id: string; threadId: string; text: string; savedAt: number };
 /**
  * Thread metadata: previews waiting for their tool step, by `runId:toolCallId`. Also the request
  * context key of the same previews (in a Map) for a run with no memory thread to keep them in.
@@ -662,7 +662,12 @@ export class ChannelReplyStreamProcessor implements Processor {
       if (abortSignal?.aborted) void ended.then(sent => deleteSent(sent, stream.logger));
       return;
     }
-    const preview: ReplyPreview = { id: message.id, threadId: message.threadId, text: stream.shown().trimEnd() };
+    const preview: ReplyPreview = {
+      id: message.id,
+      threadId: message.threadId,
+      text: stream.shown().trimEnd(),
+      savedAt: Date.now(),
+    };
     try {
       await this.#save(previewKey(part.runId, toolCallId), part.runId, preview, requestContext, messageList);
     } catch (error) {
@@ -696,13 +701,12 @@ export class ChannelReplyStreamProcessor implements Processor {
         update: latest => {
           const previews = { ...storedPreviews(latest.metadata), [key]: preview };
           // This run's tool steps may still adopt its previews, so only other runs' are dropped.
-          let excess = Object.keys(previews).length - KEPT_PREVIEWS;
-          for (const stored of Object.keys(previews)) {
-            if (excess <= 0) break;
-            if (stored.startsWith(ours)) continue;
-            delete previews[stored];
-            excess--;
-          }
+          // Oldest first by when they were saved: Postgres `jsonb` doesn't keep key order.
+          const others = Object.keys(previews)
+            .filter(stored => !stored.startsWith(ours))
+            .sort((a, b) => (previews[a]!.savedAt ?? 0) - (previews[b]!.savedAt ?? 0));
+          const excess = Object.keys(previews).length - KEPT_PREVIEWS;
+          for (const stored of others.slice(0, Math.max(0, excess))) delete previews[stored];
           return { [PREVIEWS_KEY]: previews };
         },
       });
