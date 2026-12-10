@@ -1,0 +1,140 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import { describe, expect, it } from 'vitest';
+import type { EventContext } from '../host/events.js';
+import { createEventHub } from './events.js';
+
+type FakeEvent = { id: string; type: 'session.deleted'; data: { sessionID: string } };
+
+/**
+ * A location context whose stream is fed by the test. Every location sees every event of the
+ * server, as OpenCode's own streams do, so the same event is pushed to all of them.
+ */
+function location(bus: Set<(event: FakeEvent) => void>): EventContext & { subscriptions: number } {
+  const ctx = {
+    subscriptions: 0,
+    event: {
+      subscribe: ({ signal }: { signal?: AbortSignal } = {}) => {
+        ctx.subscriptions++;
+        return {
+          async *[Symbol.asyncIterator]() {
+            const pending: FakeEvent[] = [];
+            let wake: (() => void) | undefined;
+            const push = (event: FakeEvent) => {
+              pending.push(event);
+              wake?.();
+            };
+            bus.add(push);
+            signal?.addEventListener('abort', () => wake?.());
+            try {
+              while (!signal?.aborted) {
+                const next = pending.shift();
+                if (next) yield next;
+                else await new Promise<void>((resolve) => (wake = resolve));
+              }
+            } finally {
+              bus.delete(push);
+            }
+          },
+        };
+      },
+    },
+  };
+  return ctx as unknown as EventContext & { subscriptions: number };
+}
+
+/** Lets the hub's streams pick up what was pushed. */
+const flush = () => sleep(10);
+
+describe('process-wide event subscriber', () => {
+  it('deletes a session once even with two locations open', async () => {
+    const bus = new Set<(event: FakeEvent) => void>();
+    const hub = createEventHub();
+    const handled: string[] = [];
+    // Each location registers its modules, so the same module adds its handler twice.
+    for (const name of ['first', 'second']) {
+      hub.on('session.deleted', 'session-end', (event) => {
+        handled.push(`${name}:${event.data.sessionID}`);
+      });
+    }
+    const first = location(bus);
+    const second = location(bus);
+    hub.attach(first);
+    hub.attach(second);
+    await flush();
+
+    for (const push of bus) push({ id: 'evt_1', type: 'session.deleted', data: { sessionID: 'ses_a' } });
+    await flush();
+
+    expect(handled).toEqual(['second:ses_a']);
+    expect(first.subscriptions + second.subscriptions).toBe(1);
+    hub.close();
+  });
+
+  it("falls back to the older location's handler when the newer location unloads", async () => {
+    const bus = new Set<(event: FakeEvent) => void>();
+    const hub = createEventHub();
+    const handled: string[] = [];
+    hub.on('session.deleted', 'session-end', (event) => {
+      handled.push(`first:${event.data.sessionID}`);
+    });
+    const removeSecond = hub.on('session.deleted', 'session-end', (event) => {
+      handled.push(`second:${event.data.sessionID}`);
+    });
+    hub.attach(location(bus));
+    await flush();
+
+    removeSecond();
+    for (const push of bus) push({ id: 'evt_1', type: 'session.deleted', data: { sessionID: 'ses_a' } });
+    await flush();
+
+    expect(handled).toEqual(['first:ses_a']);
+    hub.close();
+  });
+
+  it('keeps handling events after the owning location unloads, without repeating one', async () => {
+    const bus = new Set<(event: FakeEvent) => void>();
+    const hub = createEventHub();
+    const handled: string[] = [];
+    hub.on('session.deleted', 'session-end', (event) => {
+      handled.push(event.data.sessionID);
+    });
+    const owner = location(bus);
+    const other = location(bus);
+    const detachOwner = hub.attach(owner);
+    hub.attach(other);
+    await flush();
+    for (const push of bus) push({ id: 'evt_1', type: 'session.deleted', data: { sessionID: 'ses_a' } });
+    await flush();
+
+    detachOwner();
+    await flush();
+    // The new stream may replay an event the old one delivered.
+    for (const push of bus) push({ id: 'evt_1', type: 'session.deleted', data: { sessionID: 'ses_a' } });
+    for (const push of bus) push({ id: 'evt_2', type: 'session.deleted', data: { sessionID: 'ses_b' } });
+    await flush();
+
+    expect(handled).toEqual(['ses_a', 'ses_b']);
+    expect(other.subscriptions).toBe(1);
+    hub.close();
+  });
+
+  it('keeps dispatching when one handler throws', async () => {
+    const bus = new Set<(event: FakeEvent) => void>();
+    const hub = createEventHub();
+    const handled: string[] = [];
+    hub.on('session.deleted', 'lifecycle', () => {
+      throw new Error('broken handler');
+    });
+    hub.on('session.deleted', 'session-end', (event) => {
+      handled.push(event.data.sessionID);
+    });
+    hub.attach(location(bus));
+    await flush();
+    for (const push of bus) push({ id: 'evt_1', type: 'session.deleted', data: { sessionID: 'ses_a' } });
+    for (const push of bus) push({ id: 'evt_2', type: 'session.deleted', data: { sessionID: 'ses_b' } });
+    await flush();
+
+    expect(handled).toEqual(['ses_a', 'ses_b']);
+    hub.close();
+  });
+});

@@ -121,6 +121,7 @@ function createRuntime(options: Options, factories: RuntimeFactories): ProcessRu
   const defaultKey = engineKey(optionThresholds(options));
   let disposed = false;
   let mirror: Mirror | undefined;
+  const values = new Map<string, unknown>();
 
   // One client per process: sessions move between locations, so the database is global like
   // `ctx.storage`. The store is built eagerly but opened in `ready`, which setup awaits.
@@ -188,6 +189,10 @@ function createRuntime(options: Options, factories: RuntimeFactories): ProcessRu
     ready() {
       opening ??= open();
       return opening;
+    },
+    shared<T>(name: string, init: () => T): T {
+      if (!values.has(name)) values.set(name, init());
+      return values.get(name) as T;
     },
     engine(sessionID) {
       const thresholds = runtime.session(sessionID).thresholds ?? optionThresholds(options);

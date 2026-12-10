@@ -1,5 +1,6 @@
-import type { EventContext, EventType } from '../host/events.js';
-import type { RuntimeEvents } from './contracts.js';
+import { SUBSCRIBED_TYPES } from '../host/events.js';
+import type { EventContext, EventOf, SubscribedType } from '../host/events.js';
+import type { EventHandler, RuntimeEvents } from './contracts.js';
 import { warn } from './log.js';
 
 /** Event ids remembered for dedupe across a handover. */
@@ -19,7 +20,12 @@ export interface EventHub extends RuntimeEvents {
   close(): void;
 }
 
-type AnyHandler = (event: { id: string; type: string }) => Promise<void> | void;
+type SubscribedEvent = EventOf<SubscribedType>;
+
+/** One registration; an object so a removal finds its own entry even if the handler repeats. */
+interface Entry {
+  handler: EventHandler<SubscribedType>;
+}
 
 /**
  * Creates the one event subscriber of the process. Every location's `ctx.event.subscribe` sees
@@ -28,7 +34,8 @@ type AnyHandler = (event: { id: string; type: string }) => Promise<void> | void;
  */
 export function createEventHub(): EventHub {
   const live: EventContext[] = [];
-  const handlers = new Map<string, Set<AnyHandler>>();
+  // Per type, per key, the registrations in order; the newest one of each key runs.
+  const handlers = new Map<SubscribedType, Map<string, Entry[]>>();
   const seen = new Set<string>();
   let owner: { context: EventContext; abort: AbortController } | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -46,36 +53,38 @@ export function createEventHub(): EventHub {
     return true;
   };
 
-  /** Runs every handler of the event's type without letting one failure reach the stream. */
-  const dispatch = (event: { id: string; type: string }) => {
-    for (const handler of handlers.get(event.type) ?? []) {
+  /** Runs the newest handler of every key for the event's type, isolating failures. */
+  const dispatch = (event: SubscribedEvent) => {
+    for (const stack of handlers.get(event.type)?.values() ?? []) {
+      const entry = stack.at(-1);
+      if (entry === undefined) continue;
       // Not awaited: a slow handler (an engine waiting on buffering) must not stall later events.
       Promise.resolve()
-        .then(() => handler(event))
+        .then(() => entry.handler(event))
         .catch((error: unknown) => warn(`Handling ${event.type} failed`, error));
     }
   };
 
   /** Reads the owner's stream until it ends or ownership moves. */
   const consume = async (context: EventContext, signal: AbortSignal) => {
-    const types = [...handlers.keys()] as EventType[];
-    for await (const event of context.event.subscribe({ types, signal })) {
+    for await (const event of context.event.subscribe({ types: SUBSCRIBED_TYPES, signal })) {
       if (signal.aborted) break;
-      // A resubscription may deliver an event the previous stream already did.
+      // A handover resubscribes on another location's stream, which may deliver an event the
+      // previous stream already did. Event ids are global, so the seen set catches it.
       if (!first(event.id)) continue;
       dispatch(event);
     }
   };
 
-  /** Stops the current stream, so `start` can open one with the current types or owner. */
+  /** Stops the current stream, so `start` can open one on another owner. */
   const stop = () => {
     owner?.abort.abort();
     owner = undefined;
   };
 
-  /** Subscribes on the oldest live context when nobody owns the stream and a handler exists. */
+  /** Subscribes on the oldest live context when nobody owns the stream. */
   const start = () => {
-    if (closed || owner !== undefined || handlers.size === 0) return;
+    if (closed || owner !== undefined) return;
     const context = live[0];
     if (context === undefined) return;
     const abort = new AbortController();
@@ -99,25 +108,23 @@ export function createEventHub(): EventHub {
   };
 
   return {
-    on(type, handler) {
-      const set = handlers.get(type) ?? new Set();
-      const added = !handlers.has(type);
+    /** See {@link RuntimeEvents.on}. */
+    on(type, key, handler) {
+      const byKey = handlers.get(type) ?? new Map<string, Entry[]>();
+      handlers.set(type, byKey);
+      const stack = byKey.get(key) ?? [];
+      byKey.set(key, stack);
       // Safe widening: dispatch looks handlers up by the event's type, so only events of `type`
       // ever reach this one.
-      const stored = handler as unknown as AnyHandler;
-      set.add(stored);
-      handlers.set(type, set);
-      // The stream filters by type, so a new type needs a new subscription. Dedupe covers events
-      // both streams deliver.
-      if (added) {
-        stop();
-        start();
-      }
+      const entry: Entry = { handler: handler as unknown as EventHandler<SubscribedType> };
+      stack.push(entry);
       return () => {
-        set.delete(stored);
-        if (set.size === 0) handlers.delete(type);
+        const index = stack.indexOf(entry);
+        if (index !== -1) stack.splice(index, 1);
+        if (stack.length === 0 && byKey.get(key) === stack) byKey.delete(key);
       };
     },
+    /** See {@link EventHub.attach}. */
     attach(context) {
       if (closed) return () => {};
       live.push(context);
@@ -130,6 +137,7 @@ export function createEventHub(): EventHub {
         start();
       };
     },
+    /** See {@link EventHub.close}. */
     close() {
       closed = true;
       live.length = 0;
