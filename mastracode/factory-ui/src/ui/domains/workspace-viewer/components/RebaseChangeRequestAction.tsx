@@ -4,9 +4,15 @@ import { Txt } from '@mastra/playground-ui/components/Txt';
 import { CHANGE_REQUEST_TERMS } from '@mastra/playground-ui/domains/factory';
 import type { ChangeRequestProvider } from '@mastra/playground-ui/domains/factory';
 import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
-import { useState } from 'react';
+import { toast } from '@mastra/playground-ui/components/Toaster';
+import { useEffect, useRef, useState } from 'react';
 
-import { useRebaseSessionChangeRequest, useSessionChangeRequest } from '../../workspaces/hooks/useSessionChangeRequest';
+import {
+  useRebaseSessionChangeRequest,
+  useRefreshSessionCheckout,
+  useSessionChangeRequest,
+} from '../../workspaces/hooks/useSessionChangeRequest';
+import type { SessionBackgroundRebase } from '../../workspaces/services/user-sessions';
 import type { RebaseChangeRequestTarget } from '../../workspaces/hooks/useSessionChangeRequest';
 
 interface RebaseChangeRequestActionProps {
@@ -36,19 +42,58 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
       if (result.pending || result.checkoutSynced) setOpen(false);
     },
   });
-  const unsynced = mutation.data && !mutation.data.pending && !mutation.data.checkoutSynced ? mutation.data : undefined;
+  const refreshCheckout = useRefreshSessionCheckout(target);
+
+  // A rebase the code host was still running when the request was answered settles later, and
+  // only the change request read says how. Follow it to its result.
+  const background = state.data?.rebase;
+  const [settled, setSettled] = useState<Exclude<SessionBackgroundRebase, { status: 'pending' | 'synced' }>>();
+  const followedId = useRef<string | undefined>(undefined);
+  const reportedId = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!background) return;
+    if (background.status === 'pending') {
+      followedId.current = background.id;
+      return;
+    }
+    if (reportedId.current === background.id) return;
+    const followed = followedId.current === background.id;
+    // A success someone else already watched finish needs no announcement.
+    if (background.status === 'synced' && !followed) return;
+    reportedId.current = background.id;
+    // The read that brought the result came before or as the checkout moved.
+    if (followed && background.status !== 'failed') refreshCheckout();
+    if (background.status === 'synced') {
+      toast(`Rebased the ${noun}. The session is on the rebased branch.`);
+      return;
+    }
+    // What went wrong is shown even to a panel opened after it happened.
+    setSettled(background);
+    setOpen(true);
+  }, [background, noun, refreshCheckout]);
+
+  const unsynced =
+    settled?.status === 'unsynced'
+      ? settled
+      : mutation.data && !mutation.data.pending && !mutation.data.checkoutSynced
+        ? mutation.data
+        : undefined;
+  const failed = settled?.status === 'failed' ? settled : undefined;
 
   const offered =
     state.data?.canRebase === true &&
     changeRequest?.needsRebase === true &&
     changeRequest.state === 'open' &&
-    !changeRequest.merged;
+    !changeRequest.merged &&
+    // Already rebasing: the result arrives through the change request.
+    background?.status !== 'pending';
   // Stay mounted while the dialog shows a result, even after the refetch says no rebase is needed.
   if (!offered && !open) return null;
 
   const setDialogOpen = (next: boolean) => {
     if (mutation.isPending) return;
     if (next) mutation.reset();
+    setSettled(undefined);
     setOpen(next);
   };
 
@@ -58,7 +103,24 @@ export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRe
         <IconBranch />
       </Button>
       <AlertDialog open={open} onOpenChange={setDialogOpen}>
-        {unsynced ? (
+        {failed ? (
+          <AlertDialog.Content>
+            <AlertDialog.Header>
+              <AlertDialog.Title>Could not rebase the {noun}</AlertDialog.Title>
+              <AlertDialog.Description>
+                The code host did not finish the rebase. The session's checkout was left as it was.
+              </AlertDialog.Description>
+            </AlertDialog.Header>
+            <AlertDialog.Body className="flex flex-col gap-2">
+              <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
+                {failed.error}
+              </Txt>
+            </AlertDialog.Body>
+            <AlertDialog.Footer>
+              <AlertDialog.Cancel>Close</AlertDialog.Cancel>
+            </AlertDialog.Footer>
+          </AlertDialog.Content>
+        ) : unsynced ? (
           <AlertDialog.Content>
             <AlertDialog.Header>
               <AlertDialog.Title>Rebased the {noun}, but this session did not follow</AlertDialog.Title>

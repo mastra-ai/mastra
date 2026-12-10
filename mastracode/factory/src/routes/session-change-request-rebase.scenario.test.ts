@@ -411,6 +411,8 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     const again = await rebase();
     expect(again.status).toBe(409);
     await expect(again.json()).resolves.toEqual({ error: 'This session is already being rebased.' });
+    // The panel reads that the rebase is still going, and follows it from there.
+    await expect((await request('')).json()).resolves.toMatchObject({ rebase: { status: 'pending' } });
 
     finishGitLabJob!();
 
@@ -418,6 +420,10 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     const rebasedHead = remoteHead();
     expect(rebasedHead).not.toBe(pushedHead);
     await expect(agentReachesItsNextStep()).resolves.toBeUndefined();
+    await expect((await request('')).json()).resolves.toMatchObject({
+      changeRequest: { needsRebase: false },
+      rebase: { status: 'synced', headSha: rebasedHead },
+    });
     expect(audited).toEqual([
       expect.objectContaining({
         action: 'factory.session.change_request_rebased',
@@ -456,6 +462,43 @@ describe('scenario: rebasing a GitLab merge request from its Factory session', (
     expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
     expect(remoteHead()).toBe(pushedHead);
     expect(audited).toEqual([]);
+    // The panel is told why, as it would have been had GitLab answered in time.
+    await expect((await request('')).json()).resolves.toMatchObject({
+      rebase: { status: 'failed', error: expect.stringMatching(/resolve all conflicts/) },
+    });
+  });
+
+  // Technical: the request that started the rebase is long answered, so the recovery steps for a
+  // checkout that could not follow can only reach the person through the next read.
+  it('tells the panel how to finish a checkout that could not follow a rebase GitLab finished late', async () => {
+    slowGitLabJob = true;
+    // Main starts tracking a path the session holds as an untracked local file.
+    await writeFile(path.join(host, 'notes.txt'), 'tracked on main\n');
+    git(host, 'add', '.');
+    git(host, 'commit', '-m', 'Track notes');
+    git(host, 'push', 'origin', 'main');
+    await writeFile(path.join(checkout, 'notes.txt'), 'local scratch\n');
+
+    expect((await rebase()).status).toBe(202);
+    finishGitLabJob!();
+
+    await vi.waitFor(
+      async () => expect((await (await request('')).json()).rebase).toMatchObject({ status: 'unsynced' }),
+      { timeout: 10_000 },
+    );
+    const { rebase: result } = await (await request('')).json();
+    expect(result).toEqual({
+      id: expect.any(String),
+      status: 'unsynced',
+      headSha: remoteHead(),
+      error: expect.stringMatching(/notes\.txt.*git checkout -B/s),
+    });
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+    expect(await readFile(path.join(checkout, 'notes.txt'), 'utf8')).toBe('local scratch\n');
+    // Starting another rebase clears what the panel was told about this one.
+    slowGitLabJob = false;
+    await rebase();
+    expect((await (await request('')).json()).rebase).toBeUndefined();
   });
 
   it('runs one rebase when the button is pressed twice', async () => {

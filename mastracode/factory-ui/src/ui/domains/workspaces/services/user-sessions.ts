@@ -88,6 +88,17 @@ export async function recreateSessionSandbox(
   return { recreated: body.recreated === true, aborted: body.aborted === true };
 }
 
+/** A rebase the code host had not finished when the request that started it was answered. */
+export type SessionBackgroundRebase = { id: string } & (
+  | { status: 'pending' }
+  /** The session's checkout is on the rebased branch. */
+  | { status: 'synced'; headSha: string }
+  /** The code host rebased, but the checkout could not follow; `error` says how to finish it. */
+  | { status: 'unsynced'; headSha: string; error: string }
+  /** The code host could not rebase, or never finished. */
+  | { status: 'failed'; error: string }
+);
+
 /** The change request a session opened on its code host, and whether the viewer may rebase it. */
 export interface SessionChangeRequestState {
   changeRequest: {
@@ -101,6 +112,8 @@ export interface SessionChangeRequestState {
     needsRebase: boolean;
   } | null;
   canRebase: boolean;
+  /** Present while a rebase runs past its request, and for a while after it settles. */
+  rebase?: SessionBackgroundRebase;
 }
 
 export async function getSessionChangeRequest(baseUrl: string, sessionId: string): Promise<SessionChangeRequestState> {

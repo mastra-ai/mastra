@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { SLACK_SESSION_BRANCH_PREFIX, USER_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
 import type { MountedMastraCode } from '@mastra/code-sdk';
 import { resolveModel } from '@mastra/code-sdk/agents/model';
@@ -623,8 +625,34 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * A rebase the code host had not finished when its request ended, by session.
+ * It lives in this process, like the checkout hold it keeps, so the session's
+ * panel can follow it to its result; a restart forgets it.
+ */
+type BackgroundRebase = { id: string } & (
+  | { status: 'pending' }
+  | { status: 'synced'; headSha: string; settledAt: number }
+  | { status: 'unsynced'; headSha: string; error: string; settledAt: number }
+  | { status: 'failed'; error: string; settledAt: number }
+);
+
+/** How long a finished background rebase stays readable, so a panel opened a little later still learns of it. */
+const BACKGROUND_REBASE_RETENTION_MS = 15 * 60_000;
+
 export function buildSourceControlSessionRoutes(options: SourceControlSessionRoutesOptions): ApiRoute[] {
   const nameSession = createSessionNaming();
+  const backgroundRebases = new Map<string, BackgroundRebase>();
+  /** The session's background rebase as the panel reads it; a result older than the retention is dropped. */
+  const readBackgroundRebase = (sessionId: string) => {
+    const attempt = backgroundRebases.get(sessionId);
+    if (!attempt) return undefined;
+    if (attempt.status === 'pending') return attempt;
+    const { settledAt, ...result } = attempt;
+    if (Date.now() - settledAt < BACKGROUND_REBASE_RETENTION_MS) return result;
+    backgroundRebases.delete(sessionId);
+    return undefined;
+  };
   const resolveOwnerProfiles = createSessionOwnerProfileResolver(options.users);
   return [
     registerApiRoute('/web/factory/projects/:id/sessions', {
@@ -893,9 +921,11 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           const canRebase =
             canRebaseChangeRequest(options, readable.sourceControl) &&
             (await sessionManagePermission(loose(c), options.auth, resolved.tenant, readable.session)) === 'allowed';
+          const rebase = readBackgroundRebase(readable.session.sessionId);
           return c.json({
             changeRequest: toSessionChangeRequest(readable.sourceControl.integrationId, found.pullRequest),
             canRebase,
+            ...(rebase ? { rebase } : {}),
           });
         } catch (error) {
           console.error('[Factory Sessions] Failed to read the session change request', {
@@ -982,6 +1012,8 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         if (!release) return c.json({ error: 'This session is already being rebased.' }, 409);
         // Set when a rebase the code host has not finished keeps the hold past this request.
         let handedOff = false;
+        // This attempt replaces what the panel was told about an earlier one.
+        backgroundRebases.delete(session.sessionId);
         try {
           let sandbox: ExecutableSandbox & { start?: () => Promise<void> };
           let workdir: string;
@@ -1046,9 +1078,9 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
                 sessionId: session.sessionId,
                 error,
               });
-              return { rebased: true, headSha, checkoutSynced: false, error: errorMessage(error) };
+              return { rebased: true, headSha, checkoutSynced: false as const, error: errorMessage(error) };
             }
-            return { rebased: true, headSha, checkoutSynced: true };
+            return { rebased: true, headSha, checkoutSynced: true as const };
           };
 
           let headSha: string;
@@ -1060,14 +1092,26 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
             // Letting go now would strand the checkout on the replaced head, so the hold stays and the
             // checkout follows whenever the code host finishes; the agent waits until then.
             handedOff = true;
+            const id = randomUUID();
+            backgroundRebases.set(session.sessionId, { id, status: 'pending' });
             void error
               .waitForOutcome()
               .then(outcome => followRebase(outcome.headSha))
-              .catch(outcomeError => {
-                console.error('[Factory Sessions] A change request rebase did not finish', {
-                  sessionId: session.sessionId,
-                  error: outcomeError,
-                });
+              .then(
+                (result): BackgroundRebase =>
+                  result.checkoutSynced
+                    ? { id, status: 'synced', headSha: result.headSha, settledAt: Date.now() }
+                    : { id, status: 'unsynced', headSha: result.headSha, error: result.error, settledAt: Date.now() },
+                (outcomeError): BackgroundRebase => {
+                  console.error('[Factory Sessions] A change request rebase did not finish', {
+                    sessionId: session.sessionId,
+                    error: outcomeError,
+                  });
+                  return { id, status: 'failed', error: errorMessage(outcomeError), settledAt: Date.now() };
+                },
+              )
+              .then(settled => {
+                backgroundRebases.set(session.sessionId, settled);
               })
               .finally(release);
             return c.json({ rebased: false, pending: true }, 202);

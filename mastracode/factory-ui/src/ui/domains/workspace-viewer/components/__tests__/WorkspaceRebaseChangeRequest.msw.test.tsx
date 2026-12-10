@@ -7,7 +7,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import type { FactoryUserSession } from '@internal/factory-contract';
-import { CHANGE_REQUEST_REFRESH_MS } from '../../../workspaces/hooks/useSessionChangeRequest';
+import {
+  CHANGE_REQUEST_REFRESH_MS,
+  PENDING_REBASE_REFRESH_MS,
+} from '../../../workspaces/hooks/useSessionChangeRequest';
+import type { SessionBackgroundRebase } from '../../../workspaces/services/user-sessions';
 import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
 
 const SESSION_ID = 'session-gitlab-1';
@@ -64,28 +68,39 @@ function installHandlers({
   canRebase?: boolean;
   rebase?: () => Response;
 } = {}) {
-  const counts = { changeRequest: 0, rebase: 0 };
+  const counts = { changeRequest: 0, rebase: 0, changes: 0 };
   let behind = needsRebase;
   const fallBehind = () => {
     behind = true;
   };
+  /** What the server says about a rebase that outlived its request. */
+  let background: SessionBackgroundRebase | undefined;
+  const setBackgroundRebase = (next: SessionBackgroundRebase) => {
+    background = next;
+    if (next.status === 'synced' || next.status === 'unsynced') behind = false;
+  };
   server.use(
-    http.get(`${TEST_BASE_URL}/web/workspace/changes`, () =>
-      HttpResponse.json({ workspacePath: WORKSPACE, available: true, additions: 0, deletions: 0, changes: [] }),
-    ),
+    http.get(`${TEST_BASE_URL}/web/workspace/changes`, () => {
+      counts.changes += 1;
+      return HttpResponse.json({ workspacePath: WORKSPACE, available: true, additions: 0, deletions: 0, changes: [] });
+    }),
     http.get(SESSION_URL, () => HttpResponse.json({ session: sessionPayload(capabilities) })),
     http.get(CHANGE_REQUEST_URL, () => {
       counts.changeRequest += 1;
-      return HttpResponse.json({ changeRequest: mergeRequest(behind), canRebase });
+      return HttpResponse.json({
+        changeRequest: mergeRequest(behind),
+        canRebase,
+        ...(background ? { rebase: background } : {}),
+      });
     }),
     http.post(REBASE_URL, () => {
       counts.rebase += 1;
       const response = rebase();
-      if (response.ok) behind = false;
+      if (response.status === 200) behind = false;
       return response;
     }),
   );
-  return Object.assign(counts, { fallBehind });
+  return Object.assign(counts, { fallBehind, setBackgroundRebase });
 }
 
 function renderPanel() {
@@ -178,20 +193,85 @@ describe('Rebasing a merge request from the workspace panel', () => {
     expect(screen.getByRole('alertdialog')).toBe(dialog);
   });
 
-  it('says the session will follow when GitLab is still rebasing, and closes the dialog', async () => {
-    const counts = installHandlers({
-      rebase: () => HttpResponse.json({ rebased: false, pending: true }, { status: 202 }),
+  /** GitLab takes the rebase but is still running it when the request is answered. */
+  async function startRebaseGitLabFinishesLater() {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'], shouldAdvanceTime: true });
+    const server = installHandlers({
+      rebase: () => {
+        server.setBackgroundRebase({ id: 'attempt-1', status: 'pending' });
+        return HttpResponse.json({ rebased: false, pending: true }, { status: 202 });
+      },
     });
     const { client } = renderPanel();
-
     await confirmRebase();
-
     await screen.findByText(
       'Still rebasing the merge request. The session moves onto the rebased branch when the code host finishes.',
     );
     await waitForMutationsIdle(client);
-    expect(counts.rebase).toBe(1);
+    // The dialog closes and the action is not offered again while the rebase runs.
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Rebase merge request' })).toBeNull();
+    return { server, client };
+  }
+
+  it('follows a rebase GitLab finishes later and refreshes what it read from the checkout', async () => {
+    const { server, client } = await startRebaseGitLabFinishesLater();
+    expect(server.rebase).toBe(1);
+    const changesBefore = server.changes;
+
+    server.setBackgroundRebase({ id: 'attempt-1', status: 'synced', headSha: 'b'.repeat(40) });
+    await vi.advanceTimersByTimeAsync(PENDING_REBASE_REFRESH_MS);
+
+    await screen.findByText('Rebased the merge request. The session is on the rebased branch.');
+    await waitForMutationsIdle(client);
+    // The checkout moved after the first refetch, so the panel reads it again.
+    expect(server.changes).toBeGreaterThan(changesBefore);
+    expect(screen.queryByRole('button', { name: 'Rebase merge request' })).toBeNull();
+  });
+
+  it('shows how to finish the checkout when a rebase GitLab finished later could not be followed', async () => {
+    const { server, client } = await startRebaseGitLabFinishesLater();
+    const recovery = 'Move or delete .env, then run `git checkout -B factory/add-export bbbb` in the checkout.';
+
+    server.setBackgroundRebase({ id: 'attempt-1', status: 'unsynced', headSha: 'b'.repeat(40), error: recovery });
+    await vi.advanceTimersByTimeAsync(PENDING_REBASE_REFRESH_MS);
+
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Rebased the merge request, but this session did not follow',
+    });
+    expect(within(dialog).getByRole('alert').textContent).toBe(recovery);
+    await waitForMutationsIdle(client);
+    await userEvent.setup().click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    // Told once: later reads of the same result do not bring the dialog back.
+    await vi.advanceTimersByTimeAsync(CHANGE_REQUEST_REFRESH_MS);
+    await waitForMutationsIdle(client);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('says why when a rebase GitLab finished later failed, and offers it again', async () => {
+    const { server } = await startRebaseGitLabFinishesLater();
+    const reason = 'GitLab could not rebase this merge request: Rebase locally, resolve all conflicts.';
+
+    server.setBackgroundRebase({ id: 'attempt-1', status: 'failed', error: reason });
+    await vi.advanceTimersByTimeAsync(PENDING_REBASE_REFRESH_MS);
+
+    const dialog = await screen.findByRole('alertdialog', { name: 'Could not rebase the merge request' });
+    expect(within(dialog).getByRole('alert').textContent).toBe(reason);
+    await userEvent.setup().click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await screen.findByRole('button', { name: 'Rebase merge request' });
+  });
+
+  it('shows a failed background rebase to a panel opened after it happened', async () => {
+    const server = installHandlers();
+    server.setBackgroundRebase({ id: 'attempt-0', status: 'unsynced', headSha: 'b'.repeat(40), error: 'Move .env.' });
+    renderPanel();
+
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Rebased the merge request, but this session did not follow',
+    });
+    expect(within(dialog).getByRole('alert').textContent).toBe('Move .env.');
   });
 
   it('keeps what to do next on screen when GitLab rebased but the session checkout could not follow', async () => {
