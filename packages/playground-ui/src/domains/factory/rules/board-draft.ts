@@ -1,9 +1,4 @@
-import {
-  BOARD_IDENTIFIER_RE,
-  cardRuleGroupSchema,
-  MAX_BOARD_IDENTIFIER_LENGTH,
-  MAX_PHASE_TOOLS,
-} from '@internal/factory-contract';
+import { BOARD_IDENTIFIER_RE, cardRuleGroupSchema, MAX_BOARD_IDENTIFIER_LENGTH } from '@internal/factory-contract';
 import type { StoredBoardResponse } from '@mastra/client-js';
 import { phaseRunFieldsValid } from '../board/phase-run-fields';
 
@@ -68,7 +63,6 @@ export function phaseHasProblem(phase: StoredPhaseInfo, phases?: readonly Stored
     phase.name.trim() === '' ||
     !phaseRunFieldsValid(phase.runner?.instructions ?? '', goal) ||
     (phase.outcomes?.length ?? 0) > MAX_OUTCOMES ||
-    (phase.tools?.length ?? 0) > MAX_PHASE_TOOLS ||
     outcomeProblems(phase.outcomes ?? []).some(problem => problem.key || problem.label) ||
     ruleRefused(phase.autoStart === true, phase.autoStartWhen) ||
     ruleRefused(phase.exitTool?.autoApprove === true, phase.exitTool?.autoApproveWhen) ||

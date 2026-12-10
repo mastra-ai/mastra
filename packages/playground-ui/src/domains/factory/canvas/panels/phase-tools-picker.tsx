@@ -1,4 +1,3 @@
-import { MAX_PHASE_TOOLS } from '@internal/factory-contract';
 import { useMemo } from 'react';
 
 import {
@@ -68,11 +67,6 @@ export function PhaseToolsPicker({
         instead. A tool every working phase can call is granted nowhere. Once a tool is granted, a phase added later and
         a card in a phase that runs no agent don&apos;t get it.
       </Txt>
-      {granted > MAX_PHASE_TOOLS && (
-        <Txt variant="meta" tone="destructive">
-          {`${phase.name} grants ${granted} tools; a phase grants at most ${MAX_PHASE_TOOLS}. Turn some tools on in another phase so fewer need granting.`}
-        </Txt>
-      )}
       {catalog.status === 'pending' ? (
         <Txt variant="meta" tone="muted">
           Loading tools…

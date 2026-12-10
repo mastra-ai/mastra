@@ -2462,7 +2462,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                   "tools": {
                     "anyOf": [
                       {
-                        "maxItems": 512,
                         "type": "array",
                         "items": {
                           "$ref": "#/$defs/__schema8"
@@ -6592,7 +6591,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "tools": {
               "anyOf": [
                 {
-                  "maxItems": 512,
                   "type": "array",
                   "items": {
                     "$ref": "#/$defs/__schema9"
@@ -7013,7 +7011,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                   "tools": {
                     "anyOf": [
                       {
-                        "maxItems": 512,
                         "type": "array",
                         "items": {
                           "$ref": "#/$defs/__schema8"
@@ -9188,7 +9185,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "tools": {
               "anyOf": [
                 {
-                  "maxItems": 512,
                   "type": "array",
                   "items": {
                     "$ref": "#/$defs/__schema13"
@@ -9609,7 +9605,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                   "tools": {
                     "anyOf": [
                       {
-                        "maxItems": 512,
                         "type": "array",
                         "items": {
                           "$ref": "#/$defs/__schema8"
@@ -10142,7 +10137,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                   "tools": {
                     "anyOf": [
                       {
-                        "maxItems": 512,
                         "type": "array",
                         "items": {
                           "$ref": "#/$defs/__schema8"
