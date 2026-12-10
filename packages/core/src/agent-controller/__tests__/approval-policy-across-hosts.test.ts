@@ -469,7 +469,7 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
-  it('adopts its own Auto-approve off once a refresh during the save took another value', async () => {
+  it('keeps its own Auto-approve off while saving it, even when another value is stored', async () => {
     const env = setup(engine);
     try {
       const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
@@ -485,7 +485,7 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       const writing = new Promise<void>(resolve => (entered = resolve));
       let release!: () => void;
       const released = new Promise<void>(resolve => (release = resolve));
-      // A's catch-up save of Auto-approve off is in flight while a turn-start refresh adopts B's on.
+      // A's catch-up save of Auto-approve off is in flight while a turn-start refresh reads B's on.
       const slow = vi.spyOn(memory, 'saveThread').mockImplementationOnce(async input => {
         entered();
         await released;
@@ -495,7 +495,10 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
         const catchUp = onA.thread.saveSessionPreferences({ threadId, changedKeys: ['yolo'] });
         await writing;
         await onA.thread.refreshSessionPreferences();
-        expect(onA.state.get().yolo).toBe(true);
+        expect(onA.state.get().yolo).toBe(false);
+        // A tool call while the write is still blocked asks. (A full turn would wait on this thread's
+        // blocked metadata queue, so check the decision the turn's approval check makes.)
+        expect(onA.resolveToolApproval('lookup', threadId)).toBe('ask');
         release();
         await catchUp;
       } finally {

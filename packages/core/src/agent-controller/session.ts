@@ -742,6 +742,11 @@ export class SessionThread {
    * key's count goes up on every change, so a save only clears the changes it carried.
    */
   #unsavedPreferences = new Map<string, number>();
+  /**
+   * Preference keys whose new value a save is writing. A refresh leaves them alone until the write
+   * settles, so a value saved elsewhere earlier never replaces this host's newer one mid-write.
+   */
+  #writingPreferences = new Map<string, number>();
 
   constructor(getResourceId: () => string) {
     this.#getResourceId = getResourceId;
@@ -827,6 +832,21 @@ export class SessionThread {
     if (changedKeys.length === 0 && this.#unsavedPreferences.size === 0) return 0;
     const newest = await this.#newestSessionPreferences();
     return newest.found ? Math.max(newest.savedAt, ...Object.values(newest.keySavedAt)) : 0;
+  }
+
+  /** Mark the keys a save is about to give a new time as being written; returns the keys. */
+  #startPreferenceWrite(values: Record<string, unknown>, changedKeys: readonly string[]): string[] {
+    const keys = Object.keys(values).filter(key => changedKeys.includes(key) || this.#unsavedPreferences.has(key));
+    for (const key of keys) this.#writingPreferences.set(key, (this.#writingPreferences.get(key) ?? 0) + 1);
+    return keys;
+  }
+
+  #endPreferenceWrite(keys: readonly string[]): void {
+    for (const key of keys) {
+      const count = (this.#writingPreferences.get(key) ?? 0) - 1;
+      if (count > 0) this.#writingPreferences.set(key, count);
+      else this.#writingPreferences.delete(key);
+    }
   }
 
   /** Record session preferences changed on this host that were not saved. */
@@ -927,6 +947,7 @@ export class SessionThread {
     if (!values) return;
     const sessionId = this.#owner.identity.getId();
     let saved: SavedPreferences | undefined;
+    const writing = this.#startPreferenceWrite(values, changedKeys);
     try {
       await this.setSettingsOn({
         threadId,
@@ -941,11 +962,13 @@ export class SessionThread {
           return built.settings;
         },
       });
+      if (saved) this.#preferencesSaved(saved);
     } catch (error) {
       this.markPreferencesUnsaved(changedKeys);
       throw error;
+    } finally {
+      this.#endPreferenceWrite(writing);
     }
-    if (saved) this.#preferencesSaved(saved);
   }
 
   /**
@@ -1001,7 +1024,7 @@ export class SessionThread {
       const updates: Record<string, unknown> = {};
       if (result.found) {
         for (const [key, value] of Object.entries(result.values)) {
-          if (current[key] === value) continue;
+          if (current[key] === value || this.#writingPreferences.has(key)) continue;
           if ((result.keySavedAt[key] ?? 0) > (this.#preferenceKnownAt[key] ?? 0)) updates[key] = value;
         }
       }
@@ -1034,6 +1057,9 @@ export class SessionThread {
       await (this.#owner.state as SessionState).adoptSaved(newer, () => {
         if (!result.found) return;
         for (const [key, time] of Object.entries(result.keySavedAt)) {
+          // A key with a write in flight was not compared; if that write fails, the next refresh
+          // must still be able to adopt the stored value.
+          if (this.#writingPreferences.has(key)) continue;
           this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
         }
       });
@@ -1628,6 +1654,7 @@ export class SessionThread {
     }
 
     if (store?.hasStorage()) {
+      const writingCreated = stampedPreferences ? this.#startPreferenceWrite(stampedPreferences, []) : [];
       try {
         await store.saveThread({
           thread: {
@@ -1656,6 +1683,8 @@ export class SessionThread {
           }
         }
         throw err;
+      } finally {
+        this.#endPreferenceWrite(writingCreated);
       }
     }
 
