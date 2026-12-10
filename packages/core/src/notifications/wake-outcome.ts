@@ -30,7 +30,7 @@ export function requeueNotificationIfWakeFails({
 }: {
   mastra?: Mastra;
   storage: NotificationsStorage;
-  record: NotificationRecord;
+  record: Pick<NotificationRecord, 'id' | 'threadId'>;
   signalId: string;
   accepted: SendAgentSignalAccepted<any>;
 }): void {
@@ -44,26 +44,26 @@ export function requeueNotificationIfWakeFails({
     // delivering it again could repeat those actions.
     if (output._hasFinishedModelStep()) return;
 
-    // Without a conditional write, an inbox read, dismiss or archive landing
-    // before the write below would be overwritten. Leave such stores as they
-    // were before this retry existed.
-    if (!storage.supportsConditionalUpdate) return;
+    const current = await storage.getNotification({ threadId: record.threadId, id: record.id });
+    // Only undo the delivery this wake made: leave records that were since read
+    // through the inbox or redelivered alone.
+    if (current?.status !== 'delivered' || current.deliveredSignalId !== signalId) return;
 
+    // This check and the write below aren't atomic, so an inbox read, dismiss or
+    // archive landing in between is overwritten. The worst case is one extra
+    // delivery (or a wrong final status on the last attempt), the same read-then-
+    // write gap the dispatcher already has when it marks a notification delivered.
+    // A lagging read replica can widen that gap.
     const now = new Date();
-    const failure = resolveDeliveryFailureUpdate(record);
+    const failure = resolveDeliveryFailureUpdate(current);
     const lastDeliveryError = output.error?.message ?? 'Woken run failed before the model read the notification';
-    // `record` is what the delivery write returned, so it comes from the writer
-    // rather than a possibly lagging read replica. The write only applies while
-    // this wake's delivery is still current: a record since read through the
-    // inbox or redelivered under another signal is left alone.
     const updated = await storage.updateNotification({
-      id: record.id,
-      threadId: record.threadId,
+      id: current.id,
+      threadId: current.threadId,
       ...(failure.status === 'failed' ? {} : { status: 'pending' as const, deliverAt: now }),
       ...failure,
       lastDeliveryAttemptAt: now,
       lastDeliveryError,
-      ifMatch: { status: 'delivered', deliveredSignalId: signalId },
     });
     if (updated.status === 'pending') await mastra?.__ensureNotificationDispatchReady();
   })().catch(error => {

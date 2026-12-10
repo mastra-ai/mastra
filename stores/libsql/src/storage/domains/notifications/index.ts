@@ -96,7 +96,6 @@ function addArrayFilter<T extends string>(conditions: string[], args: InValue[],
 }
 
 export class NotificationsLibSQL extends NotificationsStorage {
-  override readonly supportsConditionalUpdate = true;
   /** The notification feed grows unbounded. Single table, anchored on `createdAt`. */
   static override readonly retentionTables: RetentionTablesDescriptor = {
     notifications: { table: TABLE_NOTIFICATIONS, column: 'createdAt', indexed: true },
@@ -343,8 +342,7 @@ export class NotificationsLibSQL extends NotificationsStorage {
     const now = new Date();
     await this.#db.update({
       tableName: TABLE_NOTIFICATIONS,
-      // `ifMatch` columns join the WHERE clause, so a stale write matches no row.
-      keys: { ...notificationMatch(input.ifMatch), threadId: input.threadId, id: input.id },
+      keys: { threadId: input.threadId, id: input.id },
       data: {
         ...(input.status ? { status: input.status, ...statusTimestamp(input.status, now) } : {}),
         ...(input.summary !== undefined ? { summary: input.summary } : {}),
@@ -437,15 +435,4 @@ export class NotificationsLibSQL extends NotificationsStorage {
     const row = result.rows?.[0];
     return row ? rowToNotification(row as Record<string, unknown>) : undefined;
   }
-}
-
-/** Drop `undefined` values so an optional match field doesn't become a filter on missing values. */
-// Only the declared `ifMatch` fields become predicates, so an object carrying
-// extra properties matches the same records here as in memory.
-function notificationMatch(ifMatch: UpdateNotificationInput['ifMatch']): Record<string, string> {
-  if (!ifMatch) return {};
-  return {
-    status: ifMatch.status,
-    ...(ifMatch.deliveredSignalId !== undefined ? { deliveredSignalId: ifMatch.deliveredSignalId } : {}),
-  };
 }

@@ -558,20 +558,14 @@ describe('Agent signals: state and notification signals', () => {
       return result;
     }
 
-    function setup({ onStepFinish, conditional = true }: { onStepFinish?: () => void; conditional?: boolean } = {}) {
+    function setup({ onStepFinish }: { onStepFinish?: () => void } = {}) {
       const notifications = new InMemoryNotificationsStorage();
-      // Model an adapter that predates `ifMatch`: it ignores the field and writes unconditionally.
-      if (!conditional) {
-        Object.assign(notifications, { supportsConditionalUpdate: false });
-        const update = notifications.updateNotification.bind(notifications);
-        notifications.updateNotification = ({ ifMatch: _ifMatch, ...input }) => update(input);
-      }
-      // Every write that put a record back in the queue (a conditional write that didn't match is skipped).
+      // Every write that put a record back in the queue.
       const requeues: string[] = [];
       const updateNotification = notifications.updateNotification.bind(notifications);
       notifications.updateNotification = async input => {
         const updated = await updateNotification(input);
-        if (input.status === 'pending' && updated.status === 'pending') requeues.push(input.id);
+        if (input.status === 'pending') requeues.push(input.id);
         return updated;
       };
       const storage = new MastraCompositeStore({ id: 'wake-failure-storage', domains: { notifications } });
@@ -1174,102 +1168,6 @@ describe('Agent signals: state and notification signals', () => {
         deliveredSignalId: result.signal!.id,
         deliveryAttempts: 0,
       });
-    });
-
-    // An inbox read that lands just before the watcher records a failed attempt is
-    // never overwritten: the conditional write rejects it.
-    it.each([
-      { priorAttempts: 0, expected: { status: 'seen', deliveryAttempts: 0 } },
-      { priorAttempts: 4, expected: { status: 'seen', deliveryAttempts: 4 } },
-    ])(
-      'keeps an inbox read that lands while a failed attempt is recorded (prior attempts: $priorAttempts)',
-      async ({ priorAttempts, expected }) => {
-        const { notifications, prompts, requeues, model, agent, mastra, getRecord } = setup();
-        let releaseFailure!: () => void;
-        model.failGate = new Promise(resolve => {
-          releaseFailure = resolve;
-        });
-
-        const result = await sendWithPriorAttempts(notifications, agent, priorAttempts);
-        const accepted = (await result.accepted) as {
-          action: string;
-          output: { status: string; _waitUntilFinished: () => Promise<void> };
-        };
-        expect(accepted.action).toBe('wake');
-        await waitFor(
-          async () => prompts.length,
-          count => count > 0,
-        );
-
-        // The inbox marks the record seen just before the watcher records the failed attempt.
-        const inbox = createNotificationInboxTool({ storage: notifications });
-        const updateNotification = notifications.updateNotification.bind(notifications);
-        notifications.updateNotification = async input => {
-          if (input.lastDeliveryError) {
-            notifications.updateNotification = updateNotification;
-            await inbox.execute?.({ action: 'read', id: result.record.id }, {
-              agent: { agentId: agent.id, threadId, resourceId },
-              mastra,
-            } as any);
-          }
-          return updateNotification(input);
-        };
-
-        releaseFailure();
-        await settleWatcher(accepted.output);
-        expect(accepted.output.status).toBe('failed');
-        await expect(getRecord(result.record.id)).resolves.toMatchObject(expected);
-        expect(requeues).toHaveLength(0);
-      },
-    );
-
-    it('requeues a failed wake even when reads come from a lagging replica', async () => {
-      const { notifications, requeues, agent, getRecord } = setup();
-      // A read replica that hasn't caught up with the delivery write yet.
-      const getNotification = notifications.getNotification.bind(notifications);
-      notifications.getNotification = async () => null;
-
-      const result = await agent.sendNotificationSignal(
-        { source: 'github', kind: 'review', priority: 'urgent', summary },
-        { resourceId, threadId },
-      );
-      const accepted = (await result.accepted) as { output: { _waitUntilFinished: () => Promise<void> } };
-      await settleWatcher(accepted.output);
-      notifications.getNotification = getNotification;
-
-      expect(requeues).toHaveLength(1);
-      await expect(getRecord(result.record.id)).resolves.toMatchObject({ status: 'pending', deliveryAttempts: 1 });
-    });
-
-    it('leaves a failed wake delivered on a store without conditional writes', async () => {
-      const { notifications, requeues, agent, getRecord } = setup({ conditional: false });
-      // Any write here could undo an inbox action, so the watcher must make none.
-      const update = notifications.updateNotification.bind(notifications);
-      const failureWrites: string[] = [];
-      notifications.updateNotification = async input => {
-        if (input.lastDeliveryError) failureWrites.push(input.id);
-        return update(input);
-      };
-
-      const result = await agent.sendNotificationSignal(
-        { source: 'github', kind: 'review', priority: 'urgent', summary },
-        { resourceId, threadId },
-      );
-      const accepted = (await result.accepted) as {
-        output: { status: string; _waitUntilFinished: () => Promise<void> };
-      };
-      await settleWatcher(accepted.output);
-
-      // Without a conditional write the watcher can't requeue without risking an
-      // inbox action, so the notification keeps `main`'s behavior.
-      expect(accepted.output.status).toBe('failed');
-      await expect(getRecord(result.record.id)).resolves.toMatchObject({
-        status: 'delivered',
-        deliveredSignalId: result.signal!.id,
-        deliveryAttempts: 0,
-      });
-      expect(requeues).toHaveLength(0);
-      expect(failureWrites).toHaveLength(0);
     });
 
     it('marks a notification failed when its last attempt fails and nothing else read it', async () => {

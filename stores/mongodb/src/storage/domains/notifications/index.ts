@@ -136,7 +136,6 @@ function recordToDocument(record: NotificationRecord): Record<string, unknown> {
 }
 
 export class NotificationsMongoDB extends NotificationsStorage {
-  override readonly supportsConditionalUpdate = true;
   #connector: MongoDBConnector;
   #skipDefaultIndexes?: boolean;
   #indexes?: MongoDBIndexConfig[];
@@ -347,16 +346,13 @@ export class NotificationsMongoDB extends NotificationsStorage {
     };
 
     const collection = await this.getCollection();
-    // `ifMatch` fields join the filter, so a stale write matches no document.
-    await collection.updateOne({ ...notificationMatch(input.ifMatch), threadId: input.threadId, id: input.id }, {
-      $set: set,
-    } as UpdateFilter<Record<string, any>>);
+    await collection.updateOne({ threadId: input.threadId, id: input.id }, { $set: set } as UpdateFilter<
+      Record<string, any>
+    >);
 
-    // Read the result from the primary: callers build their next write (such as an
-    // attempt count) on it, and a lagging secondary would hand back the old values.
-    const row = await collection.findOne({ threadId: input.threadId, id: input.id }, { readPreference: 'primary' });
-    if (!row) throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);
-    return rowToNotification(row);
+    const updated = await this.getNotification({ threadId: input.threadId, id: input.id });
+    if (!updated) throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);
+    return updated;
   }
 
   // Inlined instead of importing `UpdateNotificationsStatusInput` so this adapter's `.d.ts` stays valid
@@ -412,14 +408,3 @@ const dueTime = (record: NotificationRecord): number => {
   if (deliverAt !== undefined && summaryAt !== undefined) return Math.min(deliverAt, summaryAt);
   return deliverAt ?? summaryAt ?? Number.POSITIVE_INFINITY;
 };
-
-/** Drop `undefined` values so an optional match field doesn't become a filter on missing values. */
-// Only the declared `ifMatch` fields become predicates, so an object carrying
-// extra properties matches the same records here as in memory.
-function notificationMatch(ifMatch: UpdateNotificationInput['ifMatch']): Record<string, string> {
-  if (!ifMatch) return {};
-  return {
-    status: ifMatch.status,
-    ...(ifMatch.deliveredSignalId !== undefined ? { deliveredSignalId: ifMatch.deliveredSignalId } : {}),
-  };
-}

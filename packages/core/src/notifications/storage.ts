@@ -10,14 +10,6 @@ import type {
 } from './types';
 
 export abstract class NotificationsStorage extends StorageDomain {
-  /**
-   * Whether `updateNotification` honors `ifMatch`. Adapters that check it as
-   * part of the write set this to `true`; callers must not rely on `ifMatch`
-   * otherwise, because an adapter that predates it ignores the field and writes
-   * unconditionally.
-   */
-  readonly supportsConditionalUpdate: boolean = false;
-
   constructor() {
     super({ component: 'STORAGE', name: 'NOTIFICATIONS' });
   }
@@ -105,7 +97,6 @@ const dueTime = (record: NotificationRecord): number => {
 };
 
 export class InMemoryNotificationsStorage extends NotificationsStorage {
-  override readonly supportsConditionalUpdate = true;
   #notifications = new Map<string, NotificationRecord>();
 
   async createNotification(input: CreateNotificationInput): Promise<NotificationRecord> {
@@ -203,14 +194,6 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
     const existing = this.#notifications.get(notificationKey(input.threadId, input.id));
     if (!existing) {
       throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);
-    }
-    if (
-      input.ifMatch &&
-      (existing.status !== input.ifMatch.status ||
-        (input.ifMatch.deliveredSignalId !== undefined &&
-          existing.deliveredSignalId !== input.ifMatch.deliveredSignalId))
-    ) {
-      return cloneRecord(existing);
     }
     const now = new Date();
     const next: NotificationRecord = {
