@@ -79,6 +79,7 @@ import { createStep } from '../../../../workflows/workflow';
 import { stopGoalActivity } from '../../../goal';
 import type { MessageList } from '../../../message-list';
 import type { MastraDBMessage } from '../../../message-list/state/types';
+import { runHookEventId } from '../../../run-hooks';
 import { startRunStep } from '../../../run-lease-fence';
 import type { SaveQueueManager } from '../../../save-queue';
 import {
@@ -131,6 +132,7 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { fireDurableRunHooks } from '../../utils/fire-run-hooks';
 import {
   hasRunEndedInStorage,
   isRunParkedInStorage,
@@ -1451,6 +1453,26 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           ? false
           : ((await restoreWorkerApprovalPolicy(mastra as Mastra | undefined, approvalRequestContext, logger)) ??
             agentOptions.requireToolApproval));
+      // After the suspension is saved, like the SUSPENDED event, so a hook that resumes the run finds it. The
+      // execution id tells a later suspension of the same tool call, in the next resume, from this one.
+      const fireSuspendHooks = (suspendedToolName: string, kind: 'approval' | 'suspend') =>
+        publishAfterPersist(() =>
+          fireDurableRunHooks(
+            {
+              mastra: mastra as Mastra | undefined,
+              runId,
+              agentId: initData.agentId,
+              agentVersionId: initData.agentVersionId,
+              threadId: state?.threadId,
+              resourceId: state?.resourceId,
+              requestContext: () => approvalRequestContext,
+              logger,
+            },
+            'onSuspend',
+            runHookEventId(runId, 'suspend', toolCallId, getExecutionClaim(requestContext, runId)?.executionId ?? 0),
+            () => ({ toolCallId, toolName: suspendedToolName, kind }),
+          ),
+        );
       const requiresApproval = await toolRequiresApproval(tool, effectiveRequireToolApproval, args, {
         toolName,
         requestContext: Object.fromEntries(
@@ -1790,6 +1812,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             }),
           );
         }
+        await fireSuspendHooks(toolName, 'approval');
 
         // End the trace's open spans as suspended before pausing.
         await endSpansAsSuspended({ toolCallId, toolName, reason: 'approval' });
@@ -2280,6 +2303,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               }),
             );
           }
+          await fireSuspendHooks(approvalToolName, 'approval');
 
           await endSpansAsSuspended({ toolCallId, toolName: approvalToolName, reason: 'approval' });
 
@@ -2351,6 +2375,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           await publishAfterPersist(target => emitChunkEvent(target, runId, suspensionChunk, finalMark));
           await publishAfterPersist(target => emitSuspendedEvent(target, runId, suspendedEventData));
         }
+        await fireSuspendHooks(toolName, 'suspend');
 
         await endSpansAsSuspended({ toolCallId, toolName, reason: 'suspension' });
 

@@ -739,6 +739,64 @@ it("keeps a remote claim alive across broker gaps, ignoring a different executio
   expect(await workflowsStore.getRunOwnership({ runId: 'run' })).toMatchObject({ live: false });
 });
 
+it("reports a failed run to the Agent's and Mastra's run hooks once, from the process that settles it", async () => {
+  const storage = new InMemoryStore();
+  const workflowsStore = (await storage.getStore('workflows'))!;
+  const pubsub = new EventEmitterPubSub();
+  const reported: { level: string; event: any }[] = [];
+  const agent = new Agent({
+    id: 'agent',
+    name: 'agent',
+    instructions: 'Help.',
+    model: new MockLanguageModelV2(),
+    runHooks: { onError: event => void reported.push({ level: 'agent', event }) },
+  });
+  const mastra = new Mastra({
+    storage,
+    pubsub,
+    logger: false,
+    agents: { agent },
+    runHooks: { onError: event => void reported.push({ level: 'mastra', event }) },
+  });
+  instances.push(mastra);
+  const coordinator = await ExecutionFence.claim({
+    workflowsStore,
+    leaseProvider: pubsub,
+    agentId: 'agent',
+    runId: 'run',
+    mode: 'acquire',
+  });
+  coordinator.stopHeartbeat();
+  const event: Event = {
+    id: 'delivery',
+    type: 'workflow.step.run',
+    runId: 'run',
+    createdAt: new Date(),
+    data: {
+      workflowId: 'durable-agentic-loop',
+      requestContext: { [MASTRA_DURABLE_EXECUTIONS_KEY]: { run: coordinator.claim } },
+    },
+  };
+  await participateInDurableExecution(mastra, event, async () => {});
+
+  const failure = {
+    ...event,
+    type: 'workflow.fail',
+    data: { ...event.data, prevResult: { status: 'failed', error: { name: 'Error', message: 'tool broke' } } },
+  };
+  await settleEventedDurableExecution(mastra, failure);
+  // Redelivered after the claim was released: the run was already reported.
+  await settleEventedDurableExecution(mastra, failure);
+
+  expect(reported.map(({ level }) => level)).toEqual(['mastra', 'agent']);
+  expect(reported[1]!.event).toMatchObject({
+    eventId: 'run:error',
+    agentId: 'agent',
+    runId: 'run',
+    error: { name: 'Error', message: 'tool broke' },
+  });
+});
+
 it('fences only the explicitly declared ancestor chain, including unclaimed intermediate workflows', async () => {
   const { workflowsStore, pubsub, mastra, coordinator, event } = await createExecution();
   const descendant: Event = {
