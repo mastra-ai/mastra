@@ -2,7 +2,7 @@
  * On the evented engine any step of a run can land on any server. A server that has not seen the run
  * rebuilds its runtime (tools, memory, workspace, processors) before the step can run, 10 to 14 s on a
  * Factory deployment. When the tool calls of one model step reach such a server together, they must
- * share one rebuild, and the model step that follows there must not rebuild the tools again.
+ * share one rebuild. The model step that follows there rebuilds in full, as before.
  *
  * Three instances share one store and one bus: `api` starts the run and runs no steps, `w1` runs the
  * first model step, and `w2` receives everything after it, as when a deploy moves the run mid-way. With
@@ -10,7 +10,7 @@
  */
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
-import { globalRunRegistry } from '@mastra/core/agent/durable';
+import { __coldBuildWaitersForTests, globalRunRegistry } from '@mastra/core/agent/durable';
 import { InMemoryServerCache } from '@mastra/core/cache';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import type { EventCallback } from '@mastra/core/events';
@@ -101,14 +101,16 @@ describe.each([false, true])(
     });
 
     /**
-     * Starts `api`, `w1` and `w2`. `failFirstBuild` makes the first `tools` call on `w2` throw; `w2BuildMs`
-     * is how long that first call takes. `w2BuildStarted` resolves when it starts.
+     * Starts `api`, `w1` and `w2`. `failFirstBuild` makes the first `tools` call on `w2` throw. That call
+     * waits until every tool call of the turn waits for it, or for `w2BuildMs` when given.
+     * `w2BuildStarted` resolves when it starts.
      */
     async function threeServers({
       failFirstBuild = false,
-      w2BuildMs = BUILD_MS,
+      w2BuildMs,
     }: { failFirstBuild?: boolean; w2BuildMs?: number } = {}) {
       const storage = new InMemoryStore();
+      const runId = `shared-cold-build-${Math.random().toString(36).slice(2)}`;
       const bus = new RoutingPubSub(acrossProcesses);
       const cache = new InMemoryServerCache();
       const { model, prompts } = scriptedModel(bus);
@@ -132,14 +134,21 @@ describe.each([false, true])(
             },
           ],
           // Each tool assembly calls this once.
-          tools: async ({ requestContext }) => {
+          tools: async ({ requestContext, mastra }) => {
             builds.push({ host, requestContext });
             // Marks the context this build's tools close over, so a call shows whose build it runs with.
             requestContext.set(BUILT_BY_KEY, `${host} build ${builds.length}`);
             if (host === 'w2') {
               const first = builds.filter(build => build.host === 'w2').length === 1;
               w2BuildStarted.resolve();
-              await new Promise(resolve => setTimeout(resolve, first ? w2BuildMs : BUILD_MS));
+              if (first && w2BuildMs === undefined) {
+                // Released once every call of the turn waits for it, however late a step arrives.
+                await vi.waitFor(() => expect(__coldBuildWaitersForTests(runId, mastra!)).toBe(PARALLEL_CALLS), {
+                  timeout: 10_000,
+                });
+              } else {
+                await new Promise(resolve => setTimeout(resolve, first ? w2BuildMs : BUILD_MS));
+              }
             }
             if (failFirstBuild && host === 'w2' && builds.filter(build => build.host === 'w2').length === 1) {
               throw new Error('tool store unreachable');
@@ -183,7 +192,10 @@ describe.each([false, true])(
       const api = await instance('api');
       await instance('w1');
       const w2 = await instance('w2');
-      return { api, w2, bus, storage, prompts, builds, toolRuns, w2BuildStarted: w2BuildStarted.promise };
+      // Every run of the test passes `runId`, which the first build on `w2` reads its waiters by.
+      const stream = (options: Record<string, unknown>) =>
+        api.getAgent('weather').stream('weather?', { maxSteps: 5, ...memoryOptions, ...options, runId });
+      return { api, w2, bus, storage, prompts, builds, toolRuns, stream, w2BuildStarted: w2BuildStarted.promise };
     }
 
     const restoreSpans = () =>
@@ -213,43 +225,40 @@ describe.each([false, true])(
 
     // `callOutputProcessors`: the call replaced the output processors, so the tool steps leave output
     // processing to the starting process and rebuild no processors at all. The model step that follows
-    // must still run the input processors.
+    // rebuilds in full and still runs the input processors.
     it.each([{ callOutputProcessors: false }, { callOutputProcessors: true }])(
-      'ten calls share one rebuild, and the model steps after them rebuild no tools (callOutputProcessors: $callOutputProcessors)',
+      'ten calls share one rebuild, and the model step after them rebuilds in full (callOutputProcessors: $callOutputProcessors)',
       async ({ callOutputProcessors }) => {
-        const { api, w2, storage, prompts, builds, toolRuns } = await threeServers();
+        const { w2, storage, prompts, builds, toolRuns, stream } = await threeServers();
 
-        const output = await api.getAgent('weather').stream('weather?', {
-          maxSteps: 5,
-          ...memoryOptions,
-          ...(callOutputProcessors ? { outputProcessors: [passThrough] } : {}),
-        });
+        const output = await stream(callOutputProcessors ? { outputProcessors: [passThrough] } : {});
         expect(await output.text).toBe('Done.');
-        // The shared build's span and the completing model step's span carry their metadata on the end event.
+        // The shared build's span and the model step's rebuild span carry their metadata on the end event.
+        const spansOf = (caller: string) => restoreSpans().filter(span => span.attributes?.caller === caller);
         await waitForEndedSpans(
           testExporter,
-          () =>
-            restoreSpans().some(span => span.attributes?.caller === 'tool-step') &&
-            restoreSpans().some(span => span.attributes?.completesToolStepBuild),
-          "the shared build's and the completing model step's restore spans",
+          () => spansOf('tool-step').length > 0 && spansOf('model-step').length > 0,
+          "the shared build's and the model step's restore spans",
         );
 
-        // One build on w2 for the ten calls, none for the call of the next turn or either model step.
+        // On w2: one build for the ten calls, and one for the model step after them, which resolves its
+        // runtime again. The call of the next turn and the last model step run on the model step's.
         const w2Builds = builds.filter(build => build.host === 'w2');
-        expect(w2Builds).toHaveLength(1);
+        expect(w2Builds).toHaveLength(2);
         expect(toolRuns.every(run => run.host === 'w2')).toBe(true);
-        // Each call ran with its own id and arguments, on the context of the one build, and the model saw
-        // each call's own result.
+        // Each call ran with its own id and arguments, the ten on the context of the shared build, and the
+        // model saw each call's own result.
         const calls = Array.from({ length: PARALLEL_CALLS + 1 }, (_, i) => i + 1);
         expect(toolRuns.map(run => [run.toolCallId, run.city]).sort()).toEqual(
           calls.map(n => [`call-${n}`, `City ${n}`]).sort(),
         );
-        const sharedBuild = w2Builds[0]!.requestContext.get(BUILT_BY_KEY);
-        expect(toolRuns.map(run => run.builtBy)).toEqual(toolRuns.map(() => sharedBuild));
+        const builtBy = (build: number) => w2Builds[build]!.requestContext.get(BUILT_BY_KEY);
+        const firstTurn = toolRuns.filter(run => run.toolCallId !== `call-${PARALLEL_CALLS + 1}`);
+        expect(firstTurn.map(run => run.builtBy)).toEqual(firstTurn.map(() => builtBy(0)));
+        expect(toolRuns.find(run => run.toolCallId === `call-${PARALLEL_CALLS + 1}`)?.builtBy).toBe(builtBy(1));
         const seen = resultsSeen(prompts[1]!);
         for (let n = 1; n <= PARALLEL_CALLS; n++) expect(seen.get(`call-${n}`)).toContain(`City ${n}`);
-        // The thread holds every result. The model step after the calls saved them, through the save
-        // queue it kept from the shared build; the tool steps' own save queue is not used on this path.
+        // The thread holds every call's result.
         const saved = await savedToolResults(storage);
         expect([...saved.keys()].sort()).toEqual(calls.map(n => `call-${n}`).sort());
         for (const n of calls) expect(saved.get(`call-${n}`)).toEqual({ city: `City ${n}`, tempC: 21 });
@@ -258,31 +267,27 @@ describe.each([false, true])(
         for (const prompt of prompts) expect(prompt).toContain(SYSTEM_NOTE);
 
         // One span for the shared build, from the step that started it; nine steps joined it.
-        const toolStepSpans = restoreSpans().filter(span => span.attributes?.caller === 'tool-step');
+        const toolStepSpans = spansOf('tool-step');
         expect(toolStepSpans).toHaveLength(1);
         expect(toolStepSpans[0].metadata.joinedSteps).toBe(PARALLEL_CALLS - 1);
-        // The model step after them resolved the model (and the processors the tool steps left out), no tools.
-        const completed = restoreSpans().filter(span => span.attributes?.completesToolStepBuild);
-        expect(completed).toHaveLength(1);
-        expect(completed[0].metadata.phasesMs.tools).toBeUndefined();
-        expect(completed[0].metadata.phasesMs.model).toEqual(expect.any(Number));
-        expect('inputProcessors' in completed[0].metadata.phasesMs).toBe(callOutputProcessors);
+        // Two model steps rebuilt, both in full: the first on w1, and the one after the ten calls on w2.
+        const modelStepSpans = spansOf('model-step');
+        expect(modelStepSpans).toHaveLength(2);
+        for (const span of modelStepSpans) expect(span.metadata.phasesMs.tools).toEqual(expect.any(Number));
 
-        // The registry holds the tools and the context they write to from that one build.
+        // The registry holds the model step's tools and the context they write to.
         const entry = globalRunRegistry.get(output.runId, w2);
-        expect(entry?.toolsRequestContext).toBe(w2Builds[0]!.requestContext);
+        expect(entry?.toolsRequestContext).toBe(w2Builds[1]!.requestContext);
       },
     );
 
     // The model step's full rebuild is not a shared build; that a failed shared build is dropped from its
     // slot is checked in core (`resolve-runtime-shared-build.test.ts`).
     it('every call waiting on a build that fails recovers the same way, and the model step after them rebuilds in full', async () => {
-      const { api, builds, toolRuns, prompts } = await threeServers({ failFirstBuild: true });
+      const { builds, toolRuns, prompts, stream } = await threeServers({ failFirstBuild: true });
 
       // The call replaced the output processors, so a tool step whose rebuild fails goes on without the tools.
-      const output = await api
-        .getAgent('weather')
-        .stream('weather?', { maxSteps: 5, ...memoryOptions, outputProcessors: [passThrough] });
+      const output = await stream({ outputProcessors: [passThrough] });
       expect(await output.text).toBe('Done.');
 
       // The ten calls shared the failed build: each got a tool-not-found error, none ran.
@@ -300,9 +305,9 @@ describe.each([false, true])(
     // `deliversAcrossProcesses: false` (the run then finished with `stop`), some with `true`.
     it('a run aborted while its calls wait for the build stops them, and no tool runs', async () => {
       const BUILD_HELD_MS = 3000;
-      const { api, w2, builds, toolRuns, w2BuildStarted } = await threeServers({ w2BuildMs: BUILD_HELD_MS });
+      const { api, w2, builds, toolRuns, stream, w2BuildStarted } = await threeServers({ w2BuildMs: BUILD_HELD_MS });
 
-      const output = await api.getAgent('weather').stream('weather?', { maxSteps: 5, ...memoryOptions });
+      const output = await stream({});
       await w2BuildStarted;
       const abortedAt = Date.now();
       await api.getAgent('weather').abortThreadStream({ threadId: THREAD_ID, resourceId: 'user-1' });
@@ -320,9 +325,9 @@ describe.each([false, true])(
     }, 30_000);
 
     it('every call waiting on a build that fails with processors to rebuild fails the run, once', async () => {
-      const { api, bus, builds, toolRuns } = await threeServers({ failFirstBuild: true });
+      const { bus, builds, toolRuns, stream } = await threeServers({ failFirstBuild: true });
 
-      const output = await api.getAgent('weather').stream('weather?', { maxSteps: 5, ...memoryOptions });
+      const output = await stream({});
       const text = await output.text.catch(() => undefined);
       const error = await output.error;
 

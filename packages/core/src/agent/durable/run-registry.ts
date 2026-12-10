@@ -359,6 +359,16 @@ export function shareColdBuild<T>(
   return { build, started, joiners: () => slot.joiners };
 }
 
+/** Tests only: how many callers wait for cold builds of `runId` on `mastra`, the starters included. */
+export function __coldBuildWaitersForTests(runId: string, mastra: Mastra): number {
+  const builds = pendingColdBuilds.get(unwrapMastraTracingProxy(mastra));
+  let waiting = 0;
+  for (const [slotKey, slot] of builds ?? []) {
+    if (slotKey.startsWith(`${runId}\u0000`)) waiting += slot.waiting;
+  }
+  return waiting;
+}
+
 /** `promise`, or a rejection with the signal's reason as soon as `signal` aborts, after `onAbort` ran. */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
   if (!signal) return promise;
