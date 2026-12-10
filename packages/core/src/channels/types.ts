@@ -345,8 +345,6 @@ export type ToolDisplayResult =
  *
  * - `true` — stream with default options.
  * - `{ updateIntervalMs }` — stream with a custom post-and-edit interval.
- *
- * In reply mode, with streaming on, `reply_in_thread` posts without asking for approval.
  */
 export type StreamingConfig = boolean | { updateIntervalMs?: number };
 

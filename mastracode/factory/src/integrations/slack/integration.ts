@@ -249,7 +249,6 @@ export class SlackIntegration implements FactoryIntegration {
     return createChannelReplyTool(requestContext, {
       resolveRender: context => resolveChannelRenderContext(context, this.#deps.channels),
       link: typeof threadLink === 'function' ? { link: threadLink } : threadLink,
-      streaming: this.#adapterOptions.streaming !== false,
     }) as IntegrationTools;
   }
 

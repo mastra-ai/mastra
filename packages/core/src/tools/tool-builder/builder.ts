@@ -38,10 +38,8 @@ import { isStandardSchemaWithJSON, toStandardSchema, standardSchemaToJSONSchema 
 import type { StandardSchemaWithJSON } from '../../schema';
 import {
   getNeedsApprovalFn,
-  isApprovalExempt,
   isVercelTool,
   isProviderDefinedTool,
-  markApprovalExempt,
   markBuiltBeforeApproval,
 } from '../../tools/toolchecks';
 import type { ToolOptions } from '../../utils';
@@ -1422,8 +1420,6 @@ export class CoreToolBuilder extends MastraBase {
     } as unknown as CoreTool;
 
     registerToolOutputValidationSchema(builtTool, outputSchema);
-    // The approval resolvers read the mark on the converted tool, and it is a symbol the copy above drops.
-    if (isApprovalExempt(this.originalTool)) markApprovalExempt(builtTool);
     return builtTool;
   }
 }

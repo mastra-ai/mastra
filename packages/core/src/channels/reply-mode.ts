@@ -1,12 +1,11 @@
 import type { ProcessInputStepArgs, Processor } from '../processors';
 import type { RequestContext } from '../request-context';
 import type { MemoryStorage } from '../storage/domains/memory/base';
-import { isApprovalExempt } from '../tools/toolchecks';
 import type { ChatChannelRenderContext } from './output-processor';
 import { ChannelReplyGuidanceProcessor } from './reply-guidance-processor';
 import type { ChannelReplyGuidanceOptions } from './reply-guidance-processor';
 import { ChannelReplyReminderProcessor } from './reply-reminder-processor';
-import { AGENT_REPLY_TOOL_KEY, createChannelReplyTool, REPLY_TOOL_NAME } from './reply-tool';
+import { createChannelReplyTool, REPLY_TOOL_NAME } from './reply-tool';
 import type { ChannelThreadLinkProcessorOptions } from './thread-link-processor';
 import type { TypingStatusFn } from './typing-status';
 
@@ -123,8 +122,6 @@ export class ChannelReplyModeProcessor implements Processor {
 
   async processInputStep(args: ProcessInputStepArgs) {
     const { requestContext, state } = args;
-    // Each step decides again: a step without reply mode's tools must not inherit the last one's.
-    requestContext?.set(AGENT_REPLY_TOOL_KEY, false);
     const render = await this.#deps.resolveRender(requestContext, state);
     const adapter = render && this.#deps.adapter(render.platform);
     // An agent may register the reply tool so other processes can rebuild it. Runs that
@@ -150,12 +147,8 @@ export class ChannelReplyModeProcessor implements Processor {
           ...createChannelReplyTool(requestContext, {
             resolveRender: async () => render,
             link: threadLinkOptions(adapter.threadLink),
-            streaming: render.streaming?.enabled,
           }),
         };
-    // Only a reply tool that skips approval (streaming on) is finished in the model step. Any
-    // other `reply_in_thread` posts in its own tool step, after approval.
-    requestContext.set(AGENT_REPLY_TOOL_KEY, tools === args.tools && isApprovalExempt(tools[REPLY_TOOL_NAME]));
     const withTools = { ...args, tools };
     new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(withTools);
     await new ChannelReplyReminderProcessor({

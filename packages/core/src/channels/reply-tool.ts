@@ -12,7 +12,6 @@ import type { MemoryStorage } from '../storage/domains/memory/base';
 import { RunFenceConflictError } from '../storage/run-fencing';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
-import { markApprovalExempt } from '../tools/toolchecks';
 import type { ToolExecutionContext } from '../tools/types';
 import { validateToolInput } from '../tools/validation';
 import type { ChannelToolName } from './chat-tools';
@@ -56,11 +55,6 @@ export interface ChannelReplyOptions {
   resolveRender: RenderResolver;
   /** Link to the thread in the host's web UI, appended to the first reply of a new channel thread. */
   link?: ChannelThreadLinkProcessorOptions;
-  /**
-   * Set to the adapter's `streaming`. With it on, `reply_in_thread` posts without asking for
-   * approval, because a streamed reply already shows in the thread while it is written.
-   */
-  streaming?: boolean;
 }
 
 /**
@@ -71,7 +65,7 @@ export interface ChannelReplyOptions {
  */
 export function createChannelReplyTool(requestContext: RequestContext, options: ChannelReplyOptions) {
   const { resolveRender } = options;
-  const tools = {
+  return {
     [REPLY_TOOL_NAME]: createTool({
       id: REPLY_TOOL_NAME,
       description:
@@ -141,10 +135,6 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
       },
     }),
   };
-  // A streamed reply shows while the model writes it, so it can't wait for approval. Only a tool
-  // with this mark is finished in the model step.
-  if (options.streaming) markApprovalExempt(tools[REPLY_TOOL_NAME]);
-  return tools;
 }
 
 /** Thread metadata: the `reply_in_thread` calls that already posted (or started to), newest last. */
