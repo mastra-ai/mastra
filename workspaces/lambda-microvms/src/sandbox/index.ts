@@ -1285,7 +1285,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       this.logger.debug(
         `Detected existing mount for ${filesystem.provider} ("${filesystem.id}") at "${mountPath}" with correct config, skipping`,
       );
-      this.mounts.set(mountPath, { state: 'mounted', config });
+      // With its filesystem: a direct mount() has no entry yet, and an untracked mount is never checked after a resume.
+      this.mounts.set(mountPath, { filesystem, state: 'mounted', config });
       return { success: true, mountPath };
     } else if (existing === 'mismatched') {
       this.logger.debug(`Config mismatch or stale mount at ${mountPath}, unmounting to re-mount...`);
@@ -1355,6 +1356,14 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   /** Unmount a filesystem from a path in the VM. */
   async unmount(mountPath: string): Promise<void> {
     validateMountPath(mountPath);
+    // Not a volume: one detached here stays recorded as mounted, and writes would land on the VM's own disk.
+    // refreshVolumes() removes a volume once `volumes` no longer lists it.
+    const volume = [...(this.#volumes?.paths ?? []), ...((await this.#volumes?.currentPaths()) ?? [])].find(p =>
+      overlaps(p, mountPath),
+    );
+    if (volume) {
+      throw new Error(`Invalid unmount path: ${mountPath} overlaps the volume at ${volume}. Use refreshVolumes().`);
+    }
     // Past the lost-mount check: unmounting one is how a caller gives up on it. The guard stays until it is unmounted.
     const endpoint = await this.#mountOp.run(true, () => this.endpoint());
     await this.unmountOn(this.mountContext(endpoint), mountPath);

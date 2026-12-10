@@ -1394,6 +1394,31 @@ describe('LambdaMicrovmSandbox configuration', () => {
     await expect(sandbox.mount(s3, '/mnt/workspace/data')).rejects.toThrow('overlaps the volume at /mnt/workspace');
   });
 
+  it('tracks a matching mount that a direct mount() finds in place, so a resume checks it', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const s3 = {
+      id: 'fs-1',
+      name: 'TestFS',
+      provider: 's3',
+      status: 'ready',
+      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+    } as never;
+    // Another instance mounted it already, with the same config.
+    vi.spyOn(sandbox as never as { checkExistingMount: () => Promise<string> }, 'checkExistingMount').mockResolvedValue(
+      'matching',
+    );
+    expect(await sandbox.mount(s3, '/data')).toEqual({ success: true, mountPath: '/data' });
+    expect(sandbox.mounts.get('/data')).toMatchObject({ state: 'mounted' });
+  });
+
+  it('refuses to unmount a volume through the workspace unmount', async () => {
+    const sandbox = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/data' }] });
+    await expect(sandbox.unmount('/mnt/data')).rejects.toThrow('overlaps the volume at /mnt/data');
+    await expect(sandbox.unmount('/mnt')).rejects.toThrow('overlaps the volume at /mnt/data');
+    expect(aws.calls).toEqual([]);
+  });
+
   it('fails a start with auto-resume and workspace mounts, rather than start without the mounts', async () => {
     const sandbox = make({ idlePolicy: { autoResumeEnabled: true } });
     sandbox.mounts.add({
