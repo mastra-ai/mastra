@@ -1384,7 +1384,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           // The delegate's own tool call that paused. Resume stays keyed on `toolCallId`.
           ...(opts.delegatedToolCallId ? { delegatedToolCallId: opts.delegatedToolCallId } : {}),
           ...(opts.delegatedToolName ? { delegatedToolName: opts.delegatedToolName } : {}),
-          ...(opts.type === 'suspension' ? { suspendPayload: opts.suspendPayload } : {}),
+          ...(opts.type === 'suspension' || opts.suspendPayload !== undefined
+            ? { suspendPayload: opts.suspendPayload }
+            : {}),
           ...(opts.resumeSchema ? { resumeSchema: opts.resumeSchema } : {}),
         };
 
@@ -2037,6 +2039,37 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // task can suspend after the run settled and released its claim, so with
       // ownership in storage it passes the post-settlement check instead of the
       // strict one (#30182).
+      /**
+       * A suspend payload that travels with an approval, as clients see it (`display`) and as the
+       * transcript stores it: each through the run's or this tool's `suspend` transform, when one
+       * is set. The approval chunk's own transform only covers the args.
+       */
+      const approvalSuspendPayload = async (
+        suspendPayload: unknown,
+      ): Promise<{ display?: unknown; transcript?: unknown }> => {
+        if (suspendPayload === undefined) return {};
+        const { metadata } = await applyToolPayloadTransformToChunk(
+          {
+            type: 'tool-call-suspended' as const,
+            payload: { toolCallId, toolName, args, suspendPayload },
+            metadata: undefined as Record<string, any> | undefined,
+          },
+          {
+            policy: toolPayloadTransform,
+            // A recovered call can run a tool found in the Mastra-wide registry, which `toolsForTransform` lacks.
+            toolTransform: (tool as { transform?: any })?.transform,
+            tools: toolsForTransform,
+            logger: logger as any,
+          },
+        );
+        const display = getTransformedToolPayload(metadata, 'display', 'suspend');
+        const transcript = getTransformedToolPayload(metadata, 'transcript', 'suspend');
+        return {
+          display: hasTransformedToolPayload(display) ? display.transformed : suspendPayload,
+          transcript: hasTransformedToolPayload(transcript) ? transcript.transformed : suspendPayload,
+        };
+      };
+
       const suspendToolCall = async (
         suspendPayload: any,
         suspendOptions: SuspendOptions | undefined,
@@ -2078,9 +2111,16 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           // Tool is requesting approval during execution
           await stopGoalActivity({ agentId: initData.agentId, runId });
 
+          // What the tool passed along with its approval request, as a suspension carries its payload.
+          // Not for a delegated pause: there the payload is the wrapper's copy of the sub-agent's
+          // approval, whose args would be stored without their transcript transform.
+          const approvalPayload = fromDelegate ? {} : await approvalSuspendPayload(suspendPayload);
+
           // Add approval metadata to message before persisting
           addToolMetadata({
             type: 'approval',
+            // Stored too, so a client can read it after a reload.
+            suspendPayload: approvalPayload.transcript,
             resumeSchema: approvalResumeSchema,
             delegatedRunId,
             delegatedToolCallId,
@@ -2100,6 +2140,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   toolCallId,
                   toolName: approvalToolName,
                   args: approvalArgs,
+                  ...(approvalPayload.display !== undefined ? { suspendPayload: approvalPayload.display } : {}),
                   ...(delegatedToolCallId ? { delegatedToolCallId } : {}),
                   ...(delegatedToolName ? { delegatedToolName } : {}),
                   resumeSchema: approvalResumeSchema,
@@ -2122,6 +2163,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 toolCallId,
                 toolName: approvalToolName,
                 args: approvalArgs,
+                ...(approvalPayload.display !== undefined ? { suspendPayload: approvalPayload.display } : {}),
                 type: 'approval',
                 resumeSchema: approvalResumeSchema,
               }),

@@ -52,7 +52,6 @@ describe('getCodeModePause', () => {
             call: { key: 'k2', tool: 'deploy' },
             suspendPayload: {},
             toolCalls: [],
-            toolCallsOmitted: 2,
           },
         },
       },
@@ -61,7 +60,6 @@ describe('getCodeModePause', () => {
       kind: 'suspended',
       call: { key: 'k2', tool: 'deploy' },
       toolCalls: [],
-      toolCallsOmitted: 2,
     });
     expect(getCodeModePause(message, { ...call, toolCallId: 'other' })).toBeUndefined();
   });
