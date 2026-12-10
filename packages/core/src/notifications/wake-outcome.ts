@@ -30,7 +30,8 @@ export function requeueNotificationIfWakeFails({
 }: {
   mastra?: Mastra;
   storage: NotificationsStorage;
-  record: Pick<NotificationRecord, 'id' | 'threadId'>;
+  /** The record returned by the delivery write, so it comes from the writer. */
+  record: NotificationRecord;
   signalId: string;
   accepted: SendAgentSignalAccepted<any>;
 }): void {
@@ -44,22 +45,26 @@ export function requeueNotificationIfWakeFails({
     // delivering it again could repeat those actions.
     if (output._hasFinishedModelStep()) return;
 
-    const current = await storage.getNotification({ threadId: record.threadId, id: record.id });
-    // Only undo the delivery this wake made: leave records that were since read
-    // through the inbox or redelivered alone.
-    if (current?.status !== 'delivered' || current.deliveredSignalId !== signalId) return;
+    // Back off if the record was since read through the inbox or redelivered.
+    // The delivery write already happened, so a `pending` or missing record here
+    // is a lagging read replica, not a newer state: fall back to the record that
+    // write returned rather than dropping the retry.
+    const reread = await storage.getNotification({ threadId: record.threadId, id: record.id });
+    if (reread && reread.status !== 'pending') {
+      if (reread.status !== 'delivered' || reread.deliveredSignalId !== signalId) return;
+    }
 
     // This check and the write below aren't atomic, so an inbox read, dismiss or
     // archive landing in between is overwritten. The worst case is one extra
-    // delivery (or a wrong final status on the last attempt), the same read-then-
-    // write gap the dispatcher already has when it marks a notification delivered.
-    // A lagging read replica can widen that gap.
+    // delivery (or a `failed` status on the last attempt), the same outcomes the
+    // dispatcher's own read-then-write gap already allows when it marks a
+    // notification delivered. A lagging read replica can widen that gap.
     const now = new Date();
-    const failure = resolveDeliveryFailureUpdate(current);
+    const failure = resolveDeliveryFailureUpdate(record);
     const lastDeliveryError = output.error?.message ?? 'Woken run failed before the model read the notification';
     const updated = await storage.updateNotification({
-      id: current.id,
-      threadId: current.threadId,
+      id: record.id,
+      threadId: record.threadId,
       ...(failure.status === 'failed' ? {} : { status: 'pending' as const, deliverAt: now }),
       ...failure,
       lastDeliveryAttemptAt: now,

@@ -1193,6 +1193,39 @@ describe('Agent signals: state and notification signals', () => {
       });
     });
 
+    it.each([
+      ['returns nothing', () => null],
+      ['still has the pre-delivery pending copy', (stale: any) => ({ ...stale, deliveryAttempts: 0 })],
+    ] as const)('retries a failed wake when a lagging read replica %s', async (_label, replicaView) => {
+      const { notifications, prompts, requeues, model, agent, getRecord } = setup();
+      let releaseFailure!: () => void;
+      model.failGate = new Promise(resolve => {
+        releaseFailure = resolve;
+      });
+
+      const result = await sendWithPriorAttempts(notifications, agent, 2);
+      const accepted = (await result.accepted) as { output: { _waitUntilFinished: () => Promise<void> } };
+      await waitFor(
+        async () => prompts.length,
+        count => count > 0,
+      );
+
+      // From here on, reads come from a replica that hasn't seen the delivery.
+      const stale = { ...result.record, status: 'pending' as const, deliveredSignalId: undefined };
+      const read = notifications.getNotification.bind(notifications);
+      notifications.getNotification = async () => replicaView(stale) as any;
+
+      releaseFailure();
+      await settleWatcher(accepted.output);
+      notifications.getNotification = read;
+      expect(requeues).toEqual([result.record.id]);
+      await expect(getRecord(result.record.id)).resolves.toMatchObject({
+        status: 'pending',
+        deliveredSignalId: result.signal!.id,
+        deliveryAttempts: 3,
+      });
+    });
+
     it('leaves a notification delivered when the woken run completes', async () => {
       const { requeues, model, agent, getRecord, signalMessages } = setup();
       model.failing = false;
