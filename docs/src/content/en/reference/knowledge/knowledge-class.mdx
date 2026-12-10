@@ -347,7 +347,7 @@ Deletes the scope at the address `scope`, with all of its pages and their notes.
 
 The delete is a soft delete. Each page row stays in storage with `deletedAt` set, and the scope's activity history stays readable to the host. The call deletes pages in batches of up to 500, deepest pages first, one transaction per batch. A nested scope stays, with its pages and every page above it up to the deleted scope. If anything stays, the scope page stays too, and `completed` counts the pages that stay in `kept`. The same applies to a child page or scope that another writer adds while the delete runs.
 
-When the scope page itself is deleted, its address is free again. The next write to that address creates a new, empty scope with a new ID. The old scope's pages and history don't come back with it, and runs that hold the new scope can't read the old scope's activity.
+When the scope page itself is deleted, its address is free again. The next write to that address creates a new scope with a new ID. If the scope's declaration has template `pages` or child scopes, that write creates them again as fresh pages with their configured content. The deleted pages, their notes and the old scope's history don't come back, and runs that hold the new scope can't read the old scope's activity.
 
 Before it writes anything, the call returns `status: 'refused'` with one of these reasons:
 
