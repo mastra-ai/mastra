@@ -17,12 +17,30 @@ describe('scope placement without transactions', () => {
       async close() {},
     });
     vi.spyOn(MongoKnowledgePages.prototype, 'init').mockResolvedValue();
-    const probe = vi.spyOn(connector, 'supportsTransactions').mockResolvedValue(supported);
+    const probe = vi.spyOn(connector, 'probeTransactions').mockResolvedValue(supported);
     const storage = new KnowledgeMongoDB({ connector });
     expect(storage.getCapabilities().supportsExpectedParent).toBe(false);
     await storage.init();
     expect(probe).toHaveBeenCalledOnce();
     expect(storage.getCapabilities().supportsExpectedParent).toBe(supported);
+  });
+
+  it('rejects a failed deployment probe and recovers on a later initialization', async () => {
+    const connector = MongoDBConnector.fromConnectionHandler({
+      async getCollection() {
+        throw new Error('unexpected database access');
+      },
+      async close() {},
+    });
+    vi.spyOn(MongoKnowledgePages.prototype, 'init').mockResolvedValue();
+    vi.spyOn(connector, 'probeTransactions')
+      .mockRejectedValueOnce(new Error('temporary hello failure'))
+      .mockResolvedValue(true);
+    const storage = new KnowledgeMongoDB({ connector });
+    await expect(storage.init()).rejects.toThrow('temporary hello failure');
+    expect(storage.getCapabilities().supportsExpectedParent).toBe(false);
+    await storage.init();
+    expect(storage.getCapabilities().supportsExpectedParent).toBe(true);
   });
 
   it('clears address-bearing placement locks without removing the schema marker', async () => {

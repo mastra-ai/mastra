@@ -44,7 +44,7 @@ export const mastra = new Mastra({
 
 ### Knowledge scope placement
 
-Placing a Knowledge scope requires transactions when a parent-bound `none` rule matches a principal held by the run. Run MongoDB as a replica set or another transaction-capable deployment. Without transactions, Core refuses these placements with `KnowledgeUnsupportedCapabilityError` before creating the scope or its candidate parent. Other scope placements keep their existing deployment requirements. See [scope declarations](/reference/knowledge/scope-declarations#deny-a-principal-with-none).
+Placing a Knowledge scope requires transactions when a parent-bound `none` rule matches a principal held by the run. Run MongoDB as a replica set or another transaction-capable deployment, with a client-backed connection. The `connectorHandler` configuration can't provide transactions, even on a replica set. Without transaction support, Core refuses these placements with `KnowledgeUnsupportedCapabilityError` before creating the scope or its candidate parent. Other scope placements keep their existing deployment requirements. See [scope declarations](/reference/knowledge/scope-declarations#deny-a-principal-with-none).
 
 ### Adding memory to an agent
 

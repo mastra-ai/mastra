@@ -47,7 +47,7 @@ export class KnowledgeMongoDB extends KnowledgeStorage {
   async init(): Promise<void> {
     this.#supportsExpectedParent = false;
     await this.#pages.init();
-    this.#supportsExpectedParent = await this.#connector.supportsTransactions();
+    this.#supportsExpectedParent = await this.#connector.probeTransactions();
   }
 
   override async inspectSchema() {
