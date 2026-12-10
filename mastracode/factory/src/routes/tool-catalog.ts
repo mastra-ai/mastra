@@ -14,11 +14,16 @@ export interface ToolCatalogSource {
    * The rest of a session's tools, resolved as a session would: the Factory `tools` option
    * (`custom`), else the project's Mastra Connect tools (`connect`).
    */
-  /** Factory integrations adding tools to sessions, in the order sessions merge them. */
+  /**
+   * Factory integrations adding tools to sessions, in the order sessions merge them. `problem` says why
+   * some of an integration's tools are missing while the rest still resolved.
+   */
   integrations?: readonly {
     id: string;
     name: string;
-    resolveTools(args: { requestContext: RequestContext }): Promise<Record<string, unknown>>;
+    resolveTools(args: {
+      requestContext: RequestContext;
+    }): Promise<{ tools: Record<string, unknown>; problem?: string }>;
   }[];
   extra?: {
     group: 'custom' | 'connect';
@@ -66,7 +71,9 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
       };
       for (const integration of source.integrations ?? []) {
         try {
-          listed(await integration.resolveTools({ requestContext }), (id, tool) => ({
+          const { tools, problem } = await integration.resolveTools({ requestContext });
+          if (problem) problems.push(`Couldn't resolve some ${integration.name} tools: ${problem}`);
+          listed(tools, (id, tool) => ({
             id,
             label: id,
             description: descriptionOf(tool),

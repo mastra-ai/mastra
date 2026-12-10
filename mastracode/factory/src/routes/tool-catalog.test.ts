@@ -65,9 +65,20 @@ describe('GET /web/factory/tools', () => {
           id: 'linear',
           name: 'Linear',
           resolveTools: async () => ({
-            linear_update_issue: { description: 'Update a Linear issue.', execute: async () => ({}) },
-            // Factory's own tool keeps the name.
-            source_control_push_branch: { description: 'Shadowed.', execute: async () => ({}) },
+            tools: {
+              linear_update_issue: { description: 'Update a Linear issue.', execute: async () => ({}) },
+              // Factory's own tool keeps the name.
+              source_control_push_branch: { description: 'Shadowed.', execute: async () => ({}) },
+            },
+          }),
+        },
+        {
+          id: 'github',
+          name: 'GitHub',
+          // Its agent tools failed, but sessions still get its session tools.
+          resolveTools: async () => ({
+            tools: { github_subscribe: { description: 'Subscribe to a pull request.', execute: async () => ({}) } },
+            problem: 'GitHub is slow',
           }),
         },
         {
@@ -101,9 +112,19 @@ describe('GET /web/factory/tools', () => {
         integrationId: 'linear',
         integrationName: 'Linear',
       },
+      {
+        id: 'github_subscribe',
+        label: 'github_subscribe',
+        description: 'Subscribe to a pull request.',
+        group: 'integration',
+        integrationId: 'github',
+        integrationName: 'GitHub',
+      },
       { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview.', group: 'custom' },
     ]);
-    expect(problem).toBe("Couldn't resolve the Jira tools: Jira is down");
+    expect(problem).toBe(
+      "Couldn't resolve some GitHub tools: GitHub is slow Couldn't resolve the Jira tools: Jira is down",
+    );
   });
 
   it('lists the Connect tools sessions get as connect, resolved with the caller', async () => {

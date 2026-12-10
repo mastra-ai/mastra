@@ -91,10 +91,12 @@ export function toolsCanDiffer(phases: readonly AccessPhase[]): boolean {
   return working(phases).length > 1;
 }
 
-/** Which phases may call a tool, as the editor shows it under the tool. */
+/** Which phases may call a tool, as the editor shows it under the tool: its granters, and the phases ending with it. */
 export function accessSummary(phases: readonly AccessPhase[], toolId: string): string {
   const granting = granters(phases, toolId);
-  return granting.length > 0 ? `Only in ${granting.map(phase => phase.name).join(', ')}` : 'Every phase';
+  if (granting.length === 0) return 'Every phase';
+  const calling = working(phases).filter(phase => granting.includes(phase) || exitsWith(phases, phase.key, toolId));
+  return `Only in ${calling.map(phase => phase.name).join(', ')}`;
 }
 
 /**

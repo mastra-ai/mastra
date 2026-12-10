@@ -39,6 +39,11 @@ describe('phase tool access', () => {
     expect(accessSummary(board, MERGE)).toBe('Every phase');
   });
 
+  it('names a phase ending with a tool among those that may call it', () => {
+    const ending = board.map(phase => (phase.key === 'pr-review' ? { ...phase, exitTool: { id: CREATE } } : phase));
+    expect(accessSummary(ending, CREATE)).toBe('Only in Building, Review');
+  });
+
   it('grants a tool every phase may call to the phases that keep it when one turns it off', () => {
     const changes = withToolAccess(board, 'planning', [], CATALOG);
     expect(Object.fromEntries(changes)).toEqual({ execute: [CREATE, MERGE], 'pr-review': [REVIEW, MERGE] });

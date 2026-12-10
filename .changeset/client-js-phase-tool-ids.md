@@ -7,7 +7,7 @@ Factory board types now accept any tool id in a phase's `tools`, where before th
 ```ts
 import type { StoredBoardResponse } from '@mastra/client-js';
 
-const phase: StoredBoardResponse['phases'][number] = {
+const phase: StoredBoardResponse['board']['phases'][number] = {
   key: 'qa',
   name: 'QA',
   kind: 'working',

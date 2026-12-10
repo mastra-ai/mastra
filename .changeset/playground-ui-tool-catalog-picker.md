@@ -7,15 +7,19 @@ Added a grouped tool picker for Factory board phases. A phase's **Tools** sectio
 **Breaking:** `BoardSettingsHost` takes a required `toolCatalog`, and the phase settings panel takes `toolCatalog` instead of `phaseTools`, with `onTools` receiving the new grants of every phase that changes (`PhaseToolChanges`). `PHASE_TOOLS` and `PanelPhaseTool` are removed.
 
 ```tsx
-// Before
-<PhaseSettingsPanel phaseTools={PHASE_TOOLS} onChange={setPhase} />
+// Before: the panel offered a fixed list and reported this phase's tools.
+<PhaseSettingsPanel
+  {...otherProps}
+  phaseTools={PHASE_TOOLS}
+  onTools={(tools: string[]) => updatePhase(phase.key, { tools })}
+/>
 
 // After: pass the catalog your host loads, and apply the grants of every phase that changes.
 <PhaseSettingsPanel
+  {...otherProps}
   toolCatalog={toolCatalog}
-  onChange={setPhase}
-  onTools={changes =>
-    setPhases(phases => phases.map(phase => (changes.has(phase.key) ? { ...phase, tools: changes.get(phase.key) ?? null } : phase)))
+  onTools={(changes: PhaseToolChanges) =>
+    setPhases(phases => phases.map(p => (changes.has(p.key) ? { ...p, tools: changes.get(p.key) ?? null } : p)))
   }
 />
 ```

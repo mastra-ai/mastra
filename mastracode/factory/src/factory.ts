@@ -2827,14 +2827,24 @@ export class MastraFactory {
             integrations: toolIntegrations.map(({ integration, ready, ensureReady }) => ({
               id: integration.id,
               name: integrationDisplayName(integration.id),
+              // As sessions merge them: an integration that isn't ready adds nothing, and one whose agent
+              // tools fail still adds its session tools. Readiness gets the same deadline as the tools.
               resolveTools: async ({ requestContext }: { requestContext: RequestContext }) => {
-                if (!ready && ensureReady) await ensureReady();
-                return {
-                  ...(integration.agentTools
-                    ? await resolveToolsInTime(integration.agentTools({ requestContext }))
-                    : {}),
+                if (!ready && ensureReady) await resolveToolsInTime(ensureReady());
+                let agentTools = {};
+                let problem: string | undefined;
+                if (integration.agentTools) {
+                  try {
+                    agentTools = await resolveToolsInTime(integration.agentTools({ requestContext }));
+                  } catch (err) {
+                    problem = err instanceof Error ? err.message : String(err);
+                  }
+                }
+                const tools = {
+                  ...agentTools,
                   ...(integration.sessionTools ? integration.sessionTools({ requestContext }) : {}),
                 };
+                return problem === undefined ? { tools } : { tools, problem };
               },
             })),
             // Resolved as sessions resolve them, but a Platform failure or a resolver that never settles
