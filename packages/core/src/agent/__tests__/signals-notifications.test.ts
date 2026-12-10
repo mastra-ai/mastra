@@ -735,6 +735,49 @@ describe('Agent signals: state and notification signals', () => {
       expect(requeues).toHaveLength(1);
     });
 
+    it('wakes the claimed owner again when retrying a failed peer message', async () => {
+      const { notifications, prompts, model, agent, mastra, getRecord, waitForReply } = setup();
+      await agent.getMemory().then(memory => memory?.createThread({ threadId, resourceId }));
+      const claim = await agent.claimThreadOwnership({
+        resourceId,
+        threadId,
+        streamOptions: { memory: { resource: resourceId, thread: threadId } },
+      });
+      expect(claim.claimed).toBe(true);
+
+      try {
+        // A cross-agent message carries a logical identity, which the claimed owner
+        // remembers so a sender retry doesn't run the same turn twice.
+        const result = await agent.sendNotificationSignal(
+          {
+            source: 'agent-connection',
+            kind: 'peer-signal',
+            priority: 'urgent',
+            summary,
+            attributes: { messageId: 'peer-message-1', sourcePeerId: 'peer-1' },
+          },
+          { resourceId, threadId, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
+        );
+        await expect(result.accepted).resolves.toMatchObject({ action: 'wake' });
+        await waitFor(
+          () => getRecord(result.record.id),
+          record => record?.status === 'pending',
+        );
+
+        model.failing = false;
+        prompts.length = 0;
+        await dispatchDueNotifications({ mastra, storage: notifications, now: new Date(Date.now() + 60_000) });
+
+        // The failed run never reached the model, so the retry must start a new run
+        // instead of being answered with the failed run's admission.
+        await waitForReply();
+        expect(prompts.join('\n')).toContain(summary);
+        await expect(getRecord(result.record.id)).resolves.toMatchObject({ status: 'delivered', deliveryAttempts: 1 });
+      } finally {
+        claim.unsubscribe();
+      }
+    });
+
     it('puts a dispatched notification back in the queue when its wake fails', async () => {
       const { notifications, requeues, model, agent, mastra, getRecord, signalMessages, savedSignals, waitForReply } =
         setup();
