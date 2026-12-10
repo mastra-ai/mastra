@@ -390,7 +390,9 @@ describe('tool steps that reach a process new to the run together', () => {
     await entered;
 
     abort.abort(new Error('run stopped'));
-    await expect(builder).rejects.toThrow('run stopped');
+    await expect(Promise.race([builder, failAfter(1000, 'the aborted step kept waiting')])).rejects.toThrow(
+      'run stopped',
+    );
     const next = toolStepRebuild(run);
     release();
 
