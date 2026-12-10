@@ -1,5 +1,6 @@
 import type { CardChangeRequest, PullRequestStatus, SessionRowStatus } from '@internal/factory-contract';
 import { isPullRequestSource } from '@internal/factory-contract';
+import { Avatar } from '@mastra/playground-ui/components/Avatar';
 import { ContextMenu } from '@mastra/playground-ui/components/ContextMenu';
 import { DropdownMenu } from '@mastra/playground-ui/components/DropdownMenu';
 import { IconArrowRotateClockwise } from '@mastra/playground-ui/icons/central/IconArrowRotateClockwise';
@@ -20,7 +21,7 @@ import {
   changeRequestReference,
 } from '@mastra/playground-ui/domains/factory';
 import type { SessionMenuKind } from '@mastra/playground-ui/domains/factory';
-import type { SessionSource } from '../services/sessionPresentation';
+import type { SessionOwnerDetails, SessionSource } from '../services/sessionPresentation';
 import type { SessionExternalLink } from '../services/sessionRows';
 import { SessionPreviewCard } from './SessionPreviewCard';
 import type { SessionPreviewDetails } from './SessionPreviewCard';
@@ -47,6 +48,7 @@ export function SessionNavRow({
   url,
   externalLinks,
   source,
+  owner,
   active,
   disabled,
   loading,
@@ -84,6 +86,8 @@ export function SessionNavRow({
   externalLinks: readonly SessionExternalLink[];
   /** Leading icon: a user session, or the source of the session's work item. */
   source?: SessionSource;
+  /** Who the session belongs to: a user session leads with their avatar instead of a generic person icon. */
+  owner?: SessionOwnerDetails;
   active: boolean;
   disabled: boolean;
   /** True while this row's async open is in flight — shows a spinner and blocks clicks. */
@@ -160,6 +164,7 @@ export function SessionNavRow({
         source ? (
           <SessionSourceIcon
             source={source}
+            owner={owner}
             provider={pullRequest?.provider}
             pullRequestStatus={statusAt === 'icon' ? pullRequestStatus : undefined}
           />
@@ -303,13 +308,23 @@ function PullRequestReference({
 
 function SessionSourceIcon({
   source,
+  owner,
   provider,
   pullRequestStatus,
 }: {
   source: SessionSource;
+  owner?: SessionOwnerDetails;
   provider: ChangeRequestProvider | undefined;
   pullRequestStatus?: PullRequestStatus;
 }) {
+  if (source === 'user' && owner) {
+    // The row's preview card names the owner for assistive tech; here the avatar is a glance cue.
+    return (
+      <span data-source="user" title={owner.name} aria-hidden className="flex shrink-0">
+        <Avatar src={owner.avatarUrl} name={owner.name} size="inline" />
+      </span>
+    );
+  }
   if (source === 'user') {
     return <IconUser data-source="user" aria-hidden className="text-muted-foreground size-icon-sm shrink-0" />;
   }
