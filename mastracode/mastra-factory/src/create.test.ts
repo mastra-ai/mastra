@@ -43,7 +43,6 @@ const cliAuth = vi.hoisted(() => ({
   LoginCancelledError: class LoginCancelledError extends Error {},
   resolveCurrentOrg: vi.fn(),
   fetchOrgs: vi.fn(),
-  scopedApiKeysEnabled: vi.fn(async () => false),
   MASTRA_PLATFORM_API_URL: 'https://platform.example.test',
 }));
 
@@ -577,8 +576,8 @@ describe('create (platform provisioning)', () => {
       token: 'wos-token',
       orgId: 'org_123',
       keyName: 'create-factory: my-factory',
+      permissions: ['org:read', 'org:write', 'integrations:write'],
     });
-    expect(cliAuth.scopedApiKeysEnabled).toHaveBeenCalledWith('wos-token', 'org_123');
     expect(platform.attachNeonDatabase).toHaveBeenCalledWith({
       token: 'wos-token',
       orgId: 'org_123',

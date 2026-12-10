@@ -2,7 +2,6 @@ import * as p from '@clack/prompts';
 import { authHeaders, MASTRA_PLATFORM_API_URL, platformFetch } from '../auth/client.js';
 import { getToken } from '../auth/credentials.js';
 import { resolveCurrentOrg } from '../auth/orgs.js';
-import { scopedApiKeysEnabled } from '../auth/scoped-keys.js';
 
 interface ObservabilityProject {
   id: string;
@@ -119,10 +118,8 @@ export async function provisionObservabilityProject({
     token,
     orgId,
     keyName: `mastra observability – ${project.name}`,
-    // With scoped keys on, the key can only publish this project's traces.
-    ...((await scopedApiKeysEnabled(token, orgId)) && {
-      scope: { projects: [project.id], permissions: ['observability:write'] },
-    }),
+    // The key can only publish this project's traces.
+    scope: { projects: [project.id], permissions: ['observability:write'] },
   });
 
   const result: ObservabilityProvisionResult = {
@@ -212,7 +209,7 @@ async function mintOrgToken({
   token: string;
   orgId: string;
   keyName: string;
-  scope?: { projects: string[]; permissions: string[] };
+  scope: { projects: string[]; permissions: string[] };
 }): Promise<string> {
   const res = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
     method: 'POST',

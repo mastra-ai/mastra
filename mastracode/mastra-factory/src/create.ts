@@ -6,14 +6,7 @@ import * as p from '@clack/prompts';
 // flow and reuses persisted credentials + org resolution rather than duplicating
 // them here.
 import type { PosthogAnalytics } from 'mastra/dist/analytics/index.js';
-import {
-  fetchOrgs,
-  getToken,
-  loadCredentials,
-  LoginCancelledError,
-  resolveCurrentOrg,
-  scopedApiKeysEnabled,
-} from 'mastra/internal/auth';
+import { fetchOrgs, getToken, loadCredentials, LoginCancelledError, resolveCurrentOrg } from 'mastra/internal/auth';
 import color from 'picocolors';
 import { x } from 'tinyexec';
 
@@ -391,8 +384,7 @@ async function runPlatformProvisioning({
         token,
         orgId,
         keyName: `create-factory: ${projectName}`,
-        // With scoped keys on, the same grants `factory:dev` asks for.
-        ...((await scopedApiKeysEnabled(token, orgId)) && { permissions: FACTORY_KEY_PERMISSIONS }),
+        permissions: FACTORY_KEY_PERMISSIONS,
       });
       keySpinner.stop('Platform API key created.');
     } catch (err) {

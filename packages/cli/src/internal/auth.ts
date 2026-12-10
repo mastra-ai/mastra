@@ -30,5 +30,4 @@ export type { Credentials, LoginOptions, LoginSource } from '../commands/auth/cr
 export { resolveCurrentOrg, OrgSelectionCancelledError } from '../commands/auth/orgs.js';
 
 export { fetchOrgs } from '../commands/auth/api.js';
-export { scopedApiKeysEnabled } from '../commands/auth/scoped-keys.js';
 export type { Org } from '../commands/auth/api.js';
