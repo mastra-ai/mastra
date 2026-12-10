@@ -344,7 +344,6 @@ export abstract class CommandsApiProcessManager<
     const envs = Object.fromEntries(
       Object.entries({ ...options.env }).filter((entry): entry is [string, string] => entry[1] !== undefined),
     );
-    const timeout = options.timeout;
     return this.runCommands('spawn', async commands => {
       const output = outputUntilHandled();
       const inner = await commands.run(command, {
@@ -360,7 +359,7 @@ export abstract class CommandsApiProcessManager<
         // on its next write. So without a timeout the stream stays open. With
         // one, the manager stops the process (below) and the stream deadline
         // comes a little later, as a backstop if the manager is gone.
-        timeoutMs: timeout ? timeout + SANDBOX_TIMEOUT_GRACE_MS : 0,
+        timeoutMs: options.timeout ? options.timeout + SANDBOX_TIMEOUT_GRACE_MS : 0,
         // Left off entirely when unset, so the provider keeps its own default user.
         ...(this.defaultUser !== undefined && { user: this.defaultUser }),
         onStdout: output.onStdout,
@@ -368,7 +367,7 @@ export abstract class CommandsApiProcessManager<
       });
       const handle = output.handledBy(this.createHandle(inner, options.stdinMode, options));
       this._tracked.set(handle.pid, handle);
-      if (timeout) handle.killAfterTimeout(timeout);
+      if (options.timeout) handle.killAfterTimeout(options.timeout);
       return handle;
     });
   }
