@@ -1,4 +1,7 @@
 import type { FactoryStorage } from '@mastra/core/storage';
+
+import { createBoardRegistry } from '../boards/registry.js';
+import type { BoardRegistry } from '../boards/registry.js';
 import { describeCheck, registerAdditively } from './catalog.js';
 import type {
   FactoryDataMigration,
@@ -55,6 +58,8 @@ export interface RunMigrationsOptions {
   signal?: AbortSignal;
   /** Runs project work for this one project only. Such a run never finishes a store-wide entry. */
   projectFilter?: ProjectScope;
+  /** The code boards migrations see; Factory's own when omitted. */
+  boards?: BoardRegistry;
   leaseTtlMs?: number;
   /** Retries of one failed batch before its scope is marked failed. */
   maxBatchRetries?: number;
@@ -91,6 +96,7 @@ export async function runMigrations(options: RunMigrationsOptions): Promise<Migr
       owner,
       ...(options.projectFilter ? { projectFilter: options.projectFilter } : {}),
       ...(options.now ? { now: options.now } : {}),
+      ...(options.boards ? { boards: options.boards } : {}),
     });
   }
   const now = options.now ?? (() => new Date());
@@ -132,12 +138,17 @@ export async function runMigrations(options: RunMigrationsOptions): Promise<Migr
 }
 
 class MigrationRun {
+  readonly #boards: BoardRegistry;
+  readonly #prepared = new Set<string>();
+
   constructor(
     private readonly options: RunMigrationsOptions,
     readonly lease: MigrationLease,
     private readonly now: () => Date,
     private readonly ttlMs: number,
-  ) {}
+  ) {
+    this.#boards = options.boards ?? createBoardRegistry();
+  }
 
   private get storage(): FactoryStorage {
     return this.options.storage;
@@ -284,6 +295,10 @@ class MigrationRun {
         if (check.state === 'missing') missing.push(collection.name);
         else if (check.state !== 'ready') other.push(`${describeCheck(collection.name, check)}.`);
       }
+      if (missing.length === 0 && other.length === 0 && migration.prepare && !this.#prepared.has(migration.id)) {
+        await migration.prepare(this.storage);
+        this.#prepared.add(migration.id);
+      }
     } catch (error) {
       await this.record(migration.id, scopeKey, current => ({ ...current, status: 'failed', error: errorText(error) }));
       return 'failed';
@@ -331,6 +346,7 @@ class MigrationRun {
       let failure: unknown;
       for (let attempt = 0; attempt <= retries && !committed; attempt++) {
         if (attempt > 0 && options.signal?.aborted) return 'aborted';
+        const warnings: string[] = [];
         try {
           next = await storage.withTransaction(async ops => {
             await fenced(ops, lease);
@@ -340,6 +356,9 @@ class MigrationRun {
               ops,
               target,
               cursor: cursor === undefined ? undefined : structuredClone(cursor),
+              storage,
+              boards: this.#boards,
+              warn: message => warnings.push(message),
             });
             await saveScopeRow(ops, {
               ...current,
@@ -348,7 +367,8 @@ class MigrationRun {
               started_at: current.started_at ?? this.now(),
               finished_at: null,
               cursor: after,
-              error: null,
+              // A batch's warnings stay on the row through done; the next batch replaces them.
+              error: warnings.length > 0 ? boundError(warnings.join(' ')) : null,
             });
             return after;
           });
@@ -384,13 +404,13 @@ class MigrationRun {
         try {
           remaining = await storage.withTransaction(async ops => {
             await fenced(ops, lease);
-            const left = await migration.residual({ ops, target });
+            const left = await migration.residual({ ops, target, storage, boards: this.#boards, warn: () => {} });
             unready = left === 0 && ready !== undefined && !(await ready());
             const current = (await readScopeRow(ops, migration.id, scopeKey)) ?? emptyScopeRow(migration.id, scopeKey);
             await saveScopeRow(
               ops,
               left === 0 && !unready
-                ? { ...current, status: 'done', cursor: null, finished_at: this.now(), error: null }
+                ? { ...current, status: 'done', cursor: null, finished_at: this.now() }
                 : { ...current, cursor: null },
             );
             return left;

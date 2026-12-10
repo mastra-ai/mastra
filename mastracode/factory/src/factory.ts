@@ -155,7 +155,7 @@ import {
 } from './metrics/index.js';
 import type { FactoryMetricsOptions } from './metrics/index.js';
 import { instrumentSessionFirstOutput } from './metrics/session.js';
-import { migrateFactoryStorage } from './migrations/index.js';
+import { migrateFactoryStorage, runFactoryMigrations } from './migrations/index.js';
 import type { MigrateFactoryStorageOptions } from './migrations/index.js';
 import type { MigrationRunReport } from './migrations/report.js';
 import { createBoardRunGuard } from './routes/board-run-guard.js';
@@ -1002,7 +1002,7 @@ export class MastraFactory {
    * host script can call it before or beside a serving fleet.
    */
   migrate(options: Omit<MigrateFactoryStorageOptions, 'storage'> = {}): Promise<MigrationRunReport> {
-    return migrateFactoryStorage({ ...options, storage: this.#config.storage });
+    return runFactoryMigrations({ ...options, storage: this.#config.storage, boards: this.#boards });
   }
 
   /**

@@ -1,4 +1,6 @@
-import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
+import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
+
+import type { BoardRegistry } from '../boards/registry.js';
 
 export type FactoryMigrationKind = 'schema' | 'data';
 export type FactoryMigrationScope = 'global' | 'project';
@@ -22,6 +24,12 @@ export interface FactoryMigrationContext {
   target: FactoryMigrationTarget;
   /** Where the previous committed batch stopped; `undefined` on the first batch. */
   cursor: FactoryMigrationCursor | undefined;
+  /** The store, only to look up what `prepare` recorded for it. Reads and writes go through `ops`. */
+  storage: FactoryStorage;
+  /** The code boards of the Factory running the migration: its configured ones under `factory.migrate()`. */
+  boards: BoardRegistry;
+  /** Records a problem that doesn't stop the migration. The runner keeps it on the scope's journal row. */
+  warn(message: string): void;
 }
 
 interface MigrationBase {
@@ -48,6 +56,11 @@ export interface FactoryDataMigration extends MigrationBase {
    * batch, and blocks the migration while one is missing from the store instead of creating it.
    */
   uses: readonly CollectionSchema[];
+  /**
+   * Runs once per run before the first batch, outside any transaction, after `uses` are registered:
+   * registers collections the migration reads only where the store has them.
+   */
+  prepare?(storage: FactoryStorage): Promise<void>;
   /** Does one bounded batch and returns where the next starts, or `null` when the scan is done. */
   batch(ctx: FactoryMigrationContext): Promise<FactoryMigrationCursor | null>;
   /**

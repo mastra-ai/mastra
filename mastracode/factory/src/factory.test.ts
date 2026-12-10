@@ -46,7 +46,9 @@ import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
 import type { FactoryIntegration, IntegrationContext } from './integrations/base.js';
 import type * as platformGithubModule from './integrations/platform/github/integration.js';
+import { migrateFactoryStorage } from './migrations/index.js';
 import type * as migrationsModule from './migrations/index.js';
+import { FACTORY_MIGRATIONS } from './migrations/registry.js';
 import type { MigrationRunReport } from './migrations/report.js';
 import { invalidateCustomProvidersSnapshots } from './routes/custom-provider-source.js';
 import type * as projectRoutesModule from './routes/projects.js';
@@ -1576,15 +1578,26 @@ describe('MastraFactory.prepare', () => {
     expect(warn).toHaveBeenCalledWith('[factory] storage migrations could not be checked: catalog unreadable');
   });
 
-  it('logs nothing about storage migrations when the shipped registry has none', async () => {
+  it('names every shipped migration a store has not run, and logs nothing once factory.migrate() ran them', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const storage = fakeStorage();
+    const factory = new MastraFactory({ secretEncryption, storage });
 
-    await prepareFactory({ storage });
+    await factory.prepare();
 
-    expect(warn.mock.calls.flat().join('\n')).not.toContain('storage migrations');
+    const pending = FACTORY_MIGRATIONS.map(({ id }) => `${id} (pending)`).join(', ');
+    expect(warn).toHaveBeenCalledWith(
+      `[factory] storage migrations not finished: ${pending}. Run factory.migrate() to apply them.`,
+    );
     // Boot only reports, so it never bootstraps the journal.
     expect(await storage.collectionExists('factory_migrations')).toBe(false);
+
+    expect(await factory.migrate()).toMatchObject({ outcome: 'finished', complete: true });
+
+    // The status read the next boot makes finds nothing to report.
+    const status = await migrateFactoryStorage({ storage, mode: 'status' });
+    expect(status).toMatchObject({ outcome: 'inspected', complete: true });
+    expect(status.entries.map(entry => entry.status)).toEqual(FACTORY_MIGRATIONS.map(() => 'done'));
   });
 
   it('surfaces provider init failures at prepare()', async () => {

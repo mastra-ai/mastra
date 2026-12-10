@@ -1,3 +1,24 @@
 {
-  "entries": []
+  "entries": [
+    {
+      "id": "0001_work_phase_runners",
+      "sha256": "8dd4f3153e0dd1abd1f7ee3ec71aefed33f5ace974d4e5388d12c8052da09dc9"
+    },
+    {
+      "id": "0002_self_review_switch",
+      "sha256": "273c49953c7229aac3f959657c972d4f52b28d2b29613e865076c880fbfb4c5a"
+    },
+    {
+      "id": "0003_auto_run_switch",
+      "sha256": "88e31699f6c535cd1b3846ecbdab06ca295223e82ae4c714d720b27237997d0d"
+    },
+    {
+      "id": "0004_work_phase_outcomes",
+      "sha256": "66b61402c91bbaab9a10e9ee1f2c784f02432dd2b611b756c38a32367daf5a2b"
+    },
+    {
+      "id": "0005_review_outcomes",
+      "sha256": "8565981f114cfea1c152958dbba7450ba1e1abf432aa3da56518e3e455f9e38e"
+    }
+  ]
 }

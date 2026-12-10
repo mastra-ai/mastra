@@ -1,4 +1,7 @@
 import type { FactoryStorage } from '@mastra/core/storage';
+
+import { createBoardRegistry } from '../boards/registry.js';
+import type { BoardRegistry } from '../boards/registry.js';
 import { checkCollection, describeCheck, registerIfUnchanged } from './catalog.js';
 import type { FactoryMigration, FactoryMigrationTarget } from './define.js';
 import { listProjectScopes } from './inventory.js';
@@ -22,6 +25,8 @@ export interface InspectMigrationsOptions {
   owner: string;
   projectFilter?: ProjectScope;
   now?: () => Date;
+  /** The code boards migrations see; Factory's own when omitted. */
+  boards?: BoardRegistry;
 }
 
 const NOT_BOOTSTRAPPED = 'journal not bootstrapped';
@@ -83,12 +88,13 @@ export async function inspectMigrations(options: InspectMigrationsOptions): Prom
       entry.status = 'pending';
       entry.note = NOT_BOOTSTRAPPED;
     }
+    summary.complete = summary.entries.length === 0;
   }
   if (mode === 'dry-run') {
     const scoped = filterProjects(projects, projectFilter);
     for (const [index, entry] of summary.entries.entries()) {
       if (entry.status === 'done') continue;
-      await planEntry(storage, migrations, index, entry, scoped, rows);
+      await planEntry(storage, migrations, index, entry, scoped, rows, options.boards ?? createBoardRegistry());
     }
   }
   return { ...base, outcome: 'inspected', journal, ...(leasedBy ? { leasedBy } : {}), ...summary };
@@ -102,6 +108,7 @@ async function planEntry(
   entry: MigrationEntryReport,
   projects: readonly ProjectScope[],
   rows: readonly MigrationScopeRow[],
+  boards: BoardRegistry,
 ): Promise<void> {
   const migration = migrations[index]!;
   const collections = migration.kind === 'schema' ? migration.collections : migration.uses;
@@ -144,7 +151,7 @@ async function planEntry(
   for (const { scopeKey, target } of targets) {
     if (done.has(scopeKey)) continue;
     try {
-      const left = await migration.residual({ ops: storage.ops, target });
+      const left = await migration.residual({ ops: storage.ops, target, storage, boards, warn: () => {} });
       byScope[scopeKey] = left;
       total += left;
     } catch (error) {

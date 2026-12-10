@@ -38,8 +38,21 @@ describe('shipped registry', () => {
     expect(files).toEqual(manifest.entries.map(entry => entry.id));
   });
 
-  it('ships no production migration in this release', () => {
-    expect(FACTORY_MIGRATIONS).toEqual([]);
+  it('ships the board-format migrations, per project, each after the one before', () => {
+    expect(
+      FACTORY_MIGRATIONS.map(migration => ({
+        id: migration.id,
+        kind: migration.kind,
+        scope: migration.scope,
+        prerequisites: migration.prerequisites ?? [],
+      })),
+    ).toEqual([
+      { id: '0001_work_phase_runners', kind: 'data', scope: 'project', prerequisites: [] },
+      { id: '0002_self_review_switch', kind: 'data', scope: 'project', prerequisites: ['0001_work_phase_runners'] },
+      { id: '0003_auto_run_switch', kind: 'data', scope: 'project', prerequisites: ['0002_self_review_switch'] },
+      { id: '0004_work_phase_outcomes', kind: 'data', scope: 'project', prerequisites: ['0003_auto_run_switch'] },
+      { id: '0005_review_outcomes', kind: 'data', scope: 'project', prerequisites: ['0004_work_phase_outcomes'] },
+    ]);
   });
 });
 

@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import workPhaseRunners from './0001_work_phase_runners.js';
+import selfReviewSwitch from './0002_self_review_switch.js';
+import autoRunSwitch from './0003_auto_run_switch.js';
+import workPhaseOutcomes from './0004_work_phase_outcomes.js';
+import reviewOutcomes from './0005_review_outcomes.js';
 import { MIGRATION_ID_PATTERN, migrationNumber } from './define.js';
 import type { FactoryMigration } from './define.js';
 
@@ -12,7 +17,13 @@ import type { FactoryMigration } from './define.js';
  * changes: editing it changes its hash and fails the registry test. Fix a shipped migration with
  * a new number.
  */
-export const FACTORY_MIGRATIONS: readonly FactoryMigration[] = [];
+export const FACTORY_MIGRATIONS: readonly FactoryMigration[] = [
+  workPhaseRunners,
+  selfReviewSwitch,
+  autoRunSwitch,
+  workPhaseOutcomes,
+  reviewOutcomes,
+];
 
 export interface MigrationManifestEntry {
   id: string;

@@ -10,6 +10,7 @@ import { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { isolatedPostgresSchemaForTests } from '../storage/test-utils.js';
 import { FACTORY_MIGRATIONS_SCHEMA } from './journal.js';
+import { FACTORY_MIGRATIONS } from './registry.js';
 
 const usePostgres = process.env.FACTORY_TEST_STORAGE_BACKEND === 'postgres';
 
@@ -74,7 +75,14 @@ describe('MastraFactory.migrate()', () => {
     const factory = new MastraFactory({ storage });
     const report = await factory.migrate();
 
-    expect(report).toMatchObject({ mode: 'apply', outcome: 'finished', complete: true, partial: false, entries: [] });
+    // A fresh store has no projects, so every shipped project migration is done with nothing to do.
+    expect(report).toMatchObject({
+      mode: 'apply',
+      outcome: 'finished',
+      complete: true,
+      partial: false,
+      entries: FACTORY_MIGRATIONS.map(({ id }) => ({ id, status: 'done', errors: [] })),
+    });
     expect(report.owner).toMatch(/^.+:\d+:[0-9a-f]{8}$/);
     expect(prepare).not.toHaveBeenCalled();
     expect(finalize).not.toHaveBeenCalled();
@@ -101,7 +109,13 @@ describe('MastraFactory.migrate()', () => {
 
     const report = await factory.migrate({ mode });
 
-    expect(report).toMatchObject({ mode, outcome: 'inspected', journal: 'missing', entries: [] });
+    expect(report).toMatchObject({
+      mode,
+      outcome: 'inspected',
+      journal: 'missing',
+      complete: false,
+      entries: FACTORY_MIGRATIONS.map(({ id }) => ({ id, status: 'pending', note: 'journal not bootstrapped' })),
+    });
     expect(await catalog(storage)).toEqual(before);
     expect(await tableNames(storage)).not.toContain(FACTORY_MIGRATIONS_SCHEMA.name);
     expect(storage.domainNames()).toEqual([]);
