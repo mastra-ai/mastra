@@ -150,13 +150,13 @@ try {
 
 Run it with the variables from your `.env` file:
 
-```bash
+```bash npm2yarn
 npx tsx --env-file=.env src/verify-sandbox.ts
 ```
 
 If you exported the variables in your shell instead, leave out the flag:
 
-```bash
+```bash npm2yarn
 npx tsx src/verify-sandbox.ts
 ```
 
@@ -229,7 +229,7 @@ The script prints `Sandbox works`. The output comes from `echo` in the microVM, 
     name: 'readyTimeoutMs',
     type: 'number',
     description:
-      'How long a start or a resume may wait for the sandbox to run, and how long a call with no answer is sent again. A long call to a running sandbox is not cut short.',
+      'How long a start, a resume, or a call held while the sandbox starts or resumes may wait for it to run. A call to a running sandbox that gets no answer is sent once more, not for this long, and a long call to a running sandbox is not cut short.',
     isOptional: true,
   },
   {

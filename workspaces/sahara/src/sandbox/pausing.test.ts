@@ -2,6 +2,7 @@
 // for longer than the client's patience, against a fake install.
 import assert from 'node:assert/strict';
 
+import { TransportError } from '@sahara-sh/client';
 import { afterAll, test } from 'vitest';
 
 import { FakeInstall, apiError, eventually, sandboxOn } from '../../test/fake-install';
@@ -137,6 +138,33 @@ test('readyTimeoutMs bounds a resume that does not end', async () => {
   await sandbox._stop();
 
   await assert.rejects(sandbox._start(), /not ready|did not answer/);
+});
+
+test('a call held while the sandbox starts is not cut short once the sandbox runs', async () => {
+  const fake = install();
+  const sandbox = sandboxOn(fake, { readyTimeoutMs: 150 });
+  await sandbox._start();
+  const id = sandbox.sandboxId!;
+  const box = fake.sandboxesById.get(id)!;
+
+  let tries = 0;
+  const answer = await sandbox.reach(async () => {
+    tries += 1;
+    if (tries === 1) {
+      // No answer, and the sandbox is starting again: it runs 20 ms later.
+      box.phase = 'starting';
+      setTimeout(() => {
+        box.phase = 'ready';
+      }, 20);
+      throw new TransportError('no answer');
+    }
+    // Running guest work that outlasts readyTimeoutMs.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return 'done';
+  });
+
+  assert.equal(answer, 'done');
+  assert.equal(tries, 2);
 });
 
 test('a call the install says to send again later is sent again after the wait it named', async () => {

@@ -800,7 +800,12 @@ export class SaharaSandbox extends MastraSandbox<Sandbox> {
         if (sandbox.phase === 'pending' || sandbox.phase === 'starting') {
           // On its way to a host: wait until it runs, rather than ask again
           // and again meanwhile.
-          await within(this.client.sandbox(id, { readyWithinMs: stepWithin(deadline) }), deadline, error);
+          const waited = await within(
+            this.client.sandbox(id, { readyWithinMs: stepWithin(deadline) }),
+            deadline,
+            error,
+          );
+          held = waited.phase !== 'ready';
         }
         const wait = retryAt - Date.now();
         if (wait > 0) {
