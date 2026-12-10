@@ -176,8 +176,7 @@
   .cm-md-code {
     border-radius: 4px;
     background: var(--fill);
-    /* fonts.css moves the mono font's box up by --font-mono-box-shift to share body text's baseline; pad it back. */
-    padding: calc(0.1em - var(--font-mono-box-shift, 0em)) 0.35em calc(0.1em + var(--font-mono-box-shift, 0em));
+    padding: 0.1em 0.35em;
     color: var(--foreground);
     font-family: var(--font-mono);
     font-size: 0.875em;

@@ -93,15 +93,6 @@
     U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/*
- * Commit Mono's own ascent and descent (0.90 and 0.20 em) are less bottom-heavy than Mona Sans's (1.09 and 0.32 em),
- * so a line of mono text set its baseline about a pixel higher than a line of body text with the same line height: an
- * id or a duration in a table cell sat above the row's other text. A line's baseline depends only on ascent minus
- * descent, so the overrides match Mona Sans's (0.77 em of body text, at the size `--font-mono-size-adjust` draws mono:
- * 0.508 / 0.546875 of the font size) and keep the font's own total of 1.1 em, so inline code chips keep their height.
- * Their box moves 0.06em up with it: `--font-mono-box-shift`, which InlineCode and the Markdown chip pad back down.
- */
-
 /* commit-mono-latin-400-normal */
 @font-face {
   font-family: 'Commit Mono';
@@ -109,9 +100,6 @@
   font-display: swap;
   font-weight: 400;
   src: url('./fonts/commit-mono-latin-400-normal.woff2') format('woff2');
-  ascent-override: 96.45%;
-  descent-override: 13.55%;
-  line-gap-override: 0%;
 }
 
 /* commit-mono-latin-700-normal */
@@ -121,9 +109,6 @@
   font-display: swap;
   font-weight: 700;
   src: url('./fonts/commit-mono-latin-700-normal.woff2') format('woff2');
-  ascent-override: 96.45%;
-  descent-override: 13.55%;
-  line-gap-override: 0%;
 }
 
 /* Unlayered, so these win over the system-stack defaults in theme/typography.css. */
@@ -136,8 +121,6 @@
     'Commit Mono', ui-monospace, sfmono-regular, menlo, monaco, consolas, 'Liberation Mono', 'Courier New', monospace;
   /* Commit Mono's lowercase is taller than Mona Sans's; scale mono text to Mona Sans's x-height. */
   --font-mono-size-adjust: ex-height 0.508;
-  /* How far the overrides on Commit Mono move its box up; chips with a background pad it back (see the @font-face). */
-  --font-mono-box-shift: 0.06em;
   /* Mona Sans joins "tt", "ti" and "ff" only where letter-spacing is 0, so the same word looked different from one
      text role to the next. Not `none`, which would also turn off Commit Mono's contextual spacing. */
   font-variant-ligatures: no-common-ligatures;

@@ -18,9 +18,7 @@ export type InlineCodeProps = HTMLAttributes<HTMLElement> & {
 export const InlineCode = ({ className, size, tone, ...props }: InlineCodeProps) => (
   <code
     className={cn(
-      // The chip's box is the mono font's ascent and descent, which fonts.css moves up by `--font-mono-box-shift` to
-      // share body text's baseline; the padding moves it back down around the text.
-      'rounded-sm bg-fill box-decoration-clone px-1 pt-[calc(--spacing(0.5)-var(--font-mono-box-shift,0em))] pb-[calc(--spacing(0.5)+var(--font-mono-box-shift,0em))] font-mono wrap-break-word',
+      'rounded-sm bg-fill box-decoration-clone px-1 py-0.5 font-mono wrap-break-word',
       size && sizes[size],
       tone && textTones[tone],
       className,
