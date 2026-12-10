@@ -736,6 +736,25 @@ export class MastraAuthStudio
     return userIds.map(id => directory?.users.get(id) ?? null);
   }
 
+  /**
+   * Look up someone in the organization's member list as it was at most
+   * `maxAgeMs` ago (default one minute), fetching it again when older. For
+   * access decisions: a role change or removal counts within that window.
+   * `null` means the fresh list doesn't name them; throws when the list
+   * can't be fetched, so an outage isn't mistaken for a non-member.
+   */
+  async getCurrentMember(
+    userId: string,
+    { maxAgeMs = MEMBER_DIRECTORY_MIN_REFRESH_INTERVAL_MS }: { maxAgeMs?: number } = {},
+  ): Promise<StudioUser | null> {
+    let directory = this.memberDirectory;
+    if (!directory || Date.now() - directory.fetchedAt >= maxAgeMs) {
+      directory = await this.refreshMemberDirectory();
+      if (!directory) throw new Error('Could not fetch the organization member list');
+    }
+    return directory.users.get(userId) ?? null;
+  }
+
   private refreshMemberDirectory(): Promise<MemberDirectory | null> {
     if (this.platformCredentials.length === 0) return Promise.resolve(null);
     if (!this.memberDirectoryRefresh) {

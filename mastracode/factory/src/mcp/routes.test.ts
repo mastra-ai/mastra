@@ -295,6 +295,7 @@ const clients: MCPClient[] = [];
 /** Ends responses a hanging authorization server is holding open, so its server can close. */
 const hangingResponses: Array<() => void> = [];
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   hangingResponses.splice(0).forEach(end => end());
   await Promise.all(clients.splice(0).map(client => client.disconnect()));
@@ -732,11 +733,13 @@ describe('Factory MCP server', () => {
     expect((await claudeRequest(url, 'server/discover', {}, 'token-mallory')).status).toBe(401);
   });
 
-  it('on Platform auth, an OAuth caller acts with the role they have in the UI', async () => {
+  it('on Platform auth, an OAuth caller acts with the role they have in the UI, checked every minute', async () => {
     // AuthKit's OAuth tokens name the org but carry no role, so it comes from Platform's member list.
     const roles: Record<string, string> = { alice: 'viewer', bob: 'admin' };
+    let membersDown = false;
     const platform = new Hono();
     platform.get('/v1/org/members', c => {
+      if (membersDown) return c.json({ error: 'unavailable' }, 503);
       if (c.req.header('Authorization') !== 'Bearer platform-key' || c.req.header('x-organization-id') !== 'org-1') {
         return c.json({ error: 'unauthorized' }, 401);
       }
@@ -762,16 +765,31 @@ describe('Factory MCP server', () => {
         names: (response.body?.result?.tools ?? []).map((tool: { name: string }) => tool.name),
       };
     };
+    const [alice, bob] = [await token('alice'), await token('bob')];
 
-    const viewer = await tools(await token('alice'));
+    const viewer = await tools(alice);
     expect(viewer.status).toBe(200);
     expect(viewer.names).toContain('factory_list_work_items');
     expect(viewer.names).not.toContain('factory_update_work_item');
-
-    expect((await tools(await token('bob'))).names).toContain('factory_update_work_item');
+    expect((await tools(bob)).names).toContain('factory_update_work_item');
     // Not a member of the org, or signed in to another org: refused.
     expect((await tools(await token('mallory'))).status).toBe(401);
     expect((await tools(await token('bob', 'org-2'))).status).toBe(403);
+
+    // With the list cached, a demotion and a removal count within a minute.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    roles.bob = 'viewer';
+    delete roles.alice;
+    vi.setSystemTime(Date.now() + 60_000);
+    expect((await tools(bob)).names).not.toContain('factory_update_work_item');
+    expect((await tools(alice)).status).toBe(401);
+
+    // A member list that can't be fetched is an outage, not a bad sign-in.
+    membersDown = true;
+    vi.setSystemTime(Date.now() + 60_000);
+    const outage = await claudeRequest(url, 'tools/list', {}, bob);
+    expect(outage.status).toBe(500);
+    expect(outage.headers.get('WWW-Authenticate')).toBeNull();
   });
 
   it('the audit trail names who made a change from Claude', async () => {
