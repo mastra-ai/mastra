@@ -105,31 +105,6 @@ class ProtocolMismatchError extends SandboxError {
  */
 const processRegistry = new InMemoryMicrovmRegistry();
 
-/**
- * The registry entry that holds its namespace: a random value written once, which every launch token includes, so
- * sandboxes on separate registries never share a VM through AWS's token replay.
- */
-const NAMESPACE_ID = '__lambda-microvms-namespace__';
-const namespaces = new WeakMap<MicrovmRegistry, Promise<string>>();
-
-/** The registry's namespace, created on first use. A registry that can't be read or written gets one for this call. */
-function namespaceOf(registry: MicrovmRegistry): Promise<string> {
-  let ns = namespaces.get(registry);
-  if (!ns) {
-    ns = (async () => {
-      const found = await registry.get(NAMESPACE_ID);
-      if (found) return found.microvmId;
-      const mine = crypto.randomUUID();
-      if (await registry.put(NAMESPACE_ID, { microvmId: mine, endpoint: '' })) return mine;
-      // Another process wrote one first.
-      return (await registry.get(NAMESPACE_ID))?.microvmId ?? mine;
-    })();
-    namespaces.set(registry, ns);
-    ns.catch(() => namespaces.delete(registry));
-  }
-  return ns.catch(() => crypto.randomUUID());
-}
-
 /** The idle policy, as RunMicrovm takes it (Lambda MicroVMs `IdlePolicy`); any field left out takes this provider's default. */
 export type LambdaMicrovmIdlePolicy = Partial<IdlePolicy>;
 
@@ -293,9 +268,6 @@ function resolveIdlePolicy(given: LambdaMicrovmIdlePolicy | undefined, lifetime:
 
 /** How long a new or resumed VM gets to report RUNNING and have sandboxd answer: launch is seconds; this is slack. */
 const READY_WAIT_MS = 120_000;
-/** Launch tokens tried along an id's chain of ended VMs before a launch takes a token of its own. */
-const LAUNCH_TOKEN_HOPS = 8;
-const ENDED = new Set(['TERMINATING', 'TERMINATED']);
 /** How long a suspend or terminate may wait out another transition of the same VM (ConflictException). */
 const TRANSITION_WAIT_MS = 60_000;
 const POLL_MS = 500;
@@ -515,11 +487,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     if (this.idle.autoResumeEnabled && this.mounts.entries.size) throw this.#autoResumeError('workspace mounts');
     // One that still can't be ended stays for the next try: it doesn't hold up this start.
     await this.#endUnrecorded();
-    const { record, ended } = await this.lookup();
+    const record = await this.lookup();
     let outcome: SandboxStartOutcome;
     // A registered VM whose sandboxd is older than this package's is ended in adopt, and a new one is launched.
     if (record && (await this.adopt(record, signal, { replaceOlder: true }))) outcome = 'connected';
-    else outcome = await this.launch(signal, record?.microvmId ?? ended);
+    else outcome = await this.launch(signal);
     // Before any volume is applied to it: a VM launched elsewhere with auto-resume on can't be used with them.
     let checked: string | undefined;
     if (outcome === 'connected' && this._endpoint) checked = await this.#refuseAutoResumeVm(this._endpoint);
@@ -542,7 +514,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         this.#volumes.reset();
         // A launch that loses the registry race adopts another process's VM: the apply below checks it the same way,
         // ending it (and failing this start) if it holds a removed volume too.
-        outcome = await this.launch(signal, vm);
+        outcome = await this.launch(signal);
       }
     }
     // The readers are this start's now: a failed stop's pending state read no longer settles them. A start that failed
@@ -784,17 +756,17 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * The registered VM, when it is alive and on this sandbox's image. One that ended is forgotten; one alive on another
    * image (or an older pinned version) is ended and forgotten, so this start launches one on the right image.
    */
-  private async lookup(): Promise<{ record?: MicrovmRecord; ended?: string }> {
+  private async lookup(): Promise<MicrovmRecord | undefined> {
     const record = await this.registry.get(this.id);
-    if (!record) return {};
+    if (!record) return undefined;
     const vm = await this.describe(record.microvmId);
     const alive =
       vm.state === 'RUNNING' || vm.state === 'SUSPENDED' || vm.state === 'SUSPENDING' || vm.state === 'PENDING';
-    if (alive && this.current(vm)) return { record };
+    if (alive && this.current(vm)) return record;
     if (alive) await this.terminate(record.microvmId);
     this.processes.vmEnded(record.microvmId, alive ? 'it was on another image, so it was ended' : 'the VM had ended');
     await this.registry.delete(this.id, record.microvmId);
-    return { ended: record.microvmId };
+    return undefined;
   }
 
   /**
@@ -894,13 +866,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     return true;
   }
 
-  /**
-   * Launch a VM for this id, after the VM `after` (the one it replaces, if any). The clientToken is derived from the id,
-   * `after` and the options, so processes starting the same id at once get the same VM from AWS. AWS answers a token it
-   * has seen with the VM it launched then, which may have ended since (an id used again after destroy()): the next
-   * token is then derived from that VM, and processes on the same chain meet on the first VM still running.
-   */
-  private async launch(signal?: AbortSignal, after?: string): Promise<SandboxStartOutcome> {
+  private async launch(signal?: AbortSignal): Promise<SandboxStartOutcome> {
     signal?.throwIfAborted();
     if (this.idle.autoResumeEnabled) {
       this.logger.warn(
@@ -908,46 +874,21 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       );
     }
     const region = await this.client.config.region();
-    const input = {
-      imageIdentifier: this.opts.image,
-      imageVersion: this.opts.imageVersion,
-      executionRoleArn: this.opts.executionRoleArn,
-      ingressNetworkConnectors: this.opts.ingressNetworkConnectors ?? [
-        `arn:aws:lambda:${region}:aws:network-connector:aws-network-connector:HTTP_INGRESS`,
-      ],
-      egressNetworkConnectors: this.opts.egressNetworkConnectors,
-      idlePolicy: this.idle,
-      maximumDurationInSeconds: this.opts.maximumDurationInSeconds,
-      logging: this.opts.logging,
-    };
-    const namespace = await namespaceOf(this.registry);
-    const tokenAfter = (vm: string | undefined) =>
-      crypto
-        .createHash('sha256')
-        .update(JSON.stringify([namespace, this.id, vm ?? null, input]))
-        .digest('hex');
-    let token = tokenAfter(after);
-    let r;
-    for (let hop = 0; ; hop++) {
-      r = await this.client.send(new RunMicrovmCommand({ ...input, clientToken: token })).catch((e: unknown) => {
-        throw errorName(e) === 'ValidationException' && /clientToken/.test(errorMessage(e))
-          ? new SandboxError(
-              `Sandbox ${this.id}: AWS refused the launch: its clientToken was used before with other options (${errorMessage(e)})`,
-              'MICROVM_LAUNCH_TOKEN',
-            )
-          : e;
-      });
-      if (!r.microvmId) break;
-      // A state that can't be read counts as running: the VM is recorded below, and the readiness check ends it if not.
-      const state = await this.describe(r.microvmId).then(
-        d => d.state,
-        () => undefined,
-      );
-      if (state === undefined || !ENDED.has(state)) break;
-      if (hop > LAUNCH_TOKEN_HOPS) throw new Error(`Sandbox ${this.id}: every launch ended before it could be used`);
-      // Past the hops: a token of its own, and the registry alone settles a race.
-      token = hop < LAUNCH_TOKEN_HOPS ? tokenAfter(r.microvmId) : crypto.randomUUID();
-    }
+    const r = await this.client.send(
+      new RunMicrovmCommand({
+        imageIdentifier: this.opts.image,
+        imageVersion: this.opts.imageVersion,
+        executionRoleArn: this.opts.executionRoleArn,
+        ingressNetworkConnectors: this.opts.ingressNetworkConnectors ?? [
+          `arn:aws:lambda:${region}:aws:network-connector:aws-network-connector:HTTP_INGRESS`,
+        ],
+        egressNetworkConnectors: this.opts.egressNetworkConnectors,
+        idlePolicy: this.idle,
+        maximumDurationInSeconds: this.opts.maximumDurationInSeconds,
+        logging: this.opts.logging,
+        clientToken: crypto.randomUUID(),
+      }),
+    );
     if (!r.microvmId || !r.endpoint) throw new Error('RunMicrovm returned no MicroVM id or endpoint');
     const record: MicrovmRecord = { microvmId: r.microvmId, endpoint: r.endpoint };
     // Another process started one for this id at the same moment: end this one, use that one.
@@ -955,49 +896,27 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     try {
       recordedOurs = await this.registry.put(this.id, record);
     } catch (e) {
-      // Another start may have the same VM (the same token): what the registry names decides, not this failed write.
-      const recorded = await this.registry.get(this.id).then(
-        r => ({ r }),
-        () => undefined,
-      );
-      if (recorded?.r?.microvmId === r.microvmId) {
-        await this.adopt(recorded.r, signal);
-        return 'connected';
+      // Not known to be recorded: end the VM, so it can't run on unseen, and forget it only if it was recorded.
+      try {
+        await this.terminate(r.microvmId);
+      } catch (err) {
+        // Neither recorded nor ended: no later start would find it in the registry. This instance keeps its id and
+        // tries to end it again at each start and destroy(), and the error names it for the caller.
+        this.#unrecorded.add(r.microvmId);
+        this.logger.error(
+          `Sandbox ${this.id}: could not record MicroVM ${r.microvmId}, nor end it; it runs until ended (at most maximumDurationInSeconds). The next start or destroy() tries to end it again.`,
+          err,
+        );
+        throw new SandboxError(
+          `Sandbox ${this.id}: could not record MicroVM ${r.microvmId} in the registry (${errorMessage(e)}), nor end it (${errorMessage(err)}). End it with TerminateMicrovm if it is still running.`,
+          'MICROVM_UNRECORDED',
+          { microvmId: r.microvmId },
+        );
       }
-      // Recorded for no one, or for another VM: this one runs unseen unless it is ended now.
-      if (
-        recorded &&
-        (await this.terminate(r.microvmId).then(
-          () => true,
-          () => false,
-        ))
-      )
-        throw e;
-      // Not ended, or the registry can't say whose it is: kept, and the next start or destroy() ends it unless the
-      // registry names it by then.
-      this.#unrecorded.add(r.microvmId);
-      this.logger.error(
-        `Sandbox ${this.id}: could not record MicroVM ${r.microvmId}, nor end it; it runs until ended (at most maximumDurationInSeconds). The next start or destroy() tries to end it again.`,
-      );
-      throw new SandboxError(
-        `Sandbox ${this.id}: could not record MicroVM ${r.microvmId} in the registry (${errorMessage(e)}), nor end it. End it with TerminateMicrovm if it is still running.`,
-        'MICROVM_UNRECORDED',
-        { microvmId: r.microvmId },
-      );
+      await this.registry.delete(this.id, r.microvmId).catch(() => {});
+      throw e;
     }
-    if (!recordedOurs) {
-      const recorded = await this.registry.get(this.id).catch((e: unknown) => {
-        // Whose VM won is unknown: this one is kept, and ended at the next start or destroy() unless recorded by then.
-        this.#unrecorded.add(record.microvmId);
-        throw e;
-      });
-      // The same VM: another process launched it with the same token and recorded it first.
-      if (recorded?.microvmId === r.microvmId) {
-        await this.adopt(recorded, signal);
-        return 'connected';
-      }
-      return this.yieldTo(r.microvmId, signal, recorded);
-    }
+    if (!recordedOurs) return this.yieldTo(r.microvmId, signal);
     const endpoint = this.endpointFor(record);
     try {
       await this.untilAnswering(endpoint, signal);
@@ -1055,8 +974,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   async #endUnrecorded(): Promise<string[]> {
     for (const vm of [...this.#unrecorded]) {
       try {
-        // Recorded since (by another start with the same launch token, or a write that landed after all): not ended.
-        if ((await this.registry.get(this.id))?.microvmId !== vm) await this.terminate(vm);
+        await this.terminate(vm);
         this.#unrecorded.delete(vm);
       } catch (err) {
         this.logger.warn(`Sandbox ${this.id}: still could not end unrecorded MicroVM ${vm}`, err);

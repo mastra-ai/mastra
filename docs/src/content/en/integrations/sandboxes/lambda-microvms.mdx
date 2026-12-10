@@ -436,17 +436,9 @@ Pass your Mastra storage as `storage`, the same instance you pass to `new Mastra
 
 The record lasts only as long as the database. A `file:` LibSQL database on a server whose disk is replaced at every deploy loses it, and the new server launches a new VM while the old one waits for AWS to end it. On a hosted server, use a database that outlives a deploy, such as Postgres or a remote LibSQL URL.
 
-Without `storage`, the sandboxes in a process share one in-memory registry. It lives only as long as the process. A restarted process doesn't know the VMs the old one started, and launches new ones. Every deploy restarts your server, and so does `mastra dev` whenever you save a file. The old VMs stay suspended after their idle time, and AWS terminates them when their `suspendedDurationSeconds` runs out, which is the VM's lifetime, up to 8 hours, by default.
+Without `storage`, the sandboxes in a process share one in-memory registry. It lives only as long as the process, so a restarted process doesn't know the VMs the old one started, and launches new ones. Every deploy restarts your server, and so does `mastra dev` whenever you save a file. The old VMs stay suspended after their idle time, and AWS terminates them when their `suspendedDurationSeconds` runs out, which is the VM's lifetime, up to 8 hours, by default.
 
-Starts on one registry with the same ID and launch options get one VM, even when they run at once. The sandbox sends `RunMicrovm` a `clientToken` derived from the registry's namespace, the ID, the options, and the VM it replaces. AWS answers a repeated token with the VM it already launched. A start that finds no record follows these tokens from the ID's first launch to the VM still running, so a record that another process's cleanup removed doesn't lead to a second VM. The namespace is a random value that the sandbox stores in the registry on first use. Sandboxes on separate registries, such as staging and production in one AWS account, never share a VM.
-
-Starts can still each keep a VM in these cases:
-
-- Starts with different launch options, such as another `imageVersion`, launch separate VMs. Mastra's `threadState` storage has no insert-if-absent. The sandbox writes the record, reads it back, and reads it again once its VM answers, and the start whose VM isn't recorded ends it. Writes that land almost together can still each keep one.
-- Processes that use a registry for the first time at the same moment can each store a namespace.
-- AWS doesn't document how long it keeps a `clientToken`, and the sandbox follows a limited number of them.
-
-Pass a `registry` whose `put()` and `delete()` are atomic, such as a unique-key insert and a conditional delete in your database, to close these gaps.
+When two processes start the same ID at once, each may launch a VM. The process whose VM isn't recorded terminates it and uses the recorded one. Mastra's `threadState` storage has no insert-if-absent. The sandbox writes the record, reads it back, and reads it again once its VM answers. That catches most overlaps, but two starts that land almost together can still both keep their own VM, and a cleanup can remove a record another process wrote moments before. When several processes start the same IDs at once, pass a `registry` whose `put()` and `delete()` are atomic, such as a unique-key insert and a conditional delete in your database.
 
 For a store that Mastra's storage can't reach, pass a `registry` instead. It implements `get()`, `put()`, and `delete()`:
 
@@ -469,7 +461,7 @@ export const registry: MicrovmRegistry = {
 }
 ```
 
-Pass it to every sandbox as `registry`. It takes precedence over `storage`. The sandbox also stores the registry's namespace through it, as a record under the ID `__lambda-microvms-namespace__`.
+Pass it to every sandbox as `registry`. It takes precedence over `storage`.
 
 To keep VMs from piling up:
 
