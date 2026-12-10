@@ -217,6 +217,17 @@ describe('NotificationsMongoDB', () => {
     expect(grouped.coalescedCount).toBe(2);
   });
 
+  it('ignores fields that are not part of ifMatch', async () => {
+    const target = { id: 'n-extra', threadId: 'thread-1' };
+    await store.createNotification({ ...target, source: 'mastracode', kind: 'manual', summary: 'Verdict' });
+    await store.updateNotification({ ...target, status: 'delivered', deliveredSignalId: 'signal-1' });
+
+    // A structurally compatible object may carry more fields; only status and signal ID are conditions.
+    const ifMatch = { status: 'delivered' as const, deliveredSignalId: 'signal-1', summary: 'Something else' };
+    const updated = await store.updateNotification({ ...target, ifMatch, status: 'pending', deliveryAttempts: 1 });
+    expect(updated).toMatchObject({ status: 'pending', deliveredSignalId: 'signal-1', deliveryAttempts: 1 });
+  });
+
   it('skips an update whose ifMatch no longer holds', async () => {
     expect(store.supportsConditionalUpdate).toBe(true);
     const target = { id: 'n-match', threadId: 'thread-1' };
