@@ -115,6 +115,6 @@ export const FACTORY_SESSION_TOOLS: readonly FactoryCatalogTool[] = [
   factory('factory_subscribe_session', 'Follows sessions', "Follow another session's runs."),
   factory('factory_unsubscribe_session', 'Unfollows sessions', 'Stop following a session.'),
   factory('factory_list_audit_events', 'Reads the audit log', "List the project's audit events."),
-  factory('factory_recreate_sandbox', 'Recreates sandboxes', "Throw away the session's sandbox and start a fresh one."),
+  factory('restart_sandbox', 'Restarts sandboxes', "Restart the session's sandbox, or replace it with a fresh one."),
   factory('factory_sandbox_port_url', 'Shares sandbox ports', 'Get a URL for a port open in the sandbox.'),
 ];

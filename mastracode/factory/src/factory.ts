@@ -610,7 +610,7 @@ const ADOPTION_INTERVAL_MS = 5 * 60_000;
  */
 const SELF_RECREATE_SANDBOX_PROVIDERS: ReadonlySet<string> = new Set(['platform']);
 /** The Factory tools only sandboxes a session can recreate offer. */
-const SANDBOX_TOOLS: ReadonlySet<string> = new Set(['factory_recreate_sandbox', 'factory_sandbox_port_url']);
+const SANDBOX_TOOLS: ReadonlySet<string> = new Set(['restart_sandbox', 'factory_sandbox_port_url']);
 
 /** Why a wake couldn't be run as its Factory session's owner. */
 const WAKE_OWNER_UNRESOLVED = {
