@@ -148,5 +148,19 @@ export function createThreadDraftState(initialKey?: string) {
       // Enqueue the move before returning so a new controller restores after it.
       await save(moveThreadDraft(from, to, snapshot.draft));
     },
+    /** Writes the draft now rather than after the typing pause. Resolves whether this browser now holds it. */
+    async saveNow() {
+      // Writing before the saved draft is read would replace it with the updates queued behind that read.
+      if (snapshot.status.restoring) await (loading ??= load());
+      if (stopped || storageKey === undefined) return false;
+      cancelTimers();
+      dirty = false;
+      const written = writeThreadDraft(storageKey, snapshot.draft);
+      void save(written);
+      return written.then(
+        () => true,
+        () => false,
+      );
+    },
   };
 }

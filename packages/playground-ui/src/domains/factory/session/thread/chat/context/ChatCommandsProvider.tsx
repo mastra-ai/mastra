@@ -7,10 +7,15 @@ import type { ChatCommandsApi, ComposerPreview } from './ChatCommandsContext';
 import { useChatCommandRegistry } from './useChatCommandRegistry';
 import { createThreadDraftState } from '@/domains/agents/chat/drafts/thread-draft-state';
 
-function composerDraftState(key: string | undefined, initialDraft: string) {
+function composerDraftState(key: string | undefined, heldText: string) {
   const state = createThreadDraftState(key);
-  // A saved draft is still being read here, so the host's text lands once it is and replaces it.
-  if (initialDraft) state.updateDraft({ text: initialDraft, attachments: [] });
+  // A saved draft is still being read here, so text the composer already holds lands after it, not over it.
+  if (heldText) {
+    state.updateDraft(previous => ({
+      ...previous,
+      text: previous.text.trim() ? `${previous.text}\n\n${heldText}` : heldText,
+    }));
+  }
   return { key, state };
 }
 
@@ -30,7 +35,9 @@ export function ChatCommandsProvider({
   const [saved, setSaved] = useState(() => composerDraftState(draftKey, initialDraft));
   let active = saved;
   if (saved.key !== draftKey) {
-    active = composerDraftState(draftKey, '');
+    // Saving that starts late, once the host knows who is signed in, keeps what was typed until then.
+    // Another user or thread starts from its own saved draft.
+    active = composerDraftState(draftKey, saved.key === undefined ? saved.state.getSnapshot().draft.text : '');
     setSaved(active);
   }
   const { state } = active;
@@ -53,11 +60,12 @@ export function ChatCommandsProvider({
     setComposerDraft(draft);
     requestAnimationFrame(() => composerInputRef.current?.focus());
   };
-  // Gives back a message that never sent without dropping what was typed since. The composer may hold it
-  // already: a reload restores a saved draft before the interrupted send gives its text back.
+  // Gives back a message that never sent without dropping what was typed since, and saves it at once: whoever
+  // held the message for a reload can let it go once this browser holds it.
   const restoreComposerDraft = (draft: string) => {
-    setComposerDraft(current => (current.trim() && current !== draft ? `${draft}\n\n${current}` : draft));
+    setComposerDraft(current => (current.trim() ? `${draft}\n\n${current}` : draft));
     requestAnimationFrame(() => composerInputRef.current?.focus());
+    return state.saveNow();
   };
   // Committed before submitting so the composer's own Send path, gates included, reads it.
   const submitComposer = (draft: string) => {

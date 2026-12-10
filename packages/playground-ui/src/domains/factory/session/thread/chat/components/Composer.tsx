@@ -108,7 +108,8 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
     onError: message => pushNotice(message, 'error'),
   });
   const dictating = dictation.state !== 'idle';
-  const sendDisabled = composerDisabled || draftModelFailed || chatPreparing || dictating;
+  // A send before the saved text is read would leave it out, then clear it from this browser.
+  const sendDisabled = composerDisabled || draftModelFailed || chatPreparing || dictating || composerRestoring;
   const draftImagesCanBeSent = !planFeedback.pending && !liveRun;
   const shownText = preview?.text ?? draft;
   const hasSubmittableDraft =

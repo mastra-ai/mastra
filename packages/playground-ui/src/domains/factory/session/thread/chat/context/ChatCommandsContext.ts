@@ -10,7 +10,10 @@ export interface ComposerPreview {
 
 export interface ChatCommandsApi {
   composerDraft: string;
-  /** The saved draft is still being read. Typing waits for it, or the text read back would land over it. */
+  /**
+   * The saved draft is still being read. Typing and sending wait for it, or the text read back would land
+   * over what was typed, or be left out of what was sent.
+   */
   composerRestoring: boolean;
   composerPreview: ComposerPreview | undefined;
   composerInputRef: RefObject<HTMLTextAreaElement | null>;
@@ -18,7 +21,8 @@ export interface ChatCommandsApi {
   showComposerPreview: (text: string) => void;
   clearComposerPreview: (text: string) => void;
   prefillComposer: (draft: string) => void;
-  restoreComposerDraft: (draft: string) => void;
+  /** Resolves true once this browser saved the text, so a reload gives it back from there. */
+  restoreComposerDraft: (draft: string) => Promise<boolean>;
   submitComposer: (draft: string) => void;
   commands: SlashCommand[];
   runComposerCommand: (text: string) => Promise<boolean>;

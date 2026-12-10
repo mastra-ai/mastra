@@ -4,17 +4,18 @@ import '@/test/inert-resize-observer';
 import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { deleteDB } from 'idb';
+import { deleteDB, openDB } from 'idb';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionView } from '../../chat/components/SessionView';
 import { SessionHostContext } from '../../chat/context/SessionHostContext';
-import type { SessionHost, SessionLinkProps } from '../../chat/context/SessionHostContext';
+import type { SessionHost, SessionLinkProps, SessionViewer } from '../../chat/context/SessionHostContext';
 import { startPromptHandoff } from '../../chat/hooks/useHandoffPrompt';
 import { OverlaysProvider } from '../../chat/overlays';
 import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
+import { noMemoryThreads, notesThread } from './fixtures/memory-threads';
 import { readThreadDraft } from '@/domains/agents/chat/drafts/thread-draft-storage';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
@@ -31,7 +32,7 @@ const TestLink = forwardRef<HTMLAnchorElement, SessionLinkProps>(function TestLi
   return <a ref={ref} {...props} />;
 });
 
-function sessionHost(threadId: string, userId: string, state: unknown): SessionHost {
+function sessionHost(threadId: string, viewer: SessionViewer | undefined, state: unknown): SessionHost {
   return {
     factoryProjectId: undefined,
     sessionId: undefined,
@@ -53,7 +54,7 @@ function sessionHost(threadId: string, userId: string, state: unknown): SessionH
       workItemBoard: () => '/board',
     },
     data: {
-      viewer: { authEnabled: true, user: { userId } },
+      viewer,
       createUserSession: () => Promise.reject(new Error('not used')),
       answerParkedApproval: () => Promise.resolve(),
       onSessionTitleChanged: () => Promise.resolve(),
@@ -94,11 +95,9 @@ function serveAgent({ sendFails = false } = {}) {
     ),
     http.get(`${AGENT_URL}/threads/:threadId/objective`, () => HttpResponse.json({})),
     http.get(`${TEST_BASE_URL}/web/config/models`, () => HttpResponse.json({ models: [] })),
-    http.get(`${TEST_BASE_URL}/api/memory/threads`, () =>
-      HttpResponse.json({ threads: [], total: 0, page: 0, perPage: 100, hasMore: false }),
-    ),
+    http.get(`${TEST_BASE_URL}/api/memory/threads`, () => HttpResponse.json(noMemoryThreads)),
     http.get(`${TEST_BASE_URL}/api/memory/threads/:threadId`, ({ params }) =>
-      HttpResponse.json({ id: params.threadId, title: 'Notes', resourceId: RESOURCE }),
+      HttpResponse.json(notesThread(String(params.threadId), RESOURCE)),
     ),
   );
   return sent;
@@ -119,33 +118,70 @@ function HostedSession({ threadId, newThread }: { threadId: string; newThread: b
   );
 }
 
-/** Opens a session as a page load would, and waits for the composer to have read any saved draft. */
-async function openSession({
+const signedIn = (userId: string): SessionViewer => ({ authEnabled: true, user: { userId } });
+
+/** Opens a session as a page load would, without waiting for the composer to read any saved draft. */
+async function renderSession({
   threadId,
   newThread = false,
-  userId = 'user-a',
+  viewer = signedIn('user-a'),
   state = null,
 }: {
   threadId: string;
   newThread?: boolean;
-  userId?: string;
+  /** `null` while the host has not read who is signed in yet. */
+  viewer?: SessionViewer | null;
   state?: unknown;
 }) {
-  const view = renderWithProviders(
-    <SessionHostContext.Provider value={sessionHost(threadId, userId, state)}>
+  const host = sessionHost(threadId, viewer ?? undefined, state);
+  const session = (shownHost: SessionHost) => (
+    <SessionHostContext.Provider value={shownHost}>
       <SidebarProvider>
         <OverlaysProvider>
           <HostedSession threadId={threadId} newThread={newThread} />
         </OverlaysProvider>
       </SidebarProvider>
-    </SessionHostContext.Provider>,
+    </SessionHostContext.Provider>
   );
+  const view = renderWithProviders(session(host));
   const composer = await within(await screen.findByRole('region', { name: 'Thread composer' })).findByRole('textbox');
+  return {
+    composer,
+    close: view.unmount,
+    /** The host learns who is signed in while the session stays open. */
+    showViewer: (shownViewer: SessionViewer) =>
+      view.rerender(session({ ...host, data: { ...host.data, viewer: shownViewer } })),
+  };
+}
+
+async function waitForComposer(composer: HTMLElement) {
   await waitFor(() => {
     expect(composer.getAttribute('aria-disabled')).not.toBe('true');
     expect(composer.hasAttribute('readonly')).toBe(false);
   });
-  return { composer, close: view.unmount };
+}
+
+/** Opens a session as a page load would, and waits for the composer to have read any saved draft. */
+async function openSession(options: Parameters<typeof renderSession>[0]) {
+  const session = await renderSession(options);
+  await waitForComposer(session.composer);
+  return session;
+}
+
+/** Holds every saved draft read and write, as a slow disk would, until the returned release is called. */
+async function holdDraftStorage() {
+  const db = await openDB('mastra-composer-drafts', 3);
+  const tx = db.transaction('drafts', 'readwrite');
+  let held = true;
+  const holding = (async () => {
+    while (held) await tx.store.count();
+    await tx.done;
+    db.close();
+  })();
+  return async () => {
+    held = false;
+    await holding;
+  };
 }
 
 afterEach(async () => {
@@ -206,36 +242,81 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     expect(afterSend.composer).toHaveProperty('value', '');
   });
 
-  it('saves the text a failed send gives back, without doubling it on a reload', async () => {
+  it('gives back a failed send once, so an edit to it survives every reload', async () => {
+    const user = userEvent.setup();
     serveAgent({ sendFails: true });
     const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
     const failed = await openSession({ threadId: 'thread-1', state: handoff });
-    await screen.findByDisplayValue('Plan the launch');
+    await user.type(await screen.findByDisplayValue('Plan the launch'), ' tomorrow');
     failed.close();
 
-    // The tab still holds the interrupted send, which gives its text back too.
-    const reloaded = await openSession({ threadId: 'thread-1' });
-    await screen.findByText(/The previous message may not have been sent/);
-    expect(reloaded.composer).toHaveProperty('value', 'Plan the launch');
-    reloaded.close();
+    for (const reload of ['first', 'second']) {
+      const reloaded = await openSession({ threadId: 'thread-1' });
+      expect(reloaded.composer, `${reload} reload`).toHaveProperty('value', 'Plan the launch tomorrow');
+      reloaded.close();
+    }
 
     sessionStorage.clear();
     const newTab = await openSession({ threadId: 'thread-1' });
-    expect(newTab.composer).toHaveProperty('value', 'Plan the launch');
+    expect(newTab.composer).toHaveProperty('value', 'Plan the launch tomorrow');
+  });
+
+  it('keeps the text typed before the host knows who is signed in', async () => {
+    const user = userEvent.setup();
+    serveAgent();
+    const session = await openSession({ threadId: 'thread-1', viewer: null });
+    await user.type(session.composer, 'Plan the launch');
+
+    session.showViewer(signedIn('user-a'));
+    await waitForComposer(session.composer);
+    expect(session.composer).toHaveProperty('value', 'Plan the launch');
+    session.close();
+
+    const reloaded = await openSession({ threadId: 'thread-1' });
+    expect(reloaded.composer).toHaveProperty('value', 'Plan the launch');
+    reloaded.showViewer(signedIn('user-b'));
+    await waitForComposer(reloaded.composer);
+    expect(reloaded.composer).toHaveProperty('value', '');
+  });
+
+  it('holds an image back until the saved text is read, so both send together', async () => {
+    const user = userEvent.setup();
+    const sent = serveAgent();
+    const typed = await openSession({ threadId: 'thread-1' });
+    await user.type(typed.composer, 'Saved plan');
+    typed.close();
+
+    const release = await holdDraftStorage();
+    const restoring = await renderSession({ threadId: 'thread-1' });
+    try {
+      await waitFor(() => expect(restoring.composer.getAttribute('aria-disabled')).not.toBe('true'));
+      await user.upload(
+        screen.getByLabelText('Photos', { selector: 'input' }),
+        new File(['png'], 'launch.png', { type: 'image/png' }),
+      );
+      await screen.findByText('launch.png');
+      await user.click(screen.getByRole('button', { name: 'Send message' }));
+    } finally {
+      await release();
+    }
+    await waitFor(() => expect(restoring.composer).toHaveProperty('value', 'Saved plan'));
+    await user.click(screen.getByRole('button', { name: 'Send message' }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toContain('Saved plan');
   });
 
   it("does not show one person's draft to another on the same browser", async () => {
     const user = userEvent.setup();
     serveAgent();
-    const own = await openSession({ threadId: 'draft-1', newThread: true, userId: 'user-a' });
+    const own = await openSession({ threadId: 'draft-1', newThread: true, viewer: signedIn('user-a') });
     await user.type(own.composer, 'Private plan');
     own.close();
 
-    const other = await openSession({ threadId: 'draft-1', newThread: true, userId: 'user-b' });
+    const other = await openSession({ threadId: 'draft-1', newThread: true, viewer: signedIn('user-b') });
     expect(other.composer).toHaveProperty('value', '');
     other.close();
 
-    const ownAgain = await openSession({ threadId: 'draft-1', newThread: true, userId: 'user-a' });
+    const ownAgain = await openSession({ threadId: 'draft-1', newThread: true, viewer: signedIn('user-a') });
     expect(ownAgain.composer).toHaveProperty('value', 'Private plan');
   });
 });

@@ -97,6 +97,11 @@ export function useHandoffPrompt(): void {
           pushNotice(error instanceof Error ? error.message : 'Could not start on the picked model.', 'error'),
         );
     };
+    // Once the composer saved the text, a reload gives it back from there; the tab's copy would add it again.
+    const giveBackPrompt = (text: string) =>
+      void restoreComposerDraft(text).then(saved => {
+        if (saved) clearPendingHandoff(sessionId);
+      });
     // The prompt shows as soon as the thread opens, while its session may still
     // be being created; it sends once the session exists.
     if (prompt !== undefined && !shown.current) {
@@ -118,7 +123,7 @@ export function useHandoffPrompt(): void {
       const interruptedFiles = takeHandoffFiles(sessionId);
       if (interruptedPrompt || interruptedFiles.length > 0) {
         void (leftSelection ? startOn(leftSelection) : Promise.resolve()).then(() => {
-          if (interruptedPrompt) restoreComposerDraft(interruptedPrompt);
+          if (interruptedPrompt) giveBackPrompt(interruptedPrompt);
           if (interruptedFiles.length > 0) setImages(current => [...interruptedFiles, ...current]);
           pushNotice('The previous message may not have been sent. Check the transcript before retrying.', 'error');
         });
@@ -138,7 +143,7 @@ export function useHandoffPrompt(): void {
       await sendMessage({ text: prompt, files: outgoing, shownMessageId: shown.current?.messageId });
       clearPendingHandoff(sessionId);
     })().catch(error => {
-      restoreComposerDraft(prompt);
+      giveBackPrompt(prompt);
       setImages(current => [...files, ...current]);
       clearPending();
       const reason = error instanceof Error ? error.message : 'The message could not be sent.';
