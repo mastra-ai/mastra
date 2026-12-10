@@ -52,9 +52,9 @@ export interface CredentialTenantResolverOptions {
    * synchronous (a returned Promise counts as no declaration, and a rejected one is not caught) and
    * must not write the request context. If it throws, the resolver is called.
    *
-   * Inputs outside the context (a database row) are not seen, so a change to them is seen by the next
-   * preparation of that context that starts 15 seconds or more after its last lookup. Without this
-   * option the resolver is called on every preparation.
+   * Inputs outside the context (a database row) are not seen, so after a change to them the resolver
+   * is first called again by the next preparation of that context that starts 15 seconds or more
+   * after its last lookup. Without this option the resolver is called on every preparation.
    */
   policyInputs?: (requestContext: RequestContext) => readonly unknown[];
 }
@@ -213,6 +213,10 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
   // failing older lookup can't replace a newer result, and each caller reads a resolved policy.
   preparationOrder.set(requestContext, order);
   const sequence = ++order.started;
+  // The resolver reads the context across its awaits. If the identity or a declared input changed
+  // while it ran, its tenant may belong to either state, so no later preparation reuses it.
+  const unchangedSinceStart = () =>
+    sameIdentity(identity, policyIdentity(sourceContext)) && sameInputs(inputs, readPolicyInputs(sourceContext));
   const install = (tenant?: CredentialTenant) => {
     if (sequence < order.installed) return;
     order.installed = sequence;
@@ -220,7 +224,7 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
     trustedTenants.set(installed, {
       tenant,
       sourceContext,
-      resolved: { installedOn: requestContext, identity, inputs, startedAt },
+      resolved: unchangedSinceStart() ? { installedOn: requestContext, identity, inputs, startedAt } : undefined,
     });
     requestContext.set(CREDENTIAL_POLICY_KEY, installed);
   };
