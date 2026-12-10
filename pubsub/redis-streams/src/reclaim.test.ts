@@ -177,6 +177,53 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     },
   );
 
+  // A worker that dies mid-handler never nacks, so only Redis sees the delivery. If the event kept
+  // saying attempt 1, a message that kills every worker it reaches would be redelivered forever.
+  // (COR-1611)
+  it('counts each hand-over of an abandoned message as a delivery attempt', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `abandoned-${randomUUID()}`;
+    const attempts: number[] = [];
+    // Each consumer takes one delivery and never settles it, as a worker that died mid-step.
+    const abandon: EventCallback = event => void attempts.push(event.deliveryAttempt ?? 1);
+
+    const first = createPubSub();
+    await first.subscribe(topic, abandon, { group });
+    await first.publish(topic, makeEvent({ type: 'kills-workers' }));
+    await waitFor(() => attempts.length === 1, 5000);
+
+    await createPubSub().subscribe(topic, abandon, { group });
+    await waitFor(() => attempts.length === 2, 5000);
+    await createPubSub().subscribe(topic, abandon, { group });
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([1, 2, 3]);
+  });
+
+  it('keeps counting from a reclaimed delivery when it is nacked', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `reclaimed-nack-${randomUUID()}`;
+    const attempts: number[] = [];
+
+    const first = createPubSub();
+    await first.subscribe(topic, event => void attempts.push(event.deliveryAttempt ?? 1), { group });
+    await first.publish(topic, makeEvent({ type: 'kills-then-fails' }));
+    await waitFor(() => attempts.length === 1, 5000);
+
+    // The sibling that reclaims the abandoned delivery fails it; the retry must count both.
+    await createPubSub().subscribe(
+      topic,
+      (event, _ack, nack) => {
+        attempts.push(event.deliveryAttempt ?? 1);
+        if (attempts.length === 2) void nack?.();
+      },
+      { group },
+    );
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([1, 2, 3]);
+  });
+
   it('does not let a sibling reclaim an entry whose handler keeps extending it', async () => {
     const psA = createPubSub({ inFlightTimeoutMs: 300 });
     const psB = createPubSub();
@@ -404,7 +451,8 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     // Cover A's timeout (t≈1000ms) and B's ack (t≈1600ms) with margin.
     await sleep(2000);
     expect(attemptsA).toEqual([1]);
-    expect(attemptsB).toEqual([1]);
+    // B's reclaim is the entry's second delivery; the stream length below shows A republished nothing.
+    expect(attemptsB).toEqual([2]);
 
     const raw = createClient({ url: REDIS_URL }) as RedisClientType;
     await raw.connect();
@@ -480,7 +528,8 @@ describe('RedisStreamsPubSub reclaim loop', () => {
         );
         await waitFor(() => takenOver !== undefined, 5000);
         expect(takenOver!.id).toBe(deliveries[0]!.event.id);
-        expect(takenOver!.deliveryAttempt).toBe(1);
+        // Third worker to receive the same entry: A, then B's reclaim, then C's.
+        expect(takenOver!.deliveryAttempt).toBe(3);
         expect(await pendingFor()).toEqual([]);
       } finally {
         await raw.quit();

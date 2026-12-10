@@ -1299,7 +1299,12 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         // fixed-size page they could fill it and hide a reclaimable entry
         // that sorts after them. Walk pages with an exclusive start id until
         // the page comes back short or the claim batch is full.
+        //
+        // Each entry's delivery count is kept for the redelivery's attempt
+        // number: a consumer that died mid-handler never nacked, so the
+        // payload still carries the attempt it was read with.
         const ids: string[] = [];
+        const deliveries = new Map<string, number>();
         let start = '-';
         for (;;) {
           const page = await this.#writeClient.xPendingRange(sub.streamKey, sub.group, start, '+', RECLAIM_PAGE_SIZE, {
@@ -1309,6 +1314,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
             const id = String(p.id);
             if (sub.inFlight.has(id)) continue;
             ids.push(id);
+            deliveries.set(id, p.deliveriesCounter);
             if (ids.length >= RECLAIM_PAGE_SIZE) break;
           }
           if (page.length < RECLAIM_PAGE_SIZE || ids.length >= RECLAIM_PAGE_SIZE) break;
@@ -1332,7 +1338,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           // deliver. (Redis 6 leaves it pending, which is why the package
           // requires 7.0+; otherwise trimmed ids would be re-listed forever.)
           if (!entry) continue;
-          await this.#deliverMessage(sub, entry.id, entry.message);
+          await this.#deliverMessage(sub, entry.id, entry.message, deliveries.get(String(entry.id)));
         }
       } catch (err) {
         this.#logger?.debug?.('redis-streams: reclaim failed', {
@@ -1812,7 +1818,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
   }
 
-  async #deliverMessage(sub: Subscription, streamId: string, fields: Record<string, string>): Promise<void> {
+  /** `priorDeliveries` is how many times the group already delivered this entry, for a reclaimed one. */
+  async #deliverMessage(
+    sub: Subscription,
+    streamId: string,
+    fields: Record<string, string>,
+    priorDeliveries = 0,
+  ): Promise<void> {
     const event = this.#parseEvent(fields);
     if (!event) {
       this.#logger?.debug?.('redis-streams: malformed payload, dropping', {
@@ -1829,6 +1841,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       }
       return;
     }
+    if (priorDeliveries > 0) event.deliveryAttempt = (event.deliveryAttempt ?? 1) + priorDeliveries;
 
     let settled = false;
     const ack = async () => {
