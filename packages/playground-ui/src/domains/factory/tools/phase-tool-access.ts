@@ -6,6 +6,7 @@ interface AccessPhase {
   tools?: readonly string[] | null;
   exitTool?: { id: string } | null;
   runner?: { context?: string } | null;
+  outcomes?: readonly { to: string }[] | null;
 }
 
 /**
@@ -58,7 +59,7 @@ export function lockedTools(
   unchecked: readonly string[] = [],
 ): string[] {
   const listed = catalogIds.filter(id => {
-    if (exitsWith(phases, phaseKey, id) || wouldMakeSelfReview(phases, phaseKey, id)) return true;
+    if (exitsWith(phases, phaseKey, id) || switchMovesReviews(phases, phaseKey, id)) return true;
     const access = accessOf(phases, id);
     return access.size === 1 && access.has(phaseKey);
   });
@@ -67,29 +68,45 @@ export function lockedTools(
 }
 
 /**
- * Whether turning the tool off on this phase would grant `source_control_create_change_request` to another review
- * phase. Factory takes a review phase granting it for the board's self-review, so that would quietly turn a
- * pull-request review into a self-review; a review phase gets the grant only by switching it on there.
+ * The phases Factory takes for the board's self-review and pull-request review, as `boardParts` and the server's
+ * `selfReviewPhase` pick them: the review phase granting the create tool, preferring the one ending with
+ * `factory_self_review`, then one ending with the create tool; and the first other review phase that keeps a card.
  */
-function wouldMakeSelfReview(phases: readonly AccessPhase[], phaseKey: string, toolId: string): boolean {
-  return blockingReviews(phases, phaseKey, toolId).length > 0;
+function reviewParts(phases: readonly AccessPhase[]): { self?: AccessPhase; pullRequest?: AccessPhase } {
+  const reviews = working(phases).filter(phase => phase.runner?.context === 'review');
+  const granting = reviews.filter(phase => phase.tools?.includes(CREATE_CHANGE_REQUEST_TOOL));
+  const endsWith = (tool: string) => granting.find(phase => phase.exitTool?.id === tool);
+  const self = endsWith('factory_self_review') ?? endsWith(CREATE_CHANGE_REQUEST_TOOL) ?? granting[0];
+  const pullRequest = reviews.find(
+    phase => phase !== self && phase.outcomes?.some(outcome => outcome.to === phase.key),
+  );
+  return { self, pullRequest };
 }
 
-/** The other review phases that turning the create tool off here would make the self-review. */
-function blockingReviews<Phase extends AccessPhase>(
-  phases: readonly Phase[],
-  phaseKey: string,
-  toolId: string,
-): Phase[] {
-  if (toolId !== CREATE_CHANGE_REQUEST_TOOL || granters(phases, toolId).length > 0) return [];
-  // A review phase ending with opening the change request or with `factory_self_review` already is the self-review.
-  return working(phases).filter(
-    phase =>
-      phase.key !== phaseKey &&
-      phase.runner?.context === 'review' &&
-      phase.exitTool?.id !== CREATE_CHANGE_REQUEST_TOOL &&
-      phase.exitTool?.id !== 'factory_self_review',
-  );
+/**
+ * Whether switching the create tool on or off here would quietly move the board's self-review or pull-request review
+ * to another phase. A board with no self-review gets one by switching the tool on in a review phase; otherwise a
+ * phase takes the self-review only by ending with `factory_self_review` or the create tool.
+ */
+function wouldMoveReviews(phases: readonly AccessPhase[], phaseKey: string, toolId: string, on: boolean): boolean {
+  if (toolId !== CREATE_CHANGE_REQUEST_TOOL) return false;
+  const grants = grantsAfter(phases, phaseKey, toolId, on);
+  const next = phases.map(phase => (grants.has(phase.key) ? { ...phase, tools: grants.get(phase.key) } : phase));
+  const before = reviewParts(phases);
+  const after = reviewParts(next);
+  const selfKey = after.self?.key;
+  const self = phases.find(phase => phase.key === selfKey);
+  const chosen =
+    after.self?.key === before.self?.key ||
+    (on && before.self === undefined && after.self?.key === phaseKey) ||
+    self?.exitTool?.id === 'factory_self_review' ||
+    self?.exitTool?.id === CREATE_CHANGE_REQUEST_TOOL;
+  return !chosen || after.pullRequest?.key !== before.pullRequest?.key;
+}
+
+/** Whether this phase's switch for the tool would move a review part, whichever way it turns. */
+function switchMovesReviews(phases: readonly AccessPhase[], phaseKey: string, toolId: string): boolean {
+  return wouldMoveReviews(phases, phaseKey, toolId, !accessOf(phases, toolId).has(phaseKey));
 }
 
 function soleGranter(phases: readonly AccessPhase[], phaseKey: string, toolId: string): boolean {
@@ -105,9 +122,8 @@ export function lockedReason(
   unchecked: readonly string[] = [],
 ): string | undefined {
   if (exitsWith(phases, phaseKey, toolId)) return "This phase's exit tool, so it can always call it.";
-  const reviews = blockingReviews(phases, phaseKey, toolId);
-  if (reviews.length > 0)
-    return `Turning it off would grant it to ${reviews.map(phase => phase.name).join(', ')}, making it the self-review. End your self-review phase with factory_self_review or this tool first, then turn it off here.`;
+  if (switchMovesReviews(phases, phaseKey, toolId))
+    return 'Changing it here would move which phase is the self-review or the pull request review. Switch it on in the phase that should self-review, or end that phase with factory_self_review or this tool.';
   if (unchecked.includes(toolId))
     return soleGranter(phases, phaseKey, toolId)
       ? "Only this phase grants it. It stays on until the tools load, so it doesn't open to every phase."
@@ -143,11 +159,10 @@ export function withToolAccess(
   const before = new Set(usableTools(phases, phaseKey, catalogIds));
   const after = new Set(usable);
   const tools = new Map(phases.map(phase => [phase.key, [...(phase.tools ?? [])]]));
-  const everyWorking = working(phases).map(phase => phase.key);
   const toggled = [...new Set([...before, ...after])].filter(id => before.has(id) !== after.has(id));
 
   for (const id of toggled) {
-    if (exitsWith(phases, phaseKey, id) || wouldMakeSelfReview(phases, phaseKey, id)) continue;
+    if (exitsWith(phases, phaseKey, id) || wouldMoveReviews(phases, phaseKey, id, after.has(id))) continue;
     if (!catalogIds.includes(id)) {
       tools.set(
         phaseKey,
@@ -155,21 +170,7 @@ export function withToolAccess(
       );
       continue;
     }
-    const access = accessOf(phases, id);
-    if (after.has(id)) access.add(phaseKey);
-    else access.delete(phaseKey);
-    if (access.size === 0) continue;
-    const everywhere = id !== CREATE_CHANGE_REQUEST_TOOL && everyWorking.every(key => access.has(key));
-    for (const key of everyWorking) {
-      const list = tools.get(key) ?? [];
-      const grants = !everywhere && access.has(key);
-      if (grants && !list.includes(id)) tools.set(key, [...list, id]);
-      if (!grants && list.includes(id))
-        tools.set(
-          key,
-          list.filter(tool => tool !== id),
-        );
-    }
+    for (const [key, list] of grantsAfter(phases, phaseKey, id, after.has(id), tools)) tools.set(key, list);
   }
 
   const changes = new Map<string, string[] | null>();
@@ -181,4 +182,35 @@ export function withToolAccess(
     }
   }
   return changes;
+}
+
+/**
+ * The tool lists that change when this phase gains or loses access to a tool: a tool every working phase may call
+ * is granted nowhere, apart from the create tool; any other is granted by exactly the phases that may call it.
+ */
+function grantsAfter(
+  phases: readonly AccessPhase[],
+  phaseKey: string,
+  id: string,
+  on: boolean,
+  tools: ReadonlyMap<string, readonly string[]> = new Map(phases.map(phase => [phase.key, phase.tools ?? []])),
+): Map<string, string[]> {
+  const changed = new Map<string, string[]>();
+  const access = accessOf(phases, id);
+  if (on) access.add(phaseKey);
+  else access.delete(phaseKey);
+  if (access.size === 0) return changed;
+  const everyWorking = working(phases).map(phase => phase.key);
+  const everywhere = id !== CREATE_CHANGE_REQUEST_TOOL && everyWorking.every(key => access.has(key));
+  for (const key of everyWorking) {
+    const list = tools.get(key) ?? [];
+    const grants = !everywhere && access.has(key);
+    if (grants && !list.includes(id)) changed.set(key, [...list, id]);
+    if (!grants && list.includes(id))
+      changed.set(
+        key,
+        list.filter(tool => tool !== id),
+      );
+  }
+  return changed;
 }

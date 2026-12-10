@@ -20,7 +20,7 @@ import { existsSync } from 'node:fs';
  * and the storage domains those capabilities require.
  */
 
-import { FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
+import { CREATE_CHANGE_REQUEST_TOOL, FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 import { MastraAuthStudio } from '@mastra/auth-studio';
 
 import { MastraAuthWorkos } from '@mastra/auth-workos';
@@ -2529,7 +2529,11 @@ export class MastraFactory {
           // Every tool, whichever source gave it, is refused outside the phases that grant it.
           const grants = workItemsStorage;
           return grants
-            ? guardPhaseTools(tools, tool => phaseGrantRefusal({ requestContext, workItems: grants, boards, tool }))
+            ? guardPhaseTools(
+                tools,
+                tool => phaseGrantRefusal({ requestContext, workItems: grants, boards, tool }),
+                tool => tool === CREATE_CHANGE_REQUEST_TOOL && toolOwners.get(tool) === 'source-control',
+              )
             : tools;
         },
         postToolObserver: async (toolContext: IntegrationPostToolContext) => {

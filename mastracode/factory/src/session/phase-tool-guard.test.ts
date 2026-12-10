@@ -194,7 +194,19 @@ describe('the phase tool guard', () => {
       factory_self_review: own,
       source_control_create_change_request: own,
     };
-    const wrapped = guardPhaseTools(ending, async () => 'refused');
+    const wrapped = guardPhaseTools(
+      ending,
+      async () => 'refused',
+      tool => tool === 'source_control_create_change_request',
+    );
     for (const tool of Object.values(wrapped)) expect(tool).toBe(own);
+  });
+
+  it('guards a configured tool named like the change request tool, which has none of its checks', async () => {
+    const configured = { source_control_create_change_request: { execute: async () => 'opened' } };
+    const wrapped = guardPhaseTools(configured, async () => 'Make does not grant it.');
+    await expect((wrapped.source_control_create_change_request as any).execute({})).rejects.toThrow(
+      'Make does not grant it.',
+    );
   });
 });

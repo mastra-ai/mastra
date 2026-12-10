@@ -128,7 +128,7 @@ describe('phase tool access', () => {
     ];
     expect(lockedTools(board, 'make', CATALOG)).toEqual([CREATE]);
     expect(lockedReason(board, 'make', CREATE)).toBe(
-      'Turning it off would grant it to PR review, making it the self-review. End your self-review phase with factory_self_review or this tool first, then turn it off here.',
+      'Changing it here would move which phase is the self-review or the pull request review. Switch it on in the phase that should self-review, or end that phase with factory_self_review or this tool.',
     );
     expect(Object.fromEntries(withToolAccess(board, 'make', [REVIEW, MERGE], CATALOG))).toEqual({});
     // Turning it off in the review phase grants it to the work phase only, which is fine.
@@ -137,5 +137,36 @@ describe('phase tool access', () => {
     const selfReview = board.map(phase => (phase.key === 'pr' ? { ...phase, exitTool: { id: CREATE } } : phase));
     expect(lockedTools(selfReview, 'make', CATALOG)).toEqual([]);
     expect(Object.fromEntries(withToolAccess(selfReview, 'make', [REVIEW, MERGE], CATALOG))).toEqual({ pr: [CREATE] });
+  });
+
+  it('keeps the pull request review where it is when another phase turns the create tool off', () => {
+    // PR review ends by opening the change request but grants nothing, and keeps a card while it waits for changes.
+    const board = [
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' } },
+      {
+        key: 'pr',
+        name: 'PR review',
+        kind: 'working',
+        runner: { context: 'review' },
+        exitTool: { id: CREATE },
+        outcomes: [{ to: 'pr' }, { to: 'build' }],
+      },
+    ];
+    expect(lockedTools(board, 'build', CATALOG)).toContain(CREATE);
+    expect(Object.fromEntries(withToolAccess(board, 'build', [REVIEW, MERGE], CATALOG))).toEqual({});
+  });
+
+  it('keeps a self-review with no exit tool when an earlier review phase would gain the create tool', () => {
+    const board = [
+      { key: 'make', name: 'Make', kind: 'working', runner: { context: 'work' }, tools: [CREATE] },
+      { key: 'qa', name: 'QA', kind: 'working', runner: { context: 'review' } },
+      { key: 'self', name: 'Self-review', kind: 'working', runner: { context: 'review' }, tools: [CREATE] },
+    ];
+    // QA comes first, so granting it there would take the self-review from Self-review.
+    expect(lockedTools(board, 'qa', CATALOG)).toContain(CREATE);
+    expect(Object.fromEntries(withToolAccess(board, 'qa', [CREATE, REVIEW, MERGE], CATALOG))).toEqual({});
+    // Make turning it off grants it to Self-review alone, which already is the self-review.
+    expect(lockedTools(board, 'make', CATALOG)).not.toContain(CREATE);
+    expect(Object.fromEntries(withToolAccess(board, 'make', [REVIEW, MERGE], CATALOG))).toEqual({ make: null });
   });
 });

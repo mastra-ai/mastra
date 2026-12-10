@@ -99,14 +99,14 @@ describe("Granting a phase's tools from the catalog", () => {
 
   it("gives a phase every tool of a group from the group's checkbox", async () => {
     stubFactory();
-    serveBoard(workReviewGranting(null));
+    serveBoard(storedWorkBoard());
     const saved = saveWork();
     const user = userEvent.setup();
     const { client } = renderAt(CONFIG);
 
-    const review = await openPhase('Review', user);
-    const tools = within(review.getByRole('region', { name: 'Tools' }));
-    const group = await tools.findByRole('checkbox', { name: 'Review: all source control tools' });
+    const building = await openPhase('Building', user);
+    const tools = within(building.getByRole('region', { name: 'Tools' }));
+    const group = await tools.findByRole('checkbox', { name: 'Building: all source control tools' });
     expect(group).toHaveAttribute('aria-checked', 'mixed');
     await user.click(group);
     expect(group).toBeChecked();
@@ -114,9 +114,26 @@ describe("Granting a phase's tools from the catalog", () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
     const phases = saved.mock.calls[0][0].phases;
-    // Opening change requests was the one tool Review couldn't call; now Building and Review grant it.
-    expect(phases.find(phase => phase.key === 'pr-review')?.tools).toEqual(['source_control_create_change_request']);
-    expect(phases.find(phase => phase.key === 'execute')?.tools).toEqual(['source_control_create_change_request']);
+    // Review's two tools were the ones Building couldn't call; now both phases grant them.
+    expect([...(phases.find(phase => phase.key === 'execute')?.tools ?? [])].sort()).toEqual(
+      ['source_control_create_change_request', ...REVIEW_TOOLS].sort(),
+    );
+    expect(phases.find(phase => phase.key === 'pr-review')?.tools).toEqual(REVIEW_TOOLS);
+  });
+
+  it('never makes Review the self-review from its switches', async () => {
+    stubFactory();
+    serveBoard(workReviewGranting(null));
+    const user = userEvent.setup();
+    renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    // Granting Review the create tool would make the pull request review the self-review.
+    const create = await tools.findByRole('switch', { name: 'Review: opens change requests' });
+    expect(create).not.toBeChecked();
+    expect(create).toBeDisabled();
+    expect(tools.getByText(/would move which phase is the self-review or the pull request review/)).toBeInTheDocument();
   });
 
   it("keeps a phase's exit tool on, even when the group's checkbox turns the rest off", async () => {
@@ -203,12 +220,11 @@ describe("Granting a phase's tools from the catalog", () => {
     ).toBeInTheDocument();
 
     // Another edit saves the grant untouched.
-    await user.click(tools.getByRole('switch', { name: 'Review: opens change requests' }));
+    await user.click(tools.getByRole('switch', { name: 'Review: merges change requests' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitForMutationsIdle(client);
     expect(saved.mock.calls[0][0].phases.find(phase => phase.key === 'pr-review')?.tools).toEqual([
       'linear_create_issue',
-      'source_control_create_change_request',
     ]);
   });
   it("groups Connect tools by the project's live connections, and flags a grant whose connection is gone", async () => {

@@ -41,7 +41,8 @@ function descriptionOf(tool: unknown): string | null {
 /**
  * Lists every tool a Factory session gets, for the phase editor and Settings › Tools: Factory's own
  * tools, then its integrations' tools, then the configured or Connect tools. A tool whose name an
- * earlier source already uses isn't listed, as sessions never get it. When some tools can't be
+ * earlier source already uses isn't listed, as sessions never get it; an integration reusing a name is
+ * reported in `problem`, since sessions refuse that. When some tools can't be
  * resolved, the rest are still listed and `problem` says why.
  */
 export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource): ApiRoute {
@@ -73,6 +74,13 @@ export function buildToolCatalogRoute(auth: RouteAuth, source: ToolCatalogSource
         try {
           const { tools, problem } = await integration.resolveTools({ requestContext });
           if (problem) problems.push(`Couldn't resolve some ${integration.name} tools: ${problem}`);
+          // Sessions refuse to start when an integration reuses a tool name, so say so rather than hide it.
+          const clashes = Object.keys(tools).filter(id => taken.has(id));
+          if (clashes.length > 0) {
+            problems.push(
+              `${integration.name} provides ${clashes.map(id => `\`${id}\``).join(', ')}, which another source already provides; sessions with both fail to start.`,
+            );
+          }
           listed(tools, (id, tool) => ({
             id,
             label: id,

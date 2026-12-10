@@ -1,30 +1,24 @@
-import { CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
-
 import type { IntegrationTools } from '../integrations/base.js';
 import { SELF_REVIEW_TOOL } from '../rules/self-review-tool.js';
 
-/**
- * Tools the guard leaves alone: the tools that end a phase, which its exit tool governs, and
- * `source_control_create_change_request`, which checks its grant itself with more exceptions.
- */
-const UNGUARDED: ReadonlySet<string> = new Set([
-  'factory_report_outcome',
-  SELF_REVIEW_TOOL,
-  CREATE_CHANGE_REQUEST_TOOL,
-]);
+/** Tools the guard leaves alone: the tools that end a phase, which its exit tool governs. */
+const UNGUARDED: ReadonlySet<string> = new Set(['factory_report_outcome', SELF_REVIEW_TOOL]);
 
 /**
  * `tools`, with each call refused when `refusal` names a reason for that tool: the call fails with
- * the reason, and the tool's own `execute` never runs.
+ * the reason, and the tool's own `execute` never runs. A tool `checksItself` names checks its grant
+ * itself, as Factory's `source_control_create_change_request` does with more exceptions; a tool
+ * another source gives under that name is still guarded.
  */
 export function guardPhaseTools(
   tools: IntegrationTools,
   refusal: (tool: string) => Promise<string | undefined>,
+  checksItself: (tool: string) => boolean = () => false,
 ): IntegrationTools {
   const guarded: IntegrationTools = {};
   for (const [name, tool] of Object.entries(tools)) {
     const execute = (tool as { execute?: unknown } | undefined)?.execute;
-    if (UNGUARDED.has(name) || typeof execute !== 'function') {
+    if (UNGUARDED.has(name) || checksItself(name) || typeof execute !== 'function') {
       guarded[name] = tool;
       continue;
     }
