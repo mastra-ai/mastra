@@ -157,11 +157,14 @@ describe('durable.callScopedOptions', () => {
     }
   });
 
-  it("flags the methods of a class instance passed to the call under 'throw'", async () => {
+  it("flags the methods of a class instance passed to the call under 'throw', without running its getters", async () => {
     const llm = getMock();
     llm.on({ endpoint: 'chat' }, { content: REPLY });
     const { agent, mastra } = build(llm, { agentPolicy: 'throw' });
     class Redactor {
+      get secret(): string {
+        throw new Error('getter ran');
+      }
       transformToolPayload() {
         return undefined;
       }
@@ -173,6 +176,32 @@ describe('durable.callScopedOptions', () => {
         id: 'AGENT_CALL_SCOPED_OPTIONS',
         details: { options: 'transform.transformToolPayload' },
       });
+    } finally {
+      await mastra.shutdown();
+    }
+  });
+
+  it("flags a call's instance of the class the Agent's default is an instance of under 'throw'", async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: REPLY });
+    class Redactor {
+      transformToolPayload() {
+        return undefined;
+      }
+    }
+    const { agent, mastra } = build(llm, {
+      agentPolicy: 'throw',
+      defaultOptions: { transform: new Redactor() } as AgentConfig['defaultOptions'],
+    });
+    try {
+      await expect(
+        agent.stream('Hello.', { transform: new Redactor() } as AgentExecutionOptions),
+      ).rejects.toMatchObject({
+        id: 'AGENT_CALL_SCOPED_OPTIONS',
+        details: { options: 'transform.transformToolPayload' },
+      });
+      expect(llm.getRequests()).toHaveLength(0);
+      expect(await run(agent, 'stream', {})).toBe(REPLY);
     } finally {
       await mastra.shutdown();
     }

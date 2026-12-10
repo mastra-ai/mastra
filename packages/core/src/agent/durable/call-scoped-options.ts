@@ -163,10 +163,13 @@ function callOnlyOptions(
     if (value === undefined || value === null || (typeof value !== 'object' && typeof value !== 'function')) continue;
     const defaultValue = defaults?.[key];
     if ((OPTION_REACH as Record<string, string>)[key] === 'call-only-members') {
-      for (const member of functionMembers(value)) {
-        const memberValue = (value as Record<string, unknown>)[member];
-        const fromDefaults = memberValue === (defaultValue as Record<string, unknown> | undefined)?.[member];
-        if (fromDefaults === (pick === 'defaults')) found.push(`${key}.${member}`);
+      for (const { name, fn, own } of functionMembers(value)) {
+        // A class's methods are shared by all its instances, so only the default object itself
+        // carries the default's; a merged plain object holds own copies of the default's members.
+        const fromDefaults =
+          value === defaultValue ||
+          (own && defaultValue != null && fn === Object.getOwnPropertyDescriptor(defaultValue, name)?.value);
+        if (fromDefaults === (pick === 'defaults')) found.push(`${key}.${name}`);
       }
     } else if ((value === defaultValue) === (pick === 'defaults')) {
       found.push(key);
@@ -175,14 +178,23 @@ function callOnlyOptions(
   return found;
 }
 
-/** The names of an object's function members, its class's methods included. */
-function functionMembers(value: object): string[] {
-  const names = new Set<string>();
+/**
+ * An object's function members, its class's methods included, and whether each is the object's
+ * own. Read from property descriptors, so no getter runs.
+ */
+function functionMembers(value: object): { name: string; fn: unknown; own: boolean }[] {
+  const seen = new Set<string>();
+  const members: { name: string; fn: unknown; own: boolean }[] = [];
   for (let level = value; level && level !== Object.prototype && level !== Function.prototype;) {
-    for (const name of Object.getOwnPropertyNames(level)) if (name !== 'constructor') names.add(name);
+    for (const name of Object.getOwnPropertyNames(level)) {
+      if (name === 'constructor' || seen.has(name)) continue;
+      seen.add(name);
+      const fn = Object.getOwnPropertyDescriptor(level, name)?.value;
+      if (typeof fn === 'function') members.push({ name, fn, own: level === value });
+    }
     level = Object.getPrototypeOf(level);
   }
-  return [...names].filter(name => typeof (value as Record<string, unknown>)[name] === 'function');
+  return members;
 }
 
 function explain(label: string, source: string): string {

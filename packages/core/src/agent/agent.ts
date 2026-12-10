@@ -2261,12 +2261,20 @@ export class Agent<
     this.logger.warn(`Agent "${this.id}": ${message}`);
   }
 
-  #warnInheritedExecutionOptions(options: object): void {
+  // A call's own stopWhen is reported by the call-scoped options check, so only
+  // the defaults are checked for it here.
+  #warnInheritedExecutionOptions(options: object, defaults: object = options): void {
     if (!this.#executionEnginePolicy.inherited) return;
     if ('eagerToolExecution' in options && options.eagerToolExecution === true) {
       this.#warnExecutionPolicy(
         'eager',
         'Mastra-inherited execution engine policy does not support eagerToolExecution.',
+      );
+    }
+    if (this.#executionEnginePolicy.engine === 'evented' && 'stopWhen' in defaults && defaults.stopWhen !== undefined) {
+      this.#warnExecutionPolicy(
+        'stopWhen',
+        'Mastra-inherited evented execution does not carry stopWhen to another process. Set maxSteps to bound the run across processes.',
       );
     }
   }
@@ -15305,7 +15313,7 @@ export class Agent<
       withDefaultToolCallConcurrencyLimit(defaultOptions ?? {}, options) as Record<string, unknown>,
       (options ?? {}) as Record<string, unknown>,
     ) as DurableAgentStreamOptions<TOutput>;
-    this.#warnInheritedExecutionOptions(resolvedOptions);
+    this.#warnInheritedExecutionOptions(resolvedOptions, defaultOptions ?? {});
     // Actor is a per-call trust signal, so an explicit value replaces the
     // default actor as a whole rather than inheriting any of its fields.
     if (options?.actor !== undefined) {
@@ -16697,7 +16705,8 @@ export class Agent<
     // A resume that reuses this process's registry entry skips preparation, which checks the rest.
     try {
       checkCallScopedOptions({
-        agent: this,
+        // Preparation warns against the agent it executes; a wrapper's resume must warn against the same one.
+        agent: this.agentForExecution,
         agentId: this.id,
         options: resolvedOptions as Record<string, unknown>,
         defaults: (resolvedOptions as { [RESOLVED_DEFAULT_OPTIONS]?: Record<string, unknown> })[
