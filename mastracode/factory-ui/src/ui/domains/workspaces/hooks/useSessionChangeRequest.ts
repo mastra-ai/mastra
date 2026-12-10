@@ -1,0 +1,49 @@
+import { toast } from '@mastra/playground-ui/components/Toaster';
+import { skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+
+import { useApiConfig } from '../../../../api/config';
+import { queryKeys } from '../../../../api/keys';
+import { invalidateSessionQueries } from '../../../../hooks/useWorkspaces';
+import { getSessionChangeRequest, rebaseSessionChangeRequest } from '../services/user-sessions';
+
+/** The change request the session opened, read from its code host. Reads nothing until `enabled`. */
+export function useSessionChangeRequest(sessionId: string | undefined, { enabled }: { enabled: boolean }) {
+  const { baseUrl } = useApiConfig();
+  return useQuery({
+    queryKey: queryKeys.sessionChangeRequest(sessionId),
+    queryFn: sessionId && enabled ? () => getSessionChangeRequest(baseUrl, sessionId) : skipToken,
+    staleTime: 30_000,
+  });
+}
+
+export interface RebaseChangeRequestTarget {
+  sessionId: string;
+  factoryId: string | undefined;
+  workspacePath: string;
+}
+
+export function useRebaseSessionChangeRequest(
+  { sessionId, factoryId, workspacePath }: RebaseChangeRequestTarget,
+  { noun, onSuccess }: { noun: string; onSuccess?: () => void },
+) {
+  const { baseUrl } = useApiConfig();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationKey: ['rebase-session-change-request', sessionId],
+    mutationFn: () => rebaseSessionChangeRequest(baseUrl, sessionId),
+    onSuccess: result => {
+      // The checkout sits on new commits, so everything read from it is stale.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessionChangeRequest(sessionId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceChanges(workspacePath) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceTreeScope(workspacePath) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceFileScope(workspacePath) });
+      void invalidateSessionQueries(queryClient, factoryId);
+      toast(
+        result.checkoutSynced
+          ? `Rebased the ${noun}. The session is on the rebased branch.`
+          : `Rebased the ${noun}, but the session's checkout could not follow: ${result.error ?? 'unknown error'}`,
+      );
+      onSuccess?.();
+    },
+  });
+}

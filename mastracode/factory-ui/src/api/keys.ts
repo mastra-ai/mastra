@@ -129,6 +129,8 @@ export const queryKeys = {
   factoryAudit: factoryKeys.audit,
   sessions: (factoryId: string | undefined) => ['sessions', factoryId ?? null] as const,
   userSession: (sessionId: string | undefined) => ['user-session', sessionId ?? null] as const,
+  sessionChangeRequest: (sessionId: string | undefined) =>
+    ['user-session', sessionId ?? null, 'change-request'] as const,
   // Outside `workItems`: a rewrite of the cached cards must not reach these, which hold no card.
   sessionRowsRoot: factoryKeys.sessionRowsRoot,
   sessionRows: (factoryId: string | undefined, request: SessionRowsRequest) =>

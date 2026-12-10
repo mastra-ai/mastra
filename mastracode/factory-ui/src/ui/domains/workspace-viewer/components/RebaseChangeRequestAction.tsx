@@ -1,0 +1,82 @@
+import { AlertDialog } from '@mastra/playground-ui/components/AlertDialog';
+import { Button } from '@mastra/playground-ui/components/Button';
+import { Txt } from '@mastra/playground-ui/components/Txt';
+import { CHANGE_REQUEST_TERMS } from '@mastra/playground-ui/domains/factory';
+import type { ChangeRequestProvider } from '@mastra/playground-ui/domains/factory';
+import { IconBranch } from '@mastra/playground-ui/icons/central/IconBranch';
+import { useState } from 'react';
+
+import { useRebaseSessionChangeRequest, useSessionChangeRequest } from '../../workspaces/hooks/useSessionChangeRequest';
+import type { RebaseChangeRequestTarget } from '../../workspaces/hooks/useSessionChangeRequest';
+
+interface RebaseChangeRequestActionProps {
+  target: RebaseChangeRequestTarget;
+  /** The session's base branch, named in the confirmation. */
+  baseBranch?: string;
+}
+
+function changeRequestNoun(provider: string): string {
+  return CHANGE_REQUEST_TERMS[provider as ChangeRequestProvider]?.singular ?? 'change request';
+}
+
+/**
+ * Offers a rebase when the code host says the session's change request needs
+ * one. The code host rebases the branch; the session's checkout then follows,
+ * so the agent's next push is not rejected.
+ */
+export function RebaseChangeRequestAction({ target, baseBranch }: RebaseChangeRequestActionProps) {
+  const [open, setOpen] = useState(false);
+  const state = useSessionChangeRequest(target.sessionId, { enabled: true });
+  const changeRequest = state.data?.changeRequest;
+  const noun = changeRequestNoun(changeRequest?.provider ?? '');
+  const mutation = useRebaseSessionChangeRequest(target, { noun, onSuccess: () => setOpen(false) });
+
+  const offered =
+    state.data?.canRebase === true &&
+    changeRequest?.needsRebase === true &&
+    changeRequest.state === 'open' &&
+    !changeRequest.merged;
+  // Stay mounted while the dialog shows a result, even after the refetch says no rebase is needed.
+  if (!offered && !open) return null;
+
+  const setDialogOpen = (next: boolean) => {
+    if (mutation.isPending) return;
+    if (next) mutation.reset();
+    setOpen(next);
+  };
+
+  return (
+    <>
+      <Button size="icon-sm" variant="ghost" tooltip={`Rebase ${noun}`} onClick={() => setDialogOpen(true)}>
+        <IconBranch />
+      </Button>
+      <AlertDialog open={open} onOpenChange={setDialogOpen}>
+        <AlertDialog.Content>
+          <AlertDialog.Header>
+            <AlertDialog.Title>Rebase {noun}?</AlertDialog.Title>
+            <AlertDialog.Description>
+              {`This rebases the ${noun}'s branch onto ${baseBranch ? `the latest ${baseBranch}` : 'its target branch'} and moves this session onto the rebased branch.`}
+            </AlertDialog.Description>
+          </AlertDialog.Header>
+          <AlertDialog.Body className="flex flex-col gap-2">
+            <Txt variant="body-sm">
+              The branch's commits are rewritten. Work in the session that was never pushed stops the rebase before
+              anything changes.
+            </Txt>
+            {mutation.error ? (
+              <Txt variant="body-sm" className="text-destructive-foreground" role="alert">
+                {mutation.error.message}
+              </Txt>
+            ) : null}
+          </AlertDialog.Body>
+          <AlertDialog.Footer>
+            <AlertDialog.Cancel disabled={mutation.isPending}>Cancel</AlertDialog.Cancel>
+            <Button size="md" onClick={() => mutation.mutate()} loading={mutation.isPending}>
+              Rebase
+            </Button>
+          </AlertDialog.Footer>
+        </AlertDialog.Content>
+      </AlertDialog>
+    </>
+  );
+}

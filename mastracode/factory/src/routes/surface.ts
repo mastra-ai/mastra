@@ -863,6 +863,11 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       : buildSourceControlSessionRoutes({
           auth: deps.auth,
           sourceControls,
+          versionControls: new Map(
+            sourceControlRegistrations.flatMap(({ integration }) =>
+              integration.versionControl ? [[integration.id, integration.versionControl] as const] : [],
+            ),
+          ),
           projects: deps.domains.projects,
           ...(deps.users ? { users: deps.users } : {}),
           projectSessions,

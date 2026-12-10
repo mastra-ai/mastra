@@ -1374,6 +1374,18 @@ With no constructor options, the integration reads `GITLAB_ACCESS_TOKEN`, `GITLA
 
 Linking a GitLab repository imports its open issues and merge requests (up to five pages each). Without a webhook, the reconcile sweep discovers later items and records changed merge-request heads: every five minutes by default (`MASTRACODE_GITLAB_RECONCILE_INTERVAL_MS`), it lists the open, non-draft merge requests of each linked repository and the issues of each selected source routed to a Factory, up to five pages each, whether or not a board is open. Requesting a list never files a card. The same sweep reconciles existing cards. For ongoing issue changes, comments, and merge-request lifecycle events, configure the direct project webhook with `GITLAB_WEBHOOK_SECRET`.
 
+#### Rebasing a merge request from its session
+
+When GitLab reports that a merge request a session opened must be rebased (`detailed_merge_status: need_rebase`), the session's workspace panel shows a **Rebase merge request** button to the session's owner and to organization admins. Confirming it:
+
+1. Checks that the session's checkout holds nothing GitLab lacks. Uncommitted changes to tracked files, or commits that were never pushed, stop the rebase before anything changes.
+2. Asks GitLab to rebase the source branch onto its target (`PUT /projects/:id/merge_requests/:iid/rebase`) and waits for it to finish. A conflict, or a source branch protected from force push, is reported with GitLab's own reason and nothing changes.
+3. Fetches the rebased branch into the sandbox with server-side credentials and moves the session's checkout onto it, so the agent's next push is a plain fast-forward.
+
+The rebase is refused while the session's agent is working. Factory never force-pushes from the sandbox: GitLab rewrites the branch, and the sandbox only follows it. The button calls `POST /web/user-sessions/:sessionId/change-request/rebase`; `GET /web/user-sessions/:sessionId/change-request` reports whether the merge request needs a rebase. Each rebase is recorded as a `factory.session.change_request_rebased` audit event.
+
+Use the button instead of GitLab's own **Rebase** button for merge requests a session is still working on: a rebase started in GitLab leaves the session's checkout on the old commits, and its next push is rejected.
+
 For a Mastra Platform/Nango connection, use `PlatformGitLabIntegration`. `MastraFactory` installs it automatically whenever Platform credentials are configured and no integration with id `gitlab` was supplied. It discovers every active connection of the organization on the Platform's `gitlab` (OAuth) integration, proxies provider requests through `/v2/connections/{connectionId}/proxy`, and polls the Platform event log for GitLab events. `MASTRA_GITLAB_CONNECTION_ID` (or the `connectionId` constructor option) is optional and only narrows discovery to one connection. An explicit integration with id `gitlab` takes precedence.
 
 ```typescript

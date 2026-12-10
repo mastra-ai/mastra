@@ -9,10 +9,14 @@ import { UniqueViolationError } from '@mastra/core/storage';
 import type { Context } from 'hono';
 
 import { z } from 'zod';
+import type { PullRequest, VersionControl } from '../capabilities/version-control.js';
 import { reclaimDeletedSessionSandbox } from '../integrations/github/sandbox-release.js';
+import { syncSessionBranchToRemote } from '../integrations/github/sandbox.js';
 import { isValidGitRef } from '../sandbox/git-ref.js';
+import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { isSandboxGoneError } from '../sandbox/session-retirement.js';
 import type { SessionRetirementCoordinator } from '../sandbox/session-retirement.js';
+import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import { seedSessionOrg } from '../session/org-seed.js';
 import {
   isRunBound,
@@ -50,6 +54,8 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 export interface SourceControlSessionRoutesOptions {
   auth: RouteAuth;
   sourceControls: readonly SourceControlStorageHandle[];
+  /** Each source-control integration's provider API, by integration id; enables change-request actions. */
+  versionControls?: ReadonlyMap<string, VersionControl>;
   projects: Pick<FactoryProjectsStorage, 'get'>;
   users?: SessionOwnerUserProvider;
   projectSessions: ProjectSessionsReader;
@@ -126,6 +132,14 @@ function canRecreateSandbox(options: SourceControlSessionRoutesOptions): boolean
   return Boolean(options.sessionRetirement) && options.sandboxRecreateSupported === true;
 }
 
+/** Whether the session's code host can rebase a change request server-side, and a sandbox is reachable to follow it. */
+function canRebaseChangeRequest(
+  options: SourceControlSessionRoutesOptions,
+  sourceControl: SourceControlStorageHandle,
+): boolean {
+  return Boolean(options.controller && options.versionControls?.get(sourceControl.integrationId)?.rebasePullRequest);
+}
+
 function canRestartSandbox(options: SourceControlSessionRoutesOptions): boolean {
   return canRecreateSandbox(options) && options.sandboxRestartSupported === true;
 }
@@ -138,6 +152,8 @@ type SessionCapabilities = {
   restartSandbox: boolean;
   takeOwnership: boolean;
   switchModel: boolean;
+  /** The viewer may rebase the change request this session opened on its code host. */
+  rebaseChangeRequest?: true;
   ownershipLock?: OwnershipLock;
 };
 
@@ -540,6 +556,62 @@ function projectSessionRoutes(
   ];
 }
 
+/** The change request a session opened from its own repository, as the workspace panel shows it. */
+interface SessionChangeRequest {
+  provider: string;
+  id: string;
+  url: string;
+  state: PullRequest['state'];
+  merged: boolean;
+  headSha: string;
+  /** True when the code host says the branch must be rebased before it can merge. */
+  needsRebase: boolean;
+}
+
+/**
+ * The change request the session opened in the repository it is filed under,
+ * read from its code host. `null` when it opened none, or the code host no
+ * longer has it.
+ */
+async function resolveSessionChangeRequest(
+  match: { sourceControl: SourceControlStorageHandle; session: SourceControlSession },
+  versionControl: VersionControl,
+  actingUserId: string,
+) {
+  const { sourceControl, session } = match;
+  if (!session.projectRepositoryId) return null;
+  const rows = await sourceControl.sessionRepositories.listBySession({ sessionId: session.sessionId });
+  const row = rows.find(candidate => candidate.projectRepositoryId === session.projectRepositoryId);
+  if (!row?.changeRequestId) return null;
+  const link = await sourceControl.projectRepositories.get({ orgId: session.orgId, id: session.projectRepositoryId });
+  const repository = link && (await sourceControl.repositories.get({ orgId: session.orgId, id: link.repositoryId }));
+  if (!repository) return null;
+  const ref = {
+    ...(await versionControl.getRepositoryTarget({ orgId: session.orgId, repositoryId: repository.id })),
+    pullRequestId: row.changeRequestId,
+    actingUserId,
+  };
+  const pullRequest = await versionControl.getPullRequest(ref);
+  if (!pullRequest) return null;
+  return { ref, repository, pullRequest };
+}
+
+function toSessionChangeRequest(provider: string, pullRequest: PullRequest): SessionChangeRequest {
+  return {
+    provider,
+    id: pullRequest.id,
+    url: pullRequest.url,
+    state: pullRequest.state,
+    merged: pullRequest.merged,
+    headSha: pullRequest.headSha,
+    needsRebase: pullRequest.needsRebase === true,
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function buildSourceControlSessionRoutes(options: SourceControlSessionRoutesOptions): ApiRoute[] {
   const nameSession = createSessionNaming();
   const resolveOwnerProfiles = createSessionOwnerProfileResolver(options.users);
@@ -639,9 +711,11 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
         if (!readable) return c.json({ error: 'Session not found' }, 404);
         const { session, resourceId } = readable;
         const owners = await resolveOwnerProfiles([session.userId]);
-        const recreateSandbox =
-          canRecreateSandbox(options) &&
+        const canRebase = canRebaseChangeRequest(options, readable.sourceControl);
+        const manages =
+          (canRecreateSandbox(options) || canRebase) &&
           (await sessionManagePermission(loose(c), options.auth, resolved.tenant, session)) === 'allowed';
+        const recreateSandbox = canRecreateSandbox(options) && manages;
         const refusal =
           session.userId === resolved.tenant.userId ? undefined : await ownershipRefusal(session, options);
         return c.json({
@@ -651,6 +725,7 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
               restartSandbox: recreateSandbox && canRestartSandbox(options),
               takeOwnership: refusal === null,
               switchModel: await canSwitchSessionModel(loose(c), options.auth, session, resolved.tenant),
+              ...(canRebase && manages ? { rebaseChangeRequest: true as const } : {}),
               ...(refusal?.lock ? { ownershipLock: refusal.lock } : {}),
             }),
             // The client opens the session by its id and creates it under this resource.
@@ -787,6 +862,165 @@ export function buildSourceControlSessionRoutes(options: SourceControlSessionRou
           });
           return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
         }
+      },
+    }),
+    // The change request the session opened, for the workspace panel: whether
+    // it needs a rebase, and whether this viewer may ask for one.
+    registerApiRoute('/web/user-sessions/:sessionId/change-request', {
+      method: 'GET',
+      requiresAuth: false,
+      handler: async c => {
+        const resolved = await resolveOrgTenant(loose(c), options.auth);
+        if ('response' in resolved) return resolved.response;
+        const readable = await resolveReadableSession(options, c.req.param('sessionId'), resolved.tenant);
+        if (!readable) return c.json({ error: 'Session not found' }, 404);
+        const versionControl = options.versionControls?.get(readable.sourceControl.integrationId);
+        if (!versionControl) return c.json({ changeRequest: null, canRebase: false });
+        try {
+          const found = await resolveSessionChangeRequest(readable, versionControl, resolved.tenant.userId);
+          if (!found) return c.json({ changeRequest: null, canRebase: false });
+          const canRebase =
+            canRebaseChangeRequest(options, readable.sourceControl) &&
+            (await sessionManagePermission(loose(c), options.auth, resolved.tenant, readable.session)) === 'allowed';
+          return c.json({
+            changeRequest: toSessionChangeRequest(readable.sourceControl.integrationId, found.pullRequest),
+            canRebase,
+          });
+        } catch (error) {
+          console.error('[Factory Sessions] Failed to read the session change request', {
+            sessionId: readable.session.sessionId,
+            error,
+          });
+          return c.json({ error: errorMessage(error) }, 502);
+        }
+      },
+    }),
+    // Rebase the session's change request on its code host, then move the
+    // session's checkout onto the rebased branch so its next push is a plain
+    // fast-forward. The person clicking is the approval: the session's owner
+    // or an org admin. Nothing is force-pushed from the sandbox, and the
+    // checkout is only moved when everything in it is already on the code host.
+    registerApiRoute('/web/user-sessions/:sessionId/change-request/rebase', {
+      method: 'POST',
+      requiresAuth: false,
+      handler: async c => {
+        const resolved = await resolveOrgTenant(loose(c), options.auth);
+        if ('response' in resolved) return resolved.response;
+        const match = await resolveSession(options.sourceControls, c.req.param('sessionId'));
+        const session = match?.session;
+        if (!match || !session) return c.json({ error: 'Session not found' }, 404);
+        const permission = await sessionManagePermission(loose(c), options.auth, resolved.tenant, session);
+        if (permission === 'not-found') return c.json({ error: 'Session not found' }, 404);
+        if (permission === 'forbidden') {
+          return c.json(
+            { error: "Only the session's owner or an organization admin can rebase its change request." },
+            403,
+          );
+        }
+        const provider = match.sourceControl.integrationId;
+        const versionControl = options.versionControls?.get(provider);
+        const controller = options.controller;
+        if (!versionControl?.rebasePullRequest || !controller) {
+          return c.json({ error: 'Rebasing a change request is not available for this session.' }, 503);
+        }
+        const rebasePullRequest = versionControl.rebasePullRequest;
+
+        let found: Awaited<ReturnType<typeof resolveSessionChangeRequest>>;
+        try {
+          found = await resolveSessionChangeRequest(match, versionControl, resolved.tenant.userId);
+        } catch (error) {
+          return c.json({ error: errorMessage(error) }, 502);
+        }
+        if (!found) return c.json({ error: 'This session has no change request to rebase.' }, 409);
+        if (found.pullRequest.state !== 'open' || found.pullRequest.merged) {
+          return c.json({ error: 'The change request is no longer open.' }, 409);
+        }
+        const { ref, repository } = found;
+        const previousHeadSha = found.pullRequest.headSha;
+
+        let sandbox: ExecutableSandbox & { start?: () => Promise<void> };
+        let workdir: string;
+        let access: Awaited<ReturnType<VersionControl['getRepositoryAccess']>>;
+        try {
+          const live =
+            (await controller.getSession(session.sessionId)) ??
+            (await startUserSessionConversation(
+              controller,
+              session,
+              await sessionMemoryResourceId(controller, session, options.workItems),
+            ));
+          // A rebase moves the branch under the agent; it must not be mid-commit.
+          if (live?.stream.isActive()) {
+            return c.json({ error: 'The agent is working. Wait for it to finish, or stop it, then rebase.' }, 409);
+          }
+          const candidate = live?.getWorkspace()?.sandbox as Partial<typeof sandbox> | undefined;
+          if (!candidate?.executeCommand) return c.json({ error: 'This session has no sandbox to update.' }, 409);
+          sandbox = candidate as typeof sandbox;
+          await sandbox.start?.();
+          workdir = await resolveSessionWorkdir(session.id, sandbox as never, repository.slug);
+          access = await versionControl.getRepositoryAccess({ orgId: session.orgId, repositoryId: repository.id });
+        } catch (error) {
+          console.error('[Factory Sessions] Failed to reach the session sandbox for a rebase', {
+            sessionId: session.sessionId,
+            error,
+          });
+          return c.json({ error: errorMessage(error) }, 500);
+        }
+
+        // Before anything changes on the code host: the checkout must hold nothing the code host lacks.
+        try {
+          await syncSessionBranchToRemote(sandbox, workdir, {
+            branch: session.branch,
+            expectedHeadSha: previousHeadSha,
+            access,
+          });
+        } catch (error) {
+          return c.json({ error: errorMessage(error) }, 409);
+        }
+
+        let headSha: string;
+        try {
+          ({ headSha } = await rebasePullRequest(ref));
+        } catch (error) {
+          return c.json({ error: errorMessage(error) }, 409);
+        }
+
+        await options.audit
+          ?.record({
+            orgId: session.orgId,
+            actorId: resolved.tenant.userId,
+            action: 'factory.session.change_request_rebased',
+            targets: [
+              { type: 'session', id: session.id, name: session.title ?? session.branch },
+              { type: 'pull_request', id: found.pullRequest.url },
+            ],
+            metadata: { provider, repository: repository.slug, branch: session.branch, previousHeadSha, headSha },
+            factoryProjectId: session.factoryProjectId ?? undefined,
+            projectRepositoryId: session.projectRepositoryId ?? undefined,
+          })
+          .catch(error => {
+            console.warn('[Factory Sessions] Failed to record the change request rebase', {
+              sessionId: session.sessionId,
+              error,
+            });
+          });
+
+        try {
+          await syncSessionBranchToRemote(sandbox, workdir, {
+            branch: session.branch,
+            expectedHeadSha: headSha,
+            pushedHeads: [previousHeadSha],
+            access,
+          });
+        } catch (error) {
+          // The code host is rebased either way; say so instead of reporting a failed rebase.
+          console.error('[Factory Sessions] Rebased the change request but could not update the checkout', {
+            sessionId: session.sessionId,
+            error,
+          });
+          return c.json({ rebased: true, headSha, checkoutSynced: false, error: errorMessage(error) });
+        }
+        return c.json({ rebased: true, headSha, checkoutSynced: true });
       },
     }),
     registerApiRoute('/web/user-sessions/:sessionId/owner', {

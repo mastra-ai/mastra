@@ -88,6 +88,54 @@ export async function recreateSessionSandbox(
   return { recreated: body.recreated === true, aborted: body.aborted === true };
 }
 
+/** The change request a session opened on its code host, and whether the viewer may rebase it. */
+export interface SessionChangeRequestState {
+  changeRequest: {
+    provider: string;
+    id: string;
+    url: string;
+    state: 'open' | 'closed';
+    merged: boolean;
+    headSha: string;
+    /** The code host says the branch must be rebased before it can merge. */
+    needsRebase: boolean;
+  } | null;
+  canRebase: boolean;
+}
+
+export async function getSessionChangeRequest(baseUrl: string, sessionId: string): Promise<SessionChangeRequestState> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/change-request`, {
+    headers: { Accept: 'application/json' },
+    credentials: 'include',
+  });
+  return readJsonOrThrow<SessionChangeRequestState>(res, 'Failed to load the change request');
+}
+
+export interface RebasedSessionChangeRequest {
+  headSha: string;
+  /** False when the code host rebased but the session's checkout could not follow; `error` says why. */
+  checkoutSynced: boolean;
+  error?: string;
+}
+
+/** Rebase the session's change request on its code host and move the session's checkout onto the result. */
+export async function rebaseSessionChangeRequest(
+  baseUrl: string,
+  sessionId: string,
+): Promise<RebasedSessionChangeRequest> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/change-request/rebase`, {
+    method: 'POST',
+    credentials: 'include',
+  });
+  const body: { headSha?: string; checkoutSynced?: boolean; error?: string } = await res.json().catch(() => ({}));
+  if (!res.ok || !body.headSha) throw new Error(body.error ?? `Failed to rebase (${res.status})`);
+  return {
+    headSha: body.headSha,
+    checkoutSynced: body.checkoutSynced === true,
+    ...(body.error ? { error: body.error } : {}),
+  };
+}
+
 /** Reboot the session's sandbox, keeping its files. A sandbox that was already gone is recreated. */
 export async function restartSessionSandbox(
   baseUrl: string,

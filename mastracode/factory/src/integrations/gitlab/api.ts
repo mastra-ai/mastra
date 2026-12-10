@@ -101,6 +101,10 @@ export interface GitLabMergeRequest {
   diff_refs?: GitLabDiffRefs | null;
   merge_status?: string;
   detailed_merge_status?: string;
+  /** Present only when the request asked for it; true while GitLab's background rebase runs. */
+  rebase_in_progress?: boolean;
+  /** Why the last merge or rebase failed, when it did. */
+  merge_error?: string | null;
   draft?: boolean;
   work_in_progress?: boolean;
   merged_at?: string | null;
@@ -329,10 +333,27 @@ export class GitLabApiClient {
     );
   }
 
-  async getMergeRequest(projectId: string, mergeRequestIid: number): Promise<GitLabMergeRequest> {
+  async getMergeRequest(
+    projectId: string,
+    mergeRequestIid: number,
+    options: { includeRebaseInProgress?: boolean } = {},
+  ): Promise<GitLabMergeRequest> {
     return this.#request<GitLabMergeRequest>(
       'GET',
       `/api/v4/projects/${encodeURIComponent(projectId)}/merge_requests/${mergeRequestIid}`,
+      options.includeRebaseInProgress ? { query: { include_rebase_in_progress: 'true' } } : {},
+    );
+  }
+
+  /**
+   * Ask GitLab to rebase the merge request's source branch onto its target.
+   * GitLab only queues the rebase: read the merge request with
+   * `includeRebaseInProgress` to learn when it finished and whether it failed.
+   */
+  async rebaseMergeRequest(projectId: string, mergeRequestIid: number): Promise<void> {
+    await this.#request<unknown>(
+      'PUT',
+      `/api/v4/projects/${encodeURIComponent(projectId)}/merge_requests/${mergeRequestIid}/rebase`,
     );
   }
 

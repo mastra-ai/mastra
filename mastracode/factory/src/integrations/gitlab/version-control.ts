@@ -40,7 +40,12 @@ export interface GitLabVersionControlDependencies {
     connection: IntegrationConnection,
     host: string | undefined,
   ): Promise<GitLabVersionControlContext>;
+  /** How a rebase waits for GitLab's background job; defaults suit production. */
+  rebasePolling?: { intervalMs?: number; timeoutMs?: number };
 }
+
+const REBASE_POLL_INTERVAL_MS = 1_000;
+const REBASE_TIMEOUT_MS = 120_000;
 
 export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies): VersionControl {
   let storage: SourceControlStorageHandle | undefined;
@@ -128,6 +133,37 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
       message: result.message ?? (merged ? 'Merge request merged.' : 'Merge request was not merged.'),
       sha: result.squash_commit_sha ?? result.merge_commit_sha ?? result.sha ?? null,
     };
+  };
+
+  const rebasePullRequest: NonNullable<VersionControl['rebasePullRequest']> = async input => {
+    const context = await deps.contextForConnection(input.connection);
+    const mergeRequestIid = requirePositiveId(input.pullRequestId, 'merge request');
+    const before = await context.api.getMergeRequest(input.sourceId, mergeRequestIid);
+    if (before.state !== 'opened') throw new Error('Only an open merge request can be rebased.');
+    await context.api.rebaseMergeRequest(input.sourceId, mergeRequestIid);
+
+    // GitLab rebases in a background job and reports its outcome only on the merge request.
+    const intervalMs = deps.rebasePolling?.intervalMs ?? REBASE_POLL_INTERVAL_MS;
+    const deadline = Date.now() + (deps.rebasePolling?.timeoutMs ?? REBASE_TIMEOUT_MS);
+    for (;;) {
+      const current = await context.api.getMergeRequest(input.sourceId, mergeRequestIid, {
+        includeRebaseInProgress: true,
+      });
+      if (!current.rebase_in_progress) {
+        // A moved head is the proof of a rebase; `merge_error` can be left over from an earlier attempt.
+        // An unmoved head is fine only when GitLab no longer asks for a rebase.
+        if (current.sha !== before.sha || current.detailed_merge_status !== 'need_rebase') {
+          return { previousHeadSha: before.sha, headSha: current.sha };
+        }
+        throw new Error(
+          `GitLab could not rebase this merge request: ${current.merge_error?.trim() || 'it did not report a reason'}. Rebase the branch by hand and resolve any conflicts.`,
+        );
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('GitLab is still rebasing this merge request. Check it again in a moment.');
+      }
+      await new Promise(resolve => setTimeout(resolve, intervalMs));
+    }
   };
 
   const listComments: VersionControl['listComments'] = async input => {
@@ -562,6 +598,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     updatePullRequest,
     closePullRequest,
     mergePullRequest,
+    rebasePullRequest,
     listComments,
     resolveReviewThread,
     createComment,
@@ -836,6 +873,7 @@ function toPullRequest(mergeRequest: GitLabMergeRequest): PullRequest {
     draft: isDraft(mergeRequest),
     merged: mergeRequest.state === 'merged' || Boolean(mergeRequest.merged_at),
     mergeable: mergeableState(mergeRequest.merge_status),
+    needsRebase: mergeRequest.detailed_merge_status === 'need_rebase',
     baseBranch: mergeRequest.target_branch,
     headBranch: mergeRequest.source_branch,
     headSha: mergeRequest.sha,

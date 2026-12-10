@@ -14,6 +14,7 @@ import type { WorkspacePanelSize } from '@mastra/playground-ui/domains/factory/s
 import type { RepositoryProviders } from './changes/tree/change-tree';
 import { PanelFrame } from './PanelFrame';
 import { PanelSubject } from './PanelSubject';
+import { RebaseChangeRequestAction } from './RebaseChangeRequestAction';
 import { RecreateSandboxAction } from './RecreateSandboxAction';
 import { WorkspaceChangesPanel } from './WorkspaceChangesPanel';
 import { WorkspaceFileBrowser } from './WorkspaceFileBrowser';
@@ -82,6 +83,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   const session = useUserSessionQuery(sessionId);
   const canRecreateSandbox = session.data?.capabilities?.recreateSandbox === true;
   const canRestartSandbox = session.data?.capabilities?.restartSandbox === true;
+  const canRebaseChangeRequest = session.data?.capabilities?.rebaseChangeRequest === true;
   const [view, setView] = useState<WorkspacePanelView>({ type: 'overview' });
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
   const [showHidden, setShowHidden] = useState(false);
@@ -147,14 +149,24 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
       }}
       autoFocus={view.type === 'overview' && view.returned}
       action={
-        canRecreateSandbox && sessionId ? (
-          <RecreateSandboxAction
-            target={{ sessionId, factoryId: factoryProjectId, workspacePath }}
-            canRestart={canRestartSandbox}
-            changes={changes.data}
-            changesLoading={changes.isLoading}
-            changesError={changes.error ?? undefined}
-          />
+        sessionId && (canRecreateSandbox || canRebaseChangeRequest) ? (
+          <>
+            {canRebaseChangeRequest ? (
+              <RebaseChangeRequestAction
+                target={{ sessionId, factoryId: factoryProjectId, workspacePath }}
+                baseBranch={session.data?.baseBranch}
+              />
+            ) : null}
+            {canRecreateSandbox ? (
+              <RecreateSandboxAction
+                target={{ sessionId, factoryId: factoryProjectId, workspacePath }}
+                canRestart={canRestartSandbox}
+                changes={changes.data}
+                changesLoading={changes.isLoading}
+                changesError={changes.error ?? undefined}
+              />
+            ) : null}
+          </>
         ) : undefined
       }
     />

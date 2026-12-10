@@ -39,6 +39,8 @@ export interface FactoryUserSession {
     restartSandbox?: boolean;
     takeOwnership: boolean;
     switchModel?: boolean;
+    /** The viewer may rebase the change request this session opened on its code host. */
+    rebaseChangeRequest?: boolean;
     ownershipLock?: SessionOwnershipLock;
   };
   /** The cards this session follows: the ones it asked for or subscribed to. Only the list read reports it. */

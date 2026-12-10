@@ -1,0 +1,376 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Hono } from 'hono';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { GitLabApiClient } from '../integrations/gitlab/api.js';
+import { buildGitLabVersionControl } from '../integrations/gitlab/version-control.js';
+import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
+import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { createProjectSessionsReader } from './project-sessions.js';
+import { buildSourceControlSessionRoutes } from './source-control-sessions.js';
+import { fakeRouteAuth, mountApiRoutes } from './test-utils.js';
+
+type RouteOptions = Parameters<typeof buildSourceControlSessionRoutes>[0];
+
+const OWNER = { workosId: 'user-1', organizationId: 'org-1' };
+const MEMBER = { workosId: 'member-1', organizationId: 'org-1' };
+const BRANCH = 'factory/session-task';
+
+// A Factory session opened merge request !17 from its branch, then `main` moved
+// and GitLab asks for a rebase. Everything below the HTTP boundary is real: the
+// routes, the GitLab client and its polling, storage, and Git. GitLab itself is
+// a fake at the wire that rebases a real repository when asked to.
+describe('scenario: rebasing a GitLab merge request from its Factory session', () => {
+  let root: string;
+  let origin: string;
+  let host: string;
+  let checkout: string;
+  let pushedHead: string;
+  let agentWorking: boolean;
+  let gitlabRequests: string[];
+  let audited: Array<{ action: string; metadata?: Record<string, unknown> }>;
+  let sourceControl: SourceControlStorageHandle;
+  let session: SourceControlSession;
+  let app: Hono;
+
+  function gitEnvironment() {
+    return {
+      ...process.env,
+      HOME: root,
+      XDG_CONFIG_HOME: root,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+  }
+
+  function tryGit(dir: string, ...args: string[]) {
+    return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', env: gitEnvironment() });
+  }
+
+  function git(dir: string, ...args: string[]) {
+    const result = tryGit(dir, ...args);
+    if (result.status !== 0) throw new Error(result.stderr);
+    return result.stdout.trim();
+  }
+
+  function identify(dir: string) {
+    git(dir, 'config', 'user.email', 'test@example.com');
+    git(dir, 'config', 'user.name', 'Test');
+  }
+
+  const remoteHead = () => git(origin, 'rev-parse', `refs/heads/${BRANCH}`);
+
+  function json(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  }
+
+  /** GitLab at the wire: reads describe the real branch, and a rebase replays it onto main in a real repository. */
+  function fakeGitLab() {
+    let mergeError: string | null = null;
+    return async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const { pathname } = new URL(String(url));
+      gitlabRequests.push(`${init?.method} ${pathname}`);
+      if (!pathname.includes('/merge_requests/17')) return json({ message: '404 Not Found' }, 404);
+      if (init?.method === 'PUT' && pathname.endsWith('/rebase')) {
+        git(host, 'fetch', 'origin');
+        git(host, 'checkout', '-B', BRANCH, `origin/${BRANCH}`);
+        if (tryGit(host, 'rebase', 'origin/main').status === 0) {
+          git(host, 'push', '--force', 'origin', BRANCH);
+          mergeError = null;
+        } else {
+          git(host, 'rebase', '--abort');
+          mergeError = 'Rebase failed: Rebase locally, resolve all conflicts, then push the branch.';
+        }
+        return json({ rebase_in_progress: true }, 202);
+      }
+      const behind =
+        tryGit(origin, 'merge-base', '--is-ancestor', 'refs/heads/main', `refs/heads/${BRANCH}`).status !== 0;
+      return json({
+        id: 1001,
+        iid: 17,
+        project_id: 101,
+        title: 'Add feature',
+        state: 'opened',
+        web_url: 'https://gitlab.example.com/acme/app/-/merge_requests/17',
+        source_branch: BRANCH,
+        target_branch: 'main',
+        sha: remoteHead(),
+        merge_status: 'can_be_merged',
+        detailed_merge_status: behind ? 'need_rebase' : 'mergeable',
+        rebase_in_progress: false,
+        merge_error: mergeError,
+        created_at: '2026-12-01T00:00:00Z',
+        updated_at: '2026-12-02T00:00:00Z',
+      });
+    };
+  }
+
+  const request = (pathSuffix: string, init: RequestInit = {}, viewer = OWNER) =>
+    app.request(`/web/user-sessions/${session.sessionId}/change-request${pathSuffix}`, {
+      ...init,
+      headers: { 'x-test-user': viewer.workosId },
+    });
+  const rebase = (viewer = OWNER) => request('/rebase', { method: 'POST' }, viewer);
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'factory-mr-rebase-'));
+    origin = path.join(root, 'origin.git');
+    host = path.join(root, 'host');
+    // A repository `acme/app` checks out into `<sandbox home>/app`.
+    checkout = path.join(root, 'app');
+    agentWorking = false;
+    gitlabRequests = [];
+    audited = [];
+
+    git(root, 'init', '--bare', '--initial-branch=main', origin);
+    git(root, 'clone', origin, host);
+    identify(host);
+    await writeFile(path.join(host, 'base.txt'), 'A\n');
+    git(host, 'add', '.');
+    git(host, 'commit', '-m', 'A');
+    git(host, 'push', 'origin', 'main');
+
+    git(root, 'clone', '--no-local', origin, checkout);
+    identify(checkout);
+    git(checkout, 'checkout', '-b', BRANCH);
+    await writeFile(path.join(checkout, 'feature.txt'), 'feature\n');
+    git(checkout, 'add', '.');
+    git(checkout, 'commit', '-m', 'Add feature');
+    git(checkout, 'push', 'origin', BRANCH);
+    pushedHead = git(checkout, 'rev-parse', 'HEAD');
+
+    await writeFile(path.join(host, 'base.txt'), 'B\n');
+    git(host, 'commit', '-am', 'B');
+    git(host, 'push', 'origin', 'main');
+
+    const seed = await createFactoryStorageForTests();
+    sourceControl = seed.sourceControl.forIntegration('gitlab');
+    const connection = { type: 'oauth' as const, accessToken: 'gitlab-connection:connection-1' };
+    const api = new GitLabApiClient({
+      baseUrl: 'https://gitlab.example.com',
+      accessToken: 'glpat-secret',
+      fetchImpl: fakeGitLab(),
+    });
+    const versionControl = buildGitLabVersionControl({
+      contextForConnection: async () => ({
+        api,
+        connection,
+        host: 'gitlab.example.com',
+        repositoryAccessToken: async () => 'glpat-secret',
+      }),
+      rebasePolling: { intervalMs: 1, timeoutMs: 1_000 },
+    });
+    versionControl.initialize({ storage: sourceControl });
+    const installation = await versionControl.registerInstallation({
+      orgId: 'org-1',
+      userId: 'user-1',
+      installation: {
+        externalId: 'connection-1',
+        accountName: 'acme',
+        accountType: 'group',
+        metadata: { connection, scope: 'group' },
+      },
+    });
+    const [repository] = await versionControl.registerRepositories({
+      orgId: 'org-1',
+      installationId: installation.id,
+      repositories: [{ externalId: '101', slug: 'acme/app', defaultBranch: 'main', metadata: { archived: false } }],
+    });
+    const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'App' } });
+    const linkConnection = await sourceControl.connections.create({
+      orgId: 'org-1',
+      factoryProjectId: project.id,
+      installationId: installation.id,
+      createdByUserId: 'user-1',
+    });
+    const projectRepository = await sourceControl.projectRepositories.link({
+      orgId: 'org-1',
+      connectionId: linkConnection.id,
+      repositoryId: repository!.id,
+    });
+    session = await sourceControl.sessions.create({
+      sessionId: 'session-rebase',
+      projectRepositoryId: projectRepository.id,
+      orgId: 'org-1',
+      userId: OWNER.workosId,
+      branch: BRANCH,
+      baseBranch: 'main',
+      visibility: 'org',
+    });
+    // What opening the merge request from the session records.
+    await sourceControl.sessionRepositories.upsert({
+      sessionId: session.sessionId,
+      projectRepositoryId: projectRepository.id,
+      branch: BRANCH,
+      changeRequestId: '17',
+      changeRequestUrl: 'https://gitlab.example.com/acme/app/-/merge_requests/17',
+    });
+
+    const sandbox = {
+      id: 'real-git',
+      provider: 'test',
+      async executeCommand(command: string, args: string[] = [], options?: { env?: Record<string, string> }) {
+        const result = spawnSync(command, args, {
+          encoding: 'utf8',
+          cwd: root,
+          env: { ...gitEnvironment(), ...options?.env },
+          timeout: 10_000,
+        });
+        if (result.error) throw result.error;
+        return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+      },
+    };
+    const live = { stream: { isActive: () => agentWorking }, getWorkspace: () => ({ sandbox }) };
+    const controller = {
+      getSession: async () => live,
+      queryThreadById: async () => null,
+    } as unknown as NonNullable<RouteOptions['controller']>;
+
+    app = new Hono();
+    app.use('*', async (context, next) => {
+      const viewer = context.req.header('x-test-user') === MEMBER.workosId ? MEMBER : OWNER;
+      context.set('factoryAuthUser' as never, viewer as never);
+      await next();
+    });
+    mountApiRoutes(
+      app as never,
+      buildSourceControlSessionRoutes({
+        auth: fakeRouteAuth({ isOrganizationAdmin: async () => false }),
+        sourceControls: [sourceControl],
+        versionControls: new Map([['gitlab', versionControl]]),
+        projects: seed.projects,
+        projectSessions: createProjectSessionsReader({ sourceControls: [sourceControl] }),
+        memorySettings: seed.memorySettings,
+        controller,
+        audit: {
+          record: async (event: { action: string; metadata?: Record<string, unknown> }) => {
+            audited.push(event);
+            return null;
+          },
+        } as unknown as NonNullable<RouteOptions['audit']>,
+      }),
+    );
+  });
+
+  afterEach(async () => {
+    if (root) await rm(root, { recursive: true, force: true });
+  });
+
+  it('shows the owner that the merge request needs a rebase and that they may start one', async () => {
+    const response = await request('');
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      changeRequest: {
+        provider: 'gitlab',
+        id: '17',
+        url: 'https://gitlab.example.com/acme/app/-/merge_requests/17',
+        state: 'open',
+        merged: false,
+        headSha: pushedHead,
+        needsRebase: true,
+      },
+      canRebase: true,
+    });
+  });
+
+  it('rebases on GitLab and leaves the session able to push its next commit', async () => {
+    const response = await rebase();
+
+    expect(response.status).toBe(200);
+    const rebasedHead = remoteHead();
+    expect(rebasedHead).not.toBe(pushedHead);
+    await expect(response.json()).resolves.toEqual({ rebased: true, headSha: rebasedHead, checkoutSynced: true });
+
+    // The session's checkout follows the rebase: main's change and its own commit.
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(rebasedHead);
+    expect(await readFile(path.join(checkout, 'base.txt'), 'utf8')).toBe('B\n');
+    expect(await readFile(path.join(checkout, 'feature.txt'), 'utf8')).toBe('feature\n');
+
+    // What used to break: the agent's next push was rejected as non-fast-forward.
+    await writeFile(path.join(checkout, 'feature.txt'), 'feature v2\n');
+    git(checkout, 'commit', '-am', 'Follow up');
+    git(checkout, 'push', 'origin', BRANCH);
+    expect(remoteHead()).toBe(git(checkout, 'rev-parse', 'HEAD'));
+
+    await expect((await request('')).json()).resolves.toMatchObject({ changeRequest: { needsRebase: false } });
+    expect(audited).toEqual([
+      expect.objectContaining({
+        action: 'factory.session.change_request_rebased',
+        metadata: expect.objectContaining({ previousHeadSha: pushedHead, headSha: rebasedHead, branch: BRANCH }),
+      }),
+    ]);
+  });
+
+  it('does not rebase while the session holds a commit it never pushed', async () => {
+    await writeFile(path.join(checkout, 'feature.txt'), 'unpushed work\n');
+    git(checkout, 'commit', '-am', 'Unpushed work');
+    const unpushed = git(checkout, 'rev-parse', 'HEAD');
+
+    const response = await rebase();
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: expect.stringMatching(/never pushed/) });
+    // GitLab was never asked: a rebase there would strand the unpushed commit.
+    expect(gitlabRequests.some(entry => entry.startsWith('PUT'))).toBe(false);
+    expect(remoteHead()).toBe(pushedHead);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(unpushed);
+  });
+
+  it('does not rebase under an agent that is still working', async () => {
+    agentWorking = true;
+
+    const response = await rebase();
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: expect.stringMatching(/agent is working/) });
+    expect(remoteHead()).toBe(pushedHead);
+  });
+
+  it('reports a conflict GitLab cannot rebase through and leaves the checkout alone', async () => {
+    // Main and the branch now change the same file.
+    await writeFile(path.join(host, 'feature.txt'), 'main wrote this first\n');
+    git(host, 'add', '.');
+    git(host, 'commit', '-m', 'Conflicting change on main');
+    git(host, 'push', 'origin', 'main');
+
+    const response = await rebase();
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: expect.stringMatching(/resolve all conflicts/) });
+    expect(remoteHead()).toBe(pushedHead);
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(pushedHead);
+    expect(audited).toEqual([]);
+  });
+
+  it('refuses a teammate who neither owns the session nor administers the organization', async () => {
+    await expect((await request('', {}, MEMBER)).json()).resolves.toMatchObject({ canRebase: false });
+
+    const response = await rebase(MEMBER);
+
+    expect(response.status).toBe(403);
+    expect(remoteHead()).toBe(pushedHead);
+  });
+
+  it('has nothing to rebase for a session that opened no merge request', async () => {
+    const plain = await sourceControl.sessions.create({
+      sessionId: 'session-without-mr',
+      projectRepositoryId: session.projectRepositoryId!,
+      orgId: 'org-1',
+      userId: OWNER.workosId,
+      branch: 'factory/other',
+      baseBranch: 'main',
+      visibility: 'org',
+    });
+
+    const read = await app.request(`/web/user-sessions/${plain.sessionId}/change-request`);
+    await expect(read.json()).resolves.toEqual({ changeRequest: null, canRebase: false });
+    const response = await app.request(`/web/user-sessions/${plain.sessionId}/change-request/rebase`, {
+      method: 'POST',
+    });
+    expect(response.status).toBe(409);
+  });
+});
