@@ -525,8 +525,22 @@ describe('createSourceControlTools', () => {
         },
       });
       const run = () => (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
-      return { setup, run, asked };
+      const handOff = () =>
+        (tools.source_control_hand_off_change_request!.execute as any)({
+          title: 'Ship it',
+          summary: 'Done.',
+          headSha: 'a'.repeat(40),
+        });
+      return { setup, run, handOff, asked, tools };
     };
+
+    it('asks about the hand-off itself when the hand-off opens the change request', async () => {
+      const { setup, handOff, asked } = await granted('Make does not grant it.');
+      setup.versionControl.listPullRequests = vi.fn(async () => ({ pullRequests: [], nextCursor: null })) as never;
+      await expect(handOff()).rejects.toThrow('Make does not grant it.');
+      expect(asked).toEqual([expect.objectContaining({ tool: 'source_control_hand_off_change_request' })]);
+      expect(setup.createPullRequest).not.toHaveBeenCalled();
+    });
 
     it("refuses to open a change request from a phase that doesn't grant it", async () => {
       const { setup, run, asked } = await granted('Building does not grant source_control_create_change_request.');

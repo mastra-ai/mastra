@@ -455,12 +455,16 @@ export async function createSourceControlTools({
       },
     });
 
-  /** Open the session branch's change request, as source_control_create_change_request does. */
+  /**
+   * Open the session branch's change request for `tool`, the tool the session called: the opening rules
+   * (card repository, self-review) apply to both, and each is checked against its own grant.
+   */
   const openChangeRequest = async (
+    tool: typeof CREATE_CHANGE_REQUEST_TOOL | typeof HAND_OFF_CHANGE_REQUEST_TOOL,
     target: SessionTarget,
     input: { title: string; body?: string; draft?: boolean; headSha?: string },
   ) => {
-    const refusal = await workItem?.phaseToolRefusal(CREATE_CHANGE_REQUEST_TOOL, changeTarget(target));
+    const refusal = await workItem?.phaseToolRefusal(tool, changeTarget(target));
     if (refusal) throw new Error(refusal);
     const baseBranch = target.ownRepository
       ? target.session.baseBranch
@@ -685,7 +689,7 @@ export async function createSourceControlTools({
             'The full commit the change request must open at, such as the one you reviewed. If the pushed branch is elsewhere, the change request is closed and the call fails.',
           ),
       }),
-      execute: async input => openChangeRequest(await targetFor(input), input),
+      execute: async input => openChangeRequest(CREATE_CHANGE_REQUEST_TOOL, await targetFor(input), input),
     }),
     source_control_hand_off_change_request: createTool({
       id: HAND_OFF_CHANGE_REQUEST_TOOL,
@@ -710,7 +714,7 @@ export async function createSourceControlTools({
         const target = await targetFor(input);
         const open = await openChangeRequestFor(target);
         if (!open) {
-          const created = await openChangeRequest(target, input);
+          const created = await openChangeRequest(HAND_OFF_CHANGE_REQUEST_TOOL, target, input);
           return {
             handedOff: 'opened' as const,
             url: created.url,

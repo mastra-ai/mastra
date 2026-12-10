@@ -175,7 +175,8 @@ describe('opening a change request from a card', () => {
     storage: WorkItemsStorage,
     target = { slug: 'acme/app', ownRepository: true },
     registry: BoardRegistry = boards,
-  ) => phaseToolRefusal({ requestContext: requestContext(), workItems: storage, boards: registry, tool: OPEN, target });
+    tool = OPEN,
+  ) => phaseToolRefusal({ requestContext: requestContext(), workItems: storage, boards: registry, tool, target });
 
   it('records the context of the run that pushed or opened the change request, never a review run', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
@@ -264,6 +265,27 @@ describe('opening a change request from a card', () => {
       ['delivery', deliveryBoard({ exitTool: { id: 'factory_self_review', autoApprove: true } })],
     ]);
     expect(await refusal(storage, undefined, selfReviewing)).toBe(
+      'QA opens its change request through factory_self_review: call it with the change request.',
+    );
+  });
+
+  it('checks the hand-off against its own grant when it opens, under the same self-review rule', async () => {
+    const HAND_OFF = 'source_control_hand_off_change_request';
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await boundCard(storage, 'make');
+    // Make hands off; only QA may call the create tool itself.
+    const split: BoardRegistry = new Map([['delivery', deliveryBoard({ tools: [OPEN] }, { tools: [HAND_OFF] })]]);
+    expect(await refusal(storage, undefined, split, HAND_OFF)).toBeUndefined();
+    expect(await refusal(storage, undefined, split)).toBe(
+      `Make does not grant ${OPEN}; only QA may call it. Report this phase's outcome instead.`,
+    );
+
+    const reviewing = (await createFactoryStorageForTests()).workItems;
+    await boundCard(reviewing, 'qa');
+    const selfReviewing: BoardRegistry = new Map([
+      ['delivery', deliveryBoard({ tools: [HAND_OFF], exitTool: { id: 'factory_self_review', autoApprove: true } })],
+    ]);
+    expect(await refusal(reviewing, undefined, selfReviewing, HAND_OFF)).toBe(
       'QA opens its change request through factory_self_review: call it with the change request.',
     );
   });
