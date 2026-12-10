@@ -171,7 +171,11 @@ describe("Editing a board's phases", () => {
     await waitForMutationsIdle(client);
     const phases = new Map(saved.mock.calls[0]?.[0].phases.map(phase => [phase.key, phase]));
     expect(phases.get('execute')?.runner?.goal).toEqual({ objective: 'Every test passes.', maxRuns: 5 });
-    expect(phases.get('pr-review')).not.toHaveProperty('tools');
+    // Review, left alone, keeps the review tools it grants.
+    expect(phases.get('pr-review')?.tools).toEqual([
+      'source_control_review_change_request',
+      'source_control_request_reviewers',
+    ]);
     expect(phases.get('triage')?.runner).toEqual({ context: 'triage' });
   });
 

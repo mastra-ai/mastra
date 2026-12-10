@@ -619,6 +619,33 @@ export const REVIEW_OUTCOMES_MIGRATION: StoredBoardMigration = {
   migrate: board => migrateReviewOutcomes(board),
 };
 
+/**
+ * Gives a project's stored Work board the review tools its Review phase grants, so only the
+ * reviewer approves a change request or asks for reviewers. A Review phase with tools of its own
+ * keeps them: a person chose those.
+ */
+export function migrateWorkReviewTools(
+  board: StoredBoardRecord,
+): { board: Omit<StoredBoardInput, 'key'>; filled: string[] } | undefined {
+  const granted = boardDefinitionOf(workBoard).phases.find(phase => phase.key === 'pr-review')?.tools;
+  if (!granted?.length) return undefined;
+  const filled: string[] = [];
+  const phases = board.phases.map(record => {
+    const phase = toInput(record);
+    if (phase.key !== 'pr-review' || phase.kind !== 'working' || phase.tools?.length) return phase;
+    filled.push('pr-review.tools');
+    return { ...phase, tools: [...granted] };
+  });
+  if (filled.length === 0) return undefined;
+  return { board: { name: board.name, description: board.description, phases }, filled };
+}
+
+export const WORK_REVIEW_TOOLS_MIGRATION: StoredBoardMigration = {
+  key: 'work-review-tools-v1',
+  boardKey: workBoard.id,
+  migrate: board => migrateWorkReviewTools(board),
+};
+
 /** The board migrations each project gets once, in order. */
 export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_PHASE_RUNNERS_MIGRATION,
@@ -626,4 +653,5 @@ export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   AUTO_RUN_MIGRATION,
   WORK_PHASE_OUTCOMES_MIGRATION,
   REVIEW_OUTCOMES_MIGRATION,
+  WORK_REVIEW_TOOLS_MIGRATION,
 ];

@@ -23,16 +23,39 @@ const SOURCE_CONTROL = FACTORY_SESSION_TOOLS.filter(tool => tool.group === 'sour
 const saveWork = () => serveSaves(BOARD_URL, body => storedWorkBoard({ ...body, revision: 2 }));
 
 /** Work, with its Review phase granting `tools`. */
-function workReviewGranting(tools: string[]) {
+function workReviewGranting(tools: string[] | null) {
   return storedWorkBoard({
     phases: storedWorkBoard().board.phases.map(phase => (phase.key === 'pr-review' ? { ...phase, tools } : phase)),
   });
 }
 
 describe("Granting a phase's tools from the catalog", () => {
-  it('lets Review alone review change requests, and the server compiles it', async () => {
+  it("shows the review tools Work's Review grants, and saves the one left after taking the other back", async () => {
     stubFactory();
     serveBoard(storedWorkBoard());
+    const saved = saveWork();
+    const user = userEvent.setup();
+    const { client } = renderAt(CONFIG);
+
+    const review = await openPhase('Review', user);
+    const tools = within(review.getByRole('region', { name: 'Tools' }));
+    // A group with a granted tool starts open.
+    expect(await tools.findByRole('button', { name: `Source control: 2 of ${SOURCE_CONTROL.length}` })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(tools.getByRole('switch', { name: 'Review: reviews change requests' })).toBeChecked();
+    await user.click(tools.getByRole('switch', { name: 'Review: requests reviewers' }));
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitForMutationsIdle(client);
+    const phases = saved.mock.calls[0][0].phases;
+    expect(phases?.find(phase => phase.key === 'pr-review')?.tools).toEqual(['source_control_review_change_request']);
+  });
+
+  it('lets Review alone review change requests, and the server compiles it', async () => {
+    stubFactory();
+    serveBoard(workReviewGranting(null));
     const saved = saveWork();
     const user = userEvent.setup();
     const { client } = renderAt(CONFIG);
@@ -55,7 +78,7 @@ describe("Granting a phase's tools from the catalog", () => {
 
   it("grants every tool of a group from the group's checkbox", async () => {
     stubFactory();
-    serveBoard(storedWorkBoard());
+    serveBoard(workReviewGranting(null));
     const saved = saveWork();
     const user = userEvent.setup();
     const { client } = renderAt(CONFIG);
