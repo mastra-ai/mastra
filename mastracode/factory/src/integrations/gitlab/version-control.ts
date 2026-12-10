@@ -839,6 +839,9 @@ function toPullRequest(mergeRequest: GitLabMergeRequest): PullRequest {
     baseBranch: mergeRequest.target_branch,
     headBranch: mergeRequest.source_branch,
     headSha: mergeRequest.sha,
+    ...(mergeRequest.source_project_id != null
+      ? { headRepositoryExternalId: String(mergeRequest.source_project_id) }
+      : {}),
     createdAt: mergeRequest.created_at,
     updatedAt: mergeRequest.updated_at,
   };

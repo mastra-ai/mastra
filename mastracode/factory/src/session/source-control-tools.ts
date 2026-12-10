@@ -530,7 +530,8 @@ export async function createSourceControlTools({
       pr.state === 'open' &&
       !pr.merged &&
       pr.headBranch === target.session.branch &&
-      (pr.headRepositoryExternalId === undefined || pr.headRepositoryExternalId === target.repository.externalId);
+      // A request whose source repository the provider doesn't name could be a fork's.
+      pr.headRepositoryExternalId === target.repository.externalId;
     const rows = await target.provider.storage.sessionRepositories.listBySession({
       sessionId: target.session.sessionId,
     });

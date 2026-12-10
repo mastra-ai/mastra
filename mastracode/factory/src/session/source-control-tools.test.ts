@@ -1559,7 +1559,11 @@ describe('createSourceControlTools', () => {
 // timeout while the rest of the suite saturates the CPU.
 describe('source_control_hand_off_change_request', () => {
   const HEAD = 'a'.repeat(40);
-  const openPr = (id: string, headBranch = 'factory/issue-1', headRepositoryExternalId?: string) => ({
+  const openPr = (
+    id: string,
+    headBranch = 'factory/issue-1',
+    headRepositoryExternalId: string | null = 'project-1',
+  ) => ({
     id,
     url: `https://gitlab.com/acme/repo/-/merge_requests/${id}`,
     state: 'open' as const,
@@ -1649,6 +1653,13 @@ describe('source_control_hand_off_change_request', () => {
 
     await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
     expect(createPullRequest).toHaveBeenCalledTimes(1);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('opens its own change request when the provider names no source repository for a same-branch one', async () => {
+    const { call, createComment } = await handOff([openPr('21', 'factory/issue-1', null)]);
+
+    await expect(call({})).resolves.toMatchObject({ handedOff: 'opened', changeRequestId: '17' });
     expect(createComment).not.toHaveBeenCalled();
   });
 
