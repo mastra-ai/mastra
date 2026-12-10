@@ -72,9 +72,8 @@ export function notificationSummarySignalMetadata(summary: NotificationSummary):
   };
 }
 
-export function createNotificationSignal(notification: NotificationRecord, id?: string): CreatedAgentSignal {
+export function createNotificationSignal(notification: NotificationRecord): CreatedAgentSignal {
   return createSignal({
-    ...(id ? { id } : {}),
     type: 'notification',
     tagName: 'notification',
     contents: notification.summary,

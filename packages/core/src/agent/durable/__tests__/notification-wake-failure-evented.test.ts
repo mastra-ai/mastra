@@ -169,12 +169,14 @@ describe('a notification wake on an evented API process with a separate worker',
       async () => prompts.length,
       count => count > 0,
     );
-    expect(prompts[0]!.split(summary)).toHaveLength(2);
+    expect(prompts[0]).toContain(summary);
     const delivered = await waitFor(
       () => getRecord(result.record.id),
       record => record?.status === 'delivered',
     );
-    expect(delivered).toMatchObject({ deliveredSignalId: signalId, deliveryAttempts: 1 });
+    expect(delivered).toMatchObject({ deliveryAttempts: 1 });
+    // The retry sends a new signal; the copy saved by the failed wake stays in the thread.
+    expect(delivered?.deliveredSignalId).not.toBe(signalId);
     // Both runs ran on the worker; the process that sent the notification ran no steps.
     expect(new Set(callers)).toEqual(new Set(['worker']));
     // The retry run is done once its reply is saved; a successful run is never requeued.
@@ -184,6 +186,7 @@ describe('a notification wake on an evented API process with a separate worker',
     );
     await flushWatcher();
     await expect(signalMessages(signalId)).resolves.toHaveLength(1);
+    await expect(signalMessages(delivered!.deliveredSignalId!)).resolves.toHaveLength(1);
     await expect(getRecord(result.record.id)).resolves.toMatchObject({ status: 'delivered', deliveryAttempts: 1 });
   });
 
