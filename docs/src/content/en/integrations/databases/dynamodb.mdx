@@ -87,7 +87,7 @@ const memory = new Memory({
     config: { id: 'dynamodb-agent-memory', tableName: process.env.DYNAMODB_TABLE_NAME! },
   }),
   options: {
-    lastMessages: 10,
+    messageHistory: { maxTokens: 8000 },
   },
 })
 ```

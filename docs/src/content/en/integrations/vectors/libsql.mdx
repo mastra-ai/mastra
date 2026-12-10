@@ -109,7 +109,7 @@ export const libsqlAgent = new Agent({
     }),
     embedder: fastembed,
     options: {
-      lastMessages: 10,
+      messageHistory: { maxTokens: 8000 },
       semanticRecall: {
         topK: 3,
         messageRange: 2,

@@ -83,7 +83,7 @@ export const elasticsearchAgent = new Agent({
       auth: { apiKey: process.env.ELASTICSEARCH_API_KEY! },
     }),
     options: {
-      lastMessages: 10,
+      messageHistory: { maxTokens: 8000 },
     },
   }),
 })

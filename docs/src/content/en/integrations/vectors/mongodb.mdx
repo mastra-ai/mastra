@@ -171,7 +171,7 @@ export const mongodbAgent = new Agent({
     }),
     embedder: fastembed,
     options: {
-      lastMessages: 10,
+      messageHistory: { maxTokens: 8000 },
       semanticRecall: {
         topK: 3,
         messageRange: 2,
@@ -216,7 +216,7 @@ export const mongodbVoyageAgent = new Agent({
     }),
     embedder: voyage, // VoyageAI's default model (voyage-3.5, 1024 dimensions)
     options: {
-      lastMessages: 10,
+      messageHistory: { maxTokens: 8000 },
       semanticRecall: {
         topK: 5,
         messageRange: 2,
