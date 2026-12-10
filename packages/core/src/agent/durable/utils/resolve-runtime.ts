@@ -276,30 +276,60 @@ export interface ResolveRuntimeOptions {
 
 export { restoreRequestContext };
 
+interface SegmentToolsOptions {
+  runId: string;
+  agentId: string;
+  agentVersionId?: string;
+  state: Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'memoryConfig'>;
+  options?: DurableAgenticWorkflowInput['options'];
+  requestContext: RequestContext;
+  restoreTrace?: RestoreRuntimeTrace;
+  /** The segment now running (see `getStepSegment`). Steps of one segment share one rebuild. */
+  stepSegment?: string;
+  /** The grant restored into `requestContext`; steps with different grants do not share a rebuild. */
+  scopeGrant?: unknown;
+  /** The step's own abort signal: the step stops waiting for a rebuild another step started when it fires. */
+  abortSignal?: AbortSignal;
+}
+
 /**
  * Rebuild an entry's tools for the caller of the segment now running: the suspended step's tools,
  * so an approved call runs with this caller, and the tools later steps start from.
+ *
+ * The tool calls of a resumed segment can reach a process that holds the run together. They share one
+ * rebuild, as the cold tool steps of one segment do.
  */
 export async function rebuildToolsForSegment(
   mastra: Mastra,
   entry: RunRegistryEntry,
-  {
-    runId,
-    agentId,
-    agentVersionId,
-    state,
-    options,
-    requestContext,
-    restoreTrace,
-  }: {
-    runId: string;
-    agentId: string;
-    agentVersionId?: string;
-    state: Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'memoryConfig'>;
-    options?: DurableAgenticWorkflowInput['options'];
-    requestContext: RequestContext;
-    restoreTrace?: RestoreRuntimeTrace;
-  },
+  options: SegmentToolsOptions,
+): Promise<Record<string, CoreTool>> {
+  const key = JSON.stringify(['segment', options.stepSegment ?? null, readDurableRunScopeGrant(options.scopeGrant)]);
+  const shared = shareColdBuild(
+    options.runId,
+    mastra,
+    key,
+    () => settle(buildToolsForSegment(mastra, entry, options)),
+    options.abortSignal,
+  );
+  const outcome = await shared.build;
+  if ('error' in outcome) throw outcome.error;
+  return outcome.value;
+}
+
+/** A promise's outcome as a value, so a shared build never rejects. */
+async function settle<T>(work: Promise<T>): Promise<{ value: T } | { error: unknown }> {
+  try {
+    return { value: await work };
+  } catch (error) {
+    return { error };
+  }
+}
+
+async function buildToolsForSegment(
+  mastra: Mastra,
+  entry: RunRegistryEntry,
+  { runId, agentId, agentVersionId, state, options, requestContext, restoreTrace }: SegmentToolsOptions,
 ): Promise<Record<string, CoreTool>> {
   const restore = await openRestoreSpan(restoreTrace, runId, { reason: 'segment-changed' });
   let callerTools: Record<string, CoreTool>;
@@ -339,6 +369,7 @@ export async function rebuildToolsForSegment(
   entry.requestTools = callerTools;
   // The rebuilt tools close over this context and write to it (e.g. the delegation bail flag).
   entry.toolsRequestContext = requestContext;
+  entry.toolsBuild = undefined;
   return entry.baseTools;
 }
 
@@ -614,19 +645,38 @@ function toRegistryModelList(rawModelList: unknown): RegistryModelListEntry[] | 
   }));
 }
 
-/**
- * What a tool step's rebuild was built for, recorded with its tools as `toolsBuild`. Everything else the
- * build reads is fixed for the run: the agent and its version, the run's options and memory settings,
- * and its request-context snapshot. The step's live token and user are fixed per segment.
- */
-function toolsBuildOf(
-  options: Parameters<typeof rebuildRunToolsFromMastra>[0],
-): NonNullable<RunRegistryEntry['toolsBuild']> {
+type RebuildRunToolsOptions = Parameters<typeof rebuildRunToolsFromMastra>[0];
+
+/** The segment and scope grant a tool rebuild bakes into its tools. */
+function toolsBuildOf(options: RebuildRunToolsOptions): NonNullable<RunRegistryEntry['toolsBuild']> {
   return {
     segment: getStepSegment(options.runId, options.requestContext),
     scopes: readDurableRunScopeGrant(options.state?.scopeGrant),
-    fromSnapshot: options.requestContextEntries !== undefined,
   };
+}
+
+/**
+ * What decides a tool rebuild's result besides the run: its segment and grant, whether it restores the
+ * run's snapshot (the mapping step builds on its own context instead), and its processor variant.
+ * Everything else the build reads is fixed for the run: the agent and its version, the run's options and
+ * memory settings, and its snapshot. The live token and user are fixed per segment.
+ */
+function toolsBuildKey(options: RebuildRunToolsOptions): string {
+  return JSON.stringify([
+    toolsBuildOf(options),
+    options.requestContextEntries !== undefined,
+    Boolean(options.rehydrateProcessors),
+  ]);
+}
+
+/**
+ * The `toolsBuild` a rebuild records with the tools it installs. Only a rebuild that restored the run's
+ * snapshot records one: without it the build runs on the step's own context, which holds none of the
+ * grant's scopes, so a model step restoring the snapshot must not take its tools.
+ */
+function recordedToolsBuild(options: RebuildRunToolsOptions): RunRegistryEntry['toolsBuild'] {
+  if (options.requestContextEntries === undefined) return undefined;
+  return toolsBuildOf(options);
 }
 
 /** Whether the entry's tools were built by a tool step for the caller and scopes this model step restores. */
@@ -636,7 +686,7 @@ function holdsToolStepBuildFor(entry: RunRegistryEntry, options: ResolveRuntimeO
   const scopes = readDurableRunScopeGrant(options.input.state?.scopeGrant);
   return (
     build.segment === options.stepSegment &&
-    build.fromSnapshot === (options.input.requestContextEntries !== undefined) &&
+    options.input.requestContextEntries !== undefined &&
     build.scopes.length === scopes.length &&
     build.scopes.every((scope, index) => scope === scopes[index])
   );
@@ -660,7 +710,7 @@ function holdsProcessorPipeline(entry: RunRegistryEntry, skipOutputProcessors: b
  * @returns Whether the entry is now complete. On `false` the caller rebuilds in full, under the failure
  * rules of a full rebuild, so a failure here changes no outcome.
  */
-async function completeToolStepBuild(
+async function completeEntryFromToolStepBuild(
   mastra: Mastra | undefined,
   entry: RunRegistryEntry | undefined,
   options: ResolveRuntimeOptions,
@@ -770,8 +820,11 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   // real model instance (every in-process seeding site stores the live model;
   // placeholders and metadata-only stubs do not).
   const globalEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-  const hasHydratedEntry =
-    isHydratedRegistryEntry(globalEntry) || (await completeToolStepBuild(mastra, globalEntry, options));
+  let hasHydratedEntry = isHydratedRegistryEntry(globalEntry);
+  if (!hasHydratedEntry) {
+    // Writes the model, model list and missing processors into the entry when its tools came from tool steps.
+    hasHydratedEntry = await completeEntryFromToolStepBuild(mastra, globalEntry, options);
+  }
   // Prefer the full toolset over `tools`: after the first step `tools` holds the
   // per-step snapshot the model was shown (possibly narrowed by processors such
   // as ToolSearchProcessor), and seeding from it would drop every tool the
@@ -790,6 +843,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
   let toolsSegment: string | undefined;
   let rebuiltAgent: Agent<any, any, any, any> | undefined;
   let backgroundTasks: ReturnType<typeof resolveBackgroundTasks> | undefined;
+  /** The context a full rebuild's tools were built on, and write to. */
+  let toolsRequestContext: RequestContext | undefined;
 
   // If the registry entry is a real (non-placeholder) in-process entry we
   // trust it wholesale (in-process / same-process resume). Otherwise fall
@@ -817,6 +872,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
           input.state?.scopeGrant,
         ),
         restoreTrace: options.restoreTrace,
+        stepSegment,
+        scopeGrant: input.state?.scopeGrant,
       });
       globalEntry.toolsSegment = stepSegment;
     }
@@ -837,6 +894,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         undefined,
         input.state?.scopeGrant,
       );
+      toolsRequestContext = resolveRequestContext;
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
       // As in preparation: the processor pipeline rebuilt below reuses these resolutions while the
       // restored context is unchanged. Closed in `finally`, before the span ends.
@@ -959,6 +1017,10 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // so sibling steps in this process trust it instead of rebuilding.
       isPlaceholder: false,
       tools,
+      // The tools write to the context they were built on (the delegation bail flag), so later steps read
+      // the flag there. They were not built by a tool step, so a model step never completes from them.
+      toolsRequestContext,
+      toolsBuild: undefined,
       toolsSegment,
       model,
       modelList,
@@ -1067,15 +1129,22 @@ export async function rebuildRunToolsFromMastra(options: {
   rehydrateProcessors?: boolean;
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
   restoreTrace?: RestoreRuntimeTrace;
+  /** The step's own abort signal: the step stops waiting for a build another step started when it fires. */
+  abortSignal?: AbortSignal;
 }): Promise<RebuiltRunTools | undefined> {
   const { mastra, runId, agentId, options: execOptions, logger } = options;
   if (!mastra) return undefined;
 
   // The tool calls of one model step can reach a process new to the run together. They share one build:
   // the first starts it, the others wait for it and run with its tools and its build context.
-  const buildKey = JSON.stringify([toolsBuildOf(options), Boolean(options.rehydrateProcessors)]);
-  const shared = shareColdBuild(runId, mastra, buildKey, () => buildRunTools(mastra, options));
-  const { restore, result, failure } = await shared.build;
+  const shared = shareColdBuild(
+    runId,
+    mastra,
+    toolsBuildKey(options),
+    () => buildRunTools(mastra, options),
+    options.abortSignal,
+  );
+  const { restore, result, failure } = await waitForToolsBuild(shared);
   // The step that started the build owns its span; a step that joined it records nothing there.
   const span = shared.joined ? undefined : restore;
   try {
@@ -1106,6 +1175,24 @@ interface RunToolsBuild {
   restore: RestoreSpan;
   result?: RebuiltRunTools;
   failure?: { error: unknown; agentResolved: boolean };
+}
+
+/**
+ * Waits for a shared tool build. A step aborted while it waits rethrows the abort; if it started the
+ * build, the build's span is ended when the build settles, since no step is left to apply a rule to it.
+ */
+async function waitForToolsBuild(shared: ReturnType<typeof shareColdBuild<RunToolsBuild>>): Promise<RunToolsBuild> {
+  try {
+    return await shared.build;
+  } catch (abortReason) {
+    if (!shared.joined) void shared.settled.then(endAbandonedBuildSpan);
+    throw abortReason;
+  }
+}
+
+function endAbandonedBuildSpan({ restore, failure }: RunToolsBuild): void {
+  if (failure) restore.fail(failure.error);
+  restore.end({ starterStoppedWaiting: true });
 }
 
 /** Builds the run's tools for {@link rebuildRunToolsFromMastra}. Never rejects: a failure is returned. */
@@ -1200,7 +1287,7 @@ async function buildRunTools(
     const patch: Partial<RunRegistryEntry> = {
       tools,
       toolsRequestContext: resolveRequestContext,
-      toolsBuild: toolsBuildOf(options),
+      toolsBuild: recordedToolsBuild(options),
       workspace,
       memory,
       saveQueueManager,
@@ -1227,7 +1314,7 @@ async function buildRunTools(
         // read the flag from this build's context, never another build's.
         existing.tools = tools;
         existing.toolsRequestContext = resolveRequestContext;
-        existing.toolsBuild = toolsBuildOf(options);
+        existing.toolsBuild = recordedToolsBuild(options);
       }
       existing.workspace ??= workspace;
       existing.memory ??= memory;

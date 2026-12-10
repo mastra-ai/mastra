@@ -887,11 +887,13 @@ export interface RunRegistryEntry {
    */
   toolsRequestContext?: RequestContext;
   /**
-   * Set when a tool step's cold rebuild put its tools here: what they were built for. A model step
-   * of the same segment and scope grant, restoring the same context, reuses them and resolves only
-   * what the tool step did not.
+   * Set when a tool rebuild that restored the run's request-context snapshot (the tool step's) put its
+   * tools here: the segment and scope grant they were built for. A model step of the same segment and
+   * grant reuses them and resolves only what that rebuild did not. Cleared when a model step's full
+   * rebuild, a segment rebuild or a warm resume replaces the tools. The model step's per-step snapshot
+   * keeps it: it only narrows those tools, on an entry that is then hydrated.
    */
-  toolsBuild?: { segment?: string; scopes: string[]; fromSnapshot: boolean };
+  toolsBuild?: { segment?: string; scopes: string[] };
   /**
    * The method that started the run (`stream` or `generate`). A warm resume
    * rebuilds its tools for this method, so a streamed run's sub-agents keep

@@ -100,6 +100,7 @@ import {
   isExecutionFenceError,
   runFencedToClaim,
 } from '../../execution-fence';
+import type { ExecutionOwnershipGuard } from '../../execution-ownership-guard';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../../memory-fga';
 import {
   clearResumeInFlight,
@@ -307,6 +308,29 @@ function runStopOf(
 }
 
 type DurableToolDeadlineTimeout = { timeoutType: 'total'; timeoutMs: number };
+
+/**
+ * What stops a tool step waiting for a rebuild another step started: its workflow run or its agent run
+ * stopping, or the loss of its claim. The rebuild itself goes on for the steps still waiting.
+ */
+function rebuildStopSignal(
+  workflowSignal: AbortSignal | undefined,
+  runSignal: AbortSignal | undefined,
+  ownership: ExecutionOwnershipGuard | undefined,
+): AbortSignal | undefined {
+  const signals = [workflowSignal, runSignal].filter((signal): signal is AbortSignal => signal !== undefined);
+  const stopped = signals.length > 0 ? AbortSignal.any(signals) : undefined;
+  return ownership ? ownership.composeSignal(stopped) : stopped;
+}
+
+const STOPPED_WHILE_REBUILDING: unique symbol = Symbol('stoppedWhileRebuilding');
+type StoppedWhileRebuilding = typeof STOPPED_WHILE_REBUILDING;
+
+/** Turns a rebuild that ended because the step was stopped into a marker; rethrows any other failure. */
+function stopUnlessAborted(error: unknown, signal: AbortSignal | undefined): StoppedWhileRebuilding {
+  if (signal?.aborted) return STOPPED_WHILE_REBUILDING;
+  throw error;
+}
 
 /**
  * Flush messages to memory before suspending.
@@ -846,6 +870,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       // resumed the run. Rebuild them for this segment's caller before resolving the approved call,
       // so nothing built for the earlier caller runs (COR-1660). A failed rebuild fails the step.
       const stepSegment = getStepSegment(runId, requestContext);
+      const rebuildAbortSignal = rebuildStopSignal(params.abortSignal, registryEntry?.abortSignal, ownership);
+      /** The result of a step whose run stopped, or whose claim was lost, while it waited for a rebuild. */
+      const stoppedWhileRebuilding = () => ({
+        ...typedInput,
+        result: TOOL_ABORT_NOTICE,
+        aborted: true as const,
+        ...runStopOf(rebuildAbortSignal, registryEntry?.abortSignal),
+      });
       if (
         registryEntry &&
         mastra &&
@@ -853,7 +885,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         registryEntry.toolsSegment !== undefined &&
         registryEntry.toolsSegment !== stepSegment
       ) {
-        await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
+        const segmentTools = await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
           runId,
           agentId: initData.agentId,
           agentVersionId: initData.agentVersionId,
@@ -861,7 +893,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           options: agentOptions,
           requestContext: restoreRequestContext(initData.requestContextEntries, requestContext, undefined, scopeGrant),
           restoreTrace: { caller: 'tool-step', toolCallId, parent: () => processorAgentSpan },
-        });
+          stepSegment,
+          scopeGrant,
+          abortSignal: rebuildAbortSignal,
+        }).catch<StoppedWhileRebuilding>(error => stopUnlessAborted(error, rebuildAbortSignal));
+        if (segmentTools === STOPPED_WHILE_REBUILDING) return stoppedWhileRebuilding();
         registryEntry.toolsSegment = stepSegment;
       }
 
@@ -937,7 +973,9 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                   : 'processors-missing',
             parent: () => processorAgentSpan,
           },
-        });
+          abortSignal: rebuildAbortSignal,
+        }).catch<StoppedWhileRebuilding>(error => stopUnlessAborted(error, rebuildAbortSignal));
+        if (rebuilt === STOPPED_WHILE_REBUILDING) return stoppedWhileRebuilding();
         if (rebuilt) {
           registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
           // These tools were built for this segment's caller, so a later step from another segment

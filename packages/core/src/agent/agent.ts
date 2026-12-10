@@ -16972,6 +16972,7 @@ export class Agent<
       // cannot change the paused step's tool map for the next caller.
       for (const [reg, tools] of rebuiltTools) {
         reg.tools = tools;
+        reg.toolsBuild = undefined;
         // Later steps start from this caller's build alone; processors run again on each step.
         reg.baseTools = requestTools;
         reg.requestTools = requestTools;

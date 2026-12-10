@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
+import { wrapMastra } from '../../../observability';
 import type { Processor } from '../../../processors';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
@@ -21,17 +22,27 @@ import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
 import { DURABLE_CONTEXT_SEGMENT_KEY, getRunRegistryEntry, globalRunRegistry } from '../run-registry';
-import { DurableProcessorRebuildError, rebuildRunToolsFromMastra, resolveRuntimeDependencies } from './resolve-runtime';
+import {
+  DurableProcessorRebuildError,
+  rebuildRunToolsFromMastra,
+  rebuildToolsForSegment,
+  resolveRuntimeDependencies,
+} from './resolve-runtime';
 
 const AGENT_ID = 'shared-build-agent';
 
-/** One process's copy of the agent. Its `tools` callback counts builds and can be held open or made to fail. */
+/**
+ * One process's copy of the agent. Its `tools` callback counts builds and can be held open or made to
+ * fail; its model lookup can be made to fail once. The tool records each call it runs.
+ */
 function createProcess(storage: InMemoryStore, memory: MockMemory) {
   const calls = { tools: 0, workspace: 0, memory: 0, model: 0 };
   const buildContexts: RequestContext[] = [];
-  let release: () => void = () => {};
+  const toolRuns: Array<{ q: string; toolCallId?: string; aborted?: boolean }> = [];
   let held: Promise<void> = Promise.resolve();
-  let failNext = false;
+  let buildEntered: () => void = () => {};
+  let failNextBuild = false;
+  let failNextModel = false;
   const marker: Processor = { id: 'marker', processInput: async ({ messages }) => messages };
   const model = new MockLanguageModelV2();
   const agent = new Agent({
@@ -40,6 +51,10 @@ function createProcess(storage: InMemoryStore, memory: MockMemory) {
     instructions: 'You are a helpful assistant.',
     model: () => {
       calls.model++;
+      if (failNextModel) {
+        failNextModel = false;
+        throw new Error('model store unreachable');
+      }
       return model as LanguageModelV2;
     },
     memory: () => {
@@ -53,9 +68,10 @@ function createProcess(storage: InMemoryStore, memory: MockMemory) {
     tools: async ({ requestContext }) => {
       const build = ++calls.tools;
       buildContexts[build - 1] = requestContext;
+      buildEntered();
       await held;
-      if (failNext) {
-        failNext = false;
+      if (failNextBuild) {
+        failNextBuild = false;
         throw new Error('tool store unreachable');
       }
       return {
@@ -63,7 +79,12 @@ function createProcess(storage: InMemoryStore, memory: MockMemory) {
           id: 'lookup',
           description: `build ${build}`,
           inputSchema: z.object({ q: z.string() }),
-          execute: async ({ q }) => ({ q, build }),
+          execute: async ({ q }, context) => {
+            // Lets a test abort one call's signal while the others run.
+            await new Promise(resolve => setTimeout(resolve, 10));
+            toolRuns.push({ q, toolCallId: context?.agent?.toolCallId, aborted: context?.abortSignal?.aborted });
+            return { q, build };
+          },
         }),
       };
     },
@@ -76,13 +97,22 @@ function createProcess(storage: InMemoryStore, memory: MockMemory) {
     durableAgent,
     calls,
     buildContexts,
-    /** Holds every `tools` call open until the returned function runs. */
+    toolRuns,
+    /**
+     * Holds every `tools` call open until `release` runs. `entered` resolves once a build is inside the
+     * callback, so callers started after it arrive while that build is pending.
+     */
     hold() {
+      let release!: () => void;
       held = new Promise<void>(resolve => (release = resolve));
-      return () => release();
+      const entered = new Promise<void>(resolve => (buildEntered = resolve));
+      return { release, entered };
     },
     failNextBuild() {
-      failNext = true;
+      failNextBuild = true;
+    },
+    failNextModel() {
+      failNextModel = true;
     },
   };
 }
@@ -95,10 +125,13 @@ async function prepareRun() {
     requestContext: new RequestContext(),
     memory: { thread: 'thread-1', resource: 'resource-1' },
   });
-  const worker = createProcess(storage, memory);
-  // Registering the agent resolves some of these once; not part of the run.
-  Object.assign(worker.calls, { tools: 0, workspace: 0, memory: 0, model: 0 });
-  return { runId, workflowInput, worker };
+  const newWorker = () => {
+    const worker = createProcess(storage, memory);
+    // Registering the agent resolves some of these once; not part of the run.
+    Object.assign(worker.calls, { tools: 0, workspace: 0, memory: 0, model: 0 });
+    return worker;
+  };
+  return { runId, workflowInput, worker: newWorker(), newWorker };
 }
 
 type Run = Awaited<ReturnType<typeof prepareRun>>;
@@ -121,26 +154,62 @@ function snapshotOf({ workflowInput }: Run) {
  * A tool step's rebuild, as the tool step calls it. Without `restoresSnapshot` it is called as the
  * mapping step calls it, which passes no snapshot and builds on the step's own context.
  */
-function toolStepRebuild(
-  run: Run,
-  {
-    segment = 'segment-1',
-    scopes,
-    rehydrateProcessors = true,
-    restoresSnapshot = true,
-  }: { segment?: string; scopes?: string[]; rehydrateProcessors?: boolean; restoresSnapshot?: boolean } = {},
-) {
-  const { runId, workflowInput, worker } = run;
+type Worker = ReturnType<typeof createProcess>;
+
+interface ToolStepOptions {
+  segment?: string;
+  scopes?: string[];
+  rehydrateProcessors?: boolean;
+  restoresSnapshot?: boolean;
+  /** The worker the step runs on; the run's first worker by default. */
+  worker?: Worker;
+  /** The instance the step passes, for example a tracing proxy of the worker's. */
+  mastra?: Mastra;
+  abortSignal?: AbortSignal;
+}
+
+function toolStepRebuild(run: Run, options: ToolStepOptions = {}) {
+  const { segment = 'segment-1', scopes, rehydrateProcessors = true, restoresSnapshot = true } = options;
+  const worker = options.worker ?? run.worker;
   return rebuildRunToolsFromMastra({
-    mastra: worker.mastra,
-    runId,
+    mastra: options.mastra ?? worker.mastra,
+    runId: run.runId,
     agentId: AGENT_ID,
-    state: { ...workflowInput.state, ...(scopes ? { scopeGrant: { version: 1, scopes } } : {}) },
-    options: workflowInput.options,
+    state: { ...run.workflowInput.state, ...(scopes ? { scopeGrant: { version: 1, scopes } } : {}) },
+    options: run.workflowInput.options,
     requestContextEntries: restoresSnapshot ? snapshotOf(run) : undefined,
     requestContext: segmentContext(segment),
     rehydrateProcessors,
+    abortSignal: options.abortSignal,
   });
+}
+
+/**
+ * Starts half the steps, waits until their build is inside the agent's `tools` callback, then starts the
+ * rest, so they arrive while that build is pending. Releases the build and returns every step.
+ */
+async function burst<T>(worker: Worker, count: number, step: () => Promise<T>): Promise<T[]> {
+  const { release, entered } = worker.hold();
+  const early = Array.from({ length: Math.ceil(count / 2) }, step);
+  await entered;
+  const late = Array.from({ length: Math.floor(count / 2) }, step);
+  release();
+  return Promise.all([...early, ...late]);
+}
+
+/** Rejects after `ms` with `message`, so a wait that should end fails with a reason instead of a test timeout. */
+function failAfter(ms: number, message: string): Promise<never> {
+  return new Promise((_, reject) => setTimeout(() => reject(new Error(message)), ms));
+}
+
+/** Whether `promise` is still pending after the current macrotask queue drains. */
+async function isPending(promise: Promise<unknown>): Promise<boolean> {
+  const pending = Symbol('pending');
+  const winner = await Promise.race([
+    promise.catch(() => undefined),
+    new Promise(r => setTimeout(() => r(pending), 20)),
+  ]);
+  return winner === pending;
 }
 
 describe('tool steps that reach a process new to the run together', () => {
@@ -148,21 +217,41 @@ describe('tool steps that reach a process new to the run together', () => {
     globalRunRegistry.clear();
   });
 
-  it('share one build: ten steps of one segment resolve tools, memory and workspace once', async () => {
+  it('share one build: ten steps of one segment, half of them arriving while it runs, resolve once', async () => {
     const run = await prepareRun();
-    const release = run.worker.hold();
 
-    const steps = Array.from({ length: 10 }, () => toolStepRebuild(run));
-    release();
-    const rebuilt = await Promise.all(steps);
+    const rebuilt = await burst(run.worker, 10, () => toolStepRebuild(run));
 
     expect(run.worker.calls).toMatchObject({ tools: 1, workspace: 1, memory: 1 });
     for (const step of rebuilt) expect(step!.tools.lookup).toBe(rebuilt[0]!.tools.lookup);
-    // Every step runs the tools with the context they were built with, and the registry says so.
+    // Every step runs the tools with the builder's context, and the registry says so.
     const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
     expect(entry.tools.lookup).toBe(rebuilt[0]!.tools.lookup);
     expect(entry.toolsRequestContext).toBe(run.worker.buildContexts[0]);
     for (const step of rebuilt) expect(step!.requestContext).toBe(run.worker.buildContexts[0]);
+  });
+
+  // Joiners share the builder's tools and build context; what is per call comes from each execution.
+  it('run each call of a shared build with its own call id and abort signal', async () => {
+    const run = await prepareRun();
+    const [first, second] = await burst(run.worker, 2, () => toolStepRebuild(run));
+    expect(second!.tools.lookup).toBe(first!.tools.lookup);
+    const aborts = [new AbortController(), new AbortController()];
+
+    const calls = [first!, second!].map((step, index) =>
+      step.tools.lookup!.execute!({ q: `q${index}` }, {
+        toolCallId: `call-${index}`,
+        messages: [],
+        abortSignal: aborts[index]!.signal,
+      } as any),
+    );
+    aborts[0]!.abort();
+    await Promise.all(calls);
+
+    expect(run.worker.toolRuns.sort((a, b) => a.q.localeCompare(b.q))).toEqual([
+      { q: 'q0', toolCallId: 'call-0', aborted: true },
+      { q: 'q1', toolCallId: 'call-1', aborted: false },
+    ]);
   });
 
   it.each([
@@ -172,7 +261,7 @@ describe('tool steps that reach a process new to the run together', () => {
     { differs: 'no snapshot to restore', other: { restoresSnapshot: false } },
   ])('do not share with a step that has $differs', async ({ other }) => {
     const run = await prepareRun();
-    const release = run.worker.hold();
+    const { release } = run.worker.hold();
 
     const steps = [toolStepRebuild(run), toolStepRebuild(run, other), toolStepRebuild(run)];
     release();
@@ -181,11 +270,42 @@ describe('tool steps that reach a process new to the run together', () => {
     expect(run.worker.calls.tools).toBe(2);
   });
 
+  // Several Mastra instances in one process each hold their own runtime for the run.
+  it('do not share across Mastra instances in one process', async () => {
+    const run = await prepareRun();
+    const other = run.newWorker();
+
+    const steps = [
+      burst(run.worker, 5, () => toolStepRebuild(run)),
+      burst(other, 5, () => toolStepRebuild(run, { worker: other })),
+    ];
+    await Promise.all(steps);
+
+    for (const worker of [run.worker, other]) {
+      expect(worker.calls.tools).toBe(1);
+      const entry = getRunRegistryEntry(run.runId, worker.mastra)!;
+      expect(entry.tools.lookup!.description).toBe('build 1');
+      expect(entry.toolsRequestContext).toBe(worker.buildContexts[0]);
+    }
+  });
+
+  // Steps can receive the instance wrapped in a tracing proxy; it is still one instance.
+  it('share one build between steps passing the instance and its tracing proxy', async () => {
+    const run = await prepareRun();
+    const traced = wrapMastra(run.worker.mastra, { currentSpan: {} as any });
+    expect(traced).not.toBe(run.worker.mastra);
+    let index = 0;
+
+    await burst(run.worker, 6, () => toolStepRebuild(run, index++ % 2 ? { mastra: traced } : {}));
+
+    expect(run.worker.calls.tools).toBe(1);
+  });
+
   // The registry's tools and the context they write to come from one build, whichever build finished first.
   it('keeps the entry on one build when builds of two segments race', async () => {
     const run = await prepareRun();
     globalRunRegistry.set(run.runId, { isPlaceholder: true, tools: {} } as any, run.worker.mastra);
-    const release = run.worker.hold();
+    const { release } = run.worker.hold();
 
     const steps = [toolStepRebuild(run, { segment: 'segment-1' }), toolStepRebuild(run, { segment: 'segment-2' })];
     release();
@@ -215,17 +335,19 @@ describe('tool steps that reach a process new to the run together', () => {
     async ({ rehydrateProcessors }) => {
       const run = await prepareRun();
       run.worker.failNextBuild();
-      const release = run.worker.hold();
 
-      const steps = Array.from({ length: 5 }, () => toolStepRebuild(run, { rehydrateProcessors }));
-      release();
-      const outcomes = await Promise.allSettled(steps);
+      const outcomes = await burst(run.worker, 6, () =>
+        toolStepRebuild(run, { rehydrateProcessors }).then(
+          value => ({ status: 'fulfilled' as const, value }),
+          reason => ({ status: 'rejected' as const, reason }),
+        ),
+      );
 
       expect(run.worker.calls.tools).toBe(1);
       for (const outcome of outcomes) {
         if (rehydrateProcessors) {
           expect(outcome.status).toBe('rejected');
-          expect((outcome as PromiseRejectedResult).reason).toBeInstanceOf(DurableProcessorRebuildError);
+          expect((outcome as { reason: unknown }).reason).toBeInstanceOf(DurableProcessorRebuildError);
         } else {
           expect(outcome).toEqual({ status: 'fulfilled', value: undefined });
         }
@@ -236,6 +358,78 @@ describe('tool steps that reach a process new to the run together', () => {
       expect(retry?.tools.lookup).toBeDefined();
     },
   );
+
+  // A build can hang (a resolver with no timeout). A waiting step whose run stops or whose claim is lost
+  // must not hang with it, and must not take the build away from the steps still waiting.
+  it('let a waiting step stop when its own signal aborts, while the others keep waiting', async () => {
+    const run = await prepareRun();
+    const { release, entered } = run.worker.hold();
+    const builder = toolStepRebuild(run);
+    await entered;
+    const aborts = [new AbortController(), new AbortController(), new AbortController()];
+    const waiters = aborts.map(abort => toolStepRebuild(run, { abortSignal: abort.signal }));
+
+    const reason = new Error('run stopped');
+    aborts[0]!.abort(reason);
+
+    await expect(Promise.race([waiters[0], failAfter(1000, 'the aborted step kept waiting')])).rejects.toBe(reason);
+    expect(await isPending(builder)).toBe(true);
+    expect(await isPending(waiters[1]!)).toBe(true);
+    release();
+    const [built, joined] = await Promise.all([builder, waiters[1], waiters[2]]);
+    expect(joined!.tools.lookup).toBe(built!.tools.lookup);
+    expect(run.worker.calls.tools).toBe(1);
+  });
+
+  // Once no step waits for a hung build, the steps after it start their own instead of joining it.
+  it('drop a build nobody waits for, so the next step builds again', async () => {
+    const run = await prepareRun();
+    const { release, entered } = run.worker.hold();
+    const abort = new AbortController();
+    const builder = toolStepRebuild(run, { abortSignal: abort.signal });
+    await entered;
+
+    abort.abort(new Error('run stopped'));
+    await expect(builder).rejects.toThrow('run stopped');
+    const next = toolStepRebuild(run);
+    release();
+
+    await expect(
+      Promise.race([next, failAfter(1000, 'the next step joined the abandoned build')]),
+    ).resolves.toBeDefined();
+    expect(run.worker.calls.tools).toBe(2);
+  });
+});
+
+describe('tool steps of a later segment on a process that already holds the run', () => {
+  afterEach(() => {
+    globalRunRegistry.clear();
+  });
+
+  function segmentRebuild(run: Run, segment: string) {
+    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
+    return rebuildToolsForSegment(run.worker.mastra, entry, {
+      runId: run.runId,
+      agentId: AGENT_ID,
+      state: run.workflowInput.state,
+      options: run.workflowInput.options,
+      requestContext: new RequestContext(Object.entries(snapshotOf(run))),
+      stepSegment: segment,
+    });
+  }
+
+  // For example the tool calls of a step resumed after an approval.
+  it('share one rebuild for the segment', async () => {
+    const run = await prepareRun();
+    await toolStepRebuild(run, { segment: 'segment-1' });
+
+    const rebuilt = await burst(run.worker, 5, () => segmentRebuild(run, 'segment-2'));
+
+    expect(run.worker.calls.tools).toBe(2);
+    for (const tools of rebuilt) expect(tools.lookup).toBe(rebuilt[0]!.lookup);
+    // The segment's tools replaced the tool step's, so no model step completes from them.
+    expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild).toBeUndefined();
+  });
 });
 
 describe('a model step after tool steps rebuilt the run on this process', () => {
@@ -287,6 +481,44 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
     expect(processorIds(runtime.inputProcessors)).toContain('processor:marker');
   });
 
+  // A transient model failure sends the model step to the full rebuild, which replaces the tools. Their
+  // closures write the delegation bail flag to the context they were built on; the next tool step reads
+  // the flag from `toolsRequestContext`, so it must be that context, not the tool step's.
+  it('records the context of the tools a full rebuild replaced them with, after completing failed', async () => {
+    const run = await prepareRun();
+    globalRunRegistry.set(run.runId, { isPlaceholder: true, tools: {} } as any, run.worker.mastra);
+    await toolStepRebuild(run);
+    run.worker.failNextModel();
+
+    const runtime = await modelStep(run);
+
+    expect(run.worker.calls.tools).toBe(2);
+    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
+    expect(runtime.tools.lookup!.description).toBe('build 2');
+    expect(entry.tools.lookup).toBe(runtime.tools.lookup);
+    expect(entry.toolsRequestContext).toBe(run.worker.buildContexts[1]);
+    expect(entry.toolsBuild).toBeUndefined();
+  });
+
+  // Only tools a tool step built are completed from. A later segment's rebuild replaced them here.
+  it('rebuilds in full when the tools of the tool step were since replaced', async () => {
+    const run = await prepareRun();
+    await toolStepRebuild(run, { segment: 'segment-1' });
+    const entry = getRunRegistryEntry(run.runId, run.worker.mastra)!;
+    await rebuildToolsForSegment(run.worker.mastra, entry, {
+      runId: run.runId,
+      agentId: AGENT_ID,
+      state: run.workflowInput.state,
+      options: run.workflowInput.options,
+      requestContext: new RequestContext(Object.entries(snapshotOf(run))),
+      stepSegment: 'segment-1',
+    });
+
+    await modelStep(run);
+
+    expect(run.worker.calls.tools).toBe(3);
+  });
+
   // The model step's own grant is the one the run's tool results left, which can be narrower.
   it.each([
     { builtFor: 'another segment', toolStep: { segment: 'segment-0' } },
@@ -295,6 +527,10 @@ describe('a model step after tool steps rebuilt the run on this process', () => 
   ])('rebuilds in full when the tools were built for $builtFor', async ({ toolStep }) => {
     const run = await prepareRun();
     await toolStepRebuild(run, toolStep);
+    // A build on the step's own context records nothing to complete from.
+    if ('restoresSnapshot' in toolStep) {
+      expect(getRunRegistryEntry(run.runId, run.worker.mastra)!.toolsBuild).toBeUndefined();
+    }
 
     await modelStep(run);
 

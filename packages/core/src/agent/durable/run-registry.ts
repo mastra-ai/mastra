@@ -296,7 +296,10 @@ export function clearResumeInFlight(runId: string, toolCallId: string): void {
 
 interface PendingColdBuild {
   promise: Promise<unknown>;
+  /** Callers that joined the caller that started the build. */
   joiners: number;
+  /** Callers still waiting for the build, the starter included. */
+  waiting: number;
 }
 
 /** Cold rebuilds in flight, per unwrapped instance, by run id and build key. */
@@ -308,33 +311,67 @@ const pendingColdBuilds = new WeakMap<Mastra, Map<string, PendingColdBuild>>();
  * build settles, before any caller resumes, so a later caller reads the registry entry the build wrote,
  * and a failed build is never handed to a caller that did not wait for it.
  *
+ * A caller whose `signal` aborts stops waiting and gets the abort reason; the build and the other callers
+ * go on. When every caller has stopped waiting, the slot is dropped too, so a build that never settles
+ * is not joined by the steps that come after it.
+ *
  * @param key - Everything the build depends on that can differ between steps of the run
  * @param start - Must not reject: callers apply their own rules to a failure, so it resolves to one
- * @returns The build, whether this caller joined one already running, and how many callers joined it
+ * @param signal - The caller's own abort signal
+ * @returns The build as this caller waits for it, the build itself (`settled`, which ignores the caller's
+ * signal), whether this caller joined one already running, and how many callers joined it
  */
 export function shareColdBuild<T>(
   runId: string,
   mastra: Mastra,
   key: string,
   start: () => Promise<T>,
-): { build: Promise<T>; joined: boolean; joiners: () => number } {
+  signal?: AbortSignal,
+): { build: Promise<T>; settled: Promise<T>; joined: boolean; joiners: () => number } {
   const instance = unwrapMastraTracingProxy(mastra);
   let builds = pendingColdBuilds.get(instance);
   if (!builds) pendingColdBuilds.set(instance, (builds = new Map()));
   const slotKey = `${runId}\u0000${key}`;
+  const dropSlot = (slot: PendingColdBuild) => {
+    if (builds.get(slotKey) === slot) builds.delete(slotKey);
+  };
+  const stopWaiting = (slot: PendingColdBuild) => {
+    slot.waiting--;
+    if (slot.waiting === 0) dropSlot(slot);
+  };
 
   const pending = builds.get(slotKey);
   if (pending) {
     pending.joiners++;
-    return { build: pending.promise as Promise<T>, joined: true, joiners: () => pending.joiners };
+    pending.waiting++;
+    const settled = pending.promise as Promise<T>;
+    const build = untilAborted(settled, signal, () => stopWaiting(pending));
+    return { build, settled, joined: true, joiners: () => pending.joiners };
   }
 
-  const slot: PendingColdBuild = { promise: Promise.resolve(), joiners: 0 };
-  slot.promise = start().finally(() => {
-    if (builds.get(slotKey) === slot) builds.delete(slotKey);
-  });
+  const slot: PendingColdBuild = { promise: Promise.resolve(), joiners: 0, waiting: 1 };
+  slot.promise = start().finally(() => dropSlot(slot));
   builds.set(slotKey, slot);
-  return { build: slot.promise as Promise<T>, joined: false, joiners: () => slot.joiners };
+  const settled = slot.promise as Promise<T>;
+  const build = untilAborted(settled, signal, () => stopWaiting(slot));
+  return { build, settled, joined: false, joiners: () => slot.joiners };
+}
+
+/** `promise`, or a rejection with the signal's reason as soon as `signal` aborts, after `onAbort` ran. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAbort: () => void): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    onAbort();
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      onAbort();
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
 }
 
 /**
