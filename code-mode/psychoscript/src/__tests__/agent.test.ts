@@ -3,6 +3,7 @@
  * program calls the agent's real tools, and the stream, the next prompt and memory carry the result.
  */
 import { toAISdkStream } from '@mastra/ai-sdk';
+import { toAISdkMessages } from '@mastra/ai-sdk/ui';
 import { Agent } from '@mastra/core/agent';
 import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
@@ -394,14 +395,81 @@ describe.each([
       expect(parts.filter(part => String(part.type).startsWith('data-code-mode-'))).toEqual([]);
     });
   });
+
+  it('stores the calls made so far with a pending approval, for a client that reloads the thread', async () => {
+    const storage = new InMemoryStore();
+    const id = `approval-${engine.replace(/\s/g, '-')}`;
+    const refund = createTool({
+      id: 'refund',
+      description: 'Refund an order',
+      inputSchema: z.object({ id: z.string(), amount: z.number() }),
+      requireApproval: true,
+      execute: async ({ id, amount }) => ({ id, refunded: amount }),
+    });
+    const agent = wrap(
+      new Agent({
+        id,
+        name: id,
+        instructions: 'Answer questions about orders.',
+        model: programModel(
+          `const order = await tools.getOrder({ id: 'a' }); return tools.refund({ id: order.id, amount: order.total })`,
+        ).model,
+        memory: new MockMemory({ storage }),
+        tools: { getOrder: orderTool().tool, refund },
+        inputProcessors: [new PsychoscriptCodeModeProcessor()],
+      }),
+    );
+    instances.push(new Mastra({ agents: { [id]: agent as never }, storage, logger: false }));
+
+    const chunks = await readUntil(
+      await agent.stream('Refund order a.', { memory: { thread: 't', resource: 'u' } }),
+      'tool-call-approval',
+    );
+    const callsSoFar = [
+      expect.objectContaining({ tool: 'getOrder', status: 'success', output: { id: 'a', total: 100 } }),
+      expect.objectContaining({ tool: 'refund', status: 'suspended' }),
+    ];
+    // Live, the approval request carries them.
+    expect(chunks.at(-1)?.payload).toMatchObject({
+      toolCallId: 'call-exec',
+      toolName: 'refund',
+      suspendPayload: { type: 'code-mode-suspended', toolCalls: callsSoFar },
+    });
+
+    const store = (await storage.getStore('memory'))!;
+    await vi.waitFor(async () => {
+      const { messages } = await store.listMessages({ threadId: 't', perPage: false });
+      const pending = messages
+        .map(message => (message.content.metadata as any)?.pendingToolApprovals?.['call-exec'])
+        .find(Boolean);
+      expect(pending).toMatchObject({ toolName: 'refund', args: { id: 'a', amount: 100 } });
+      expect(pending.suspendPayload.toolCalls).toEqual(callsSoFar);
+
+      // An AI SDK UI client that reloads the thread reads them from the message metadata. v5 also
+      // gets an approval data part; v6 shows the approval as the tool part's own state.
+      for (const version of ['v5', 'v6'] as const) {
+        const reloaded = toAISdkMessages(messages, { version } as never) as any[];
+        const record = reloaded.map(message => message.metadata?.pendingToolApprovals?.['call-exec']).find(Boolean);
+        expect(record.suspendPayload.toolCalls).toEqual(callsSoFar);
+      }
+      const approvalPart = toAISdkMessages(messages)
+        .flatMap(message => message.parts as any[])
+        .find(part => part.type === 'data-tool-call-approval');
+      expect(approvalPart.data.suspendPayload.toolCalls).toEqual(callsSoFar);
+    });
+  });
 });
 
 /** Reads until the run finishes; a durable stream may stay open after it. */
-async function readUntilFinish(stream: { fullStream: AsyncIterable<any> }) {
+function readUntilFinish(stream: { fullStream: AsyncIterable<any> }) {
+  return readUntil(stream, 'finish');
+}
+
+async function readUntil(stream: { fullStream: AsyncIterable<any> }, type: string) {
   const chunks: any[] = [];
   for await (const chunk of stream.fullStream) {
     chunks.push(chunk);
-    if (chunk.type === 'finish') break;
+    if (chunk.type === type) break;
   }
   return chunks;
 }

@@ -290,22 +290,6 @@ describe('concurrency and limits', () => {
     expect(result.toolCalls?.[0]?.output).toBe(ended.output);
   });
 
-  it('counts the calls left out of toolCalls by maxToolCallsBytes', async () => {
-    const code = `
-      for (const sku of ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']) await tools.getStock({ sku });
-      return 'done'
-    `;
-    const all = await run(code);
-    expect(all.result.toolCalls).toHaveLength(8);
-    expect(all.result).not.toHaveProperty('toolCallsOmitted');
-
-    const capped = await run(code, { limits: { maxToolCallsBytes: 400 } });
-    const kept = capped.result.toolCalls ?? [];
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept.length + capped.result.toolCallsOmitted!).toBe(8);
-    expect(JSON.stringify(kept).length).toBeLessThanOrEqual(400);
-  });
-
   it('keeps a truncated value within maxEventValueBytes as JSON, escapes included', async () => {
     const quotes = createTool({
       id: 'quotes',
@@ -368,27 +352,6 @@ describe('concurrency and limits', () => {
       expect(result.toolCalls?.[0]).toMatchObject({ tool: 'failing', status: 'error' });
       expect(result.toolCalls?.[0]).not.toHaveProperty('error');
     }
-  });
-
-  it('keeps toolCalls within maxToolCallsBytes when calls fail with long errors', async () => {
-    const loud = createTool({
-      id: 'loud',
-      description: 'Fails with a long message',
-      inputSchema: z.object({ n: z.number() }),
-      execute: async () => {
-        throw new Error('x'.repeat(5000));
-      },
-    });
-    const { result } = await run(
-      `for (let n = 0; n < 5; n++) { try { await tools.loud({ n }) } catch {} } return 'done'`,
-      { limits: { maxToolCallsBytes: 300 } },
-      { loud } as never,
-    );
-    const kept = result.toolCalls ?? [];
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept.length + (result.toolCallsOmitted ?? 0)).toBe(5);
-    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(300);
-    expect(kept[0]).toMatchObject({ tool: 'loud', status: 'error', error: { message: TRUNCATION_MARKER } });
   });
 
   it('rejects invalid limits before anything runs', () => {

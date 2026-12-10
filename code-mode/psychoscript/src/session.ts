@@ -14,15 +14,7 @@ import type { ApprovalTool } from './approval';
 import { narrowCatalog } from './catalog';
 import type { CatalogEntry } from './catalog';
 import { describeTool } from './describe';
-import {
-  capJsonString,
-  capValue,
-  createSemaphore,
-  jsonBytes,
-  safeStringify,
-  TRUNCATION_MARKER,
-  utf8Length,
-} from './limits';
+import { capJsonString, capValue, createSemaphore, jsonBytes, safeStringify, utf8Length } from './limits';
 import type { CallData, CallFailure, CallResult, RunnerHost } from './runner';
 import type { Settings } from './settings';
 import { PsychoscriptLimitError } from './types';
@@ -150,11 +142,6 @@ interface InFlight {
 
 function isSessionState(value: unknown): value is SessionState {
   return typeof value === 'object' && value !== null && (value as { v?: unknown }).v === 1;
-}
-
-/** An error with its message cut to the marker, for a row too large to keep in full. */
-function bareError(error: CodeModeCallError): CodeModeCallError {
-  return { ...(error.name ? { name: error.name } : {}), message: TRUNCATION_MARKER };
 }
 
 function errorOf(error: unknown): CodeModeCallError {
@@ -634,29 +621,6 @@ export class Session implements RunnerHost {
     }
   }
 
-  /**
-   * Keeps the rows stored in the run metadata within `maxToolCallsBytes`, as the final `toolCalls`
-   * would be. Rows past the budget, running ones included, lose their input and output, then their
-   * error message. Rows themselves stay: a running call's row is where its result lands. A resumed
-   * call restarts from the input psychoscript saved, not from its row.
-   */
-  #capStoredRows() {
-    const limits = this.#settings.limits;
-    let bytes = 2;
-    for (const row of this.#state.rows) {
-      const size = jsonBytes(row) + 1;
-      if (bytes + size <= limits.maxToolCallsBytes) {
-        bytes += size;
-        continue;
-      }
-      delete row.input;
-      delete row.output;
-      delete row.modelOutput;
-      if (row.error && bytes + jsonBytes(row) + 1 > limits.maxToolCallsBytes) row.error = bareError(row.error);
-      bytes += jsonBytes(row) + 1;
-    }
-  }
-
   // `RunnerHost`: what the program's globals reach, from this thread or over a worker's messages.
 
   attach(metadata: Json) {
@@ -721,7 +685,6 @@ export class Session implements RunnerHost {
   /** The session as JSON for the run metadata, so the next snapshot carries it; `undefined` before the run starts. */
   metadata(pending?: PendingSuspension): Json | undefined {
     if (!this.#attached) return undefined;
-    this.#capStoredRows();
     const state = this.#state;
     return JSON.parse(JSON.stringify(pending ? { ...state, pending } : state));
   }
@@ -822,35 +785,17 @@ export class Session implements RunnerHost {
   }
 
   /**
-   * `toolCalls` within `maxToolCallsBytes`, in start order, and how many calls were left out. A
-   * row that doesn't fit loses its input and output, then its error message, before it is left
-   * out. `modelFacing` rows can reach the model (the suspend payload): a tool's `toModelOutput`
-   * applies to them, as it does to the program.
+   * `toolCalls`, in start order. `modelFacing` rows can reach the model (the suspend payload): a
+   * tool's `toModelOutput` applies to them, as it does to the program.
    */
-  toolCalls({ modelFacing = false }: { modelFacing?: boolean } = {}): {
-    toolCalls: CodeModeToolCall[];
-    omitted: number;
-  } {
-    const kept: CodeModeToolCall[] = [];
-    let bytes = 2;
-    let omitted = 0;
+  toolCalls({ modelFacing = false }: { modelFacing?: boolean } = {}): CodeModeToolCall[] {
+    const calls: CodeModeToolCall[] = [];
     for (const row of this.#state.rows) {
       if (row.status === 'running') continue;
       const { startedAt: _startedAt, status, modelOutput, output, ...rest } = row;
       const shown = modelFacing && modelOutput !== undefined ? (modelOutput ?? undefined) : output;
-      const full: CodeModeToolCall = { ...rest, status, ...(shown !== undefined ? { output: shown } : {}) };
-      const { input: _input, output: _output, ...bare } = full;
-      const minimal = bare.error ? { ...bare, error: bareError(bare.error) } : bare;
-      const candidate = [full, bare, minimal].find(
-        item => bytes + jsonBytes(item) + 1 <= this.#settings.limits.maxToolCallsBytes,
-      );
-      if (!candidate) {
-        omitted += 1;
-        continue;
-      }
-      bytes += jsonBytes(candidate) + 1;
-      kept.push(candidate);
+      calls.push({ ...rest, status, ...(shown !== undefined ? { output: shown } : {}) });
     }
-    return { toolCalls: kept, omitted };
+    return calls;
   }
 }

@@ -48,8 +48,6 @@ export interface PsychoscriptLimits {
   maxOutputBytes?: number;
   /** Largest `input` or `output` in a progress event or a `toolCalls` item, in JSON bytes. @default 4096 */
   maxEventValueBytes?: number;
-  /** Total JSON bytes of `toolCalls` in the final result, which memory stores. @default 64000 */
-  maxToolCallsBytes?: number;
   /**
    * psychoscript's deepest nesting for a value that crosses between the program and its tools:
    * tool inputs and outputs, and the program's return value. From 1 to 256.
@@ -186,8 +184,6 @@ export interface PsychoscriptCodeModeResult {
   logs?: string[];
   error?: { message: string; name?: string; line?: number };
   toolCalls?: CodeModeToolCall[];
-  /** Nested calls left out of `toolCalls` by `limits.maxToolCallsBytes`. Absent when none were left out. */
-  toolCallsOmitted?: number;
 }
 
 /**
@@ -208,7 +204,6 @@ export interface CodeModeSuspendPayload {
    */
   resumeSchema?: Record<string, unknown>;
   toolCalls?: CodeModeToolCall[];
-  toolCallsOmitted?: number;
 }
 
 /** A limit that fails the whole program, even when the program catches the failing call. */

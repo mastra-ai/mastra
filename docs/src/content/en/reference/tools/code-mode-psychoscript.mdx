@@ -171,17 +171,9 @@ Counts, durations and sizes must be integers: counts and durations at least 1, b
     name: 'maxEventValueBytes',
     type: 'number',
     description:
-      "Largest `input` or `output` in a progress event or a `toolCalls` item, in JSON bytes. A larger value becomes a string ending in `TRUNCATION_MARKER`. Below 2 bytes not even an empty JSON string fits, so the value is left out: `input`, `output`, and a call's `error` are omitted.",
+      "Largest `input`, `output` or error message in a progress event or a `toolCalls` item, in JSON bytes. A larger value becomes a string ending in `TRUNCATION_MARKER`. Below 2 bytes not even an empty JSON string fits, so the value is left out: `input`, `output`, and a call's `error` are omitted. `toolCalls` keeps every call, so its total size grows with the number of calls, up to `maxCalls`.",
     isOptional: true,
     defaultValue: '4096',
-  },
-  {
-    name: 'maxToolCallsBytes',
-    type: 'number',
-    description:
-      'Total JSON bytes of `toolCalls` in the final result, which memory stores. Rows over the budget lose their input and output first, then are left out and counted in `toolCallsOmitted`.',
-    isOptional: true,
-    defaultValue: '64000',
   },
   {
     name: 'maxValueDepth',
@@ -242,7 +234,7 @@ Counts, durations and sizes must be integers: counts and durations at least 1, b
     name: 'maxBytes',
     type: 'number',
     description:
-      'Largest psychoscript snapshot, in bytes. A larger periodic checkpoint is skipped, and a larger suspension fails the program. The cache stores it base64-encoded, about 4/3 of this size.',
+      'Largest psychoscript snapshot, in bytes, including the nested calls made so far. A larger periodic checkpoint is skipped, and a larger suspension fails the program. The cache stores it base64-encoded, about 4/3 of this size.',
     isOptional: true,
     defaultValue: '16000000',
   },
@@ -288,7 +280,7 @@ A nested call's `toolCallId` is its `key` in `toolCalls`.
 
 ## Result
 
-`PsychoscriptCodeModeResult` is what memory stores and clients receive in `tool-result`. The model receives it without `toolCalls` and `toolCallsOmitted`.
+`PsychoscriptCodeModeResult` is what memory stores and clients receive in `tool-result`. The model receives it without `toolCalls`.
 
 ```typescript
 interface PsychoscriptCodeModeResult {
@@ -297,7 +289,6 @@ interface PsychoscriptCodeModeResult {
   logs?: string[]
   error?: { message: string; name?: string; line?: number }
   toolCalls?: CodeModeToolCall[]
-  toolCallsOmitted?: number
 }
 
 interface CodeModeToolCall {
@@ -316,7 +307,6 @@ interface CodeModeToolCall {
 - `result` and `logs` share `limits.maxOutputBytes`.
 - `logs` are what the program wrote with `console`, also across a pause for approval or a restart. They come with a program that returns, throws or times out. An aborted program returns no logs, and neither does one stopped by `maxCalls`, `maxResultBytes` or the end of its worker.
 - `toolCalls` lists nested calls in start order with the tool's raw output. A call still running when the program ended has `status: 'error'` and an `error.name` of `TimeoutError`, `AbortError`, or `Interrupted`.
-- `toolCallsOmitted` is absent when no row was left out.
 
 ## Progress events
 
@@ -359,7 +349,9 @@ Before the tool pauses for a nested approval or suspend, it writes a `suspended`
 
 ## Suspend payload
 
-When a nested tool calls `suspend()`, `execute` suspends with a `CodeModeSuspendPayload`, which arrives as `suspendPayload` of the `tool-call-suspended` chunk. For a nested approval, core replaces the payload with its own approval record.
+When a nested tool calls `suspend()`, `execute` suspends with a `CodeModeSuspendPayload`, which arrives as `suspendPayload` of the `tool-call-suspended` chunk. For a nested approval, the `tool-call-approval` chunk carries the same payload as `suspendPayload`.
+
+The stored message keeps the payload while the program is paused, under `metadata.suspendedTools` or `metadata.pendingToolApprovals`, keyed by the `execute` call's `toolCallId`. A client that reloads the thread reads the calls made so far from its `toolCalls`.
 
 ```typescript
 interface CodeModeSuspendPayload {
@@ -369,7 +361,6 @@ interface CodeModeSuspendPayload {
   suspendPayload?: unknown
   resumeSchema?: Record<string, unknown>
   toolCalls?: CodeModeToolCall[]
-  toolCallsOmitted?: number
 }
 ```
 
@@ -398,7 +389,7 @@ Resume with `agent.resumeStream(resumeData, { runId, toolCallId })` under the `e
 | `PsychoscriptCodeModeProcessor` | The input processor. |
 | `createPsychoscriptTool()` | Builds the `execute` tool over a fixed set of tools. |
 | `createInstructions(toolId)` | Returns the system prompt paragraph the processor adds. |
-| `toModelOutput()` | Removes `toolCalls` and `toolCallsOmitted` from a result. The tool uses it for what the model sees. |
+| `toModelOutput()` | Removes `toolCalls` from a result. The tool uses it for what the model sees. |
 | `DEFAULT_TOOL_ID` | `'execute'` |
 | `TRUNCATION_MARKER` | The text that ends a truncated value in progress events, `toolCalls` and the suspend payload. |
 | `CheckpointError`, `PsychoscriptLimitError` | See [Errors](#errors). |

@@ -130,7 +130,7 @@ describe('CodeModeBadge', () => {
     expect(screen.queryByTestId('code-mode-calls')).toBeNull();
   });
 
-  it('draws a call without a duration and says how many calls the result left out', () => {
+  it('draws a call without a duration', () => {
     renderWithProvider(
       <CodeModeBadge
         toolName="execute"
@@ -139,7 +139,6 @@ describe('CodeModeBadge', () => {
           success: true,
           result: 1,
           toolCalls: [{ key: 'k1', tool: 'linear.get_issue', status: 'success', input: { id: 'COR-1' } }],
-          toolCallsOmitted: 2,
         }}
         toolCallId="call-5"
         toolApprovalMetadata={undefined}
@@ -152,8 +151,7 @@ describe('CodeModeBadge', () => {
     const row = screen.getByTestId('code-mode-call');
     expect(row.textContent).toContain('linear.get_issue');
     expect(row.textContent).not.toMatch(/\d+(ms|s)\b/);
-    expect(screen.getByTestId('code-mode-calls-omitted').textContent).toBe('2 more calls not recorded');
-    expect(screen.getByText('3 calls')).toBeTruthy();
+    expect(screen.getByText('1 call')).toBeTruthy();
   });
 
   it('asks for approval when a nested call suspends the running program for it', () => {

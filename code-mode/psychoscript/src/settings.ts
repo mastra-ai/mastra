@@ -17,7 +17,6 @@ export function resolveSettings(options: PsychoscriptCodeModeOptions) {
   assertLimit(limits.maxResultBytes, 'limits.maxResultBytes', 0);
   assertLimit(limits.maxOutputBytes, 'limits.maxOutputBytes', 0);
   assertLimit(limits.maxEventValueBytes, 'limits.maxEventValueBytes', 0);
-  assertLimit(limits.maxToolCallsBytes, 'limits.maxToolCallsBytes', 0);
   assertLimit(limits.maxValueDepth, 'limits.maxValueDepth', 1);
   if (limits.maxValueDepth !== undefined && limits.maxValueDepth > MAX_VALUE_DEPTH) {
     throw new RangeError(
@@ -49,7 +48,6 @@ export function resolveSettings(options: PsychoscriptCodeModeOptions) {
       maxResultBytes: limits.maxResultBytes,
       maxOutputBytes: limits.maxOutputBytes ?? 64_000,
       maxEventValueBytes: limits.maxEventValueBytes ?? 4096,
-      maxToolCallsBytes: limits.maxToolCallsBytes ?? 64_000,
       // psychoscript's own default (32) applies when unset.
       maxValueDepth: limits.maxValueDepth,
     },

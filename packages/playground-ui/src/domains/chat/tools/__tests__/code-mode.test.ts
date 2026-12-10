@@ -247,22 +247,15 @@ describe('codeModeCallRows', () => {
     });
   });
 
-  it('keeps a call without a duration and reports the calls the size cap left out', () => {
+  it('keeps a call without a duration', () => {
     const result: CodeModeResult = {
       success: true,
       toolCalls: [{ key: '1', tool: 'linear.get_issue', status: 'suspended' }],
-      toolCallsOmitted: 3,
     };
 
     const rows = codeModeCallRows({ result });
 
     expect(rows.calls).toMatchObject([{ key: '1', status: 'suspended', durationMs: undefined }]);
-    expect(rows.omitted).toBe(3);
-  });
-
-  it('reports no left-out calls for a zero or invalid count', () => {
-    expect(codeModeCallRows({ result: { success: true, toolCalls: [], toolCallsOmitted: 0 } }).omitted).toBeUndefined();
-    expect(codeModeCallRows({ result: { success: true, toolCalls: [] } }).omitted).toBeUndefined();
   });
 
   it('skips toolCalls entries that do not match the contract', () => {
@@ -315,13 +308,12 @@ describe('getCodeModeSuspension', () => {
 
 describe('codeModeCallRows while the program is suspended', () => {
   it('draws the calls before it and the call that suspended, after a reload with no progress', () => {
-    const rows = codeModeCallRows({ suspendPayload: suspension({ toolCallsOmitted: 2 }) });
+    const rows = codeModeCallRows({ suspendPayload: suspension() });
 
     expect(rows.calls).toMatchObject([
       { key: 'k1', tool: 'linear.get_issue', status: 'success', durationMs: 4 },
       { key: 'k2', tool: 'linear.save_issue', status: 'suspended' },
     ]);
-    expect(rows.omitted).toBe(2);
   });
 
   it('keeps the suspended call input from the progress events', () => {

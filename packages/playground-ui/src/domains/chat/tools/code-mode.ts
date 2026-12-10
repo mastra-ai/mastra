@@ -23,8 +23,6 @@ export interface CodeModeResult {
   error?: { message: string; name?: string; line?: number };
   /** Only Code Mode implementations that report their nested calls set it; core's does not. */
   toolCalls?: CodeModeToolCall[];
-  /** Nested calls left out of `toolCalls` by its size cap. */
-  toolCallsOmitted?: number;
 }
 
 export interface CodeModeCallStartEvent {
@@ -189,7 +187,6 @@ export interface CodeModeSuspension {
   suspendPayload?: unknown;
   /** Nested calls made before it, as in the final result. */
   toolCalls?: CodeModeToolCall[];
-  toolCallsOmitted?: number;
   /** The nested tool's resume schema (a JSON Schema object); it wins over the suspension record's. */
   resumeSchema?: unknown;
 }
@@ -206,12 +203,16 @@ export function getCodeModeSuspension(payload: unknown): CodeModeSuspension | un
 export interface CodeModePendingApproval {
   tool: string;
   args?: unknown;
+  /** The program's suspend payload, which a stored approval record keeps. */
+  suspendPayload?: unknown;
 }
 
 /** Core's approval record for a call, as the card receives it. */
 export interface CodeModeApprovalRecord {
   toolName: string;
   args?: unknown;
+  /** What the tool passed to `suspend()` with its approval request. Only on a stored record, not a live one. */
+  suspendPayload?: unknown;
   /** Set by core when the approval names a call other than the suspended tool call (here, a nested one). */
   parentToolName?: unknown;
 }
@@ -231,19 +232,13 @@ export function nestedApproval(
     typeof approval.parentToolName === 'string'
       ? true
       : approval.toolName !== call.toolName || codeModeProgram(approval.args) !== call.code;
-  return nested ? { tool: approval.toolName, args: approval.args } : undefined;
+  return nested ? { tool: approval.toolName, args: approval.args, suspendPayload: approval.suspendPayload } : undefined;
 }
 
 export interface CodeModeCallRows {
   calls: CodeModeCallRow[];
   logs: string[];
-  /** Calls the program ran but left out of `toolCalls`. */
-  omitted?: number;
 }
-
-/** Only a positive whole count of left-out calls is shown. */
-const omittedCount = (value: unknown) =>
-  typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
 
 function isToolCall(value: unknown): value is CodeModeToolCall {
   return (
@@ -298,7 +293,7 @@ function suspendedRows(
   const row: CodeModeCallRow = { ...current, key, tool, status };
   if (index === undefined) calls.push(row);
   else calls[index] = row;
-  return { calls, logs: [], omitted: omittedCount(suspension.toolCallsOmitted) };
+  return { calls, logs: [] };
 }
 
 /** Marks the call waiting for approval as suspended, or adds a row for it when no row shows it (e.g. after a reload). */
@@ -341,14 +336,10 @@ export function codeModeCallRows({
   pendingApproval,
 }: CodeModeCallRowsInput): CodeModeCallRows {
   if (result) {
-    return {
-      calls: toolCallRows(result.toolCalls),
-      logs: Array.isArray(result.logs) ? result.logs : [],
-      omitted: omittedCount(result.toolCallsOmitted),
-    };
+    return { calls: toolCallRows(result.toolCalls), logs: Array.isArray(result.logs) ? result.logs : [] };
   }
   const live = reduceCodeModeProgress(progress ?? []);
-  const suspension = getCodeModeSuspension(suspendPayload);
+  const suspension = getCodeModeSuspension(suspendPayload ?? pendingApproval?.suspendPayload);
   const rows = suspension ? suspendedRows(suspension, live, resumed) : { ...live, logs: [] };
   return pendingApproval ? withPendingApproval(rows, pendingApproval) : rows;
 }

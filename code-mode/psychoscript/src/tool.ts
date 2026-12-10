@@ -40,7 +40,6 @@ const outputSchema = z.object({
       }),
     )
     .optional(),
-  toolCallsOmitted: z.number().optional(),
 });
 
 /** True for anything a program can call: it runs on the host (not provider-executed) and has `execute`. */
@@ -64,18 +63,17 @@ export function callableToolNames(tools: Record<string, unknown>, ownId: string)
 /** The model sees the result without the nested-call record, which is for clients and history. */
 export function toModelOutput(output: PsychoscriptCodeModeResult) {
   if (typeof output !== 'object' || output === null) return { type: 'json' as const, value: output ?? null };
-  const { toolCalls: _toolCalls, toolCallsOmitted: _omitted, ...value } = output;
+  const { toolCalls: _toolCalls, ...value } = output;
   return { type: 'json' as const, value: JSON.parse(safeStringify(value) ?? 'null') };
 }
 
 /** The nested calls, and the logs psychoscript returned with a finished run (an aborted one has none). */
 function report(session: Session, options?: { modelFacing?: boolean; logs?: readonly string[] }) {
   const logs = options?.logs ?? [];
-  const { toolCalls, omitted } = session.toolCalls(options);
+  const toolCalls = session.toolCalls(options);
   return {
     ...(logs.length > 0 ? { logs: [...logs] } : {}),
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
-    ...(omitted > 0 ? { toolCallsOmitted: omitted } : {}),
   };
 }
 
@@ -438,7 +436,6 @@ async function driveProgram({
             ? { resumeSchema: resumeSchemaObject(request.resumeSchema) }
             : {}),
           ...(rows.toolCalls ? { toolCalls: rows.toolCalls } : {}),
-          ...(rows.toolCallsOmitted ? { toolCallsOmitted: rows.toolCallsOmitted } : {}),
         };
         // Approval shows the nested tool's name and input in the client's existing approval UI. A
         // decline denies the whole `execute` call; the program never sees it.
