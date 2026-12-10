@@ -26,8 +26,10 @@ type PromptMessage = CallOptions['prompt'][number];
  */
 export const SESSION_ID_KEY = 'mastra-om.sessionID';
 
-/** Prefix of the prompt that marks a shim request, so the hook can skip other prompts cheaply. */
+/** Prefix of the nonce that marks a shim request in a `generate` prompt. */
 const NONCE_PREFIX = 'mastra-om:nonce:';
+/** A nonce: the prefix and a random UUID. */
+const NONCE_PATTERN = /mastra-om:nonce:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 
 /** The text part id of the single text block the shim streams. */
 const TEXT_ID = 'text-0';
@@ -116,8 +118,10 @@ export const register: Register = async (ctx, runtime) => {
  */
 export function rewriteGenerate(runtime: Runtime, event: GenerateEvent): boolean {
   const prompt = generatePrompt(event.messages);
-  if (prompt === undefined || !prompt.startsWith(NONCE_PREFIX)) return false;
-  const prepared = nonces(runtime).get(prompt);
+  // Searched for, not compared whole: another plugin's hook may have edited the prompt first.
+  const nonce = prompt === undefined ? undefined : NONCE_PATTERN.exec(prompt)?.[0];
+  if (nonce === undefined) return false;
+  const prepared = nonces(runtime).get(nonce);
   if (prepared === undefined || prepared.helperID !== event.sessionID) return false;
   // Copies, so a later hook editing the event cannot change a retry of the same call.
   event.system = structuredClone(prepared.system);

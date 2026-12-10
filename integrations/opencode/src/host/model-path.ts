@@ -51,20 +51,22 @@ export const DENY_ALL = { action: '*', resource: '*', effect: 'deny' } as const;
 /**
  * The prompt `ctx.session.generate` sends arrives as the last user message of the `generate`
  * hook request, as one text part (packages/core/src/session/generate.ts builds it with
- * `Message.user(input.prompt)`). Returns that text, or undefined when the last message is not a
- * user text message.
+ * `Message.user(input.prompt)`). Another plugin's `generate` hook may run first and add to it, so
+ * this returns the text of every text part of that message, joined, or undefined when the last
+ * message is not a user message.
  */
 export function generatePrompt(
   messages: ReadonlyArray<{ role: string; content: ReadonlyArray<unknown> }>,
 ): string | undefined {
   const last = messages.at(-1);
   if (last?.role !== 'user') return undefined;
+  const texts: string[] = [];
   for (const part of last.content) {
     if (typeof part === 'object' && part !== null && 'type' in part && part.type === 'text' && 'text' in part) {
-      return typeof part.text === 'string' ? part.text : undefined;
+      if (typeof part.text === 'string') texts.push(part.text);
     }
   }
-  return undefined;
+  return texts.join('\n');
 }
 
 /**

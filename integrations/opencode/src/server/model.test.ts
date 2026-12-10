@@ -4,10 +4,11 @@ import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { ObservationalMemory } from '@mastra/memory/processors';
 import { describe, expect, it } from 'vitest';
+import type { GenerateEvent } from '../host/session-hooks.js';
 import { fakeHost, fakeRuntime } from './model-path.fixture.js';
 import type { FakeHostOptions, GenerateRecord } from './model-path.fixture.js';
 import { nonces } from './model-state.js';
-import { HostModelError, register, requestContextFor, roleModel, roleModelFunction } from './model.js';
+import { HostModelError, register, requestContextFor, rewriteGenerate, roleModel, roleModelFunction } from './model.js';
 
 const SESSION = 'ses_observed';
 const sonnet = { providerID: 'anthropic', id: 'claude-sonnet-5' };
@@ -100,6 +101,33 @@ describe('Observer calls through an OpenCode helper session', () => {
       { role: 'user', content: [{ type: 'text', text: 'Summarise this session' }] },
     ]);
     expect(Object.keys(call!.event.tools)).toEqual(['read']);
+  });
+
+  it('still finds its request when another plugin added text to the prompt first', async () => {
+    const fake = await setup();
+    const nonce = 'mastra-om:nonce:0f8fad5b-d9cb-469f-a165-70867728950e';
+    const prepared = { helperID: 'ses_helper', system: [], messages: [], options: { temperature: 0 } };
+    nonces(fake.runtime).set(nonce, prepared);
+    const event = {
+      sessionID: 'ses_helper',
+      system: [{ type: 'text', text: 'host system' }],
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Reminder from another plugin.' },
+            { type: 'text', text: nonce },
+          ],
+        },
+      ],
+      options: {},
+      tools: { read: { description: 'Read a file', input: { type: 'object' } } },
+    } as unknown as GenerateEvent;
+
+    expect(rewriteGenerate(fake.runtime, event)).toBe(true);
+    expect(event).toMatchObject({ system: [], messages: [], options: { temperature: 0 }, tools: {} });
+    // Issued for another helper: left alone.
+    expect(rewriteGenerate(fake.runtime, { ...event, sessionID: 'ses_other' } as GenerateEvent)).toBe(false);
   });
 
   it('keeps the HTTP status of a provider failure and drops the request', async () => {
