@@ -82,6 +82,44 @@ describe('adfToText', () => {
     expect(adfToText(doc)).toBe('@Ada please look at https://example.com/spec\n\n@Grace');
   });
 
+  it('preserves an image-only description without exposing the media ID', () => {
+    const doc = {
+      type: 'doc',
+      version: 1,
+      content: [{ type: 'mediaSingle', content: [{ type: 'media', attrs: { id: 'opaque-media-id', type: 'file' } }] }],
+    };
+    expect(adfToText(doc)).toBe('[media attachment]');
+  });
+
+  it('renders media groups in order with one placeholder per attachment', () => {
+    const group = {
+      type: 'mediaGroup',
+      content: [
+        { type: 'media', attrs: { alt: '  Broken\n layout  ', filename: 'screen.png' } },
+        { type: 'media', attrs: { alt: '  ', filename: 'expected.png' } },
+        { type: 'media', attrs: { alt: 42, filename: {} } },
+      ],
+    };
+    expect(adfToText(group)).toBe('[image: Broken layout]\n[image: expected.png]\n[media attachment]');
+  });
+
+  it('keeps surrounding text when media is inline', () => {
+    expect(
+      adfToText({
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'See ' },
+          { type: 'media', attrs: { alt: 'mobile.png' } },
+          { type: 'text', text: ' for details.' },
+        ],
+      }),
+    ).toBe('See [image: mobile.png] for details.');
+  });
+
+  it.each(['mediaSingle', 'mediaGroup'])('does not invent attachments for an empty %s', type => {
+    expect(adfToText({ type, content: [] })).toBe('');
+  });
+
   it('degrades unknown nodes to their text content', () => {
     const doc = {
       type: 'doc',

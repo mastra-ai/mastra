@@ -68,6 +68,14 @@ function render(node: AdfNode): string {
     }
     case 'emoji':
       return String(node.attrs?.shortName ?? '');
+    case 'media': {
+      for (const value of [node.attrs?.alt, node.attrs?.filename]) {
+        if (typeof value !== 'string') continue;
+        const label = value.trim().replace(/\s+/g, ' ');
+        if (label) return `[image: ${label}]`;
+      }
+      return '[media attachment]';
+    }
     case 'inlineCard':
     case 'blockCard':
     case 'embedCard':

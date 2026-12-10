@@ -466,7 +466,24 @@ describe('PlatformJiraIntegration over integrations v2', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('finds an unqualified issue key by scanning the connected sites in order', async () => {
+  it('preserves embedded media when an issue is found on a connected Jira site', async () => {
+    const ticket = issue('OPS-7', '2');
+    const description = {
+      type: 'doc',
+      version: 1,
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'See the broken layout' }] },
+        { type: 'mediaSingle', content: [{ type: 'media', attrs: { type: 'file', alt: 'broken.png' } }] },
+      ],
+    };
+    const body = {
+      type: 'doc',
+      version: 1,
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Expected layout' }] },
+        { type: 'mediaGroup', content: [{ type: 'media', attrs: { id: 'opaque-media-id', type: 'file' } }] },
+      ],
+    };
     // The acme site does not know the key; the beta site does.
     stubRoutes([
       [
@@ -474,17 +491,32 @@ describe('PlatformJiraIntegration over integrations v2', () => {
         `a1b_acme/proxy/ex/jira/${ACME_CLOUD_ID}/rest/api/3/issue/OPS-7?`,
         () => json({ errorMessages: ['Issue does not exist'] }, 404),
       ],
-      ['GET', `a1b_beta/proxy/ex/jira/${BETA_CLOUD_ID}/rest/api/3/issue/OPS-7?`, () => json(issue('OPS-7', '2'))],
+      [
+        'GET',
+        `a1b_beta/proxy/ex/jira/${BETA_CLOUD_ID}/rest/api/3/issue/OPS-7?`,
+        () => json({ ...ticket, fields: { ...ticket.fields, description } }),
+      ],
       [
         'GET',
         `a1b_beta/proxy/ex/jira/${BETA_CLOUD_ID}/rest/api/3/issue/OPS-7/comment`,
-        () => json({ comments: [], startAt: 0, maxResults: 50, total: 0 }),
+        () =>
+          json({
+            comments: [{ id: 'c-1', author: { displayName: 'Grace' }, body, created: '2026-07-03T00:00:00Z' }],
+            startAt: 0,
+            maxResults: 50,
+            total: 1,
+          }),
       ],
     ]);
 
     const detail = await integration().intake.getIssue({ connection, issueId: 'OPS-7' });
 
-    expect(detail).toMatchObject({ identifier: 'OPS-7', url: 'https://beta.atlassian.net/browse/OPS-7' });
+    expect(detail).toMatchObject({
+      identifier: 'OPS-7',
+      url: 'https://beta.atlassian.net/browse/OPS-7',
+      description: 'See the broken layout\n\n[image: broken.png]',
+      comments: [{ author: 'Grace', body: 'Expected layout\n\n[media attachment]' }],
+    });
   });
 
   it('returns null for an unqualified issue key no connected site knows', async () => {

@@ -108,9 +108,7 @@ describe('JiraIntegration capability surface', () => {
   });
 
   it('uses a scoped-token API URL while preserving Jira site links', async () => {
-    const fetchMock = stubRoutes([
-      ['POST', '/rest/api/3/search/jql', () => jsonResponse({ issues: [issue()] })],
-    ]);
+    const fetchMock = stubRoutes([['POST', '/rest/api/3/search/jql', () => jsonResponse({ issues: [issue()] })]]);
     const jira = new JiraIntegration({
       baseUrl: `${BASE}/`,
       apiBaseUrl: `${API_BASE}/`,
@@ -187,16 +185,19 @@ describe('JiraIntegration capability surface', () => {
     ]);
   });
 
-  it('fetches issue detail with flattened ADF description and comments', async () => {
+  it('preserves embedded media in Jira descriptions and comments', async () => {
     const description = {
       type: 'doc',
       version: 1,
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Issue body' }] }],
+      content: [{ type: 'mediaSingle', content: [{ type: 'media', attrs: { id: 'opaque-media-id', type: 'file' } }] }],
     };
     const commentBody = {
       type: 'doc',
       version: 1,
-      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Looking now' }] }],
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'Looking now' }] },
+        { type: 'mediaSingle', content: [{ type: 'media', attrs: { type: 'file', alt: 'mobile.png' } }] },
+      ],
     };
     stubRoutes([
       [
@@ -217,9 +218,9 @@ describe('JiraIntegration capability surface', () => {
 
     await expect(integration().intake.getIssue({ connection, issueId: 'ENG-42' })).resolves.toMatchObject({
       identifier: 'ENG-42',
-      description: 'Issue body',
+      description: '[media attachment]',
       commentCount: 1,
-      comments: [{ author: 'Grace', body: 'Looking now', createdAt: '2026-07-03T00:00:00Z' }],
+      comments: [{ author: 'Grace', body: 'Looking now\n\n[image: mobile.png]', createdAt: '2026-07-03T00:00:00Z' }],
     });
   });
 
