@@ -114,7 +114,7 @@ describe('getCodeModeCall', () => {
 
   describe('while the program runs and its result holds progress events', () => {
     it('returns the code and the progress events', () => {
-      const progress = [started('a', 'linear.get_issue', { id: 'COR-1' }), { type: 'code-mode-log', message: 'hi' }];
+      const progress = [started('a', 'linear.get_issue', { id: 'COR-1' }), ended('a', 'linear.get_issue', 'success')];
 
       expect(getCodeModeCall({ code: 'x' }, progress)).toEqual({ code: 'x', progress });
     });
@@ -131,20 +131,24 @@ describe('getCodeModeCall', () => {
       expect(getCodeModeCall({ code: 'x' }, [])).toBeNull();
       expect(getCodeModeCall({ code: 'x' }, [{ type: 'mcp-task', status: 'working' }])).toBeNull();
       expect(
-        getCodeModeCall({ code: 'x' }, [{ type: 'code-mode-call', key: 'a', tool: 't', status: 'done' }]),
+        getCodeModeCall({ code: 'x' }, [
+          { type: 'data-code-mode-call', data: { key: 'a', tool: 't', status: 'done' } },
+        ]),
       ).toBeNull();
-      expect(getCodeModeCall({ code: 'x' }, [{ type: 'code-mode-log', message: 1 }])).toBeNull();
+      // The event fields belong in `data`.
+      expect(
+        getCodeModeCall({ code: 'x' }, [{ type: 'data-code-mode-call', key: 'a', tool: 't', status: 'running' }]),
+      ).toBeNull();
+      // The removed log event is not a progress event.
+      expect(getCodeModeCall({ code: 'x' }, [{ type: 'data-code-mode-log', data: { message: 'hi' } }])).toBeNull();
     });
   });
 });
 
 const started = (key: string, tool: string, input?: unknown, startedAt = 1_000): CodeModeProgressEvent => ({
-  type: 'code-mode-call',
-  key,
-  tool,
-  status: 'running',
-  input,
-  startedAt,
+  type: 'data-code-mode-call',
+  data: { key, tool, status: 'running', input, startedAt },
+  transient: true,
 });
 
 const ended = (
@@ -152,14 +156,17 @@ const ended = (
   tool: string,
   status: 'success' | 'error' | 'suspended',
   extra: { output?: unknown; error?: { message: string; name?: string }; durationMs?: number } = {},
-): CodeModeProgressEvent => ({ type: 'code-mode-call', key, tool, status, durationMs: 5, ...extra });
+): CodeModeProgressEvent => ({
+  type: 'data-code-mode-call',
+  data: { key, tool, status, durationMs: 5, ...extra },
+  transient: true,
+});
 
 describe('reduceCodeModeProgress', () => {
   it('keeps one row per key, in start order, updated by its later event', () => {
-    const { calls, logs } = reduceCodeModeProgress([
+    const { calls } = reduceCodeModeProgress([
       started('1', 'linear.list_comments', { issueId: 'COR-1683' }, 100),
       started('2', 'notion.search', { query: 'x' }, 110),
-      { type: 'code-mode-log', message: 'fetched' },
       ended('2', 'notion.search', 'error', { error: { message: 'nope', name: 'Error' }, durationMs: 7 }),
       ended('1', 'linear.list_comments', 'success', { output: [1, 2], durationMs: 30 }),
     ]);
@@ -186,7 +193,6 @@ describe('reduceCodeModeProgress', () => {
         durationMs: 7,
       },
     ]);
-    expect(logs).toEqual(['fetched']);
   });
 
   it('shows a call that has only started as running', () => {
@@ -277,13 +283,11 @@ describe('codeModeCallRows', () => {
     expect(codeModeCallRows({ result: { success: true, result: 1 } })).toEqual({ calls: [], logs: [] });
   });
 
-  it('reads rows and logs from the progress events while the program runs', () => {
-    const rows = codeModeCallRows({
-      progress: [started('1', 't', undefined, 5), { type: 'code-mode-log', message: 'step' }],
-    });
+  it('reads rows from the progress events while the program runs, with no logs until the result', () => {
+    const rows = codeModeCallRows({ progress: [started('1', 't', undefined, 5)] });
 
     expect(rows.calls).toMatchObject([{ key: '1', status: 'running', startedAt: 5 }]);
-    expect(rows.logs).toEqual(['step']);
+    expect(rows.logs).toEqual([]);
   });
 });
 
@@ -320,13 +324,12 @@ describe('codeModeCallRows while the program is suspended', () => {
     expect(rows.omitted).toBe(2);
   });
 
-  it('keeps the suspended call input and the logs from the progress events', () => {
+  it('keeps the suspended call input from the progress events', () => {
     const rows = codeModeCallRows({
       progress: [
         started('k1', 'linear.get_issue', { id: 'COR-1' }),
         ended('k1', 'linear.get_issue', 'success'),
         started('k2', 'linear.save_issue', { title: 'x' }),
-        { type: 'code-mode-log', message: 'saving' },
       ],
       suspendPayload: suspension(),
     });
@@ -335,7 +338,7 @@ describe('codeModeCallRows while the program is suspended', () => {
       { key: 'k1', status: 'success' },
       { key: 'k2', status: 'suspended', input: { title: 'x' } },
     ]);
-    expect(rows.logs).toEqual(['saving']);
+    expect(rows.logs).toEqual([]);
   });
 
   it('marks the suspended call in place when toolCalls already lists it', () => {
@@ -426,7 +429,11 @@ describe("the producer's types", () => {
       success: true,
       toolCalls: [{ key: 'k', tool: 't', status: 'success' }],
     };
-    const event: PsychoscriptProgressEvent = { type: 'code-mode-log', message: 'hi' };
+    const event: PsychoscriptProgressEvent = {
+      type: 'data-code-mode-call',
+      data: { toolCallId: 'call-1', key: 'k', tool: 't', status: 'running', startedAt: 1 },
+      transient: true,
+    };
 
     // Assignments fail to compile when the producer and the card drift apart.
     const asSuspension: CodeModeSuspension = suspension;
@@ -435,7 +442,7 @@ describe("the producer's types", () => {
 
     expect(getCodeModeSuspension(asSuspension)).toBe(suspension);
     expect(codeModeCallRows({ result: asResult }).calls).toHaveLength(1);
-    expect(reduceCodeModeProgress([asEvent]).logs).toEqual(['hi']);
+    expect(reduceCodeModeProgress([asEvent]).calls).toMatchObject([{ key: 'k', status: 'running' }]);
   });
 });
 

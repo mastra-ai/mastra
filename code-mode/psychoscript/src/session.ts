@@ -17,14 +17,12 @@ import { describeTool } from './describe';
 import {
   capJsonString,
   capValue,
-  createLogCollector,
   createSemaphore,
   jsonBytes,
   safeStringify,
   TRUNCATION_MARKER,
   utf8Length,
 } from './limits';
-import type { LogState } from './limits';
 import type { CallData, CallFailure, CallResult, RunnerHost } from './runner';
 import type { Settings } from './settings';
 import { PsychoscriptLimitError } from './types';
@@ -111,7 +109,6 @@ interface SessionState {
   v: 1;
   callCount: number;
   rows: Row[];
-  logs: LogState;
   /** Calls whose approval was granted by resuming the run. */
   approved: string[];
   /** Resume data for nested calls that suspended, by call key. */
@@ -209,7 +206,7 @@ async function programValue(tool: ExecutableTool, output: unknown): Promise<unkn
 
 /**
  * One execution of `execute`: what the program's host globals reach (see `RunnerHost`), its nested
- * calls, logs and progress events. A periodic checkpoint suspends and resumes the program in place,
+ * calls and progress events. A periodic checkpoint suspends and resumes the program in place,
  * so the session (and the nested calls it has in flight) lives on across it; a resume in a new
  * process restores it from the run metadata.
  */
@@ -231,7 +228,6 @@ export class Session implements RunnerHost {
 
   #state: SessionState;
   #rowsByKey = new Map<string, Row>();
-  #logs: ReturnType<typeof createLogCollector>;
   #attached = false;
   readonly #sinceCheckpoint: CheckpointCounts = { completed: 0, mutations: 0 };
   #limitError: PsychoscriptLimitError | undefined;
@@ -271,12 +267,11 @@ export class Session implements RunnerHost {
     this.#approvalGranted = approvalGranted;
     this.#entries = entries;
     this.#byName = new Map(entries.map(entry => [entry.name, entry]));
-    this.#semaphore = createSemaphore(settings.maxConcurrentCalls, abortSignal);
+    this.#semaphore = createSemaphore(settings.limits.maxConcurrentCalls, abortSignal);
     this.#state = {
       v: 1,
       callCount: 0,
       rows: [],
-      logs: { lines: [], truncated: false },
       approved: [],
       resumeData: {},
       suspendPayloads: {},
@@ -285,7 +280,6 @@ export class Session implements RunnerHost {
       ...(hasFunctionPolicy(ctx) ? { functionPolicy: true } : {}),
       tools: entries.map(entry => entry.name),
     };
-    this.#logs = createLogCollector(settings);
   }
 
   #notify() {
@@ -293,6 +287,9 @@ export class Session implements RunnerHost {
     this.#wake = undefined;
   }
 
+  // `write` keeps each event a `tool-output` chunk of the `execute` call, which clients already
+  // route to the call and a supervisor forwards from a sub-agent. Transient: the final result's
+  // `toolCalls` is what memory keeps.
   #emit(event: CodeModeProgressEvent) {
     const writer = this.#ctx.writer;
     if (!writer) return;
@@ -300,27 +297,41 @@ export class Session implements RunnerHost {
     this.#events = this.#events.then(() => writer.write(event)).catch(() => {});
   }
 
+  /** The `execute` call the events belong to, when an agent runs it. */
+  #outerCall() {
+    const toolCallId = this.#ctx.agent?.toolCallId;
+    return toolCallId ? { toolCallId } : {};
+  }
+
   #emitStart(row: Row) {
     this.#emit({
-      type: 'code-mode-call',
-      key: row.key,
-      tool: row.tool,
-      status: 'running',
-      ...(row.input !== undefined ? { input: row.input } : {}),
-      startedAt: row.startedAt,
+      type: 'data-code-mode-call',
+      data: {
+        ...this.#outerCall(),
+        key: row.key,
+        tool: row.tool,
+        status: 'running',
+        ...(row.input !== undefined ? { input: row.input } : {}),
+        startedAt: row.startedAt,
+      },
+      transient: true,
     });
   }
 
   #emitEnd(row: Row) {
     if (row.status === 'running') return;
     this.#emit({
-      type: 'code-mode-call',
-      key: row.key,
-      tool: row.tool,
-      status: row.status,
-      ...(row.output !== undefined ? { output: row.output } : {}),
-      ...(row.error ? { error: row.error } : {}),
-      durationMs: row.durationMs ?? 0,
+      type: 'data-code-mode-call',
+      data: {
+        ...this.#outerCall(),
+        key: row.key,
+        tool: row.tool,
+        status: row.status,
+        ...(row.output !== undefined ? { output: row.output } : {}),
+        ...(row.error ? { error: row.error } : {}),
+        durationMs: row.durationMs ?? 0,
+      },
+      transient: true,
     });
   }
 
@@ -339,7 +350,7 @@ export class Session implements RunnerHost {
       Object.assign(row, { status: 'running', startedAt: Date.now(), output: undefined, error: undefined });
       delete row.durationMs;
     } else {
-      const capped = capValue(input, this.#settings.maxEventValueBytes);
+      const capped = capValue(input, this.#settings.limits.maxEventValueBytes);
       row = { key, tool, status: 'running', startedAt: Date.now(), ...(capped !== undefined ? { input: capped } : {}) };
       this.#state.rows.push(row);
       this.#rowsByKey.set(key, row);
@@ -360,10 +371,10 @@ export class Session implements RunnerHost {
     const output =
       outcome.output === undefined
         ? undefined
-        : capValue(outcome.output, this.#settings.maxEventValueBytes, outcome.outputJson);
+        : capValue(outcome.output, this.#settings.limits.maxEventValueBytes, outcome.outputJson);
     if (output !== undefined) row.output = output;
     // `error.message` is required, so an error whose message doesn't fit at all is left out.
-    const message = outcome.error && capJsonString(outcome.error.message, this.#settings.maxEventValueBytes);
+    const message = outcome.error && capJsonString(outcome.error.message, this.#settings.limits.maxEventValueBytes);
     if (outcome.error && message !== undefined) row.error = { ...outcome.error, message };
     this.#emitEnd(row);
   }
@@ -480,7 +491,7 @@ export class Session implements RunnerHost {
 
   #launch(key: string, entry: CatalogEntry, input: unknown): InFlight {
     const ctx = this.#ctx;
-    const settings = this.#settings;
+    const limits = this.#settings.limits;
     const nested = new AbortController();
     const signal = AbortSignal.any([this.#abortSignal, nested.signal]);
     const record: InFlight = {
@@ -543,13 +554,13 @@ export class Session implements RunnerHost {
             return { kind: 'suspend', request: pending };
           }
           const json = safeStringify(output);
-          if (settings.maxResultBytes !== undefined && json !== undefined) {
+          if (limits.maxResultBytes !== undefined && json !== undefined) {
             const size = utf8Length(json);
-            if (size > settings.maxResultBytes) {
+            if (size > limits.maxResultBytes) {
               throw this.#trip(
                 new PsychoscriptLimitError(
                   'maxResultBytes',
-                  settings.maxResultBytes,
+                  limits.maxResultBytes,
                   `tool "${entry.name}" returned ${size} bytes`,
                 ),
               );
@@ -562,7 +573,7 @@ export class Session implements RunnerHost {
           const row = this.#rowsByKey.get(key);
           if (row) row.modelOutput = null;
           const value = await programValue(tool, output);
-          if (row) row.modelOutput = capValue(value, settings.maxEventValueBytes) ?? null;
+          if (row) row.modelOutput = capValue(value, limits.maxEventValueBytes) ?? null;
           return { kind: 'ok', value };
         });
       } catch (error) {
@@ -606,7 +617,6 @@ export class Session implements RunnerHost {
     this.#entries = narrowCatalog(this.#entries, state);
     this.#byName = new Map(this.#entries.map(entry => [entry.name, entry]));
     this.#rowsByKey = new Map(state.rows.map(row => [row.key, row]));
-    this.#logs = createLogCollector(this.#settings, state.logs);
     const pending = state.pending;
     delete state.pending;
     if (pending?.kind === 'approval' && this.#approvalGranted) {
@@ -631,18 +641,18 @@ export class Session implements RunnerHost {
    * call restarts from the input psychoscript saved, not from its row.
    */
   #capStoredRows() {
-    const settings = this.#settings;
+    const limits = this.#settings.limits;
     let bytes = 2;
     for (const row of this.#state.rows) {
       const size = jsonBytes(row) + 1;
-      if (bytes + size <= settings.maxToolCallsBytes) {
+      if (bytes + size <= limits.maxToolCallsBytes) {
         bytes += size;
         continue;
       }
       delete row.input;
       delete row.output;
       delete row.modelOutput;
-      if (row.error && bytes + jsonBytes(row) + 1 > settings.maxToolCallsBytes) row.error = bareError(row.error);
+      if (row.error && bytes + jsonBytes(row) + 1 > limits.maxToolCallsBytes) row.error = bareError(row.error);
       bytes += jsonBytes(row) + 1;
     }
   }
@@ -656,14 +666,14 @@ export class Session implements RunnerHost {
 
   startCall(key: string, tool: string, input: unknown): CallFailure | undefined {
     const state = this.#state;
-    const settings = this.#settings;
+    const { maxCalls } = this.#settings.limits;
     if (this.#abortSignal.aborted) return { name: 'AbortError', message: 'The program was stopped.' };
     const entry = this.#byName.get(tool);
     if (!entry) return { name: 'ToolError', message: `Tool "${tool}" is no longer available.` };
     state.callCount += 1;
-    if (state.callCount > settings.maxCalls) {
+    if (state.callCount > maxCalls) {
       const error = this.#trip(
-        new PsychoscriptLimitError('maxCalls', settings.maxCalls, `the program tried to start call ${state.callCount}`),
+        new PsychoscriptLimitError('maxCalls', maxCalls, `the program tried to start call ${state.callCount}`),
       );
       return { name: error.name, message: error.message };
     }
@@ -704,17 +714,6 @@ export class Session implements RunnerHost {
     record.abort();
   }
 
-  log(line: string) {
-    if (!this.#logs.push(line)) return;
-    // An event needs its message; when not even `""` fits the budget, only the result keeps the line.
-    const message = capJsonString(line, this.#settings.maxEventValueBytes);
-    if (message !== undefined) this.#emit({ type: 'code-mode-log', message });
-  }
-
-  get logsFull() {
-    return this.#logs.full;
-  }
-
   describe(name: string) {
     return describeTool(this.#byName.get(name)!);
   }
@@ -724,7 +723,6 @@ export class Session implements RunnerHost {
     if (!this.#attached) return undefined;
     this.#capStoredRows();
     const state = this.#state;
-    state.logs = this.#logs.state();
     return JSON.parse(JSON.stringify(pending ? { ...state, pending } : state));
   }
 
@@ -819,10 +817,6 @@ export class Session implements RunnerHost {
     }
   }
 
-  logs() {
-    return this.#logs.logs();
-  }
-
   flush() {
     return this.#events;
   }
@@ -848,7 +842,7 @@ export class Session implements RunnerHost {
       const { input: _input, output: _output, ...bare } = full;
       const minimal = bare.error ? { ...bare, error: bareError(bare.error) } : bare;
       const candidate = [full, bare, minimal].find(
-        item => bytes + jsonBytes(item) + 1 <= this.#settings.maxToolCallsBytes,
+        item => bytes + jsonBytes(item) + 1 <= this.#settings.limits.maxToolCallsBytes,
       );
       if (!candidate) {
         omitted += 1;

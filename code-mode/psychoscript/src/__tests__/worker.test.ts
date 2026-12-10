@@ -68,10 +68,12 @@ describe('a program in a worker thread', () => {
       gapMs,
       rssGrowthMb,
     } = await watchMainThread(() =>
-      run(`const parts = []; while (true) parts.push('x'.repeat(100000) + parts.length);`, {
+      // Many small objects: on Node.js 24, a worker that reaches its heap limit while building large
+      // strings can abort the whole process (nodejs/node#47224), which would take the test run down.
+      run(`const items = []; while (true) items.push({ i: items.length, s: 'v' + items.length });`, {
         workerOptions: { memoryLimitMb: 64 },
-        // A backstop: unbounded, this loop takes gigabytes in a few seconds.
-        timeoutMs: 3_000,
+        // A backstop: unbounded, this loop takes gigabytes.
+        limits: { timeoutMs: 10_000 },
       }),
     );
 
@@ -80,6 +82,19 @@ describe('a program in a worker thread', () => {
     expect(rssGrowthMb).toBeLessThan(1024);
     expect(gapMs).toBeLessThan(200);
     expect(await run('return 1 + 1')).toMatchObject({ success: true, result: 2 });
+  });
+
+  it('applies workerOptions.resourceLimits over the heap limit memoryLimitMb sets', async () => {
+    const { value: result, rssGrowthMb } = await watchMainThread(() =>
+      run(`const items = []; while (true) items.push({ i: items.length, s: 'v' + items.length });`, {
+        workerOptions: { memoryLimitMb: 1024, resourceLimits: { maxOldGenerationSizeMb: 48 } },
+        limits: { timeoutMs: 10_000 },
+      }),
+    );
+
+    expect(result).toMatchObject({ success: false, error: { name: 'MemoryLimitExceeded' } });
+    // Stopped near 48 MB of heap, long before 1024.
+    expect(rssGrowthMb).toBeLessThan(512);
   });
 
   it('fails a program that fills memory with binary buffers, which the heap limit does not count', async () => {
@@ -91,7 +106,7 @@ describe('a program in a worker thread', () => {
       run(`const chunks = []; while (true) chunks.push(new Uint8Array(10_000_000).fill(1));`, {
         workerOptions: { memoryLimitMb: 64 },
         // A backstop: unbounded, this loop takes gigabytes a second.
-        timeoutMs: 1_000,
+        limits: { timeoutMs: 1_000 },
       }),
     );
 
@@ -106,7 +121,7 @@ describe('a program in a worker thread', () => {
     const started = performance.now();
     const { value: result, gapMs } = await watchMainThread(() =>
       // Takes about 10 s on V8; the interpreter can't interrupt a match.
-      run(`return /(a+)+$/.test('a'.repeat(30) + 'b');`, { timeoutMs: 500 }),
+      run(`return /(a+)+$/.test('a'.repeat(30) + 'b');`, { limits: { timeoutMs: 500 } }),
     );
 
     expect(result).toMatchObject({ success: false, error: { name: 'TimeoutExceeded' } });
@@ -154,13 +169,13 @@ describe('a program in a worker thread', () => {
     const startedBefore = workers.started;
 
     const controller = new AbortController();
-    const first = run(code, { tools, cache }, context(controller.signal));
+    const first = run(code, { tools, checkpoints: { cache } }, context(controller.signal));
     await hangStarted;
     controller.abort();
 
     expect(await first).toMatchObject({ success: false, error: { name: 'AbortError' } });
     await vi.waitFor(() => expect(workers.live.size).toBe(0));
-    const resumed = await run(code, { tools, cache }, context());
+    const resumed = await run(code, { tools, checkpoints: { cache } }, context());
 
     expect(resumed).toMatchObject({ success: true, result: [1, 'resumed'] });
     expect(steps).toEqual([1]);

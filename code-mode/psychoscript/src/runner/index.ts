@@ -39,9 +39,6 @@ export interface RunnerHost {
   callTaken(key: string): void;
   /** The run ended without the call's outcome: stop the work. */
   cancelCall(key: string): void;
-  log(line: string): void;
-  /** True once the logs are capped, so later lines are not even formatted. */
-  readonly logsFull: boolean;
   describe(name: string): ToolDescription;
 }
 
@@ -74,7 +71,8 @@ export interface ProgramRunner {
 export interface RunnerOptions {
   /** A new program, or a checkpoint to continue. */
   start: { code: string; runId: string } | { bytes: Uint8Array };
-  timeoutMs?: number;
+  /** psychoscript's own limits for the run. */
+  limits: Runtime.Limits;
   catalog: CatalogItem[];
   /** Stops the run. */
   signal: AbortSignal;

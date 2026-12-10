@@ -64,18 +64,17 @@ function serveSuspendingAgent(suspendOn: (suspend: Suspend) => Promise<void> | u
     description: 'Runs a program',
     inputSchema: z.object({ code: z.string() }),
     execute: async (_input, context) => {
-      const write = (event: CodeModeProgressEvent) => context.writer?.write(event);
+      const write = (data: CodeModeProgressEvent['data']) =>
+        context.writer?.write({ type: 'data-code-mode-call', data, transient: true });
       await write({
-        type: 'code-mode-call',
         key: 'k1',
         tool: 'linear.get_issue',
         status: 'running',
         input: { id: 'COR-1683' },
         startedAt: Date.now(),
       });
-      await write({ type: 'code-mode-call', key: 'k1', tool: 'linear.get_issue', status: 'success', durationMs: 12 });
+      await write({ key: 'k1', tool: 'linear.get_issue', status: 'success', durationMs: 12 });
       await write({
-        type: 'code-mode-call',
         key: 'k2',
         tool: 'linear.save_issue',
         status: 'running',

@@ -6,7 +6,7 @@ import { errorData, HEARTBEAT_MS, MEMORY_EXIT_CODE } from './worker';
 import type { FromWorker, ToWorker, WorkerData } from './worker';
 import type { CallResult, RunnerHost, RunOutcome } from '.';
 
-const { port, heartbeat, start, timeoutMs, catalog, described, memoryLimitBytes } = workerData as WorkerData;
+const { port, heartbeat, start, limits, catalog, described, memoryLimitBytes } = workerData as WorkerData;
 const post = (message: FromWorker, transfer?: ArrayBuffer[]) => port.postMessage(message, transfer);
 
 // psychoscript yields to the event loop between slices, so this runs while a program does. The
@@ -24,7 +24,6 @@ setInterval(beat, HEARTBEAT_MS).unref();
 const waits = new Map<number, (result: CallResult) => void>();
 const metadataWaits = new Map<number, (metadata: Json | undefined) => void>();
 let nextWait = 0;
-let logsFull = false;
 
 const host: RunnerHost = {
   attach: metadata => post({ type: 'attach', metadata }),
@@ -40,15 +39,11 @@ const host: RunnerHost = {
     }),
   callTaken: key => post({ type: 'taken', key }),
   cancelCall: key => post({ type: 'cancel', key }),
-  log: line => post({ type: 'log', line }),
-  get logsFull() {
-    return logsFull;
-  },
   describe: name => described[name]!,
 };
 
 const stop = new AbortController();
-const runner = new InProcessRunner({ start, timeoutMs, catalog, signal: stop.signal }, host);
+const runner = new InProcessRunner({ start, limits, catalog, signal: stop.signal }, host);
 
 const report = (run: number, running: Promise<RunOutcome>) =>
   running.then(
@@ -62,9 +57,6 @@ port.on('message', (message: ToWorker) => {
     case 'waited':
       waits.get(message.id)?.(message.result);
       waits.delete(message.id);
-      break;
-    case 'logs-full':
-      logsFull = true;
       break;
     case 'metadata':
       metadataWaits.get(message.id)?.(message.metadata);

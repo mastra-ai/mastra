@@ -1,7 +1,7 @@
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MessageChannel, Worker } from 'node:worker_threads';
-import type { MessagePort } from 'node:worker_threads';
+import type { MessagePort, ResourceLimits } from 'node:worker_threads';
 import type { Json, Runtime } from 'psychoscript';
 import type { CatalogItem, ToolDescription } from '../catalog';
 import { safeStringify } from '../limits';
@@ -20,7 +20,7 @@ import type {
 export const HEARTBEAT_MS = 20;
 /** The exit code of a worker that stopped itself for using too much binary-buffer memory. */
 export const MEMORY_EXIT_CODE = 70;
-/** How long a worker may go without responding when `timeoutMs` is not set. */
+/** How long a worker may go without responding when `limits.timeoutMs` is not set. */
 const DEFAULT_UNRESPONSIVE_MS = 30_000;
 
 export interface WorkerData {
@@ -28,7 +28,7 @@ export interface WorkerData {
   /** Counter the worker bumps every `HEARTBEAT_MS`. Shared memory, so the main thread reads it even while its own event loop is busy. */
   heartbeat: Int32Array;
   start: RunnerOptions['start'];
-  timeoutMs: number | undefined;
+  limits: RunnerOptions['limits'];
   catalog: CatalogItem[];
   /** Every tool's description: `describe()` is synchronous, so the worker can't ask for one. */
   described: Record<string, ToolDescription>;
@@ -38,7 +38,6 @@ export interface WorkerData {
 /** Messages from the main thread to the worker. */
 export type ToWorker =
   | { type: 'waited'; id: number; result: CallResult }
-  | { type: 'logs-full' }
   | { type: 'suspend'; id: number; maxBytes: number }
   | { type: 'metadata'; id: number; metadata: Json | undefined }
   | { type: 'resume'; run: number }
@@ -51,7 +50,6 @@ export type FromWorker =
   | { type: 'wait'; id: number; key: string; data: CallData }
   | { type: 'taken'; key: string }
   | { type: 'cancel'; key: string }
-  | { type: 'log'; line: string }
   | { type: 'ran'; run: number; outcome?: RunOutcome; error?: CallFailure }
   /** The run stopped for snapshot `id`; everything it did before is in the messages before this one. */
   | { type: 'paused'; id: number }
@@ -115,15 +113,14 @@ export class WorkerRunner implements ProgramRunner {
   readonly #failedStarts = new Map<string, CallFailure>();
   // Run 0 is the one the worker starts on load.
   #nextId = 1;
-  #logsFullSent = false;
   #ended: Ended | undefined;
 
   readonly #stop = () => this.#post({ type: 'stop' });
 
   constructor(
-    { start, timeoutMs, catalog, signal }: RunnerOptions,
+    { start, limits, catalog, signal }: RunnerOptions,
     host: RunnerHost,
-    { memoryLimitMb }: { memoryLimitMb: number },
+    { memoryLimitMb, resourceLimits }: { memoryLimitMb: number; resourceLimits?: ResourceLimits },
   ) {
     this.#host = host;
     this.#signal = signal;
@@ -136,7 +133,7 @@ export class WorkerRunner implements ProgramRunner {
       port: port2,
       heartbeat: this.#heartbeat,
       start,
-      timeoutMs,
+      limits,
       catalog: items,
       described: Object.fromEntries(items.map(item => [item.name, host.describe(item.name)])),
       memoryLimitBytes: this.#memoryLimitBytes,
@@ -145,13 +142,13 @@ export class WorkerRunner implements ProgramRunner {
       workerData: data,
       transferList: [port2],
       // The heap cap; binary buffers live outside it and the worker checks those itself.
-      resourceLimits: { maxOldGenerationSizeMb: memoryLimitMb },
+      resourceLimits: { maxOldGenerationSizeMb: memoryLimitMb, ...resourceLimits },
     });
 
     if (signal.aborted) this.#stop();
     else signal.addEventListener('abort', this.#stop, { once: true });
 
-    this.#watchdog = this.#startWatchdog(timeoutMs ?? DEFAULT_UNRESPONSIVE_MS);
+    this.#watchdog = this.#startWatchdog(limits.timeoutMs ?? DEFAULT_UNRESPONSIVE_MS);
 
     this.#worker.on('error', error => {
       if ((error as { code?: string }).code === 'ERR_WORKER_OUT_OF_MEMORY') this.#memoryExceeded();
@@ -298,13 +295,6 @@ export class WorkerRunner implements ProgramRunner {
         break;
       case 'cancel':
         host.cancelCall(message.key);
-        break;
-      case 'log':
-        host.log(message.line);
-        if (host.logsFull && !this.#logsFullSent) {
-          this.#logsFullSent = true;
-          this.#post({ type: 'logs-full' });
-        }
         break;
       case 'ran': {
         const pending = this.#runs.get(message.run);

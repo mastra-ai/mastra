@@ -7,18 +7,40 @@ packages:
 
 # Code mode on psychoscript
 
+:::beta
+
+Breaking changes may occur without a major version bump until the API is stable.
+
+:::
+
 `@mastra/psychoscript` gives an agent an `execute` tool. Instead of calling tools one step at a time, the model writes one JavaScript program that calls them and returns one result.
 
-The program runs on [psychoscript](https://psychoscript.com), a small JavaScript interpreter that runs inside your Node.js process. It needs no sandbox, WebAssembly module, or native addon.
+The program runs on [psychoscript](https://psychoscript.com), an interpreter with its own virtual machine. A program uses JavaScript syntax, but Node.js never executes it: psychoscript compiles it to bytecode and interprets it. The program has no access to files, the network, or the process. It can only call the agent's tools.
 
-A call made from a program behaves like a direct tool call:
+psychoscript is a library, so you set up no sandbox, WebAssembly module, or native addon.
 
-- It runs the tool's own `execute`, with its validation and request context, and gets its own span in traces.
-- A tool that needs approval or calls `suspend()` pauses the program. The program continues after the answer.
-- The program can call the tools the request resolved, including MCP, workspace, and request-scoped tools.
+## When to use it
+
+Mastra has two code modes. In this one, a call made from a program works the way a direct tool call does:
+
+- Each call runs the tool's own `execute`, with its validation and request context, and gets its own span in traces.
+- A tool that needs approval or calls `suspend()` pauses the program, and the program continues after the answer.
+- A program can call the tools the request resolved, including MCP, workspace, and request-scoped tools.
+- Tool definitions aren't repeated in the prompt. A program looks up what it needs with `describe()` and `search()`.
+- Studio lists the calls a program made under its `execute` call, and AI SDK clients receive them while the program runs.
 - A [durable agent](/docs/harness/durable-agents) resumes a program after a restart.
 
-[`createCodeMode()`](/docs/agents/code-mode) is a separate API. Use it to run programs in a workspace sandbox, a remote sandbox, or an isolate.
+To run real JavaScript or TypeScript in a workspace sandbox, a remote sandbox, or an isolate, use [`createCodeMode()`](/docs/agents/code-mode).
+
+## How it works
+
+1. The agent gets an `execute` tool next to its other tools, and a short paragraph in the system prompt that explains how to call tools from a program.
+1. The model calls `execute` with a program. psychoscript compiles it and interprets it on its own virtual machine.
+1. When the program calls `tools.getOrder(...)`, the real tool runs on the host with the same context as a direct call, and the program receives its result.
+1. If a tool needs approval or calls `suspend()`, the program's state is saved and the `execute` call pauses. After the answer, the program continues from that point.
+1. When the program returns, the model receives one result.
+
+The program's state is also saved while it runs, so a durable agent can continue it after a restart. See [Resume after a restart](#resume-after-a-restart).
 
 ## Installation
 
@@ -82,7 +104,7 @@ export const support = new Agent({
 })
 ```
 
-On every step, the processor adds `execute` over the tools that step resolved and a short paragraph to the system prompt that explains how to call them. The agent keeps its direct tools.
+On every step, the processor adds `execute` over the tools that step resolved. The agent keeps its direct tools.
 
 Asked "What do orders A-1, A-2, and A-3 add up to?", the model can answer with one `execute` call:
 
@@ -125,7 +147,7 @@ A program has these globals:
 - `tools.<name>(input)` calls a tool with the same input and output as a direct call. Use `tools["<name>"](input)` for a name that isn't a valid identifier.
 - `describe(name)` returns a tool's input and output types.
 - `search(query)` finds tools by keyword in their names and descriptions.
-- `console.log`, `info`, `debug`, `warn`, and `error` write to the result's `logs`.
+- `console` writes to the result's `logs`.
 
 Programs are strict-mode JavaScript and end with `return <value>`. A failed call throws an error the program can catch.
 
@@ -137,7 +159,7 @@ The tool result has `success`, `result`, `logs`, `error`, and `toolCalls`. A pro
 
 `toolCalls` has one row per call, with its input, output, status, and duration. Clients receive it and memory stores it. The model gets the result without it.
 
-The [reference](/reference/tools/psychoscript-code-mode#result) lists every field and the progress events clients receive while a program runs.
+The [reference](/reference/tools/code-mode-psychoscript#result) lists every field and the progress events clients receive while a program runs.
 
 ## Approval and suspend
 
@@ -194,36 +216,46 @@ export const getOrder = createTool({
 })
 ```
 
-A paused program is kept for 7 days by default. A checkpoint resumes only on the psychoscript build that wrote it, so answer pending approvals before you upgrade the package.
+A paused program is kept for 7 days by default. A package update that changes psychoscript's snapshot format stops paused programs from resuming.
 
-## Limits
+## Limits and isolation
 
-Set limits on the processor or the tool:
+psychoscript interprets a program on its own virtual machine, isolated from Node.js. A program has no file, network, or process access, can't run dynamic code or change built-ins, and can only call the agent's tools. psychoscript's [security model](https://github.com/anomalyco/psychoscript#security-model) describes what it guarantees.
+
+The limits bound what one program can use. Set them on the processor or the tool:
 
 ```typescript
 new PsychoscriptCodeModeProcessor({
-  timeoutMs: 30_000,
-  maxCalls: 100,
+  limits: {
+    // How long one program can run. Unset by default.
+    timeoutMs: 30_000,
+    // Tool calls one program can start.
+    maxCalls: 1000,
+    // Tool calls running at once. The rest wait.
+    maxConcurrentCalls: 16,
+    // Largest result a tool can return to a program. Unset by default.
+    maxResultBytes: 1_000_000,
+    // Largest return value and logs.
+    maxOutputBytes: 64_000,
+  },
 })
 ```
 
-`timeoutMs` is how long one program can run, and `maxCalls` is how many tool calls it can start. The [reference](/reference/tools/psychoscript-code-mode#options) lists every option and its default.
+`maxCalls`, `maxConcurrentCalls`, and `maxOutputBytes` show their defaults. The [reference](/reference/tools/code-mode-psychoscript#options) lists every option.
 
-## Isolation
+### Worker isolation
 
-By default, a program runs in your server's process. psychoscript confines it there: a program has no file, network, or process access, and it can only call the agent's tools. This default is the right choice for almost every agent.
-
-Set `isolation: 'worker'` when programs handle content you can't trust and other users share the process, for example a server that runs agents for several tenants. Each program then runs in its own worker thread with a memory limit, and a program that hangs is stopped without affecting other requests. Tools still run on the main thread.
+If the limits aren't enough for your case, for example a server that runs programs over content from several tenants, set `isolation: 'worker'`:
 
 ```typescript
 new PsychoscriptCodeModeProcessor({
+  limits: { timeoutMs: 30_000 },
   isolation: 'worker',
   workerOptions: { memoryLimitMb: 128 },
-  timeoutMs: 30_000,
 })
 ```
 
-Starting the worker adds 50 to 100 ms to each `execute` call.
+Each program then runs in its own worker thread with a memory limit, and a program that hangs is stopped without affecting other requests. Tools still run on the main thread. Starting the worker adds 50 to 100 ms to each `execute` call.
 
 ## Mastra Code, Factory, and Studio
 
@@ -238,7 +270,7 @@ Each call a program makes goes through Mastra Code's approval rules and hooks, a
 
 ## Related
 
-- [`PsychoscriptCodeModeProcessor` reference](/reference/tools/psychoscript-code-mode)
+- [`PsychoscriptCodeModeProcessor` reference](/reference/tools/code-mode-psychoscript)
 - [psychoscript](https://github.com/anomalyco/psychoscript)
 - [Code mode](/docs/agents/code-mode)
 - [Human-in-the-loop](/docs/agents/human-in-the-loop)

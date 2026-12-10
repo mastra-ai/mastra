@@ -39,11 +39,9 @@ const withProvider = (
 );
 
 const runningCall = (index: number): CodeModeProgressEvent => ({
-  type: 'code-mode-call',
-  key: `k${index}`,
-  tool: `tool_${index}`,
-  status: 'running',
-  startedAt: 1_000,
+  type: 'data-code-mode-call',
+  data: { key: `k${index}`, tool: `tool_${index}`, status: 'running', startedAt: 1_000 },
+  transient: true,
 });
 
 afterEach(() => cleanup());
@@ -165,11 +163,9 @@ describe('CodeModeBadge', () => {
         code='await tools["linear.save_issue"]({ title: "x" });'
         progress={[
           {
-            type: 'code-mode-call',
-            key: 'k1',
-            tool: 'linear.save_issue',
-            status: 'suspended',
-            durationMs: 3,
+            type: 'data-code-mode-call',
+            data: { key: 'k1', tool: 'linear.save_issue', status: 'suspended', durationMs: 3 },
+            transient: true,
           },
         ]}
         toolCallId="call-4"
@@ -248,11 +244,9 @@ describe('CodeModeBadge', () => {
 
   it('folds the middle of a long call list behind a control, but never a call still running', () => {
     const finished = (index: number): CodeModeProgressEvent => ({
-      type: 'code-mode-call',
-      key: `k${index}`,
-      tool: `tool_${index}`,
-      status: 'success',
-      durationMs: 1,
+      type: 'data-code-mode-call',
+      data: { key: `k${index}`, tool: `tool_${index}`, status: 'success', durationMs: 1 },
+      transient: true,
     });
     const progress = Array.from({ length: 120 }, (_, index) => (index === 60 ? runningCall(index) : finished(index)));
     renderWithProvider(

@@ -3,14 +3,7 @@ import { Host, Runtime, toBytes } from 'psychoscript';
 import type { Json, Run } from 'psychoscript';
 import { narrowCatalog, searchCatalog, suggestNames, toolPath } from '../catalog';
 import type { CatalogItem } from '../catalog';
-import { safeStringify } from '../limits';
 import type { CallData, ProgramRunner, RunnerHost, RunnerOptions, RunOutcome, SuspendOutcome } from '.';
-
-function formatLogArg(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (value === undefined) return 'undefined';
-  return safeStringify(value) ?? String(value);
-}
 
 /** Rejects when `signal` aborts; psychoscript aborts a call's signal when it suspends or ends the run. */
 function untilAborted(signal: AbortSignal): Promise<never> {
@@ -37,7 +30,7 @@ export class InProcessRunner implements ProgramRunner {
   #running: Promise<Runtime.Outcome> | undefined;
   #suspended: Runtime.Suspended['state'] | undefined;
 
-  constructor({ start, timeoutMs, catalog, signal }: RunnerOptions, host: RunnerHost) {
+  constructor({ start, limits, catalog, signal }: RunnerOptions, host: RunnerHost) {
     this.#host = host;
     this.#signal = signal;
     this.#entries = catalog;
@@ -58,7 +51,7 @@ export class InProcessRunner implements ProgramRunner {
         this.#run = current;
         return globals;
       },
-      ...(timeoutMs !== undefined ? { limits: { timeoutMs } } : {}),
+      limits,
       // Tool inputs cross like JSON: functions are left out, promises are awaited.
       translate: { functions: 'drop', promises: 'await' },
     });
@@ -124,15 +117,6 @@ export class InProcessRunner implements ProgramRunner {
     });
   }
 
-  #consoleFn(level: 'log' | 'info' | 'debug' | 'warn' | 'error') {
-    return Host.fn(args => {
-      if (this.#host.logsFull) return undefined;
-      const text = args.map(formatLogArg).join(' ');
-      this.#host.log(level === 'warn' || level === 'error' ? `[${level}] ${text}` : text);
-      return undefined;
-    });
-  }
-
   #globals(): Record<string, unknown> {
     return {
       tools: Host.namespace({
@@ -167,13 +151,6 @@ export class InProcessRunner implements ProgramRunner {
         const max = typeof limit === 'number' && limit > 0 ? Math.min(Math.floor(limit), 50) : 10;
         return searchCatalog(this.#entries, typeof query === 'string' ? query : '', max);
       }),
-      console: {
-        log: this.#consoleFn('log'),
-        info: this.#consoleFn('info'),
-        debug: this.#consoleFn('debug'),
-        warn: this.#consoleFn('warn'),
-        error: this.#consoleFn('error'),
-      },
     };
   }
 }
