@@ -154,6 +154,31 @@ describe('tool steps waiting for a shared rebuild on a server new to the run', (
   );
 });
 
+describe('a tool step whose abort subscription is not ready yet', () => {
+  // A pubsub can take seconds to confirm a subscription (a missing membership acknowledgement). The step
+  // subscribes before it waits for the rebuild, and must still stop as soon as its claim is lost.
+  it('stops as an aborted call when its claim is lost, without waiting for the subscription', async () => {
+    const run = await prepareRun();
+    const { guard, lose } = guardForRun(run.runId);
+    const subscribe = run.pubsub.subscribe.bind(run.pubsub);
+    const subscribing = Promise.withResolvers<void>();
+    vi.spyOn(run.pubsub, 'subscribe').mockImplementation((topic, cb, options) => {
+      if (topic !== AGENT_CONTROL_TOPIC(run.runId)) return subscribe(topic, cb, options);
+      subscribing.resolve();
+      return new Promise<void>(() => {});
+    });
+
+    const step = toolStep(run, 'call-1', guard);
+    await Promise.race([subscribing.promise, failAfter(5000, 'the step never subscribed')]);
+    lose();
+
+    const result = await Promise.race([step, failAfter(2000, 'the step kept waiting for the subscription')]);
+    expect(result).toMatchObject(aborted);
+    expect(run.worker.state.builds).toBe(0);
+    expect(run.worker.state.toolRuns).toBe(0);
+  });
+});
+
 describe('the entry a cold tool build fills on a server new to the run', () => {
   // The step seeds a placeholder to hear aborts before it waits. Once the build fills it, readers of the
   // placeholder mark must see the entry as before that seed existed, as one the build created.

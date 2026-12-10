@@ -323,6 +323,22 @@ function rebuildStopSignal(
   return ownership ? ownership.composeSignal(stopped) : stopped;
 }
 
+/** Resolves once `work` settles or `signal` aborts, whichever is first. `work` must not reject. */
+async function untilSettledOrAborted(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return work;
+  if (signal.aborted) return;
+  let onAbort!: () => void;
+  const aborted = new Promise<void>(resolve => {
+    onAbort = resolve;
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 /**
  * Make this process hear the run's abort requests, as every step does before it runs the tool. A failed
  * subscription is retried by the next step, as there. Unlike that call, this one also arms a placeholder
@@ -892,9 +908,15 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
        * listener would only be armed after the rebuild, so it is armed here first.
        */
       const rebuildStopSignalForStep = async () => {
-        if (pubsub) await listenForRunAbort(pubsub, runId, mastra as Mastra | undefined, requestContext, logger);
+        // Subscribing arms the run's abort signal at once, but the subscription can take seconds to be
+        // confirmed (a missing membership acknowledgement), so the step waits for it only until it stops.
+        const listening = pubsub
+          ? listenForRunAbort(pubsub, runId, mastra as Mastra | undefined, requestContext, logger)
+          : undefined;
         const runSignal = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.abortSignal;
-        return rebuildStopSignal(params.abortSignal, runSignal, ownership);
+        const stopSignal = rebuildStopSignal(params.abortSignal, runSignal, ownership);
+        if (listening) await untilSettledOrAborted(listening, stopSignal);
+        return stopSignal;
       };
       /** The result of a step whose run stopped, or whose claim was lost, while it waited for a rebuild. */
       const stoppedWhileRebuilding = (stopSignal: AbortSignal | undefined) => ({
@@ -911,6 +933,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         registryEntry.toolsSegment !== stepSegment
       ) {
         const stopSignal = await rebuildStopSignalForStep();
+        if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
         try {
           // Labels the entry with this segment when it installs the tools.
           await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
@@ -987,6 +1010,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         !leavesOutputToCaller && (!registryEntry?.outputProcessors || !registryEntry.processorStates);
       if (((!tool && !hasAuthoritativeToolSnapshot) || needsSaveQueueForFlush || needsProcessorPipeline) && mastra) {
         const stopSignal = await rebuildStopSignalForStep();
+        if (stopSignal?.aborted) return stoppedWhileRebuilding(stopSignal);
         let rebuilt: Awaited<ReturnType<typeof rebuildRunToolsFromMastra>>;
         try {
           // Labels the entry with this segment when it installs the tools, so a later segment's step
