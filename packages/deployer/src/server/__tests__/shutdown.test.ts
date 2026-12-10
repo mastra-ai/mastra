@@ -169,6 +169,19 @@ describe('createNodeServer graceful shutdown', () => {
     expect(logger.warn).not.toHaveBeenCalled();
   });
 
+  // The only way a generated server keeps taking workflow events while it drains.
+  it('passes server.drain on to mastra.shutdown()', async () => {
+    (mockMastra.getServer as ReturnType<typeof vi.fn>).mockReturnValue({ drain: 'run' });
+    await createNodeServer(mockMastra, { tools: {} });
+
+    process.emit('SIGTERM', 'SIGTERM');
+    await flushMicrotasks();
+    closeCallbacks.forEach(cb => cb());
+    await vi.waitFor(() => expect(exitSpy).toHaveBeenCalledWith(0));
+
+    expect(shutdownMock).toHaveBeenCalledExactlyOnceWith({ drainTimeout: 5000, drain: 'run' });
+  });
+
   it('sweeps idle connections periodically so keep-alive sockets that go idle mid-drain do not stall the drain', async () => {
     vi.useFakeTimers();
     await createNodeServer(mockMastra, { tools: {} });

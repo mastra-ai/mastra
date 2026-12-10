@@ -48,7 +48,7 @@ Set your Sprites API token in one of three ways.
 
 Add a `SpritesSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/code-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { SpritesSandbox } from '@mastra/sprites'
@@ -60,15 +60,30 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You are a coding assistant working in this workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   workspace,
 })
+```
 
-const response = await agent.generate(
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
+Call the agent:
+
+```typescript
+const response = await codeAgent.generate(
   'Print "Hello, world!" and show the current working directory.',
 )
 
@@ -131,6 +146,39 @@ await sandbox.executeCommand('npm', ['install'], {
 ```
 
 When a command times out or its `abortSignal` fires, the command is killed and the result reports `killed: true`.
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+The script stops the Sprite instead of destroying it, so the Sprite named by `id` and its files are kept.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.stop()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.stop()` stops it afterward.
 
 ## Constructor parameters
 

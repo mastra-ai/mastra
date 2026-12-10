@@ -15,6 +15,12 @@ The `@mastra/tavily` package wraps the [Tavily](https://app.tavily.com) API as M
 npm install @mastra/tavily @tavily/core zod
 ```
 
+Add your API key to `.env`:
+
+```bash title=".env"
+TAVILY_API_KEY=tvly-your-api-key
+```
+
 ## Quick start
 
 Use `createTavilyTools()` to get all four tools with shared configuration:
@@ -37,6 +43,54 @@ const extractTool = createTavilyExtractTool({ apiKey: 'tvly-...' })
 ```
 
 By default, all tools read `TAVILY_API_KEY` from the environment. You can pass `{ apiKey }` explicitly to override.
+
+## Agent example
+
+The following example demonstrates a research agent that combines search and extract:
+
+```typescript title="src/mastra/agents/web-search-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createTavilySearchTool, createTavilyExtractTool } from '@mastra/tavily'
+
+export const webSearchAgent = new Agent({
+  id: 'web-search-agent',
+  name: 'Web Search Agent',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  instructions:
+    'You are a web search assistant. Use search tool to find relevant pages, then use extract tool to get full content from the best results.',
+  tools: {
+    search: createTavilySearchTool(),
+    extract: createTavilyExtractTool(),
+  },
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { webSearchAgent } from './agents/web-search-agent'
+
+export const mastra = new Mastra({
+  agents: { webSearchAgent },
+})
+```
+
+## Test in Studio
+
+Run the dev server and open [Studio](/docs/studio/overview):
+
+```bash
+mastra dev
+```
+
+Open **Web Search Agent** and send:
+
+```text
+Search for the latest Mastra release and summarize the top result.
+```
+
+Studio shows a `search` tool call, usually followed by `extract`, and the agent answers from the extracted content.
 
 ## Configuration
 
@@ -534,27 +588,6 @@ const mapTool = createTavilyMapTool()
   },
 ]}
 />
-
-## Agent example
-
-The following example demonstrates a research agent that combines search and extract:
-
-```typescript title="src/mastra/agents/index.ts"
-import { Agent } from '@mastra/core/agent'
-import { createTavilySearchTool, createTavilyExtractTool } from '@mastra/tavily'
-
-const agent = new Agent({
-  id: 'web-search-agent',
-  name: 'Web Search Agent',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
-  instructions:
-    'You are a web search assistant. Use search tool to find relevant pages, then use extract tool to get full content from the best results.',
-  tools: {
-    search: createTavilySearchTool(),
-    extract: createTavilyExtractTool(),
-  },
-})
-```
 
 ## Environment variables
 

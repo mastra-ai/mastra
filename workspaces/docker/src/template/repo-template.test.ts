@@ -186,15 +186,14 @@ describe('buildMultiRepoTemplate', () => {
         'COPY --from=mastra-secret-5 /workspace/private /workspace/private',
         guarded('private', 'npm ci'),
         markerLine(repoSetupMarkerPath('private'), 'npm ci'),
-        'RUN touch .ready',
-        markerLine(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready'),
+        `${markerLine(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready')} && touch .ready`,
       ].join('\n'),
     );
     // Every RUN is one line: a Dockerfile instruction cannot span lines.
     expect(dockerfile).not.toContain('tok-1');
   });
 
-  it('leaves setup steps unguarded and still writes the workspace marker when the guard is off', () => {
+  it('leaves setup steps unguarded when the guard is off', () => {
     const dockerfile = buildMultiRepoTemplate({
       workingDirectory: '/workspace',
       continueOnSetupFailure: false,
@@ -202,7 +201,7 @@ describe('buildMultiRepoTemplate', () => {
     }).dockerfile;
     expect(dockerfile).toContain(`RUN cd "app" && echo it's # note`);
     expect(dockerfile).not.toContain(SETUP_FAILED_MARKER_PATH);
-    expect(dockerfile.trimEnd().endsWith(markerLine(WORKSPACE_SETUP_MARKER_PATH))).toBe(true);
+    expect(dockerfile).not.toContain(WORKSPACE_SETUP_MARKER_PATH);
   });
 
   it('keeps the credential out of the identity and the main stages', () => {

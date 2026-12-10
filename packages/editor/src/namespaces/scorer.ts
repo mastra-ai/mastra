@@ -12,6 +12,13 @@ import type {
 import { CrudEditorNamespace } from './base';
 import type { StorageAdapter } from './base';
 
+/** The judge prompt's ground truth section; empty for runs without one, such as scored traces. */
+function formatGroundTruth(groundTruth: unknown): string {
+  if (groundTruth == null) return '';
+  const text = typeof groundTruth === 'string' ? groundTruth : JSON.stringify(groundTruth);
+  return `\n\nGround truth: ${text}`;
+}
+
 export class EditorScorerNamespace extends CrudEditorNamespace<
   StorageCreateScorerDefinitionInput,
   StorageUpdateScorerDefinitionInput,
@@ -151,7 +158,7 @@ export class EditorScorerNamespace extends CrudEditorNamespace<
 
 Input: ${input}
 
-Output: ${output}
+Output: ${output}${formatGroundTruth(run.groundTruth)}
 
 Provide your score as a JSON object with a "score" field containing a number between ${min} and ${max}.`;
           },
@@ -165,7 +172,7 @@ Provide your score as a JSON object with a "score" field containing a number bet
 
 Input: ${input}
 
-Output: ${output}
+Output: ${output}${formatGroundTruth(run.groundTruth)}
 
 Explain your reasoning for this score in a clear, concise paragraph.`;
           },

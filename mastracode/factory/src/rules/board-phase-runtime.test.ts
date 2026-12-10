@@ -69,8 +69,8 @@ const publishSkill = createSkill({ name: 'publish', description: 'Publish a card
 
 /**
  * Cards enter Build through the project's intake route, not a person, so only the phase's start
- * rule decides whether their run starts. Build ends when its agent has listed the work items; the
- * agent then moves the card itself.
+ * rule decides whether their run starts. Build ends when its agent has checked its tasks, which
+ * reports done.
  */
 const release = defineBoard({
   id: 'release',
@@ -88,12 +88,30 @@ const release = defineBoard({
       runner: { context: 'publisher', skill: 'publish', instructions: 'Keep it short.' },
       autoStart: true,
       autoStartWhen: LOW_EFFORT,
-      exitTool: 'factory_list_work_items',
+      exitTool: { id: 'task_check', approved: 'done' },
       nextPhases: ['done', 'backlog'],
     },
     done: { name: 'Done', kind: 'terminal' },
   },
 });
+
+/** Release, with an exit tool whose approval reports no outcome: the agent reports one after it. */
+const unmappedRelease = defineBoard({
+  ...release,
+  phases: { ...release.phases, build: { ...release.phases.build, exitTool: { id: 'task_check' } } },
+});
+
+/** Approves the phase's exit tool, then reports the outcome its approval names none for. */
+function reportingPublisher(): (text: string) => ToolCall | undefined {
+  let step = 0;
+  return text => {
+    if (!text.includes(PUBLISH) || !text.includes('quick fix')) return undefined;
+    step += 1;
+    if (step === 1) return { name: 'task_check', args: {} };
+    if (step === 2) return { name: 'factory_report_outcome', args: { outcome: 'done', reason: 'Published.' } };
+    return undefined;
+  };
+}
 
 function sse(events: unknown[]): Response {
   return new Response(
@@ -103,11 +121,6 @@ function sse(events: unknown[]): Response {
 }
 
 type ToolCall = { name: string; args: Record<string, unknown> };
-
-/** The first outcome the factory-phase signal lists for the agent to report. */
-function firstOutcome(text: string): string | undefined {
-  return [...text.matchAll(/Outcomes: ([a-z-]+):/g)].at(-1)?.[1];
-}
 
 function toolCallAnswer(calls: number, call: ToolCall): unknown[] {
   const item = {
@@ -172,18 +185,17 @@ function fakeModel(requests: string[], decide: (text: string) => ToolCall | unde
 }
 
 /**
- * Asked to publish, the agent runs `factory_list_work_items` and then reports the first outcome
- * the factory-phase signal offers with `factory_report_outcome`.
+ * Asked to publish, the agent runs `task_check`, Build's exit tool, and reports nothing more.
  */
 function publisher(): (text: string) => ToolCall | undefined {
   const steps = new Map<string, number>();
   return text => {
     const title = text.includes(PUBLISH) ? text.match(/quick fix|large rewrite/)?.[0] : undefined;
-    const step = title ? (steps.get(title) ?? 0) : 2;
-    if (!title || step >= 2) return undefined;
+    const step = title ? (steps.get(title) ?? 0) : 1;
+    if (!title || step >= 1) return undefined;
     steps.set(title, step + 1);
-    if (step === 0) return { name: 'factory_list_work_items', args: {} };
-    return { name: 'factory_report_outcome', args: { outcome: firstOutcome(text), reason: 'Published.' } };
+    // The exit tool's success is the phase's outcome: the agent reports nothing after it.
+    return { name: 'task_check', args: {} };
   };
 }
 
@@ -811,7 +823,7 @@ it('takes up the era a later boot started on its next walk, so replicas booted a
   }
 });
 
-it("flags a card on the workflow engine when its phase's agent ends two runs without reporting an outcome", async () => {
+it("flags a card on the workflow engine when its phase's agent ends two runs before the exit tool ends the phase", async () => {
   const requests: string[] = [];
   // The agent answers in words and never reports how the phase ended.
   fakeModel(requests, () => undefined);
@@ -831,7 +843,7 @@ it("flags a card on the workflow engine when its phase's agent ends two runs wit
           state: 'needs_attention',
           phase: 'build',
           probes: 2,
-          reason: "The agent's run ended twice without reporting how the phase ended.",
+          reason: "The agent's run ended twice before task_check ended the phase.",
         }),
       { timeout: 45_000, interval: 250 },
     );
@@ -1008,7 +1020,7 @@ describe.each([
   ['dispatcher', undefined],
   ['workflow', createWorkflowBoardEngine],
 ] as const)('board phase fields at runtime (%s engine)', (engineName, boardEngine) => {
-  it('starts a phase only for the cards its condition matches, and moves the card on the outcome the agent reports after the exit tool', async () => {
+  it('starts a phase only for the cards its condition matches, and moves the card on the outcome its exit tool approves', async () => {
     const requests: string[] = [];
     fakeModel(requests, publisher());
     const runtime = await startFactory(release, 'build', [publishSkill], { boardEngine });
@@ -1020,15 +1032,15 @@ describe.each([
       const large = await card('large rewrite', ['effort:high']);
 
       // The low-effort card starts on its own and its run carries the phase instructions. The
-      // factory-phase signal names the exit tool and the outcomes; after the exit tool the agent
-      // reports one, and Factory moves the card once the run ends.
+      // factory-phase signal names the exit tool and the outcome its approval reports; Factory
+      // moves the card once the run ends.
       await vi.waitFor(async () => expect(await stagesOf(quick)).toEqual(['done']), { timeout: 15_000 });
       const publishRequest = requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'));
       expect(publishRequest).toContain('Keep it short.');
+      expect(publishRequest).toContain('This phase ends with task_check. An approved call reports done (Done) → Done;');
       expect(publishRequest).toContain(
-        'This phase ends when factory_list_work_items succeeds; until then the card stays here. Then report an outcome with factory_report_outcome.',
+        'Outcomes: done: Done → Done (done, completed) [task_check approved]; backlog: Backlog → Backlog (backlog, resting)',
       );
-      expect(publishRequest).toContain('Outcomes: done: Done → Done; backlog: Backlog → Backlog');
 
       // The high-effort card reaches Build too, but its run waits for a person: nothing ran.
       await vi.waitFor(
@@ -1042,6 +1054,24 @@ describe.each([
       );
       expect(await workItems.listRunBindings(ORG, project.id, large.id)).toEqual([]);
       expect(requests.some(text => text.includes('large rewrite'))).toBe(false);
+    } finally {
+      await runtime.close();
+    }
+  }, 60_000);
+  it('moves the card on the outcome the agent reports after its exit tool approves, where the approval names none', async () => {
+    const requests: string[] = [];
+    fakeModel(requests, reportingPublisher());
+    const runtime = await startFactory(unmappedRelease, 'build', [publishSkill], { boardEngine });
+    try {
+      const { card, read } = runtime;
+      const quick = await card('quick fix', ['effort:low']);
+
+      await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), { timeout: 15_000 });
+      // The signal tells the agent to report the outcome itself once the call is approved.
+      expect(requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'))).toContain(
+        'an approved call that names none lets you report one with factory_report_outcome',
+      );
+      expect((await read(quick)).metadata?.phaseOutcome).toMatchObject({ outcome: 'done', reason: 'Published.' });
     } finally {
       await runtime.close();
     }

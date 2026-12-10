@@ -1,6 +1,6 @@
 import type { BoardCatalogResponse, InstalledPhaseInfo } from '@mastra/client-js';
 import type { ReactNode } from 'react';
-import { approvalText, phaseAgentName, phaseModelName, toolLabel } from '../rules/phase-summary';
+import { approvalText, phaseAgentName, phaseModelName } from '../rules/phase-summary';
 import { useBoardNavigation } from './board-navigation';
 import { Muted, PhaseSetupCard } from './phase-walkthrough';
 
@@ -17,7 +17,6 @@ function installedPhaseOutline(phase: InstalledPhaseInfo, agents: BoardCatalogRe
     kind: phase.kind,
     // The host's agent works the card even when the phase gives it no skill.
     runs: Boolean(phase.skill || phaseAgentName(phase, agents)),
-    tools: phase.tools?.map(toolLabel),
     exitTool: phase.exitTool ? { id: phase.exitTool.id, approval: approvalText(phase.exitTool) } : null,
     nextPhases: phase.nextPhases,
   };

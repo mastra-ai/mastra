@@ -102,7 +102,7 @@ describe('publishReviewStatus', () => {
         {
           stats: async recorded => {
             seenStartedAt = recorded.startedAt;
-            return { verdict: 'approve', durationMs: 60_000 };
+            return { review: { label: 'approve', sentBack: false, verdict: true }, durationMs: 60_000 };
           },
         },
       ),

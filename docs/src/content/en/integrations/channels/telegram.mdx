@@ -4,6 +4,8 @@ description: "Connect a Mastra agent to Telegram direct messages, groups, and bo
 packages:
   - "@mastra/core"
   - "@mastra/connect"
+setup_prompt:
+  connect: alternative
 ---
 
 # Telegram
@@ -118,6 +120,12 @@ https://your-app.example.com/api/agents/telegram-agent/channels/telegram/webhook
 ```
 
 Use this URL anywhere the Telegram adapter docs ask for the webhook URL. Telegram also supports polling mode. Follow the Chat SDK adapter docs if you want to use polling for local development.
+
+### Test the setup
+
+1. Start the Mastra server and make the webhook URL reachable from Telegram. For local development, keep `npm run dev` running and expose `http://localhost:4111` with a tunnel, as described in the [Channels overview](/docs/channels#webhook-routes), then use the tunnel URL as the base URL.
+1. Send a direct message to your bot in Telegram.
+1. Confirm the agent replies in the same conversation.
 
 ## Related
 

@@ -724,6 +724,46 @@ describe('branch mutation integrity', () => {
     ).rejects.toMatchObject({ id: 'BRANCH_MUTATION_CONFLICT' });
   });
 
+  it('accepts a mixed batch whose input rows are out of order with each other', async () => {
+    // A reminder anchored before another input row is stamped 1 ms earlier but added after it.
+    await memory.createThread({ threadId: 'ordinary', resourceId });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    const goalReminder = message('goal-reminder', 'ordinary', at(10));
+    const gapReminder = message('gap-reminder', 'ordinary', at(9));
+    const reply = message('reply', 'ordinary', at(20));
+
+    await persistGeneratedMessages(memory, { messages: [goalReminder, gapReminder, reply] }, [reply.id]);
+
+    const stored = await store.listMessages({
+      threadId: 'ordinary',
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(item => item.id)).toEqual(['gap-reminder', 'goal-reminder', 'reply']);
+  });
+
+  it('keeps the stored timestamp when re-saving a once-generated row from a stale copy', async () => {
+    await memory.createThread({ threadId: 'ordinary', resourceId });
+    const at = (ms: number) => new Date(forkTime.getTime() + ms);
+    // The reply starts streaming, then the user sends a message before the reply is saved.
+    const reply = message('reply', 'ordinary', at(1));
+    const userMessage = message('user', 'ordinary', at(2));
+    await persistGeneratedMessages(memory, { messages: [userMessage, reply] }, [reply.id]);
+    const storedReply = (await store.listMessagesById({ messageIds: [reply.id] })).messages[0]!;
+    expect(storedReply.createdAt.getTime()).toBeGreaterThan(userMessage.createdAt.getTime());
+
+    // Observational memory moved the reply out of the run's output, so it is re-saved as input
+    // with its in-memory timestamp, next to a newly generated continuation.
+    const continuation = message('continuation', 'ordinary', at(100));
+    await persistGeneratedMessages(memory, { messages: [userMessage, reply, continuation] }, [continuation.id]);
+
+    const stored = await store.listMessages({
+      threadId: 'ordinary',
+      orderBy: { field: 'createdAt', direction: 'ASC' },
+    });
+    expect(stored.messages.map(item => item.id)).toEqual(['user', 'reply', 'continuation']);
+    expect(stored.messages[1]!.createdAt).toEqual(storedReply.createdAt);
+  });
+
   it('validates raw observational-memory persistence and its generated provenance', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(forkTime.getTime());
     const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
