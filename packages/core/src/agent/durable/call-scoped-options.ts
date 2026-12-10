@@ -143,8 +143,8 @@ function callOnlyOptions(
     if (value === undefined || value === null || (typeof value !== 'object' && typeof value !== 'function')) continue;
     const defaultValue = defaults?.[key];
     if ((OPTION_REACH as Record<string, string>)[key] === 'call-only-members') {
-      for (const [member, memberValue] of Object.entries(value)) {
-        if (typeof memberValue !== 'function') continue;
+      for (const member of functionMembers(value)) {
+        const memberValue = (value as Record<string, unknown>)[member];
         const fromDefaults = memberValue === (defaultValue as Record<string, unknown> | undefined)?.[member];
         if (fromDefaults === (pick === 'defaults')) found.push(`${key}.${member}`);
       }
@@ -153,6 +153,16 @@ function callOnlyOptions(
     }
   }
   return found;
+}
+
+/** The names of an object's function members, its class's methods included. */
+function functionMembers(value: object): string[] {
+  const names = new Set<string>();
+  for (let level = value; level && level !== Object.prototype && level !== Function.prototype;) {
+    for (const name of Object.getOwnPropertyNames(level)) if (name !== 'constructor') names.add(name);
+    level = Object.getPrototypeOf(level);
+  }
+  return [...names].filter(name => typeof (value as Record<string, unknown>)[name] === 'function');
 }
 
 function explain(label: string, source: string): string {

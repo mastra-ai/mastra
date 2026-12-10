@@ -157,6 +157,38 @@ describe('durable.callScopedOptions', () => {
     }
   });
 
+  it("flags the methods of a class instance passed to the call under 'throw'", async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: REPLY });
+    const { agent, mastra } = build(llm, { agentPolicy: 'throw' });
+    class Redactor {
+      transformToolPayload() {
+        return undefined;
+      }
+    }
+    try {
+      await expect(
+        agent.stream('Hello.', { transform: new Redactor() } as AgentExecutionOptions),
+      ).rejects.toMatchObject({
+        id: 'AGENT_CALL_SCOPED_OPTIONS',
+        details: { options: 'transform.transformToolPayload' },
+      });
+    } finally {
+      await mastra.shutdown();
+    }
+  });
+
+  it("keeps createDurableAgent's 'off' on a fork of the agent", async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: REPLY });
+    const { agent, mastra } = build(llm, { wrap: 'off', mastraPolicy: 'throw' });
+    try {
+      expect(await run(agent.__fork(), 'stream', { onFinish: vi.fn() })).toBe(REPLY);
+    } finally {
+      await mastra.shutdown();
+    }
+  });
+
   it("runs a call whose only functions are the Agent's deciding defaults under 'throw'", async () => {
     const llm = getMock();
     llm.on({ endpoint: 'chat' }, { content: REPLY });

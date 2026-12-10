@@ -63,7 +63,7 @@ describe('evented run whose later steps run on a process that did not start it',
     vi.restoreAllMocks();
   });
 
-  async function run({ handOff }: { handOff: boolean }) {
+  async function run({ handOff, policy }: { handOff: boolean; policy?: 'off' }) {
     const storage = new InMemoryStore();
     const pubsub = new EventEmitterPubSub();
     const ran: string[] = [];
@@ -86,7 +86,7 @@ describe('evented run whose later steps run on a process that did not start it',
           }),
         },
         errorProcessors: [recorder('agent-errors', ran, host)],
-        durable: { executionEngine: 'evented' },
+        durable: { executionEngine: 'evented', callScopedOptions: policy },
       });
       const mastra = new Mastra({ agents: { 'call-options-agent': agent }, storage, pubsub, logger: false });
       cleanup.push(() => mastra.shutdown());
@@ -141,5 +141,12 @@ describe('evented run whose later steps run on a process that did not start it',
         /^\[DurableAgent:call-options-agent\] Run \S+ continues in a process that did not start it\. .*: onFinish, errorProcessors\.$/,
       ),
     ]);
+  });
+
+  it("says nothing on the other process when callScopedOptions is 'off'", async () => {
+    const { ran, handOffWarnings } = await run({ handOff: true, policy: 'off' });
+
+    expect(ran).toEqual([]);
+    expect(handOffWarnings).toEqual([]);
   });
 });
