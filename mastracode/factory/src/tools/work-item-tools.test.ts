@@ -559,6 +559,53 @@ describe('factory_transition_work_item', () => {
     expect(await workItems.listWorkItemSubscribers({ orgId: 'org-1', workItemId: item.id })).toEqual([]);
   });
 
+  it("moves the card to another board by that board's displayed name, as the person", async () => {
+    const renamed = (key: string, name: string) =>
+      compileStoredBoard({ ...workSeedWithTriage(), key, name }, workBoard);
+    const { run, fileItem, transitionService } = await setup({
+      boards: boardRegistryOf([renamed('work', 'Platform'), renamed('open-source', 'Open source')]),
+    });
+    const { item } = await fileItem('project-1', 'Wrong board');
+
+    const result = await run('factory_transition_work_item', {
+      workItem: item.id,
+      board: 'Open source',
+      stage: 'triage',
+    });
+
+    expect(result).toEqual({
+      workItemId: item.id,
+      url: null,
+      board: 'open-source',
+      stage: 'triage',
+      revision: item.revision + 1,
+    });
+    expect(transitionService.transition).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workItemId: item.id,
+        board: 'open-source',
+        stage: 'triage',
+        actor: { type: 'human', id: 'user-1' },
+      }),
+    );
+    expect(transitionService.transition.mock.calls[0]![0]).not.toHaveProperty('reenter');
+  });
+
+  it('refuses a cross-board move when nobody signed in started the turn', async () => {
+    const renamed = (key: string, name: string) =>
+      compileStoredBoard({ ...workSeedWithTriage(), key, name }, workBoard);
+    const { run, fileItem, transitionService } = await setup({
+      interactive: false,
+      boards: boardRegistryOf([renamed('work', 'Platform'), renamed('open-source', 'Open source')]),
+    });
+    const { item } = await fileItem('project-1', 'Wrong board');
+
+    await expect(
+      run('factory_transition_work_item', { workItem: item.id, board: 'open-source', stage: 'triage' }),
+    ).rejects.toThrow(/to another board needs a person/);
+    expect(transitionService.transition).not.toHaveBeenCalled();
+  });
+
   it("returns the board's refusal as an error", async () => {
     const { run, fileItem } = await setup({
       transition: async request => ({
