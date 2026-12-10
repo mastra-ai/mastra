@@ -1,4 +1,4 @@
-import { KnowledgeConflictError, KnowledgeNotFoundError } from '../storage/domains/knowledge/base';
+import { KnowledgeConflictError } from '../storage/domains/knowledge/base';
 import { MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
 import type { KnowledgePage } from '../storage/domains/knowledge/pages';
 import type { KnowledgePageTreeHost } from './page-trees';
@@ -17,9 +17,10 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
   }
   const storage = await host.getStorage();
   const [scope] = await storage.getScopesByAddress([input.scope]);
-  if (!scope) throw new KnowledgeNotFoundError('scope', input.scope);
+  if (!scope)
+    return { status: 'refused' as const, reason: 'scope_missing' as const, expectedPages: input.expectedPages };
   if (input.expectedScopeId !== undefined && scope.id !== input.expectedScopeId) {
-    throw new KnowledgeConflictError(input.expectedScopeId);
+    return { status: 'refused' as const, reason: 'scope_changed' as const, expectedPages: input.expectedPages };
   }
   const pages: KnowledgePage[] = [scope];
   for (let index = 0; index < pages.length; index++) {
@@ -46,9 +47,12 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
   }
   const remaining = pages.filter(page => !kept.has(page.id)).reverse();
   if (remaining.length !== input.expectedPages) {
-    throw new Error(
-      `Scope has ${remaining.length} eligible pages, not ${input.expectedPages}; confirm the current count`,
-    );
+    return {
+      status: 'refused' as const,
+      reason: 'count_changed' as const,
+      expectedPages: input.expectedPages,
+      actualPages: remaining.length,
+    };
   }
   let deleted = 0;
   while (remaining.length) {
@@ -141,5 +145,12 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
       }
     }
   }
-  return { scope: input.scope, scopeId: scope.id, deletedBy: input.deletedBy, deleted, kept: kept.size };
+  return {
+    status: 'completed' as const,
+    scope: input.scope,
+    scopeId: scope.id,
+    deletedBy: input.deletedBy,
+    deleted,
+    kept: kept.size,
+  };
 }

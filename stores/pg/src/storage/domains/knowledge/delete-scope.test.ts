@@ -320,7 +320,7 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
     const { knowledge, store, scope, page } = await setup('count');
     await expect(
       knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 2, deletedBy: 'host:test' }),
-    ).rejects.toThrow();
+    ).resolves.toEqual({ status: 'refused', reason: 'count_changed', expectedPages: 2, actualPages: 3 });
     expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
     expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeFalsy();
     expect((await store.listPages({ scopeId: scope.id, read: 'all' })).pages).toHaveLength(2);

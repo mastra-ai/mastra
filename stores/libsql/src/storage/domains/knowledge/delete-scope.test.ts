@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { Knowledge } from '@mastra/core/knowledge';
+import { KnowledgeConflictError } from '@mastra/core/storage';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -36,6 +37,13 @@ async function setup(id: string, vector?: MemoryVector, embedder = conceptEmbedd
 }
 
 describe('host-only Knowledge scope deletion on LibSQL', () => {
+  it('returns a missing-scope refusal without changing existing pages', async () => {
+    const { knowledge, store, page } = await setup('missing-refusal');
+    await expect(
+      knowledge.deleteScope({ scope: 'docs:missing', expectedPages: 0, deletedBy: 'host:test' }),
+    ).resolves.toEqual({ status: 'refused', reason: 'scope_missing', expectedPages: 0 });
+    expect(await store.getPage({ id: page.id, read: 'all' })).toEqual(page);
+  });
   it('refuses a different expected scope identity without changing pages', async () => {
     const { knowledge, store, scope, page } = await setup('expected-identity');
     await expect(
@@ -45,7 +53,7 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
         expectedPages: 3,
         deletedBy: 'host:test',
       }),
-    ).rejects.toThrow();
+    ).resolves.toEqual({ status: 'refused', reason: 'scope_changed', expectedPages: 3 });
     expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
     expect(await store.getPage({ id: page.id, read: 'all' })).toEqual(page);
   });
@@ -172,31 +180,32 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
     expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
   });
 
-  it('retries with a new count after the first 500-page batch commits', async () => {
-    const { knowledge, store, scope } = await setup('recovery');
-    for (let index = 0; index < 498; index++) {
-      await store.createPage({ parentId: scope.id, name: `Page ${index}`, provenance: { author: 'host:test' } });
-    }
-    const transaction = store.transaction.bind(store);
-    const calls = vi
-      .spyOn(store, 'transaction')
-      .mockImplementationOnce(transaction)
-      .mockRejectedValueOnce(new Error('interrupted between batches'));
-    try {
+  it.each([new Error('interrupted between batches'), new KnowledgeConflictError('remaining-page')])(
+    'retries after a committed batch fails with %s',
+    async failure => {
+      const { knowledge, store, scope } = await setup(`recovery_${failure.name}`);
+      for (let index = 0; index < 498; index++) {
+        await store.createPage({ parentId: scope.id, name: `Page ${index}`, provenance: { author: 'host:test' } });
+      }
+      const transaction = store.transaction.bind(store);
+      const calls = vi.spyOn(store, 'transaction').mockImplementationOnce(transaction).mockRejectedValueOnce(failure);
+      try {
+        await expect(
+          knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 501, deletedBy: 'host:test' }),
+        ).rejects.toBe(failure);
+        expect(calls).toHaveBeenCalledTimes(2);
+      } finally {
+        calls.mockRestore();
+      }
+      expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
+      expect((await store.listPages({ scopeId: scope.id, read: 'all' })).pages).toEqual([]);
       await expect(
-        knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 501, deletedBy: 'host:test' }),
-      ).rejects.toThrow('interrupted between batches');
-      expect(calls).toHaveBeenCalledTimes(2);
-    } finally {
-      calls.mockRestore();
-    }
-    expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
-    expect((await store.listPages({ scopeId: scope.id, read: 'all' })).pages).toEqual([]);
-    await expect(
-      knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1, deletedBy: 'host:retry' }),
-    ).resolves.toMatchObject({ deleted: 1, kept: 0, scopeId: scope.id });
-    expect(await store.getScopesByAddress(['docs:acme'])).toEqual([]);
-  }, 60_000);
+        knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1, deletedBy: 'host:retry' }),
+      ).resolves.toMatchObject({ deleted: 1, kept: 0, scopeId: scope.id });
+      expect(await store.getScopesByAddress(['docs:acme'])).toEqual([]);
+    },
+    60_000,
+  );
 
   it.each(['address', 'child'] as const)(
     'keeps retired history host-only after recreation with a %s grant',
@@ -244,7 +253,7 @@ describe('host-only Knowledge scope deletion on LibSQL', () => {
     const { knowledge, store, scope, page } = await setup('count');
     await expect(
       knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 2, deletedBy: 'host:test' }),
-    ).rejects.toThrow();
+    ).resolves.toEqual({ status: 'refused', reason: 'count_changed', expectedPages: 2, actualPages: 3 });
     expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
     expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeFalsy();
     expect((await store.listPages({ scopeId: scope.id, read: 'all' })).pages).toHaveLength(2);

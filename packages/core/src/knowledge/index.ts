@@ -355,6 +355,9 @@ export class Knowledge extends MastraBase {
 
   /**
    * Host-only: soft-delete a count-confirmed scope, retaining nested scopes and their ancestors.
+   * Returns `status: 'refused'` before writes when the scope is missing, its identity changed, or
+   * the page count changed; `status: 'completed'` includes deletion and retention counts.
+   * Batch failures throw and may follow committed batches; confirm a new count before retrying.
    * Vector cleanup is best effort. Failed cleanup or an in-flight embedding that finishes after
    * deletion can leave orphan vectors; search re-reads stored content and omits deleted content.
    */
