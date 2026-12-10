@@ -6,11 +6,7 @@ import path from 'node:path';
 
 import type { Agent } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
-import {
-  AgentController,
-  CONTROLLER_RUN_BINDING_KEY,
-  migratePersistedModelSelection,
-} from '@mastra/core/agent-controller';
+import { AgentController, migratePersistedModelSelection } from '@mastra/core/agent-controller';
 import type {
   IntervalHandler,
   AgentControllerConfig,
@@ -1247,7 +1243,9 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       ...(modelId && { modelId }),
       pins: {},
     };
-    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
+    // Core's `CONTROLLER_RUN_BINDING_KEY` value. Every core in the peer range
+    // reads this key, but only newer ones export the constant.
+    requestContext.setRaw('mastra__controllerRunBinding', binding);
     const activeTools = session.machinery.resolveModeActiveTools(modeId, requestContext);
     const modeInstructions = modes.find(mode => mode.id === modeId)?.instructions;
     let instructions: string | undefined;
