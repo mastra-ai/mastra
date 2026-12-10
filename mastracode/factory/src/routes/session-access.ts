@@ -230,7 +230,9 @@ export function createSessionAccessGuard({
     const live = await lookup.getSession(sessionId);
     if (live) {
       if (named && named !== live.identity.getResourceId()) return false;
-      return !threadId || threadId === live.thread.getId();
+      // A session on no thread would make one when opened.
+      const current = live.thread.getId();
+      return current !== null && (!threadId || threadId === current);
     }
     if (threadId !== sessionId) return false;
     const stored = await lookup.queryThreadById({ threadId });

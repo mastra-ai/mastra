@@ -67,7 +67,7 @@ function buildApp(
     apiKeyPermissions?: string[];
     organizationRoles?: Record<string, string[]>;
   },
-  options: { authEnabled?: boolean; live?: Record<string, { resourceId: string; threadId: string }> } = {},
+  options: { authEnabled?: boolean; live?: Record<string, { resourceId: string; threadId: string | null }> } = {},
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -255,6 +255,18 @@ describe('createSessionAccessGuard', () => {
         error: 'read_only',
         message: 'Your access to this Factory is read-only.',
       });
+    }
+
+    // A running session on no thread would create one when opened.
+    for (const body of [{ sessionId: SHARED_ID }, { sessionId: SHARED_ID, threadId: SHARED_ID }]) {
+      const res = await buildApp(viewer, {
+        live: { [SHARED_ID]: { resourceId: FACTORY_ID, threadId: null } },
+      }).request('/api/agent-controller/code/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.status, `threadless ${JSON.stringify(body)}`).toBe(403);
     }
 
     // Another person's private session stays hidden rather than refused.
