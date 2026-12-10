@@ -3353,7 +3353,8 @@ describe('MastraFactory.prepare', () => {
         })),
     } as never);
     personalOrgs.org_viewed = { externalId: 'user_1', metadata: { mastraPersonalOrg: 'true' } };
-    expect(await changeSettings('org_mine')).not.toBe('organization_admin_required');
+    // Past every access check, the Factory just has no project p1.
+    expect(await changeSettings('org_mine')).toBe(404);
     expect(await changeSettings('org_theirs')).toBe('organization_admin_required');
     expect(await changeSettings('org_tagged')).toBe('organization_admin_required');
     expect(await changeSettings('org_viewed')).toBe('read_only');
@@ -3427,7 +3428,7 @@ describe('MastraFactory.prepare', () => {
       headers: { Authorization: `Bearer ${await sign(undefined, {})}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: 'Renamed' }),
     });
-    expect(res.status).not.toBe(403);
+    expect(res.status).toBe(404);
   });
 
   it('registers the per-tenant credential resolver when auth is configured', async () => {
