@@ -1,0 +1,286 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { parseOptions } from '../config.js';
+import { toolLoop, user } from './__fixtures__/hook-messages.js';
+import type { MastraDBMessage, UnitDraft } from './contracts.js';
+import { attachBacklog } from './lifecycle.js';
+import { createMirror } from './mirror.js';
+import { roleModel } from './model.js';
+import { getRuntime } from './runtime.js';
+import type { ProcessRuntime } from './runtime.js';
+import { createStatusStore } from './status.js';
+import { toUnits } from './units.js';
+
+// The mirror runs inside the plugin's real runtime over its real LibSQL file, pointed at a
+// throwaway data directory.
+const TEMP_ROOT = 'C:/Users/arthu/AppData/Local/Temp/opencode';
+let home: string;
+let previousHome: string | undefined;
+let runtime: ProcessRuntime;
+let sessionCounter = 0;
+
+/** Starts the plugin runtime the way `src/index.ts` does. */
+async function start(): Promise<ProcessRuntime> {
+  const started = getRuntime(parseOptions({}), {
+    roleModel,
+    statusStore: createStatusStore,
+    mirror: createMirror,
+    attach: attachBacklog,
+  });
+  await started.ready();
+  return started;
+}
+
+/** A session id no other test uses. */
+function session(): string {
+  sessionCounter += 1;
+  return `ses_mirror_${sessionCounter}`;
+}
+
+/** Every stored row of a session, straight from storage. */
+async function rows(sessionID: string): Promise<MastraDBMessage[]> {
+  const { messages } = await runtime.engine(sessionID).getStorage().listMessages({ threadId: sessionID, perPage: false });
+  return messages;
+}
+
+/** Text of a stored message's text parts. */
+function text(message: MastraDBMessage | undefined): string {
+  return (message?.content.parts ?? []).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('');
+}
+
+// A database per test: OpenCode message ids are unique across sessions, and the fixtures reuse them.
+let root: string;
+let tests = 0;
+
+beforeAll(() => {
+  previousHome = process.env.XDG_DATA_HOME;
+  root = mkdtempSync(path.join(TEMP_ROOT, 'mirror-'));
+});
+
+beforeEach(async () => {
+  tests += 1;
+  home = path.join(root, String(tests));
+  process.env.XDG_DATA_HOME = home;
+  runtime = await start();
+});
+
+afterEach(async () => {
+  await runtime.dispose();
+});
+
+afterAll(() => {
+  if (previousHome === undefined) delete process.env.XDG_DATA_HOME;
+  else process.env.XDG_DATA_HOME = previousHome;
+  try {
+    rmSync(root, { recursive: true, force: true });
+  } catch {
+    // Windows keeps the database files locked until the worker exits; the temp directory keeps them.
+  }
+});
+
+describe('mirror sync', () => {
+  it('stores units with the message shape the engine reads', async () => {
+    const sessionID = session();
+    const { units } = toUnits(toolLoop());
+    const drafts = units.map((unit) =>
+      unit.role === 'assistant' ? { ...unit, model: { provider: 'anthropic', modelId: 'claude-sonnet-4-5' } } : unit,
+    );
+
+    const { stored, added } = await runtime.mirror.sync(sessionID, drafts);
+
+    expect(added.map((message) => message.id)).toEqual(['msg_01', 'msg_02', 'msg_03', 'msg_04', 'msg_05']);
+    expect(stored.map((message) => message.id)).toEqual(added.map((message) => message.id));
+    for (const message of stored) {
+      expect(message.threadId).toBe(sessionID);
+      expect(message.resourceId).toBe(sessionID);
+      expect(message.type).toBe('text');
+      expect(message.content.format).toBe(2);
+      // Idle activation measures from the newest part's createdAt.
+      const at = new Date(message.createdAt).getTime();
+      expect(message.content.parts.map((part) => part.createdAt)).toEqual(message.content.parts.map(() => at));
+    }
+    const assistant = stored.find((message) => message.id === 'msg_03')!;
+    expect(assistant.content.metadata).toEqual({ provider: 'anthropic', modelId: 'claude-sonnet-4-5' });
+    expect(stored.find((message) => message.id === 'msg_01')!.content.metadata).toBeUndefined();
+
+    const thread = await runtime.engine(sessionID).getStorage().getThreadById({ threadId: sessionID });
+    expect(thread?.resourceId).toBe(sessionID);
+  });
+
+  it('keeps the plugin checkpoint cursor and never writes the engine-owned mastra key', async () => {
+    const sessionID = session();
+    const checkpoint = user('msg_01', '<conversation-checkpoint>\n...\n</conversation-checkpoint>', {
+      keepID: 'msg_02',
+      'mastra-om': { cursor: 1_765_000_000_000 },
+    });
+    const sealedLooking = user('msg_02', 'hello', { mastra: { sealed: true } });
+
+    const { stored } = await runtime.mirror.sync(sessionID, toUnits([checkpoint, sealedLooking]).units);
+
+    expect(stored[0]!.content.metadata).toEqual({ 'mastra-om': { cursor: 1_765_000_000_000 } });
+    expect(stored[1]!.content.metadata).toBeUndefined();
+  });
+
+  it('never rewrites a stored unit, even when the host sends a different copy', async () => {
+    const sessionID = session();
+    await runtime.mirror.sync(sessionID, toUnits([user('msg_01', 'original')]).units);
+
+    const { stored, added } = await runtime.mirror.sync(sessionID, toUnits([user('msg_01', 'edited by a plugin')]).units);
+
+    expect(added).toEqual([]);
+    expect(text(stored[0])).toBe('original');
+    expect(text((await rows(sessionID))[0])).toBe('original');
+  });
+
+  it('adds nothing when the same list arrives twice, as on a retry', async () => {
+    const sessionID = session();
+    const { units } = toUnits(toolLoop());
+    const first = await runtime.mirror.sync(sessionID, units);
+
+    const second = await runtime.mirror.sync(sessionID, units);
+
+    expect(second.added).toEqual([]);
+    expect(second.stored).toEqual(first.stored);
+    expect(await rows(sessionID)).toHaveLength(5);
+  });
+
+  it('spaces rows seen in the same millisecond at least 2 ms apart, in host order', async () => {
+    const sessionID = session();
+    const instant = new Date('2026-12-11T10:00:00.000Z');
+    const { units } = toUnits(toolLoop());
+
+    await runtime.mirror.sync(sessionID, units.slice(0, 3), () => instant);
+    // A clock that goes backwards still cannot place a new unit before a stored one.
+    const { stored } = await runtime.mirror.sync(sessionID, units, () => new Date(instant.getTime() - 60_000));
+
+    const times = stored.map((message) => new Date(message.createdAt).getTime());
+    expect(times[0]).toBe(instant.getTime());
+    for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(2);
+  });
+
+  it('returns markers and seals the engine wrote after the previous sync', async () => {
+    const sessionID = session();
+    const { units } = toUnits(toolLoop());
+    await runtime.mirror.sync(sessionID, units.slice(0, 4));
+    const om = runtime.engine(sessionID);
+
+    // Background buffering writes both of these onto stored rows, outside any list.
+    await om.persistMarkerToStorage(
+      { type: 'data-om-observation-end', data: { cycleId: 'cycle-1', operationType: 'observation' } },
+      sessionID,
+      sessionID,
+    );
+    const [storedUser] = (await om.getStorage().listMessagesById({ messageIds: ['msg_01'] })).messages;
+    await om.persistMessageSeal(storedUser!);
+
+    const { stored } = await runtime.mirror.sync(sessionID, units);
+
+    const marked = stored.find((message) => message.id === 'msg_04')!;
+    expect(marked.content.parts.map((part) => part.type)).toContain('data-om-observation-end');
+    expect(stored.find((message) => message.id === 'msg_01')!.content.metadata).toMatchObject({
+      mastra: { sealed: true },
+    });
+    // The marker is still on the stored row: the sync did not write the host copy over it.
+    const [row] = (await om.getStorage().listMessagesById({ messageIds: ['msg_04'] })).messages;
+    expect(row!.content.parts.map((part) => part.type)).toContain('data-om-observation-end');
+  });
+
+  it('hands out objects the caller may mutate without affecting the next sync', async () => {
+    const sessionID = session();
+    const { units } = toUnits(toolLoop());
+    const first = await runtime.mirror.sync(sessionID, units);
+
+    // What the engine does to list messages: reassign parts, write seal metadata.
+    for (const message of first.stored) {
+      message.content.parts = [];
+      message.content.metadata = { mastra: { sealed: true } };
+    }
+    const second = await runtime.mirror.sync(sessionID, units);
+
+    expect(second.stored.every((message) => message.content.parts.length > 0)).toBe(true);
+    expect(second.stored.every((message) => message.content.metadata?.mastra === undefined)).toBe(true);
+  });
+
+  it('stays insert-only and increasing after a restart', async () => {
+    const sessionID = session();
+    const { units } = toUnits(toolLoop());
+    const before = await runtime.mirror.sync(sessionID, units.slice(0, 3));
+    const lastBefore = new Date(before.stored.at(-1)!.createdAt).getTime();
+
+    await runtime.dispose();
+    runtime = await start();
+    const after = await runtime.mirror.sync(sessionID, units, () => new Date(lastBefore - 10_000));
+
+    expect(after.added.map((message) => message.id)).toEqual(['msg_04', 'msg_05']);
+    expect(new Date(after.added[0]!.createdAt).getTime()).toBeGreaterThanOrEqual(lastBefore + 2);
+  });
+
+  it('does not overwrite a row another path stored for the session', async () => {
+    const sessionID = session();
+    const [draft] = toUnits([user('msg_01', 'from the host')]).units as [UnitDraft];
+    // Fork and attach store rows through the engine without going through this mirror.
+    await runtime.engine(sessionID).persistMessages(
+      [
+        {
+          id: 'msg_01',
+          role: 'user',
+          createdAt: new Date('2026-12-11T09:00:00.000Z'),
+          threadId: sessionID,
+          resourceId: sessionID,
+          type: 'text',
+          content: { format: 2, parts: [{ type: 'text', text: 'copied by fork' }] },
+        },
+      ],
+      sessionID,
+      sessionID,
+    );
+    await runtime.mirror.sync(sessionID, []);
+
+    const { stored, added } = await runtime.mirror.sync(sessionID, [draft]);
+
+    expect(added).toEqual([]);
+    expect(text(stored[0])).toBe('copied by fork');
+  });
+});
+
+describe('mirror removeFrom and clear', () => {
+  it('removes a unit and every later unit, and later syncs store them again after the rest', async () => {
+    const sessionID = session();
+    const { units } = toUnits(toolLoop());
+    await runtime.mirror.sync(sessionID, units);
+
+    const removed = await runtime.mirror.removeFrom(sessionID, 'msg_03');
+
+    expect(removed).toEqual(['msg_03', 'msg_04', 'msg_05']);
+    expect((await rows(sessionID)).map((message) => message.id).sort()).toEqual(['msg_01', 'msg_02']);
+    const { added, stored } = await runtime.mirror.sync(sessionID, units);
+    expect(added.map((message) => message.id)).toEqual(['msg_03', 'msg_04', 'msg_05']);
+    const times = stored.map((message) => new Date(message.createdAt).getTime());
+    for (let i = 1; i < times.length; i++) expect(times[i]).toBeGreaterThan(times[i - 1]!);
+  });
+
+  it('removes nothing for an id that is not stored', async () => {
+    const sessionID = session();
+    await runtime.mirror.sync(sessionID, toUnits([user('msg_01', 'a')]).units);
+
+    expect(await runtime.mirror.removeFrom(sessionID, 'msg_unknown')).toEqual([]);
+    expect(await rows(sessionID)).toHaveLength(1);
+  });
+
+  it('clears every unit and the thread, and starts over on the next sync', async () => {
+    const sessionID = session();
+    const other = session();
+    const { units } = toUnits(toolLoop());
+    await runtime.mirror.sync(sessionID, units);
+    await runtime.mirror.sync(other, toUnits([user('msg_other', 'keep me')]).units);
+
+    await runtime.mirror.clear(sessionID);
+
+    expect(await rows(sessionID)).toEqual([]);
+    expect(await runtime.engine(sessionID).getStorage().getThreadById({ threadId: sessionID })).toBeNull();
+    expect(await rows(other)).toHaveLength(1);
+    const { added } = await runtime.mirror.sync(sessionID, units);
+    expect(added).toHaveLength(5);
+  });
+});

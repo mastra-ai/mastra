@@ -14,9 +14,6 @@ const GAP_MS = 2;
 /** Ids per `listMessagesById` call, well under SQLite's bound-parameter limit. */
 const ID_BATCH = 500;
 
-/** The producing model of an assistant unit, set by the turn driver. */
-type DraftModel = { provider: string; modelId: string };
-
 /** Per-session bookkeeping. Never message objects: see {@link createMirror}. */
 interface Ledger {
   ids: Set<string>;
@@ -154,7 +151,7 @@ export function createMirror(runtime: Runtime): Mirror {
  */
 function toMessage(sessionID: string, draft: UnitDraft, createdAt: number): MastraDBMessage {
   const metadata: Record<string, unknown> = {};
-  const model = (draft as UnitDraft & { model?: DraftModel }).model;
+  const model = draft.model;
   if (draft.role === 'assistant' && model !== undefined) {
     metadata.provider = model.provider;
     metadata.modelId = model.modelId;
