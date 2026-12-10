@@ -121,6 +121,7 @@ export async function processAndEmitChunk<OUTPUT = undefined>(
       deps.messageList,
       0,
       deps.streamWriter,
+      deps.abortSignal,
     );
     for (const r of reprocessed) {
       if (r.blocked) {
