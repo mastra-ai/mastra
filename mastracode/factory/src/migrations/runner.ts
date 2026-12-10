@@ -3,6 +3,7 @@ import type { FactoryStorage } from '@mastra/core/storage';
 import { createBoardRegistry } from '../boards/registry.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { describeCheck, registerAdditively } from './catalog.js';
+import { MigrationWaiting } from './define.js';
 import type {
   FactoryDataMigration,
   FactoryMigration,
@@ -375,6 +376,15 @@ class MigrationRun {
           committed = true;
         } catch (error) {
           if (error instanceof MigrationLeaseLost) throw error;
+          if (error instanceof MigrationWaiting) {
+            await this.record(migration.id, scopeKey, current => ({
+              ...current,
+              status: 'blocked',
+              started_at: current.started_at ?? this.now(),
+              error: errorText(error),
+            }));
+            return 'blocked';
+          }
           failure = error;
         }
       }

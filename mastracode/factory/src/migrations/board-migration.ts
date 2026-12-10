@@ -5,7 +5,7 @@ import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastr
 import { ownReviewBoard } from '../boards/project-boards.js';
 import { defaultBoards } from '../boards/registry.js';
 import type { BoardRegistry } from '../boards/registry.js';
-import { applyBoardMigrationsWith } from '../storage/domains/boards/base.js';
+import { applyBoardMigrationsWith, ConcurrentBoardWrite } from '../storage/domains/boards/base.js';
 import type { BoardMigrationContext, StoredBoardMigration, StoredBoardScope } from '../storage/domains/boards/base.js';
 import {
   FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA,
@@ -26,7 +26,7 @@ import {
 } from '../storage/domains/work-items/work-item-schema.js';
 import { readLegacyWatermark, readWorkItemSplitMarker } from '../work-items/split-migration.js';
 import { registerAdditively } from './catalog.js';
-import { defineMigration } from './define.js';
+import { defineMigration, MigrationWaiting } from './define.js';
 import type { FactoryDataMigration, FactoryMigrationContext } from './define.js';
 
 const VERSIONS = FACTORY_BOARD_DEFINITION_VERSIONS_SCHEMA.name;
@@ -38,19 +38,32 @@ interface VersionRow extends Record<string, unknown> {
 }
 
 /**
- * Whether cards copied before the work-item split may still be missing from the split tables, as
- * `WorkItemsStorage.init()` decides it. While they may, a migration can't see every card.
+ * What `prepare` found of the tables from before the work-item split: none (no cards from before
+ * it), both registered unchanged, only the legacy cards table, or a table registering would change.
  */
-const splitPending = new WeakMap<FactoryStorage, boolean>();
+type LegacyTables = 'absent' | 'readable' | 'unmarked' | 'unreadable';
 
-async function readSplitPending(storage: FactoryStorage): Promise<boolean> {
-  if (!storage.collectionExists || !(await storage.collectionExists(WORK_ITEMS_SCHEMA.name))) return false;
-  for (const schema of [WORK_ITEMS_SCHEMA, FACTORY_WORK_ITEM_SPLIT_STATE_SCHEMA]) {
-    // A legacy table registering would change can't be read safely: treat its cards as unread.
-    if ((await registerAdditively(storage, schema)).state !== 'ready') return true;
-  }
-  const [marker, newest] = await Promise.all([readWorkItemSplitMarker(storage.ops), readLegacyWatermark(storage.ops)]);
+const legacyTables = new WeakMap<FactoryStorage, LegacyTables>();
+
+async function readLegacyTables(storage: FactoryStorage): Promise<LegacyTables> {
+  if (!storage.collectionExists || !(await storage.collectionExists(WORK_ITEMS_SCHEMA.name))) return 'absent';
+  if ((await registerAdditively(storage, WORK_ITEMS_SCHEMA)).state !== 'ready') return 'unreadable';
+  const marker = await registerAdditively(storage, FACTORY_WORK_ITEM_SPLIT_STATE_SCHEMA);
+  if (marker.state === 'missing') return 'unmarked';
+  return marker.state === 'ready' ? 'readable' : 'unreadable';
+}
+
+/**
+ * Whether cards from before the work-item split may still be missing from the split tables, as
+ * `WorkItemsStorage.init()` decides it. Read in the batch's transaction, so a card a previous
+ * release writes during the run counts. Unprepared, or where a table can't be read, cards may be unread.
+ */
+async function splitBackfillPending(ops: FactoryStorageOps, tables: LegacyTables | undefined): Promise<boolean> {
+  if (tables === 'absent') return false;
+  if (tables === undefined || tables === 'unreadable') return true;
+  const newest = await readLegacyWatermark(ops);
   if (!newest) return false;
+  const marker = tables === 'readable' ? await readWorkItemSplitMarker(ops) : null;
   return !(
     marker?.watermark &&
     marker.watermark.id === newest.id &&
@@ -183,7 +196,7 @@ export function boardMigration(id: string, migration: StoredBoardMigration, prev
     ...(previous ? { prerequisites: [previous] } : {}),
     uses: USES,
     async prepare(storage) {
-      splitPending.set(storage, await readSplitPending(storage));
+      legacyTables.set(storage, await readLegacyTables(storage));
     },
     async batch(ctx) {
       const scope = scopeOf(ctx);
@@ -198,11 +211,18 @@ export function boardMigration(id: string, migration: StoredBoardMigration, prev
         });
       }
       const version = pending.version ?? { seeded_boards: null, applied_migrations: null };
-      // Unprepared, cards may be unread.
-      const splitBackfillPending = splitPending.get(ctx.storage) ?? true;
-      await applyBoardMigrationsWith(ctx.ops, scope, [asPreloadRuns(migration, version)], ops =>
-        migrationContext(ops, scope, ctx, splitBackfillPending),
-      );
+      const waiting = await splitBackfillPending(ctx.ops, legacyTables.get(ctx.storage));
+      try {
+        await applyBoardMigrationsWith(ctx.ops, scope, [asPreloadRuns(migration, version)], ops =>
+          migrationContext(ops, scope, ctx, waiting),
+        );
+      } catch (error) {
+        // A migration that needs the cards throws while some can't be read; the backfill clears it.
+        if (!waiting || error instanceof ConcurrentBoardWrite) throw error;
+        throw new MigrationWaiting(
+          `Waiting for the work-item split to copy cards from before it: ${error instanceof Error ? error.message : String(error)}.`,
+        );
+      }
       return null;
     },
     async residual(ctx) {

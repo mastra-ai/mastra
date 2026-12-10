@@ -66,7 +66,9 @@ export async function inspectMigrations(options: InspectMigrationsOptions): Prom
     }
     journal = journalCheck.state === 'ready' ? 'bootstrapped' : 'missing';
     // Only project entries need the inventory; skipping it keeps a boot report off every project row.
-    if (migrations.some(migration => migration.scope === 'project')) {
+    // Without a journal every entry is pending, so a status report needs no projects either.
+    const needsProjects = journal === 'bootstrapped' || mode === 'dry-run';
+    if (needsProjects && migrations.some(migration => migration.scope === 'project')) {
       projects = await listProjectScopes(storage);
     }
     if (journal === 'bootstrapped') {

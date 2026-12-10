@@ -9,7 +9,11 @@ import { reviewBoard } from '../boards/review.js';
 import { boardDefinitionOf } from '../boards/stored-board.js';
 import { BOARD_MIGRATIONS } from '../boards/work-migrations.js';
 import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
-import { createSharedFactoryDatabaseForTests, demoteCardsToLegacyForTests } from '../storage/test-utils.js';
+import {
+  createLegacyCardTablesForTests,
+  createSharedFactoryDatabaseForTests,
+  demoteCardsToLegacyForTests,
+} from '../storage/test-utils.js';
 import type { FactoryStorageTestSeed } from '../storage/test-utils.js';
 import type { FactoryMigration } from './define.js';
 import { CONTROL_MIGRATION_ID, FACTORY_MIGRATIONS_SCHEMA, projectScopeKey } from './journal.js';
@@ -304,8 +308,8 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     const rows = await journal(seed.storage, project!.scope);
     expect(rows['0001_work_phase_runners']).toEqual({ status: 'done', error: null });
     expect(rows['0002_self_review_switch']).toEqual({
-      status: 'failed',
-      error: "the project's cards can't be read yet",
+      status: 'blocked',
+      error: "Waiting for the work-item split to copy cards from before it: the project's cards can't be read yet.",
     });
     expect(rows['0003_auto_run_switch']?.status).toBe('blocked');
     expect(await workPhases(seed.storage, project!.scope)).toContain('review');
@@ -318,6 +322,33 @@ describe('board-format migrations on the numbered runner', { timeout: 60_000 }, 
     expect(await journal(seed.storage, project!.scope)).toEqual(ALL_DONE);
     expect(await workPhases(seed.storage, project!.scope)).not.toContain('review');
     expect((await stored(seed.storage, project!.scope)).applied).toEqual(KEYS);
+  });
+
+  it('reads whether cards are uncopied in each batch, so one a previous release writes mid-run blocks the switch', async () => {
+    const seed = await (await createSharedFactoryDatabaseForTests()).connect('split-mid-run');
+    const { first, second } = await seedProjects(seed, {
+      first: { org: 'org-a', boards: [OLD_WORK] },
+      second: { org: 'org-b', boards: [OLD_WORK], cards: ['review'] },
+    });
+    // The store a previous release still writes to: its cards table from before the split, all copied.
+    await createLegacyCardTablesForTests(seed.storage);
+    let demoted = false;
+
+    const run = await apply(seed.storage, {
+      afterBatch: async ({ migrationId, scopeKey }) => {
+        if (demoted || migrationId !== '0002_self_review_switch') return;
+        if (scopeKey !== projectScopeKey(first!.scope.orgId, first!.scope.factoryProjectId)) return;
+        // The card now sits where only a reader of the tables from before the split sees it.
+        await demoteCardsToLegacyForTests(seed.storage, second!.cardIds);
+        demoted = true;
+      },
+    });
+
+    expect(demoted).toBe(true);
+    expect(run).toMatchObject({ outcome: 'finished', complete: false });
+    expect((await journal(seed.storage, first!.scope))['0002_self_review_switch']?.status).toBe('done');
+    expect((await journal(seed.storage, second!.scope))['0002_self_review_switch']?.status).toBe('blocked');
+    expect(await workPhases(seed.storage, second!.scope)).toContain('review');
   });
 
   it('rewrites a project once when a load and the runner reach it together', async () => {

@@ -72,6 +72,14 @@ export interface FactoryDataMigration extends MigrationBase {
 
 export type FactoryMigration = FactorySchemaMigration | FactoryDataMigration;
 
+/**
+ * Thrown by a batch that can't run yet for a reason another process clears, such as a background
+ * backfill. The runner records the scope `blocked` with the message and doesn't retry it this run.
+ */
+export class MigrationWaiting extends Error {
+  override name = 'MigrationWaiting';
+}
+
 export const MIGRATION_ID_PATTERN = /^\d{4}_[a-z0-9_]+$/;
 
 /** Declares one numbered migration. Rejects shapes the runner cannot run safely. */

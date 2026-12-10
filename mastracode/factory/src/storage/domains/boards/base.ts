@@ -554,7 +554,7 @@ function toRecord(row: BoardRow, phases: PhaseRow[]): StoredBoardRecord {
 export type BoardWriteStep = (ops: FactoryStorageOps) => Promise<void>;
 
 /** A compare-and-set inside a write lost to a concurrent writer; the write is retried from fresh reads. */
-class ConcurrentBoardWrite extends Error {}
+export class ConcurrentBoardWrite extends Error {}
 
 /**
  * Each project's boards and their ordered phases. Every write runs in one transaction that also
