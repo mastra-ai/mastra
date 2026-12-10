@@ -2616,8 +2616,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           // A processor may return a new part without the transform metadata computed
                           // for clientChunk. Compute it from what was emitted, as the regular loop does
                           // after its processors, or a rebuilt tool call is published and saved unredacted.
+                          // A part passed through unchanged already carries it; transforming again would
+                          // call the user's transform a second time per target.
                           const chunk =
-                            registryEntry?.toolPayloadTransform || transformTools
+                            emitted !== clientChunk && (registryEntry?.toolPayloadTransform || transformTools)
                               ? await applyToolPayloadTransformToChunk(emitted, {
                                   policy: registryEntry?.toolPayloadTransform,
                                   tools: transformTools,
