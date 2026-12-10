@@ -228,6 +228,7 @@ export {
   type RebuiltRunTools,
 } from './utils/resolve-runtime';
 export {
+  fireDurableAbortHooks,
   fireDurableErrorHooks,
   fireDurableFinishHooks,
   fireDurableStepFinishHooks,

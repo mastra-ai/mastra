@@ -79,6 +79,9 @@ export type RunTitleGeneratedEvent = RunHookEvent & {
   title: string;
 };
 
+/** Each step that finished before the abort was already reported by `onStepFinish`. */
+export type RunAbortEvent = RunHookEvent;
+
 /**
  * Callbacks for a run's lifecycle. Unlike callbacks passed to `stream()` or `generate()`, which
  * exist only in the process that started the run, run hooks are configuration: on durable engines
@@ -100,6 +103,8 @@ export type RunHooks = {
   onFinish?: (event: RunFinishEvent) => void | Promise<void>;
   /** Called when the run fails. */
   onError?: (event: RunErrorEvent) => void | Promise<void>;
+  /** Called when the run is aborted, while running or while suspended. */
+  onAbort?: (event: RunAbortEvent) => void | Promise<void>;
   /** Called when the run suspends: a tool call waits for approval or a tool suspended itself. */
   onSuspend?: (event: RunSuspendEvent) => void | Promise<void>;
   /** Called after memory generates and saves a title for the run's thread. */

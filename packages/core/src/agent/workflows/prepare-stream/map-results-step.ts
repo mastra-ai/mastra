@@ -134,6 +134,7 @@ export function createMapResultsStep<OUTPUT = undefined>({
     });
     let runUsage: RunHookUsage = runHookUsage(resumedUsage);
     let errorReported = false;
+    let abortReported = false;
     const reportError = async (error: unknown) => {
       if (errorReported) return;
       errorReported = true;
@@ -659,7 +660,15 @@ export function createMapResultsStep<OUTPUT = undefined>({
           await reportError(error);
           await options.onError?.({ error });
         },
-        onAbort: options.onAbort,
+        onAbort: async (event: { steps: any[]; text?: string }) => {
+          // The loop also calls onAbort when the run's deadline passes; that run failed, and onError reports it.
+          if (!abortReported && options.abortSignal?.aborted) {
+            abortReported = true;
+            const event = { ...runHookEvent('abort'), eventId: runHookEventId(runId, 'abort') };
+            await fireRunHooks(runHooks, 'onAbort', event, capabilities.logger);
+          }
+          await options.onAbort?.(event);
+        },
         abortSignal: options.abortSignal,
         stepOwner: options.stepOwner,
       },
