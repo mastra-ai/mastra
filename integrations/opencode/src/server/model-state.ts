@@ -18,29 +18,15 @@ export interface HelperState {
   deleted: Set<string>;
 }
 
-const SHARED = Symbol.for('mastra-om.shared');
-
-/**
- * One value per key for the whole process. OpenCode evaluates the module once per location, and
- * the shim built by one location's module meets the `generate` hook of another, so module scope
- * would split this state.
- *
- * Stand-in for `runtime.shared(key, init)` until the runtime gains it; switching is a change to
- * this function only.
- */
-function shared<T>(_runtime: Runtime, key: string, init: () => T): T {
-  const holder = globalThis as typeof globalThis & { [SHARED]?: Map<string, unknown> };
-  const store = (holder[SHARED] ??= new Map());
-  if (!store.has(key)) store.set(key, init());
-  return store.get(key) as T;
-}
+// This state lives on `runtime.shared`, not in module scope: OpenCode evaluates the module once
+// per location, and the shim built by one location's module meets the `generate` hook of another.
 
 /** Requests waiting for the `generate` hook, by nonce. */
 export function nonces(runtime: Runtime): Map<string, PreparedRequest> {
-  return shared(runtime, 'mastra-om.nonces', () => new Map<string, PreparedRequest>());
+  return runtime.shared('mastra-om.nonces', () => new Map<string, PreparedRequest>());
 }
 
 /** Helper session bookkeeping. */
 export function helperState(runtime: Runtime): HelperState {
-  return shared(runtime, 'mastra-om.helpers', () => ({ pending: new Map(), deleted: new Set() }));
+  return runtime.shared<HelperState>('mastra-om.helpers', () => ({ pending: new Map(), deleted: new Set() }));
 }

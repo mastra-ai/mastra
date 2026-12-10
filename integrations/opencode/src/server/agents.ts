@@ -48,7 +48,9 @@ export const register: Register = async (ctx, runtime) => {
       });
     }
   });
-  const off = runtime.events.on('session.deleted', event => forgetSession(ctx, runtime, event.data.sessionID));
+  const off = runtime.events.on('session.deleted', 'model.helper-cleanup', event =>
+    forgetSession(ctx, runtime, event.data.sessionID),
+  );
   return async () => {
     off();
     await registration.dispose();
