@@ -328,9 +328,13 @@ export class Endpoint {
     // sent again after a cut connection (a spawn, an append, a stdin write, a move) never runs twice on this VM.
     const requestId = method === 'GET' ? undefined : randomUUID();
     const firstSentAt = Date.now();
+    // Set once a connection was cut with the request in flight: sandboxd may have taken it, so a VM found ended from
+    // then on (renewing the token, or in the checks after the resume) may have run it.
+    let cut = false;
+    const afterCut = <T>(p: Promise<T>): Promise<T> => (cut ? p.catch(e => Promise.reject(maybeDelivered(e))) : p);
     for (let attempt = 0; ; attempt++) {
       const headers: Record<string, string> = {
-        'X-aws-proxy-auth': await this.token(freshToken),
+        'X-aws-proxy-auth': await afterCut(this.token(freshToken)),
         'X-aws-proxy-port': String(API_PORT),
         ...(requestId ? { 'x-mastra-request-id': requestId } : {}),
       };
@@ -364,8 +368,9 @@ export class Endpoint {
         // Sent again only when the VM is found suspended. A suspend can also cut a request sandboxd already took: the
         // request id makes sandboxd answer the repeat from the first attempt instead of running it again.
         resumed = true;
-        if (await this.resumeIfSuspended(opts.signal).catch(err => Promise.reject(maybeDelivered(err)))) {
-          await this.onResumed?.();
+        cut = true;
+        if (await afterCut(this.resumeIfSuspended(opts.signal))) {
+          await afterCut(Promise.resolve(this.onResumed?.()));
           continue;
         }
         throw maybeDelivered(await this.unanswered(e));

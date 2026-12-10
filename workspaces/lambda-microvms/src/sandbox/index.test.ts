@@ -1002,6 +1002,44 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\n');
   });
 
+  it('does not send an append cut by a suspend to a new VM when the token for the resend finds the VM ended', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const f = path.join(tmp, 'log.txt');
+    await sandbox.filesystem.writeFile(f, 'one\n');
+    // sandboxd appends, the VM suspends before the answer gets back, and the provider resumes it. By the time the resend
+    // needs a new token (the old one is past its reuse), the VM has ended.
+    aws.vm('mvm-1').suspendBeforeReply = (method, p) => method === 'PUT' && p === '/v1/fs/file';
+    const now = Date.now.bind(Date);
+    let offset = 0;
+    let resumed = false;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + offset);
+    const send = aws.client.send.bind(aws.client);
+    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: {
+      constructor: { name: string };
+      input: { microvmIdentifier?: string };
+    }) => {
+      const name = cmd.constructor.name;
+      if (name === 'CreateMicrovmAuthTokenCommand' && resumed && cmd.input.microvmIdentifier === 'mvm-1') {
+        throw awsError('ResourceNotFoundException');
+      }
+      const r = (await send(cmd as never)) as { state?: string };
+      if (name === 'ResumeMicrovmCommand') resumed = true;
+      if (name === 'GetMicrovmCommand' && resumed && r.state === 'RUNNING') offset = 55 * 60_000;
+      return r;
+    }) as never);
+    try {
+      await expect(sandbox.filesystem.appendFile(f, 'two\n')).rejects.toMatchObject({
+        name: 'MicrovmGoneError',
+        requestMaybeDelivered: true,
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(count('RunMicrovm')).toBe(1);
+    expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\n');
+  });
+
   it('counts an error answer from sandboxd as an answer, so it ends a silence the VM recovered from', async () => {
     const sandbox = make({ unresponsiveTimeoutMs: 1 });
     await sandbox.start();
