@@ -22,7 +22,7 @@ export interface MigrationEntryReport {
   scope: FactoryMigrationScope;
   status: MigrationScopeStatus;
   scopes: MigrationScopeCounts;
-  /** Bounded errors per scope. They name rows by id at most, never their contents. */
+  /** Bounded messages per scope: why it failed or is blocked, or warnings a migration kept on a done scope. They can quote stored values. */
   errors: { scopeKey: string; error: string }[];
   /** Why the entry reads as it does when the journal cannot say, such as a store never migrated. */
   note?: string;
