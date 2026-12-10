@@ -135,7 +135,7 @@ import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
-import { createWorkosMcpCallerResolver } from './mcp/caller.js';
+import { createPlatformMcpCallerResolver, createWorkosMcpCallerResolver } from './mcp/caller.js';
 import { buildFactoryMcpRoutes, factoryMcpResources, resolveMcpAuthorizationServers } from './mcp/routes.js';
 import type { FactoryMcpConfig } from './mcp/routes.js';
 import { createMcpTokenVerifier } from './mcp/token.js';
@@ -1028,9 +1028,8 @@ export class MastraFactory {
     // Inside a `CompositeAuth` too: the MCP endpoint resolves WorkOS callers
     // through WorkOS, and honors Platform auth's pinned organization.
     const workosAuth = authProviders(auth).find((p): p is MastraAuthWorkos => p instanceof MastraAuthWorkos);
-    const pinnedOrganizationId = authProviders(auth).find(
-      (p): p is MastraAuthStudio => p instanceof MastraAuthStudio,
-    )?.pinnedOrganizationId;
+    const studioAuth = authProviders(auth).find((p): p is MastraAuthStudio => p instanceof MastraAuthStudio);
+    const pinnedOrganizationId = studioAuth?.pinnedOrganizationId;
     const routeAuth = createFactoryRouteAuth(auth, authOptions);
 
     // Explicit integrations win. Platform credentials fill only missing
@@ -2557,7 +2556,9 @@ export class MastraFactory {
                   resources: authOptions.mcpResources,
                   ...(workosAuth
                     ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
-                    : {}),
+                    : studioAuth?.pinnedOrganizationId
+                      ? { resolveCaller: createPlatformMcpCallerResolver(studioAuth) }
+                      : {}),
                 }),
                 ...(auth
                   ? {
