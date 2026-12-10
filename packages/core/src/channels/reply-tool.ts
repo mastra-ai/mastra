@@ -292,39 +292,62 @@ function withMemory(requestContext: RequestContext, ids: MemoryIds): RequestCont
   return copy;
 }
 
+/** A run's `reply_in_thread` calls, and those whose result says they posted. */
+function replyCalls(steps: OutputResult['steps']): { called: Set<string>; posted: Set<string> } {
+  const called = new Set<string>();
+  const posted = new Set<string>();
+  for (const step of steps) {
+    for (const part of step.content ?? []) {
+      if (part.type === 'tool-call' && part.toolName === REPLY_TOOL_NAME) called.add(part.toolCallId);
+      if (part.type !== 'tool-result' || part.toolName !== REPLY_TOOL_NAME) continue;
+      // The result as the model saw it, `{ type: 'json', value }` on every engine.
+      const { type, value } = (part.output ?? {}) as { type?: unknown; value?: { posted?: unknown } };
+      if (type === 'json' && value?.posted === true) posted.add(part.toolCallId);
+    }
+  }
+  return { called, posted };
+}
+
+const callIdOf = (key: string) => key.slice(key.indexOf(':') + 1);
+const runIdOf = (key: string) => key.slice(0, key.indexOf(':'));
+
+/**
+ * Whether a key belongs to the finished run: one of its calls, or any call of its run id, such as
+ * one a retried model step abandoned. Claims and previews are keyed by run, but the run id may not
+ * be known here, so it also comes from a claim of one of the run's calls.
+ */
+function ofRun(calls: Set<string>, runId: string | undefined, claims: string[]): (key: string) => boolean {
+  const ours = (key: string) => calls.has(callIdOf(key));
+  const claim = claims.find(ours);
+  const run = runId ?? (claim === undefined ? undefined : runIdOf(claim));
+  return key => ours(key) || (run !== undefined && runIdOf(key) === run);
+}
+
 /**
  * Drops a finished run's claims so they don't pile up in thread metadata, and takes the previews
- * its tool steps never adopted. Its tool steps can't run again once the run is over. Claims are
- * keyed by run, but the run id isn't available here, so this matches the run's call ids.
+ * its tool steps never adopted. Its tool steps can't run again once the run is over.
  */
 async function releaseRunReplies(
   memoryStore: MemoryStorage,
   { threadId, resourceId }: MemoryIds,
-  steps: OutputResult['steps'],
-): Promise<ReplyPreview[]> {
-  const ids = new Set<string>();
-  for (const step of steps) {
-    for (const part of step.content ?? []) {
-      if (part.type === 'tool-call' && part.toolName === REPLY_TOOL_NAME) ids.add(part.toolCallId);
-    }
-  }
-  if (!ids.size) return [];
-  const ours = (key: string) => ids.has(key.slice(key.indexOf(':') + 1));
-  let previews: ReplyPreview[] = [];
+  calls: Set<string>,
+  runId: string | undefined,
+): Promise<Array<[string, ReplyPreview]>> {
+  let previews: Array<[string, ReplyPreview]> = [];
   await memoryStore.updateThreadMetadata({
     id: threadId,
     resourceId,
     update: latest => {
       const keys = Array.isArray(latest.metadata?.[REPLIES_KEY]) ? (latest.metadata[REPLIES_KEY] as string[]) : [];
+      const ours = (key: string) => calls.has(callIdOf(key));
+      const runs = ofRun(calls, runId, keys);
       const stored = storedPreviews(latest.metadata);
-      previews = Object.entries(stored)
-        .filter(([key]) => ours(key))
-        .map(([, preview]) => preview);
+      previews = Object.entries(stored).filter(([key]) => runs(key));
       const released = keys.some(ours);
       if (!released && !previews.length) return undefined;
       return {
         ...(released ? { [REPLIES_KEY]: keys.filter(key => !ours(key)) } : {}),
-        ...(previews.length ? { [PREVIEWS_KEY]: withoutPreviews(stored, ours) } : {}),
+        ...(previews.length ? { [PREVIEWS_KEY]: withoutPreviews(stored, runs) } : {}),
       };
     },
   });
@@ -610,6 +633,8 @@ export class ChannelReplyStreamProcessor implements Processor {
       for (const stream of Object.values(streams)) await untilAborted(stream.end(), abortSignal);
       state.args = {};
       state.streams = {};
+      // A run that finished is cleared in processOutputResult, which knows which calls posted.
+      if (part.type === 'finish') return part;
       // Previews no tool step adopted: their calls never ran (a step that failed or ran again, a
       // cancelled run). Only this run's, so a nested run's end leaves its parent's alone. A durable
       // run's error chunk carries no run id, so it comes from the run's earlier chunks.
@@ -726,18 +751,29 @@ export class ChannelReplyStreamProcessor implements Processor {
    * The chunks are no basis: on the evented engine the answer's text and the
    * run's finish reach different processes (COR-1694).
    */
-  async processOutputResult({ messageList, result, requestContext }: ProcessOutputResultArgs) {
+  async processOutputResult({ messageList, result, requestContext, state }: ProcessOutputResultArgs) {
     if (!requestContext) return messageList;
-    if (result.finishReason !== 'suspended') {
+    const { called, posted } = replyCalls(result.steps);
+    if (result.finishReason !== 'suspended' && called.size) {
       try {
-        const memoryStore = await this.#memoryStore();
+        const runId = state?.runId as string | undefined;
         const ids = memoryIds(requestContext, messageList);
-        // The finish chunk reaches the processors only while a reader consumes the stream, so
-        // previews left by calls that never posted are also cleared here.
-        const previews = memoryStore && ids ? await releaseRunReplies(memoryStore, ids, result.steps) : [];
-        if (previews.length) {
-          const render = await this.#resolveRender(withMemory(requestContext, ids!));
-          for (const preview of previews) await deletePreview(render, preview);
+        const taken: Array<[string, ReplyPreview]> = [];
+        const inContext = contextPreviews(requestContext);
+        const runs = ofRun(called, runId, [...(inContext?.keys() ?? [])]);
+        for (const [key, preview] of inContext ?? []) {
+          if (!runs(key)) continue;
+          inContext!.delete(key);
+          taken.push([key, preview]);
+        }
+        const memoryStore = ids ? await this.#memoryStore() : undefined;
+        if (memoryStore && ids) taken.push(...(await releaseRunReplies(memoryStore, ids, called, runId)));
+        // A store without atomic metadata updates can bring a record back after its tool adopted the
+        // message, so the record goes and the message stays.
+        const unposted = taken.filter(([key]) => !posted.has(callIdOf(key)));
+        if (unposted.length) {
+          const render = await this.#resolveRender(ids ? withMemory(requestContext, ids) : requestContext);
+          for (const [, preview] of unposted) await deletePreview(render, preview);
         }
       } catch (error) {
         (await this.#resolveRender(requestContext))?.logger?.warn('[channels] could not clear recorded replies', {

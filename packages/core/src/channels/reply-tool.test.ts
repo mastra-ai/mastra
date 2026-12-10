@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MessageList } from '../agent/message-list';
 import { takeEndRunAfterStep } from '../loop/shared/tool-ended-run';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
@@ -128,9 +129,11 @@ function finishRun(
   requestContext: RequestContext,
   steps: StepPart[][],
   finishReason = 'stop',
+  state: Record<string, unknown> = {},
 ) {
   return processor.processOutputResult({
-    messageList: {},
+    messageList: new MessageList(),
+    state,
     requestContext,
     result: { text: '', usage: {}, finishReason, steps: steps.map(content => ({ content })) },
   } as any);
@@ -856,8 +859,56 @@ describe('streaming reply_in_thread into the thread', () => {
     await tick();
     await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'On it' } }));
     await run(chunk('finish', { stepResult: { reason: 'stop' } }));
+    expect(thread.deleted).toEqual([]);
+    await finishRun(processor, requestContext, [[called('c1', REPLY_TOOL_NAME, { text: 'On it' })]], 'stop', state);
 
     expect(thread.deleted).toEqual(['On it']);
+  });
+
+  // A store without atomic metadata updates can write a preview back after the tool adopted it.
+  it('keeps the message of a reply that posted when its preview is still recorded at the end of the run', async () => {
+    const storage = new InMemoryStore();
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveThread({
+      thread: { id: 'thread-1', resourceId: 'resource-1', title: 't', createdAt: new Date(), updatedAt: new Date() },
+    });
+    const thread = streamingThread();
+    const { requestContext } = channelRun({ post: thread.post, adapter: thread.adapter });
+    requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+    const processor = new ChannelReplyStreamProcessor(
+      stashed,
+      () => true,
+      async () => memory,
+    );
+    const state: Record<string, unknown> = {};
+    const run = (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
+    const tool = createChannelReplyTool(requestContext, { resolveRender: stashed })[
+      REPLY_TOOL_NAME
+    ] as unknown as ReplyTool;
+    const mastra = { getStorage: () => storage, getLogger: () => undefined };
+    const context = { mastra, agent: { toolCallId: 'c1', runId: 'r', threadId: 'thread-1', resourceId: 'resource-1' } };
+
+    await run(chunk('tool-call-input-streaming-start', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
+    await run(chunk('tool-call-delta', { toolCallId: 'c1', argsTextDelta: '{"text":"On it' }));
+    await tick();
+    await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, args: { text: 'On it' } }));
+    const saved = (await memory.getThreadById({ threadId: 'thread-1' }))!.metadata!.mastra__channelReplyPreviews;
+    expect(saved).toEqual({ 'r:c1': expect.objectContaining({ text: 'On it' }) });
+    await expect(tool.execute({ text: 'On it' }, context)).resolves.toEqual({ posted: true });
+    await memory.updateThreadMetadata({ id: 'thread-1', update: () => ({ mastra__channelReplyPreviews: saved }) });
+    await finishRun(
+      processor,
+      requestContext,
+      [[called('c1', REPLY_TOOL_NAME, { text: 'On it' }), returned('c1', REPLY_TOOL_NAME, { posted: true })]],
+      'stop',
+      state,
+    );
+
+    expect(thread.deleted).toEqual([]);
+    expect(thread.post).toHaveBeenCalledTimes(1);
+    expect(
+      (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplyPreviews,
+    ).toBeUndefined();
   });
 
   it('posts the reply whole on a process whose rebuilt request context carries the preview map as {}', async () => {
