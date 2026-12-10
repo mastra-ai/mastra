@@ -52,6 +52,7 @@ export default defineConfig({
     checks: 'src/checks.ts',
     'vitest/index': 'src/vitest/index.ts',
     'vitest/setup': 'src/vitest/setup.ts',
+    'vitest/reporter': 'src/vitest/reporter.ts',
   },
   format: ['esm', 'cjs'],
   fixedExtension: false,

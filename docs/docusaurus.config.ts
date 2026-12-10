@@ -2,6 +2,7 @@ import 'dotenv/config'
 import prismMastraDark from './src/theme/prism-mastra-dark.js'
 import prismMastraLight from './src/theme/prism-mastra-light.js'
 import remarkModelTokens from './src/plugins/remark-model-tokens'
+import remarkSetupPrompt from './src/plugins/remark-setup-prompt'
 import type { Config } from '@docusaurus/types'
 import type { Options as PresetOptions, ThemeConfig } from '@docusaurus/preset-classic'
 import type { AlgoliaPluginOptions } from '@mastra/docusaurus-plugin-algolia'
@@ -139,7 +140,7 @@ const config: Config = {
         sidebarPath: './src/content/en/integrations/sidebars.js',
         editUrl: 'https://github.com/mastra-ai/mastra/tree/main/docs',
         admonitions: ADMONITIONS_CONFIG,
-        remarkPlugins: [...SHARED_REMARK_PLUGINS],
+        remarkPlugins: [...SHARED_REMARK_PLUGINS, remarkSetupPrompt],
       },
     ],
     [

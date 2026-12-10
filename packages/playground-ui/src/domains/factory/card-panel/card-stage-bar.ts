@@ -11,6 +11,7 @@ import {
   changeRequestStatus,
   isOpenChangeRequest,
   changeRequestReference,
+  boardParts,
 } from '..';
 import type { BoardInfo, PullRequestSubscription } from '..';
 
@@ -32,7 +33,7 @@ export interface CardStages {
 }
 
 function isStopPhase(board: BoardInfo, phase: Phase): boolean {
-  const completed = board.flow?.completed ?? board.phases.find(candidate => candidate.kind === 'terminal')?.id;
+  const completed = boardParts(board).completed;
   return phase.kind === 'terminal' && phase.id !== completed;
 }
 

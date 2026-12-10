@@ -223,6 +223,8 @@ title: ${yamlString(`${docs.name} | ${docs.category}`)}
 description: ${yamlString(description)}
 packages:
   - "@mastra/connect"
+setup_prompt:
+  connect: only
 ---
 
 ${GENERATED_MARKER}

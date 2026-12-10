@@ -1890,7 +1890,12 @@ export class PgDB extends MastraBase {
     this.logger.info(`Created index ${indexName} in ${Date.now() - startedAt}ms`);
   }
 
-  async dropIndex(indexName: string): Promise<void> {
+  /**
+   * Drops an index if it exists. With `lockTimeoutMs`, gives up instead of
+   * queueing behind open transactions on the table (the DROP needs an ACCESS
+   * EXCLUSIVE lock, and a queued one also blocks every later reader).
+   */
+  async dropIndex(indexName: string, options: { lockTimeoutMs?: number } = {}): Promise<void> {
     try {
       const schemaName = this.schemaName || 'public';
       const snapshot = this.schemaSnapshot;
@@ -1911,7 +1916,15 @@ export class PgDB extends MastraBase {
 
       const quotedIndexName = `"${parseSqlIdentifier(indexName, 'index name')}"`;
       const sql = `DROP INDEX IF EXISTS ${getSchemaName(this.schemaName)}.${quotedIndexName}`;
-      await this.client.none(sql);
+      const { lockTimeoutMs } = options;
+      if (lockTimeoutMs === undefined) {
+        await this.client.none(sql);
+      } else {
+        await this.client.tx(async tx => {
+          await tx.none(`SET LOCAL lock_timeout = ${Math.max(1, Math.floor(lockTimeoutMs))}`);
+          await tx.none(sql);
+        });
+      }
       snapshot?.indexes.delete(indexName);
     } catch (error) {
       throw new MastraError(
