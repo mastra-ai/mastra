@@ -17,3 +17,4 @@ export * from './use-stored-skills';
 export * from './use-channels';
 export * from './use-execute-agent-tool';
 export * from './use-agent-objective';
+export * from './use-prompt-suggestion';

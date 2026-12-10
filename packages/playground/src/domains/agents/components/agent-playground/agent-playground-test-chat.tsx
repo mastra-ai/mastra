@@ -112,6 +112,7 @@ export function AgentPlaygroundTestChat({
                       modelVersion={modelVersion}
                       agentVersionId={agentVersionId}
                       supportsMemory={agent?.supportsMemory}
+                      promptSuggestions={agent?.promptSuggestions}
                       threadId={testThreadId}
                       memory={hasMemory}
                       modelList={agent?.modelList}

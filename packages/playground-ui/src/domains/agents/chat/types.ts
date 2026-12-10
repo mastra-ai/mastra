@@ -30,6 +30,8 @@ export interface ChatProps {
   modelVersion?: string;
   agentVersionId?: string;
   supportsMemory?: boolean;
+  /** The agent predicts the user's next message (its details report `promptSuggestions`); the composer offers it. */
+  promptSuggestions?: boolean;
   threadId: string;
   initialMessages?: MastraDBMessage[];
   refreshThreadList?: () => void;

@@ -1171,11 +1171,16 @@ export class Agent extends BaseResource {
    * reply. `suggestion` is null when the agent has suggestions turned off or no message is clearly likely.
    */
   suggestNextPrompt(params: SuggestNextPromptParams): Promise<SuggestNextPromptResponse> {
-    const { threadId, resourceId, abortSignal } = params;
+    const { threadId, resourceId, abortSignal, requestContext } = params;
     const query = resourceId ? `?${new URLSearchParams({ resourceId })}` : '';
     return this.request<SuggestNextPromptResponse>(
       `/agents/${this.agentId}/threads/${encodeURIComponent(threadId)}/prompt-suggestion${query}`,
-      { method: 'POST', ...(abortSignal ? { signal: abortSignal } : {}) },
+      {
+        method: 'POST',
+        // The suggester's model can be a function of the request context, as the agent's own can.
+        ...(requestContext ? { body: { requestContext: parseClientRequestContext(requestContext) } } : {}),
+        ...(abortSignal ? { signal: abortSignal } : {}),
+      },
     );
   }
 

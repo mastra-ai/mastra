@@ -171,7 +171,11 @@ export type UpdateAgentThreadObjectiveParams = AgentThreadObjectiveParams &
   GeneratedRequest<Body<'PATCH /agents/:agentId/threads/:threadId/objective'>>;
 export type AgentThreadObjectiveResponse = GeneratedResponse<'GET /agents/:agentId/threads/:threadId/objective'>;
 
-export type SuggestNextPromptParams = { threadId: string; resourceId?: string; abortSignal?: AbortSignal };
+export type SuggestNextPromptParams = {
+  threadId: string;
+  resourceId?: string;
+  abortSignal?: AbortSignal;
+} & RequestContextOptions;
 export type SuggestNextPromptResponse = GeneratedResponse<'POST /agents/:agentId/threads/:threadId/prompt-suggestion'>;
 /** A message the user is likely to send next, and the agent reply it follows. */
 export type AgentPromptSuggestion = NonNullable<SuggestNextPromptResponse['suggestion']>;

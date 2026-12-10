@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { FormEventHandler } from 'react';
 import { createRef, useState } from 'react';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
@@ -282,5 +283,79 @@ describe('Composer', () => {
 
       expect(document.querySelector('[data-slot="composer-sending-pulse"]')).toBeNull();
     });
+  });
+});
+
+function SuggestingComposer({ initial = '', suggestion }: { initial?: string; suggestion?: string }) {
+  const [value, setValue] = useState(initial);
+  const [sent, setSent] = useState<string>();
+  return (
+    <Composer
+      onSubmit={event => {
+        event.preventDefault();
+        setSent(value);
+      }}
+    >
+      <ComposerBox>
+        <ComposerInput
+          aria-label="Message"
+          placeholder="Enter your message"
+          value={value}
+          onChange={event => setValue(event.target.value)}
+          suggestion={suggestion}
+          onAcceptSuggestion={setValue}
+        />
+      </ComposerBox>
+      {sent !== undefined && <output>Sent: {sent}</output>}
+    </Composer>
+  );
+}
+
+describe('ComposerInput suggestion', () => {
+  it('shows the suggested message in place of the placeholder, with how to use it', () => {
+    render(<SuggestingComposer suggestion="The 3-day one" />);
+
+    const input = screen.getByRole('textbox', { name: 'Message' });
+    expect(input.getAttribute('placeholder')).toBe('The 3-day one');
+    const hint = document.getElementById(input.getAttribute('aria-describedby') ?? '');
+    expect(hint?.textContent).toBe('Press Tab to use the suggested message.');
+  });
+
+  it('fills the empty draft on Tab without sending it', async () => {
+    const user = userEvent.setup();
+    render(<SuggestingComposer suggestion="The 3-day one" />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+
+    await user.click(input);
+    await user.tab();
+
+    expect(input.value).toBe('The 3-day one');
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByText(/^Sent:/)).toBeNull();
+  });
+
+  it('leaves Tab to move focus while the draft has text', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <SuggestingComposer initial="Two days" suggestion="The 3-day one" />
+        <button type="button">After</button>
+      </>,
+    );
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+
+    await user.click(input);
+    await user.tab();
+
+    expect(input.value).toBe('Two days');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'After' }));
+  });
+
+  it('keeps the placeholder when there is no suggestion', () => {
+    render(<SuggestingComposer />);
+
+    const input = screen.getByRole('textbox', { name: 'Message' });
+    expect(input.getAttribute('placeholder')).toBe('Enter your message');
+    expect(input.getAttribute('aria-describedby')).toBeNull();
   });
 });

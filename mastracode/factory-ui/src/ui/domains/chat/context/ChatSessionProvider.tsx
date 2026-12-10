@@ -29,6 +29,7 @@ import type { ChatThreadMessagesApi } from '@mastra/playground-ui/domains/factor
 import { ChatSessionActionsProvider } from './ChatSessionActionsProvider';
 import { ChatMessageBoundary } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatMessageBoundary';
 import { ChatTranscriptProvider } from './ChatTranscriptProvider';
+import { ChatPromptSuggestionProvider } from './ChatPromptSuggestionProvider';
 import { useChatMessagePreparation } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatMessagePreparation';
 import { TranscriptLoading } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/TranscriptLoading';
 import { useChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatSessionContext';
@@ -238,7 +239,9 @@ export function ChatSessionBoundary({
                 <ChatCommandsProvider initialDraft={failedDraft?.prompt}>
                   <ComposerImagesProvider initialImages={failedDraft?.files}>
                     {/* Below the keyed transcript, so each thread starts with no annotations. */}
-                    <ChatAnnotationsProvider>{children}</ChatAnnotationsProvider>
+                    <ChatAnnotationsProvider>
+                      <ChatPromptSuggestionProvider>{children}</ChatPromptSuggestionProvider>
+                    </ChatAnnotationsProvider>
                   </ComposerImagesProvider>
                 </ChatCommandsProvider>
               </ChatThinkingProvider>

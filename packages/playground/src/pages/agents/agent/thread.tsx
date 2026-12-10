@@ -122,6 +122,7 @@ function AgentThread() {
                     agentName={agent.name}
                     modelVersion={agent.modelVersion}
                     supportsMemory={agent.supportsMemory}
+                    promptSuggestions={agent.promptSuggestions}
                     modelList={agent.modelList}
                     suggestedPrompts={getAgentSuggestedPrompts(agent.metadata)}
                     requestContext={requestContext}
@@ -144,6 +145,7 @@ function StudioThreadPage({
   agentName,
   modelVersion,
   supportsMemory,
+  promptSuggestions,
   modelList,
   suggestedPrompts,
   requestContext,
@@ -155,6 +157,7 @@ function StudioThreadPage({
   agentName: string;
   modelVersion?: ChatProps['modelVersion'];
   supportsMemory?: ChatProps['supportsMemory'];
+  promptSuggestions?: ChatProps['promptSuggestions'];
   modelList?: ChatProps['modelList'];
   suggestedPrompts?: string[];
   requestContext: Record<string, unknown>;
@@ -197,6 +200,7 @@ function StudioThreadPage({
           agentName,
           modelVersion,
           supportsMemory,
+          promptSuggestions,
           modelList,
           messageId,
           suggestedPrompts,

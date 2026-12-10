@@ -25,6 +25,7 @@ import { ModelPicker } from './StatusLine/ModelPicker';
 import { useComposerImages } from './useComposerImages';
 import { useInitializingPlaceholder } from './useInitializingPlaceholder';
 import { useVoiceDictation } from './useVoiceDictation';
+import { useChatPromptSuggestion } from '@/domains/chat/context/chat-context';
 import { SessionComposer } from '@/domains/chat/transcript';
 import { ComposerAnnotations, formatAnnotatedMessage, useChatAnnotations } from '@/ds/components/ai/annotations';
 import type { ChatAnnotation } from '@/ds/components/ai/annotations';
@@ -122,6 +123,12 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
       ? 'Steer the agent'
       : (composerPlaceholder ?? 'Ask Mastra Code');
   const placeholder = initializingPlaceholder ?? normalPlaceholder;
+  const promptSuggestion = useChatPromptSuggestion();
+  // Only offered while nothing else is asked of the person and nothing is in the draft yet.
+  const shownSuggestion =
+    !onDraft && !planFeedback.pending && preview === undefined && images.length === 0 && annotations.length === 0
+      ? promptSuggestion
+      : undefined;
   const sendTitle = sendTitleFor({
     waitsOnConnection: connectionLost && !onDraft && blocked,
     chatPreparing,
@@ -309,6 +316,8 @@ export function Composer({ variant = 'inline', statusLead }: ComposerProps) {
         onKeyDown: onComposerKeyDown,
         onPaste,
         placeholder,
+        suggestion: shownSuggestion,
+        onAcceptSuggestion: updateDraft,
         disabled: textareaDisabled,
         readOnly: preview !== undefined || startingDraft,
         style: preview ? { height: preview.height } : undefined,
