@@ -51,7 +51,7 @@ const DESTROYED_STATUSES: readonly ProviderStatus[] = ['destroying', 'destroyed'
  * coded `not_found` (or uncoded). A 404 with another code may be a routing
  * error, not proof the environment is gone.
  */
-function isEnvironmentGoneError(error: unknown): boolean {
+export function isEnvironmentGoneError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { status, code } = error as { status?: unknown; code?: unknown };
   if (status === 410) return true;
