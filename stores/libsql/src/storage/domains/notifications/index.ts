@@ -344,7 +344,7 @@ export class NotificationsLibSQL extends NotificationsStorage {
     await this.#db.update({
       tableName: TABLE_NOTIFICATIONS,
       // `ifMatch` columns join the WHERE clause, so a stale write matches no row.
-      keys: { ...definedEntries(input.ifMatch), threadId: input.threadId, id: input.id },
+      keys: { ...notificationMatch(input.ifMatch), threadId: input.threadId, id: input.id },
       data: {
         ...(input.status ? { status: input.status, ...statusTimestamp(input.status, now) } : {}),
         ...(input.summary !== undefined ? { summary: input.summary } : {}),
@@ -440,6 +440,12 @@ export class NotificationsLibSQL extends NotificationsStorage {
 }
 
 /** Drop `undefined` values so an optional match field doesn't become a filter on missing values. */
-function definedEntries(value: Record<string, unknown> | undefined): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(value ?? {}).filter(([, entry]) => entry !== undefined));
+// Only the declared `ifMatch` fields become predicates, so an object carrying
+// extra properties matches the same records here as in memory.
+function notificationMatch(ifMatch: UpdateNotificationInput['ifMatch']): Record<string, string> {
+  if (!ifMatch) return {};
+  return {
+    status: ifMatch.status,
+    ...(ifMatch.deliveredSignalId !== undefined ? { deliveredSignalId: ifMatch.deliveredSignalId } : {}),
+  };
 }

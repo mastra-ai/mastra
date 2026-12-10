@@ -348,7 +348,7 @@ export class NotificationsMongoDB extends NotificationsStorage {
 
     const collection = await this.getCollection();
     // `ifMatch` fields join the filter, so a stale write matches no document.
-    await collection.updateOne({ ...definedEntries(input.ifMatch), threadId: input.threadId, id: input.id }, {
+    await collection.updateOne({ ...notificationMatch(input.ifMatch), threadId: input.threadId, id: input.id }, {
       $set: set,
     } as UpdateFilter<Record<string, any>>);
 
@@ -412,6 +412,12 @@ const dueTime = (record: NotificationRecord): number => {
 };
 
 /** Drop `undefined` values so an optional match field doesn't become a filter on missing values. */
-function definedEntries(value: Record<string, unknown> | undefined): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(value ?? {}).filter(([, entry]) => entry !== undefined));
+// Only the declared `ifMatch` fields become predicates, so an object carrying
+// extra properties matches the same records here as in memory.
+function notificationMatch(ifMatch: UpdateNotificationInput['ifMatch']): Record<string, string> {
+  if (!ifMatch) return {};
+  return {
+    status: ifMatch.status,
+    ...(ifMatch.deliveredSignalId !== undefined ? { deliveredSignalId: ifMatch.deliveredSignalId } : {}),
+  };
 }

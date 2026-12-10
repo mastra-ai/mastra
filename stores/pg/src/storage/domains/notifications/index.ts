@@ -533,7 +533,7 @@ export class NotificationsPG extends NotificationsStorage {
         ...(input.summarySignalId !== undefined ? { summarySignalId: input.summarySignalId } : {}),
         updatedAt: now,
       },
-      input.ifMatch ?? {},
+      notificationMatch(input.ifMatch),
     );
 
     const updated = await this.#getNotification(this.#db.client, { threadId: input.threadId, id: input.id });
@@ -595,4 +595,14 @@ export class NotificationsPG extends NotificationsStorage {
 
     return row ? rowToNotification(row) : undefined;
   }
+}
+
+// Only the declared `ifMatch` fields become predicates, so an object carrying
+// extra properties matches the same records here as in memory.
+function notificationMatch(ifMatch: UpdateNotificationInput['ifMatch']): Record<string, string> {
+  if (!ifMatch) return {};
+  return {
+    status: ifMatch.status,
+    ...(ifMatch.deliveredSignalId !== undefined ? { deliveredSignalId: ifMatch.deliveredSignalId } : {}),
+  };
 }
