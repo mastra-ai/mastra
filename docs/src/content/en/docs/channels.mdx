@@ -294,7 +294,7 @@ export const yourAgent = new Agent({
 })
 ```
 
-A retried reply call usually posts once: when the run has a memory thread, each call is recorded on it before its reply posts, so a call that already ran is skipped. The model step records a streamed reply from a registered tool. The tool records the rest. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the reply posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost, or left unfinished if it was streaming, rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
+A retried reply call usually posts once. When the run has a memory thread, each call is recorded on it under its call ID, and a retry of a recorded call doesn't post. The tool records a call before it posts. For a streamed reply from a registered tool, the model step records the call once the model has written it, after the text started showing, and then finishes the post. A model step that runs again and writes the call under a new ID can post the reply again. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the reply posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost, or left unfinished if it was streaming, rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
 
 ## Runs that don't start from a message
 
