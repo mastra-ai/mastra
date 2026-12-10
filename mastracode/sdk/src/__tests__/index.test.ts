@@ -23,6 +23,11 @@ const createMastraCodeGatewayMock = vi.fn(() => mastraCodeGatewayMock);
 const mastraCodeCatalogProviderMock = vi.fn();
 const createMastraCodeModelCatalogProviderMock = vi.fn(() => mastraCodeCatalogProviderMock);
 const resolveModelMock = vi.fn();
+const requestModelRouteMock = vi.fn((): { entries: { modelId: string }[]; modelId: string | undefined } => ({
+  entries: [],
+  modelId: undefined,
+}));
+const resolveProviderWebSearchRouteMock = vi.fn((_modelId: string | undefined): string | undefined => undefined);
 const knowledgeScopeTreeMock = vi.fn(async () => ({
   identityKey: 'identity-key',
   defaultLevel: 'resource' as const,
