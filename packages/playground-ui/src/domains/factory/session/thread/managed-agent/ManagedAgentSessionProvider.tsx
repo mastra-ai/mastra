@@ -10,7 +10,7 @@ import { isThinkingLevelSetting, thinkingProviderOptions } from '@mastra/core/ll
 import type { ThinkingLevelSetting } from '@mastra/core/llm/reasoning';
 import { omEventFromChunk } from '@mastra/core/memory/om-events';
 import type { ChunkType } from '@mastra/core/stream';
-import { CLIENT_MESSAGE_ID_KEY, useChat, useMastraClient } from '@mastra/react';
+import { useChat, useMastraClient } from '@mastra/react';
 import { agentObjectiveQueryKey, useAgentObjective, useAgentObjectiveActions } from '@mastra/react/hooks/agents';
 import { useChatModelCatalogRead } from '@mastra/react/hooks/factory';
 import type { PersonalModelDefaults } from '@mastra/react/hooks/factory';
@@ -50,7 +50,6 @@ import { createLocalMessageId, localUserMessage } from '@/domains/chat/transcrip
 import type { NoticeEntry } from '@/domains/chat/transcript/services/transcript';
 import type { ActivityStatus } from '@/ds/components/Activity';
 import { ChatAnnotationsProvider } from '@/ds/components/ai/annotations';
-import { getClientMessageKey } from '@/ds/components/ThreadRail/thread-rail-turns';
 
 const NO_SELECTION: ModelSelectionRequest = { kind: 'default' };
 
@@ -484,12 +483,6 @@ export function ManagedAgentSessionProvider({
     setShownPrompts(prev => [...prev, localUserMessage({ id, text, files })]);
     return id;
   }, []);
-  // useChat's copy of a prompt carries the prompt's id as its client key. Once it has one, the prompt is useChat's, so
-  // a copy the server later cancels doesn't bring the prompt back.
-  const takenPrompts = shownPrompts.filter(prompt =>
-    chat.messages.some(message => getClientMessageKey(message) === prompt.id),
-  );
-  if (takenPrompts.length) setShownPrompts(prev => prev.filter(prompt => !takenPrompts.includes(prompt)));
   const transcript = useMemo<ChatTranscriptApi>(() => {
     const state = managedAgentTranscript({
       messages: shownPrompts.length ? [...chat.messages, ...shownPrompts] : chat.messages,
@@ -617,27 +610,10 @@ export function ManagedAgentSessionProvider({
     model: { setSelection: selectModel },
     followUp: routedThreadId
       ? (text, options) => {
+          // useChat shows the queued copy under the prompt's key, so the bubble stays one element across the hand-off.
           const shownMessageId = options?.shownMessageId;
-          const { attributes } = browserTimeZoneAttributes();
-          return (
-            client
-              .getAgent(agentId)
-              .queueMessage({
-                // The server shows the queued message with this metadata, so useChat's copy keys as the prompt shown.
-                message: {
-                  contents: text,
-                  ...(attributes ? { attributes } : {}),
-                  ...(shownMessageId ? { metadata: { [CLIENT_MESSAGE_ID_KEY]: shownMessageId } } : {}),
-                },
-                resourceId,
-                threadId: routedThreadId,
-              })
-              // A queued prompt shows until the server's copy, keyed as the prompt, replaces it; a refused one goes.
-              .catch((error: unknown) => {
-                if (shownMessageId) dropShownPrompt(shownMessageId);
-                throw error;
-              })
-          );
+          if (shownMessageId) dropShownPrompt(shownMessageId);
+          return chat.queueMessage({ message: text, clientMessageId: shownMessageId, ...browserTimeZoneAttributes() });
         }
       : undefined,
     goal: routedThreadId

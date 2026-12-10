@@ -297,6 +297,14 @@ export type StreamArgs = SharedArgs & {
   attributes?: UserMessageAttributes;
 };
 
+export type QueueMessageArgs = {
+  message: string;
+  /** Keys the queued bubble, e.g. by the id a message the caller already shows is keyed by; one is minted when absent. */
+  clientMessageId?: string;
+  /** Attributes for the user message tag the model sees. */
+  attributes?: UserMessageAttributes;
+};
+
 export type NetworkArgs = SharedArgs & {
   onNetworkChunk?: (chunk: NetworkChunkType) => Promise<void>;
 };
@@ -349,6 +357,21 @@ const withClientMessageKey = (message: MastraDBMessage, clientMessageId: string 
         },
       }
     : message;
+
+// The optimistic bubble of a message the thread stream will echo: the echo finds it by its client key.
+const pendingUserMessage = (message: MastraDBMessage, id: string, clientMessageId: string): MastraDBMessage => ({
+  ...message,
+  id,
+  content: {
+    ...message.content,
+    metadata: {
+      ...message.content.metadata,
+      mode: 'stream',
+      status: 'pending',
+      [CLIENT_MESSAGE_ID_KEY]: clientMessageId,
+    },
+  },
+});
 
 // The conversation showing why an older run failed, under that run's own messages: a newer run's chunks go on into the
 // last message. A conversation holding none of the run's messages can't place it, and stays as it is.
@@ -1821,14 +1844,7 @@ export const useChat = ({
       // Signal path: append the user turn optimistically as `pending` with a
       // visibly client-owned id. The server echo can replace the final message
       // id while the matching client id reconciles the pending bubble.
-      const metadata: MastraDBMessageMetadata = {
-        ...dbUserMessage.content.metadata,
-        mode: 'stream',
-        status: 'pending',
-        [CLIENT_MESSAGE_ID_KEY]: clientMessageId,
-      };
-      const pendingMessage = { ...dbUserMessage, id: clientSetId, content: { ...dbUserMessage.content, metadata } };
-      setMessages(s => [...s, pendingMessage]);
+      setMessages(s => [...s, pendingUserMessage(dbUserMessage, signalId, requestedClientMessageId ?? signalId)]);
     } else {
       setMessages(s => [...s, withClientMessageKey(dbUserMessage, requestedClientMessageId)]);
     }
@@ -1866,9 +1882,36 @@ export const useChat = ({
     }
   };
 
+  /**
+   * Queues a message behind the active run of the hook's thread, whose stream echoes it. It shows at once as pending
+   * until the server's copy replaces it, and goes when the server refuses or cancels it.
+   */
+  const queueMessage = async ({ message, clientMessageId, attributes }: QueueMessageArgs): Promise<void> => {
+    if (!threadId) throw new Error('useChat needs a threadId to queue a message');
+    const id = `client-set-${uuid()}`;
+    const key = clientMessageId ?? id;
+    const dbUserMessage = fromCoreUserMessagesToMastraDBMessage([createUserMessage(message)]);
+    setMessages(s => [...s, pendingUserMessage(dbUserMessage, id, key)]);
+    try {
+      await baseClient.getAgent(agentId).queueMessage({
+        message: {
+          contents: message,
+          ...(attributes ? { attributes } : {}),
+          metadata: { [CLIENT_MESSAGE_ID_KEY]: key },
+        },
+        resourceId: resourceId || agentId,
+        threadId,
+      });
+    } catch (error) {
+      setMessages(s => s.filter(m => !(m.id === id && m.content.metadata?.status === 'pending')));
+      throw error;
+    }
+  };
+
   return {
     setMessages,
     sendMessage,
+    queueMessage,
     isRunning,
     activeRunId: isRunning || isAwaitingToolApproval ? _currentRunId.current : undefined,
     isAwaitingToolApproval,
