@@ -546,7 +546,14 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
             v.state = 'RUNNING';
             return { microvmId: id, endpoint: `http://127.0.0.1:${port}`, state: 'PENDING' };
           })();
-          if (clientToken !== undefined) launches.set(String(clientToken), { params, reply });
+          if (clientToken !== undefined) {
+            const entry = { params, reply };
+            launches.set(String(clientToken), entry);
+            // A launch that failed isn't kept: a retry with the token launches again.
+            reply.catch(() => {
+              if (launches.get(String(clientToken)) === entry) launches.delete(String(clientToken));
+            });
+          }
           return reply;
         }
         case 'GetMicrovm': {
