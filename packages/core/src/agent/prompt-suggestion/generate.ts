@@ -9,6 +9,7 @@ import { RequestContext } from '../../request-context';
 import type { DynamicArgument } from '../../types';
 import { resolveDynamicArgument } from '../../utils/dynamic-argument';
 import { MessageList } from '../message-list';
+import type { MastraDBMessage } from '../message-list';
 import { isSupportedLanguageModel } from '../utils';
 import type { PromptSuggestionCache } from './cache';
 import { DEFAULT_PROMPT_SUGGESTION_INSTRUCTIONS } from './instructions';
@@ -122,6 +123,17 @@ async function callModel(
 }
 
 /**
+ * A newest-first page of messages, oldest first. `Memory` already returns a page in time order
+ * whichever way it read it, while a plain store returns it in the order asked for.
+ */
+function oldestFirst(messages: MastraDBMessage[]): MastraDBMessage[] {
+  const first = messages[0];
+  const last = messages.at(-1);
+  if (!first || !last) return messages;
+  return new Date(first.createdAt).getTime() > new Date(last.createdAt).getTime() ? [...messages].reverse() : messages;
+}
+
+/**
  * Predicts the user's next message in a thread from its stored conversation. Returns `null` when the
  * thread isn't waiting on the user, the model has no clear prediction, or the call fails or is aborted.
  */
@@ -146,7 +158,7 @@ export async function generatePromptSuggestion(
       // An agent-controller session stores what the user typed as `user` signals, so keep those.
       hideSignals: ['state', 'reactive', 'notification', 'system-reminder'],
     });
-    const transcript = buildPromptSuggestionTranscript([...messages].reverse(), maxMessages);
+    const transcript = buildPromptSuggestionTranscript(oldestFirst(messages), maxMessages);
     if (!transcript || abortSignal?.aborted) return null;
 
     const key = `${thread.resourceId}\u0000${threadId}\u0000${transcript.afterMessageId}`;
