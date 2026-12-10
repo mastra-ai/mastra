@@ -352,9 +352,11 @@ export class NotificationsMongoDB extends NotificationsStorage {
       $set: set,
     } as UpdateFilter<Record<string, any>>);
 
-    const updated = await this.getNotification({ threadId: input.threadId, id: input.id });
-    if (!updated) throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);
-    return updated;
+    // Read the result from the primary: callers build their next write (such as an
+    // attempt count) on it, and a lagging secondary would hand back the old values.
+    const row = await collection.findOne({ threadId: input.threadId, id: input.id }, { readPreference: 'primary' });
+    if (!row) throw new Error(`Notification ${input.id} was not found for thread ${input.threadId}`);
+    return rowToNotification(row);
   }
 
   // Inlined instead of importing `UpdateNotificationsStatusInput` so this adapter's `.d.ts` stays valid

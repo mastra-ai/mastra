@@ -228,6 +228,41 @@ describe('NotificationsMongoDB', () => {
     expect(updated).toMatchObject({ status: 'pending', deliveredSignalId: 'signal-1', deliveryAttempts: 1 });
   });
 
+  it('reads the updated record from the primary', async () => {
+    const reads: unknown[] = [];
+    const db = client.db(TEST_DB_NAME);
+    const tracked = new NotificationsMongoDB({
+      connectorHandler: {
+        getCollection: async (name: string) => {
+          const collection = db.collection(name);
+          return new Proxy(collection, {
+            get(target, prop, receiver) {
+              if (prop !== 'findOne') return Reflect.get(target, prop, receiver);
+              return (filter: unknown, options?: unknown) => {
+                reads.push(options);
+                return target.findOne(filter as any, options as any);
+              };
+            },
+          });
+        },
+        close: async () => {},
+      },
+    });
+    await tracked.createNotification({
+      id: 'n1',
+      threadId: 'thread-1',
+      source: 'github',
+      kind: 'review',
+      summary: 's',
+    });
+    reads.length = 0;
+
+    const updated = await tracked.updateNotification({ id: 'n1', threadId: 'thread-1', deliveryAttempts: 4 });
+
+    expect(updated.deliveryAttempts).toBe(4);
+    expect(reads.at(-1)).toMatchObject({ readPreference: 'primary' });
+  });
+
   it('skips an update whose ifMatch no longer holds', async () => {
     expect(store.supportsConditionalUpdate).toBe(true);
     const target = { id: 'n-match', threadId: 'thread-1' };
