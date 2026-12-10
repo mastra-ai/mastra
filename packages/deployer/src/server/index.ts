@@ -457,7 +457,7 @@ export async function createHonoServer(
 
   // Browser stream WebSocket setup - MUST be before CORS middleware
   // to avoid "can't modify immutable headers" error on WebSocket upgrade
-  // This is async because it dynamically imports @hono/node-ws to avoid
+  // This is async because it dynamically imports ws to avoid
   // bundling ws into user code. Returns null if ws is not available.
   //
   // Only an explicitly configured origin is enforced on the WebSocket upgrade;
@@ -509,7 +509,7 @@ export async function createHonoServer(
         });
 
   // Fallback session probe when browser streaming isn't available
-  // (ws / @hono/node-ws not installed, disabled by deployer, or serverless environment).
+  // (ws not installed, disabled by deployer, or serverless environment).
   // Lets the client decide not to open a WS instead of failing the upgrade.
   if (!browserStreamSetup) {
     app.get(`${apiPrefix}/agents/:agentId/browser/session`, c =>
@@ -912,7 +912,7 @@ export async function createNodeServer(mastra: Mastra, options: ServerBundleOpti
   );
 
   // Enable WebSocket support for browser streaming (if available)
-  // MUST be called after serve() returns per @hono/node-ws requirements
+  // MUST be called after serve() returns so the upgrade listener attaches to the running server
   injectWebSocket?.(server);
 
   // Backwards compatibility for projects running a newer deployer/CLI with an older @mastra/core.

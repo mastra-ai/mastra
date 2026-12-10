@@ -1,4 +1,3 @@
-import type { createNodeWebSocket as CreateNodeWebSocket } from '@hono/node-ws';
 import type { Mastra } from '@mastra/core/mastra';
 import { handleInputMessage, ViewerRegistry } from '@mastra/server/browser-stream';
 import type { BrowserStreamConfig, BrowserStreamResult } from '@mastra/server/browser-stream';
@@ -6,6 +5,8 @@ import type { Context, Env, Hono, MiddlewareHandler, Schema } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 
 import { createAuthMiddleware } from '../auth-middleware';
+import { createNodeWebSocket } from './node-websocket';
+import type { UpgradableServer } from './node-websocket';
 import { UpgradeTicketStore } from './upgrade-tickets';
 
 const TICKET_BODY_MAX_BYTES = 4 * 1024;
@@ -147,18 +148,18 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
 ): Promise<BrowserStreamResult | null> {
   // Dynamic import to avoid bundling ws into non-Node environments (e.g. Cloudflare Workers).
   // The variable-based specifier prevents bundlers from resolving the module at build time.
-  let createNodeWebSocket: typeof CreateNodeWebSocket;
+  let WebSocketServer: typeof import('ws').WebSocketServer;
   try {
-    const mod = '@hono/node-ws';
-    const honoNodeWs = await import(/* @vite-ignore */ /* webpackIgnore: true */ mod);
-    createNodeWebSocket = honoNodeWs.createNodeWebSocket;
+    const mod = 'ws';
+    const ws: typeof import('ws') = await import(/* @vite-ignore */ /* webpackIgnore: true */ mod);
+    WebSocketServer = ws.WebSocketServer ?? (ws as unknown as { default: typeof import('ws') }).default.WebSocketServer;
   } catch {
-    // @hono/node-ws is not available (e.g. no ws package installed).
+    // ws is not available.
     // This is expected in non-Node environments — silently disable browser streaming.
     return null;
   }
 
-  const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
+  const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket(app, WebSocketServer);
   const registry = new ViewerRegistry();
 
   // Normalize the API prefix so we can build paths like `${apiPrefix}/agents/...`
@@ -395,5 +396,5 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
     }
   });
 
-  return { injectWebSocket: injectWebSocket as (server: unknown) => void, registry };
+  return { injectWebSocket: server => injectWebSocket(server as UpgradableServer), registry };
 }

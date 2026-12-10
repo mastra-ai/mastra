@@ -1,4 +1,4 @@
-export const DEPS_TO_IGNORE = ['#tools', 'execa', 'effect', 'sury', '@ast-grep/napi', '@hono/node-ws'];
+export const DEPS_TO_IGNORE = ['#tools', 'execa', 'effect', 'sury', '@ast-grep/napi', 'ws'];
 
 export const GLOBAL_EXTERNALS = [
   'pino',
@@ -14,6 +14,6 @@ export const GLOBAL_EXTERNALS = [
   'utf-8-validate',
   'execa',
   '@ast-grep/napi',
-  '@hono/node-ws',
+  'ws',
 ];
 export const DEPRECATED_EXTERNALS = ['fastembed', 'nodemailer', 'jsdom', 'sqlite3'];
