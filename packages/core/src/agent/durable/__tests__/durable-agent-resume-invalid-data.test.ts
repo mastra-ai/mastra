@@ -10,6 +10,8 @@ import { z } from 'zod';
 import { FGADeniedError } from '../../../auth/ee/fga-check';
 import type { IFGAProvider } from '../../../auth/ee/interfaces/fga';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
+import { ConsoleLogger } from '../../../logger';
+import { noopLogger } from '../../../logger/noop-logger';
 import { Mastra } from '../../../mastra';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
@@ -109,7 +111,12 @@ async function drain(stream: { fullStream: AsyncIterable<ChunkType> }) {
   return text.join('');
 }
 
-async function suspend(engine: Engine, overrides?: (seen: unknown[]) => AgentOverrides, withFga = false) {
+async function suspend(
+  engine: Engine,
+  overrides?: (seen: unknown[]) => AgentOverrides,
+  withFga = false,
+  callOptions?: { onFinish?: () => void },
+) {
   globalRunRegistry.clear();
   const storage = new InMemoryStore();
   const seen: unknown[] = [];
@@ -117,6 +124,7 @@ async function suspend(engine: Engine, overrides?: (seen: unknown[]) => AgentOve
   const started = await agent.stream('go', {
     requestContext: tenant('original', withFga ? 'allowed' : undefined),
     closeOnSuspend: true,
+    ...callOptions,
   });
   await drain(started);
   const workflows = (await storage.getStore('workflows'))!;
@@ -194,6 +202,26 @@ describe.each(['durable', 'evented'] as const)(
       await expect(
         run.agent.resumeStream({ confirmed: 'yes' }, { runId: run.runId, requestContext: tenant('other', 'denied') }),
       ).rejects.toThrow(FGADeniedError);
+    });
+
+    it('warns once about an onFinish passed to both the call and its resume', async () => {
+      const spies = [
+        vi.spyOn(noopLogger, 'warn'),
+        vi.spyOn(ConsoleLogger.prototype, 'warn').mockImplementation(() => {}),
+      ];
+      try {
+        const run = await suspend(engine, undefined, false, { onFinish: () => {} });
+        expect(
+          await drain(await run.agent.resumeStream({ confirmed: true }, { runId: run.runId, onFinish: () => {} })),
+        ).toBe('done');
+        const warnings = spies
+          .flatMap(spy => spy.mock.calls)
+          .map(([message]) => String(message))
+          .filter(message => message.includes('onFinish passed to'));
+        expect(warnings).toHaveLength(1);
+      } finally {
+        spies.forEach(spy => spy.mockRestore());
+      }
     });
 
     it("cold: a resume that callScopedOptions 'throw' rejects leaves none of its processors for a retry", async () => {

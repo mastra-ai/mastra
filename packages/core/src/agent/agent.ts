@@ -16697,7 +16697,8 @@ export class Agent<
     // A resume that reuses this process's registry entry skips preparation, which checks the rest.
     try {
       checkCallScopedOptions({
-        agent: this,
+        // Preparation warns against the agent it executes; a wrapper's resume must warn against the same one.
+        agent: this.agentForExecution,
         agentId: this.id,
         options: resolvedOptions as Record<string, unknown>,
         defaults: (resolvedOptions as { [RESOLVED_DEFAULT_OPTIONS]?: Record<string, unknown> })[
