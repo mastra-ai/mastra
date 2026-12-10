@@ -54,7 +54,7 @@ const byPath = (n: number, tag: string, { body = 'body', childrenFirst = false }
   return groups.flatMap(([parent, ...children]) => [...children, parent!]);
 };
 
-// Each structural transaction adds one query for the r670 Amendment 8 structural key.
+// Each structural transaction adds one query for the per-instance structural lock key.
 describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
   it('saves 5, 20 or 40 pages in at most 60 statements, settle slice included', async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);

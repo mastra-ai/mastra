@@ -44,7 +44,7 @@ const corpora = (process.env.KNOWLEDGE_IMPORTER_CORPUS || fixture).split(',').fi
 const timed = !!process.env.KNOWLEDGE_REPLAY_PG_URL;
 const connectionString = process.env.KNOWLEDGE_REPLAY_PG_URL || process.env.KNOWLEDGE_PG_URL || defaultConnectionString;
 const pool = new Pool({ connectionString });
-// One additional query for the r670 Amendment 8 structural key.
+// One additional query for the per-instance structural lock key.
 const MAX_STATEMENTS = 60 + 1;
 const MAX_MS = 3_000;
 /** A whole request, settle slice included, through the proxy (plan v6, done-when 5). */
