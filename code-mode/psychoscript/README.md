@@ -35,7 +35,7 @@ Nested calls run at least once: a restart can run a call again. Make tools with 
 
 For a tool that defines `toModelOutput`, a program receives what the model would see from a direct call, so it can't pass the model data the tool hides.
 
-## Security
+### Security
 
 Programs run on [psychoscript](https://github.com/anomalyco/psychoscript), which confines them: no file, network, or process access, and no dynamic code. Its [security model](https://github.com/anomalyco/psychoscript#security-model) describes what it guarantees. Report a problem in the interpreter to that project.
 
