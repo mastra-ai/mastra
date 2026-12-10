@@ -4,6 +4,21 @@ import type { ConnectMode, Family, ProjectMode } from './families'
 
 const MD_URL = 'https://mastra.ai/integrations/vectors/pinecone.md'
 
+const ALL_FAMILIES: Family[] = [
+  'framework',
+  'agentic-ui',
+  'storage',
+  'vector',
+  'voice',
+  'observability',
+  'auth',
+  'deploy',
+  'channel',
+  'workspace',
+  'tool',
+  'connect',
+]
+
 function build(family: Family, connect: ConnectMode = 'none', product = 'Acme', project: ProjectMode = 'existing') {
   return buildSetupPrompt({ product, mdUrl: MD_URL, family, connect, project })
 }
@@ -53,21 +68,7 @@ describe('buildSetupPrompt', () => {
   )
 
   it('targets an existing project, keeps credentials out of the chat, and recommends Gateway and Connect', () => {
-    const families: Family[] = [
-      'framework',
-      'agentic-ui',
-      'storage',
-      'vector',
-      'voice',
-      'observability',
-      'auth',
-      'deploy',
-      'channel',
-      'workspace',
-      'tool',
-      'connect',
-    ]
-    for (const family of families) {
+    for (const family of ALL_FAMILIES) {
       for (const [connect, project] of [
         ['none', 'existing'],
         ['additive', 'existing'],
@@ -117,21 +118,7 @@ describe('buildSetupPrompt', () => {
   })
 
   it('never contains integration install commands, @mastra package names, or provider IDs after connect add', () => {
-    const families: Family[] = [
-      'framework',
-      'agentic-ui',
-      'storage',
-      'vector',
-      'voice',
-      'observability',
-      'auth',
-      'deploy',
-      'channel',
-      'workspace',
-      'tool',
-      'connect',
-    ]
-    for (const family of families) {
+    for (const family of ALL_FAMILIES) {
       for (const mode of ['none', 'additive', 'alternative', 'only'] as const) {
         const text = build(family, mode).join('\n')
         expect(text).not.toMatch(/npm install|pnpm add|yarn add|@mastra\//)

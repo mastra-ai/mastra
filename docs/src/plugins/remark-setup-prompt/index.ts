@@ -44,12 +44,8 @@ function isHeading(node: unknown, depth: number): boolean {
   )
 }
 
-function isH1(node: unknown): boolean {
-  return isHeading(node, 1)
-}
-
 function isTitle(node: RootChild): boolean {
-  return isH1(node) || (isJsxElement(node, 'header') && node.children.some(isH1))
+  return isHeading(node, 1) || (isJsxElement(node, 'header') && node.children.some(child => isHeading(child, 1)))
 }
 
 export default function remarkSetupPrompt() {
@@ -63,8 +59,8 @@ export default function remarkSetupPrompt() {
     const titleIndex = children.findIndex(isTitle)
     if (titleIndex === -1) return
 
-    const h2Offset = children.slice(titleIndex + 1).findIndex(node => isHeading(node, 2))
-    const insertAt = h2Offset === -1 ? titleIndex + 1 : titleIndex + 1 + h2Offset
+    const h2Index = children.findIndex((node, index) => index > titleIndex && isHeading(node, 2))
+    const insertAt = h2Index === -1 ? titleIndex + 1 : h2Index
 
     const element: MdxJsxFlowElement = { type: 'mdxJsxFlowElement', name: COMPONENT, attributes: [], children: [] }
     children.splice(insertAt, 0, element)

@@ -37,17 +37,21 @@ export const FAMILY_BY_DIRECTORY: Record<string, Family> = {
   other: 'connect',
 }
 
+/** Returns `setup_prompt.<key>` from frontmatter, or `undefined` when the page doesn't declare it. */
+export function setupPromptField(setupPrompt: unknown, key: 'connect' | 'project'): unknown {
+  if (typeof setupPrompt !== 'object' || setupPrompt === null) return undefined
+  return Object.entries(setupPrompt).find(([name]) => name === key)?.[1]
+}
+
 /** Reads `setup_prompt: { connect: only | additive | alternative }` from frontmatter. */
 export function connectMode(setupPrompt: unknown): ConnectMode {
-  if (typeof setupPrompt !== 'object' || setupPrompt === null || !('connect' in setupPrompt)) return 'none'
-  const { connect } = setupPrompt
+  const connect = setupPromptField(setupPrompt, 'connect')
   return connect === 'only' || connect === 'additive' || connect === 'alternative' ? connect : 'none'
 }
 
 /** Reads `setup_prompt: { project: new }` from frontmatter, for guides that create their own Mastra project. */
 export function projectMode(setupPrompt: unknown): ProjectMode {
-  if (typeof setupPrompt !== 'object' || setupPrompt === null || !('project' in setupPrompt)) return 'existing'
-  return setupPrompt.project === 'new' ? 'new' : 'existing'
+  return setupPromptField(setupPrompt, 'project') === 'new' ? 'new' : 'existing'
 }
 
 /** Returns the directory segment after `/integrations/`, or `null` for the root. */
