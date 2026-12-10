@@ -148,14 +148,15 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
     startedAt - resolved.startedAt < POLICY_REUSE_MS &&
     sameIdentity(resolved.identity, identity)
   ) {
+    // The lookup this skips may also have refreshed the tenant's cached credentials (Factory's does).
+    // `reload()` lets a store refresh a stale view in the background. Nothing on this path awaits: a
+    // preparation that started while it waited would leave this caller reading its pending token.
     try {
-      // A host's tenant lookup may also refresh the tenant's credential snapshot (Factory's does).
-      // This keeps the snapshot as fresh as that lookup would, with no round trip while it is fresh.
-      await credentialStoreProvider?.(inheritedPolicy.tenant)?.ensureFresh?.();
-      return;
+      credentialStoreProvider?.(inheritedPolicy.tenant)?.reload();
     } catch {
-      // A store that cannot refresh is left to a full preparation, which decides as before.
+      // A store's refresh must not fail a preparation that needs no lookup.
     }
+    return;
   }
   const token = {};
   requestContext.set(CREDENTIAL_POLICY_KEY, token);

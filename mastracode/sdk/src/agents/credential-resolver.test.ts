@@ -394,22 +394,43 @@ describe('credential store provider registry', () => {
       expect(resolver).toHaveBeenLastCalledWith(child);
     });
 
-    // The lookup a reuse skips also refreshes the tenant's credential snapshot in Factory.
-    it('brings the credential store up to date when it reuses the policy', async () => {
+    // The lookup a reuse skips also refreshes the tenant's cached credentials in Factory, so a reuse
+    // lets the store refresh a stale view.
+    it('lets the credential store refresh its cached view when it reuses the policy', async () => {
       const { resolver, ctx } = preparedSession();
-      const ensureFresh = vi.fn(async () => {});
-      setCredentialStoreProvider(() => ({ ...fakeStore({}), ensureFresh }), resolver);
+      const reload = vi.fn();
+      setCredentialStoreProvider(() => ({ ...fakeStore({}), reload }), resolver);
       await prepareCredentialTenant(ctx);
-      expect(ensureFresh).not.toHaveBeenCalled();
+      reload.mockClear();
 
       await prepareCredentialTenant(ctx);
-      expect(ensureFresh).toHaveBeenCalledOnce();
+
+      expect(reload).toHaveBeenCalledOnce();
       expect(resolver).toHaveBeenCalledOnce();
+    });
 
-      // A store that cannot refresh leaves the decision to a full preparation.
-      ensureFresh.mockRejectedValueOnce(new Error('storage unavailable'));
+    // #32080: a caller whose preparation resolved must read a resolved policy. A reuse that waited
+    // for anything would let a preparation started meanwhile replace the policy with its pending
+    // token before the caller reads it.
+    it('leaves the reusing caller its tenant when another preparation of the context starts right after', async () => {
+      const { resolver, ctx } = preparedSession();
       await prepareCredentialTenant(ctx);
-      expect(resolver).toHaveBeenCalledTimes(2);
+      const read = withCredentialTenantPreparation(({ requestContext }) =>
+        resolveTenantFromRequestContext(requestContext),
+      );
+      const lookup = deferred<typeof tenant>();
+      resolver.mockReturnValueOnce(lookup.promise);
+
+      const reused = read({ requestContext: ctx });
+      // One tick later, with the reuse finished unless it waited, the thread changes and a new
+      // preparation starts.
+      await Promise.resolve();
+      (ctx.get('controller') as { threadId: string }).threadId = 'thread-2';
+      const next = prepareCredentialTenant(ctx);
+
+      expect(await reused).toEqual(tenant);
+      lookup.resolve(tenant);
+      await next;
     });
   });
 
