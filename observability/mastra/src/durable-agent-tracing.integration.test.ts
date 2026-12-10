@@ -1213,6 +1213,26 @@ describe.each([false, true])(
     const restoreSpans = () =>
       testExporter.getSpansByType(SpanType.GENERIC).filter(span => span.name === 'agent:restore-runtime') as any[];
     /**
+     * Whether a workspace resolver call is the rebuild's own direct lookup, not one made during tool
+     * assembly or by a processor. The rebuild calls `getWorkspace` itself, and the resolver runs in the
+     * same synchronous call, so the frame right after `Agent.getWorkspace` is in `resolve-runtime`.
+     * Looking for `convertTools` anywhere in the stack missed lookups that tool assembly makes after an
+     * await, whose stack no longer shows it.
+     */
+    /**
+     * Records a resolver call in the request context. A cold rebuild reuses a lookup made on an unchanged
+     * context, so a case about the rebuild's own lookup makes every lookup change the context.
+     */
+    const recordLookup = (requestContext: {
+      get: (key: string) => unknown;
+      set: (key: string, value: unknown) => void;
+    }) => requestContext.set('lookups', ((requestContext.get('lookups') as number | undefined) ?? 0) + 1);
+    const isRebuildWorkspaceLookup = () => {
+      const frames = new Error().stack?.split('\n') ?? [];
+      const getter = frames.findIndex(frame => frame.includes('Agent.getWorkspace'));
+      return getter >= 0 && /resolve-runtime\.ts/.test(frames[getter + 1] ?? '');
+    };
+    /**
      * Waits until `rebuilds` restore spans and `agentRuns` agent spans have their end events, and no span
      * the exporter has seen start is still without one. Failure metadata and phases arrive only with the
      * end event, and each Mastra instance exports through its own observability instance, so a worker's
@@ -1251,11 +1271,15 @@ describe.each([false, true])(
           }
           return { get_weather: weatherTool };
         },
-        workspace: () => {
+        // Each lookup records itself in the request context, so the rebuild's memo never reuses the tool
+        // build's lookups and the rebuild's own lookups are made.
+        workspace: ({ requestContext }) => {
+          recordLookup(requestContext);
           if (host !== 'api') callSpan('platform-call:workspace');
           return undefined;
         },
-        memory: () => {
+        memory: ({ requestContext }) => {
+          recordLookup(requestContext);
           if (host !== 'api') callSpan('platform-call:memory');
           return memories.get(host)!;
         },
@@ -1331,7 +1355,6 @@ describe.each([false, true])(
         expect.arrayContaining([
           'agent',
           'toolsets',
-          'defaultOptions',
           'tools',
           'model',
           'modelList',
@@ -1343,8 +1366,7 @@ describe.each([false, true])(
           'llmRequestProcessors',
         ]),
       );
-      // The tool step rebuilds tools, memory, workspace and the processors to run the call with. It looks
-      // the model up only for the tools built for it, and keeps no model list.
+      // The tool step rebuilds tools, memory, workspace and the processors to run the call with, but no model.
       const toolStepRestore = restores.find(span => span.attributes?.caller === 'tool-step');
       expect(toolStepRestore.attributes).toMatchObject({
         toolCallId: expect.stringMatching(/^call-/),
@@ -1355,8 +1377,6 @@ describe.each([false, true])(
         [
           'agent',
           'toolsets',
-          'defaultOptions',
-          'model',
           'tools',
           'memory',
           'workspace',
@@ -1374,27 +1394,25 @@ describe.each([false, true])(
       expect(testExporter.getIncompleteSpans()).toEqual([]);
     });
 
-    // The workspace lookup fails on the workers. The rebuild resolves the workspace once, before it builds
-    // the tools, so the step gets no rebuilt tools or model list. Without output processors the rebuild
-    // recovers (the span says so) and the step rebuilds the model list from the run's saved config; this
-    // mock provider cannot be rebuilt, so the step fails here, where a model such as 'openai/gpt-4o' would
-    // answer without the agent's tools. With output processors the rebuild throws, since the step would
-    // publish unprocessed output.
+    // The workspace lookup after the tool build fails on the workers. Without output processors the
+    // step goes on without a workspace; with them it fails, since it would publish unprocessed output.
     it.each([
       { hasProcessor: false, swallowed: true },
       { hasProcessor: true, swallowed: false },
     ])(
-      'evented agent: a failed workspace lookup fails the step and ends the rebuild span with the error (swallowed: $swallowed)',
+      'evented agent: a failed rebuild ends its span with the error (swallowed: $swallowed)',
       async ({ hasProcessor, swallowed }) => {
         let failedLookups = 0;
         const api = await coldWorkers(host => ({
           instructions: 'answer',
-          // A fixed id, so the worker would find its own instance of the model after a recovered failure.
+          // A fixed id, so the worker finds its own instance of the model after the rebuild failed.
           model: [{ id: 'primary', model: textModel('Hello.') as any }],
-          workspace: () => {
-            // The rebuild's own lookup fails before anything else on the worker looks the workspace up,
-            // so every worker lookup is a rebuild's and the count below needs no stack check.
-            if (host !== 'api') {
+          workspace: ({ requestContext }) => {
+            // Each lookup records itself in the request context, so the rebuild's memo never reuses the
+            // tool build's lookup and the rebuild's own lookup is made.
+            recordLookup(requestContext);
+            // The tool build's own lookup succeeds, so the failure lands on the rebuild's `workspace` phase.
+            if (host !== 'api' && isRebuildWorkspaceLookup()) {
               failedLookups++;
               throw new Error('workspace unreachable');
             }
@@ -1420,26 +1438,25 @@ describe.each([false, true])(
         expect(restore.attributes.reason).toBe('placeholder');
         // Each rebuild runs its failing lookup once, however the span's context is entered.
         expect(failedLookups).toBe(restoreSpans().filter(span => span.metadata.failedPhase === 'workspace').length);
-        // The lookup fails before the tools are built.
         expect(
           (testExporter.getAllSpans() as any[]).some(
             span => span.name === 'agent:prepare-tools' && parentOf(span) === idOf(restore),
           ),
-        ).toBe(false);
+        ).toBe(true);
         expect(restore.endTime).toBeDefined();
         expect(restore.metadata.failedPhase).toBe('workspace');
         expect(restore.metadata.phasesMs).toEqual(expect.objectContaining({ agent: expect.any(Number) }));
-        expect(restore.metadata.phasesMs.tools).toBeUndefined();
         if (swallowed) {
-          // The rebuild recovered, so the span is not an error: it says what failed.
+          // The run went on, so the span is not an error: it says what failed.
           expect(restore.errorInfo).toBeUndefined();
           expect(restore.metadata.swallowed).toBe(true);
           expect(restore.metadata.error).toEqual({ name: 'Error', message: 'workspace unreachable' });
+          expect(text).toBe('Hello.');
         } else {
           expect(restore.errorInfo?.message).toBe('workspace unreachable');
           expect(restore.metadata.swallowed).toBeUndefined();
+          expect(text).not.toBe('Hello.');
         }
-        expect(text).not.toBe('Hello.');
         expect(testExporter.getIncompleteSpans()).toEqual([]);
       },
     );
@@ -1459,10 +1476,14 @@ describe.each([false, true])(
                 instructions: 'answer',
                 model: textModel('Hello.') as any,
                 tools: { get_weather: weatherTool },
-                // Throws on every lookup; the rebuild makes one, before it builds the tools.
-                workspace: () => {
-                  failedLookups++;
-                  throw new Error('workspace unreachable');
+                workspace: ({ requestContext }) => {
+                  // As above: recorded, so the memo does not reuse the tool build's lookup.
+                  recordLookup(requestContext);
+                  if (isRebuildWorkspaceLookup()) {
+                    failedLookups++;
+                    throw new Error('workspace unreachable');
+                  }
+                  return undefined;
                 },
               }),
             }

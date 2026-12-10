@@ -24,7 +24,6 @@ import type { CoreTool, RequireToolApproval, ToolApprovalContext } from '../../.
 import { refreshStepToolsForCaller } from '../../../utils';
 import type { Workspace } from '../../../workspace';
 import type { Agent } from '../../agent';
-import type { AgentExecutionOptionsBase } from '../../agent.types';
 import type { MessageList } from '../../message-list';
 import { liveRequestEntries, restoreRequestContext } from '../../request-context-snapshot';
 import { SaveQueueManager } from '../../save-queue';
@@ -53,20 +52,6 @@ import type {
 } from '../types';
 import { leavesOutputProcessorsToCaller } from './call-output-processors';
 import { createRunMessageList } from './run-message-list';
-
-/**
- * The agent's default options for a cold rebuild, evaluated once and handed to tool assembly, on the
- * kind of context run start used: the run's own, or a fresh one when the call passed none, so what
- * they write reaches the run only if it did at run start.
- */
-async function resolveDefaultOptions(
-  agent: { getDefaultOptions?: (options: { requestContext: RequestContext }) => unknown },
-  requestContext: RequestContext,
-  state: { defaultOptionsOwnContext?: true } | undefined,
-): Promise<AgentExecutionOptionsBase<any>> {
-  const context = state?.defaultOptionsOwnContext ? new RequestContext() : requestContext;
-  return ((await agent.getDefaultOptions?.({ requestContext: context })) ?? {}) as AgentExecutionOptionsBase<any>;
-}
 
 async function restoreWorkerToolsets(
   mastra: Mastra,
@@ -106,10 +91,9 @@ interface RestoreSpan {
    * Times one await of the rebuild (repeats of a name add up) and runs it with the span ambient, so
    * spans made from the current context, such as calls a workspace resolver makes, nest under it.
    *
-   * The `workspace` and `memory` phases time the rebuild's direct lookups, which run before `tools`
-   * and are handed to tool assembly, so on a cold rebuild they are the only resolution of each. The
-   * processor phases reuse them through the preparation memo while the request context is
-   * unchanged, and resolve again (inside their own phase) when it changed.
+   * Most workspace and memory resolution happens inside `tools` (broken down by the nested
+   * `agent:prepare-tools` span's `slowSourcesMs`) and inside the processor phases, so the `workspace`
+   * and `memory` phases time only the rebuild's own direct lookups.
    */
   phase<T>(name: string, work: () => Promise<T>): Promise<T>;
   /** The rebuild failed with `error`. Phases that run after this are not blamed for it. */
@@ -190,8 +174,7 @@ async function openRestoreSpan(
         if (!failure) {
           span.end({ metadata: { phasesMs, ...metadata } });
         } else if (failure.swallowed) {
-          // The rebuild did not fail the step: the step goes on with fallbacks (the run's saved model config,
-          // no rebuilt tools or processors) and may still fail on them. The span says what failed.
+          // The rebuild recovered, so the span is not an error: it says what failed and that the step went on.
           const { name, message } = failure.error instanceof Error ? failure.error : new Error(String(failure.error));
           span.end({
             metadata: {
@@ -824,35 +807,13 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       );
       toolsRequestContext = resolveRequestContext;
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
-      // As in preparation: the processor pipeline rebuilt below reuses these resolutions while the
-      // restored context is unchanged. Closed in `finally`, before the span ends.
+      // As in preparation: a lookup repeated on the restored context while it is unchanged reuses the
+      // first one's result instead of calling the resolver again. Closed in `finally`.
       closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
-      // The controller's toolsets are built before the run's preparation, so a controller tools callback
-      // writes the context before anything resolves; restore them first here too.
       const toolsets = await restore.phase('toolsets', () =>
         restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
       );
-      // The agent's default options are evaluated before anything resolves at run start too, so what a
-      // `defaultOptions` function writes to the run's context reaches the lookups below.
-      const resolvedDefaultOptions = await restore.phase('defaultOptions', () =>
-        resolveDefaultOptions(agent, resolveRequestContext, input.state),
-      );
-      // Resolved before the agent's tools, as preparation resolves them, so the step runs on the model or
-      // model list, memory and workspace the run started with. The tools close over the same instances
-      // unless the agent's `tools` function writes the context first; then they resolve their own, as they
-      // did at run start.
-      const resolvedModel: MastraLanguageModel | undefined = await restore.phase('model', () =>
-        (agent as any).getModel?.({ requestContext: resolveRequestContext }),
-      );
-      const rawModelList = await restore.phase('modelList', () => (agent as any).getModelList?.(resolveRequestContext));
-      const rebuiltMemory: MastraMemory | undefined = await restore.phase('memory', () =>
-        (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
-      );
-      const rebuiltWorkspace: Workspace | undefined = await restore.phase('workspace', () =>
-        (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
-      );
-
       tools = await restore.phase('tools', () =>
         agent.getToolsForExecution({
           runId,
@@ -865,9 +826,6 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
           clientTools: input.options?.clientTools as ToolsInput | undefined,
           backgroundTaskEnabled: Boolean(backgroundTasks!.backgroundTaskManager),
           backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
-          resolvedDefaultOptions,
-          ...(resolvedModel ? { model: resolvedModel } : {}),
-          resolvedRuntime: { memory: rebuiltMemory, workspace: rebuiltWorkspace },
           prepareSpanParent: restore.span,
         }),
       );
@@ -876,8 +834,11 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         assertToolsetToolsAvailable(tools, input.options?.toolsetToolNames, agentId, runId),
       );
 
-      // Set only once the tools are built: a rebuild that fails before that leaves the step no model list.
-      model = resolvedModel ?? resolveModel(input.modelConfig, mastra);
+      model =
+        (await restore.phase('model', () => (agent as any).getModel?.({ requestContext: resolveRequestContext }))) ??
+        resolveModel(input.modelConfig, mastra);
+
+      const rawModelList = await restore.phase('modelList', () => (agent as any).getModelList?.(resolveRequestContext));
       if (rawModelList && Array.isArray(rawModelList)) {
         modelList = rawModelList.map((entry: any) => ({
           id: entry.id,
@@ -888,8 +849,12 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         }));
       }
 
-      memory = rebuiltMemory;
-      workspace = rebuiltWorkspace;
+      memory = await restore.phase('memory', () =>
+        (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
+      );
+      workspace = await restore.phase('workspace', () =>
+        (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
+      );
 
       // Rebuild the per-request processor pipeline. `listInputProcessors` /
       // `listOutputProcessors` already inject the SkillsProcessor and
@@ -922,8 +887,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
       // A run whose call replaced the output processors runs none here, so losing the agent's own costs
       // nothing. An entry an earlier step in this process filled with the processors and their states
-      // (the tool-call step's rebuild) still hands them to this step, so its output is still processed;
-      // the step still goes without the agent's tools.
+      // (the tool-call step's rebuild) still hands them to this step, so nothing is lost either.
       const processorsKept = !!globalEntry?.outputProcessors && !!globalEntry.processorStates;
       if (
         rebuiltAgent &&
@@ -937,8 +901,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       model = resolveModel(input.modelConfig, mastra);
       restore.swallow();
     } finally {
-      // The scope closes before the span ends: `end` is guarded and cannot throw, and an exporter it
-      // calls synchronously then never sees the context with the rebuild's memo still open.
+      // Before the span ends: `end` is guarded and cannot throw, and an exporter it calls
+      // synchronously then never sees the context with the memo still open.
       closeScope?.();
       restore.end();
     }
@@ -1201,43 +1165,13 @@ async function buildRunTools(
       state.scopeGrant,
     );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
-    // As in preparation: the processor pipeline rebuilt below reuses these resolutions while the
-    // restored context is unchanged. Closed in `finally`: the registry write that parks the context
+    // As in resolveRuntimeDependencies. Closed in `finally`: the registry write that parks the context
     // runs synchronously before it, so nothing reads the context while the scope is open.
     closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
-    // The controller's toolsets are built before the run's preparation, so a controller tools callback
-    // writes the context before anything resolves; restore them first here too.
     const toolsets = await restore.phase('toolsets', () =>
       restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
     );
-    // As in resolveRuntimeDependencies: default options before any lookup.
-    const resolvedDefaultOptions = await restore.phase('defaultOptions', () =>
-      resolveDefaultOptions(agent, resolveRequestContext, state),
-    );
-    // Resolved before the agent's tools, as preparation resolves them, so tools built for a model (web
-    // search) are built for the run's model. Only handed to tool assembly: the entry gets no model, so
-    // the model step still completes it. A tool step never needed the model, so a failed lookup is not
-    // its failure: assembly then resolves the model itself, as it did before, where a source asks.
-    const model: MastraLanguageModel | undefined = await restore.phase('model', async () => {
-      try {
-        return await (agent as any).getModel?.({ requestContext: resolveRequestContext });
-      } catch (error) {
-        logger?.debug?.(
-          `[DurableAgent:${agentId}] Tool rebuild could not resolve the model for run ${runId}: ${error}`,
-        );
-        return undefined;
-      }
-    });
-    // The tools close over the same instances unless the agent's `tools` function writes the context
-    // first; then they resolve their own.
-    const memory: MastraMemory | undefined = await restore.phase('memory', () =>
-      (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
-    );
-    const workspace: Workspace | undefined = await restore.phase('workspace', () =>
-      (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
-    );
-
     const tools = await restore.phase('tools', () =>
       agent.getToolsForExecution({
         runId,
@@ -1250,9 +1184,6 @@ async function buildRunTools(
         clientTools: execOptions?.clientTools as ToolsInput | undefined,
         backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
         backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
-        resolvedDefaultOptions,
-        ...(model ? { model } : {}),
-        resolvedRuntime: { memory, workspace },
         prepareSpanParent: restore.span,
       }),
     );
@@ -1266,6 +1197,12 @@ async function buildRunTools(
       );
     }
 
+    const memory: MastraMemory | undefined = await restore.phase('memory', () =>
+      (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
+    );
+    const workspace: Workspace | undefined = await restore.phase('workspace', () =>
+      (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
+    );
     const saveQueueManager = makeSaveQueueManager(memory, runId, mastra);
     let existing = getRunRegistryEntry(runId, mastra as Mastra | undefined);
     const rebuiltProcessors: Partial<Awaited<ReturnType<typeof rebuildProcessorPipeline>>> =

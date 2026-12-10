@@ -52,8 +52,9 @@ export interface CredentialTenantResolverOptions {
    * synchronous (a returned Promise counts as no declaration, and a rejected one is not caught) and
    * must not write the request context. If it throws, the resolver is called.
    *
-   * Inputs outside the context (a database row) are not seen, so a change to them takes effect after
-   * at most 15 seconds. Without this option the resolver is called on every preparation.
+   * Inputs outside the context (a database row) are not seen, so a change to them is seen by the next
+   * preparation of that context that starts 15 seconds or more after its last lookup. Without this
+   * option the resolver is called on every preparation.
    */
   policyInputs?: (requestContext: RequestContext) => readonly unknown[];
 }

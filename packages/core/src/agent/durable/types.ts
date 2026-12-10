@@ -173,11 +173,6 @@ export interface SerializableDurableState {
    * inherited memory can resolve to another store when the run resumes.
    */
   fixedMemory?: boolean;
-  /**
-   * Set when the run's default options were evaluated on a context of their own (the call passed
-   * none), so what they wrote never reached the run. A cold rebuild evaluates them the same way.
-   */
-  defaultOptionsOwnContext?: true;
 }
 
 /**
