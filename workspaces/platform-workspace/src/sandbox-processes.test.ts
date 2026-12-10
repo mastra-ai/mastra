@@ -248,6 +248,29 @@ describe('PlatformSandbox.processes', () => {
     expect(leases).toEqual(['envd-token-1']);
   });
 
+  it('reports a running process as stopped once the sandbox restarts', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(created())
+      .mockResolvedValueOnce(e2bLease())
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const { sandbox } = makeSandbox(fetchMock);
+
+    const handle = await sandbox.processes!.spawn('sleep 30');
+    expect(handle.exitCode).toBeUndefined();
+    const waiting = handle.wait();
+
+    // The reboot drops the process without its stream ever reporting an exit.
+    await sandbox.restart();
+
+    await expect(waiting).resolves.toMatchObject({ success: false, exitCode: 1 });
+
+    const read = await sandbox.processes!.get(handle.pid);
+    expect(read?.exitCode).toBe(1);
+    expect(read?.stderr).toContain('The sandbox restarted, which stopped this process.');
+    await expect(read!.whenExited()).resolves.toBeUndefined();
+  });
+
   it('attaches to a process it did not start', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease());
     const { sandbox } = makeSandbox(fetchMock);

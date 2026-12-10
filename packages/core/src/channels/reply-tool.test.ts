@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { takeEndRunAfterStep } from '../loop/shared/tool-ended-run';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
 import { RunFenceConflictError } from '../storage/run-fencing';
@@ -26,7 +27,7 @@ const stashed = rebuildFrom(async () => undefined);
 
 type ReplyTool = {
   inputSchema: { safeParse: (input: unknown) => { success: boolean } };
-  execute: (input: { text: string }, ctx: Record<string, unknown>) => Promise<unknown>;
+  execute: (input: { text: string; final?: boolean }, ctx: Record<string, unknown>) => Promise<unknown>;
 };
 
 function channelRun({
@@ -433,6 +434,157 @@ describe('reply_in_thread run again for the same call', () => {
     expect(post).toHaveBeenCalledTimes(2);
     expect(remove).toHaveBeenCalledTimes(1);
   });
+
+  describe('the session link of a new thread', () => {
+    const withLink = (text: string) => ({ markdown: `${text}\n\n[Open session ↗](${SESSION_URL})` });
+
+    /** A new channel thread's run as one process sees it, with its own request context. */
+    function newThreadRun(post: ReturnType<typeof vi.fn> = vi.fn(async () => ({}))) {
+      const run = channelRun({ streaming: false, post: post as never });
+      markNewChannelThread(run.requestContext);
+      return run;
+    }
+
+    // The evented engine builds the tools again from a request context rebuilt on each
+    // process (and on each cold tool step), so every build had its own "linked" flag and
+    // one run put the link under nine replies.
+    it('goes on one reply when tools built on different processes reply in the same thread', async () => {
+      const { call, memory } = await sharedThread();
+      const post = vi.fn(async () => ({}));
+      const here = newThreadRun(post);
+      const elsewhere = newThreadRun(post);
+
+      await (await replyTool(here.requestContext)).execute({ text: 'On it.' }, call('call-1'));
+      await (await replyTool(elsewhere.requestContext)).execute({ text: 'Done.' }, call('call-2'));
+
+      expect(post.mock.calls).toEqual([[withLink('On it.')], [{ markdown: 'Done.' }]]);
+      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelThreadLinked).toBe(
+        'run-1:call-1',
+      );
+    });
+
+    it('goes on the next reply, on any process, when the reply that took it fails to post', async () => {
+      const { call, memory } = await sharedThread();
+      const failing = newThreadRun(vi.fn().mockRejectedValueOnce(new Error('rate_limited')));
+      const elsewhere = newThreadRun();
+
+      await expect(
+        (await replyTool(failing.requestContext)).execute({ text: 'All green.', final: true }, call('call-1')),
+      ).rejects.toThrow('rate_limited');
+      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelThreadLinked).toBeFalsy();
+      await (await replyTool(elsewhere.requestContext)).execute({ text: 'All green.' }, call('call-2'));
+
+      expect(elsewhere.post.mock.calls).toEqual([[withLink('All green.')]]);
+    });
+
+    it('still goes on a later reply of a process that saw another reply holding it, once that reply fails', async () => {
+      const { call } = await sharedThread();
+      let fail!: () => void;
+      const slow = newThreadRun(
+        vi.fn().mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(new Error('timeout'))))),
+      );
+      const elsewhere = newThreadRun();
+      const elsewhereTool = await replyTool(elsewhere.requestContext);
+
+      const first = (await replyTool(slow.requestContext)).execute({ text: 'On it.' }, call('call-1'));
+      await vi.waitFor(() => expect(slow.post).toHaveBeenCalled());
+      await elsewhereTool.execute({ text: 'Also checking CI.' }, call('call-2'));
+      fail();
+      await expect(first).rejects.toThrow('timeout');
+      await elsewhereTool.execute({ text: 'Done.' }, call('call-3'));
+
+      expect(elsewhere.post.mock.calls).toEqual([[{ markdown: 'Also checking CI.' }], [withLink('Done.')]]);
+    });
+
+    it('is not posted again by a retry of the reply that carried it, nor by later replies on that process', async () => {
+      const { call } = await sharedThread();
+      const first = newThreadRun();
+      const retry = newThreadRun();
+      const retryTool = await replyTool(retry.requestContext);
+
+      await (await replyTool(first.requestContext)).execute({ text: 'On it.' }, call('call-1'));
+      await retryTool.execute({ text: 'On it.' }, call('call-1'));
+      await retryTool.execute({ text: 'Done.' }, call('call-2'));
+
+      expect(first.post.mock.calls).toEqual([[withLink('On it.')]]);
+      expect(retry.post.mock.calls).toEqual([[{ markdown: 'Done.' }]]);
+    });
+
+    it('is not posted again after the run ends and a later run replies in the same thread', async () => {
+      const { call, memory } = await sharedThread();
+      const first = newThreadRun();
+      first.requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      await (await replyTool(first.requestContext)).execute({ text: 'On it.' }, call('call-1'));
+      const processor = new ChannelReplyStreamProcessor(
+        stashed,
+        () => false,
+        async () => memory,
+      );
+
+      await finishRun(processor, first.requestContext, [
+        [called('call-1', REPLY_TOOL_NAME, { text: 'On it.' }), returned('call-1', REPLY_TOOL_NAME, { posted: true })],
+      ]);
+      expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
+        mastra__channelReplies: [],
+        mastra__channelThreadLinked: 'run-1:call-1',
+      });
+      // Two mentions before the bot subscribes both start a run marked as a new thread.
+      const later = newThreadRun();
+      await (await replyTool(later.requestContext)).execute({ text: 'Again.' }, call('call-1', 'run-2'));
+
+      expect(first.post.mock.calls).toEqual([[withLink('On it.')]]);
+      expect(later.post.mock.calls).toEqual([[{ markdown: 'Again.' }]]);
+    });
+
+    // The link is built before the call is recorded, so a retry reaches the link callback before it
+    // learns the call already posted. A callback that throws there failed a reply that was out,
+    // and a final one no longer ended the run.
+    it('skips a retry of a posted final reply even when the link cannot be built', async () => {
+      const { call } = await sharedThread();
+      const first = newThreadRun();
+      await (await replyTool(first.requestContext)).execute({ text: 'Done.', final: true }, call('call-1'));
+      const retry = newThreadRun();
+      const broken = createChannelReplyTool(retry.requestContext, {
+        link: {
+          link: () => {
+            throw new Error('link failed');
+          },
+        },
+        resolveRender: stashed,
+      })[REPLY_TOOL_NAME] as unknown as ReplyTool;
+
+      await expect(
+        broken.execute({ text: 'Done.', final: true }, { ...call('call-1'), requestContext: retry.requestContext }),
+      ).resolves.toEqual({ posted: true });
+
+      expect(retry.post).not.toHaveBeenCalled();
+      expect(takeEndRunAfterStep(retry.requestContext)).toBe(true);
+    });
+
+    it('goes on a reply that started while the reply holding it was still posting, once that one fails', async () => {
+      const { call, memory } = await sharedThread();
+      let fail!: () => void;
+      const post = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise((_, reject) => (fail = () => reject(new Error('rate_limited')))))
+        .mockResolvedValue({});
+      const { requestContext } = newThreadRun(post);
+      const tool = await replyTool(requestContext);
+
+      const first = tool.execute({ text: 'On it.' }, call('call-1'));
+      await vi.waitFor(() => expect(post).toHaveBeenCalled());
+      // The first reply fails after the second started and before the second's call is recorded.
+      const update = memory.updateThreadMetadata.bind(memory);
+      vi.spyOn(memory, 'updateThreadMetadata').mockImplementationOnce(async args => {
+        fail();
+        await expect(first).rejects.toThrow('rate_limited');
+        return update(args);
+      });
+      await tool.execute({ text: 'Done.' }, call('call-2'));
+
+      expect(post).toHaveBeenLastCalledWith(withLink('Done.'));
+    });
+  });
 });
 
 describe('partialStringField', () => {
@@ -731,7 +883,7 @@ describe('a run that answers without reply_in_thread', () => {
     expect(post).toHaveBeenCalledWith({ markdown: 'Yes — Pablo acked all three tasks.' });
   });
 
-  it('posts nothing when the run already replied', async () => {
+  it('posts no repeat of an answer the run already replied with', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
 
     await finishRun(processor, requestContext, [
@@ -739,21 +891,27 @@ describe('a run that answers without reply_in_thread', () => {
         called('c1', REPLY_TOOL_NAME, { text: 'Pablo acked all three tasks.' }),
         returned('c1', REPLY_TOOL_NAME, { posted: true }),
       ],
-      [said('Relayed.')],
+      [said(' Pablo acked all three tasks. ')],
     ]);
 
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('posts nothing after a short reply, even an ending longer than it', async () => {
+  // A final reply ends the run in its step; a run that gets here only posted notes.
+  it('posts the text written after a reply that was not final', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
 
     await finishRun(processor, requestContext, [
-      [called('c1', REPLY_TOOL_NAME, { text: 'Yes, it is live.' }), returned('c1', REPLY_TOOL_NAME, { posted: true })],
-      [said('Let me know if you need anything else!')],
+      [
+        called('c1', REPLY_TOOL_NAME, { text: 'Posting a short explanation of how a jet engine works.' }),
+        returned('c1', REPLY_TOOL_NAME, { posted: true }),
+      ],
+      [said('A jet engine pulls air in, squeezes it, burns fuel in it and pushes the hot gas out.')],
     ]);
 
-    expect(post).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledWith({
+      markdown: 'A jet engine pulls air in, squeezes it, burns fuel in it and pushes the hot gas out.',
+    });
   });
 
   it('posts nothing for an empty or placeholder answer', async () => {

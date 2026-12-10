@@ -9,43 +9,111 @@ packages:
 
 The MistralVoice class provides text-to-speech and speech-to-text capabilities using Mistral's Voxtral audio models. It supports buffered and streaming TTS, batch transcription with diarization, and voice cloning via reference audio.
 
-## Usage example
+## Installation
 
-```typescript
-import { MistralVoice } from '@mastra/voice-mistral'
-
-const voice = new MistralVoice()
-
-// Text-to-speech
-const audioStream = await voice.speak('Hello, how can I help you?', {
-  responseFormat: 'mp3',
-})
-
-// Speech-to-text
-const text = await voice.listen(audioStream, {
-  language: 'en',
-})
-
-// List available voices
-const speakers = await voice.getSpeakers()
+```bash npm2yarn
+npm install @mastra/voice-mistral@latest
 ```
 
-```typescript
+## Usage
+
+### Configure the API key
+
+`MistralVoice` reads `MISTRAL_API_KEY` when `speechModel.apiKey` or `listeningModel.apiKey` isn't set. The constructor throws when no key is available.
+
+```bash title=".env"
+MISTRAL_API_KEY=your-mistral-api-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { MistralVoice } from '@mastra/voice-mistral'
 
-// Initialize with specific configuration
-const voice = new MistralVoice({
-  speechModel: {
-    name: 'voxtral-mini-tts-2603',
-    apiKey: 'your-mistral-api-key',
-  },
-  listeningModel: {
-    name: 'voxtral-mini-latest',
-    apiKey: 'your-mistral-api-key',
-  },
-  speaker: 'en_paul_neutral',
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new MistralVoice(),
 })
 ```
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.mp3'))
+```
+
+### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent:
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.mp3'), { language: 'en' })
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+## Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `MISTRAL_API_KEY`.
 
 ## Constructor parameters
 

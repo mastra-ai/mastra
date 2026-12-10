@@ -150,8 +150,8 @@ If an `msk_` request uses your own provider key, or memory is disabled for the p
 
 The Observer and Reflector are model calls that run beside your agent. By default both use `model: 'auto'`, which resolves each time a role runs:
 
-1. `google/gemini-2.5-flash` when Google is usable: `GOOGLE_GENERATIVE_AI_API_KEY` is set, or your `canUseProvider` function returns `true` for `'google'`.
-1. Otherwise, a low-cost model from the main model's provider, for example `anthropic/claude-haiku-4-5` for an Anthropic agent.
+1. `google/gemini-3.5-flash-lite` when Google is usable: `GOOGLE_GENERATIVE_AI_API_KEY` is set, or your `canUseProvider` function returns `true` for `'google'`.
+1. Otherwise, a low-cost model from the main model's provider, for example `anthropic/claude-haiku-5-5` for an Anthropic agent.
 1. Otherwise, the main model itself.
 
 `auto` reads the main model's `provider/model` ID. When that isn't known, such as a model created with a custom URL, API key or gateway, `auto` uses the main model itself, because a sibling model isn't known to share that route.

@@ -58,6 +58,33 @@ When interacting with pages:
 
 To pass the values directly instead of reading them from the environment, use `accessToken`, `projectId`, and `environmentId`.
 
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { webAgent } from './agents/web-agent'
+
+export const mastra = new Mastra({
+  agents: { webAgent },
+})
+```
+
+## Verify the setup
+
+Start the dev server:
+
+```bash
+mastra dev
+```
+
+Open **Web Agent** in [Studio](/docs/studio/overview) and send:
+
+```text
+Go to https://example.com and tell me the main heading on the page.
+```
+
+The agent calls `browser_goto` and `browser_snapshot` in a hosted browser, then replies that the heading is "Example Domain". The session is listed on your project's **Browsers** page.
+
 ## Browser scope
 
 `PlatformBrowser` follows the same `scope` option as `AgentBrowser`:

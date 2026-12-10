@@ -10,25 +10,25 @@ import StepItem from '@site/src/components/StepItem';
 
 # LiveKit
 
-## Quickstart
-
 Realtime voice turns a Mastra agent into a live call a user can talk over, in the browser or over the phone. Mastra builds it on [LiveKit](https://livekit.io), an open source WebRTC platform for realtime audio and video.
 
 The [`@mastra/livekit`](#api-reference) package connects Mastra agents to the [LiveKit Agents framework](https://docs.livekit.io/agents/): LiveKit owns the audio loop like voice activity detection, streaming speech-to-text, semantic turn detection, barge-in, and text-to-speech. Your Mastra agent generates every reply with its own model, tools, and memory.
 
 Use realtime voice when you need low-latency, interruptible voice conversations. For provider-based speech-to-speech without LiveKit, see [Speech to Speech](/reference/voice/speech-to-speech).
 
-These steps take you from an empty project to a voice agent you can talk to. A voice session has two moving parts you set up here: an API route on your Mastra server that hands out access tokens, and a separate worker process that runs the audio pipeline and calls your agent each turn.
+## Installation
+
+Install the integration package along with the LiveKit Agents framework and its plugins for voice activity detection and turn detection:
+
+```bash npm2yarn
+npm install @mastra/livekit @livekit/agents @livekit/agents-plugin-silero @livekit/agents-plugin-livekit
+```
+
+## Usage
+
+A voice session has two moving parts: an API route on your Mastra server that hands out access tokens, and a separate worker process that runs the audio pipeline and calls your agent each turn.
 
 <Steps>
-  <StepItem>
-    Install the integration package along with the LiveKit plugins for voice activity detection and turn detection:
-
-    ```bash npm2yarn
-    npm install @mastra/livekit @livekit/agents @livekit/agents-plugin-silero @livekit/agents-plugin-livekit
-    ```
-  </StepItem>
-
   <StepItem>
     Set your LiveKit credentials inside an `.env` file. Create a free project on [LiveKit Cloud](https://cloud.livekit.io), or run a local server with [`livekit-server --dev`](https://docs.livekit.io/home/self-hosting/local/):
 
@@ -120,6 +120,20 @@ These steps take you from an empty project to a voice agent you can talk to. A v
     This response matches the contract used by LiveKit's frontend starters, so apps built from [agent-starter-react](https://github.com/livekit-examples/agent-starter-react) or the [LiveKit React components](https://docs.livekit.io/reference/components/react/) work without changes.
   </StepItem>
 </Steps>
+
+### Verify the setup
+
+With the worker and `mastra dev` running, request connection details from the route:
+
+```bash
+curl -X POST http://localhost:4111/voice/livekit/connection-details \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+The response contains `serverUrl`, `roomName`, `participantName`, and `participantToken`. An error saying LiveKit isn't configured means `LIVEKIT_URL`, `LIVEKIT_API_KEY`, or `LIVEKIT_API_SECRET` is missing. If your Mastra server uses [authentication](/docs/auth/overview), send your usual credentials with the request, because the route requires auth by default.
+
+Then start a call from the [LiveKit Agents Playground](https://agents-playground.livekit.io). The worker terminal logs the session, the agent speaks the greeting, and it answers when you talk.
 
 ### Turn detection and interruptions
 
@@ -749,13 +763,6 @@ A LiveKit voice session involves three pieces:
 
 Conversation history lives in Mastra Memory, so voice sessions and text chat can share one thread.
 
-### Related
-
-- [`@mastra/livekit` reference](#api-reference)
-- [Speech to Speech](/reference/voice/speech-to-speech)
-- [Agent Memory](/docs/memory/overview)
-- [LiveKit Agents docs](https://docs.livekit.io/agents/)
-
 ## Upgrade to 0.5.0
 
 The 0.5.0 prerelease requires LiveKit Agents 1.7.1 or newer within 1.x. The speech helpers use `FlushSentinel` and `SpeechHandle.exception()`, which are absent in Agents 1.4.0. Test the supplied prerelease version or package archive before deploying it. Note that updating a dependency range doesn't update an existing lockfile, so check the installed versions after installation.
@@ -837,7 +844,7 @@ Before promoting the prerelease, test both a browser call and a phone call throu
 
 The `@mastra/livekit` package connects Mastra agents to the LiveKit Agents framework. LiveKit runs the audio pipeline (voice activity detection, speech-to-text, turn detection, text-to-speech, barge-in) and the package bridges reply generation to a Mastra agent's `stream()` call.
 
-See [Realtime voice](#quickstart) for setup and concepts.
+See [Realtime voice](#usage) for setup and concepts.
 
 The package has three entry points:
 
@@ -867,7 +874,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 }
 ```
 
-#### Options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1083,7 +1090,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
 Starts the LiveKit worker CLI (`dev`, `start`, and `connect` subcommands) for a worker entry file. Call it from the file that default-exports the worker definition, guarded so it only runs when executed directly (the worker spawns a child process per session that re-imports the same file). Using this helper instead of `cli.runApp` from `@livekit/agents` guarantees the worker runtime and the bridge share one copy of the LiveKit SDK.
 
-#### Options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1129,7 +1136,7 @@ const generateResponse = createStep({
 
 Returns: `Promise<string>`, the accumulated reply text.
 
-#### Parameters
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1186,7 +1193,7 @@ result.expect.noMoreEvents()
 
 The agent carries its own placeholder `llm.LLM` so LiveKit runs the reply pipeline; generation always goes through `llmNode`, so a `FakeLLM` in the session's `llm` slot is ignored and calling the placeholder's `chat()` throws. To stub the model in tests, give the Mastra agent a mock model or pass a custom `generate` function.
 
-#### Options
+#### Constructor parameters
 
 Provide exactly one reply source: `agent` or `generate`.
 
@@ -1293,7 +1300,7 @@ const session = new voice.AgentSession({
 
 The plugin reports `provider` as `mastra` and `model` as the agent id, so LiveKit metrics and fallback adapters identify it like any other LLM.
 
-#### Constructor options
+#### Constructor parameters
 
 Provide exactly one reply source: `remote`, `agent`, or `generate`.
 
@@ -1447,7 +1454,7 @@ Cancelling a turn (barge-in) tears down the HTTP request, which aborts generatio
 
 Returns: `VoiceReplyGenerator`.
 
-#### Options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1538,7 +1545,7 @@ await speakGreeting(session, {
 })
 ```
 
-#### Parameters
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1590,7 +1597,7 @@ const llm = new MastraLLM({
 
 The exported constants `DEFAULT_END_CALL_TOOL` (`'endCall'`), `DEFAULT_END_CALL_REASON`, and `DEFAULT_END_CALL_MAX_WAIT_MS` (30000) hold the defaults.
 
-#### Parameters
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1638,7 +1645,7 @@ const supportAgent = new Agent({
 
 With `createLiveKitWorker()`, set `configuration: { endCall: {} }` and the worker watches for the tool and hangs up. On a session you own, rebuild the hang-up with [`runEndCall()`](#runendcall).
 
-#### Options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1683,7 +1690,7 @@ export const mastra = new Mastra({
 
 The route accepts a JSON body with optional `agentId`, `threadId`, and `resourceId` fields and responds with `{ serverUrl, roomName, participantName, participantToken }`. The `threadId` defaults to the generated room name.
 
-#### Options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1780,7 +1787,7 @@ await dispatchVoiceSession({
 })
 ```
 
-#### Options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -1869,7 +1876,8 @@ The metadata passed from the Mastra server to the worker through LiveKit job dis
 
 The metadata travels as a JSON string. `liveKitConnectionRoute()` and `dispatchVoiceSession()` serialize it for you; use `serializeSessionMetadata(metadata)` when dispatching through your own code, or write the JSON directly in LiveKit-side configuration such as a SIP dispatch rule. Entries in `requestContext` reach the agent's runtime-defined instructions, tools, and input processors on every turn of the call.
 
-### Related
+## Related
 
-- [Realtime voice](#quickstart)
+- [Speech to Speech](/reference/voice/speech-to-speech)
+- [Agent Memory](/docs/memory/overview)
 - [LiveKit Agents docs](https://docs.livekit.io/agents/)

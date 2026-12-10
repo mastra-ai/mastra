@@ -19,6 +19,12 @@ Install the package alongside Zod:
 npm install @mastra/perplexity zod
 ```
 
+Add your API key to `.env`:
+
+```bash title=".env"
+PERPLEXITY_API_KEY=your-api-key
+```
+
 ## Usage example
 
 The following example creates the search tool with the default configuration. By default, the tool reads `PERPLEXITY_API_KEY` (with `PPLX_API_KEY` as a fallback) from the environment. Pass `{ apiKey }` explicitly to override.
@@ -36,6 +42,53 @@ import { createPerplexitySearchTool } from '@mastra/perplexity'
 
 const searchTool = createPerplexitySearchTool({ apiKey: 'pplx-...' })
 ```
+
+## Agent example
+
+The following example registers the search tool on an agent so it can fetch fresh web results before answering.
+
+```typescript title="src/mastra/agents/research-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { createPerplexitySearchTool } from '@mastra/perplexity'
+
+export const researchAgent = new Agent({
+  id: 'research-agent',
+  name: 'Research Agent',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  instructions:
+    'You are a research assistant. Use the perplexity-search tool to find up-to-date information from the web before answering.',
+  tools: {
+    search: createPerplexitySearchTool(),
+  },
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { researchAgent } from './agents/research-agent'
+
+export const mastra = new Mastra({
+  agents: { researchAgent },
+})
+```
+
+## Test in Studio
+
+Run the dev server and open [Studio](/docs/studio/overview):
+
+```bash
+mastra dev
+```
+
+Open **Research Agent** and send:
+
+```text
+What changed in the latest Mastra release?
+```
+
+Studio shows a `search` tool call, and the agent answers with the results it returned.
 
 ## Configuration
 
@@ -165,26 +218,6 @@ const searchTool = createPerplexitySearchTool()
   },
 ]}
 />
-
-## Agent example
-
-The following example registers the search tool on an agent so it can fetch fresh web results before answering.
-
-```typescript title="src/mastra/agents/index.ts"
-import { Agent } from '@mastra/core/agent'
-import { createPerplexitySearchTool } from '@mastra/perplexity'
-
-const agent = new Agent({
-  id: 'research-agent',
-  name: 'Research Agent',
-  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
-  instructions:
-    'You are a research assistant. Use the perplexity-search tool to find up-to-date information from the web before answering.',
-  tools: {
-    search: createPerplexitySearchTool(),
-  },
-})
-```
 
 ## Environment variables
 

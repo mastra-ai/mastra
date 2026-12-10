@@ -98,6 +98,49 @@ export const Transcript: Story = {
   ),
 };
 
+function fontSize(element: Element) {
+  return getComputedStyle(element).fontSize;
+}
+
+function iconWidth(group: HTMLElement) {
+  const icon = group.querySelector('svg');
+  if (!icon) throw new Error('Expected the line to draw an icon');
+  return icon.getBoundingClientRect().width;
+}
+
+export const InlineNotification: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'Inline, as a transcript draws them, a notification reads at the size of the signal and thought lines around it.',
+      },
+    },
+  },
+  render: () => (
+    <div className="flex flex-col items-start">
+      <SignalActivity kind="reactive" label="factory-phase" message="snapshot" appearance="inline" />
+      <NotificationActivity
+        appearance="inline"
+        label="github"
+        message="A reviewer submitted a review on the pull request."
+        link={{ href: 'https://github.com/mastra-ai/mastra/pull/24263', label: 'Open on GitHub' }}
+      />
+      <SignalActivity kind="reactive" label="factory-work-item" message="snapshot" appearance="inline" />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const notification = canvas.getByRole('group', { name: 'Notification: github' });
+    const signal = canvas.getByRole('group', { name: 'Signal: Factory phase' });
+
+    await expect(fontSize(within(notification).getByText('github'))).toBe(
+      fontSize(within(signal).getByText('Factory phase')),
+    );
+    await expect(iconWidth(notification)).toBe(iconWidth(signal));
+  },
+};
+
 const deploymentMessage = 'The production deployment failed. Please check the logs.';
 const buildFailureMessage = `Build failed:\n  packages/core: type error\n  Logs: https://example.com/${'a'.repeat(180)}`;
 

@@ -14,7 +14,12 @@ import type {
   FactoryDispatchFailureCode,
 } from '@internal/factory-contract';
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
-import type { AgentController, AgentControllerEventListener, Session } from '@mastra/core/agent-controller';
+import type {
+  AgentController,
+  AgentControllerEventListener,
+  AgentControllerRequestStateUpdater,
+  Session,
+} from '@mastra/core/agent-controller';
 import { classifyProviderError } from '@mastra/core/error';
 
 import { RequestContext } from '@mastra/core/request-context';
@@ -39,7 +44,6 @@ import {
   REVIEW_CONTEXT,
   reviewedChangeRequest,
   selfReviewPhase,
-  reviewsPullRequest,
   trustedPullRequestSource,
   UNTRUSTED_PULL_REQUESTS_KEY,
   workItemPhaseSemantics,
@@ -571,6 +575,10 @@ function factoryRequestContext(input: {
   requestContext.set('controller', {
     state: session.state.get(),
     getState: () => session.state.get(),
+    // The workspace factory pins the session root through this context.
+    setState: (updates: Partial<MastraCodeState>) => session.state.set(updates),
+    updateState: <TResult>(updater: AgentControllerRequestStateUpdater<MastraCodeState, TResult>) =>
+      session.state.update(updater),
     sessionId: binding.sessionId,
     threadId: binding.threadId,
     resourceId: binding.resourceId,
@@ -804,27 +812,6 @@ function requestsConsent(
   if (decision.type !== 'transition' || !externalActor(record.actor)) return false;
   // Fail closed: a phase the installed board does not declare is treated as working, so consent is asked.
   return (resolvePhaseSemantics(boards, decision.board, decision.stage)?.kind ?? 'working') === 'working';
-}
-
-// The Factory reviewing code it wrote is part of the same work, not new work to
-// consent to: a push to a Factory-authored PR re-reviews without a person's click.
-function reviewsFactoryAuthoredCode(
-  boards: BoardRegistry,
-  item: Pick<Card, 'metadata' | 'externalSource' | 'workItem'>,
-  decision: FactoryCommitDecision,
-): boolean {
-  if (item.metadata?.factoryAuthored !== true) return false;
-  if (decision.type === 'transition') {
-    const pullRequestReview = pullRequestReviewPhase(boards.get(decision.board));
-    return (
-      decision.stage === pullRequestReview &&
-      reviewsPullRequest({
-        pullRequestLoop: { pullRequestReview },
-        item: { source: workItemSource(item.externalSource), workItem: item.workItem },
-      })
-    );
-  }
-  return decision.type === 'invokeSkill' && decision.role === REVIEW_CONTEXT;
 }
 
 function leaseIdentity(
@@ -1877,7 +1864,6 @@ export class FactoryDecisionDispatcher {
     if (!item) return true;
     // Once someone starts a card, the runs that carry it to review are that same request continuing.
     if (item.autonomyArmedAt != null) return false;
-    if (reviewsFactoryAuthoredCode(boards, item, decision)) return false;
     return !startsInAutoPhase(boards, item, decision);
   }
 

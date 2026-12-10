@@ -370,6 +370,7 @@ export function ChatProvider({
                 isRunning={isRunningStream}
                 toolCallApprovals={toolCallApprovals}
                 networkToolCallApprovals={networkToolCallApprovals}
+                approvalOptions={features.toolApproval}
               >
                 {children}
               </ToolCallProvider>

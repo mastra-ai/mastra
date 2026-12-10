@@ -31,6 +31,7 @@ import {
 } from '../../../../loop/shared/suspended-tool-run-id';
 import type { ResolvedSuspendedToolIdentity } from '../../../../loop/shared/suspended-tool-run-id';
 import { TOOL_ABORT_NOTICE } from '../../../../loop/shared/tool-abort-grace';
+import { takeEndRunAfterStep } from '../../../../loop/shared/tool-ended-run';
 import { applyToolPayloadTransformToChunk } from '../../../../loop/shared/tool-payload-transform';
 import { isMastraTimeoutError } from '../../../../loop/timeout';
 import {
@@ -141,6 +142,7 @@ import {
   rebuildToolsForSegment,
   resolveTool,
   restoreRequestContext,
+  restoreWorkerApprovalPolicy,
   toolRequiresApproval,
 } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
@@ -281,6 +283,9 @@ const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   deadlineTimeout: z.object({ timeoutType: z.literal('total'), timeoutMs: z.number() }).optional(),
   // Set when abort() stopped this tool call; carried for the same reason.
   runAborted: z.boolean().optional(),
+  // Set when a tool ended the run after this step (a channel reply marked final); carried for the
+  // same reason as `delegationBailed`.
+  endsRun: z.boolean().optional(),
 });
 
 /**
@@ -1311,11 +1316,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
 
       // 2. Check if tool requires approval. Prefer the live policy on the
       //    in-process registry (which preserves the function form with real
-      //    toolName/args); fall back to the JSON-safe boolean shadow on the
-      //    serialized workflow input for cross-process engines.
+      //    toolName/args). On a worker that rebuilt a controller session, the
+      //    controller rebuilds its policy from the session's saved settings.
+      //    Otherwise fall back to the JSON-safe boolean shadow on the
+      //    serialized workflow input.
       const registryRequireToolApproval = registryEntry?.requireToolApproval;
-      const effectiveRequireToolApproval =
-        registryRequireToolApproval !== undefined ? registryRequireToolApproval : agentOptions.requireToolApproval;
       // Prefer the live in-process request context. On a cross-process worker
       // (or a resume after restart) the registry is empty, so fall back to the
       // persisted `requestContextEntries` snapshot — the same source the tool
@@ -1327,6 +1332,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         getLiveRunRequestContext(registryEntry, runId, requestContext),
         effectiveScopeGrant(),
       );
+      // A serialized `false` is the starting host's decision for this turn (Auto-approve, or a channel
+      // that can't show approval buttons, which only that host knows about), so it is kept as is.
+      const effectiveRequireToolApproval =
+        registryRequireToolApproval ??
+        (agentOptions.requireToolApproval === false
+          ? false
+          : ((await restoreWorkerApprovalPolicy(mastra as Mastra | undefined, approvalRequestContext, logger)) ??
+            agentOptions.requireToolApproval));
       const requiresApproval = await toolRequiresApproval(tool, effectiveRequireToolApproval, args, {
         toolName,
         requestContext: Object.fromEntries(
@@ -2919,6 +2932,20 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         if (registryEntry) registryEntry.tracingDelegationFailure = failure;
         return { delegationBailed: true, ...(failure ? { tracingDelegationFailure: failure } : {}) };
       };
+      // A tool that finished the run's work marks the context it was built with, like a bail.
+      const consumeEndRunSignal = (): { endsRun: true } | undefined => {
+        let ended = false;
+        for (const rc of [
+          toolRequestContext,
+          registryEntry?.requestContext,
+          registryEntry?.toolsRequestContext,
+          rebuiltRequestContext,
+          requestContext,
+        ]) {
+          if (takeEndRunAfterStep(rc)) ended = true;
+        }
+        return ended ? { endsRun: true } : undefined;
+      };
       let mappingFailure: { error: unknown } | undefined;
 
       // A run that loses its thread lease while this call runs lets it finish before it stops. The step stays
@@ -3390,6 +3417,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           ...(processorDataParts.length ? { processorDataParts } : {}),
           ...(transformMetadata ? { transformMetadata } : {}),
           ...consumeDelegationBailSignal(),
+          ...consumeEndRunSignal(),
         };
       } catch (error) {
         // The deadline took the run while a call that returned in time was still being mapped or
@@ -3491,6 +3519,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           // A hook may bail on a FAILED delegation too (success: false).
           ...consumeDelegationBailSignal(),
+          ...consumeEndRunSignal(),
         };
       } finally {
         stepEnded = true;

@@ -1,6 +1,6 @@
 import type { BrowserCookie, MastraBrowser } from '@mastra/core/browser';
 import { createTool } from '@mastra/core/tools';
-import { createRecreateSandboxTool, supportsNetworking } from '@mastra/core/workspace';
+import { createRestartSandboxTool, supportsNetworking } from '@mastra/core/workspace';
 import type { WorkspaceSandbox } from '@mastra/core/workspace';
 import { z } from 'zod';
 
@@ -11,6 +11,8 @@ import type { FactoryToolScope } from './scope.js';
 
 export interface FactorySandboxToolDependencies {
   sessions: Pick<SourceControlSessionLookup, 'getSourceControlBySessionId'>;
+  /** `SessionRetirementCoordinator.restartSessionSandbox`. */
+  restartSandbox: (input: RecreateSessionSandboxInput) => Promise<'restarted' | 'not-found' | 'not-here'>;
   /** `SessionRetirementCoordinator.resetSessionSandbox`. */
   resetSandbox: (input: RecreateSessionSandboxInput) => Promise<'reset' | 'not-found' | 'not-here'>;
   /** The session's running sandbox, if this process has one. */
@@ -33,24 +35,35 @@ export function createFactorySandboxTools(
   scope: FactoryToolScope,
   deps: FactorySandboxToolDependencies,
 ): IntegrationTools {
-  const recreate = createRecreateSandboxTool({
-    id: 'factory_recreate_sandbox',
+  const sessionInput = async () => {
+    const sourceControl = await deps.sessions.getSourceControlBySessionId(scope.sessionId);
+    if (!sourceControl) throw new Error('This session has no sandbox.');
+    return { sourceControl, orgId: scope.orgId, sessionId: scope.sessionId };
+  };
+  const failOn = (outcome: string) => {
+    if (outcome === 'not-found') throw new Error('This session has no sandbox.');
+    if (outcome === 'not-here') throw new Error('This session has no sandbox running yet. Run a command to start one.');
+  };
+  const restart = createRestartSandboxTool({
+    restart: async ({ reason }) => {
+      const input = await sessionInput();
+      console.warn('[Mastra Factory] Session agent is restarting its sandbox', {
+        orgId: scope.orgId,
+        sessionId: scope.sessionId,
+        reason,
+      });
+      failOn(await deps.restartSandbox(input));
+    },
     reset: async ({ reason }) => {
-      const sourceControl = await deps.sessions.getSourceControlBySessionId(scope.sessionId);
-      if (!sourceControl) throw new Error('This session has no sandbox to recreate.');
+      const input = await sessionInput();
       console.warn('[Mastra Factory] Session agent is recreating its sandbox', {
         orgId: scope.orgId,
         sessionId: scope.sessionId,
         reason,
       });
-      const outcome = await deps.resetSandbox({ sourceControl, orgId: scope.orgId, sessionId: scope.sessionId });
-      if (outcome === 'not-found') throw new Error('This session has no sandbox to recreate.');
-      if (outcome === 'not-here') {
-        throw new Error('This session has no sandbox running yet. Run a command to start one.');
-      }
+      failOn(await deps.resetSandbox(input));
     },
   });
-
   const portUrl = createTool({
     id: 'factory_sandbox_port_url',
     description: [
@@ -95,5 +108,5 @@ export function createFactorySandboxTools(
     },
   });
 
-  return { factory_recreate_sandbox: recreate, factory_sandbox_port_url: portUrl };
+  return { restart_sandbox: restart, factory_sandbox_port_url: portUrl };
 }
