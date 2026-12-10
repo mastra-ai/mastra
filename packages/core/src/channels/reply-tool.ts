@@ -150,6 +150,9 @@ const REPLIES_KEY = 'mastra__channelReplies';
  * thread's life, as a thread is new once; outside `REPLIES_KEY`, which drops old calls.
  */
 const LINK_KEY = 'mastra__channelThreadLinked';
+/** Thread metadata: when the current run's silence started (run start, last reply, or last reminder). */
+export const REPLY_CLOCK_KEY = 'mastra__channelReplyClock';
+export type ReplyClock = { runId: string; quietSince: number };
 const KEPT_REPLIES = 100;
 const RELEASE_ATTEMPTS = 3;
 
@@ -226,6 +229,8 @@ async function recordReply(
     Array.isArray(metadata?.[REPLIES_KEY]) ? (metadata[REPLIES_KEY] as string[]) : [];
   let taken = false;
   let linked = false;
+  let clock: ReplyClock | undefined;
+  let previousClock: ReplyClock | undefined;
   try {
     const thread = await memoryStore.updateThreadMetadata({
       id: threadId,
@@ -236,7 +241,14 @@ async function recordReply(
         taken = keys.includes(key);
         linked = !taken && !!url && !latest.metadata?.[LINK_KEY];
         if (taken) return undefined;
-        return { [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES), ...(linked ? { [LINK_KEY]: key } : {}) };
+        clock = runId ? { runId, quietSince: Date.now() } : undefined;
+        previousClock = latest.metadata?.[REPLY_CLOCK_KEY] as ReplyClock | undefined;
+        return {
+          [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES),
+          ...(linked ? { [LINK_KEY]: key } : {}),
+          // Restarts the reply reminder on every process of the run.
+          ...(clock ? { [REPLY_CLOCK_KEY]: clock } : {}),
+        };
       },
     });
     if (!thread) return undefined;
@@ -247,6 +259,19 @@ async function recordReply(
     return undefined;
   }
   if (taken) return 'taken';
+  // A failed post is no reply, so the reminder's clock goes back to where it was. Only while it
+  // is still the one this claim wrote: a later reply or reminder moved it on, and that stays.
+  // Without an earlier clock of this run the claim's stays, as a reminder that never started
+  // this run's clock has nothing to go back to.
+  const restoreClock = (metadata: Record<string, unknown> | undefined) => {
+    const stored = metadata?.[REPLY_CLOCK_KEY] as Partial<ReplyClock> | undefined;
+    return (
+      !!clock &&
+      previousClock?.runId === clock.runId &&
+      stored?.runId === clock.runId &&
+      stored.quietSince === clock.quietSince
+    );
+  };
   return {
     linked,
     // The post failed, so a retry should post, and the next reply carry the link.
@@ -261,6 +286,7 @@ async function recordReply(
               [REPLIES_KEY]: claimed(latest.metadata).filter(k => k !== key),
               // Only while it is still ours: another writer may have replaced it since.
               ...(linked && latest.metadata?.[LINK_KEY] === key ? { [LINK_KEY]: undefined } : {}),
+              ...(restoreClock(latest.metadata) ? { [REPLY_CLOCK_KEY]: previousClock } : {}),
             }),
           });
           return;

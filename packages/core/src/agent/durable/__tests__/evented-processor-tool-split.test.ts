@@ -211,7 +211,8 @@ describe('evented run whose tool steps run on another process', () => {
       failPostsOn,
       agentTool = false,
       postsUnsentAnswer = false,
-    }: { failPostsOn?: string; agentTool?: boolean; postsUnsentAnswer?: boolean } = {},
+      storage: reminderStorage,
+    }: { failPostsOn?: string; agentTool?: boolean; postsUnsentAnswer?: boolean; storage?: InMemoryStore } = {},
   ): Build {
     return (host, storage) => {
       const render = {
@@ -226,7 +227,13 @@ describe('evented run whose tool steps run on another process', () => {
         ...(agentTool
           ? { tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender }) }
           : {}),
-        inputProcessors: [new ChannelReplyModeProcessor({ resolveRender, adapter: () => ({ replyMode: 'tool' }) })],
+        inputProcessors: [
+          new ChannelReplyModeProcessor({
+            resolveRender,
+            adapter: () => ({ replyMode: 'tool' }),
+            ...(reminderStorage ? { memoryStore: async () => reminderStorage.getStore('memory') } : {}),
+          }),
+        ],
         outputProcessors: [
           new ChannelReplyStreamProcessor(
             resolveRender,
@@ -310,6 +317,80 @@ describe('evented run whose tool steps run on another process', () => {
     await run(replyMode(slack, { postsUnsentAnswer: true }), REPLY_TOOL_NAME, { handOff: true, answer: 'All done.' });
 
     expect(slack.messages.filter(message => !message.deleted).map(message => message.text)).toEqual(['All done.']);
+  }, 30_000);
+
+  // COR-1739: the reply reminder kept its clock in processor state, so B started a clock of its own at
+  // its first model step and the run went unreminded however long it had been silent.
+  it('reminds the agent to post once the run has been silent five minutes, on whichever process runs the step', async () => {
+    // Date only: the evented engine's own timers have to run.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    cleanup.push(async () => vi.useRealTimers());
+    vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+    const storage = new InMemoryStore();
+    const slack = slackThread();
+    const prompts: string[] = [];
+    let call = 0;
+    const llm: typeof model = (_toolName, gate) =>
+      new MockLanguageModelV2({
+        doStream: async ({ prompt }) => {
+          call++;
+          prompts.push(JSON.stringify(prompt.filter(message => message.role !== 'system')));
+          if (call === 1) {
+            gate.entered();
+            await gate.hold;
+          }
+          const parts: LanguageModelV2StreamPart[] =
+            call === 1
+              ? [{ type: 'tool-call', toolCallId: 'call-work', toolName: 'work', input: '{}' }]
+              : [
+                  { type: 'text-start', id: 't' },
+                  { type: 'text-delta', id: 't', delta: '<empty_message>' },
+                  { type: 'text-end', id: 't' },
+                ];
+          return {
+            stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
+              { type: 'stream-start', warnings: [] },
+              { type: 'response-metadata', id: `r-${call}`, modelId: 'mock', timestamp: new Date(0) },
+              ...parts,
+              {
+                type: 'finish',
+                finishReason: call === 1 ? 'tool-calls' : 'stop',
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              },
+            ]),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        },
+      }) as unknown as LanguageModelV2;
+    const ran: string[] = [];
+    const withReplyMode = replyMode(slack, { storage });
+
+    await run(
+      host => ({
+        ...withReplyMode(host),
+        tools: {
+          work: createTool({
+            id: 'work',
+            description: 'Does six minutes of work.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              ran.push(host);
+              vi.setSystemTime(Date.now() + 6 * 60_000);
+              return { ok: true };
+            },
+          }),
+        },
+      }),
+      'work',
+      { handOff: true, llm, storage },
+    );
+
+    expect(ran).toEqual(['B']);
+    expect(prompts).toHaveLength(2);
+    const reminders = (prompt: string) => prompt.split('since you last posted').length - 1;
+    expect(reminders(prompts[0]!)).toBe(0);
+    expect(reminders(prompts[1]!)).toBe(1);
+    expect(prompts[1]).toContain('It has been 6 minutes since you last posted in this thread.');
   }, 30_000);
 
   // The thread link processor must stay idle when reply text is hidden. A's request context holds the live

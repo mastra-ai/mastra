@@ -66347,6 +66347,14 @@
           "cache_read": 0.2
         }
       },
+      "google/gemini-4-hydrogen": {
+        "cost": {
+          "input": 1.5,
+          "output": 7.5,
+          "cache_read": 0.075,
+          "cache_write": 0.08333
+        }
+      },
       "google/gemini-flash-latest": {
         "cost": {
           "input": 0.5,
@@ -77918,6 +77926,13 @@
           "cache_read": 0.003
         }
       },
+      "deepseek-v4.1-flash-economy": {
+        "cost": {
+          "input": 0.119661,
+          "output": 0.478644,
+          "cache_read": 0.002393
+        }
+      },
       "deepseek/deepseek-flash": {
         "cost": {
           "input": 0.15,
@@ -78274,6 +78289,13 @@
           "input": 0.2,
           "output": 0.5,
           "cache_read": 0.05
+        }
+      },
+      "qwen/qwen4-35b-a3b": {
+        "cost": {
+          "input": 0.06,
+          "output": 0.36,
+          "cache_read": 0.003
         }
       },
       "z-ai/glm-5": {

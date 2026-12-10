@@ -445,19 +445,26 @@ export class ObservationStep {
     // ── Refresh cross-thread context (resource scope) ──────────
     const otherThreadsContext = await this.turn.refreshOtherThreadsContext();
 
+    // The continuation hints and the fallback cursor come from the same thread row, so it is read once.
+    const cursorThreadId = didThresholdCleanup ? undefined : this.turn.record.threadId;
+    const thread = cursorThreadId === threadId ? await om.getStorage().getThreadById({ threadId }) : undefined;
+
     // ── Build system messages (one per cache-stable chunk) ────
     const systemMessage = await om.buildContextSystemMessages({
       threadId,
       resourceId,
       record: this.turn.record,
       unobservedContextBlocks: otherThreadsContext,
+      thread,
     });
 
     // ── Filter observed messages ──────────────────────────────
     if (!didThresholdCleanup) {
-      const fallbackCursor = this.turn.record.threadId
-        ? getThreadOMMetadata((await om.getStorage().getThreadById({ threadId: this.turn.record.threadId }))?.metadata)
-            ?.lastObservedMessageCursor
+      const fallbackCursor = cursorThreadId
+        ? getThreadOMMetadata(
+            (thread !== undefined ? thread : await om.getStorage().getThreadById({ threadId: cursorThreadId }))
+              ?.metadata,
+          )?.lastObservedMessageCursor
         : undefined;
 
       const pendingMessageIds = new Set(
