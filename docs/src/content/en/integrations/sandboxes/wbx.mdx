@@ -44,7 +44,7 @@ const workspace = new Workspace({
   sandbox: new WBXSandbox({ id: 'my-project' }),
 })
 
-export const agent = new Agent({
+export const codeAgent = new Agent({
   id: 'code-agent',
   name: 'Code Agent',
   instructions: 'You write and run code in your sandbox.',
@@ -53,16 +53,60 @@ export const agent = new Agent({
 })
 ```
 
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { codeAgent } from './agents/code-agent'
+
+export const mastra = new Mastra({
+  agents: { codeAgent },
+})
+```
+
 Ask the agent to run a command in the sandbox:
 
 ```typescript
-const response = await agent.generate('Run `uname -a`.')
+const response = await codeAgent.generate('Run `uname -a`.')
 console.log(response.text)
 ```
 
 The response includes the sandbox's Linux kernel version.
 
 The `id` is the sandbox name. Starting a sandbox with the same `id` reconnects to the existing sandbox and its files instead of creating a new one. Every request that uses this agent shares the same sandbox. To give each user or thread its own sandbox, see [Sandboxes per user or thread](/docs/sandbox/overview#sandboxes-per-user-or-thread).
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+The script stops the sandbox instead of deleting it, so the named sandbox and its files are kept.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('codeAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.stop()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.stop()` stops it afterward.
 
 ## Lifecycle
 
