@@ -72,9 +72,18 @@ export function lockedTools(
  * pull-request review into a self-review; a review phase gets the grant only by switching it on there.
  */
 function wouldMakeSelfReview(phases: readonly AccessPhase[], phaseKey: string, toolId: string): boolean {
-  if (toolId !== CREATE_CHANGE_REQUEST_TOOL || granters(phases, toolId).length > 0) return false;
+  return blockingReviews(phases, phaseKey, toolId).length > 0;
+}
+
+/** The other review phases that turning the create tool off here would make the self-review. */
+function blockingReviews<Phase extends AccessPhase>(
+  phases: readonly Phase[],
+  phaseKey: string,
+  toolId: string,
+): Phase[] {
+  if (toolId !== CREATE_CHANGE_REQUEST_TOOL || granters(phases, toolId).length > 0) return [];
   // A review phase ending with opening the change request or with `factory_self_review` already is the self-review.
-  return working(phases).some(
+  return working(phases).filter(
     phase =>
       phase.key !== phaseKey &&
       phase.runner?.context === 'review' &&
@@ -96,8 +105,9 @@ export function lockedReason(
   unchecked: readonly string[] = [],
 ): string | undefined {
   if (exitsWith(phases, phaseKey, toolId)) return "This phase's exit tool, so it can always call it.";
-  if (wouldMakeSelfReview(phases, phaseKey, toolId))
-    return 'Turning it off would grant it to a review phase, which makes that phase the self-review. Switch it on in the phase that should call it.';
+  const reviews = blockingReviews(phases, phaseKey, toolId);
+  if (reviews.length > 0)
+    return `Turning it off would grant it to ${reviews.map(phase => phase.name).join(', ')}, making it the self-review. End your self-review phase with factory_self_review or this tool first, then turn it off here.`;
   if (unchecked.includes(toolId))
     return soleGranter(phases, phaseKey, toolId)
       ? "Only this phase grants it. It stays on until the tools load, so it doesn't open to every phase."

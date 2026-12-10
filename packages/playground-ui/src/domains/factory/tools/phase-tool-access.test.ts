@@ -127,9 +127,11 @@ describe('phase tool access', () => {
       { key: 'pr', name: 'PR review', kind: 'working', runner: { context: 'review' } },
     ];
     expect(lockedTools(board, 'make', CATALOG)).toEqual([CREATE]);
-    expect(lockedReason(board, 'make', CREATE)).toMatch(/makes that phase the self-review/);
+    expect(lockedReason(board, 'make', CREATE)).toBe(
+      'Turning it off would grant it to PR review, making it the self-review. End your self-review phase with factory_self_review or this tool first, then turn it off here.',
+    );
     expect(Object.fromEntries(withToolAccess(board, 'make', [REVIEW, MERGE], CATALOG))).toEqual({});
-    // Switching it on in the review phase itself still works.
+    // Turning it off in the review phase grants it to the work phase only, which is fine.
     expect(Object.fromEntries(withToolAccess(board, 'pr', [REVIEW, MERGE], CATALOG))).toEqual({ make: [CREATE] });
     // A review phase that ends by opening the change request already is the self-review, so it can take the grant.
     const selfReview = board.map(phase => (phase.key === 'pr' ? { ...phase, exitTool: { id: CREATE } } : phase));
