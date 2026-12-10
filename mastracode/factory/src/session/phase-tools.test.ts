@@ -290,6 +290,19 @@ describe('opening a change request from a card', () => {
     );
   });
 
+  it('holds an opening hand-off to the create grant on a board that grants the hand-off nowhere', async () => {
+    const HAND_OFF = 'source_control_hand_off_change_request';
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await boundCard(storage, 'make');
+    // The default board: only QA grants the create tool, nothing grants the hand-off.
+    expect(await refusal(storage, undefined, boards, HAND_OFF)).toBe(
+      `Make does not grant ${OPEN}; only QA may call it. Report this phase's outcome instead.`,
+    );
+    const qa = (await createFactoryStorageForTests()).workItems;
+    await boundCard(qa, 'qa');
+    expect(await refusal(qa, undefined, boards, HAND_OFF)).toBeUndefined();
+  });
+
   it('leaves the call alone where the grant does not apply', async () => {
     const open = (await createFactoryStorageForTests()).workItems;
     await boundCard(open, 'make', { openPullRequestNumber: 4 });

@@ -1,4 +1,9 @@
-import { isPullRequestCard, workItemSource } from '@internal/factory-contract';
+import {
+  CREATE_CHANGE_REQUEST_TOOL,
+  HAND_OFF_CHANGE_REQUEST_TOOL,
+  isPullRequestCard,
+  workItemSource,
+} from '@internal/factory-contract';
 
 import type { RequestContext } from '@mastra/core/request-context';
 import { REVIEW_CONTEXT } from '../boards/define-board.js';
@@ -131,7 +136,14 @@ export async function phaseToolRefusal(options: {
     return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with the change request.`;
   }
   if (endsPhase(board, stage, binding.role, options.tool)) return undefined;
-  const refusal = grantRefusal(board, stage, binding.role, options.tool);
+  // Opening through the hand-off on a board that grants it nowhere answers to the create tool's grant,
+  // so a board restricting who opens change requests keeps that restriction.
+  const tool =
+    options.tool === HAND_OFF_CHANGE_REQUEST_TOOL &&
+    !Object.values(board.phases).some(phase => grantsTool(phase, HAND_OFF_CHANGE_REQUEST_TOOL))
+      ? CREATE_CHANGE_REQUEST_TOOL
+      : options.tool;
+  const refusal = grantRefusal(board, stage, binding.role, tool);
   if (!refusal) return undefined;
   return refusal.elsewhere ? `${refusal.reason} Report this phase's outcome instead.` : refusal.reason;
 }
