@@ -28,7 +28,10 @@ import { snapshotSignalOutcome } from '../../../../loop/shared/signal-outcome';
 import { STEP_CONTENT_CHUNK_TYPES } from '../../../../loop/shared/step-content-chunk-types';
 import { processAndEmitChunk } from '../../../../loop/shared/steps/process-chunk-core';
 import { TERMINAL_FINISH_REASONS } from '../../../../loop/shared/terminal-finish-reasons';
-import { applyToolPayloadTransformToChunk } from '../../../../loop/shared/tool-payload-transform';
+import {
+  applyToolPayloadTransformToChunk,
+  snapshotToolPayloadTransformInputs,
+} from '../../../../loop/shared/tool-payload-transform';
 import { getAbortReason, isMastraTimeoutError } from '../../../../loop/timeout';
 import type { MastraTimeoutError } from '../../../../loop/timeout';
 import { buildMessagesFromChunks } from '../../../../loop/workflows/agentic-execution/build-messages-from-chunks';
@@ -2601,6 +2604,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                       },
                     };
                   } else if (effectiveOutputProcessors.length > 0 && registryEntry?.processorStates) {
+                    const transformConfigured = Boolean(registryEntry?.toolPayloadTransform || transformTools);
+                    const transformInputsBeforeProcessors = transformConfigured
+                      ? snapshotToolPayloadTransformInputs(clientChunk, {
+                          policy: registryEntry?.toolPayloadTransform,
+                          tools: transformTools,
+                        })
+                      : undefined;
                     try {
                       collectedByProcessors = true;
                       await processAndEmitChunk(clientChunk, {
@@ -2616,10 +2626,18 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                           // A processor may return a new part without the transform metadata computed
                           // for clientChunk. Compute it from what was emitted, as the regular loop does
                           // after its processors, or a rebuilt tool call is published and saved unredacted.
-                          // A part passed through unchanged already carries it; transforming again would
-                          // call the user's transform a second time per target.
+                          // The same part with the same transform inputs already carries it, and transforming
+                          // again would call the user's transform twice. A part edited in place is the same
+                          // object, so its inputs are compared too, or its stale projection would be saved.
+                          const unchanged =
+                            emitted === clientChunk &&
+                            transformInputsBeforeProcessors !== undefined &&
+                            snapshotToolPayloadTransformInputs(emitted, {
+                              policy: registryEntry?.toolPayloadTransform,
+                              tools: transformTools,
+                            }) === transformInputsBeforeProcessors;
                           const chunk =
-                            emitted !== clientChunk && (registryEntry?.toolPayloadTransform || transformTools)
+                            transformConfigured && !unchanged
                               ? await applyToolPayloadTransformToChunk(emitted, {
                                   policy: registryEntry?.toolPayloadTransform,
                                   tools: transformTools,

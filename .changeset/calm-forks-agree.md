@@ -2,4 +2,4 @@
 '@mastra/core': patch
 ---
 
-Fixed durable agents calling a tool's payload transform twice for each tool chunk when output processors are configured, which every agent with memory has. The transform now runs once per target again.
+Fixed durable agents running a tool's payload transform a second time for a tool call or result that their output processors left unchanged.
