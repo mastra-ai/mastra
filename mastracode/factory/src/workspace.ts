@@ -978,19 +978,6 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       repository.id,
       tokenRepositoryIds,
     ]);
-    const currentRefreshTarget = getGithubRefreshTarget(requestContext);
-    const refreshTargetCurrent =
-      currentRefreshTarget !== undefined && githubRefreshTargetKeys.get(currentRefreshTarget) === refreshTargetKey;
-    if (githubProvider && !refreshTargetCurrent) {
-      const target = {
-        orgId: session.orgId,
-        repositoryId: repository.id,
-        // Bound below once the minter exists; a refresh re-mints the same set.
-        ...(tokenRepositoryIds.length > 1 ? { mint: () => getRepositoryToken() } : {}),
-      };
-      githubRefreshTargetKeys.set(target, refreshTargetKey);
-      registerGithubRefreshTarget(requestContext, target);
-    }
 
     // Construct (or fetch) the session's memoized sandbox instance.
     // Construction is cheap and side-effect-free by the callback contract —
@@ -1566,6 +1553,22 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       }
       return lines.join(' ');
     };
+    // Published only now that its `mint` can run: a resolution that failed earlier (the sandbox
+    // could not be constructed) would otherwise leave its request a target whose minter never existed,
+    // and a retry on the same request would keep it.
+    const currentRefreshTarget = getGithubRefreshTarget(requestContext);
+    const refreshTargetCurrent =
+      currentRefreshTarget !== undefined && githubRefreshTargetKeys.get(currentRefreshTarget) === refreshTargetKey;
+    if (githubProvider && !refreshTargetCurrent) {
+      const target = {
+        orgId: session.orgId,
+        repositoryId: repository.id,
+        // A refresh re-mints the same set.
+        ...(tokenRepositoryIds.length > 1 ? { mint: () => getRepositoryToken() } : {}),
+      };
+      githubRefreshTargetKeys.set(target, refreshTargetKey);
+      registerGithubRefreshTarget(requestContext, target);
+    }
     const resolveGithubPatKind = async (): Promise<GithubPatKind> => {
       if (!workItems) return 'default';
       try {

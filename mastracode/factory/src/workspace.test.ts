@@ -5856,6 +5856,31 @@ describe('factory environment sandbox context', () => {
       expect(getGithubRefreshTarget(requestContext)?.mint).toBeTypeOf('function');
     });
 
+    // A resolution that fails before its minter exists must not leave the request a target whose
+    // `mint` calls it: the retry on the same request would keep that target.
+    it('re-mints after a resolution whose sandbox construction failed was retried on the same request', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      mocks.createSandbox.mockImplementationOnce(() => {
+        throw new Error('sandbox provider unavailable');
+      });
+      await expect(resolver({ requestContext })).rejects.toThrow('sandbox provider unavailable');
+
+      const workspace = await resolver({ requestContext });
+      await workspace.sandbox.getInfo();
+      mocks.getRepositoriesAccess.mockClear();
+      const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+      const refresh = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+      expect(await refresh.execute!({}, {} as never)).toEqual({ refreshed: true });
+
+      expect(mocks.getRepositoriesAccess).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        repositoryIds: ['repository-1', 'repository-2'],
+      });
+    });
+
     it('installs one GH_TOKEN covering every environment repository and re-mints it the same way on refresh', async () => {
       const { resolver, github } = environmentFixture({ links: twoLinks });
       addProject({ setupCommand: 'pnpm i' });
