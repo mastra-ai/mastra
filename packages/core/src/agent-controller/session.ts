@@ -840,7 +840,15 @@ export class SessionThread {
   async #newestPreferenceTime(changedKeys: readonly string[]): Promise<number> {
     if (changedKeys.length === 0 && this.#unsavedPreferences.size === 0) return 0;
     const newest = await this.#newestSessionPreferences();
-    return newest.found ? Math.max(newest.savedAt, ...Object.values(newest.keySavedAt)) : 0;
+    if (!newest.found) return 0;
+    // A failed change that another host saved over later is no longer this host's to save; the next
+    // refresh adopts the later value.
+    for (const [key, failedAt] of this.#failedPreferenceAt) {
+      if ((newest.keySavedAt[key] ?? 0) <= failedAt) continue;
+      this.#unsavedPreferences.delete(key);
+      this.#failedPreferenceAt.delete(key);
+    }
+    return Math.max(newest.savedAt, ...Object.values(newest.keySavedAt));
   }
 
   /** Record session preferences changed on this host that were not saved. */

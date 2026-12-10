@@ -746,7 +746,7 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
-  it('keeps its own Auto-approve off while retrying a failed save, even when another host saved on later', async () => {
+  it('lets a later Auto-approve on from another host win over its failed off, even when it retries the save', async () => {
     const env = setup(engine);
     try {
       const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
@@ -769,7 +769,7 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       const writing = new Promise<void>(resolve => (entered = resolve));
       let release!: () => void;
       const released = new Promise<void>(resolve => (release = resolve));
-      // A retries its off; while that write waits, a refresh reads B's later on.
+      // A retries its failed off; while that write waits, a refresh reads B's later on.
       const slow = vi.spyOn(memory, 'saveThread').mockImplementationOnce(async input => {
         entered();
         await released;
@@ -779,13 +779,17 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
         const retry = onA.thread.saveSessionPreferences({ threadId });
         await writing;
         await onA.thread.refreshSessionPreferences();
-        expect(onA.state.get().yolo).toBe(false);
+        expect(onA.state.get().yolo).toBe(true);
         release();
         await retry;
       } finally {
         slow.mockRestore();
       }
-      expect(await env.callTool(onA)).toBe('asked');
+      // The retry didn't save the failed off as newest, so a restart agrees with the live session.
+      expect(await env.callTool(onA)).toBe('ran');
+      const fresh = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      await fresh.thread.restoreSessionPreferences();
+      expect(fresh.state.get().yolo).toBe(true);
     } finally {
       await env.stop();
     }
