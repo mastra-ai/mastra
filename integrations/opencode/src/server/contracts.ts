@@ -164,6 +164,13 @@ export interface UnitDraft {
   origin: 'user' | 'assistant' | 'synthetic' | 'checkpoint';
   /** Stored host metadata; an OM checkpoint carries `{ 'mastra-om': { cursor: number } }`. */
   metadata?: Record<string, unknown>;
+  /**
+   * The model that produced an assistant unit. Hook messages do not carry it, so the turn driver
+   * sets it. The mirror stores it as `content.metadata.provider` and `content.metadata.modelId`,
+   * which the engine reads for provider-change and idle activation (`getLastModelFromMessages` in
+   * packages/memory/src/processors/observational-memory/observational-memory.ts).
+   */
+  model?: { provider: string; modelId: string };
 }
 
 export type ToUnits = (messages: HookMessage[]) => { units: UnitDraft[]; passthrough: number[] };
@@ -178,6 +185,10 @@ export interface Mirror {
   /**
    * Inserts the drafts not stored yet and returns every stored unit of the session plus the ones
    * this call added. `clock` supplies a creation time for rows first seen outside the hot path.
+   *
+   * `stored` is read from storage on every call and the caller may mutate it: the engine mutates
+   * list messages in place, and background buffering writes markers onto stored rows directly, so
+   * a cached copy would be stale or shared.
    */
   sync(
     sessionID: string,
