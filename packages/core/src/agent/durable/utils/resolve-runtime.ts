@@ -166,7 +166,8 @@ async function openRestoreSpan(
         if (!failure) {
           span.end({ metadata: { phasesMs } });
         } else if (failure.swallowed) {
-          // The rebuild recovered, so the span is not an error: it says what failed and that the step went on.
+          // The rebuild did not fail the step: the step goes on with fallbacks (the run's saved model config,
+          // no rebuilt tools or processors) and may still fail on them. The span says what failed.
           const { name, message } = failure.error instanceof Error ? failure.error : new Error(String(failure.error));
           span.end({
             metadata: {
@@ -710,7 +711,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       );
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
       // As in preparation: the processor pipeline rebuilt below reuses these resolutions while the
-      // restored context is unchanged. Closed before the context is parked on the registry.
+      // restored context is unchanged. Closed in `finally`, before the span ends.
       closeScope = agent.__openPreparationScope?.(resolveRequestContext);
 
       // Resolved before the tools, which close over the same instances the registry entry holds.
@@ -794,7 +795,8 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
       // A run whose call replaced the output processors runs none here, so losing the agent's own costs
       // nothing. An entry an earlier step in this process filled with the processors and their states
-      // (the tool-call step's rebuild) still hands them to this step, so nothing is lost either.
+      // (the tool-call step's rebuild) still hands them to this step, so its output is still processed;
+      // the step still goes without the agent's tools.
       const processorsKept = !!globalEntry?.outputProcessors && !!globalEntry.processorStates;
       if (
         rebuiltAgent &&

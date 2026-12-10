@@ -1355,8 +1355,10 @@ describe.each([false, true])(
     });
 
     // The workspace lookup fails on the workers. The rebuild resolves the workspace once, before it builds
-    // the tools, so the step has no model list to go on with and fails either way. Without output
-    // processors the rebuild still recovers (the span says so); with them it throws, since the step would
+    // the tools, so the step gets no rebuilt tools or model list. Without output processors the rebuild
+    // recovers (the span says so) and the step rebuilds the model list from the run's saved config; this
+    // mock provider cannot be rebuilt, so the step fails here, where a model such as 'openai/gpt-4o' would
+    // answer without the agent's tools. With output processors the rebuild throws, since the step would
     // publish unprocessed output.
     it.each([
       { hasProcessor: false, swallowed: true },
