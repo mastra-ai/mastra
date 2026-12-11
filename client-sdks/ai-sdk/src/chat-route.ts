@@ -27,6 +27,7 @@ import type {
   V5UIMessageStream,
   V6UIMessage,
   V6UIMessageStream,
+  V7CheckedMessages,
   V7StreamMessage,
   V7UIMessage,
   V7UIMessageInput,
@@ -545,7 +546,7 @@ export function handleChatStream<UI_MESSAGE extends V7UIMessage = V7UIMessage, O
   options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
 ): Promise<V7UIMessageStream<UI_MESSAGE>>;
 export function handleChatStream<UI_MESSAGE extends V7UIMessageInput = V7UIMessage, OUTPUT = undefined>(
-  options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
+  options: ChatStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT> & { params: { messages: V7CheckedMessages<UI_MESSAGE> } },
 ): Promise<V7UIMessageStream<V7StreamMessage<UI_MESSAGE>>>;
 export async function handleChatStream<OUTPUT = undefined>({
   mastra,

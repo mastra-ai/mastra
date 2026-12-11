@@ -26,6 +26,7 @@ import type {
   V5UIMessageStream,
   V6UIMessage,
   V6UIMessageStream,
+  V7CheckedMessages,
   V7StreamMessage,
   V7UIMessage,
   V7UIMessageInput,
@@ -107,7 +108,7 @@ export function handleNetworkStream<UI_MESSAGE extends V7UIMessage = V7UIMessage
   options: NetworkStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
 ): Promise<V7UIMessageStream<UI_MESSAGE>>;
 export function handleNetworkStream<UI_MESSAGE extends V7UIMessageInput = V7UIMessage, OUTPUT = undefined>(
-  options: NetworkStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT>,
+  options: NetworkStreamHandlerOptionsV7<UI_MESSAGE, OUTPUT> & { params: { messages: V7CheckedMessages<UI_MESSAGE> } },
 ): Promise<V7UIMessageStream<V7StreamMessage<UI_MESSAGE>>>;
 export async function handleNetworkStream<OUTPUT = undefined>({
   mastra,

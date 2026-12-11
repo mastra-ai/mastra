@@ -14,6 +14,20 @@ export type V6UIMessage = UIMessageV6;
 export type V7UIMessage = UIMessageV7;
 export type V7UIMessageInput = Omit<V7UIMessage, 'parts'> & { parts: Array<{ type: string }> };
 
+type V7KnownPart = V7UIMessage['parts'][number];
+type InvalidV7Part<Part extends { type: string }> = Part extends V7KnownPart
+  ? never
+  : Part['type'] extends V7KnownPart['type']
+    ? Part
+    : Extract<V7KnownPart['type'], Part['type']>;
+
+// Check inferred parts without letting an unknown discriminator mask a malformed known part.
+export type V7CheckedMessages<Message extends V7UIMessageInput> = [
+  InvalidV7Part<NoInfer<Message>['parts'][number]>,
+] extends [never]
+  ? unknown
+  : V7UIMessage[];
+
 type V7DataPart = { type: `data-${string}`; data: unknown };
 type V7DataOf<Part> = {
   [DataPart in Extract<Part, V7DataPart> as DataPart['type'] extends `data-${infer Name}`

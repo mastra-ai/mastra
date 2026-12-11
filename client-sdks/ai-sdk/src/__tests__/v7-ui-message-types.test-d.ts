@@ -92,6 +92,18 @@ describe('v7 UIMessage compatibility', () => {
     // @ts-expect-error A v7 message still needs an id.
     await handleNetworkStream({ ...options, version: 'v7', params: malformed });
   });
+  it('rejects file parts without a URL in both v7 handlers (#32984)', () => {
+    const params = {
+      messages: [
+        { id: 'attachment', role: 'user' as const, parts: [{ type: 'file' as const, mediaType: 'image/png' }] },
+      ],
+    };
+    // @ts-expect-error A file part needs a URL.
+    handleChatStream({ ...options, version: 'v7', params });
+    // @ts-expect-error A file part needs a URL.
+    handleNetworkStream({ ...options, version: 'v7', params });
+  });
+
   it('accepts messages with readonly providerMetadata', () => {
     expectTypeOf<AppUIMessage>().toExtend<V7UIMessage>();
   });
