@@ -506,6 +506,9 @@ export class SessionRunEngine {
 
   /** Set when the observer or reflector stopped the run, so its end says why. */
   #memoryFailureAbort = false;
+  // Approvals this engine failed to resume because it has no snapshot for the run (parked by another engine,
+  // e.g. before a rollback from evented to plain). Replays of their prompts are ignored so they can't hold the chat.
+  readonly #unresumableApprovals = new Set<string>();
 
   #takeAbortReason(reason?: string): string | undefined {
     return this.#memoryFailureAbort ? MEMORY_FAILURE_ABORT_REASON : reason;
@@ -936,7 +939,8 @@ export class SessionRunEngine {
 
         if (
           binding.runId &&
-          this.#machinery.getRunScope(binding.runId)?.get(SOURCE_APPROVAL_CALLS_KEY)?.has(toolCallId)
+          (this.#unresumableApprovals.has(`${binding.runId}:${toolCallId}`) ||
+            this.#machinery.getRunScope(binding.runId)?.get(SOURCE_APPROVAL_CALLS_KEY)?.has(toolCallId))
         )
           break;
 
@@ -1084,8 +1088,13 @@ export class SessionRunEngine {
             deferredAbortOrigin?.settle?.();
             // The gate was released when the answer was accepted. If the resume
             // failed while the run is still parked on this call, re-arm the gate
-            // so the answer can be retried instead of being lost.
+            // so the answer can be retried instead of being lost. A run this
+            // engine has no snapshot for can never be resumed here, so retrying
+            // would hold the chat on an answer that cannot succeed.
+            const unresumable = error instanceof MastraError && error.id === 'AGENT_RESUME_NO_SNAPSHOT_FOUND';
+            if (unresumable && binding.runId) this.#unresumableApprovals.add(`${binding.runId}:${toolCallId}`);
             if (
+              unresumable ||
               deferredAbort ||
               binding.abortSignal?.aborted ||
               this.#session.run.bindingGeneration() !== armedBindingGeneration ||
