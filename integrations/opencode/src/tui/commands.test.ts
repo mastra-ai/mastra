@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { status } from '../../test/tui/fixtures/status.js';
 import { parseOptions } from '../config.js';
 import { MAX_TOKENS, MIN_MESSAGE_TOKENS, MIN_OBSERVATION_TOKENS } from '../rpc.js';
-import type { RpcStatus } from '../rpc.js';
+import type { RpcSessionActivity, RpcStatus } from '../rpc.js';
 import { attachCheck, parseMemoryArgs } from './command.js';
 import { activityKey, activityToast, inertMessage, offToast, optionsToast, recentKeys, shouldToast } from './notify.js';
 import { parseThreshold, stepThreshold, thresholdBounds, thresholdPresets } from './thresholds.js';
@@ -185,5 +185,13 @@ describe('activity list', () => {
     expect(merged).toHaveLength(ACTIVITY_LIMIT);
     expect(merged[0]?.at).toBe(6);
     expect(merged.at(-1)?.at).toBe(ACTIVITY_LIMIT + 5);
+  });
+
+  it("keeps a failure entry's role, and leaves the event's session id out", () => {
+    const failure = { at: 2, kind: 'failure' as const, text: 'Reflector failed', role: 'reflector' as const };
+    // An `activity` event carries the session id next to the entry's own fields.
+    const event: RpcSessionActivity = { ...failure, sessionID: 'ses_a' };
+    const merged = mergeActivity([{ at: 1, kind: 'observation', text: 'Observed' }], [event]);
+    expect(merged).toStrictEqual([{ at: 1, kind: 'observation', text: 'Observed' }, failure]);
   });
 });

@@ -86,10 +86,12 @@ function host({ statusAnswer: answer = status(), activity = [], observations, fa
         let ended = false;
         let wake = () => {};
         const subscriber = {
+          /** Queues a value and wakes the waiting loop. */
           push(value) {
             queue.push(value);
             wake();
           },
+          /** Marks the stream ended and wakes the loop. */
           end() {
             ended = true;
             wake();

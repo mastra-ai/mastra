@@ -77,7 +77,13 @@ export function mergeActivity(current: readonly RpcActivity[], incoming: readonl
     const key = `${entry.at}\u0000${entry.kind}\u0000${entry.text}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    merged.push({ at: entry.at, kind: entry.kind, text: entry.text });
+    // Copies the entry's own fields, so an event's `sessionID` stays out of the list.
+    merged.push({
+      at: entry.at,
+      kind: entry.kind,
+      text: entry.text,
+      ...(entry.role === undefined ? {} : { role: entry.role }),
+    });
   }
   // Stable sort keeps arrival order for entries with the same time.
   merged.sort((a, b) => a.at - b.at);
