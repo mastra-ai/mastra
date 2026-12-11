@@ -362,6 +362,13 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     isOptional: true,
   },
   {
+    name: 'select',
+    type: '{ text: string } | { heading: string }',
+    description:
+      'Edit: select exact, case-sensitive complete lines or a heading title. A heading includes its section and subsections, but ignores headings inside fenced code. Requires exactly one match, body and expectedVersion. Cannot be combined with range.',
+    isOptional: true,
+  },
+  {
     name: 'range',
     type: '{ start: { line: number; col?: number }; end: { line: number; col?: number } }',
     description:
@@ -398,7 +405,9 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
 ]}
 />
 
-A `body` write without `range` is refused when the stored body is longer than one read returns (the read cap, 1,000 tokens by default). A `range` is refused without `expectedVersion`, when it starts after it ends or runs past the end of the body, and when it covers more than one read from its first line shows:
+A `select` write edits an existing page without line numbers. For example, pass `select: { text: 'Old setting' }` with `body: 'New setting'`, or `select: { heading: 'Setup' }` with the replacement section. Text matches complete lines, not part of a line. Heading titles must match exactly. Missing or repeated matches refuse the write. The selected part must fit within the same read cap as a range edit. An empty replacement removes the selected lines. Invalid selector arguments are refused before held scopes or template pages are created.
+
+A `body` write without `range` or `select` is refused when the stored body is longer than one read returns (the read cap, 1,000 tokens by default). A `range` is refused without `expectedVersion`, when it starts after it ends or runs past the end of the body, and when it covers more than one read from its first line shows:
 
 ```text
 Lines 1–150 run past what one knowledge_read from line 1 shows, so this can't be a range a read gave you. Edit the body part by part: write each part back with the range its own read returned.

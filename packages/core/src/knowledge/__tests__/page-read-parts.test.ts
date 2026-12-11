@@ -9,6 +9,110 @@ import { KNOWLEDGE_READ_BODY_TOKENS, KNOWLEDGE_READ_REST_OUTLINE_TOKENS, knowled
 
 const memory = knowledgeMemoryScopes();
 
+describe('body edit selectors', () => {
+  it.each([
+    { select: {} },
+    { select: { text: '' } },
+    { select: { text: 'old', heading: 'Setup' } },
+    { op: 'delete' },
+    { page: undefined },
+    { body: undefined },
+    { expectedVersion: undefined },
+    { range: { start: { line: 1 }, end: { line: 1 } } },
+  ])('rejects malformed selectors before creating held scopes: %j', async patch => {
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      tools: true,
+      scopes: {
+        'org:$orgId': { access: [{ principal: 'self', role: 'owner' }], pages: [{ key: 'guide', name: 'Guide' }] },
+      },
+    });
+    const store = await knowledge.getStorage();
+    const tool = knowledge.createTools({ principals: ['org:acme'] }).knowledge_page!;
+    const result = await tool.execute!(
+      {
+        op: 'write',
+        page: 'org:acme#guide',
+        select: { text: 'old' },
+        body: 'new',
+        expectedVersion: 1,
+        ...patch,
+      } as never,
+      {} as never,
+    );
+    expect(result).toMatchObject({ error: true });
+    expect((await store.listPages({ read: 'all' })).pages).toEqual([]);
+    expect((await store.listPageActivity({ read: 'all', since: new Date(0), limit: 100 })).events).toEqual([]);
+  });
+
+  it.each([
+    [{ text: 'old line' }, 'Intro\n## Setup\nnew line\n## Next\nKeep'],
+    [{ heading: 'Setup' }, 'Intro\nnew line\n## Next\nKeep'],
+  ])('replaces only the selected body with %j', async (select, expected) => {
+    const { knowledge, call } = setup();
+    await knowledge.upsertPage({
+      scope: 'docs:acme',
+      path: 'guide',
+      name: 'Guide',
+      body: 'Intro\n## Setup\nold line\n## Next\nKeep',
+    });
+    const { page } = await call('knowledge_read', { page: 'docs:acme#guide' });
+    await call('knowledge_page', {
+      op: 'write',
+      page: 'docs:acme#guide',
+      select,
+      body: 'new line',
+      expectedVersion: page.version,
+    });
+    expect((await call('knowledge_read', { page: 'docs:acme#guide' })).page.body).toBe(expected);
+  });
+
+  it.each([
+    [{ text: 'missing' }, 'One line'],
+    [{ text: 'repeat' }, 'repeat\nrepeat'],
+    [{ text: 'part' }, 'Only part of a line'],
+    [{ heading: 'Setup' }, '## Setup\nFirst\n## Setup\nSecond'],
+    [{ heading: 'Setup' }, '```md\n## Setup\n```'],
+  ])('refuses absent or ambiguous selectors %j without replacing the body', async (select, body) => {
+    const { knowledge, call } = setup();
+    await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide', body });
+    const { page } = await call('knowledge_read', { page: 'docs:acme#guide' });
+    await expect(
+      call('knowledge_page', {
+        op: 'write',
+        page: 'docs:acme#guide',
+        select,
+        body: 'replacement',
+        expectedVersion: page.version,
+      }),
+    ).rejects.toThrow();
+    const after = await call('knowledge_read', { page: 'docs:acme#guide' });
+    expect(after.page.body).toBe(body);
+    expect(after.page.version).toBe(page.version);
+  });
+
+  it('includes subsections but ignores fenced headings when selecting a heading', async () => {
+    const { knowledge, call } = setup();
+    await knowledge.upsertPage({
+      scope: 'docs:acme',
+      path: 'guide',
+      name: 'Guide',
+      body: 'Intro\n## Setup\n```md\n## Setup\n```\n### Detail\nNested\n## Next\nKeep',
+    });
+    const { page } = await call('knowledge_read', { page: 'docs:acme#guide' });
+    await call('knowledge_page', {
+      op: 'write',
+      page: 'docs:acme#guide',
+      select: { heading: 'Setup' },
+      body: '## Setup\nUpdated',
+      expectedVersion: page.version,
+    });
+    expect((await call('knowledge_read', { page: 'docs:acme#guide' })).page.body).toBe(
+      'Intro\n## Setup\nUpdated\n## Next\nKeep',
+    );
+  });
+});
+
 function setup(maxTokens?: number) {
   const knowledge = new Knowledge({
     storage: new InMemoryStore(),

@@ -46,6 +46,26 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       };
     };
 
+    it('edits exact body selectors through agent tools and preserves version conflicts', async () => {
+      const { page } = await knowledge.upsertPage({ ...faq, body: 'Intro\n## Setup\nold line\n## Next\nKeep' });
+      const agentKnowledge = new Knowledge({
+        storage: new MastraCompositeStore({ id: 'selector-writes', domains: { knowledge: store } }),
+        tools: true,
+        scopes: knowledgeMemoryScopes(),
+      });
+      const tool = agentKnowledge.createTools({ principals: ['org:acme'] }).knowledge_page!;
+      const write = (input: Record<string, unknown>) => tool.execute!(input as never, {} as never);
+      await write({ op: 'write', page: page.id, select: { text: 'old line' }, body: 'new line', expectedVersion: 1 });
+      expect((await store.getPage({ id: page.id, read: 'all' }))?.body).toBe(
+        'Intro\n## Setup\nnew line\n## Next\nKeep',
+      );
+      await expect(
+        write({ op: 'write', page: page.id, select: { heading: 'Setup' }, body: 'stale', expectedVersion: 1 }),
+      ).rejects.toMatchObject(conflict);
+      await write({ op: 'write', page: page.id, select: { heading: 'Setup' }, body: '', expectedVersion: 2 });
+      expect((await store.getPage({ id: page.id, read: 'all' }))?.body).toBe('Intro\n## Next\nKeep');
+    });
+
     it('fills the page it read, and refuses once someone else has written it', async () => {
       const { page } = await knowledge.upsertPage({ ...faq, body: 'placeholder' });
 

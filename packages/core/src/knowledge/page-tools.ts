@@ -57,6 +57,7 @@ import {
   KNOWLEDGE_READ_REST_OUTLINE_TOKENS,
   knowledgeBodySkeleton,
   KnowledgeBodyLines,
+  knowledgeBodySections,
   knowledgeBodyGrep,
   knowledgeBodyOutline,
   knowledgeBodySection,
@@ -1902,6 +1903,27 @@ const NUMBERED_LINE = /^\s*\d+\u2502/;
  * Without one, a body longer than one read returns is refused: the writer can only have seen part
  * of it, and writing that part back would drop the rest.
  */
+function selectedRange(body: string, select: NonNullable<PageInput['select']>): KnowledgeLineRange {
+  const lines = new KnowledgeBodyLines(body);
+  const matches: Array<{ start: number; end: number }> = [];
+  if (select.heading !== undefined) {
+    matches.push(...knowledgeBodySections(body).filter(section => section.title === select.heading));
+  } else if (select.text !== undefined) {
+    const text = select.text;
+    for (const start of lines.starts) {
+      const end = start + text.length;
+      if (body.startsWith(text, start) && (end === body.length || body[end] === '\n' || text.endsWith('\n'))) {
+        matches.push({ start, end });
+      }
+    }
+  }
+  if (matches.length !== 1) {
+    throw new Error(`select must match exactly one complete line, block or heading; found ${matches.length} matches.`);
+  }
+  const match = matches[0]!;
+  return { start: { line: lines.lineAt(match.start) }, end: { line: lines.lineAt(match.end - 1) } };
+}
+
 function writtenBody(
   args: PageInput,
   page: KnowledgePage,
@@ -1917,6 +1939,10 @@ function writtenBody(
         `This body still has the line numbers a ${read} put in front of each line ("12│"). Write the text without them.`,
       );
     }
+  }
+  if (args.select) {
+    if (args.expectedVersion !== page.version) return { body: args.body };
+    args = { ...args, range: selectedRange(stored, args.select) };
   }
   if (args.range) {
     if (args.body === undefined) throw new Error('range needs body: the text that replaces those lines.');
@@ -1963,6 +1989,7 @@ function writtenBody(
 }
 
 type PageInput = {
+  select?: { text?: string; heading?: string };
   range?: KnowledgeLineRange;
   op: 'write' | 'move' | 'merge' | 'delete';
   page?: string;
@@ -2028,6 +2055,14 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             `${KNOWLEDGE_LINK_INSTRUCTION} ` +
             'A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`; when the nearby search stops at its budget, the entry carries `incomplete: true` and the page may still exist.',
         },
+        select: {
+          type: 'object',
+          description:
+            'Edit by exact, case-sensitive text (complete lines) or heading title. Must match once. A heading selects its section including subsections, ignoring fenced code. Needs body and expectedVersion; cannot be combined with range.',
+          properties: { text: { type: 'string', minLength: 1 }, heading: { type: 'string', minLength: 1 } },
+          oneOf: [{ required: ['text'] }, { required: ['heading'] }],
+          additionalProperties: false,
+        },
         range: {
           type: 'object',
           description: `Edit: a range a ${canRead ? 'knowledge_read' : 'read'} returned (or part of one), e.g. {"start": {"line": 12}, "end": {"line": 14}}. \`body\` then replaces lines 12 through 14; an empty body removes them. A \`col\` limits it to part of a very long line. Needs expectedVersion.`,
@@ -2070,6 +2105,16 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           : {}),
       },
       required: ['op'],
+      allOf: [
+        {
+          if: { required: ['select'] },
+          then: {
+            properties: { op: { const: 'write' } },
+            required: ['page', 'body', 'expectedVersion'],
+            not: { required: ['range'] },
+          },
+        },
+      ],
       additionalProperties: false,
     } satisfies JSONSchema7,
     execute: async (input, context) => {
