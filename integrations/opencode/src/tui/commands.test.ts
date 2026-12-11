@@ -122,6 +122,7 @@ describe('toasts', () => {
     expect(activityToast({ at: 1, kind: 'reflection', text: 'Reflected' })).toBeUndefined();
     expect(activityToast({ at: 1, kind: 'observation', text: 'Observed' })).toBeUndefined();
     expect(activityToast({ at: 1, kind: 'revert', text: 'Reverted' })).toBeUndefined();
+    expect(activityToast({ at: 1, kind: 'fork', text: 'Forked; memory copied from the parent' })).toBeUndefined();
   });
 
   it('names the model setting of the role that failed, or both when the server does not say', () => {

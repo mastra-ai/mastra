@@ -190,6 +190,7 @@ const ACTIVITY_FALLBACK: Record<RpcActivity['kind'], string> = {
   reflection: 'Observations reflected',
   failure: 'Memory failed',
   revert: 'Conversation reverted',
+  fork: 'Session forked',
 };
 
 /** One activity entry's text: the server's own text, or a default for its kind when that is empty. */

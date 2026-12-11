@@ -67,6 +67,8 @@ describe('sidebar activity', () => {
   it('keeps entries on one line and fills in empty text', () => {
     expect(activityText({ at: 1, kind: 'observation', text: 'Observed\n 12 messages ' })).toBe('Observed 12 messages');
     expect(activityText({ at: 1, kind: 'activation', text: '  ' })).toBe('Observations activated');
+    expect(activityText({ at: 1, kind: 'fork', text: '' })).toBe('Session forked');
+    expect(activityText({ at: 1, kind: 'fork', text: 'Forked; memory copied' })).toBe('Forked; memory copied');
   });
 
   it('lists the newest entries first', () => {
