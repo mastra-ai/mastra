@@ -1,4 +1,36 @@
-import { capPersistedText, readRequestedModel, readRequestId } from '../loop/shared/provider-error-details';
+import {
+  capPersistedText,
+  readProviderErrorDetails,
+  readRequestedModel,
+  readRequestId,
+  readStructuredProviderExplanation,
+} from '../loop/shared/provider-error-details';
+
+export function singleLineLogText(value: string, limit = 1000): string {
+  const text = value.replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, ' ').trim();
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+export function summarizeProviderErrorForLog(error: Error): { summary: string; requestId?: string } {
+  const { statusCode, requestId } = readProviderErrorDetails(error);
+  const code = providerErrorFacts(error).codes?.[0];
+  const body = readField(error, 'responseBody');
+  const message = error.message.trim();
+  const fallback = message && !(typeof body === 'string' && message === body.trim()) ? message : undefined;
+  const reason = readStructuredProviderExplanation(error) ?? fallback ?? 'Model API request failed';
+  const context = [statusCode === undefined ? undefined : `HTTP ${statusCode}`, code && singleLineLogText(code, 100)]
+    .filter(Boolean)
+    .join(' ');
+  return {
+    summary: `${context ? `${context}: ` : ''}${singleLineLogText(reason)}`,
+    requestId: requestId && singleLineLogText(requestId, 100),
+  };
+}
+
+export function providerErrorLogLine(prefix: string, error: Error, runId?: string): string {
+  const { summary, requestId } = summarizeProviderErrorForLog(error);
+  return `${prefix}: ${summary}${requestId ? ` (request id ${requestId})` : ''}${runId ? ` (run id ${singleLineLogText(runId, 100)})` : ''}`;
+}
 
 export const PROVIDER_FAILURE_KINDS = [
   'auth',
