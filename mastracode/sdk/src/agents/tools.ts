@@ -75,6 +75,11 @@ export class LazyNotificationsStorage extends NotificationsStorage {
     return (await this.getNotificationsStorage()).updateNotificationsStatus(input);
   }
 
+  /** Forwarded so the real store's atomic insert-if-absent runs instead of the base-class default. */
+  override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+    return (await this.getNotificationsStorage()).createNotificationOnce(input);
+  }
+
   async dangerouslyClearAll() {
     return (await this.getNotificationsStorage()).dangerouslyClearAll();
   }
