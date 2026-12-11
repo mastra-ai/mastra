@@ -457,7 +457,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
       // ── Patch non-stage metadata / sessions / title ──────────────────────────
       defineOperation('workItemUpdate', {
         access: 'write',
-        effect: 'change',
+        effect: 'destructive',
         handle: async (input, ctx) => {
           const tenant = requireTenant(ctx);
 

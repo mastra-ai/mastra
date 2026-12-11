@@ -208,6 +208,33 @@ describe('an operation over HTTP and over MCP', () => {
       tool!.execute!({ kind: 'agent-waiting', sourceId: sessionId, occurrence: String(suspendedAt) }, {} as never),
     ).rejects.toThrow('400: invalid_environment (buildTriggers.schedule.cron: cron is required)');
   });
+
+  it('gives an MCP client the reason a start was rejected', async () => {
+    const read = operations.find(operation => operation.key === 'attentionRead')!;
+    const rejecting: FactoryOperation = {
+      ...read,
+      handle: async () =>
+        json({ result: { status: 'rejected', code: 'not_ready', reason: 'Card is not in a startable phase' } }, 422),
+    };
+    const [tool] = Object.values(
+      createOperationTools({
+        operations: [rejecting],
+        factoryProjectId: projectId,
+        access: 'write',
+        admin: false,
+        context: () => ({
+          tenant: { orgId: 'org1', userId: 'u1' },
+          authEnabled: true,
+          isAdmin: async () => false,
+          audit: async () => {},
+          origin: () => ({ actorProfile: undefined, context: {} }),
+        }),
+      }),
+    );
+    await expect(
+      tool!.execute!({ kind: 'agent-waiting', sourceId: sessionId, occurrence: String(suspendedAt) }, {} as never),
+    ).rejects.toThrow('422: not_ready: Card is not in a startable phase');
+  });
 });
 
 describe('an admin-only operation over HTTP and over MCP', () => {

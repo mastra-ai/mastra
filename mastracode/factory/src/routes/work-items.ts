@@ -313,7 +313,7 @@ export class WorkItemRoutes extends Route<WorkItemRoutesDeps> {
       // ── Pick the pull request a card's sessions work on ──────────────────────
       defineOperation('workItemWorkingPullRequest', {
         access: 'write',
-        effect: 'change',
+        effect: 'destructive',
         handle: async (input, ctx) => {
           const resolved = await this.#resolveProject(input, ctx);
           const contract = FACTORY_ROUTE_CONTRACTS.workItemWorkingPullRequest;

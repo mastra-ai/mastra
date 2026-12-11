@@ -91,7 +91,7 @@ export class SandboxEnvRoutes extends Route<SandboxEnvRoutesDeps> {
       this.#operation('projectSandboxEnvSet', 'admin', 'destructive', (input, ctx, scope) =>
         this.#handlers.set(input, ctx, scope),
       ),
-      this.#operation('projectSandboxEnvUpdate', 'admin', 'change', (input, ctx, scope) =>
+      this.#operation('projectSandboxEnvUpdate', 'admin', 'destructive', (input, ctx, scope) =>
         this.#handlers.update(input, ctx, scope),
       ),
       this.#operation('projectSandboxEnvDelete', 'admin', 'destructive', (input, ctx, scope) =>

@@ -438,7 +438,7 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
         // The auth gate holds every project change to admins; the handler
         // also names the admin-only field it refuses.
         access: 'admin',
-        effect: 'change',
+        effect: 'destructive',
         handle: async (input, ctx) => {
           const tenant = this.#tenant(ctx);
           const id = this.#projectId(input);
@@ -508,7 +508,7 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
       }),
       defineOperation('projectEnvironmentUpdate', {
         access: 'admin',
-        effect: 'change',
+        effect: 'destructive',
         handle: async (input, ctx) => this.#handlers.update(input, this.#environmentScope(input, ctx)),
       }),
       ...this.#buildOperations(),

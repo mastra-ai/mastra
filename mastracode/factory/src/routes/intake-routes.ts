@@ -369,7 +369,7 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
         this.#intakeOrder(ctx, await this.#resolve(input, ctx)),
       ),
 
-      this.#operation('intakeOrderUpdate', 'admin', 'change', async (input, ctx) => {
+      this.#operation('intakeOrderUpdate', 'admin', 'destructive', async (input, ctx) => {
         const scope = await this.#resolve(input, ctx);
         await this.#requireAdmin(ctx, scope);
         const { boardKeys } = await this.#body(input, contracts.intakeOrderUpdate.bodySchema);
@@ -482,7 +482,7 @@ export class IntakeRouteRoutes extends Route<IntakeRouteRoutesDeps> {
         return this.#respond(scope, route, 201);
       }),
 
-      this.#operation('intakeRouteUpdate', 'admin', 'change', async (input, ctx) => {
+      this.#operation('intakeRouteUpdate', 'admin', 'destructive', async (input, ctx) => {
         const scope = await this.#resolve(input, ctx);
         await this.#requireAdmin(ctx, scope);
         const id = this.#routeId(input);

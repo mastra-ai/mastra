@@ -33,7 +33,7 @@ const NOT_OFFERED = new Set<FactoryRouteContractKey>([
 const PROJECT_PATH_PREFIX = '/web/factory/projects/:id';
 
 /** `boardPhases` → `factory_board_phases`. */
-function contractToolName(key: string): string {
+export function contractToolName(key: string): string {
   return `factory_${key.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}`;
 }
 
@@ -83,9 +83,15 @@ function issueDetails(payload: object): string {
 
 function refusalMessage(status: number, payload: unknown, text = ''): string {
   if (payload && typeof payload === 'object') {
-    const { message, error } = payload as { message?: unknown; error?: unknown };
+    const { message, error, result } = payload as { message?: unknown; error?: unknown; result?: unknown };
     const reason = typeof message === 'string' && message ? message : typeof error === 'string' && error ? error : '';
     if (reason) return `${status}: ${reason}${issueDetails(payload)}`;
+    // A rejected start answers `{ result: { code, reason } }`.
+    if (result && typeof result === 'object') {
+      const { code, reason: why } = result as { code?: unknown; reason?: unknown };
+      const parts = [code, why].filter((part): part is string => typeof part === 'string' && part !== '');
+      if (parts.length) return `${status}: ${parts.join(': ')}`;
+    }
   }
   return `${status}: ${text || 'request failed'}`;
 }

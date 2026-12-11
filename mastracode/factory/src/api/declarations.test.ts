@@ -11,7 +11,7 @@ import { SandboxEnvRoutes } from '../routes/sandbox-envs.js';
 import { SkillRoutes } from '../routes/skills.js';
 import { WorkItemRoutes } from '../routes/work-items.js';
 import { operationOf } from './http.js';
-import { createOperationTools } from './mcp.js';
+import { contractToolName, createOperationTools } from './mcp.js';
 import type { FactoryOperation } from './operation.js';
 
 /** Every operation the Factory serves, from the route builders `factory.ts` uses. */
@@ -70,7 +70,8 @@ describe('operation declarations', () => {
   it.each(keys)('%s declares an effect its method allows', key => {
     const operation = operations.find(candidate => candidate.key === key)!;
     if (operation.contract.method === 'GET') expect(operation.effect).toBe('read');
-    if (operation.contract.method === 'DELETE') expect(operation.effect).toBe('destructive');
+    // A PATCH or PUT overwrites or clears what was saved, so it isn't additive either.
+    if (['DELETE', 'PATCH', 'PUT'].includes(operation.contract.method)) expect(operation.effect).toBe('destructive');
   });
 
   // An overwrite that can't be undone must ask for confirmation in MCP clients.
@@ -82,13 +83,18 @@ describe('operation declarations', () => {
       admin: true,
       context: () => ({}) as never,
     });
+    // Overwrites that aren't PATCH or PUT, which the effect rule above can't see.
     for (const name of ['factory_board_replace', 'factory_skill_override_save', 'factory_project_sandbox_env_set']) {
-      expect(tools[name]?.mcp?.annotations, name).toMatchObject({
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: false,
-      });
+      expect(tools[name]?.mcp?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     }
-    expect(tools.factory_project_sandbox_env_delete?.mcp?.annotations).toMatchObject({ idempotentHint: true });
+    const offered = operations.filter(operation => tools[contractToolName(operation.key)]);
+    expect(offered.some(operation => ['PATCH', 'PUT'].includes(operation.contract.method))).toBe(true);
+    for (const operation of offered) {
+      const { method } = operation.contract;
+      const hints = tools[contractToolName(operation.key)]!.mcp?.annotations;
+      if (['DELETE', 'PATCH', 'PUT'].includes(method))
+        expect(hints, operation.key).toMatchObject({ destructiveHint: true });
+      if (operation.effect !== 'read') expect(hints?.idempotentHint, operation.key).toBe(method === 'DELETE');
+    }
   });
 });
