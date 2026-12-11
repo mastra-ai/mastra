@@ -1,5 +1,5 @@
 ---
-'@mastra/platform-workspace': patch
+'@mastra/platform-workspace': minor
 ---
 
 Fixed commands on a Platform sandbox failing with exit code 124 when the sandbox went to sleep while they ran. The command kept running, but the agent saw a timeout and often ran it again.

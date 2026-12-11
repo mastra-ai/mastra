@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import { posix as posixPath } from 'node:path';
 
-import { ATTACH_TIMEOUT_MS, CommandsApiProcessHandle, CommandsApiProcessManager } from '@internal/workspace';
+import {
+  ATTACH_TIMEOUT_MS,
+  CommandsApiProcessHandle,
+  CommandsApiProcessManager,
+  SANDBOX_TIMEOUT_GRACE_MS,
+} from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle, CommandsApiOperation } from '@internal/workspace';
 import type { RequestContext } from '@mastra/core/di';
 import type {
@@ -377,8 +382,12 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
     return this.slept;
   }
 
+  /** When E2B ends a timed process on its own, carried to every reattached stream. */
+  private deadline?: number;
+
   killAfterTimeout(ms: number): void {
     this.timeLimited = true;
+    this.deadline = Date.now() + ms + SANDBOX_TIMEOUT_GRACE_MS;
     super.killAfterTimeout(ms);
   }
 
@@ -445,7 +454,8 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
         return commands.connect(pid, {
           onStdout: data => this.emitStdout(data),
           onStderr: data => this.emitStderr(data),
-          timeoutMs: ATTACH_TIMEOUT_MS,
+          // A timed process keeps its backstop when the stream is replaced, in case the kill failed.
+          timeoutMs: this.deadline === undefined ? ATTACH_TIMEOUT_MS : Math.max(1, this.deadline - Date.now()),
         });
       })
       .catch(error => {

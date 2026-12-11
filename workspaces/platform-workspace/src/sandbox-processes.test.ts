@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { SANDBOX_TIMEOUT_GRACE_MS } from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle } from '@internal/workspace';
 
 import { SandboxError } from '@mastra/core/workspace';
@@ -31,6 +32,7 @@ class HostVm {
   readonly children = new Map<number, Child>();
   readonly calls: string[] = [];
   readonly timeouts: Array<number | undefined> = [];
+  readonly attachTimeouts: Array<number | undefined> = [];
   private streams = new Map<string, Array<(error?: Error) => void>>();
 
   /**
@@ -57,6 +59,7 @@ class HostVm {
       },
       connect: async (pid, opts = {}) => {
         record('connect');
+        this.attachTimeouts.push(opts.timeoutMs);
         const entry = this.children.get(pid);
         if (!entry || !this.running(entry)) throw new Error(`process ${pid} not found`);
         entry.listeners.push(opts);
@@ -420,6 +423,25 @@ describe('PlatformSandbox.processes', () => {
       expect(await result).toMatchObject({ success: true, exitCode: 0, stdout: 'before\nafter\n' });
       expect(vm.calls.filter(call => call.endsWith(' run'))).toEqual(['first run']);
       expect(vm.calls).toContain('second connect');
+    });
+
+    it('keeps the backstop deadline on the reattached stream of a timed command', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(e2bLease('second'));
+      const { sandbox, sleep } = sleepingSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after', undefined, { timeout: 60_000 });
+      await started();
+      sleep('first');
+      await result;
+
+      // Without it, a failed timeout kill would leave the replacement stream open-ended.
+      const [deadline] = vm.attachTimeouts;
+      expect(deadline).toBeGreaterThan(60_000);
+      expect(deadline).toBeLessThanOrEqual(60_000 + SANDBOX_TIMEOUT_GRACE_MS);
     });
 
     it('keeps waiting through a second sleep that comes later', async () => {
