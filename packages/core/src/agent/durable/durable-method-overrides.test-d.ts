@@ -4,6 +4,7 @@ import type { MessageListInput } from '../message-list';
 import type { ToolsInput } from '../types';
 import { DurableAgent } from './durable-agent';
 import { EventedAgent } from './evented-agent';
+import { ExtendedRunRegistry } from './run-registry';
 import type { DurableAgentStreamOptions, DurableAgentStreamResult } from './types';
 
 type DurableAgentResumeOptions<OUTPUT> = Parameters<DurableAgent<string, ToolsInput, OUTPUT>['resume']>[2];
@@ -95,8 +96,14 @@ class InstrumentedEventedAgent extends EventedAgent<string, ToolsInput, Answer> 
   }
 }
 
+// Consumers can bring their own run registry.
+class OwnRegistryAgent extends DurableAgent {
+  protected override readonly executionRunRegistry = new ExtendedRunRegistry();
+}
+
 declare const durable: InstanceType<ReturnType<typeof instrumentAgent>>;
 declare const evented: InstrumentedEventedAgent;
+declare const ownRegistry: OwnRegistryAgent;
 
 instrumentAgent(DurableAgent);
 
@@ -119,5 +126,9 @@ describe('legacy durable method overrides', () => {
         Promise<Omit<DurableAgentStreamResult<Answer>, 'runId'> & { runId: string; detach: () => void }>
       >();
     }
+  });
+
+  it('accepts a subclass run registry', () => {
+    expectTypeOf(ownRegistry.runRegistry).toEqualTypeOf<ExtendedRunRegistry>();
   });
 });
