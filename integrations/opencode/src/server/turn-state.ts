@@ -1,0 +1,181 @@
+import type { Plugin } from '@opencode/plugin';
+import { PRESET } from '../config.js';
+import { parentOf } from '../host/context-request.js';
+import type {
+  MastraDBMessage,
+  ObservationalMemory,
+  ObservationTurn,
+  Runtime,
+  SessionState,
+  Status,
+  Thresholds,
+  UnitDraft,
+} from './contracts.js';
+import { resourceIdOf } from './mirror.js';
+import { pinTimeZone } from './temporal.js';
+
+/** Which bucket a live unit enters the engine's list in. */
+export type LiveSource = 'input' | 'response';
+
+/** The model that served a call, as the engine names it. */
+export interface ActorModel {
+  provider: string;
+  modelId: string;
+}
+
+/**
+ * The engine handoff state as it was before the first attempt of a call. An identical message
+ * list is a retry, and it must start from this state: `prepare()` records drained parts once its
+ * save succeeds and replaces the retention floor, so a retry that read the carried state would
+ * treat output the model never answered as already read.
+ */
+export interface Snapshot {
+  fingerprint: string;
+  step: number;
+  liveIds: Map<string, LiveSource>;
+  drainedPartKeys: ObservationTurn['drainedPartKeys'];
+  floorRetained: ObservationTurn['floorRetained'];
+}
+
+/** Turn driver state of one session that the shared contract does not hold. */
+export interface TurnMemo {
+  /** The session state this memo belongs to. A cleared session gets a new state and a new memo. */
+  readonly state: SessionState;
+  /** Whether the managed check ran; afterwards `state.managed` is the answer. */
+  decided: boolean;
+  /** Zone the temporal reminders are written in, fixed for the session. */
+  timeZone: string;
+  snapshot?: Snapshot;
+  /** The model of the previous call, which produced the assistant rows first seen in this call. */
+  previousModel?: ActorModel;
+}
+
+/** Flags kept per session in `ctx.storage` under `session/<sessionID>`. */
+export interface SessionFlags {
+  managed: boolean;
+  reason?: Status['reason'];
+  /** Zone the session's temporal reminders are written in. */
+  timeZone?: string;
+}
+
+/** The `ctx.storage` key of a session's flags. */
+export function flagsKey(sessionID: string): string {
+  return `session/${sessionID}`;
+}
+
+/** The plugin storage the flags live in. */
+type FlagStorage = Pick<Plugin.Context['storage'], 'get' | 'set' | 'remove'>;
+
+/** Reads a session's stored flags; undefined when none are stored or the value is not flags. */
+export async function readFlags(storage: FlagStorage, sessionID: string): Promise<SessionFlags | undefined> {
+  const value = await storage.get(flagsKey(sessionID));
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.managed !== 'boolean') return undefined;
+  return {
+    managed: record.managed,
+    ...(typeof record.reason === 'string' ? { reason: record.reason as Status['reason'] } : {}),
+    ...(typeof record.timeZone === 'string' ? { timeZone: record.timeZone } : {}),
+  };
+}
+
+/** Stores a session's flags. */
+export async function writeFlags(storage: FlagStorage, sessionID: string, flags: SessionFlags): Promise<void> {
+  await storage.set(flagsKey(sessionID), { ...flags });
+}
+
+/** Memos by session id, shared by every location because each one evaluates this module anew. */
+function memos(runtime: Runtime): Map<string, TurnMemo> {
+  return runtime.shared('mastra-om.turn.memos', () => new Map<string, TurnMemo>());
+}
+
+/** The session's memo, created when missing or when its session state was replaced by a clear. */
+export function turnMemo(runtime: Runtime, sessionID: string, state: SessionState): TurnMemo {
+  const all = memos(runtime);
+  let memo = all.get(sessionID);
+  if (memo === undefined || memo.state !== state) {
+    memo = { state, decided: false, timeZone: 'UTC' };
+    all.set(sessionID, memo);
+  }
+  return memo;
+}
+
+/** The session's memo if the driver has seen the session, without creating one. */
+export function existingMemo(runtime: Runtime, sessionID: string): TurnMemo | undefined {
+  return memos(runtime).get(sessionID);
+}
+
+/** Drops the session's memo, for a deleted session. */
+export function forgetMemo(runtime: Runtime, sessionID: string): void {
+  memos(runtime).delete(sessionID);
+}
+
+/**
+ * Decides once whether the plugin manages the session and records the answer in
+ * `memo.state.managed`, the status store and the session's stored flags. A stored decision wins;
+ * otherwise a session with a parent is a child, and a session that has no record yet but already
+ * holds more unobserved history than the blocking threshold is a backlog, which `/memory attach`
+ * observes in batches instead of one very large Observer call.
+ *
+ * Also pins the session's reminder time zone: the stored one, else this process's zone.
+ */
+export async function decideManaged(input: {
+  ctx: Plugin.Context;
+  runtime: Runtime;
+  sessionID: string;
+  memo: TurnMemo;
+  om: ObservationalMemory;
+  units: UnitDraft[];
+  thresholds: Thresholds;
+}): Promise<void> {
+  const { ctx, runtime, sessionID, memo, om, units, thresholds } = input;
+  const flags = await readFlags(ctx.storage, sessionID);
+  let managed: SessionState['managed'];
+  if (flags !== undefined) {
+    managed = flags.reason === undefined ? { value: flags.managed } : { value: flags.managed, reason: flags.reason };
+  } else if ((await parentOf(ctx, sessionID)) !== undefined) {
+    managed = { value: false, reason: 'child' };
+  } else if (await isBacklog(om, sessionID, units, thresholds)) {
+    managed = { value: false, reason: 'backlog' };
+  } else {
+    managed = { value: true };
+  }
+  const timeZone = flags?.timeZone ?? pinTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  if (flags === undefined || flags.timeZone === undefined) {
+    await writeFlags(ctx.storage, sessionID, { managed: managed.value, ...reasonOf(managed), timeZone });
+  }
+  memo.state.managed = managed;
+  memo.timeZone = timeZone;
+  memo.decided = true;
+  runtime.status.set(sessionID, { managed: managed.value, reason: managed.reason });
+}
+
+/** `{ reason }` when the decision has one, for spreading into flags. */
+function reasonOf(managed: SessionState['managed']): { reason?: Status['reason'] } {
+  return managed.reason === undefined ? {} : { reason: managed.reason };
+}
+
+/**
+ * Whether a session seen for the first time already holds more history than one blocking
+ * observation should take. A session with an OM record was managed before, so it never counts.
+ */
+async function isBacklog(
+  om: ObservationalMemory,
+  sessionID: string,
+  units: UnitDraft[],
+  thresholds: Thresholds,
+): Promise<boolean> {
+  if ((await om.getRecord(sessionID, resourceIdOf(sessionID))) !== null) return false;
+  const now = new Date();
+  const messages = units.map(
+    (unit): MastraDBMessage => ({
+      id: unit.hostId,
+      role: unit.role,
+      createdAt: now,
+      threadId: sessionID,
+      content: { format: 2, parts: unit.parts },
+    }),
+  );
+  const tokens = await om.getTokenCounter().countMessagesAsync(messages);
+  return tokens >= PRESET.observation.blockAfter * thresholds.messageTokens;
+}
