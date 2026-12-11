@@ -96,6 +96,13 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
         ...notificationInput(threadId, 'idem-failed', 'First report'),
         createdAt,
       });
+      // A wake that stored the signal and then failed leaves delivery traces on a failed row.
+      await notifications.updateNotification({
+        threadId,
+        id: 'idem-failed',
+        status: 'delivered',
+        deliveredSignalId: 'signal-1',
+      });
       const failNotification = () =>
         notifications!.updateNotification({
           threadId,
@@ -105,30 +112,47 @@ export function createNotificationsTests({ storage, peerStorage }: Notifications
           lastDeliveryAttemptAt: new Date(),
           lastDeliveryError: 'thread unavailable',
           summaryAt: new Date(),
+          summarySignalId: 'summary-1',
         });
-      await failNotification();
+      const failed = await failNotification();
+      expect(failed.deliveredAt).toBeInstanceOf(Date);
 
+      const deliverAt = new Date('2030-01-02T03:04:05.000Z');
       const revived = await notifications.createNotificationOnce({
         ...notificationInput(threadId, 'idem-failed', 'Second report'),
         kind: 'deploy',
         priority: 'high',
         payload: { attempt: 2 },
+        sourceId: 'build-2',
+        attributes: { attempt: 2 },
+        metadata: { origin: 'retry' },
+        deliverAt,
       });
 
       expect(revived.created).toBe(true);
       const stored = await notifications.getNotification({ threadId, id: 'idem-failed' });
-      expect(stored).toMatchObject({
-        status: 'pending',
-        summary: 'Second report',
-        kind: 'deploy',
-        priority: 'high',
-        payload: { attempt: 2 },
-        deliveryAttempts: 0,
-      });
-      expect(stored?.lastDeliveryError).toBeUndefined();
-      expect(stored?.lastDeliveryAttemptAt).toBeUndefined();
-      expect(stored?.summaryAt).toBeUndefined();
-      expect(stored?.createdAt.getTime()).toBe(createdAt.getTime());
+      for (const record of [revived.record, stored]) {
+        expect(record).toMatchObject({
+          status: 'pending',
+          source: 'ci',
+          summary: 'Second report',
+          kind: 'deploy',
+          priority: 'high',
+          payload: { attempt: 2 },
+          sourceId: 'build-2',
+          attributes: { attempt: 2 },
+          metadata: { origin: 'retry' },
+          deliveryAttempts: 0,
+          deliveredSignalId: 'signal-1',
+        });
+        expect(record?.deliverAt?.getTime()).toBe(deliverAt.getTime());
+        expect(record?.lastDeliveryError).toBeUndefined();
+        expect(record?.lastDeliveryAttemptAt).toBeUndefined();
+        expect(record?.deliveredAt).toBeUndefined();
+        expect(record?.summaryAt).toBeUndefined();
+        expect(record?.summarySignalId).toBeUndefined();
+        expect(record?.createdAt.getTime()).toBe(createdAt.getTime());
+      }
 
       await failNotification();
       const stores = [notifications, peerNotifications];

@@ -525,6 +525,30 @@ describe('NotificationsPG primary key', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('ADD PRIMARY KEY ("threadId", "id")'));
   });
 
+  // The duplicates keep init from adding the primary key, so `ON CONFLICT ("threadId", "id")`
+  // has no constraint to match (42P10) and the store falls back to the base-class default.
+  it('stores a keyed notification once and warns once when the table has no primary key', async () => {
+    await createLegacyTable();
+    await insertRaw('dup', 't1');
+    await insertRaw('dup', 't1');
+    const store = new NotificationsPG({ pool });
+    const warn = vi.fn();
+    store.__setLogger({ warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() } as any);
+    await store.init();
+    expect(await primaryKeyColumns()).toEqual([]);
+    warn.mockClear();
+    const input = { id: 'idem-1', threadId: 't2', source: 'jobs', kind: 'finished', summary: 'Export finished.' };
+
+    const first = await store.createNotificationOnce(input);
+    const second = await store.createNotificationOnce({ ...input, summary: 'Export finished again.' });
+
+    expect([first.created, second.created]).toEqual([true, false]);
+    expect(second.record.summary).toBe('Export finished.');
+    await expect(store.listNotifications({ threadId: 't2' })).resolves.toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no PRIMARY KEY on ("threadId", "id")'));
+  });
+
   const rejectAlterTable = (error: Error) => {
     const query = pool.query.bind(pool) as (...args: any[]) => any;
     vi.spyOn(pool, 'query').mockImplementation(((text: unknown, ...rest: any[]) =>
