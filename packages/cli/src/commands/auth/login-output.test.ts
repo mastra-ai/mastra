@@ -56,7 +56,7 @@ describe.runIf(usesXdgOpen)('login output', { timeout: 30_000 }, () => {
     const { output } = await runLogin({ exit: '${BROWSER:-true} "$1" || exit 3' });
 
     expect(links(output)).toHaveLength(1);
-    expect(output).not.toContain('Opened in your browser');
+    expect(output).not.toContain('Opened a browser');
     expect(output).not.toContain('opener-noise');
   });
 
@@ -66,7 +66,7 @@ describe.runIf(usesXdgOpen)('login output', { timeout: 30_000 }, () => {
       const { output, openedUrl } = await runLogin({ env });
 
       expect(links(output)).toEqual([openedUrl]);
-      expect(output).toContain('Opened in your browser');
+      expect(output).toContain('Opened a browser');
       expect(output).not.toContain('opener-noise');
     },
   );
@@ -76,7 +76,7 @@ describe.runIf(usesXdgOpen)('login output', { timeout: 30_000 }, () => {
 
     expect(openedUrl).toBeDefined();
     expect(links(output)).toEqual([openedUrl]);
-    expect(output).not.toContain('Opened in your browser');
+    expect(output).not.toContain('Opened a browser');
     expect(output).not.toContain('opener-noise');
   });
 });

@@ -117,8 +117,6 @@ beforeEach(() => {
   // Reset the module cache so the dynamic import picks up vi.mock factories.
   // Without this, isolate:false lets a cached credentials.js bypass the mocks.
   vi.resetModules();
-  // openBrowser doesn't run the macOS and Windows openers over SSH.
-  vi.stubEnv('SSH_CONNECTION', '');
   execFileSyncMock.mockReset();
   selectMock.mockReset();
 });

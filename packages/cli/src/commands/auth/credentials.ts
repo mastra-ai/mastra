@@ -120,14 +120,9 @@ function toBrowserUrl(url: string): string {
   return parsed.href;
 }
 
-/** Opens `rawUrl` in the browser. Throws when the user wouldn't see it open or the OS opener fails. */
+/** Opens `rawUrl` in the browser. Throws when the OS opener fails. */
 export function openBrowser(rawUrl: string) {
   const url = toBrowserUrl(rawUrl);
-  // Over SSH, macOS and Windows would open it on the remote machine's own screen. Not WSL: people also use SSH
-  // to reach WSL on their own PC.
-  if (process.env.SSH_CONNECTION && process.platform !== 'linux') {
-    throw new Error('The browser would open on the remote machine');
-  }
   // Openers such as xdg-open print their own errors. Callers print the link instead.
   const stdio = 'ignore';
   // Use execFileSync (shell: false) with argument arrays so the URL is never parsed by a shell.
@@ -359,7 +354,8 @@ async function loginAttempt(signal?: AbortSignal, options: LoginOptions = {}): P
   console.info(`\n   Sign in to Mastra:\n   ${loginUrl}\n`);
   try {
     openBrowser(loginUrl);
-    console.info(`   Opened in your browser.`);
+    // It may have opened on another machine's screen, e.g. over SSH.
+    console.info(`   Opened a browser. If you don't see it, use the link above.`);
   } catch {
     console.info(`   Open the link in a browser to continue.`);
     if (isWSL()) {
