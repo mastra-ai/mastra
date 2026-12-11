@@ -664,6 +664,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return result.rows as unknown as Row[];
   }
 
+  /** Set once the pages table is known to have `occurredAt`; columns are never dropped. */
+  #pageTimes = false;
+
+  /**
+   * Whether the pages table has `occurredAt`. A database provisioned before page times and opened
+   * with initialization disabled has none: its pages are written without a time.
+   */
+  async #hasPageTimes(executor: PageExecutor): Promise<boolean> {
+    if (!this.#pageTimes) {
+      const columns = await this.#query(executor, `SELECT name FROM pragma_table_info('${T.pages}')`);
+      this.#pageTimes = columns.some(row => String(row.name) === 'occurredAt');
+    }
+    return this.#pageTimes;
+  }
+
   async #pageRow(executor: PageExecutor, id: string): Promise<Row | undefined> {
     return (await this.#query(executor, `SELECT * FROM "${T.pages}" WHERE id = ?`, [id]))[0];
   }
@@ -1238,8 +1253,9 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       input.position ?? core.knowledgePositionBetween(await this.#lastPosition(tx, String(parent.id), false));
     const now = new Date().toISOString();
     const who = JSON.stringify(input.provenance);
+    const times = await this.#hasPageTimes(tx);
     await tx.execute({
-      sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt, occurredAt) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+      sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt${times ? ', occurredAt' : ''}) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?${times ? ', ?' : ''})`,
       args: [
         id,
         scopeId,
@@ -1256,7 +1272,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         who,
         now,
         now,
-        input.occurredAt ? input.occurredAt.toISOString() : null,
+        ...(times ? [input.occurredAt ? input.occurredAt.toISOString() : null] : []),
       ],
     });
     await this.#placed?.(tx, id, null, { reposition: input.position === undefined });
@@ -1279,16 +1295,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const name = input.name ?? String(row.name);
       const description = input.description === undefined ? (row.description ?? null) : input.description || null;
       const body = input.body === undefined ? (row.body ?? null) : input.body;
+      const times = await this.#hasPageTimes(tx);
       const occurredAt =
         input.occurredAt === undefined ? (row.occurredAt ?? null) : (input.occurredAt?.toISOString() ?? null);
       await tx.execute({
-        sql: `UPDATE "${T.pages}" SET name = ?, canonicalName = ?, description = ?, body = ?, occurredAt = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
+        sql: `UPDATE "${T.pages}" SET name = ?, canonicalName = ?, description = ?, body = ?, ${times ? 'occurredAt = ?, ' : ''}version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [
           name,
           core.canonicalKnowledgeName(name),
           description as InValue,
           body as InValue,
-          occurredAt as InValue,
+          ...(times ? [occurredAt as InValue] : []),
           JSON.stringify(input.provenance),
           now,
           input.id,
@@ -1698,6 +1715,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       writes.filter((write): write is Extract<KnowledgePageWrite, { op: K }> => write.op === op);
 
     await this.#transaction(async tx => {
+      const times = await this.#hasPageTimes(tx);
       const formerParents = new Map<string, string | null>();
       const deletes = of('delete');
       if (deletes.length) {
@@ -1775,11 +1793,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         pending.length = 0;
         await conflictOnKey(rows[0]!.id, () =>
           tx.execute({
-            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt, occurredAt)
+            sql: `INSERT INTO "${T.pages}" (id, scopeId, isScope, key, parentId, position, path, depth, name, canonicalName, description, body, version, createdBy, updatedBy, createdAt, updatedAt${times ? ', occurredAt' : ''})
                   SELECT json_extract(value, '$.id'), json_extract(value, '$.scope'), 0, json_extract(value, '$.key'), json_extract(value, '$.parent'),
                     json_extract(value, '$.position'), json_extract(value, '$.path'), json_extract(value, '$.depth'), json_extract(value, '$.name'),
                     json_extract(value, '$.canonical'), json_extract(value, '$.description'), json_extract(value, '$.body'), 1,
-                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ?, json_extract(value, '$.occurred') FROM json_each(?) ORDER BY key`,
+                    json_extract(value, '$.by'), json_extract(value, '$.by'), ?, ?${times ? ", json_extract(value, '$.occurred')" : ''} FROM json_each(?) ORDER BY key`,
             args: [now, now, json(rows)],
           }),
         );
@@ -1851,7 +1869,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
              canonicalName = CASE WHEN json_type(v.value, '$.name') IS NULL THEN p.canonicalName ELSE json_extract(v.value, '$.canonical') END,
              description = CASE WHEN json_type(v.value, '$.description') IS NULL THEN p.description ELSE NULLIF(json_extract(v.value, '$.description'), '') END,
              body = CASE WHEN json_type(v.value, '$.body') IS NULL THEN p.body ELSE json_extract(v.value, '$.body') END,
-             occurredAt = CASE WHEN json_type(v.value, '$.occurred') IS NULL THEN p.occurredAt ELSE json_extract(v.value, '$.occurred') END,
+             ${times ? "occurredAt = CASE WHEN json_type(v.value, '$.occurred') IS NULL THEN p.occurredAt ELSE json_extract(v.value, '$.occurred') END," : ''}
              version = p.version + 1, updatedBy = json_extract(v.value, '$.by'), updatedAt = ?1
            FROM json_each(?2) AS v
            WHERE p.id = json_extract(v.value, '$.id') AND p.version = json_extract(v.value, '$.ver') AND p.deletedAt IS NULL

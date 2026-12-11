@@ -267,3 +267,156 @@ describe('KnowledgePG pages from before page times', () => {
     ]);
   });
 });
+
+async function appendsAfterStandalone(knowledge: Knowledge) {
+  const list: KnowledgeImporterOp = {
+    op: 'upsert',
+    item: { sourceId: 'list', title: 'List', body: '', sequence: { orderBy: 'position' } },
+  };
+  Chat.ops = [list];
+  expect(await knowledge.importers!.run('b1')).toMatchObject({ outcome: 'succeeded' });
+  const storage = await knowledge.getStorage();
+  const [scope] = await storage.getScopesByAddress(['docs:acme']);
+  const sequence = (await storage.getPageByPath({ scopeId: scope!.id, path: ['chat', 'list'], read: 'all' }))!;
+  await storage.sequences!.upsertItems({
+    sequenceId: sequence.id,
+    items: [{ externalId: 'standalone', title: 'Standalone', writtenBy: 'user:alex', resolvedSchema: null }],
+  });
+  Chat.ops = [list, { op: 'upsert', item: { sourceId: 'x', title: 'x', body: 'x', parent: 'list' } }];
+  expect(await knowledge.importers!.run('b1')).toMatchObject({ outcome: 'succeeded' });
+  const { items } = await storage.sequences!.listItems({ sequenceId: sequence.id, read: 'all', limit: 10 });
+  expect(items.map(item => item.title)).toEqual(['Standalone', 'x']);
+  expect(new Set(items.map(item => item.position)).size).toBe(2);
+}
+
+async function rollsBackFailedBatch() {
+  const { page, read } = await channel('org:failed-batch');
+  const a = await store.createPage({
+    parentId: page.id,
+    name: 'a',
+    occurredAt: at('2020-01-02T00:00:00.000Z'),
+    provenance,
+  });
+  const b = await store.createPage({ parentId: page.id, name: 'b', provenance });
+  const before = await read();
+  await expect(
+    store.applyPageWrites({
+      writes: [
+        {
+          op: 'update',
+          scopeId: a.scopeId,
+          id: a.id,
+          expectedVersion: a.version,
+          occurredAt: at('2024-01-01T00:00:00.000Z'),
+          provenance,
+        },
+        { op: 'update', scopeId: b.scopeId, id: b.id, expectedVersion: b.version + 5, name: 'stale', provenance },
+      ],
+    }),
+  ).rejects.toThrow();
+  expect((await store.getPage({ id: a.id, read: 'all' }))!.occurredAt?.toISOString()).toBe('2020-01-02T00:00:00.000Z');
+  expect(await read()).toEqual(before);
+}
+
+describe('KnowledgePG importer children of a position sequence', () => {
+  it('appends a child after a standalone item', async () => {
+    const importSchema = 'knowledge_page_time_position_test';
+    await pool.query(`DROP SCHEMA IF EXISTS ${importSchema} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${importSchema}`);
+    try {
+      await appendsAfterStandalone(
+        new Knowledge({
+          scopes: { 'docs:$orgId': {} },
+          storage: new PostgresStore({ id: 'page-time-position', pool, schemaName: importSchema }),
+          importers: [new Chat({ id: 'b1', target: 'docs:acme#chat' })],
+        }),
+      );
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS ${importSchema} CASCADE`);
+    }
+  });
+});
+
+describe('KnowledgePG a failed page batch', () => {
+  it('leaves page times and timeline items as they were', rollsBackFailedBatch);
+});
+
+describe('KnowledgePG pages on a schema from before page times, without init', () => {
+  it('writes pages singly and in batches, and places them at createdAt', async () => {
+    const oldSchema = 'knowledge_page_time_pre_upgrade';
+    await pool.query(`DROP SCHEMA IF EXISTS ${oldSchema} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${oldSchema}`);
+    try {
+      await new KnowledgePG({ pool, schemaName: oldSchema }).init();
+      await pool.query(`ALTER TABLE ${oldSchema}.mastra_knowledge_pages DROP COLUMN "occurredAt"`);
+      // Opened as an app with initialization disabled would: no init, so no new column.
+      const old = new KnowledgePG({ pool, schemaName: oldSchema });
+      const { scope } = await old.materializeScope({
+        address: 'org:old',
+        declaration: 'org:$orgId',
+        name: 'old',
+        provenance,
+      });
+      const channelPage = await old.createPage({ parentId: scope.id, name: 'channel', key: 'channel', provenance });
+      await old.sequences!.markSequence({ pageId: channelPage.id });
+      const plain = await old.createPage({ parentId: channelPage.id, name: 'plain', provenance });
+      const timed = await old.createPage({
+        parentId: channelPage.id,
+        name: 'timed',
+        occurredAt: at('2020-01-01T00:00:00.000Z'),
+        provenance,
+      });
+      expect(timed.occurredAt).toBeUndefined();
+      const renamed = await old.updatePage({
+        id: plain.id,
+        expectedVersion: plain.version,
+        name: 'renamed',
+        occurredAt: at('2021-01-01T00:00:00.000Z'),
+        provenance,
+      });
+      expect(renamed.occurredAt).toBeUndefined();
+      await old.applyPageWrites({
+        writes: [
+          {
+            op: 'create',
+            scopeId: scope.id,
+            id: 'batched',
+            parentId: channelPage.id,
+            name: 'batched',
+            position: 'zz',
+            depth: 2,
+            occurredAt: at('2019-01-01T00:00:00.000Z'),
+            provenance,
+          },
+          {
+            op: 'update',
+            scopeId: scope.id,
+            id: timed.id,
+            expectedVersion: timed.version,
+            name: 'timed2',
+            occurredAt: null,
+            provenance,
+          },
+        ],
+      });
+      const batched = (await old.getPage({ id: 'batched', read: 'all' }))!;
+      expect(batched.occurredAt).toBeUndefined();
+      const { items } = await old.sequences!.listItems({
+        sequenceId: channelPage.id,
+        read: 'all',
+        order: 'asc',
+        limit: 10,
+      });
+      const created = new Map([renamed, timed, batched].map(page => [page.id, page.createdAt.toISOString()]));
+      expect(items.map(item => [item.title, item.occurredAt!.toISOString()]).sort()).toEqual(
+        [
+          ['batched', created.get('batched')!],
+          ['renamed', created.get(renamed.id)!],
+          ['timed2', created.get(timed.id)!],
+        ].sort(),
+      );
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS ${oldSchema} CASCADE`);
+    }
+  });
+});

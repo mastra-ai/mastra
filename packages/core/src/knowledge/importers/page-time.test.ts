@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { InMemoryKnowledgeImportersStorage } from '../../storage/domains/knowledge/importers-inmemory';
+import { InMemoryKnowledgeStorage } from '../../storage/domains/knowledge/inmemory';
+import { InMemoryKnowledgePageStore } from '../../storage/domains/knowledge/pages-inmemory';
 import { Knowledge } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
@@ -177,5 +179,102 @@ describe('the page store places a child at its occurredAt', () => {
     child = await storage.updatePage({ id: child.id, expectedVersion: child.version, occurredAt: null, provenance });
     expect(child.occurredAt).toBeUndefined();
     expect((await read()).map(item => item.at)).toEqual([child.createdAt.toISOString()]);
+  });
+});
+
+describe.each(paths)('review follow-ups (%s)', (_name, batched) => {
+  const writeNodes = Object.getOwnPropertyDescriptor(InMemoryKnowledgeImportersStorage.prototype, 'writeNodes')!;
+  beforeEach(() => {
+    if (!batched) {
+      Object.defineProperty(InMemoryKnowledgeImportersStorage.prototype, 'writeNodes', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+  afterEach(() => {
+    Object.defineProperty(InMemoryKnowledgeImportersStorage.prototype, 'writeNodes', writeNodes);
+  });
+
+  it('appends a child after a standalone item on a position sequence', async () => {
+    const list: KnowledgeImporterOp = {
+      op: 'upsert',
+      item: { sourceId: 'list', title: 'List', body: '', sequence: { orderBy: 'position' } },
+    };
+    const { run, timeline } = setup();
+    await run([list]);
+    const { storage, page } = await timeline();
+    const sequence = (await page('list'))!;
+    await storage.sequences!.upsertItems({
+      sequenceId: sequence.id,
+      items: [{ externalId: 'standalone', title: 'Standalone', writtenBy: 'user:alex', resolvedSchema: null }],
+    });
+    await run([list, { op: 'upsert', item: { sourceId: 'x', title: 'x', body: 'x', parent: 'list' } }]);
+    const { items } = await storage.sequences!.listItems({ sequenceId: sequence.id, read: 'all', limit: 10 });
+    expect(items.map(item => item.title)).toEqual(['Standalone', 'x']);
+    expect(new Set(items.map(item => item.position)).size).toBe(2);
+  });
+
+  it('a store without sequences reports a resent item with a time as unchanged', async () => {
+    const pages = InMemoryKnowledgePageStore.prototype;
+    const create = pages.createPage;
+    const update = pages.updatePage;
+    const sequences = Object.getOwnPropertyDescriptor(InMemoryKnowledgeStorage.prototype, 'sequences')!;
+    // Like MongoDB and MySQL: no sequence storage, and the page time isn't kept.
+    pages.createPage = function (input) {
+      const { occurredAt: _drop, ...rest } = input;
+      return create.call(this, rest);
+    };
+    pages.updatePage = function (input) {
+      const { occurredAt: _drop, ...rest } = input;
+      return update.call(this, rest);
+    };
+    Object.defineProperty(InMemoryKnowledgeStorage.prototype, 'sequences', {
+      get: () => undefined,
+      configurable: true,
+    });
+    try {
+      const { run } = setup();
+      const ops: KnowledgeImporterOp[] = [
+        { op: 'upsert', item: { sourceId: 'p', title: 'p', body: 'p', occurredAt: '2020-01-02T00:00:00.000Z' } },
+      ];
+      await run(ops);
+      const receipt = await run(ops);
+      expect(receipt.counts).toMatchObject({ created: 0, updated: 0, unchanged: 1 });
+    } finally {
+      pages.createPage = create;
+      pages.updatePage = update;
+      Object.defineProperty(InMemoryKnowledgeStorage.prototype, 'sequences', sequences);
+    }
+  });
+});
+
+describe('a failed direct page batch', () => {
+  it('rolls its timeline placement back with the pages', async () => {
+    const { run, timeline } = setup();
+    await run([channel, thread('a', '2020-01-02T00:00:00.000Z'), thread('b')]);
+    const { storage, page, read } = await timeline();
+    const a = (await page('channel/a'))!;
+    const b = (await page('channel/b'))!;
+    const before = await read();
+    const provenance = { author: 'test' } as never;
+    await expect(
+      storage.applyPageWrites!({
+        writes: [
+          {
+            op: 'update',
+            scopeId: a.scopeId,
+            id: a.id,
+            expectedVersion: a.version,
+            occurredAt: new Date('2024-01-01T00:00:00.000Z'),
+            provenance,
+          },
+          { op: 'update', scopeId: b.scopeId, id: b.id, expectedVersion: b.version + 5, name: 'stale', provenance },
+        ],
+      }),
+    ).rejects.toThrow();
+    expect((await page('channel/a'))!.occurredAt).toEqual(new Date('2020-01-02T00:00:00.000Z'));
+    expect(await read()).toEqual(before);
   });
 });

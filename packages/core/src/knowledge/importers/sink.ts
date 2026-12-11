@@ -433,6 +433,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   const { binding, scope, provenance } = input;
   // The flush's stores. A batched flush swaps in its working copy while it decides (overlay.ts).
   let { storage, importers } = input;
+  const keepsTime = !!input.storage.sequences;
   let overlay: ImportOverlay | null = null;
   // Linking pages this flush may still re-resolve (MAX_KNOWLEDGE_LINK_REPAIR_SOURCES): batched link
   // repairs and the settle slice share it, and what's past it waits for the next flush's slice.
@@ -1113,12 +1114,14 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     let rendered: (Pick<Rendered, 'links' | 'section' | 'unresolved'> & { body?: string }) | undefined = hasBody
       ? await renderBody(item as KnowledgeImportItem)
       : undefined;
-    // An upsert sets the page's time, or clears it when the item has none; a declare keeps it.
-    const occurredAt = hasBody
-      ? (item as KnowledgeImportItem).occurredAt !== undefined
-        ? parseKnowledgeSequenceTime((item as KnowledgeImportItem).occurredAt!)
-        : null
-      : undefined;
+    // An upsert sets the page's time, or clears it when the item has none; a declare keeps it. A store
+    // without sequences doesn't keep it, so it is neither written nor compared there.
+    const occurredAt =
+      hasBody && keepsTime
+        ? (item as KnowledgeImportItem).occurredAt !== undefined
+          ? parseKnowledgeSequenceTime((item as KnowledgeImportItem).occurredAt!)
+          : null
+        : undefined;
     let fields = {
       name: item.title,
       ...(item.description !== undefined ? { description: fitKnowledgeImportDescription(item.description) } : {}),
@@ -1771,7 +1774,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           try {
             if (working.writes.length) await real.storage.applyPageWrites!({ writes: working.writes });
           } catch (error) {
-            if (!refusalFor(error)) throw error;
+            // A position the batch computed from child pages alone may be held by a standalone item;
+            // op by op, the store appends the page after it.
+            if (!refusalFor(error) && (error as Error).name !== 'KnowledgeSequenceItemInvalidError') throw error;
             throw new BatchFallback(`page writes: ${(error as Error).name}`);
           }
           for (const work of working.marks) await work(real.storage, real.importers);

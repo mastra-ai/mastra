@@ -559,7 +559,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const externalId = knowledgeSequencePageItemId(pageId);
     const page = (
       await tx.execute({
-        sql: `SELECT name, position, createdAt, occurredAt, updatedBy FROM "${PAGES}" WHERE id = ?`,
+        // `*`: a pages table from before page times has no `occurredAt`.
+        sql: `SELECT * FROM "${PAGES}" WHERE id = ?`,
         args: [pageId],
       })
     ).rows[0]!;

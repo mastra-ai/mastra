@@ -647,8 +647,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     // Upserts each page's item at its time; an item already right is left alone, as a single write leaves it.
     await tx.none(
       `INSERT INTO ${this.#t.items} ("id", "sequenceId", "externalId", "writtenAt", "version", "occurredAt", "position", "title", "searchText", "writtenBy", "pageId")
-        SELECT v."id", p."parentId", v."externalId", now(), 1, (extract(epoch FROM COALESCE(p."occurredAt", p."createdAt")) * 1000)::bigint, NULL, p."name", v."searchText", v."writtenBy", p."id"
-        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS v("pageId", "id", "externalId", "searchText", "writtenBy")
+        SELECT v."id", p."parentId", v."externalId", now(), 1, v."at", NULL, p."name", v."searchText", v."writtenBy", p."id"
+        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[]) AS v("pageId", "id", "externalId", "searchText", "writtenBy", "at")
         JOIN ${this.#t.pages} p ON p."id" = v."pageId"
       ON CONFLICT ("sequenceId", "externalId") DO UPDATE SET
         "occurredAt" = EXCLUDED."occurredAt", "position" = NULL, "title" = EXCLUDED."title", "searchText" = EXCLUDED."searchText",
@@ -661,6 +661,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         bulk.map(row => knowledgeSequencePageItemId(row.id)),
         bulk.map(row => knowledgeSequenceItemSearchText({ title: row.name, body: null, links: [], properties: null })),
         bulk.map(row => row.author),
+        bulk.map(row => row.at.getTime()),
       ],
     );
   }
@@ -695,7 +696,8 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     } = await loadCore();
     const externalId = knowledgeSequencePageItemId(pageId);
     const page = (await tx.oneOrNone(
-      `SELECT "name", "position", COALESCE("occurredAt", "createdAt") AS "occurredAt", "updatedBy" FROM ${this.#t.pages} WHERE "id" = $1`,
+      // `*`: a pages table from before page times has no "occurredAt".
+      `SELECT * FROM ${this.#t.pages} WHERE "id" = $1`,
       [pageId],
     ))!;
     let position: string | null = null;
@@ -719,7 +721,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         if (taken) refuseKnowledgeSequencePagePosition(position);
       }
     }
-    const occurredAt = orderBy === 'timeline' ? new Date(page.occurredAt).getTime() : null;
+    const occurredAt = orderBy === 'timeline' ? new Date(page.occurredAt ?? page.createdAt).getTime() : null;
     const title = String(page.name);
     // A page item is found by its page's name, like any item by its title.
     const searchText = knowledgeSequenceItemSearchText({ title, body: null, links: [], properties: null });
