@@ -192,6 +192,48 @@ async function waitForSavedGiveBack(threadId: string) {
   await waitFor(() => expect(sessionStorage.getItem(`factory-pending-handoff:${threadId}`)).toBeNull());
 }
 
+/**
+ * Gives back a send that failed before the host knew who is signed in, over a saved "Saved", and fails the save
+ * that merges the two as full storage would, either once or for every save from then on.
+ */
+async function giveBackUnsaved(saves: 'fail once' | 'keep failing') {
+  const user = userEvent.setup();
+  serveAgent({ sendFails: true });
+  const earlier = await openSession({ threadId: 'thread-1' });
+  await user.type(earlier.composer, 'Saved');
+  earlier.close();
+
+  const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+  const failed = await openSession({ threadId: 'thread-1', state: handoff, viewer: null });
+  await screen.findByDisplayValue('Plan the launch');
+  const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+  const full = () => {
+    throw new DOMException('Full', 'QuotaExceededError');
+  };
+  if (saves === 'fail once') put.mockImplementationOnce(full);
+  else put.mockImplementation(full);
+  failed.showViewer(signedIn('user-a'));
+  const region = screen.getByRole('region', { name: 'Thread composer' });
+  expect((await within(region).findByRole('alert')).textContent).toBe('Draft could not be saved locally.');
+  expect(failed.composer).toHaveProperty('value', 'Saved\n\nPlan the launch');
+  expect(sessionStorage.getItem('factory-pending-handoff:thread-1')).not.toBeNull();
+  return failed;
+}
+
+/** Reopens the thread while the closed composer's save is held, and lets the save go once the tab gave its copy back. */
+async function reopenDuringRetry(failed: { close: () => void }) {
+  const release = await holdDraftStorage();
+  failed.close();
+  const reopened = await renderSession({ threadId: 'thread-1' });
+  try {
+    await screen.findByText('The previous message may not have been sent. Check the transcript before retrying.');
+  } finally {
+    await release();
+  }
+  await waitForComposer(reopened.composer);
+  return reopened;
+}
+
 afterEach(async () => {
   // An open session saves its text as it unmounts, so it goes before the store is emptied.
   cleanup();
@@ -291,23 +333,7 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
   });
 
   it('lets the tab forget a failed send only once a retried save holds it, so a reload shows it once', async () => {
-    const user = userEvent.setup();
-    serveAgent({ sendFails: true });
-    const earlier = await openSession({ threadId: 'thread-1' });
-    await user.type(earlier.composer, 'Saved');
-    earlier.close();
-
-    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
-    const failed = await openSession({ threadId: 'thread-1', state: handoff, viewer: null });
-    await screen.findByDisplayValue('Plan the launch');
-    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
-      throw new DOMException('Full', 'QuotaExceededError');
-    });
-    failed.showViewer(signedIn('user-a'));
-    const region = screen.getByRole('region', { name: 'Thread composer' });
-    expect((await within(region).findByRole('alert')).textContent).toBe('Draft could not be saved locally.');
-    expect(failed.composer).toHaveProperty('value', 'Saved\n\nPlan the launch');
-    expect(sessionStorage.getItem('factory-pending-handoff:thread-1')).not.toBeNull();
+    const failed = await giveBackUnsaved('fail once');
     failed.close();
     await waitForSavedGiveBack('thread-1');
 
@@ -316,6 +342,24 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
       expect(reloaded.composer, `${reload} reload`).toHaveProperty('value', 'Saved\n\nPlan the launch');
       reloaded.close();
     }
+  });
+
+  it('gives back a failed send once when the thread reopens before its retried save lands', async () => {
+    const reopened = await reopenDuringRetry(await giveBackUnsaved('fail once'));
+    await waitForSavedGiveBack('thread-1');
+    expect(reopened.composer).toHaveProperty('value', 'Saved\n\nPlan the launch');
+    reopened.close();
+
+    const reloaded = await openSession({ threadId: 'thread-1' });
+    expect(reloaded.composer).toHaveProperty('value', 'Saved\n\nPlan the launch');
+  });
+
+  it('gives back a failed send once when its retried save fails too, and the tab keeps its copy', async () => {
+    const reopened = await reopenDuringRetry(await giveBackUnsaved('keep failing'));
+    const region = screen.getByRole('region', { name: 'Thread composer' });
+    expect((await within(region).findByRole('alert')).textContent).toBe('Draft could not be saved locally.');
+    expect(reopened.composer).toHaveProperty('value', 'Plan the launch\n\nSaved');
+    expect(sessionStorage.getItem('factory-pending-handoff:thread-1')).not.toBeNull();
   });
 
   it('gives back a send that fails after the host learned who is signed in during it', async () => {

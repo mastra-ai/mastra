@@ -19,6 +19,12 @@ function initialDraftState(key: string | undefined, initialDraft: string) {
   return { key, state };
 }
 
+// The saved draft may already hold the message, since the tab keeps its copy until a save is known to hold it.
+function withGivenBack(current: string, message: string) {
+  if (current.includes(message)) return current;
+  return current.trim() ? `${message}\n\n${current}` : message;
+}
+
 export function ChatCommandsProvider({
   children,
   initialDraft = '',
@@ -71,7 +77,7 @@ export function ChatCommandsProvider({
   // held the message for a reload can let it go once this browser holds it. That waits for a key and through
   // failed saves, so a host that never names the viewer, or a browser that never saves, keeps its own copy.
   const restoreComposerDraft = (draft: string) => {
-    setComposerDraft(current => (current.trim() ? `${draft}\n\n${current}` : draft));
+    setComposerDraft(current => withGivenBack(current, draft));
     requestAnimationFrame(() => composerInputRef.current?.focus());
     return state.saveNow();
   };
