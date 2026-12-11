@@ -20,7 +20,9 @@
       "dependsOn": ["^build", "build:lib"],
       "inputs": [
         "src/gui/**",
+        "src/ui/**",
         "src/host/gui-*.ts",
+        "src/host/rpc-client.ts",
         "src/rpc.ts",
         "vite.config.ts",
         "package.json",
