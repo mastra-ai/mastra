@@ -132,6 +132,16 @@
         "default": "./dist/identity/ee/index.cjs"
       }
     },
+    "./vault/ee": {
+      "import": {
+        "types": "./dist/vault/ee/index.d.ts",
+        "default": "./dist/vault/ee/index.js"
+      },
+      "require": {
+        "types": "./dist/vault/ee/index.d.ts",
+        "default": "./dist/vault/ee/index.cjs"
+      }
+    },
     "./background-tasks": {
       "import": {
         "types": "./dist/background-tasks/index.d.ts",
