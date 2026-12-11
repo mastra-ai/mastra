@@ -61,9 +61,10 @@ export interface CommandsApi {
 export const ATTACH_TIMEOUT_MS = 0;
 
 /**
- * How long after a process's timeout the sandbox stops it on its own. The
- * manager stops it first and reports the timeout; this is the backstop for
- * when the manager is gone, e.g. the host restarted.
+ * How long after a process's timeout E2B ends the command on its own. The
+ * manager stops it first, children included, and reports the timeout; this is
+ * the backstop for when the manager is gone, e.g. the host restarted. E2B stops
+ * only the process itself, not what it started.
  */
 export const SANDBOX_TIMEOUT_GRACE_MS = 5_000;
 
@@ -353,12 +354,11 @@ export abstract class CommandsApiProcessManager<
         stdin: options.stdinMode !== 'ignore',
         cwd: options.cwd ?? this.defaultCwd(),
         envs,
-        // The SDK's `timeoutMs` is a deadline on the output stream, not the
-        // process: without one it falls back to 60s, and once it passes the
-        // process can live on with nothing reading its output, dying unseen
-        // on its next write. So without a timeout the stream stays open. With
-        // one, the manager stops the process (below) and the stream deadline
-        // comes a little later, as a backstop if the manager is gone.
+        // The SDK's `timeoutMs` ends the command (not its children) when it
+        // passes, and without one it falls back to 60s. So without a timeout
+        // it's 0, open-ended. With one, the manager stops the process and its
+        // children (below), and E2B's deadline comes a little later, as a
+        // backstop if the manager is gone.
         timeoutMs: options.timeout ? options.timeout + SANDBOX_TIMEOUT_GRACE_MS : 0,
         // Left off entirely when unset, so the provider keeps its own default user.
         ...(this.defaultUser !== undefined && { user: this.defaultUser }),

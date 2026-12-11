@@ -543,7 +543,30 @@ describe('PlatformSandbox.processes', () => {
       expect(error.message).toContain("It's paused, not ended");
       expect(leases).toEqual(['first']);
       expect(vm.calls).not.toContain('first connect');
-      expect([...vm.children.values()].some(c => c.cmd.includes('echo before'))).toBe(true);
+      const child = [...vm.children.values()].find(c => c.cmd.includes('echo before'));
+      expect(child?.child.exitCode).toBeNull();
+      expect(child?.child.signalCode).toBeNull();
+    });
+
+    it('keeps an asleep command for get_process_output, which wakes the sandbox and finishes it', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(e2bLease('second'));
+      const { sandbox, sleep } = sleepingSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.5; echo after');
+      await until(() => [...vm.children.values()].some(c => c.cmd.includes('echo before')));
+      sleep('first');
+      const error = await result.catch(e => e);
+      expect(error).toMatchObject({ code: 'SANDBOX_ASLEEP' });
+
+      const handle = await sandbox.processes!.get(String(error.details.pid));
+      expect(handle).toBeDefined();
+      expect(await handle!.wait()).toMatchObject({ success: true, exitCode: 0 });
+      expect(handle!.stdout).toContain('after');
+      expect(vm.calls).toContain('second connect');
     });
 
     it('takes E2B saying the sandbox is not running as asleep, without asking the proxy', async () => {

@@ -307,6 +307,16 @@ class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformS
     return this.sandbox[withCommands](operation, fn);
   }
 
+  /**
+   * `executeCommand` releases its process when the wait ends. A process the sandbox
+   * went to sleep under is still running, so keep it for `get_process_output`.
+   */
+  release(pid: string): void {
+    const handle = this._tracked.get(pid);
+    if (handle instanceof PlatformProcessHandleOverLease && handle.asleep) return;
+    super.release(pid);
+  }
+
   protected createHandle(
     inner: CommandsApiHandle,
     stdinMode: SpawnProcessOptions['stdinMode'],
@@ -361,6 +371,11 @@ class PlatformProcessHandleOverLease extends CommandsApiProcessHandle {
   private timeLimited = false;
   /** A wait ended because the sandbox slept. The next one was asked for, so it wakes it. */
   private slept = false;
+
+  /** The last wait ended because the sandbox went to sleep; the process is still running. */
+  get asleep(): boolean {
+    return this.slept;
+  }
 
   killAfterTimeout(ms: number): void {
     this.timeLimited = true;
@@ -447,6 +462,8 @@ const QUICK_REATTACH_DROP_MS = 10_000;
 const MAX_QUICK_REATTACH_DROPS = 2;
 
 export class PlatformSandbox extends MastraSandbox {
+  /** Always set: the base class builds it from `processes` (spawn + wait). */
+  declare executeCommand: NonNullable<MastraSandbox['executeCommand']>;
   readonly id: string;
   readonly name = 'PlatformSandbox';
   readonly provider = 'platform';
