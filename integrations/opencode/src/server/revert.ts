@@ -1,9 +1,9 @@
 import type { Plugin } from '@opencode/plugin';
-import { forkOrigin, isHostRowId, isPluginCheckpointRow, sessionRows } from '../host/history.js';
-import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
+import { forkOrigin, isHostRowId, sessionRows } from '../host/history.js';
 import { compareMessageIds } from '../host/message-ids.js';
 import type { MastraDBMessage, ObservationalMemory, Runtime, SessionState } from './contracts.js';
 import { HANDLER_TIMEOUT_MS } from './events.js';
+import { standsBehind } from './fork.js';
 import { reportStatus } from './history.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
@@ -109,12 +109,17 @@ export async function commitRevert(
       const candidates = await unitsFrom(om, sessionID, standIns[0]?.id ?? target ?? to);
       if (candidates.length === 0) return;
       const live = new Set(rows.map((row) => row.id));
-      const removed = candidates.filter((message) => !live.has(message.id));
+      const orphaned = new Set(standIns.map((message) => message.id));
+      // A unit goes when its row is gone; a stand-in is never a row, so it goes only when the
+      // checkpoint it stands behind is gone.
+      const gone = (message: MastraDBMessage) =>
+        !live.has(message.id) && (isHostRowId(message.id) || orphaned.has(message.id));
+      const removed = candidates.filter(gone);
       if (removed.length === 0) return;
       await runtime.mirror.removeFrom(sessionID, candidates[0]!.id);
-      const survivors = candidates.filter((message) => live.has(message.id));
-      // The mirror removes a range; rows written after the boundary that still exist go back as
-      // they were stored, markers included.
+      const survivors = candidates.filter((message) => !gone(message));
+      // The mirror removes a range; units in it that stay go back as they were stored, markers
+      // included.
       if (survivors.length > 0) await om.persistMessages(survivors, sessionID, resourceIdOf(sessionID));
 
       const removedIds = new Set(removed.map((message) => message.id));
@@ -135,9 +140,13 @@ export async function commitRevert(
 }
 
 /**
- * The fork's stand-in units, oldest first, when the revert removed the checkpoint they stand
- * behind: the session is a fork, its rows hold no plugin checkpoint any more, and it has stored
- * units whose ids are not row ids. Empty otherwise, which leaves them in place.
+ * The fork's stand-in units whose checkpoint row the revert deleted, oldest first. Each stand-in
+ * names its checkpoint row (`standsBehind` in src/server/fork.ts). A row missing from the rows
+ * `ctx.session.context` lists was deleted, unless a newer compaction hides it: the latest one
+ * comes first in those rows (src/host/history.ts). Fork copies of one fork compare by their
+ * parent `seq` and rows written in the fork later sort after them (src/host/message-ids.ts), so
+ * a latest compaction that sorts before the checkpoint, or none, means the checkpoint is gone.
+ * Empty for a session that is not a fork.
  */
 async function orphanedStandIns(
   ctx: Plugin.Context,
@@ -145,14 +154,20 @@ async function orphanedStandIns(
   sessionID: string,
   rows: Awaited<ReturnType<typeof sessionRows>>,
 ): Promise<MastraDBMessage[]> {
-  if (rows.some((row) => isPluginCheckpointRow(row, CHECKPOINT_METADATA_KEY))) return [];
   if (forkOrigin(await ctx.session.get({ sessionID })) === undefined) return [];
+  const live = new Set(rows.map((row) => row.id));
+  const latest = rows.find((row) => row.type === 'compaction');
+  /** Whether the revert deleted the checkpoint row `id`. */
+  const deleted = (id: string) => !live.has(id) && (latest === undefined || compareMessageIds(latest.id, id) < 0);
   const { messages } = await om.getStorage().listMessages({
     threadId: sessionID,
     perPage: false,
     orderBy: { field: 'createdAt', direction: 'ASC' },
   });
-  return messages.filter((message) => !isHostRowId(message.id));
+  return messages.filter((message) => {
+    const behind = standsBehind(message);
+    return behind !== undefined && deleted(behind);
+  });
 }
 
 /**

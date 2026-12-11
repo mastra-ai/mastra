@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 import type { Plugin } from '@opencode/plugin';
-import { copiedByFork, forkCopy, forkOrigin, isPluginCheckpointRow, sessionRows } from '../host/history.js';
+import { copiedByFork, forkCopy, forkOrigin, isHostRowId, isPluginCheckpointRow, sessionRows } from '../host/history.js';
 import type { SessionRow } from '../host/history.js';
 import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
 import type { Activity, MastraDBMessage, Runtime } from './contracts.js';
@@ -10,6 +10,23 @@ import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { isPluginCheckpoint } from './turn-engine.js';
 import { noteRevert, readFlags, writeFlags } from './turn-state.js';
+
+/**
+ * Key in a stand-in's plugin metadata naming the fork checkpoint row it stands behind. The entry
+ * carries no `cursor`, so it is never mistaken for a plugin checkpoint.
+ */
+export const STANDS_BEHIND = 'standsBehind';
+
+/**
+ * The fork checkpoint row a stored stand-in stands behind, or undefined for any other unit. Only
+ * a stand-in's id is not a row id (`isHostRowId` in src/host/history.ts).
+ */
+export function standsBehind(message: MastraDBMessage): string | undefined {
+  if (isHostRowId(message.id)) return undefined;
+  const own = (message.content.metadata as Record<string, Record<string, unknown>> | undefined)?.[CHECKPOINT_METADATA_KEY];
+  const behind = own?.[STANDS_BEHIND];
+  return typeof behind === 'string' ? behind : undefined;
+}
 
 /** The activity kind of fork entries. */
 export const FORK_KIND: Activity['kind'] = 'fork';
@@ -101,7 +118,7 @@ async function copy(
   // OpenCode shows only as checkpoint text and `ctx.session.context` never lists, so no row maps
   // to them. The fork gets its own copies, or the driver would find nothing unobserved behind the
   // checkpoint and drop it with the kept range, the summary and the carried request.
-  const bound = checkpoint === undefined ? undefined : standInBound(checkpoint, map, messages, typeof mapped !== 'string');
+  const bound = checkpoint === undefined ? undefined : standInBound(checkpoint, map, messages);
   const visible = new Set(parentRows.map((row) => row.id));
   const standIn = new Map(
     (bound === undefined ? [] : unobserved)
@@ -128,6 +145,7 @@ async function copy(
     record,
     units: messages.filter((message) => all.has(message.id)),
     map: all,
+    standIn: checkpoint === undefined ? undefined : { ids: new Set(standIn.keys()), behind: checkpoint.id },
   });
   if (refusal === undefined) return { kind: 'copied', pastFork: false };
   await noteRevert(runtime, sessionID, ctx.storage, Date.now());
@@ -146,7 +164,6 @@ function localId(sessionID: string, parentUnitID: string): string {
 /** The fork's newest plugin checkpoint row. */
 interface ForkCheckpoint {
   id: string;
-  created: number;
   cursor: number;
 }
 
@@ -155,35 +172,36 @@ function latestPluginCheckpoint(rows: SessionRow[]): ForkCheckpoint | undefined 
   const row = rows.findLast((candidate) => isPluginCheckpointRow(candidate, CHECKPOINT_METADATA_KEY));
   if (row === undefined) return undefined;
   const own = row.metadata?.[CHECKPOINT_METADATA_KEY] as { cursor: number };
-  return { id: row.id, created: row.time.created, cursor: own.cursor };
+  return { id: row.id, cursor: own.cursor };
 }
 
 /**
  * The time before which the parent's units stand behind the fork's checkpoint, on the mirror's
- * clock: the `createdAt` of the parent's stored copy of that checkpoint, found through the row
- * mapping, or by its cursor when the rows could not be mapped. The checkpoint row's own
- * `time.created` is on another clock: OpenCode writes the row before the hook runs, so a unit the
- * hook shows first is stamped after it (src/host/history.ts). With no stored copy yet, every
- * unit counts (`Infinity`), since nothing after the checkpoint has been mirrored without one;
- * only when the rows could not be mapped either does the row's time stand in.
+ * clock. The checkpoint row's own `time.created` is on another clock: OpenCode writes the row
+ * before the hook runs, so a unit the hook shows first is stamped after it (src/host/history.ts).
+ *
+ * - With a row mapping: the `createdAt` of the parent's stored copy of that checkpoint.
+ * - Without one: the parent's stored plugin checkpoint with the same cursor. Two checkpoints share
+ *   a cursor when nothing was observed between them, and the stored copies keep no `keepID` that
+ *   could tell them apart (the mirror stores only the plugin's own metadata, and the fork's
+ *   `keepID` is a fork id). The older one is taken: it can only leave units out, which the
+ *   driver's own rule then handles, while the newer one would copy parent work from after the
+ *   fork point into the fork.
+ * - With no stored copy found: every unit (`Infinity`). A parent that never showed the
+ *   checkpoint to a call mirrored nothing after it, and the caller leaves out units visible in
+ *   the parent's rows.
  */
-function standInBound(
-  checkpoint: ForkCheckpoint,
-  map: ReadonlyMap<string, string>,
-  messages: MastraDBMessage[],
-  mapped: boolean,
-): number {
+function standInBound(checkpoint: ForkCheckpoint, map: ReadonlyMap<string, string>, messages: MastraDBMessage[]): number {
   const parentID = [...map].find(([, forkID]) => forkID === checkpoint.id)?.[0];
   const copy =
     messages.find((message) => message.id === parentID) ??
-    messages.findLast(
+    messages.find(
       (message) =>
         isPluginCheckpoint(message) &&
         (message.content.metadata as Record<string, { cursor?: unknown }> | undefined)?.[CHECKPOINT_METADATA_KEY]
           ?.cursor === checkpoint.cursor,
     );
-  if (copy !== undefined) return new Date(copy.createdAt).getTime();
-  return mapped ? Number.POSITIVE_INFINITY : checkpoint.created;
+  return copy === undefined ? Number.POSITIVE_INFINITY : new Date(copy.createdAt).getTime();
 }
 
 /**
@@ -217,8 +235,9 @@ function coverageRefusal(input: {
 
 /**
  * Stores the copy: the mapped units under the fork's ids, the thread's metadata, the remapped
- * record and the flags. A failure part-way removes what was stored, since units without their
- * record would read as unobserved history.
+ * record and the flags. Each stand-in records the fork checkpoint row it stands behind, so a
+ * revert that deletes that row removes it (src/server/revert.ts). A failure part-way removes what
+ * was stored, since units without their record would read as unobserved history.
  */
 async function store(
   runtime: Runtime,
@@ -229,15 +248,24 @@ async function store(
     record: ObservationalMemoryRecord | null;
     units: MastraDBMessage[];
     map: ReadonlyMap<string, string>;
+    standIn: { ids: ReadonlySet<string>; behind: string } | undefined;
   },
 ): Promise<void> {
-  const { sessionID, parentID, record, units, map } = input;
+  const { sessionID, parentID, record, units, map, standIn } = input;
   const target = runtime.engine(sessionID);
   const copies: MastraDBMessage[] = units.map((message) => ({
     ...message,
     id: map.get(message.id)!,
     threadId: sessionID,
     resourceId: resourceIdOf(sessionID),
+    ...(standIn?.ids.has(message.id)
+      ? {
+          content: {
+            ...message.content,
+            metadata: { ...message.content.metadata, [CHECKPOINT_METADATA_KEY]: { [STANDS_BEHIND]: standIn.behind } },
+          },
+        }
+      : {}),
   }));
   try {
     if (copies.length > 0) await target.persistMessages(copies, sessionID, resourceIdOf(sessionID));

@@ -203,10 +203,11 @@ export class Host {
   }
 
   /**
-   * Stores a compaction OpenCode summarised itself, without running the hook: a checkpoint with no
-   * plugin metadata, keeping the newest user row and what follows.
+   * Stores a completed compaction without running the hook, keeping the newest user row and what
+   * follows: by default one OpenCode summarised itself, with no plugin metadata; `metadata` adds
+   * keys, such as a plugin entry copied from an earlier checkpoint.
    */
-  opencodeCompaction(sessionID: string, summary: string): string {
+  opencodeCompaction(sessionID: string, summary: string, metadata: Record<string, unknown> = {}): string {
     const keepID = this.history(sessionID).findLast((row) => row.type === 'user')?.id;
     return this.push(sessionID, {
       id: rowId(),
@@ -214,7 +215,7 @@ export class Host {
       status: 'completed',
       reason: 'auto',
       summary,
-      metadata: keepID === undefined ? {} : { keepID },
+      metadata: { ...(keepID === undefined ? {} : { keepID }), ...metadata },
       time: { created: this.tick() },
     });
   }

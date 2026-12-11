@@ -419,6 +419,86 @@ describe('fork', () => {
     expect(sentText(next)).toContain(REVERT_NOTE);
   });
 
+  it('removes the stand-ins of a deleted checkpoint when an older plugin checkpoint stays', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_two');
+    for (const label of ['A', 'B']) await exchange(h, 'ses_two', label, 1_200);
+    h.user('ses_two', 'Compact once.');
+    await h.context('ses_two');
+    expect((await h.compact('ses_two')).result).toBeDefined();
+    // Small enough that no buffered chunk covers these before the second compaction.
+    for (const label of ['D', 'E']) await exchange(h, 'ses_two', label, 600);
+    h.user('ses_two', 'Compact twice.');
+    await h.context('ses_two');
+    expect((await h.compact('ses_two')).result).toBeDefined();
+    const fork = await h.fork('ses_two');
+    h.user(fork, 'First request in the fork.');
+    await h.context(fork);
+    h.reply(fork, 'Done in the fork.');
+    await h.idle(fork);
+    expect((await unitIds(h, fork)).some((id) => id.startsWith(`${fork}:`))).toBe(true);
+
+    // Back to just before the newer checkpoint: it goes, the older one stays.
+    const rows = h.rows(fork);
+    await h.commitRevert(fork, rows[rows.findLastIndex((row) => row.type === 'compaction') - 1]!.id);
+
+    expect((await unitIds(h, fork)).some((id) => id.startsWith(`${fork}:`))).toBe(false);
+    expect(h.runtime.status.recent(fork).at(-1)).toMatchObject({ kind: 'revert', text: REVERT_ACTIVITY });
+    h.user(fork, 'Start again from here.');
+    const next = await h.context(fork);
+    expect(sentText(next)).toContain(REVERT_NOTE);
+    // Each message is stored once, so the Observer reads it once.
+    const texts = (await h.units(fork)).map((unit) => JSON.stringify(unit.content.parts.filter((part) => part.type === 'text')));
+    expect(new Set(texts).size).toBe(texts.length);
+  });
+
+  it('bounds the stand-ins by the older of two checkpoints that share a cursor', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_tie');
+    for (const label of ['A', 'B']) await exchange(h, 'ses_tie', label, 1_200);
+    h.user('ses_tie', 'Compact once.');
+    await h.context('ses_tie');
+    const first = await h.compact('ses_tie');
+    const middle = await exchange(h, 'ses_tie', 'MIDDLE', 600);
+    const late = await exchange(h, 'ses_tie', 'LATE', 600);
+    // A second plugin checkpoint written while nothing was observed: the same cursor.
+    h.opencodeCompaction('ses_tie', first.result!.summary, { 'mastra-om': first.result!.metadata!['mastra-om'] });
+    h.user('ses_tie', 'After the second checkpoint.');
+    await h.context('ses_tie');
+
+    // The fork point lies between the two, before the parent's latest compaction: no row mapping.
+    const fork = await h.fork('ses_tie', { before: middle.reply });
+
+    const ids = await unitIds(h, fork);
+    for (const id of [middle.reply, late.user, late.reply]) expect(ids).not.toContain(`${fork}:${id}`);
+  });
+
+  it('copies every kept unit when the parent has no stored copy of the checkpoint and the rows cannot be mapped', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_bare');
+    h.user('ses_bare', 'Map the parser modules.');
+    await h.context('ses_bare');
+    for (let step = 0; step < 5; step++) {
+      h.reply('ses_bare', `Step ${step}.`, [{ name: 'read', output: filler(`BARE${step}OUT`, 1_500) }]);
+      await h.context('ses_bare');
+    }
+    // The last step is first seen inside the hook, after the compaction row was written.
+    h.reply('ses_bare', 'Step 5.', [{ name: 'read', output: filler('BARE5OUT', 1_500) }]);
+    const compaction = await h.compact('ses_bare');
+    const parent = await h.units('ses_bare');
+    const keepID = compaction.result?.metadata?.keepID as string;
+    const kept = parent.slice(parent.findIndex((unit) => unit.id === keepID)).map((unit) => unit.id);
+    // No call shows the checkpoint to the parent, and OpenCode compacts again on its own.
+    const between = h.user('ses_bare', 'A request after the checkpoint.');
+    h.reply('ses_bare', 'An answer after the checkpoint.');
+    h.opencodeCompaction('ses_bare', 'OPENCODE: a later summary.');
+
+    const fork = await h.fork('ses_bare', { before: between });
+
+    const ids = new Set(await unitIds(h, fork));
+    for (const id of kept) expect(ids.has(`${fork}:${id}`), id).toBe(true);
+  });
+
   it('starts the fork empty when the observations go past the fork point and no checkpoint was copied', async () => {
     const h = await start();
     h.session('ses_p2');
