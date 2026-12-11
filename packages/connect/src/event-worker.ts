@@ -241,8 +241,8 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
   readonly #handlers: Record<string, AnyHandler | Record<string, AnyHandler>>;
   readonly #options: ConnectEventWorkerOptions<U>;
   /**
-   * The last event that it and every event before it were handled, or the first stream's start
-   * before any event was handled, kept across subscriptions.
+   * Where the next subscription resumes, kept across subscriptions: the last event that it and every
+   * event before it were handled, else the cursor loaded from `cursorStore`, else the first stream's start.
    */
   #cursor?: EventCursor;
   /** Set once the service rejected the stored cursor: start at the newest event instead of loading it again. */
@@ -368,7 +368,7 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
     const max = this.#options.maxReconnectDelayMs ?? DEFAULT_MAX_RESUBSCRIBE_DELAY_MS;
     let failures = 0;
     while (!signal.aborted) {
-      const dispatcher = new Dispatcher(this.#cursorStore(), logger);
+      const dispatcher = new Dispatcher(this.#cursorStore(signal), logger);
       let read = false;
       try {
         // `after` and `afterTimestamp` only place the first subscription; later ones resume from the cursor.
@@ -380,11 +380,13 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
           events,
           signal,
         });
-        // Before its first event, the stream's start is the safe place to resume from, so a quiet
-        // subscription that ends doesn't make the next one start at the newest event and skip any.
+        // With no cursor to resume from, the stream's start is the safe place to resume from, so a quiet
+        // subscription that ends doesn't make the next one start at the newest event and skip any. A loaded
+        // cursor is kept instead: it holds the timestamp a rejected id falls back to, and it is where to
+        // resume when the stream started after a rejected id and `onGap` has not resynced the gap yet.
         subscription.ready.then(
           eventId => {
-            if (eventId && !this.#cursor) {
+            if (eventId && !this.#cursor && this.#owns(signal)) {
               this.#cursor = { eventId };
               this.#atTail = false;
             }
@@ -401,7 +403,7 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
           const retryInMs = Math.min(max, base * 2 ** Math.min(failures++, 20));
           logger.error('Connect event worker subscription ended; subscribing again', { error, retryInMs });
           await dispatcher.drain();
-          if (error instanceof MastraConnectError && error.code === 'invalid_cursor') {
+          if (error instanceof MastraConnectError && error.code === 'invalid_cursor' && this.#owns(signal)) {
             // Nothing to resume from: start at the newest event. Events since the rejected cursor are missed.
             // Cleared after the drain, since a save it releases can be the rejected cursor.
             this.#cursor = undefined;
@@ -416,18 +418,30 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
     }
   }
 
+  /**
+   * Whether the run with `signal` may change the in-memory cursor: a stopped run may only
+   * while no newer run has started, so it never moves or clears that run's cursor.
+   */
+  #owns(signal: AbortSignal): boolean {
+    return !signal.aborted || !this.#abort;
+  }
+
   /** The cursor kept in memory, backed by `cursorStore` when given. */
-  #cursorStore(): EventCursorStore {
+  #cursorStore(signal: AbortSignal): EventCursorStore {
     const store = this.#options.cursorStore;
     return {
       load: async () => {
         if (this.#cursor) return this.#cursor;
         if (this.#atTail || !store) return null;
-        return store.load();
+        const stored = await store.load();
+        if (stored && this.#owns(signal)) this.#cursor = stored;
+        return stored;
       },
       save: async cursor => {
-        this.#cursor = cursor;
-        this.#atTail = false;
+        if (this.#owns(signal)) {
+          this.#cursor = cursor;
+          this.#atTail = false;
+        }
         await store?.save(cursor);
       },
     };
