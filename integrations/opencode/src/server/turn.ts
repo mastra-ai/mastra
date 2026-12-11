@@ -1,5 +1,4 @@
 import type { Plugin } from '@opencode/plugin';
-import { optionThresholds } from '../config.js';
 import type { ModelLimit } from '../host/compaction-ceiling.js';
 import { modelLimit, systemText } from '../host/context-request.js';
 import type { HostModel } from '../host/context-request.js';
@@ -18,6 +17,7 @@ import type {
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
+import { requestedThresholds } from './settings.js';
 import {
   buildMessageList,
   classify,
@@ -83,14 +83,6 @@ export async function onContext(ctx: Plugin.Context, runtime: Runtime, event: Co
   } finally {
     recordDuration(runtime, { sessionID: event.sessionID, step, ms: performance.now() - started });
   }
-}
-
-/**
- * The thresholds the user asked for, before the context-window guard.
- * SWAP when src/server/settings.ts is merged: `return requestedThresholds(runtime, storage);`
- */
-async function requestedThresholds(runtime: Runtime, _storage: Plugin.Context['storage']): Promise<Thresholds> {
-  return optionThresholds(runtime.options);
 }
 
 /** One call under the session mutex. Returns the step number, or -1 when the session is unmanaged. */
