@@ -2,6 +2,7 @@ import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import { createKnowledgeUlid, KnowledgeNotFoundError } from './base';
 import { knowledgeItemTypeHidden, knowledgePositionBetween } from './pages';
 import type { KnowledgePage, KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
+import type { KnowledgePropertySchema } from './schemas';
 import {
   checkKnowledgeSequenceLightItem,
   checkKnowledgeSequenceMark,
@@ -51,6 +52,8 @@ interface State {
   itemLinks: Map<string, KnowledgePageBodyLink[]>;
   /** Item link revisions by the same key; a stored item without one is at 0. */
   linkRevisions: Map<string, number>;
+  /** Importer-saved property schemas by `<importer id>/<name>`. */
+  schemas: Map<string, { importer: string; name: string; schema: KnowledgePropertySchema }>;
 }
 
 type PageLookup = (id: string, read?: KnowledgeReadScope) => { page: KnowledgePage; readable: boolean } | undefined;
@@ -95,12 +98,16 @@ function compare(a: OrderKey, b: OrderKey): number {
   return key !== 0 ? key : byCode(a.id, b.id);
 }
 
+function emptyState(): State {
+  return { sequences: new Map(), items: new Map(), itemLinks: new Map(), linkRevisions: new Map(), schemas: new Map() };
+}
+
 /**
  * In-memory sequences. One process, no locks: the owning store runs transactions one at a time and
  * rolls them back by restoring {@link snapshot}.
  */
 export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage {
-  #s: State = { sequences: new Map(), items: new Map(), itemLinks: new Map(), linkRevisions: new Map() };
+  #s: State = emptyState();
   /** Page placement and item writes share the same per-sequence queue. */
   #writes = new Map<string, Promise<void>>();
 
@@ -215,13 +222,37 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       items: new Map([...this.#s.items].map(([key, item]) => [key, copy(item)])),
       itemLinks: structuredClone(this.#s.itemLinks),
       linkRevisions: new Map(this.#s.linkRevisions),
+      schemas: structuredClone(this.#s.schemas),
     };
   }
   restore(state: State): void {
     this.#s = state;
   }
   clear(): void {
-    this.#s = { sequences: new Map(), items: new Map(), itemLinks: new Map(), linkRevisions: new Map() };
+    this.#s = emptyState();
+  }
+
+  async listImporterSchemas(): Promise<Record<string, unknown>> {
+    return Object.fromEntries([...this.#s.schemas].map(([key, { schema }]) => [key, structuredClone(schema)]));
+  }
+
+  /** One process: a save runs in one turn, so no other save interleaves. */
+  async saveImporterSchemas(input: {
+    importer: string;
+    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
+  }): Promise<void> {
+    const stored = Object.fromEntries(
+      [...this.#s.schemas.values()]
+        .filter(entry => entry.importer === input.importer)
+        .map(entry => [entry.name, structuredClone(entry.schema)]),
+    );
+    for (const [name, schema] of Object.entries(input.plan(stored))) {
+      this.#s.schemas.set(`${input.importer}/${name}`, {
+        importer: input.importer,
+        name,
+        schema: structuredClone(schema),
+      });
+    }
   }
 
   #liveSequence(sequenceId: string): KnowledgeSequenceRecord {

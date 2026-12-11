@@ -67,10 +67,10 @@ function SignalLine({ kind, label, message, detail, mode, defaultOpen }: Omit<Si
             <Icon />
           </ActivityIcon>
           <ActivityLabel className="text-subheading">{name}</ActivityLabel>
-          {mode && <ActivityLabel className="text-body">{mode}</ActivityLabel>}
+          {mode && <ActivityLabel className="text-body-sm">{mode}</ActivityLabel>}
           {detail && <ActivityDetail className="text-body-sm">{detail}</ActivityDetail>}
           {lineHoldsMessage && message && (
-            <ActivityLabel wrap className="text-body">
+            <ActivityLabel wrap className="text-body-sm">
               {message}
             </ActivityLabel>
           )}

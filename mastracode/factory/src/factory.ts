@@ -63,7 +63,10 @@ import {
   getFactoryAuthUserId,
   authenticateFactoryBearer,
   factoryAccessSubject,
+  isAdminInCurrentOrg,
+  withPersonalOrgOwnership,
 } from './auth.js';
+import type { FactoryAuthUser } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
@@ -152,6 +155,9 @@ import {
 } from './metrics/index.js';
 import type { FactoryMetricsOptions } from './metrics/index.js';
 import { instrumentSessionFirstOutput } from './metrics/session.js';
+import { migrateFactoryStorage, runFactoryMigrations } from './migrations/index.js';
+import type { MigrateFactoryStorageOptions } from './migrations/index.js';
+import type { MigrationRunReport } from './migrations/report.js';
 import { createBoardRunGuard } from './routes/board-run-guard.js';
 import { resolveDeploymentModelProviders } from './routes/config.js';
 import {
@@ -662,6 +668,29 @@ function platformConnectSetup(): { projectId: string } | { missing: ConnectTools
   return projectId ? { projectId } : { missing: 'no_project_id' };
 }
 
+/**
+ * Boot only reports on storage migrations: it never applies them or holds boot for them, and a
+ * failed report is logged, not thrown. A host runs `factory.migrate()` to apply them.
+ */
+async function reportPendingMigrations(storage: FactoryStorage): Promise<void> {
+  try {
+    const report = await migrateFactoryStorage({ storage, mode: 'status' });
+    if (report.outcome === 'notInspectable') {
+      console.warn(`[factory] storage migrations could not be checked: ${report.error}`);
+      return;
+    }
+    const unfinished = report.entries.filter(entry => entry.status !== 'done');
+    if (unfinished.length === 0) return;
+    console.warn(
+      `[factory] storage migrations not finished: ${unfinished.map(entry => `${entry.id} (${entry.status})`).join(', ')}. Run factory.migrate() to apply them.`,
+    );
+  } catch (error) {
+    console.warn(
+      `[factory] storage migrations could not be checked: ${error instanceof Error ? error.message : error}`,
+    );
+  }
+}
+
 function warnIgnoredMcpConfig(): void {
   const mcpPath = getGlobalMcpPath();
   if (!existsSync(mcpPath)) return;
@@ -965,6 +994,15 @@ export class MastraFactory {
       throw new Error('MastraFactory.reviewedChangeRequest() needs prepare() first.');
     }
     return this.#reviewedChangeRequest(requestContext);
+  }
+
+  /**
+   * Run, or report on, Factory's storage migrations against the configured storage. Touches only
+   * that storage: no prepare(), no storage or domain init, no server, dispatcher, or timers, so a
+   * host script can call it before or beside a serving fleet.
+   */
+  migrate(options: Omit<MigrateFactoryStorageOptions, 'storage'> = {}): Promise<MigrationRunReport> {
+    return runFactoryMigrations({ ...options, storage: this.#config.storage, boards: this.#boards });
   }
 
   /**
@@ -1276,6 +1314,7 @@ export class MastraFactory {
     // Single init path: backend connection failure is a hard boot error;
     // registered app domains initialize fail-soft inside FactoryStorage.
     await timedPhase('prepare.storage.init', () => storage.init());
+    await timedPhase('prepare.migrations.status', () => reportPendingMigrations(storage));
     const workItemsInitError = storage.domainInitError('work-items');
     if (workItemsInitError instanceof WorkItemSplitModeError) throw workItemsInitError;
     for (const domain of storage.domainNames()) {
@@ -2591,7 +2630,12 @@ export class MastraFactory {
                   authorizationServers: mcpAuthorizationServers,
                   resources: authOptions.mcpResources,
                   ...(workosAuth
-                    ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
+                    ? {
+                        resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement, {
+                          withOwnership: (userId, orgId, roles) =>
+                            withPersonalOrgOwnership(workosAuth, userId, orgId, roles),
+                        }),
+                      }
                     : studioAuth?.pinnedOrganizationId
                       ? { resolveCaller: createPlatformMcpCallerResolver(studioAuth) }
                       : {}),
@@ -2605,7 +2649,10 @@ export class MastraFactory {
                         const orgId = getFactoryAuthOrgId(user);
                         const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
                         const access = factoryAccess(factoryAccessSubject(user));
-                        return { userId, ...(orgId ? { orgId } : {}), profile, access };
+                        return { userId, ...(orgId ? { orgId } : {}), profile, access, authUser: user };
+                      },
+                      api: {
+                        isAdmin: (caller: FactoryAuthUser) => isAdminInCurrentOrg(auth, caller),
                       },
                     }
                   : {}),

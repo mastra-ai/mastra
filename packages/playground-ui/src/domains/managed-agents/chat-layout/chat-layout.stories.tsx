@@ -209,7 +209,7 @@ function Conversation() {
         <ScrollAreaViewport fill>
           <div className="flex flex-1 flex-col justify-end gap-4">
             <div className="self-end rounded-2xl bg-fill px-4 py-2">
-              <Txt variant="body">Which deals close this week?</Txt>
+              <Txt variant="body-sm">Which deals close this week?</Txt>
             </div>
             <span className="flex items-center gap-2 self-start">
               <Badge variant="success" emphasis="subtle" size="sm" indicator="dot">
@@ -221,7 +221,7 @@ function Conversation() {
             </span>
             <MarkdownRenderer>{REPLY}</MarkdownRenderer>
             <div className="self-end rounded-2xl bg-fill px-4 py-2">
-              <Txt variant="body">Yes, keep it short and mention the pilot results.</Txt>
+              <Txt variant="body-sm">Yes, keep it short and mention the pilot results.</Txt>
             </div>
           </div>
         </ScrollAreaViewport>

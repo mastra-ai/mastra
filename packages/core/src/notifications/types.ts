@@ -94,6 +94,10 @@ export type ListNotificationsInput = {
   agentId?: string;
   search?: string;
   limit?: number;
+  /** Defaults to newest: updatedAt/ID descending. Oldest uses createdAt/ID ascending. IDs use binary ordering. */
+  order?: 'oldest' | 'newest';
+  /** Continue strictly after this boundary. Its order must match the requested order (default newest), or the read throws. */
+  cursor?: { order: 'oldest'; createdAt: Date; id: string } | { order: 'newest'; updatedAt: Date; id: string };
 };
 
 export type ListDueNotificationsInput = {

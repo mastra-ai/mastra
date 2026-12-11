@@ -3903,6 +3903,7 @@ ${workingMemory}`;
             inputProcessors: omConfig.observation.inputProcessors,
             threadTitle: omConfig.observation.threadTitle,
             observeAttachments: omConfig.observation.observeAttachments,
+            tokenCounting: omConfig.observation.tokenCounting,
             observeReasoning: omConfig.observation.observeReasoning,
             continuationHints: omConfig.observation.continuationHints,
             maxRetries: omConfig.observation.maxRetries,

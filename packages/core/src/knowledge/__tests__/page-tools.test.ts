@@ -636,6 +636,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(own).toEqual({
         role: 'owner',
         reasons: [{ principal: 'agent:acme:alex', role: 'owner', rule: 'agent:$orgId:$agentId', via: 'self' }],
+        denials: [],
       });
 
       // Unmaterialized scopes are explained from their declarations alone.
@@ -655,6 +656,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.support!, { page: internal.page.id })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         page: { id: internal.page.id, scope: 'account:acme:x/internal' },
         reason: 'hidden',
       });
@@ -664,6 +666,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.support!, { page: 'no-such-page' })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         reason: 'missing',
       });
       expect(await runtime.explainAccess(actors.support!, { page: 'account:acme:x/internal#nope' })).toMatchObject({
@@ -675,6 +678,7 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
       expect(await runtime.explainAccess(actors.bot!, { scope: 'kb-internal:acme' })).toEqual({
         role: null,
         reasons: [],
+        denials: [],
         reason: 'no-rule',
       });
     });

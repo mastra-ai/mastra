@@ -1,7 +1,7 @@
 import { MastraAuthStudio } from '@mastra/auth-studio';
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import type { MessageAuthor } from '@mastra/core/agent-controller';
-import { MASTRA_MESSAGE_AUTHOR_KEY } from '@mastra/core/request-context';
+import { MASTRA_MESSAGE_AUTHOR_KEY, RequestContext } from '@mastra/core/request-context';
 import {
   CompositeAuth,
   registerApiRoute,
@@ -206,6 +206,15 @@ function messageAuthor(user: FactoryAuthUser): MessageAuthor | undefined {
   };
 }
 
+/** A request context for `user` acting in person, as the gate fills one in for their requests. */
+export function callerRequestContext(user: FactoryAuthUser): RequestContext {
+  const requestContext = new RequestContext();
+  requestContext.set('user', user);
+  requestContext.set(MASTRA_MESSAGE_AUTHOR_KEY, messageAuthor(user));
+  requestContext.set(FACTORY_INTERACTIVE_KEY, true);
+  return requestContext;
+}
+
 /** True when both WorkOS credential env vars are present (legacy env gate). */
 function envWorkosConfigured(): boolean {
   return Boolean(process.env.WORKOS_API_KEY && process.env.WORKOS_CLIENT_ID);
@@ -351,7 +360,7 @@ export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubjec
 
 export const READ_ONLY_REFUSAL = { error: 'read_only', message: 'Your access to this Factory is read-only.' } as const;
 
-const ADMIN_REFUSAL = {
+export const ADMIN_REFUSAL = {
   error: 'organization_admin_required',
   message: "Only an organization admin can change this Factory's settings.",
 } as const;
@@ -376,7 +385,10 @@ async function accessRefusal(
  * person whose sign-in reports no roles — the provider confirming an admin/owner
  * role. A key administers only through its `factory:manage` scope.
  */
-async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, user: FactoryAuthUser): Promise<boolean> {
+export async function isAdminInCurrentOrg(
+  provider: IMastraAuthProvider | undefined,
+  user: FactoryAuthUser,
+): Promise<boolean> {
   const subject = factoryAccessSubject(user);
   const access = factoryAccess(subject);
   if (access === 'admin') return true;
@@ -485,7 +497,7 @@ async function personalOrgOwner(provider: MastraAuthWorkos, organizationId: stri
  * administer. Only someone who can already write there is lifted, and a lookup
  * that fails leaves the roles as they are.
  */
-async function withPersonalOrgOwnership(
+export async function withPersonalOrgOwnership(
   provider: MastraAuthWorkos,
   workosId: string,
   organizationId: string,
