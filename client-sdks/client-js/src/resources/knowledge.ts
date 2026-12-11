@@ -1,4 +1,5 @@
 import type {
+  KnowledgeGraphScopeDenial,
   KnowledgeGraphScopeGrant,
   KnowledgePageGraph,
   KnowledgePageView,
@@ -28,6 +29,8 @@ export type KnowledgePageResponse = Serialized<KnowledgePageView> & {
 export type KnowledgeGraphResponse = Serialized<KnowledgePageGraph> & {
   /** Declared access grants onto the scopes shown; absent from servers on an older core. */
   grants?: Array<KnowledgeGraphScopeGrant & { principalLabel?: string }>;
+  /** Declared `none` rules onto the scopes shown, sent only when there are any; absent from servers on an older core. */
+  denials?: Array<KnowledgeGraphScopeDenial & { principalLabel?: string }>;
 };
 /** How many other pages link to each page (`in`) and each page links to (`out`), by `[[ref]]` or note mention. */
 export interface KnowledgeLinkCountsResponse {

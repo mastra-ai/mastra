@@ -53,6 +53,35 @@ Use stagehand tools to interact with pages:
 })
 ```
 
+Stagehand runs its own model calls through the provider in `model`, so set that provider's API key in `.env` as well, for example `OPENAI_API_KEY` for an `openai/` model.
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { stagehandAgent } from './agents/stagehand-agent'
+
+export const mastra = new Mastra({
+  agents: { stagehandAgent },
+})
+```
+
+## Verify the setup
+
+Start the dev server:
+
+```bash
+mastra dev
+```
+
+Open **Stagehand Agent** in [Studio](/docs/studio/overview) and send:
+
+```text
+Go to https://example.com and tell me the main heading on the page.
+```
+
+The agent calls `stagehand_navigate`, reads the page with another Stagehand tool such as `stagehand_extract`, and replies that the heading is "Example Domain". With `headless: false`, a Chrome window opens on your machine while the agent works.
+
 ## Natural language actions
 
 When the agent uses the `stagehand_act` tool, it accepts natural language descriptions of actions:

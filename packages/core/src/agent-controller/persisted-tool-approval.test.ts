@@ -98,10 +98,18 @@ function backend() {
     return restarted;
   };
 
+  /** Park the approval once, then come back on two fresh controllers, as two server instances would. */
+  const parkThenRestartTwice = async () => {
+    const restarted = await parkThenRestart();
+    const other = await boot();
+    expect(other.approval.isArmed()).toBe(false);
+    return [restarted, other] as const;
+  };
+
   const suspendedRuns = async (session: Awaited<ReturnType<typeof boot>>) =>
     (await session.machinery.getAgent().listSuspendedRuns({ threadId: ids.threadId, resourceId: ids.resourceId })).runs;
 
-  return { parkThenRestart, suspendedRuns, executed };
+  return { parkThenRestart, parkThenRestartTwice, suspendedRuns, executed };
 }
 
 afterEach(() => {
@@ -149,5 +157,45 @@ describe('Session.respondToPersistedToolApproval', () => {
     ).rejects.toThrow('No suspended run is waiting on tool call call-unknown');
     expect(await env.suspendedRuns(session)).toHaveLength(1);
     expect(env.executed).toEqual([]);
+  }, 30_000);
+
+  it('runs the tool once when two instances approve the same stored call at once', async () => {
+    const env = backend();
+    const [a, b] = await env.parkThenRestartTwice();
+
+    const results = await Promise.allSettled([
+      a.respondToPersistedToolApproval({ toolCallId: 'call-1', approved: true }),
+      b.respondToPersistedToolApproval({ toolCallId: 'call-1', approved: true }),
+    ]);
+
+    await vi.waitFor(() => expect(env.executed).toEqual(['lookup']));
+    await vi.waitFor(async () => expect(await env.suspendedRuns(a)).toEqual([]));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    const [rejected] = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+    // The loser either lost the storage claim or found the run already resumed.
+    const reason = rejected?.reason as { id?: string; message?: string } | undefined;
+    expect(
+      reason?.id === 'AGENT_RESUME_ALREADY_CLAIMED' ||
+        reason?.message === 'No suspended run is waiting on tool call call-1',
+    ).toBe(true);
+    expect(await a.hasPersistedToolApproval('call-1')).toBe(false);
+    expect(await b.hasPersistedToolApproval('call-1')).toBe(false);
+    // Give a second resume, had one slipped through, time to run the tool again.
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(env.executed).toEqual(['lookup']);
+  }, 30_000);
+
+  it('refuses a late duplicate approval from another instance', async () => {
+    const env = backend();
+    const [a, b] = await env.parkThenRestartTwice();
+
+    await a.respondToPersistedToolApproval({ toolCallId: 'call-1', approved: true });
+    await vi.waitFor(() => expect(env.executed).toEqual(['lookup']));
+    await vi.waitFor(async () => expect(await env.suspendedRuns(a)).toEqual([]));
+
+    await expect(b.respondToPersistedToolApproval({ toolCallId: 'call-1', approved: true })).rejects.toThrow(
+      'No suspended run is waiting on tool call call-1',
+    );
+    expect(env.executed).toEqual(['lookup']);
   }, 30_000);
 });

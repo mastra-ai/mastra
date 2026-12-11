@@ -37,11 +37,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "ambient/small": [
-      {
-        "type": "toggle"
-      }
-    ],
     "ambient/large": [
       {
         "type": "toggle"
@@ -49,6 +44,11 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "ambient/small": [
+      {
+        "type": "toggle"
       }
     ],
     "qwen/qwen3.6-35b-a3b": [

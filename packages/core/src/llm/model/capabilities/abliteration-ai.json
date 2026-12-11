@@ -8,6 +8,15 @@
   ],
   "structuredOutput": ["abliterated-model-large", "abliterated-model-large-flash", "abliterated-model-large-v2"],
   "reasoning": {
+    "abliterated-model-large": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["none", "high", "max"]
+      }
+    ],
     "abliterated-model-large-v2": [
       {
         "type": "effort",
@@ -18,15 +27,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "abliterated-model-large": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["none", "high", "max"]
       }
     ],
     "abliterated-model": [

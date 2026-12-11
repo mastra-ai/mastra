@@ -466,6 +466,8 @@ export interface CommitFactoryTransitionInput {
   triageType?: FactoryTriageType;
   /** Record the person's acceptance of this item in the same revision-checked update; a no-op once set. */
   accept?: boolean;
+  /** Card metadata to merge in the same revision-checked update, when the card changes phase. */
+  metadata?: Record<string, unknown>;
 }
 
 export type CommitFactoryTransitionResult =
@@ -2489,6 +2491,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
               ...(accept ? { acceptedAt: now } : {}),
               ...(classified ? { triageType } : {}),
               ...(changesBoard ? { board: input.destinationBoard } : {}),
+              ...(input.metadata ? { metadata: { ...(row.metadata ?? {}), ...input.metadata } } : {}),
               stages: [input.destinationStage],
               // On another board, a phase of the same name is a new one: leave every phase, then enter it.
               stageHistory: changesBoard

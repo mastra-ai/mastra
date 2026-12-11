@@ -7,7 +7,7 @@ description: "Browse Charm Hyper model IDs, capabilities, context windows, and p
 
 # <img src="https://models.dev/logos/hyper.svg" alt="Charm Hyper logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Charm Hyper
 
-Access 21 Charm Hyper models through Mastra's model router. Authentication is handled automatically using the `HYPER_API_KEY` environment variable.
+Access 24 Charm Hyper models through Mastra's model router. Authentication is handled automatically using the `HYPER_API_KEY` environment variable.
 
 Learn more in the [Charm Hyper documentation](https://hyper.charm.land).
 
@@ -82,6 +82,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.6
   },
   {
+    "model": "hyper/ergo-1.0",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.1,
+    "outputCost": 3.25
+  },
+  {
     "model": "hyper/gemma-4-26b-a4b-it",
     "imageInput": false,
     "audioInput": false,
@@ -116,6 +128,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.16332,
     "outputCost": 0.5444
+  },
+  {
+    "model": "hyper/glm-5.3-flash-economy",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.065,
+    "outputCost": 0.21
   },
   {
     "model": "hyper/glm-5.4",
@@ -166,6 +190,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 11
   },
   {
+    "model": "hyper/kimi-k3.1-pro-economy",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.5,
+    "outputCost": 7.5
+  },
+  {
     "model": "hyper/minimax-m3",
     "imageInput": true,
     "audioInput": false,
@@ -210,8 +246,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": false,
     "contextWindow": 1000000,
     "maxOutput": 131072,
-    "inputCost": 1.52432,
-    "outputCost": 4.79072
+    "inputCost": 1.7,
+    "outputCost": 5
   },
   {
     "model": "hyper/prism-flash",

@@ -81,7 +81,8 @@ export function useHandoffPrompt(): void {
   const { send: sendMessage, model } = useChatSessionActions();
   const handedOff = useRef(false);
   const recovered = useRef(false);
-  const shown = useRef(false);
+  // Set once the prompt shows: the bubble it shows in, which its send keeps.
+  const shown = useRef<{ messageId: string | undefined } | null>(null);
   const prompt = readHandoffPrompt(location.state);
   const shownMessageId = readHandoffField(location.state, 'handoffShownMessageId');
   const promptShown = shownMessageId !== undefined && transcript.entries.some(entry => entry.id === shownMessageId);
@@ -103,9 +104,9 @@ export function useHandoffPrompt(): void {
         navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
         return;
       }
-      shown.current = true;
       const files = peekHandoffFiles(sessionId);
-      if (!promptShown && (prompt || files.length > 0)) localUser(prompt, false, toOutgoing(files));
+      const showsPrompt = !promptShown && (prompt || files.length > 0);
+      shown.current = { messageId: showsPrompt ? localUser(prompt, false, toOutgoing(files)) : shownMessageId };
     }
     if (!sessionEnabled) return;
     if (prompt === undefined) {
@@ -134,7 +135,7 @@ export function useHandoffPrompt(): void {
     const outgoing = toOutgoing(files);
     void (async () => {
       if (selection) await startOn(selection);
-      await sendMessage(outgoing.length ? { text: prompt, files: outgoing } : prompt);
+      await sendMessage({ text: prompt, files: outgoing, shownMessageId: shown.current?.messageId });
       clearPendingHandoff(sessionId);
     })().catch(error => {
       restoreComposerDraft(prompt);
@@ -159,6 +160,7 @@ export function useHandoffPrompt(): void {
     navigate,
     prompt,
     promptShown,
+    shownMessageId,
     pushNotice,
     restoreComposerDraft,
     sessionId,

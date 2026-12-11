@@ -18,19 +18,136 @@ npm install @mastra/mongodb@latest
 
 ## Usage
 
-Ensure you have a [MongoDB Atlas Local (via Docker)](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-docker/) or [MongoDB Atlas Cloud](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-getting-started/) instance with MongoDB Search enabled. MongoDB 7.0+ is recommended.
+Ensure you have a [MongoDB Atlas Local (via Docker)](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-docker/) or [MongoDB Atlas Cloud](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-getting-started/) instance. MongoDB 7.0+ is recommended. Storage doesn't need MongoDB Search. Semantic recall with [MongoDB Vector](/integrations/vectors/mongodb) does.
 
-```typescript
+Add the connection string and database name to `.env`:
+
+```bash title=".env"
+MONGODB_URI=mongodb+srv://user:password@cluster.mongodb.net
+MONGODB_DB_NAME=mastra
+```
+
+`MongoDBStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { MongoDBStore } from '@mastra/mongodb'
 
-const storage = new MongoDBStore({
-  id: 'mongodb-storage',
-  uri: process.env.MONGODB_URI,
-  dbName: process.env.MONGODB_DB_NAME,
+export const mastra = new Mastra({
+  storage: new MongoDBStore({
+    id: 'mongodb-storage',
+    uri: process.env.MONGODB_URI!,
+    dbName: process.env.MONGODB_DB_NAME!,
+  }),
 })
 ```
 
-## Parameters
+### Knowledge scope placement
+
+Placing a Knowledge scope requires transactions when a parent-bound `none` rule matches a principal held by the run. Run MongoDB as a replica set or another transaction-capable deployment, with a client-backed connection. The `connectorHandler` configuration can't provide transactions, even on a replica set. Without transaction support, Core refuses these placements with `KnowledgeUnsupportedCapabilityError` before creating the scope or its candidate parent. Other scope placements keep their existing deployment requirements. See [scope declarations](/reference/knowledge/scope-declarations#deny-a-principal-with-none).
+
+### Adding memory to an agent
+
+To add MongoDB memory to an agent use the `Memory` class and create a new `storage` key using `MongoDBStore`. The configuration supports both local and remote MongoDB instances.
+
+```typescript title="src/mastra/agents/example-mongodb-agent.ts"
+import { Memory } from '@mastra/memory'
+import { Agent } from '@mastra/core/agent'
+import { MongoDBStore } from '@mastra/mongodb'
+
+export const mongodbAgent = new Agent({
+  id: 'mongodb-agent',
+  name: 'mongodb-agent',
+  instructions:
+    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    storage: new MongoDBStore({
+      id: 'mongodb-storage',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    options: {
+      generateTitle: true,
+    },
+  }),
+})
+```
+
+### Using the agent
+
+Use `memory.options` to scope recall on the follow-up request. `messageHistory: { maxTokens: 8000 }` keeps the recalled history within an 8,000-token budget. Semantic recall also needs a vector store and an embedder on `Memory`. See [MongoDB](/integrations/vectors/mongodb) to add them.
+
+```typescript title="src/test-mongodb-agent.ts"
+import 'dotenv/config'
+
+import { mastra } from './mastra'
+
+const threadId = '123'
+const resourceId = 'user-456'
+
+const agent = mastra.getAgent('mongodbAgent')
+
+const message = await agent.stream('My name is Mastra', {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+  },
+})
+
+await message.textStream.pipeTo(new WritableStream())
+
+const stream = await agent.stream("What's my name?", {
+  memory: {
+    thread: threadId,
+    resource: resourceId,
+    options: {
+      messageHistory: { maxTokens: 8000 },
+    },
+  },
+})
+
+for await (const chunk of stream.textStream) {
+  process.stdout.write(chunk)
+}
+```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `MONGODB_URI` and that the user can create collections in `MONGODB_DB_NAME`.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -229,75 +346,3 @@ await storage.close()
 ## Vector search capabilities
 
 MongoDB storage includes built-in vector search capabilities for AI applications. For detailed vector operations including index creation, upserting embeddings, similarity search, and metadata filtering, see the [MongoDB vector reference](/integrations/vectors/mongodb).
-
-## Usage example
-
-### Adding memory to an agent
-
-To add MongoDB memory to an agent use the `Memory` class and create a new `storage` key using `MongoDBStore`. The configuration supports both local and remote MongoDB instances.
-
-```typescript title="src/mastra/agents/example-mongodb-agent.ts"
-import { Memory } from '@mastra/memory'
-import { Agent } from '@mastra/core/agent'
-import { MongoDBStore } from '@mastra/mongodb'
-
-export const mongodbAgent = new Agent({
-  id: 'mongodb-agent',
-  name: 'mongodb-agent',
-  instructions:
-    'You are an AI agent with the ability to automatically recall memories from previous interactions.',
-  model: '__GATEWAY_OPENAI_MODEL__',
-  memory: new Memory({
-    storage: new MongoDBStore({
-      id: 'mongodb-storage',
-      uri: process.env.MONGODB_URI!,
-      dbName: process.env.MONGODB_DB_NAME!,
-    }),
-    options: {
-      generateTitle: true,
-    },
-  }),
-})
-```
-
-### Using the agent
-
-Use `memoryOptions` to scope recall for this request. Set `lastMessages: 5` to limit recency-based recall, and use `semanticRecall` to fetch the `topK: 3` most relevant messages, including `messageRange: 2` neighboring messages for context around each match.
-
-```typescript title="src/test-mongodb-agent.ts"
-import 'dotenv/config'
-
-import { mastra } from './mastra'
-
-const threadId = '123'
-const resourceId = 'user-456'
-
-const agent = mastra.getAgent('mongodbAgent')
-
-const message = await agent.stream('My name is Mastra', {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-})
-
-await message.textStream.pipeTo(new WritableStream())
-
-const stream = await agent.stream("What's my name?", {
-  memory: {
-    thread: threadId,
-    resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
-    semanticRecall: {
-      topK: 3,
-      messageRange: 2,
-    },
-  },
-})
-
-for await (const chunk of stream.textStream) {
-  process.stdout.write(chunk)
-}
-```

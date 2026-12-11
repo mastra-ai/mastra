@@ -19,9 +19,10 @@
     "kimi-k3"
   ],
   "reasoning": {
-    "claude-haiku-4.5": [
+    "deepseek-v4.1-flash": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "kimi-k3": [
@@ -45,10 +46,9 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "deepseek-v4.1-flash": [
+    "claude-haiku-4.5": [
       {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "type": "toggle"
       }
     ]
   }

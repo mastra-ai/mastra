@@ -185,7 +185,10 @@ const opsBoard: StoredBoardInput = {
       name: 'Review',
       kind: 'working',
       runner: { context: 'review', skill: 'factory-review' },
-      tools: ['factory_review_source', 'factory_record_review_verdict'],
+      outcomes: [
+        { key: 'approve', label: 'Approved', to: 'review' },
+        { key: 'request-changes', label: 'Changes requested', to: 'fix' },
+      ],
       nextPhases: ['fix', 'inbox', 'closed'],
     },
     { key: 'closed', name: 'Closed', kind: 'terminal' },
@@ -664,7 +667,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
                 runner: { ...phase.runner, instructions: PLAN_NOTE },
                 autoStart: true,
                 autoStartWhen: EFFORT_LOW,
-                exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW },
+                exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW, approved: 'advance' },
               } as StoredPhase;
             case 'pr-review':
               return { ...phase, autoStart: true };

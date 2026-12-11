@@ -576,6 +576,7 @@ describe('create (platform provisioning)', () => {
       token: 'wos-token',
       orgId: 'org_123',
       keyName: 'create-factory: my-factory',
+      permissions: ['org:read', 'org:write', 'integrations:write'],
     });
     expect(platform.attachNeonDatabase).toHaveBeenCalledWith({
       token: 'wos-token',

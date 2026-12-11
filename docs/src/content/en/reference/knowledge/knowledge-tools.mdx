@@ -12,7 +12,7 @@ Knowledge gives agents eight tools. Which ones an agent gets depends on the Know
 | Group | Tools | Enabled by |
 | - | - | - |
 | Read | `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity` | `tools: true` or `tools: { read: true }` |
-| Write | `knowledge_page`, `knowledge_note`, `knowledge_sequence` | `tools: true` or `tools: { write: true }` |
+| Write | `knowledge_page`, `knowledge_note`, `knowledge_sequence` | `tools: true`, `tools: { write: true }` or `tools: { write: { allowBulkEdits: true } }` |
 | Pins | `knowledge_pin` | `pinnedContext` |
 
 Every tool acts with the run's scopes and the roles Knowledge declarations give them. A run that holds no scopes fails with:
@@ -345,7 +345,7 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     name: 'name',
     type: 'string',
     description:
-      "The page's title. On create, a path like `a/b/c` nests the page: it is titled `c` and goes under `a/b` (below `parent`, or the scope), whose pages are reused or created empty.",
+      "The page's title. On create, a path like `a/b/c` nests the page: it is titled `c` and goes under `a/b` (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.",
     isOptional: true,
   },
   {
@@ -375,6 +375,20 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     isOptional: true,
   },
   {
+    name: 'withChildren',
+    type: 'boolean',
+    description:
+      'Delete: also delete every page under `page`. Needs `expectedPages`. Refused when any of those pages is declared in config. Only offered with `tools: { write: { allowBulkEdits: true } }`.',
+    isOptional: true,
+  },
+  {
+    name: 'expectedPages',
+    type: 'number',
+    description:
+      'Delete with `withChildren`: how many pages you expect to delete, the page itself included, at most 10,000. A different count deletes nothing. Only offered with `tools: { write: { allowBulkEdits: true } }`.',
+    isOptional: true,
+  },
+  {
     name: 'sequence',
     type: "{ orderBy: 'timeline' | 'position'; itemSchema?: string }",
     description:
@@ -392,7 +406,7 @@ Lines 1–150 run past what one knowledge_read from line 1 shows, so this can't 
 
 A `body` that still has the line numbers from a read is refused: `This body still has the line numbers a knowledge_read put in front of each line ("12│"). Write the text without them.`
 
-A `write` returns `{ page, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each segment is trimmed, so `CI / CD` makes `CD` under `CI`. Each earlier segment is keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a page key is longer than 255 characters, the returned `ref` is longer than the 512 UTF-16 units a `[[link]]` can reach, the page would sit more than 10 levels below its scope, `parent` or one of its parents has no key, a page already has that key path, or the new page's `key` or `description` would be refused. On stores with transactions the parents and the page are written in one transaction: a failed create writes nothing. On stores without them, a store error after some parents were made leaves those parents. A held scope (and its held `belongsTo` parent) that the create made for its first write is left too, since it's made before the parents. Concurrent creates that need the same missing parent share one, and a concurrent create of the same page is refused as already existing. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates?, incomplete? }`: `candidates` holds the refs of the readable pages an ambiguous name matches, plus the address of a held scope with that name that hasn't been created yet. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. Before the write, a bare `[[key]]` that the run and the link index don't resolve to the same page is looked up by key near the page. The search checks the parent first, then each ancestor up to the scope. At each one it looks directly under it and one level below, and it stops at the first ancestor with a match. It only sees pages the run can read. One match is rewritten to its full ref and listed in `rewrittenLinks` as `{ ref, to }`. Several matches leave the link as written and come back as `candidates`. The search spends at most 200 lookups per write. A ref it couldn't finish comes back with `incomplete: true`, and the page may still exist. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
+A `write` returns `{ page, createdParents?, rewrittenLinks?, unresolvedLinks?, uncheckedLinks?, hint? }`. On create, a `name` with `/` is a path: `runbooks/deploy` creates a page titled `deploy` under `runbooks`, below `parent` or at the scope root. Each segment is trimmed, so `CI / CD` makes `CD` under `CI`. Each earlier segment is keyed as the importer keys a path folder (`/`, `#`, `%`, `:` and `~` escaped). A page already at that key path is reused, and a missing one is created with an empty body. `createdParents` lists the parents this write created, each as `{ id, name, ref }`, and is left out when it created none. The new page takes `key` when given, else its title's key. The create is refused before anything is written when a segment is empty or blank (`a//b`, `/a`, `a/`), a page key is longer than 255 characters, the returned `ref` is longer than the 512 UTF-16 units a `[[link]]` can reach, the page would sit more than 10 levels below its scope, `parent` or one of its parents has no key, a page already has that key path, or the new page's `key` or `description` would be refused. On stores with transactions the parents and the page are written in one transaction: a failed create writes nothing. On stores without them, a store error after some parents were made leaves those parents. A held scope (and its held `belongsTo` parent) that the create made for its first write is left too, since it's made before the parents. Concurrent creates that need the same missing parent share one, and a concurrent create of the same page is refused as already existing. A title can't contain `/` on create: rename the page afterwards to give it one. `unresolvedLinks` lists the `[[links]]` in the saved body (after a `range` edit, the whole body, so a link inside a code fence is skipped) that don't resolve to one page the run can read. A name matching several readable pages counts as resolved when exactly one of them is in the page's own scope, the scope stored links look in first (pages the run can't read aren't counted, so this can differ from the stored link). Each entry is `{ ref, candidates?, incomplete? }`: `candidates` holds the refs of the readable pages an ambiguous name matches, plus the address of a held scope with that name that hasn't been created yet. A missing page and one the run can't read look the same. Up to 20 distinct links are checked; `uncheckedLinks` counts the rest, and is set whenever any are left unchecked, even if every checked link resolved. `hint` says to link with the ref a Knowledge result or pinned page shows. Before the write, a bare `[[key]]` that the run and the link index don't resolve to the same page is looked up by key near the page. The search checks the parent first, then each ancestor up to the scope. At each one it looks directly under it and one level below, and it stops at the first ancestor with a match. It only sees pages the run can read. One match is rewritten to its full ref and listed in `rewrittenLinks` as `{ ref, to }`. Several matches leave the link as written and come back as `candidates`. The search spends at most 200 lookups per write. A ref it couldn't finish comes back with `incomplete: true`, and the page may still exist. This feedback is looked up after the write commits, so if a lookup fails the write still succeeds and the feedback is left out.
 
 | Operation | Role needed |
 | - | - |
@@ -408,6 +422,8 @@ Template pages, declared in a scope's `pages`, can be edited, annotated with not
 A scope page's name and description come from config, so `write` on a scope page changes only its body. The scope page can't be moved, merged or deleted.
 
 `delete` removes a page from reads, search and pins. It's refused while the page has child pages, for a scope page and for a template page.
+
+With `tools: { write: { allowBulkEdits: true } }`, a delete with `withChildren: true` and `expectedPages` removes the page and every page under it, up to 10,000 pages, and returns the removed pages in `deleted`. Without `withChildren`, the refusal for a page with child pages gives the count to pass. A count that no longer matches, a template page or a scope under one of the pages refuses the whole delete. Without `allowBulkEdits`, passing `withChildren` or `expectedPages` is refused.
 
 Errors:
 

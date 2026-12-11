@@ -1,3 +1,4 @@
+import { currentDeliveryOwnership } from '../../events/delivery-ownership';
 import type { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
 import type { Mastra } from '../../mastra';
@@ -361,6 +362,19 @@ export function withExecutionStreamProducer(
         ) => {
           if (topic === AGENT_STREAM_TOPIC(options.runId)) {
             const thread = producedThreadWrite({ ...options, state: threadState });
+            // A worker whose step delivery the broker gave to another consumer, for example after this process was
+            // paused, publishes nothing more: the new consumer reruns the step under the same execution claim, so no
+            // claim check tells the two apart (COR-1697).
+            const delivery = currentDeliveryOwnership();
+            const deliveryLost = () =>
+              new DurableExecutionFenceError(EXECUTION_SUPERSEDED_ERROR_ID, {
+                runId: options.runId,
+                agentId: options.agentId,
+                executionId:
+                  options.claim?.executionId ??
+                  getRunRegistryEntry(options.runId, options.mastra)?.executionFence?.claim.executionId ??
+                  '',
+              });
             const producer = getExecutionStreamProducer(options);
             if (producer) {
               try {
@@ -369,7 +383,12 @@ export function withExecutionStreamProducer(
                   event,
                   transport,
                   publishOptions,
-                  thread && (() => writeThread(thread, event)),
+                  delivery || thread
+                    ? async () => {
+                        if (delivery && !(await delivery.verify())) throw deliveryLost();
+                        if (thread) await writeThread(thread, event);
+                      }
+                    : undefined,
                 );
               } catch (error) {
                 // Like fencePubSub, a worker that lost ownership stops publishing without failing the run.
@@ -377,6 +396,7 @@ export function withExecutionStreamProducer(
                 throw error;
               }
             }
+            if (delivery && !(await delivery.verify())) return;
             // No producer to queue behind: the thread part still goes first. The event then goes on the transport,
             // which keeps the fences below; a wrapped producer would write the thread part again.
             if (thread) await writeThread(thread, event);

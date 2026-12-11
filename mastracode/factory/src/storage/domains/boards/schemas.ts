@@ -41,7 +41,7 @@ export const FACTORY_BOARD_PHASES_SCHEMA: CollectionSchema = {
     auto_start: { type: 'boolean', default: false },
     auto_start_when: { type: 'json', nullable: true },
     exit_tool: { type: 'json', nullable: true },
-    // Factory tools the phase grants the session working the card there, e.g. ["factory_record_review_verdict"].
+    // Restricted tools a working phase grants, e.g. ["source_control_create_change_request"].
     tools: { type: 'json', nullable: true },
     // Outcomes the phase's session may report, e.g. [{ key: "advance", label: "Plan approved", to: "execute" }].
     outcomes: { type: 'json', nullable: true },

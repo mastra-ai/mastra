@@ -18,6 +18,11 @@
     "zai-org/glm-5.3"
   ],
   "reasoning": {
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [
+      {
+        "type": "toggle"
+      }
+    ],
     "google/gemma-4-31b-it": [
       {
         "type": "toggle"
@@ -27,11 +32,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [
-      {
-        "type": "toggle"
       }
     ],
     "deepseek/deepseek-v4.1-flash-1017": [

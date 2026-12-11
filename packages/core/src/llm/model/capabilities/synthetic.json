@@ -22,12 +22,6 @@
     "hf:zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "hf:openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
     "hf:deepseek-ai/DeepSeek-V4.1-Flash-1017": [
       {
         "type": "effort",
@@ -35,6 +29,12 @@
       }
     ],
     "hf:Qwen/Qwen3.8-27B": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "hf:openai/gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high"]

@@ -582,6 +582,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
     if (ops.every(op => op.op === 'remove')) return null;
     return storage.transaction(async tx => {
+      await tx.lockStructure();
       // The pages that already exist along the configured path, from the scope down.
       const chain = async () => {
         const pages: KnowledgePage[] = [];
@@ -1287,7 +1288,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       const embeds: KnowledgeImportEmbedJob[] = [];
       madeFolders = [];
       try {
-        await storage.transaction(async () => {
+        await storage.transaction(async tx => {
+          await tx.lockStructure();
           if (op.op === 'remove') {
             const node = await importers.getNode(binding.id, sourceId);
             if (!node) return;
@@ -1696,7 +1698,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     // Set once a decide pass on rows read once went to create, move or delete: every later gather reads twice.
     let reread = false;
     try {
-      return await real.storage.transaction(async () => {
+      return await real.storage.transaction(async tx => {
+        await tx.lockStructure();
         for (let pass = 0; pass < BATCH_DECIDE_PASSES; pass++) {
           const rows = await gatherImportRows({
             storage: real.storage,
@@ -1918,7 +1921,10 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       after = node.sourceId;
       const embeds: KnowledgeImportEmbedJob[] = [];
       try {
-        const outcome = await storage.transaction(() => settleNode(node.sourceId, embeds, moves < budget.moves));
+        const outcome = await storage.transaction(async tx => {
+          await tx.lockStructure();
+          return settleNode(node.sourceId, embeds, moves < budget.moves);
+        });
         if (outcome.moved) moves++;
         if (outcome.moved || outcome.relinked) settled++;
         result.embeds.push(...embeds);
@@ -1950,7 +1956,10 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         after = node.sourceId;
         const embeds: KnowledgeImportEmbedJob[] = [];
         try {
-          const outcome = await storage.transaction(() => settleNode(node.sourceId, embeds, moves < budget.moves));
+          const outcome = await storage.transaction(async tx => {
+            await tx.lockStructure();
+            return settleNode(node.sourceId, embeds, moves < budget.moves);
+          });
           if (outcome.moved) moves++;
           if (outcome.moved || outcome.relinked) settled++;
           result.embeds.push(...embeds);

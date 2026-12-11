@@ -30,6 +30,11 @@ type StorageScope = {
    * `undefined` when its workflow isn't known here.
    */
   pastLastEntry?: (data: Record<string, any>) => boolean | undefined;
+  /**
+   * The id of the step whose record a step message with this data carries a sender stamp for, or
+   * `undefined` when there is none (an unknown workflow, a foreach).
+   */
+  stepIdOf?: (data: Record<string, any>) => string | undefined;
 };
 
 const scopes = new AsyncLocalStorage<StorageScope>();
@@ -41,8 +46,9 @@ export function runInStorageScope<T>(
   storageVersion: 1 | 2,
   fn: () => T,
   pastLastEntry?: StorageScope['pastLastEntry'],
+  stepIdOf?: StorageScope['stepIdOf'],
 ): T {
-  return scopes.run({ storageVersion, bases: new Map(), pastLastEntry }, fn);
+  return scopes.run({ storageVersion, bases: new Map(), pastLastEntry, stepIdOf }, fn);
 }
 
 /** Runs `fn` outside any scope, so timers it sets don't hold on to the dispatch's state. */
@@ -105,12 +111,16 @@ export function hydrateEventData(
 /**
  * A step message's data without what the next dispatch loads: the step results, and the state,
  * which becomes a patch on the run's stored state. Another run's state (a nested run handing back
- * to its parent) is sent whole.
+ * to its parent) is sent whole. The step's own occurrence stamp, as the sender held it, travels as
+ * `sentStartedBy` (`null` for none): the step guards compare it with the stored one, as on v1.
  */
 function trimStepEventData(type: string, data: Record<string, any>, scope: StorageScope): Record<string, any> {
-  const { state, stepResults, prevResult: sent, ...rest } = data;
+  const { state, stepResults, prevResult: sent, sentStartedBy: _received, ...rest } = data;
   const trimmed: Record<string, any> = rest;
   let prevResult = sent;
+
+  const stepId = stepResults ? scope.stepIdOf?.(data) : undefined;
+  if (stepId !== undefined) trimmed.sentStartedBy = stepResults[stepId]?.metadata?.startedBy ?? null;
 
   // A step run doesn't read its predecessor's input. Past the last entry it ends the run, which
   // stores the result as sent.
@@ -142,12 +152,16 @@ function trimStepEventData(type: string, data: Record<string, any>, scope: Stora
 /**
  * A nested run's parent (or ancestor) descriptor without the parent's step results, which its
  * dispatches load, and without the nested step's input unless `keepInput`: the nested run's start
- * stores that input as the step's payload in the parent.
+ * stores that input as the step's payload in the parent. It keeps the nested step's occurrence
+ * stamp as `startedBy`, for the parent's step guards when the nested run hands back.
  */
 function trimParent(parent: Record<string, any>, keepInput: boolean): Record<string, any> {
-  const { stepResults: _stepResults, input, parentWorkflow, ...rest } = parent;
+  const { stepResults, input, parentWorkflow, startedBy: kept, ...rest } = parent;
+  // Fresh step results decide, even without a stamp: a stamp the descriptor kept is older.
+  const startedBy = stepResults ? stepResults[parent.stepId]?.metadata?.startedBy : kept;
   return {
     ...rest,
+    ...(startedBy !== undefined && { startedBy }),
     ...(keepInput && { input }),
     ...(parentWorkflow && { parentWorkflow: trimParent(parentWorkflow, false) }),
   };
@@ -245,9 +259,10 @@ export function scopedRunStorage(runId: string, runStorage: RunStorage): RunStor
     mergeStepResult: async write => runStorage.mergeStepResult(await toPatch(write)),
     writeState: async write => runStorage.writeState(await toPatch(write)),
     writeSnapshot: async (snapshot, resourceId, opts) => {
-      await runStorage.writeSnapshot(snapshot, resourceId, opts);
-      if (opts?.stateBase) scope.bases.delete(runId);
+      const written = await runStorage.writeSnapshot(snapshot, resourceId, opts);
+      if (!written || opts?.stateBase) scope.bases.delete(runId);
       else scope.bases.set(runId, toJson(snapshot.value));
+      return written;
     },
     delete: async opts => {
       await runStorage.delete(opts);

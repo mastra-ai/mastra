@@ -5,7 +5,6 @@ import {
   boardForWorkItem,
   eventBoardId,
   rulePhaseField,
-  withBoardClosure,
   withIntakeTarget,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
@@ -165,7 +164,6 @@ export class JiraRules {
             },
             board: boardForWorkItem(relatedItem),
             itemRevision: relatedItem.revision,
-            ...withBoardClosure(this.#boards(input), relatedItem),
             ...rulePhaseField(this.#boards(input), relatedItem),
           }
         : {}),

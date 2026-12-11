@@ -23,10 +23,12 @@ import {
   movePhase,
   phaseHasProblem,
   removePhase,
+  withExitOutcome,
   withNextPhases,
   boardName,
+  boardParts,
 } from '..';
-import type { StoredPhaseInfo, BoardDraft, RuleEvent } from '..';
+import type { PhaseToolChanges, StoredPhaseInfo, BoardDraft, RuleEvent } from '..';
 import { useBoardWrite } from './board-actions';
 import { BoardSettingsHeader } from './board-header';
 import { useBoardSettingsHost } from './board-settings-host';
@@ -145,7 +147,7 @@ function BoardCanvasRoot({
   // A half-filled condition counts as an edit: leaving would lose it.
   const changed = !readOnly && (draftChanged(draft, board) || unfinished.fields.length > 0);
   const toFix = draft.phases.filter(
-    candidate => phaseHasProblem(candidate) || (candidate === phase && unfinished.fields.length > 0),
+    candidate => phaseHasProblem(candidate, draft.phases) || (candidate === phase && unfinished.fields.length > 0),
   );
   const hold = saveHold(draft, toFix);
   const stale = save.refusal?.code === 'revision_mismatch';
@@ -166,6 +168,14 @@ function BoardCanvasRoot({
       phases: current.phases.map(candidate => (candidate.key === next.key ? next : candidate)),
     }));
 
+  const updateTools = (changes: PhaseToolChanges) =>
+    setDraft(current => ({
+      ...current,
+      phases: current.phases.map(candidate =>
+        changes.has(candidate.key) ? { ...candidate, tools: changes.get(candidate.key) ?? null } : candidate,
+      ),
+    }));
+
   const filed = new Map(
     (dryRun?.boards ?? []).flatMap(entry => entry.rules.map(rule => [rule.routeId, rule.filed] as const)),
   );
@@ -175,7 +185,7 @@ function BoardCanvasRoot({
     boardKey: boardId,
     phases: draft.phases,
     rules: rules?.intakeRoutes,
-    flow: boards.find(entry => entry.id === boardId)?.flow,
+    flow: boardParts(boards.find(entry => entry.id === boardId)),
     filed,
     skips,
   });
@@ -235,6 +245,7 @@ function BoardCanvasRoot({
                     totals={totals}
                     onClose={() => open()}
                     onChange={updatePhase}
+                    onTools={updateTools}
                     unfinished={unfinished.fields}
                     onUnfinished={unfinished.mark}
                     onRemove={key => {
@@ -297,7 +308,9 @@ function BoardCanvasRoot({
                       setDraft(current => ({
                         ...current,
                         phases: current.phases.map(candidate =>
-                          candidate.key === key ? withNextPhases(candidate, nextPhases) : candidate,
+                          candidate.key === key
+                            ? withExitOutcome(withNextPhases(candidate, nextPhases), current.phases)
+                            : candidate,
                         ),
                       })),
                     onReorder: (from, to) =>

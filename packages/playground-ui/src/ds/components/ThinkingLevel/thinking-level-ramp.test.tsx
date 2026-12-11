@@ -22,7 +22,7 @@ const CELL_EDGES: [number, number][] = [
   [110, 130],
 ];
 
-function renderRamp(value: Level | undefined, extra: { unavailableReason?: string } = {}) {
+function renderRamp(value: Level | undefined, extra: { unavailableReason?: string; unsetLabel?: string } = {}) {
   const onChange = vi.fn();
   const { container } = render(
     <ThinkingLevelRamp options={LEVELS} value={value} label="Thinking" onChange={onChange} {...extra} />,
@@ -131,6 +131,21 @@ describe('ThinkingLevelRamp', () => {
       fireEvent.pointerDown(track, { clientX: 100, button: 0 });
       fireEvent.pointerUp(track, { clientX: 100 });
       expect(onChange).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('when no level is set but one can be picked', () => {
+    it('names what runs instead, with no pill, and writes the level clicked', () => {
+      const { onChange, track, findPill, slider } = renderRamp(undefined, { unsetLabel: 'Default' });
+
+      expect(screen.getByText('Default')).toBeTruthy();
+      expect(findPill()).toBeNull();
+      expect(slider).toHaveProperty('disabled', false);
+      expect(slider.getAttribute('aria-valuetext')).toBe('Default');
+
+      fireEvent.pointerDown(track, { clientX: 100, button: 0 });
+      fireEvent.pointerUp(track, { clientX: 100 });
+      expect(onChange.mock.calls).toEqual([['medium']]);
     });
   });
 });

@@ -281,6 +281,44 @@ describe('notification inbox', () => {
     });
   });
 
+  it('gives a notification the same signal ID regardless of attribute key order', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const base = { threadId: 'thread-1', source: 'github', kind: 'review', priority: 'high' as const };
+    const record = await storage.createNotification({
+      ...base,
+      id: 'n1',
+      summary: 'Review verdict: approved',
+      attributes: { pr: '42', repo: 'mastra' },
+    });
+    // Stores such as PostgreSQL JSONB can hand the attributes back in another order.
+    const reread = { ...record, attributes: { repo: 'mastra', pr: '42' } };
+
+    expect(createNotificationSignal(reread).id).toBe(createNotificationSignal(record).id);
+    expect(createNotificationSignal({ ...record, attributes: { pr: '43', repo: 'mastra' } }).id).not.toBe(
+      createNotificationSignal(record).id,
+    );
+  });
+
+  it('gives a notification the same signal ID when a store reads an omitted attribute back as null', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const record = await storage.createNotification({
+      threadId: 'thread-1',
+      source: 'github',
+      kind: 'review',
+      priority: 'high',
+      id: 'n1',
+      summary: 'Review verdict: approved',
+      attributes: { pr: '42', reviewer: undefined },
+    });
+    // MongoDB stores an `undefined` attribute as `null`.
+    const reread = { ...record, attributes: { pr: '42', reviewer: null } };
+
+    expect(createNotificationSignal(reread).id).toBe(createNotificationSignal(record).id);
+    expect(createNotificationSignal({ ...record, attributes: { pr: '42', reviewer: 'arthur' } }).id).not.toBe(
+      createNotificationSignal(record).id,
+    );
+  });
+
   it('uses one inbox tool to list, read, search, and update notifications', async () => {
     const storage = new InMemoryNotificationsStorage();
     await storage.createNotification({
@@ -1247,6 +1285,68 @@ describe('notification inbox', () => {
       summaryAt: undefined,
       summarySignalId: result.signals[0]?.id,
     });
+  });
+
+  it('leaves a due notification pending without counting an attempt when its signal is blocked', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const now = new Date('2026-05-30T12:00:00Z');
+    const sendSignal = vi.fn((signal, _target) => ({
+      accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+      signal,
+    }));
+    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    await storage.createNotification({
+      id: 'n1',
+      agentId: 'agent-1',
+      resourceId: 'resource-1',
+      threadId: 'thread-1',
+      source: 'github',
+      kind: 'mention',
+      summary: 'blocked',
+      deliverAt: now,
+    });
+
+    const result = await dispatchDueNotifications({ mastra, storage, now });
+
+    expect(sendSignal).toHaveBeenCalledTimes(1);
+    expect(result.delivered).toEqual([]);
+    expect(result.failed).toEqual([]);
+    const stored = await storage.getNotification({ threadId: 'thread-1', id: 'n1' });
+    expect(stored).toMatchObject({ status: 'pending', lastDeliveryAttemptAt: now });
+    expect(stored?.deliveredSignalId).toBeUndefined();
+    expect(stored?.deliveryAttempts ?? 0).toBe(0);
+    await expect(storage.listDueNotifications({ now })).resolves.toMatchObject([{ id: 'n1' }]);
+  });
+
+  it('keeps a due summary due without counting an attempt when its signal is blocked', async () => {
+    const storage = new InMemoryNotificationsStorage();
+    const now = new Date('2026-05-30T12:00:00Z');
+    const sendSignal = vi.fn((signal, _target) => ({
+      accepted: Promise.resolve({ action: 'blocked', reason: 'thread-blocked', runId: 'other-run' }),
+      signal,
+    }));
+    const mastra = { getAgentById: vi.fn(async () => ({ sendSignal })) } as any;
+    await storage.createNotification({
+      id: 'n1',
+      agentId: 'agent-1',
+      resourceId: 'resource-1',
+      threadId: 'thread-1',
+      source: 'github',
+      kind: 'mention',
+      summary: 'blocked summary',
+      summaryAt: now,
+    });
+
+    const result = await dispatchDueNotifications({ mastra, storage, now });
+
+    expect(sendSignal).toHaveBeenCalledTimes(1);
+    expect(result.delivered).toEqual([]);
+    expect(result.failed).toEqual([]);
+    const stored = await storage.getNotification({ threadId: 'thread-1', id: 'n1' });
+    expect(stored).toMatchObject({ status: 'pending', summaryAt: now, lastDeliveryAttemptAt: now });
+    expect(stored?.summarySignalId).toBeUndefined();
+    expect(stored?.deliveryAttempts ?? 0).toBe(0);
+    await expect(storage.listDueNotifications({ now })).resolves.toMatchObject([{ id: 'n1' }]);
   });
 
   it('keeps the persist behavior for all-low-priority summaries and passes only the policy request context', async () => {
