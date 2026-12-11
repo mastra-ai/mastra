@@ -42,6 +42,7 @@ import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
+import { applyCarriedProcessorState } from '../utils/carried-processor-state';
 import { fireDurableRunHooks } from '../utils/fire-run-hooks';
 import { installOutputProcessors } from '../utils/output-pipeline';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
@@ -374,6 +375,7 @@ export async function runDurableFinishSideEffects({
         }
       }
 
+      applyCarriedProcessorState(registryEntry, durableState?.processorState);
       const runner = new ProcessorRunner({
         inputProcessors: registryEntry.inputProcessors ?? [],
         outputProcessors: registryEntry.outputProcessors,
