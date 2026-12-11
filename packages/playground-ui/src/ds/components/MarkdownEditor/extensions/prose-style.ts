@@ -22,8 +22,15 @@ const proseHighlighter = tagHighlighter([
 
 const proseTheme = EditorView.theme({
   '&.cm-editor': { fontSize: 'var(--text-body)' },
+  // The editor grows with its text and never scrolls itself: the page, or DocumentEditor's body, scrolls it.
+  // CodeMirror's `overflow-x: auto` still made the scroller a clipping box, which cut the caret at the left edge and
+  // anything drawn past the text's box.
+  '.cm-scroller': { overflow: 'visible' },
   '.cm-content': { lineHeight: 'var(--markdown-leading)' },
   '.cm-placeholder': { color: 'var(--placeholder)' },
+  // Hidden but still laid out: the caret is measured against the widget beside it, and a display: none
+  // placeholder has no box, so focusing an empty editor drew no caret.
+  '.cm-line:has(.cm-md-slash-cue) .cm-placeholder': { position: 'absolute', visibility: 'hidden' },
   '.cm-md-link.cm-md-url, .cm-md-link.cm-md-mark': { color: 'var(--placeholder)', textDecoration: 'none' },
   '.cm-md-mark': { color: 'var(--placeholder)' },
   '.cm-md-bullet': { color: 'var(--muted-foreground)' },
@@ -47,19 +54,7 @@ const proseTheme = EditorView.theme({
   '.cm-line.cm-md-rule-line': {
     background: 'linear-gradient(var(--border), var(--border)) no-repeat center / 100% 1px',
   },
-  '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul': {
-    maxHeight: 'none',
-    padding: '4px',
-    fontFamily: 'var(--font-body)',
-  },
-  '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li': {
-    display: 'flex',
-    alignItems: 'baseline',
-    borderRadius: '4px',
-    padding: '4px 8px',
-    lineHeight: '1.5',
-  },
-  '&.cm-editor .cm-completionDetail': { fontFamily: 'var(--font-mono)', fontStyle: 'normal' },
+  '&.cm-editor .cm-completionDetail': { fontFamily: 'var(--font-mono)' },
 });
 
 export const proseStyle = [

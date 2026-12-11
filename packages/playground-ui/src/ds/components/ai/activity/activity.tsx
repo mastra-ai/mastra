@@ -21,6 +21,7 @@ interface ActivityContextValue {
   status: ActivityStatus;
   appearance: ActivityAppearance;
   nested: boolean;
+  prominent: boolean;
   toggle: () => void;
 }
 
@@ -29,6 +30,13 @@ const LIFTS_TO_FOREGROUND = `${LIFTS} group-hover/row:text-foreground group-has-
 const LIFTS_TO_MUTED = `${LIFTS} group-hover/row:text-muted-foreground group-has-focus-visible/row:text-muted-foreground`;
 
 const ActivityContext = createContext<ActivityContextValue | undefined>(undefined);
+
+const DefaultAppearanceContext = createContext<ActivityAppearance>('row');
+
+/** Sets the appearance of every `Activity` below it that doesn't set its own, such as `inline` for a whole transcript. */
+export function ActivityAppearanceProvider({ value, children }: { value: ActivityAppearance; children: ReactNode }) {
+  return <DefaultAppearanceContext value={value}>{children}</DefaultAppearanceContext>;
+}
 
 // Stryker disable next-line ArrowFunction: the default callback is intentionally behaviorless.
 const noopOpenChange = () => {};
@@ -53,6 +61,12 @@ export interface ActivityProps extends Omit<
   foldable?: boolean;
   status?: ActivityStatus;
   appearance?: ActivityAppearance;
+  /** Reads at answer size, for the line that leads a run: a 20px icon, the label in `subheading`, the detail in
+   * `body`. By default the line is a caption beside the prose. */
+  prominent?: boolean;
+  /** Rises into place as it mounts (a short fade and a 4px slide), for a line that lands while the run is live.
+   * By default it shows at once. */
+  appear?: boolean;
 }
 
 export function Activity({
@@ -61,11 +75,15 @@ export function Activity({
   onOpenChange = noopOpenChange,
   foldable = true,
   status = 'idle',
-  appearance = 'row',
+  appearance: appearanceProp,
+  prominent = false,
+  appear = false,
   className,
   children,
   ...props
 }: ActivityProps) {
+  const defaultAppearance = useContext(DefaultAppearanceContext);
+  const appearance = appearanceProp ?? defaultAppearance;
   const nested = useContext(ActivityContext) !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const open = controlledOpen ?? (foldable && uncontrolledOpen);
@@ -78,17 +96,23 @@ export function Activity({
 
   return (
     <ActivityContext.Provider
-      value={{ open, foldable, status, appearance, nested, toggle: () => handleOpenChange(!open) }}
+      value={{ open, foldable, status, appearance, nested, prominent, toggle: () => handleOpenChange(!open) }}
     >
       <Collapsible
         open={open}
         onOpenChange={handleOpenChange}
-        className={cn('max-w-full min-w-0', className)}
+        // `--activity-inset`: a row header's start padding, which the content's rail also reads to sit under the icon.
+        className={cn(
+          'max-w-full min-w-0 [--activity-inset:calc(var(--spacing)*1.5)]',
+          appear && 'fade-in-0 slide-in-from-bottom-1 motion-safe:animate-in',
+          className,
+        )}
         role="group"
         aria-busy={status === 'running'}
         aria-invalid={status === 'error' || undefined}
         aria-describedby={status === 'idle' ? undefined : statusId}
         data-status={status}
+        data-appearance={appearance}
         {...props}
       >
         {children}
@@ -135,7 +159,7 @@ export const ActivityHeader = ({ className, children, ...props }: ComponentProps
       active={status === 'running'}
       className={cn(
         'flex min-w-0 items-center gap-2 py-1',
-        appearance === 'inline' ? 'w-fit max-w-full' : 'w-full px-1.5',
+        appearance === 'inline' ? 'w-fit max-w-full' : 'w-full px-(--activity-inset)',
         className,
       )}
       {...props}
@@ -162,12 +186,14 @@ export const ActivityLeading = ({ className, children, ...props }: ComponentProp
 };
 
 export const ActivityIcon = ({ className, ...props }: ComponentProps<'span'>) => {
-  const { status, appearance } = useActivity();
+  const { status, appearance, prominent } = useActivity();
 
   return (
     <span
       className={cn(
-        'flex size-4 shrink-0 items-center justify-center [&_svg]:size-icon-sm [&_svg]:shrink-0',
+        'flex size-icon-sm shrink-0 items-center justify-center [&_svg]:shrink-0',
+        // A prominent icon grows past its box instead of growing the box, so the line keeps its height.
+        prominent ? '[&_svg]:size-icon-md' : '[&_svg]:size-icon-sm',
         status === 'error' ? 'text-destructive-foreground' : 'text-subtle-foreground',
         status !== 'error' && appearance === 'inline' && LIFTS_TO_MUTED,
         className,
@@ -177,20 +203,28 @@ export const ActivityIcon = ({ className, ...props }: ComponentProps<'span'>) =>
   );
 };
 
-export interface ActivityLabelProps extends ComponentProps<typeof Txt> {
+/** Shared by the label and the detail: one line at full width, cut without an ellipsis by a box that fades it. */
+const CLIPPED = 'shrink-0 overflow-hidden whitespace-nowrap text-clip';
+
+export interface ActivityLabelProps extends Omit<ComponentProps<typeof Txt>, 'wrap'> {
+  /** Breaks a long label over several lines instead of cutting it. */
   wrap?: boolean;
+  /** Never shrinks nor ends in an ellipsis, for a line whose own box clips and fades the words it hides. By default
+   * the label is cut with an ellipsis. */
+  clip?: boolean;
 }
 
-export const ActivityLabel = ({ wrap = false, className, ...props }: ActivityLabelProps) => {
+export const ActivityLabel = ({ wrap = false, clip = false, className, ...props }: ActivityLabelProps) => {
   const inline = useInline();
+  const prominent = useContext(ActivityContext)?.prominent ?? false;
 
   return (
     <Txt
       as="span"
-      variant="caption"
+      variant={prominent ? 'subheading' : 'caption'}
       tone="muted"
       className={cn(
-        wrap ? 'min-w-0 break-words' : 'shrink-0 truncate',
+        clip ? CLIPPED : wrap ? 'min-w-0 break-words' : 'shrink-0 truncate',
         inline ? `max-w-none ${LIFTS_TO_FOREGROUND}` : 'max-w-[55%]',
         className,
       )}
@@ -204,21 +238,31 @@ export function ActivityWorkingDirectory({ path, children }: { path: string | un
   return <WorkingDirectoryContext value={path}>{children}</WorkingDirectoryContext>;
 }
 
-export interface ActivityDetailProps extends Omit<ComponentProps<typeof Txt>, 'font'> {
+export interface ActivityDetailProps extends Omit<ComponentProps<typeof Txt>, 'font' | 'wrap'> {
+  /** Breaks a long detail over several lines instead of cutting it. */
   wrap?: boolean;
+  /** Never shrinks nor ends in an ellipsis, for a line whose own box clips and fades the words it hides. By default
+   * the detail shrinks first and is cut with an ellipsis. */
+  clip?: boolean;
 }
 
-export const ActivityDetail = ({ wrap = false, className, children, ...props }: ActivityDetailProps) => {
+export const ActivityDetail = ({ wrap = false, clip = false, className, children, ...props }: ActivityDetailProps) => {
   const arriving = useArriving();
   const inline = useInline();
+  const prominent = useContext(ActivityContext)?.prominent ?? false;
   const relative = useRelativePaths();
 
   return (
     <Txt
       as="span"
-      variant="caption"
+      variant={prominent ? 'body' : 'caption'}
       tone="muted"
-      className={cn('min-w-0', wrap ? 'break-words' : 'truncate', inline && LIFTS_TO_FOREGROUND, arriving, className)}
+      className={cn(
+        clip ? CLIPPED : cn('min-w-0', wrap ? 'break-words' : 'truncate'),
+        inline && LIFTS_TO_FOREGROUND,
+        arriving,
+        className,
+      )}
       {...props}
     >
       {typeof children === 'string' ? relative(children) : children}
@@ -251,8 +295,19 @@ export const ActivitySpacer = ({ rule, className, ...props }: ActivitySpacerProp
   );
 };
 
-export const ActivityTrailing = ({ className, ...props }: ComponentProps<'span'>) => (
-  <span className={cn('flex shrink-0 items-center', className)} {...props} />
+const trailingGaps = {
+  icons: 'gap-1',
+  text: 'gap-2',
+};
+
+export interface ActivityTrailingProps extends ComponentProps<'span'> {
+  /** Room between what it holds: `icons` 4px (default), `text` 8px for words and figures side by side, such as a
+   * status and its duration. */
+  gap?: keyof typeof trailingGaps;
+}
+
+export const ActivityTrailing = ({ gap = 'icons', className, ...props }: ActivityTrailingProps) => (
+  <span className={cn('flex shrink-0 items-center', trailingGaps[gap], className)} {...props} />
 );
 
 export const ActivityDisclosure = ({ className, children, ...props }: ComponentProps<'span'>) => {
@@ -340,19 +395,34 @@ export const ActivityHeadline = ({
 export interface ActivityContentProps extends ComponentProps<typeof CollapsibleContent> {
   /** Drop the rail and its indent, so the content lines up with the text around the line. */
   flush?: boolean;
+  /** For a list of rows that bring their own inset (nested activities on a hover surface): the indent gives that
+   * inset back, so a row's text lines up with plain content, and the room above and below tightens to 2px. */
+  rows?: boolean;
 }
 
-export const ActivityContent = ({ flush = false, className, children, ...props }: ActivityContentProps) => {
+export const ActivityContent = ({
+  flush = false,
+  rows = false,
+  className,
+  children,
+  ...props
+}: ActivityContentProps) => {
   const inline = useInline();
 
   return (
     <CollapsibleContent className="max-w-full min-w-0" {...props}>
       <div
         className={cn(
-          'relative flex max-w-full min-w-0 flex-col py-1.5',
+          'relative flex max-w-full min-w-0 flex-col',
+          rows ? 'py-0.5' : 'py-1.5',
           !flush &&
-            "gap-1.5 pr-1 pl-4 before:absolute before:inset-y-0 before:left-0 before:w-px before:bg-border before:mask-b-from-[calc(100%-min(40%,80px))] before:content-['']",
-          !flush && (inline ? 'ml-2' : 'ml-[14px]'),
+            "gap-1.5 before:absolute before:inset-y-0 before:left-0 before:w-px before:bg-border before:mask-b-from-[calc(100%-min(40%,80px))] before:content-['']",
+          !flush && (rows ? 'pl-[calc(--spacing(4)-var(--activity-inset))]' : 'pr-1 pl-4'),
+          // The rail runs under the icon's centre: half the icon's box, after the row header's inset when it has one.
+          !flush &&
+            (inline
+              ? 'ml-[calc(var(--spacing-icon-sm)/2)]'
+              : 'ml-[calc(var(--activity-inset)+var(--spacing-icon-sm)/2)]'),
           className,
         )}
       >

@@ -9,7 +9,7 @@
  * read the stored definition and register the scorer on Mastra.
  */
 import { randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
 import type { IMastraEditor } from '../../editor/types';
 import { createScorer } from '../../evals/base';
@@ -167,6 +167,18 @@ describe('stored scorers in experiments', () => {
       [['dataset-judge', 0.5]],
       [['dataset-judge', 0.5]],
     ]);
+  });
+
+  it('logs no "scorer not found" error when the stored scorer exists', async () => {
+    const { mastra } = await setup([judge('run-judge', 1)]);
+    const loggedErrors = vi.spyOn(mastra.getLogger(), 'trackException');
+
+    const summary = await (
+      await seedDataset(mastra)
+    ).startExperiment({ targetType: 'workflow', targetId: 'upper', scorers: ['run-judge'] });
+
+    expect(summary.results.map(item => item.scores.length)).toEqual([1, 1]);
+    expect(loggedErrors).not.toHaveBeenCalled();
   });
 
   it('an in-process run scores a workflow step with a stored scorer that was never loaded', async () => {

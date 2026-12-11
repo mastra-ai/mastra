@@ -48,7 +48,6 @@ function disposeRemovedComponentReferences(state: TUIState, removed: ReadonlySet
   clearRemovedReference(state, 'lastAskUserComponent', removed);
   clearRemovedReference(state, 'activeInlineQuestion', removed);
   clearRemovedReference(state, 'activeInlinePlanApproval', removed);
-  clearRemovedReference(state, 'pendingFocus', removed);
   clearRemovedReference(state, 'activeOnboarding', removed);
   clearRemovedReference(state, 'lastSubmitPlanComponent', removed);
   clearRemovedReference(state, 'omProgressComponent', removed);

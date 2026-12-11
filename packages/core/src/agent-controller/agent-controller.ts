@@ -18,6 +18,14 @@ import { AGENTIC_EXECUTION_WORKFLOW_ID, AGENTIC_LOOP_WORKFLOW_ID } from '../loop
 import { Mastra } from '../mastra';
 import { createRunScopeKey } from '../mastra/run-scope';
 import { TITLE_PINNED_THREAD_METADATA_KEY } from '../memory';
+import {
+  MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
+  assertNoReservedThreadBranchMetadata,
+  createThreadBranchError,
+} from '../memory/branching';
+import { persistGeneratedMessages } from '../memory/internal';
 import type { MastraMemory } from '../memory/memory';
 import type { StorageThreadType } from '../memory/types';
 import type { TracingContext, TracingOptions } from '../observability';
@@ -25,10 +33,18 @@ import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '..
 import type { MastraCompositeStore } from '../storage/base';
 import type { MemoryStorage } from '../storage/domains/memory/base';
 import { InMemoryMemory } from '../storage/domains/memory/inmemory';
-import type { ObservationalMemoryRecord, StorageListMessagesInput, StorageListMessagesOutput } from '../storage/types';
+import type {
+  ObservationalMemoryRecord,
+  PaginationInfo,
+  StorageCloneThreadInput,
+  StorageListMessagesInput,
+  StorageListMessagesOutput,
+} from '../storage/types';
 import { validateStorageMetadataFilter } from '../storage/utils';
+import type { RequireToolApproval } from '../tools/types';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
+import { boundedStringify } from '../utils/safe-stringify';
 import type { Workspace } from '../workspace/workspace';
 
 import { SessionNotStartedError } from './errors';
@@ -40,6 +56,7 @@ import {
   RUN_MODE_ID_CONTEXT_KEY,
   THREAD_OWNER_ID_CONTEXT_KEY,
   isReservedThreadMetadataKey,
+  isSessionPreferenceKey,
   migratePersistedModelSelection,
   readPermissionRules,
   runModelPersistenceOperation,
@@ -58,6 +75,7 @@ import {
 import type {
   AvailableModel,
   IntervalHandler,
+  AgentControllerBranch,
   AgentControllerConfig,
   AgentControllerMode,
   AgentControllerRequestContext,
@@ -71,7 +89,94 @@ import type {
   ToolCategory,
 } from './types';
 import { createEmptyTokenUsage } from './types';
+import type { ControllerRunBinding, ControllerRunPins } from './worker-run-binding';
+import {
+  CONTROLLER_ENTRY_FOR_RUN,
+  CONTROLLER_RUN_BINDING_KEY,
+  restoredWorkerControllerContexts,
+} from './worker-run-binding';
 
+type RawThreadBranchMetadata = { state: 'pending' | 'ready'; parentThreadId: string };
+
+function getRawThreadBranchMetadata(thread: StorageThreadType): RawThreadBranchMetadata | null {
+  const value = thread.metadata?.[MASTRA_THREAD_BRANCH_METADATA_KEY];
+  if (value === undefined) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw createThreadBranchError('BRANCH_LINEAGE_CORRUPT', 'Stored thread branch lineage is malformed.');
+  }
+  const branch = value as Record<string, unknown>;
+  if (
+    (branch.state !== 'pending' && branch.state !== 'ready') ||
+    typeof branch.parentThreadId !== 'string' ||
+    !branch.parentThreadId
+  ) {
+    throw createThreadBranchError('BRANCH_LINEAGE_CORRUPT', 'Stored thread branch lineage is malformed.');
+  }
+  return { state: branch.state, parentThreadId: branch.parentThreadId };
+}
+
+/**
+ * Read a thread row from raw controller storage and refuse rows that take part in
+ * shared-history branching. Uses one row read and one indexed ready-child query,
+ * never a thread-table scan.
+ */
+async function assertRawControllerThreadAvailable({
+  threadId,
+  memoryStorage,
+}: {
+  threadId: string;
+  memoryStorage: MemoryStorage;
+}): Promise<StorageThreadType | null> {
+  const thread = await memoryStorage.getThreadById({ threadId });
+  const readyChildren = await memoryStorage.listThreads({
+    filter: {
+      ...(thread ? { resourceId: thread.resourceId } : {}),
+      metadata: {
+        [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: threadId,
+        [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready',
+      },
+    },
+    page: 0,
+    perPage: 1,
+  });
+  const hasReadyDescendants = readyChildren.threads.length > 0;
+  if (!thread) {
+    if (hasReadyDescendants) {
+      throw createThreadBranchError('BRANCH_LINEAGE_CORRUPT', 'Stored thread branch lineage has a missing parent.');
+    }
+    return null;
+  }
+  const branch = getRawThreadBranchMetadata(thread);
+  if (branch?.state === 'pending') {
+    throw createThreadBranchError('BRANCH_NOT_FOUND', 'The requested thread branch is unavailable.');
+  }
+  if (branch?.state === 'ready' || hasReadyDescendants) {
+    throw createThreadBranchError(
+      'BRANCHING_UNSUPPORTED',
+      'Thread branching is not supported by the raw Agent Controller storage fallback.',
+    );
+  }
+  return thread;
+}
+
+/**
+ * True when controller storage refused a row because it carries shared-history
+ * branch lineage. Checked by id rather than `instanceof MastraError` so it holds
+ * when core is bundled more than once.
+ */
+function isBranchingUnsupportedError(error: unknown): boolean {
+  return (error as { id?: unknown } | null)?.id === 'BRANCHING_UNSUPPORTED';
+}
+
+/**
+ * Registry key for the session map. JSON-encodes the (resourceId, scope) pair
+ * so the key is collision-proof for arbitrary strings: a scoped session can
+ * never collide with an unscoped one or with a different resource/scope split
+ * (e.g. `("a\0b", "c")` vs `("a", "b\0c")`).
+ */
+function sessionRegistryKey(resourceId: string, scope?: string): string {
+  return JSON.stringify([resourceId, scope ?? null]);
+}
 function validateModes(modes: AgentControllerMode[]): void {
   const modeIds = new Set<string>();
 
@@ -127,7 +232,7 @@ const FABLE_FALLBACK_MODEL = 'claude-opus-4-8';
  * capped and ends with `reason:"complete"` after a few steps — the agent stops
  * mid-task even though it promised to continue. See {@link buildSharedRunOptions}.
  */
-const CONTROLLER_MAX_STEPS = 1000;
+const DEFAULT_CONTROLLER_MAX_STEPS = 1000;
 
 /**
  * Returns Anthropic `providerOptions` that enable a server-side fallback to
@@ -223,6 +328,7 @@ export class AgentController<TState = {}> {
   readonly #sessionCreatedListeners: Array<{
     listener: AgentControllerSessionCreatedListener<TState>;
     blocking: boolean;
+    workerRestore: boolean;
   }> = [];
   readonly #sessionDeletedListeners: AgentControllerSessionDeletedListener<TState>[] = [];
   /**
@@ -331,12 +437,19 @@ export class AgentController<TState = {}> {
    * listener setup. A blocking listener must not call `createSession()` for
    * the same session id it is initializing: that lookup awaits the
    * in-flight creation that is awaiting the listener, which deadlocks.
+   *
+   * Pass `workerRestore: true` to also run the listener when a durable step
+   * rebuilds the session from the run binding. That session starts from
+   * `initialState` and is not live: use the option only for listeners that
+   * restore state from storage, never for ones that track or observe sessions.
+   * The listener's second argument is `{ restored: true }` for a rebuilt
+   * session and `{ restored: false }` for one `createSession()` built.
    */
   onSessionCreated(
     listener: AgentControllerSessionCreatedListener<TState>,
     options?: AgentControllerSessionCreatedOptions,
   ): () => void {
-    const entry = { listener, blocking: options?.blocking === true };
+    const entry = { listener, blocking: options?.blocking === true, workerRestore: options?.workerRestore === true };
     this.#sessionCreatedListeners.push(entry);
     return () => {
       const index = this.#sessionCreatedListeners.indexOf(entry);
@@ -346,14 +459,16 @@ export class AgentController<TState = {}> {
     };
   }
 
+  /** Runs every session-created listener for a live session `createSession()` built. */
   async #notifySessionCreated(session: Session<TState>): Promise<void> {
     const entries = [...this.#sessionCreatedListeners];
+    const info = { restored: false };
     // Blocking listeners complete sequentially, in registration order, before
     // fire-and-forget listeners can observe the session.
     for (const { listener, blocking } of entries) {
       if (!blocking) continue;
       try {
-        await listener(session);
+        await listener(session, info);
       } catch (error) {
         console.error('Error in session-created listener:', error);
       }
@@ -361,10 +476,30 @@ export class AgentController<TState = {}> {
     for (const { listener, blocking } of entries) {
       if (blocking) continue;
       try {
-        const result = listener(session);
+        const result = listener(session, info);
         if (result && typeof result === 'object' && 'catch' in result) {
           (result as Promise<void>).catch(error => console.error('Error in session-created listener:', error));
         }
+      } catch (error) {
+        console.error('Error in session-created listener:', error);
+      }
+    }
+  }
+
+  /**
+   * Runs the `workerRestore` listeners for a session a durable step rebuilt.
+   * Other listeners stay create-only: they register live sessions or observe
+   * them, and a rebuilt session is never torn down through
+   * {@link onSessionDeleted}. Every listener is awaited in registration order,
+   * regardless of `blocking`, so the step reads the hydrated state, and
+   * receives `{ restored: true }` so it can skip work meant for live sessions.
+   */
+  async #notifyWorkerRestore(session: Session<TState>): Promise<void> {
+    const info = { restored: true };
+    for (const { listener, workerRestore } of [...this.#sessionCreatedListeners]) {
+      if (!workerRestore) continue;
+      try {
+        await listener(session, info);
       } catch (error) {
         console.error('Error in session-created listener:', error);
       }
@@ -498,7 +633,7 @@ export class AgentController<TState = {}> {
         }),
       generateId: () => this.generateId(),
       resolveTransitionModeId: modeId => this.resolveTransitionModeId(session, modeId),
-      saveSystemReminder: input => this.saveSystemReminder(input),
+      saveSystemReminder: input => this.saveSystemReminder(session, input),
     });
 
     // Seed the selected model: an explicit initialState.currentModelId wins,
@@ -540,6 +675,7 @@ export class AgentController<TState = {}> {
    * @param resourceId - Memory resource to bind this session to. Defaults to the controller `resourceId` or `id`.
    * @param createInitialThread - Create a thread when no existing thread matches. Defaults to true.
    * @param resumeOnly - Only return a live session or recover one from a stored thread; never start a new conversation.
+   * @param resumeLatestThread - Bind the most recent matching thread when no `threadId` is given. Defaults to true.
    */
   async createSession({
     resourceId,
@@ -549,9 +685,11 @@ export class AgentController<TState = {}> {
     threadId,
     createInitialThread = true,
     resumeOnly = false,
+    resumeLatestThread = true,
     workspace,
     browser,
     requestContext,
+    authorizeThread,
   }: {
     resourceId?: string;
     id?: string;
@@ -576,9 +714,17 @@ export class AgentController<TState = {}> {
      * caller never asked for.
      */
     resumeOnly?: boolean;
+    /**
+     * Bind the most recent thread in this session's scope when no `threadId` is given. Set false to start
+     * a new conversation instead: a new thread, or none until first use when `createInitialThread` is false.
+     * Applies only when the session is created; a live session keeps its current thread.
+     */
+    resumeLatestThread?: boolean;
     workspace?: Workspace;
     browser?: MastraBrowser;
     requestContext?: RequestContext;
+    /** Called with the selected thread before an existing thread is bound or a missing thread is created. */
+    authorizeThread?: (input: { threadId: string; exists: boolean }) => Promise<void>;
   } = {}): Promise<Session<TState>> {
     const effectiveResourceId = resourceId ?? this.config.resourceId ?? this.config.id;
     const effectiveSessionId = id ?? effectiveResourceId;
@@ -650,11 +796,18 @@ export class AgentController<TState = {}> {
         // thread never created.
         if (threadId && session.thread.getId() !== threadId) {
           const existingThread = await session.thread.getById({ threadId });
+          if (existingThread?.resourceId !== undefined && existingThread.resourceId !== effectiveResourceId) {
+            throw new Error(`Thread not found: ${threadId}`);
+          }
+          await authorizeThread?.({ threadId, exists: Boolean(existingThread) });
           if (existingThread) {
             if (existingThread.resourceId !== session.identity.getResourceId()) {
               throw new Error(`Thread not found: ${threadId}`);
             }
             await session.thread.switch({ threadId, requestContext });
+          } else if (resumeOnly) {
+            // The thread was deleted after the resume was checked: resuming never creates one.
+            throw new SessionNotStartedError(effectiveResourceId);
           } else {
             await session.thread.create({ id: threadId, requestContext });
           }
@@ -682,9 +835,11 @@ export class AgentController<TState = {}> {
         threadId,
         createInitialThread: resumeOnly ? false : createInitialThread,
         resumeOnly,
+        resumeLatestThread,
         workspace,
         browser,
         requestContext,
+        authorizeThread,
       });
       this.#sessionsById.set(registryKey, creation);
       try {
@@ -715,9 +870,11 @@ export class AgentController<TState = {}> {
       threadId?: string;
       createInitialThread?: boolean;
       resumeOnly?: boolean;
+      resumeLatestThread?: boolean;
       workspace?: Workspace;
       browser?: MastraBrowser;
       requestContext?: RequestContext;
+      authorizeThread?: (input: { threadId: string; exists: boolean }) => Promise<void>;
     },
   ): Promise<Session<TState>> {
     // Seed the session's tags into its state so thread tagging + the workspace
@@ -734,22 +891,33 @@ export class AgentController<TState = {}> {
       await this.#requireRecoverableThread(effectiveResourceId, tags, initialState, overrides.threadId);
     }
     const defaultMode = this.#defaultMode;
+    // A dynamic workspace can hold this context past session creation (e.g. a
+    // remote sandbox pins its root on the first file operation). Once the
+    // session exists, route state through it so late writes are not lost on
+    // this pre-session copy.
+    let liveSession: Session<TState> | undefined;
+    const readState = (): Readonly<TState> =>
+      liveSession ? liveSession.state.get() : (initialState as Readonly<TState>);
+    const writeState = async (updates: Partial<TState>): Promise<void> => {
+      if (liveSession) await liveSession.state.set(updates);
+      else initialState = { ...initialState, ...updates };
+    };
+    const updateState = async <TResult>(
+      updater: AgentControllerRequestStateUpdater<TState, TResult>,
+    ): Promise<TResult> => {
+      if (liveSession) return liveSession.state.update(updater);
+      const result = await updater(initialState as Readonly<TState>);
+      // The session may have been created while the updater ran.
+      if (result.updates) await writeState(result.updates);
+      return result.result;
+    };
     requestContext.set('controller', {
       controllerId: this.id,
       harnessId: this.id,
       state: initialState,
-      getState: () => initialState,
-      setState: (updates: Partial<TState>) => {
-        initialState = { ...initialState, ...updates };
-      },
-      updateState: (updater: AgentControllerRequestStateUpdater<TState, unknown>) => {
-        return Promise.resolve(updater(initialState as Readonly<TState>)).then(result => {
-          if (result.updates) {
-            initialState = { ...initialState, ...result.updates };
-          }
-          return result.result;
-        });
-      },
+      getState: readState,
+      setState: writeState,
+      updateState,
       threadId: null,
       resourceId: effectiveResourceId,
       sessionId: id,
@@ -759,21 +927,7 @@ export class AgentController<TState = {}> {
         resourceId: effectiveResourceId,
         modeId: defaultMode.id,
         modelId: defaultMode.defaultModelId ?? '',
-        state: {
-          get: () => initialState as Readonly<TState>,
-          set: (updates: Partial<TState>) => {
-            initialState = { ...initialState, ...updates };
-            return Promise.resolve();
-          },
-          update: <TResult>(updater: AgentControllerRequestStateUpdater<TState, TResult>) => {
-            return Promise.resolve(updater(initialState as Readonly<TState>)).then(result => {
-              if (result.updates) {
-                initialState = { ...initialState, ...result.updates };
-              }
-              return result.result;
-            });
-          },
-        },
+        state: { get: readState, set: writeState, update: updateState },
       },
       getSubagentModelId: (params?: { agentType?: string }) => {
         const sub = this.config.subagents?.find(s => s.id === params?.agentType);
@@ -811,20 +965,27 @@ export class AgentController<TState = {}> {
         browser: browserToConnect,
       }),
     );
+    liveSession = session;
 
     if (overrides?.threadId) {
       const existingThread = await session.thread.getById({ threadId: overrides.threadId });
+      if (existingThread?.resourceId !== undefined && existingThread.resourceId !== effectiveResourceId) {
+        throw new Error(`Thread not found: ${overrides.threadId}`);
+      }
+      await overrides.authorizeThread?.({ threadId: overrides.threadId, exists: Boolean(existingThread) });
       if (existingThread) {
-        if (existingThread.resourceId !== effectiveResourceId) {
-          throw new Error(`Thread not found: ${overrides.threadId}`);
-        }
         await this.config.threadLock?.acquire(existingThread.id);
         session.thread.set({ threadId: existingThread.id });
         await session.thread.loadMetadata({ preserveTokenUsageOnFailure: false });
         await session.thread.ensureCurrentSubscription(requestContext);
+      } else if (overrides.resumeOnly) {
+        // The thread was deleted after #requireRecoverableThread checked it: resuming never creates one.
+        throw new SessionNotStartedError(effectiveResourceId);
       } else {
         await session.thread.create({ id: overrides.threadId, requestContext });
       }
+    } else if (overrides?.resumeLatestThread === false && !overrides.resumeOnly) {
+      if (overrides.createInitialThread !== false) await session.thread.create({ requestContext });
     } else {
       // Same scope `thread.create()` stamps, matched strictly: a thread outside
       // this session's scope — including one carrying no scope at all — belongs
@@ -851,6 +1012,7 @@ export class AgentController<TState = {}> {
         await session.thread.create({ requestContext });
       } else if (candidates.length > 0) {
         const mostRecent = [...candidates].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0]!;
+        await overrides?.authorizeThread?.({ threadId: mostRecent.id, exists: true });
         await this.config.threadLock?.acquire(mostRecent.id);
         session.thread.set({ threadId: mostRecent.id });
         await session.thread.loadMetadata({ preserveTokenUsageOnFailure: false });
@@ -944,8 +1106,10 @@ export class AgentController<TState = {}> {
       this.#sessionsBeingDeleted.add(session);
       // tolerantPromise is set synchronously below before this microtask runs.
       this.#sessionDeletionPromises.set(session, deletion.tolerantPromise!);
-      session.abort({ localOnly: true });
+      void session.abort({ localOnly: true });
       try {
+        // Unbinding supersedes the abort's deferred teardown, so let it finish first.
+        await session.abortSettled();
         await session.thread.clearAndReleaseLock();
       } finally {
         // Notify inside the finally: even when lock release fails the session
@@ -1169,6 +1333,7 @@ export class AgentController<TState = {}> {
         ...(this.config.observability ? { observability: this.config.observability } : {}),
         ...(gateways ? { gateways } : {}),
       });
+      this.#internalMastra.__setStandaloneAgentController(this);
       await this.#internalMastra.getStorage()!.init();
     } else if (this.#externalMastra) {
       // Registered on a parent Mastra: don't build an internal Mastra, but make
@@ -1225,11 +1390,116 @@ export class AgentController<TState = {}> {
    * resolving configured memory for a clone.
    */
   private createThreadDataStore(session: Session<TState>): ThreadDataStore {
+    let resolvedMemory: Promise<MastraMemory> | undefined;
+    const getConfiguredMemory = async () => {
+      if (!this.config.memory) return undefined;
+      resolvedMemory ??= this.resolveMemory(session);
+      try {
+        return await resolvedMemory;
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Dynamic memory factory returned empty value') {
+          resolvedMemory = undefined;
+          return undefined;
+        }
+        throw error;
+      }
+    };
+    const listThreads: ThreadDataStore['listThreads'] = async ({ resourceId, includeForkedSubagents, metadata }) => {
+      const memory = await getConfiguredMemory();
+      if (!memory || typeof memory.listThreads !== 'function') {
+        return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
+      }
+      const result = await memory.listThreads({
+        filter: {
+          ...(resourceId === undefined ? {} : { resourceId }),
+          ...(metadata === undefined ? {} : { metadata }),
+        },
+        perPage: false,
+      });
+      return (
+        includeForkedSubagents
+          ? result.threads
+          : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
+      ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
+    };
     return {
-      listThreads: ({ resourceId, includeForkedSubagents, metadata }) =>
-        this.queryThreads({ resourceId, includeForkedSubagents, metadata }),
-      getById: ({ threadId }) => this.queryThreadById({ threadId }),
+      listThreads,
+      controllerId: this.id,
+      getStorageById: ({ threadId }) => this.queryThreadById({ threadId }),
+      // Without controller storage, thread rows live only in the configured memory.
+      listStorageThreads: input => (this.#resolveStorage() ? this.queryThreads(input) : listThreads(input)),
+      getById: async ({ threadId }) => {
+        // Thread rows are controller state and persistThreadRow always writes
+        // them to controller storage when it exists, so read them there, as
+        // main does; a miss is a miss. The configured memory resolves the host's
+        // memory factory, which can need a caller the run hasn't bound (createSession
+        // probes a not-yet-created thread id), so it is asked only when the
+        // controller has no storage or storage refuses a shared-history branch row.
+        const readFromMemory = async () => {
+          const memory = await getConfiguredMemory();
+          return memory && typeof memory.getThreadById === 'function'
+            ? ((await memory.getThreadById({ threadId })) ?? null)
+            : null;
+        };
+        let thread: AgentControllerThread | StorageThreadType | null;
+        if (this.#resolveStorage()) {
+          try {
+            thread = await this.queryThreadById({ threadId });
+          } catch (error) {
+            if (!isBranchingUnsupportedError(error)) throw error;
+            thread = await readFromMemory();
+            // The controller row still owns the thread: a caller memory on another
+            // store must not substitute a row that claims a different resource.
+            const controllerRow = await (await this.getMemoryStorage()).getThreadById({ threadId });
+            if (!thread || controllerRow?.resourceId !== thread.resourceId) throw error;
+          }
+        } else {
+          thread = await readFromMemory();
+        }
+        return thread ? { ...thread, title: thread.title ?? undefined } : null;
+      },
       listMessages: async ({ threadId, limit }) => {
+        // Read controller storage first, as main does, for the same reason as getById: the
+        // configured memory can need a caller this read has no context for. Only a thread
+        // that storage refuses as a shared-history branch row is read through memory.
+        if (this.#resolveStorage()) {
+          try {
+            if (limit !== undefined) {
+              const result = await this.queryThreadMessages({
+                threadId,
+                perPage: limit,
+                page: 0,
+                orderBy: { field: 'createdAt', direction: 'DESC' },
+              });
+              return { ...result, messages: result.messages.reverse() };
+            }
+            return await this.queryThreadMessages({
+              threadId,
+              perPage: false,
+              orderBy: { field: 'createdAt', direction: 'ASC' },
+            });
+          } catch (error) {
+            if (!isBranchingUnsupportedError(error)) throw error;
+          }
+        }
+        const memory = await getConfiguredMemory();
+        if (memory) {
+          const result = await memory.recall({
+            threadId,
+            perPage: limit ?? false,
+            page: 0,
+            orderBy: { field: 'createdAt', direction: limit === undefined ? 'ASC' : 'DESC' },
+            // This is a raw UI/storage read, not an LLM prompt: the controller
+            // thread history must surface persisted signal messages (goal judge,
+            // notification inbox) exactly like the raw storage path did.
+            hideSignals: false,
+          });
+          // `recall()` runs results through MessageList, which canonicalizes to
+          // chronological (oldest-first) order regardless of the query direction
+          // above — already the contract this store must return. Do not re-reverse.
+          const messages = result.messages.map(message => this.convertToControllerMessage(message));
+          return { ...result, messages };
+        }
         if (limit !== undefined) {
           const result = await this.queryThreadMessages({
             threadId,
@@ -1246,35 +1516,119 @@ export class AgentController<TState = {}> {
           orderBy: { field: 'createdAt', direction: 'ASC' },
         });
       },
-      firstUserMessages: ({ threadIds }) => this.queryFirstUserMessages({ threadIds }),
-      getMetadata: ({ threadId, key }) => this.readThreadMetadataValue({ threadId, key }),
+      firstUserMessages: async ({ threadIds }) => {
+        const memory = await getConfiguredMemory();
+        if (!memory) return this.queryFirstUserMessages({ threadIds });
+        const firstUserMessages = new Map<string, MastraDBMessage>();
+        for (const threadId of threadIds) {
+          const result = await memory.recall({
+            threadId,
+            perPage: false,
+            orderBy: { field: 'createdAt', direction: 'ASC' },
+          });
+          const message = result.messages.find(isUserAuthoredMessage);
+          if (message) firstUserMessages.set(threadId, this.convertToControllerMessage(message));
+        }
+        return firstUserMessages;
+      },
+      getMetadata: ({ threadId, key }) => this.readThreadMetadataValue(session, { threadId, key }),
       setMetadata: ({ threadId, key, value }) => this.writeThreadMetadataValue({ threadId, key, value }),
       deleteMetadata: ({ threadId, key }) => this.removeThreadMetadataValue({ threadId, key }),
+      setMetadataValues: ({ threadId, values }) => this.writeThreadMetadataValues(threadId, values),
+      getStorageMetadata: async ({ threadId }) => {
+        if (!this.#resolveStorage()) return undefined;
+        const thread = await (await this.getMemoryStorage()).getThreadById({ threadId });
+        return thread ? ((thread.metadata as Record<string, unknown> | undefined) ?? {}) : null;
+      },
       hasStorage: () => !!this.#resolveStorage(),
-      saveThread: ({ thread }) => this.persistThreadRow(thread),
+      saveThread: ({ thread }) => this.persistThreadRow(session, thread),
       deleteThread: ({ threadId, requestContext }) => this.deleteThreadRow({ session, threadId, requestContext }),
-      cloneThread: ({ sourceThreadId, resourceId, title, metadata, requestContext }) =>
-        this.cloneThreadRow({ session, sourceThreadId, resourceId, title, metadata, requestContext }),
+      cloneThread: ({ sourceThreadId, newThreadId, resourceId, title, metadata, options, requestContext }) =>
+        this.cloneThreadRow({
+          session,
+          sourceThreadId,
+          newThreadId,
+          resourceId,
+          title,
+          metadata,
+          options,
+          requestContext,
+          resolveSessionMemory: getConfiguredMemory,
+        }),
+      branchThread: async ({ sourceThreadId, branchPointMessageId, title, metadata }) =>
+        this.branchThreadRow({
+          session,
+          sourceThreadId,
+          branchPointMessageId,
+          title,
+          metadata,
+          resolvedMemory: await getConfiguredMemory(),
+        }),
+      getThreadParent: async ({ threadId }) => this.getParentThreadRow(session, threadId),
+      listThreadBranches: async ({ threadId, page, perPage }) =>
+        this.listThreadBranchesRow(session, { threadId, page, perPage }),
       acquireLock: threadId => this.config.threadLock?.acquire(threadId) ?? Promise.resolve(),
       releaseLock: threadId => this.config.threadLock?.release(threadId) ?? Promise.resolve(),
       getModeIds: () => this.config.modes.map(m => m.id),
     };
   }
 
-  /** Persist a thread row to memory storage (gateway primitive for the Session thread domain). */
-  private async persistThreadRow(thread: AgentControllerThread): Promise<void> {
+  /**
+   * Persist a thread row into the controller's own storage (gateway primitive for
+   * the Session thread domain).
+   *
+   * Thread rows are controller state — settings, titles and clone bookkeeping all
+   * read them back from controller storage — so they go there even when a
+   * configured memory resolves per caller to a different store. `callerMemory` is
+   * passed only by clone, whose row also has to exist beside the messages the
+   * caller's memory now holds.
+   */
+  private async persistThreadRow(
+    _session: Session<TState> | undefined,
+    thread: AgentControllerThread,
+    _requestContext?: RequestContext,
+    callerMemory?: MastraMemory,
+  ): Promise<void> {
+    // A session thread carries metadata read from storage; only adding or changing a reserved key is refused.
+    const stored = this.#resolveStorage()
+      ? await (await this.getMemoryStorage()).getThreadById({ threadId: thread.id })
+      : await callerMemory?.getThreadById({ threadId: thread.id });
+    assertNoReservedThreadBranchMetadata(thread.metadata, stored?.metadata);
+    const persistedThread = {
+      id: thread.id,
+      resourceId: thread.resourceId,
+      title: thread.title ?? '',
+      createdAt: thread.createdAt,
+      updatedAt: thread.updatedAt,
+      metadata: thread.metadata,
+    };
+    if (this.#resolveStorage()) await this.saveThreadRowToStorage(persistedThread);
+    if (!callerMemory) return;
+    const existing = await callerMemory.getThreadById({ threadId: persistedThread.id });
+    if (existing) {
+      await callerMemory.updateThread({
+        id: persistedThread.id,
+        title: persistedThread.title,
+        metadata: persistedThread.metadata,
+      });
+      return;
+    }
+    await callerMemory.saveThread({ thread: persistedThread });
+  }
+
+  /** Write a thread row into the controller's own memory storage (no configured-memory path). */
+  private async saveThreadRowToStorage(persistedThread: {
+    id: string;
+    resourceId: string;
+    title: string;
+    createdAt: Date;
+    updatedAt: Date;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
     if (!this.#resolveStorage()) return;
     const memoryStorage = await this.getMemoryStorage();
-    await memoryStorage.saveThread({
-      thread: {
-        id: thread.id,
-        resourceId: thread.resourceId,
-        title: thread.title ?? '',
-        createdAt: thread.createdAt,
-        updatedAt: thread.updatedAt,
-        metadata: thread.metadata,
-      },
-    });
+    await assertRawControllerThreadAvailable({ threadId: persistedThread.id, memoryStorage });
+    await memoryStorage.saveThread({ thread: persistedThread });
   }
 
   /**
@@ -1311,19 +1665,34 @@ export class AgentController<TState = {}> {
   private async cloneThreadRow({
     session,
     sourceThreadId,
+    newThreadId,
     resourceId,
     title,
     metadata,
+    options,
     requestContext,
+    resolveSessionMemory,
   }: {
     session: Session<TState>;
     sourceThreadId: string;
+    newThreadId?: string;
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
+    options?: StorageCloneThreadInput['options'];
     requestContext?: RequestContext;
+    resolveSessionMemory?: () => Promise<MastraMemory | undefined>;
   }): Promise<AgentControllerThread> {
     const storage = this.#resolveStorage();
+    const { contextWindowOnly, ...storageOptions } = options ?? {};
+    if (
+      contextWindowOnly &&
+      (storageOptions.messageFilter !== undefined || storageOptions.messageLimit !== undefined)
+    ) {
+      throw new Error(
+        'contextWindowOnly copies only the messages in the context window and cannot be combined with messageFilter or messageLimit',
+      );
+    }
     const callerMemory = this.config.memory ? await this.resolveMemory(session, requestContext) : undefined;
     const memory = callerMemory ? callerMemory : storage ? await storage.getStore('memory') : undefined;
     if (!memory) {
@@ -1332,7 +1701,28 @@ export class AgentController<TState = {}> {
       );
     }
 
-    const result = await memory.cloneThread({ sourceThreadId, resourceId, title, metadata });
+    if (!this.config.memory) {
+      // Without configured memory, `memory` is the controller storage's memory domain.
+      const memoryStorage = await this.getMemoryStorage();
+      await assertRawControllerThreadAvailable({ threadId: sourceThreadId, memoryStorage });
+      if (newThreadId) {
+        const destination = await assertRawControllerThreadAvailable({ threadId: newThreadId, memoryStorage });
+        if (destination) {
+          throw createThreadBranchError('BRANCH_MUTATION_CONFLICT', 'A thread with the requested ID already exists.');
+        }
+      }
+    }
+    // Memory reads contextWindowOnly itself; raw storage has no observations, so it copies every
+    // message and never sees the option.
+    const cloneOptions = callerMemory ? options : options && storageOptions;
+    const result = await memory.cloneThread({
+      sourceThreadId,
+      newThreadId,
+      resourceId,
+      title,
+      metadata,
+      ...(cloneOptions ? { options: cloneOptions } : {}),
+    });
     const cloned: AgentControllerThread = {
       id: result.thread.id,
       resourceId: result.thread.resourceId,
@@ -1345,7 +1735,7 @@ export class AgentController<TState = {}> {
     // thread rows; mirror the row so getById, listing, and ownership checks see it.
     if (callerMemory) {
       try {
-        await this.persistThreadRow(cloned);
+        await this.persistThreadRow(session, cloned, undefined, callerMemory);
       } catch (error) {
         // Without the controller row the clone is unreachable; remove it rather than orphan it.
         await callerMemory.deleteThread(cloned.id).catch(() => {});
@@ -1355,11 +1745,126 @@ export class AgentController<TState = {}> {
     return cloned;
   }
 
-  private async readThreadMetadataValue({ threadId, key }: { threadId: string; key: string }): Promise<unknown> {
-    if (!this.#resolveStorage()) return undefined;
-    try {
+  /** Branch a thread at a fork-point message via the host's memory (gateway primitive for the Session thread domain). */
+  private async branchThreadRow({
+    session,
+    sourceThreadId,
+    branchPointMessageId,
+    title,
+    metadata,
+    resolvedMemory,
+  }: {
+    session: Session<TState>;
+    sourceThreadId: string;
+    branchPointMessageId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+    resolvedMemory?: MastraMemory;
+  }): Promise<AgentControllerBranch> {
+    if (!this.config.memory) {
+      throw createThreadBranchError(
+        'BRANCHING_UNSUPPORTED',
+        'Thread branching requires a configured Memory with branch support.',
+      );
+    }
+    const memory = resolvedMemory ?? (await this.resolveMemory(session));
+    if (!memory) {
+      throw new Error('Memory is not configured on this Harness');
+    }
+    if (!memory.supportsThreadBranching || typeof memory.branchThread !== 'function') {
+      throw createThreadBranchError(
+        'BRANCHING_UNSUPPORTED',
+        `Thread branching is not supported by this memory implementation.`,
+      );
+    }
+    const result = await memory.branchThread({ threadId: sourceThreadId, branchPointMessageId, title, metadata });
+    // Memory may keep its threads in a different store than the controller's rows.
+    // Mirror the branch row there, as clone does, so getById and ownership checks
+    // find it; controller storage then refuses the lineage row and reads defer to memory.
+    if (this.#resolveStorage()) {
       const memoryStorage = await this.getMemoryStorage();
-      const thread = await memoryStorage.getThreadById({ threadId });
+      if (!(await memoryStorage.getThreadById({ threadId: result.thread.id }))) {
+        try {
+          await memoryStorage.saveThread({ thread: result.thread });
+        } catch (error) {
+          // Without the controller row the branch is unreachable; remove it rather than orphan it.
+          await memory.deleteThread(result.thread.id).catch(() => {});
+          throw error;
+        }
+      }
+    }
+    return {
+      thread: {
+        id: result.thread.id,
+        resourceId: result.thread.resourceId,
+        title: result.thread.title ?? 'Branched Thread',
+        createdAt: result.thread.createdAt,
+        updatedAt: result.thread.updatedAt,
+        metadata: result.thread.metadata,
+      },
+      branch: result.branch,
+    };
+  }
+
+  /** Return a branch's parent thread via the host's memory (gateway primitive for the Session thread domain). */
+  private async getParentThreadRow(session: Session<TState>, threadId: string): Promise<AgentControllerThread | null> {
+    if (!this.config.memory) return null;
+    const memory = await this.resolveMemory(session);
+    if (!memory || !memory.supportsThreadBranching) return null;
+    const thread = await memory.getParentThread({ threadId });
+    return thread
+      ? {
+          id: thread.id,
+          resourceId: thread.resourceId,
+          title: thread.title ?? undefined,
+          createdAt: thread.createdAt,
+          updatedAt: thread.updatedAt,
+          metadata: thread.metadata,
+        }
+      : null;
+  }
+
+  /** List a thread's direct branches via the host's memory (gateway primitive for the Session thread domain). */
+  private async listThreadBranchesRow(
+    session: Session<TState>,
+    { threadId, page, perPage }: { threadId: string; page?: number; perPage?: number | false },
+  ): Promise<PaginationInfo & { branches: AgentControllerBranch[] }> {
+    if (!this.config.memory) {
+      return { total: 0, page: 0, perPage: false, hasMore: false, branches: [] };
+    }
+    const memory = await this.resolveMemory(session);
+    if (!memory || !memory.supportsThreadBranching) {
+      return { total: 0, page: 0, perPage: false, hasMore: false, branches: [] };
+    }
+    const result = await memory.listBranches({ threadId, page, perPage });
+    return {
+      ...result,
+      branches: result.branches.map(entry => ({
+        thread: {
+          id: entry.thread.id,
+          resourceId: entry.thread.resourceId,
+          title: entry.thread.title ?? undefined,
+          createdAt: entry.thread.createdAt,
+          updatedAt: entry.thread.updatedAt,
+          metadata: entry.thread.metadata,
+        },
+        branch: entry.branch,
+      })),
+    };
+  }
+
+  private async readThreadMetadataValue(
+    session: Session<TState>,
+    { threadId, key }: { threadId: string; key: string },
+  ): Promise<unknown> {
+    if (!this.config.memory && !this.#resolveStorage()) return undefined;
+    try {
+      // Settings are controller state, so read the controller's own row rather
+      // than a per-caller memory that may hold its own copy of the thread.
+      const memoryStorage = this.#resolveStorage() ? await this.getMemoryStorage() : undefined;
+      const thread = memoryStorage
+        ? await assertRawControllerThreadAvailable({ threadId, memoryStorage })
+        : await (this.config.memory ? await this.resolveMemory(session) : undefined)?.getThreadById({ threadId });
       const metadata = thread?.metadata as Record<string, unknown> | undefined;
       return metadata?.[key];
     } catch {
@@ -1381,6 +1886,7 @@ export class AgentController<TState = {}> {
         const thread = await memoryStorage.getThreadById({ threadId });
         if (!thread) throw new Error(`Thread ${threadId} not found`);
         const settings = typeof values === 'function' ? values(thread.metadata ?? {}) : values;
+        if (Object.keys(settings).length === 0) return;
         const metadata = { ...thread.metadata, ...settings };
         for (const key of Object.keys(settings)) {
           if (settings[key] === undefined) delete metadata[key];
@@ -1432,7 +1938,7 @@ export class AgentController<TState = {}> {
     await this.initStorage();
     if (!this.#resolveStorage()) return null;
     const memoryStorage = await this.getMemoryStorage();
-    const thread = await memoryStorage.getThreadById({ threadId });
+    const thread = await assertRawControllerThreadAvailable({ threadId, memoryStorage });
     if (!thread) return null;
     return {
       id: thread.id,
@@ -1446,9 +1952,10 @@ export class AgentController<TState = {}> {
 
   /**
    * Switch the model of a resource's stored thread without creating a session.
-   * A live session bound to that thread switches immediately; otherwise the
-   * selection is persisted and applies when a session next loads the thread.
-   * Returns whether the switch reached a live session.
+   * A live session bound to that thread takes the selection immediately; otherwise
+   * it is persisted and applies when a session next loads the thread. Either way
+   * it applies from the thread's next run: a run in progress finishes on the model
+   * it started with. Returns whether the switch reached a live session.
    */
   async setThreadModel({
     resourceId,
@@ -1586,9 +2093,9 @@ export class AgentController<TState = {}> {
       };
     }
 
-    const result = await (
-      await this.getMemoryStorage()
-    ).listMessages({
+    const memoryStorage = await this.getMemoryStorage();
+    await assertRawControllerThreadAvailable({ threadId, memoryStorage });
+    const result = await memoryStorage.listMessages({
       threadId,
       ...(resourceId !== undefined ? { resourceId } : {}),
       ...(perPage !== undefined ? { perPage } : {}),
@@ -1689,12 +2196,16 @@ export class AgentController<TState = {}> {
     if (!title) return undefined;
 
     // An explicit regenerate un-pins the title: auto-naming resumes from here.
-    await this.persistThreadRow({
-      ...thread,
-      title,
-      metadata: { ...thread.metadata, [TITLE_PINNED_THREAD_METADATA_KEY]: false },
-      updatedAt: new Date(),
-    });
+    await this.persistThreadRow(
+      session,
+      {
+        ...thread,
+        title,
+        metadata: { ...thread.metadata, [TITLE_PINNED_THREAD_METADATA_KEY]: false },
+        updatedAt: new Date(),
+      },
+      requestContext,
+    );
     session?.emit({ type: 'thread_title_updated', threadId, title });
     return title;
   }
@@ -2266,6 +2777,23 @@ export class AgentController<TState = {}> {
     // thread) may have persisted a different model; the per-instance cache would
     // otherwise run with a stale selection. No-op when already in sync.
     await session.model.syncFromPersisted();
+    // Saved with the run, so another server can rebuild it. It also holds the run's own copy of the
+    // model and of what the host pins: the request context reads and writes this object, so the
+    // model this server resolves and the one another server resolves for a later step are the same.
+    const binding: ControllerRunBinding = {
+      controllerId: this.id,
+      agentId: this.getCurrentAgent(session).id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId: runThreadId,
+      modeId,
+      pins: {},
+    };
+    // These options can wait in a queue behind another run. The run takes the model selected when
+    // it starts, not the one selected when it was queued, so nothing read while they are built
+    // fixes it.
+    let handedOut = false;
     const requestContext = await this.buildRequestContext(session, requestContextInput, {
       abortSignal,
       resourceId,
@@ -2273,6 +2801,8 @@ export class AgentController<TState = {}> {
       threadOwnerId,
       modeId,
       execution: true,
+      run: binding,
+      fixRunModelOnRead: () => handedOut,
     });
     // Resolve mode-aware instructions at call time so the agent's own
     // instructions are never mutated by the harness.
@@ -2335,6 +2865,7 @@ export class AgentController<TState = {}> {
       ...(callTimeInstructions && { instructions: callTimeInstructions }),
     };
     streamOptions.toolsets = await this.buildToolsets(session, requestContext);
+    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
 
     // Apply mode-level tool visibility via `activeTools` — the same mechanism
     // the execution pipeline already enforces at tool-call time.  Only set
@@ -2345,6 +2876,7 @@ export class AgentController<TState = {}> {
       streamOptions.activeTools = activeTools;
     }
 
+    handedOut = true;
     return streamOptions;
   }
 
@@ -2360,12 +2892,12 @@ export class AgentController<TState = {}> {
   }
 
   /**
-   * Options that every harness-driven agent run must carry — the initial stream
-   * AND every `resumeStream`. Centralized so the two paths can't drift: a
-   * missing `maxSteps` on resume silently caps the resumed run at the agent's
-   * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   * Whether a tool call waits for a person. Evaluated per call, so a tool the
+   * session already allows runs without pausing for an approval the session
+   * would answer itself. `deny` still reaches the approval gate, where the run
+   * engine declines it.
    */
-  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+  private buildApprovalPolicy(session: Session<TState>, requestContext?: RequestContext): RequireToolApproval {
     const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const isYolo = (session.state.get() as Record<string, unknown>).yolo === true;
     // Channel sessions on adapters that can't render approval buttons must
@@ -2374,16 +2906,22 @@ export class AgentController<TState = {}> {
     // session state so the controller's `stateSchema` never sees it.
     const channelAutoApprove =
       this.#channels?.__isAutoApproveResource(context?.resourceId ?? session.identity.getResourceId()) === true;
+    if (isYolo || channelAutoApprove) return false;
+    return ({ toolName }) => session.resolveToolApproval(toolName, requestContext) !== 'allow';
+  }
+
+  /**
+   * Options that every harness-driven agent run must carry — the initial stream
+   * AND every `resumeStream`. Centralized so the two paths can't drift: a
+   * missing `maxSteps` on resume silently caps the resumed run at the agent's
+   * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   */
+  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+    const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const shared: SharedRunOptions = {
-      maxSteps: CONTROLLER_MAX_STEPS,
+      maxSteps: this.config.maxSteps ?? DEFAULT_CONTROLLER_MAX_STEPS,
       savePerStep: false,
-      // Evaluated per call, so a tool the session already allows runs without
-      // pausing for an approval the session would answer itself. `deny` still
-      // reaches the approval gate, where the run engine declines it.
-      requireToolApproval:
-        isYolo || channelAutoApprove
-          ? false
-          : ({ toolName }: { toolName: string }) => session.resolveToolApproval(toolName, requestContext) !== 'allow',
+      requireToolApproval: this.buildApprovalPolicy(session, requestContext),
       // Only the tools a step actually calls decide whether it runs sequentially,
       // so calls that need no approval and cannot suspend run in parallel.
       toolCallConcurrency: { strategy: 'called' },
@@ -2408,23 +2946,25 @@ export class AgentController<TState = {}> {
    * when no storage is configured — the Session guards the no-thread case before
    * calling. Returns the saved {@link MastraDBMessage}.
    */
-  private async saveSystemReminder({
-    threadId,
-    resourceId,
-    message,
-    reminderType,
-    role,
-    metadata,
-  }: {
-    threadId: string;
-    resourceId: string;
-    message: string;
-    reminderType: string;
-    role: 'user' | 'assistant' | 'system';
-    metadata?: Record<string, unknown>;
-  }): Promise<MastraDBMessage | null> {
-    if (!this.#resolveStorage()) return null;
-    const memoryStorage = await this.getMemoryStorage();
+  private async saveSystemReminder(
+    session: Session<TState>,
+    {
+      threadId,
+      resourceId,
+      message,
+      reminderType,
+      role,
+      metadata,
+    }: {
+      threadId: string;
+      resourceId: string;
+      message: string;
+      reminderType: string;
+      role: 'user' | 'assistant' | 'system';
+      metadata?: Record<string, unknown>;
+    },
+  ): Promise<MastraDBMessage | null> {
+    if (!this.config.memory && !this.#resolveStorage()) return null;
     const dbMessage = {
       id: globalThis.crypto.randomUUID(),
       role,
@@ -2444,6 +2984,40 @@ export class AgentController<TState = {}> {
         },
       },
     };
+
+    if (this.config.memory) {
+      const memory = await this.resolveMemory(session);
+      if (!memory) return null;
+      const result = await persistGeneratedMessages(memory, { messages: [dbMessage] }, [dbMessage.id]);
+      const saved = result.messages[0] ?? dbMessage;
+      return this.convertToControllerMessage(saved);
+    }
+
+    const memoryStorage = await this.getMemoryStorage();
+    const target = await memoryStorage.getThreadById({ threadId });
+    const targetBranch = target ? getRawThreadBranchMetadata(target) : null;
+    if (targetBranch?.state === 'pending') {
+      throw createThreadBranchError('BRANCH_NOT_FOUND', 'The requested thread branch is unavailable.');
+    }
+    const readyChildren = target
+      ? await memoryStorage.listThreads({
+          filter: {
+            resourceId: target.resourceId,
+            metadata: {
+              [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: threadId,
+              [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready',
+            },
+          },
+          page: 0,
+          perPage: 1,
+        })
+      : null;
+    if (targetBranch?.state === 'ready' || (readyChildren?.threads.length ?? 0) > 0) {
+      throw createThreadBranchError(
+        'BRANCHING_UNSUPPORTED',
+        'AgentController raw-storage reminder persistence does not support branch-tree participants.',
+      );
+    }
 
     const result = await memoryStorage.saveMessages({ messages: [dbMessage] });
     const saved = result.messages[0] ?? dbMessage;
@@ -2639,6 +3213,85 @@ export class AgentController<TState = {}> {
     return result;
   }
 
+  /** @internal Restore the run's execution view without opening an interactive session. */
+  async __restoreWorkerRequestContext(
+    requestContext: RequestContext,
+    binding: ControllerRunBinding,
+    abortSignal: AbortSignal,
+    runId: string | undefined,
+  ): Promise<RequestContext> {
+    const { sessionId, resourceId, threadId, ownerId, modeId } = binding;
+    const mode = this.config.modes.find(candidate => candidate.id === modeId);
+    if (!mode || this.getAgentForMode(mode).id !== binding.agentId) {
+      throw new Error('Cannot restore controller context for this durable run');
+    }
+    const previous = runId ? this.getMastra()?.__getRunScope(runId)?.get(this.#executionViewKey) : undefined;
+    const reused =
+      previous?.session.identity.getId() === sessionId &&
+      previous.view.resourceId === resourceId &&
+      previous.view.threadId === threadId;
+    // The thread is read only when this process first builds the view. A reused view was built for
+    // the same thread and resource after this check, or by the live path after its own, so reading
+    // on every restore repeated a check that had passed. Deleting the session's current thread stops
+    // the run with an abort, which does not depend on this read. A thread row removed without that
+    // stop, for example by calling memory directly, no longer ends the run at its next step.
+    let threadMetadata: Record<string, unknown> | undefined;
+    if (!reused) {
+      const thread = await this.queryThreadById({ threadId });
+      if (!thread || thread.resourceId !== resourceId) {
+        throw new Error('Cannot restore controller context for this durable run');
+      }
+      threadMetadata = thread.metadata as Record<string, unknown> | undefined;
+    }
+    const session = reused
+      ? previous.session
+      : this.#wireSession(
+          new Session({
+            id: sessionId,
+            resourceId,
+            ownerId,
+            state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
+          }),
+        );
+    // The run's scope keeps the session for later steps in this process while it is held. A reused
+    // session was already hydrated when this process first rebuilt it, or is the live session
+    // itself. Hydration runs before buildRequestContext because the controller entry snapshots
+    // state when it is built.
+    if (!reused) {
+      // The session isn't bound to a thread here, so restore its saved Auto-approve and smart
+      // editing directly; otherwise the view would report the defaults.
+      await session.thread.restoreSessionPreferences();
+      // The thread's "Always allow" grants decide approval here as they do on the starting host.
+      session.__restoreCategoryGrants(threadId, threadMetadata, session.__grantReadMark());
+      await this.#notifyWorkerRestore(session);
+    }
+    const restored = await this.buildRequestContext(session, requestContext, {
+      resourceId,
+      threadId,
+      modeId,
+      runId,
+      abortSignal,
+      run: binding,
+    });
+    const context = restored.get('controller') as AgentControllerRequestContext<TState>;
+    restoredWorkerControllerContexts.add(context);
+    return restored;
+  }
+
+  /** @internal Rebuild worker tools from the controller's local configuration. */
+  async __restoreWorkerToolsets(requestContext: RequestContext): Promise<ToolsetsInput | undefined> {
+    const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    const execution = context && this.#executionViews.get(context);
+    if (execution) return this.buildToolsets(execution.session, requestContext);
+  }
+
+  /** @internal Rebuild the approval policy for a worker step from the rebuilt session's saved settings. */
+  __restoreWorkerApprovalPolicy(requestContext: RequestContext): RequireToolApproval | undefined {
+    const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    const execution = context && this.#executionViews.get(context);
+    if (execution) return this.buildApprovalPolicy(execution.session, requestContext);
+  }
+
   /**
    * Build request context for agent execution.
    * Tools can access controller state via requestContext.get('controller').
@@ -2654,8 +3307,15 @@ export class AgentController<TState = {}> {
       modeId?: string;
       runId?: string;
       execution?: boolean;
+      /** The run's own model and host pins, read and written in place. */
+      run?: ControllerRunPins;
+      /** Whether a read of the model fixes it for a run that has none yet. */
+      fixRunModelOnRead?: () => boolean;
     },
   ): Promise<RequestContext> {
+    // A run starts or resumes with what was saved since this host last read it, such as Auto-approve
+    // or an "Always allow" changed on another host while this one kept the session loaded.
+    if (scope?.execution) await session.thread.refreshSessionPreferences({ threadId: scope.threadId });
     const inheritedControllerContext = requestContext?.get('controller') as
       | AgentControllerRequestContext<TState>
       | undefined;
@@ -2680,9 +3340,21 @@ export class AgentController<TState = {}> {
         throw new Error('Source thread is missing or belongs to another resource');
       return thread.metadata ?? {};
     };
-    const persistSetting = async ({ key, value }: { key: string; value: unknown }) => {
+    const persistSetting = async ({
+      key,
+      value,
+      changedKeys,
+    }: {
+      key: string;
+      value: unknown;
+      changedKeys?: readonly string[];
+    }) => {
       if (!threadId) return;
       await readMetadata();
+      // Session-wide preferences are saved as this session's snapshot, never as bare keys.
+      if (isSessionPreferenceKey(key)) {
+        return session.thread.saveSessionPreferences({ threadId, changedKeys: changedKeys ?? [key] });
+      }
       await this.writeThreadMetadataValues(threadId, { [key]: value });
     };
     let view = matches ? cached.view : undefined;
@@ -2720,6 +3392,60 @@ export class AgentController<TState = {}> {
         ? scope.threadOwnerId
         : (inheritedControllerContext?.threadOwnerId ??
           (typeof persistedThreadOwnerId === 'string' ? persistedThreadOwnerId : undefined));
+    // A context built for a run reads the model the run started with, not the session's or the
+    // thread's current selection: a switch made during the run applies from the next run. The same
+    // value reaches the server that started the run, one that rebuilds it and one that resumes it.
+    /** The parts of the controller entry that read and write one run's model and pins. */
+    const runParts = (
+      run: ControllerRunPins | undefined,
+      fixRunModelOnRead?: () => boolean,
+    ): Pick<AgentControllerRequestContext<TState>, 'session' | 'runPins'> => {
+      const runPins = run?.pins;
+      const runSession: AgentControllerRequestContext<TState>['session'] = {
+        id: session.identity.getId(),
+        ownerId: session.identity.getOwnerId(),
+        get modeId() {
+          return view.selection().modeId;
+        },
+        get modelId() {
+          const selected = view.selection().modelId;
+          if (!run) return selected;
+          // The run starts when its model is first read, by the agent's model function. That read
+          // fixes the model, before the binding is saved with the run.
+          if (!run.modelId && selected && fixRunModelOnRead?.()) run.modelId = selected;
+          return run.modelId || selected;
+        },
+        state: {
+          get: view.get,
+          set: view.set,
+          update: view.update,
+        },
+      };
+      if (run && fixRunModelOnRead) {
+        // The binding is saved with the run when the run is prepared. Reading the model then
+        // fixes it for a run whose agent has not read it by that point, such as one with a static
+        // model, so another server still finds the model the run started with.
+        Object.defineProperty(run, 'toJSON', {
+          configurable: true,
+          value: () => (void runSession.modelId, { ...run }),
+        });
+      }
+      return {
+        session: runSession,
+        ...(runPins && {
+          runPins: {
+            get: key => (Object.hasOwn(runPins, key) ? runPins[key] : undefined),
+            set: (key, value) => {
+              // Stored as its JSON copy, which is what another server reads. A value with no JSON
+              // form would also drop the whole binding from the saved run, so it is refused here.
+              const json = boundedStringify(value);
+              if (json === undefined) throw new Error(`Run pin "${key}" must be JSON-serializable`);
+              runPins[key] = JSON.parse(json);
+            },
+          },
+        }),
+      };
+    };
     const controllerContext: AgentControllerRequestContext<TState> = {
       controllerId: this.id,
       harnessId: this.id,
@@ -2734,21 +3460,6 @@ export class AgentController<TState = {}> {
       threadOwnerId,
       resourceId,
       sessionId: session.identity.getId(),
-      session: {
-        id: session.identity.getId(),
-        ownerId: session.identity.getOwnerId(),
-        get modeId() {
-          return view.selection().modeId;
-        },
-        get modelId() {
-          return view.selection().modelId;
-        },
-        state: {
-          get: view.get,
-          set: view.set,
-          update: view.update,
-        },
-      },
       abortSignal: scope?.abortSignal ?? (view.isActive() ? session.run.getAbortSignal() : undefined),
       emitEvent: view.emit,
       getSubagentModelId: params => {
@@ -2757,7 +3468,17 @@ export class AgentController<TState = {}> {
         if (typeof perType === 'string') return perType;
         return typeof state.subagentModelId === 'string' ? state.subagentModelId : null;
       },
+      ...runParts(scope?.run, scope?.fixRunModelOnRead),
     };
+    // A run that starts from this run's request context reads through an entry of its own; see
+    // `claimControllerRunContext`. Enumerable, so the copies core makes of an entry keep it.
+    Object.assign(controllerContext, {
+      [CONTROLLER_ENTRY_FOR_RUN]: (entry: AgentControllerRequestContext<TState>, run: ControllerRunBinding) => {
+        const own = { ...entry, ...runParts(run, () => true) };
+        this.#executionViews.set(own, executionView);
+        return own;
+      },
+    });
 
     this.#executionViews.set(controllerContext, executionView);
     requestContext.set('controller', controllerContext);
@@ -2767,6 +3488,36 @@ export class AgentController<TState = {}> {
     if (threadId) requestContext.set(MASTRA_THREAD_ID_KEY, threadId);
 
     return requestContext;
+  }
+
+  /**
+   * Resolve the configured memory for a session, including dynamic factories.
+   * @param requestContext The caller's context, so a dynamic factory sees the caller's user. It is copied, not mutated.
+   */
+  async resolveSessionMemory(
+    session: Session<TState>,
+    requestContext?: RequestContext,
+  ): Promise<MastraMemory | undefined> {
+    if (!this.config.memory) {
+      return undefined;
+    }
+    return this.resolveMemory(session, requestContext);
+  }
+
+  /** Resolve configured memory for read-only transports without constructing a session. */
+  async resolveMemoryForRequestContext(requestContext: RequestContext): Promise<MastraMemory | undefined> {
+    const memory = this.config.memory;
+    if (!memory) {
+      return undefined;
+    }
+    if (typeof memory !== 'function') {
+      return memory;
+    }
+    const resolved = await Promise.resolve(memory({ requestContext }));
+    if (!resolved) {
+      throw new Error('Dynamic memory factory returned empty value');
+    }
+    return resolved;
   }
 
   /**
@@ -2916,6 +3667,7 @@ export class AgentController<TState = {}> {
     // The AgentController owns no session; per-session teardown (thread-subscription
     // cleanup) is the caller's responsibility via `session.thread.*`. Here we
     // only tear down AgentController-shared resources.
+    this.#internalMastra?.__unregisterHooks();
     await this.stopIntervals();
   }
 

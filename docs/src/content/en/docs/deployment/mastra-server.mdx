@@ -41,7 +41,7 @@ After building, Mastra creates the following structure:
     ├── node_modules/      # Installed dependencies
     ├── .npmrc             # Copied from your project (if present)
     ├── <static assets>     # Contents of src/mastra/public, merged into the output root
-    └── playground/        # Studio UI (if --studio flag used)
+    └── studio/            # Studio UI (if --studio flag used)
 ```
 
 The `output` directory is self-contained. You can copy it to any server and run it directly.
@@ -185,6 +185,32 @@ export const mastra = new Mastra({
   },
 })
 ```
+
+### Evented runs on several instances
+
+On a [PubSub backend that runs evented workflows and agents on several processes](/docs/server/pubsub#choosing-a-backend), an instance stops taking workflow events as soon as `mastra.shutdown()` begins. It finishes the steps it's executing, up to `drainTimeout`, and starts no further steps of its evented workflow and agent runs. Another instance continues each run from its next step. With a single instance, the runs continue when the next instance starts, and shutdown waits the whole `drainTimeout` for them.
+
+The instance still waits, up to `drainTimeout`, for the runs it started, because it still serves their callers. A step that runs longer than `drainTimeout` is stopped and runs again on another instance, so keep [tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat). A workflow run that a schedule started in this instance before shutdown began doesn't move to another instance, so it stops after its step in flight.
+
+To keep taking workflow events until the drain window ends, set [`server.drain`](/reference/configuration#serverdrain) to `'run'`. The instance then keeps starting the next steps of its runs, and the step still running when the window ends runs again on another instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core/mastra'
+
+export const mastra = new Mastra({
+  server: {
+    drain: 'run',
+  },
+})
+```
+
+If you call `mastra.shutdown()` yourself, pass the same option:
+
+```typescript
+await mastra.shutdown({ drain: 'run' })
+```
+
+The other PubSub backends, including the in-memory default, always behave like `'run'`.
 
 A plain `agent.stream()` call can't resume after its server process exits. If a stream ends without its expected terminal event, treat the turn as interrupted and let the client retry or reconcile it. Use [durable agents](/docs/harness/durable-agents) when turns must survive process replacement. [Crash recovery](/docs/harness/durable-agents#crash-recovery) requires shared persistent run storage and [idempotent tools](/docs/harness/durable-agents#make-tools-safe-to-repeat). Replaying missed events after a restart also requires a shared persistent cache such as Redis because the default event cache is in-memory. Recovering from multiple replicas requires a storage adapter that supports run fencing or a PubSub backend whose lease every replica shares. See [multi-instance deployments](/docs/harness/durable-agents#multi-instance-deployments).
 

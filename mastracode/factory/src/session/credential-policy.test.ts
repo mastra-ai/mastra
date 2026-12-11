@@ -70,8 +70,12 @@ async function setup() {
     sourceControl: createSourceControlSessionLookup([sourceControl]),
     workItems: seed.workItems,
   };
-  registerTenantCredentialResolver(seed.credentials, new Set(), context =>
-    resolveFactoryCredentialTenant(context, deps),
+  // Registered as MastraFactory registers it, with policy reuse.
+  registerTenantCredentialResolver(
+    seed.credentials,
+    new Set(),
+    context => resolveFactoryCredentialTenant(context, deps),
+    { reusePolicy: true },
   );
   for (const [userId, key] of [
     [OWNER, 'owner-key'],
@@ -157,9 +161,63 @@ afterEach(() => {
   resetTenantCredentialResolverForTests();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
+/**
+ * Factory opts in to policy reuse, so a second preparation of the same context object reuses its
+ * policy for 15 s while its user, session, resource and thread are unchanged (each model invocation
+ * prepares a copy and always looks it up). No context value reflects a project, session or
+ * run-binding row, so the tests that change one move past the window. Call before the first
+ * preparation; the window runs on the monotonic clock, the credential snapshot's age on the wall clock.
+ */
+function useReuseClock() {
+  vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+}
+
+/** Moves both clocks past the reuse window. */
+function afterPolicyReuseWindow() {
+  vi.advanceTimersByTime(15_000);
+}
+
 describe('trusted Factory credential policy', () => {
+  it('reuses a policy while its user and thread are unchanged and looks it up when one changes', async () => {
+    const { deps, context } = await setup();
+    const sessionLookup = vi.spyOn(deps.sourceControl, 'getBySessionId');
+    const ctx = context();
+    await prepareCredentialTenant(ctx);
+    await prepareCredentialTenant(ctx);
+    expect(sessionLookup).toHaveBeenCalledTimes(1);
+
+    (ctx.get('controller') as { threadId: string }).threadId = 'thread-2';
+    await prepareCredentialTenant(ctx);
+    expect(sessionLookup).toHaveBeenCalledTimes(2);
+
+    ctx.set('user', { id: 'victim', organizationId: ORG });
+    await prepareCredentialTenant(ctx);
+    expect(sessionLookup).toHaveBeenCalledTimes(3);
+  });
+
+  // The SDK reuses a policy for the thread the context held when its lookup started, so the lookup
+  // must decide from that thread even if the context's thread is switched while it runs.
+  it('decides from the thread the context held when the lookup started', async () => {
+    const { deps, context, sourceSession } = await setup();
+    const ctx = context();
+    const controller = ctx.get('controller') as { threadId: string };
+    const getBySessionId = deps.sourceControl.getBySessionId.bind(deps.sourceControl);
+    vi.spyOn(deps.sourceControl, 'getBySessionId').mockImplementationOnce(async sessionId => {
+      controller.threadId = 'thread-switched-during-lookup';
+      return getBySessionId(sessionId);
+    });
+    const bindingLookup = vi.spyOn(deps.workItems, 'findRunBindingByThread');
+
+    await prepareCredentialTenant(ctx);
+
+    expect(bindingLookup).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId: sourceSession.sessionId }),
+    );
+  });
+
   it('uses the durable owner for interactive, tagged, and restarted sessions', async () => {
     const { seed, project, sourceSession, context } = await setup();
     await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });
@@ -211,6 +269,7 @@ describe('trusted Factory credential policy', () => {
 
   it('refreshes reused contexts after both directions of a scope change', async () => {
     const { seed, project, context } = await setup();
+    useReuseClock();
     const ctx = context();
     for (const [modelScope, key] of [
       ['factory', 'org-key'],
@@ -218,6 +277,7 @@ describe('trusted Factory credential policy', () => {
       ['factory', 'org-key'],
     ] as const) {
       await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope } });
+      afterPolicyReuseWindow();
       await prepareCredentialTenant(ctx);
       expect(resolveCredentialStore(ctx)?.getStoredApiKey('openai-codex')).toBe(key);
       await expect(resolveCredentialStore(ctx)?.getApiKey('openai-codex')).resolves.toBe(key);
@@ -227,8 +287,10 @@ describe('trusted Factory credential policy', () => {
   it('invalidates prior policy and refuses execution on project read failure or deletion', async () => {
     const { seed, project, context } = await setup();
     await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });
+    useReuseClock();
     const ctx = context();
     await prepareCredentialTenant(ctx);
+    afterPolicyReuseWindow();
     const lookup = vi.spyOn(seed.projects, 'getById');
     lookup.mockRejectedValueOnce(new Error('database unavailable'));
     await expect(prepareCredentialTenant(ctx)).rejects.toThrow('database unavailable');
@@ -269,11 +331,13 @@ describe('trusted Factory credential policy', () => {
 
   it('refuses orphaned Factory sessions instead of falling back to the sender', async () => {
     const { sourceControl, sourceSession, project, context } = await setup();
+    useReuseClock();
     const ctx = context();
     await prepareCredentialTenant(ctx);
     const stored = await sourceControl.sessions.getBySessionId(sourceSession.sessionId);
     if (!stored) throw new Error('Missing seeded session');
     await sourceControl.sessions.delete(stored.id);
+    afterPolicyReuseWindow();
     await expect(prepareCredentialTenant(ctx)).rejects.toThrow('ownership is unavailable');
     expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
     // A run session under its Factory's resource is not a Factory page once its row is gone.
@@ -738,6 +802,7 @@ describe('trusted Factory credential policy', () => {
 
   it('resolves unattended wake identity from the durable session before binding fresh execution policy', async () => {
     const { seed, project, sourceSession, deps } = await setup();
+    useReuseClock();
     const wake = new RequestContext();
     await expect(
       prepareSessionRunContext(wake, sourceSession.sessionId, { sessions: deps.sourceControl }),
@@ -756,6 +821,7 @@ describe('trusted Factory credential policy', () => {
     });
     expect(resolveCredentialStore(execution)?.getStoredApiKey('openai-codex')).toBe('org-key');
     await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });
+    afterPolicyReuseWindow();
     await prepareCredentialTenant(execution);
     expect(resolveCredentialStore(execution)?.getStoredApiKey('openai-codex')).toBe('owner-key');
     const unavailable = new RequestContext();

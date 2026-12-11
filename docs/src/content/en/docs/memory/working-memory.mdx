@@ -66,6 +66,8 @@ Working memory can operate in two different scopes, allowing you to choose how m
 By default, working memory persists across all conversation threads for the same user (resourceId), enabling persistent user memory:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+
 const memory = new Memory({
   storage,
   options: {
@@ -109,6 +111,8 @@ const response = await agent.generate('Hello!', {
 Thread-scoped memory isolates working memory to individual conversation threads. Each thread maintains its own isolated memory:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+
 const memory = new Memory({
   storage,
   options: {
@@ -149,7 +153,9 @@ Templates guide the agent on what information to track and update in working mem
 
 Here's an example of a custom template. In this example the agent will store the users name, location, timezone, etc as soon as the user sends a message containing any of the info:
 
-```typescript {5-28}
+```typescript {7-30}
+import { Memory } from '@mastra/memory'
+
 const memory = new Memory({
   options: {
     workingMemory: {
@@ -204,6 +210,8 @@ template as a short form that you want the assistant to keep up to date.
 Use a shorter single block if you only need a few items:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+
 const basicMemory = new Memory({
   options: {
     workingMemory: {
@@ -217,6 +225,8 @@ const basicMemory = new Memory({
 You can also store the key facts in a short paragraph format if you prefer a more narrative style:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+
 const paragraphMemory = new Memory({
   options: {
     workingMemory: {
@@ -283,7 +293,8 @@ When a schema is provided, the agent receives the working memory as a JSON objec
 Schema-based working memory uses **merge semantics**, meaning the agent only needs to include fields it wants to add or update. Existing fields are preserved automatically.
 
 - **Object fields are deep merged:** Only provided fields are updated; others remain unchanged
-- **Set a field to `null` to delete it:** This explicitly removes the field from memory
+- **`null` in agent updates:** Optional schema fields set to `null` keep their existing value. A `null` only removes a key the schema doesn't declare as an optional property, such as a key in a record-style object
+- **`null` in direct merges:** `memory.mergeWorkingMemory()` deletes a field when its value is `null`, including optional fields. Omit the field to keep its value
 - **Arrays are replaced entirely:** When an array field is provided, it replaces the existing array (arrays aren't merged element-by-element)
 
 ### Concurrent updates
@@ -412,6 +423,27 @@ await memory.updateWorkingMemory({
 })
 ```
 
+### Reading working memory
+
+Read the stored working memory outside an agent call with [`getWorkingMemory()`](/reference/memory/getWorkingMemory), for example to show a user profile in your UI. With resource-scoped memory (the default), pass the `resourceId`. The method throws without it:
+
+```typescript title="src/app/profile.ts"
+const profile = await memory.getWorkingMemory({
+  threadId: 'thread-123',
+  resourceId: 'user-456',
+})
+
+console.log(profile ?? 'No working memory stored yet')
+```
+
+With thread-scoped memory, Mastra reads from the thread's metadata, so only the `threadId` matters:
+
+```typescript title="src/app/profile.ts"
+const notes = await memory.getWorkingMemory({ threadId: 'thread-123' })
+```
+
+The method returns the stored text as a string, or `null` when working memory is disabled or nothing is stored yet. With a `schema`, the string holds JSON, so parse it with `JSON.parse()`.
+
 ## Read-only working memory
 
 In some scenarios, you may want an agent to have access to working memory data without the ability to modify it. This is useful for:
@@ -471,6 +503,9 @@ These overrides change the system instruction only. With `useStateSignals: true`
 By default, working memory reaches the model as part of the system message. You can opt into delivering it as a [state signal](/docs/signals/state-signals) instead by setting `useStateSignals: true`:
 
 ```typescript
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+
 const memory = new Memory({
   storage: new LibSQLStore({ id: 'mastra-storage', url: 'file:./mastra.db' }),
   options: {

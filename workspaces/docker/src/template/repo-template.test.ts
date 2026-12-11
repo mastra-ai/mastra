@@ -12,6 +12,7 @@ import {
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
+  guardedSetupCommand,
   repoSetupMarkerPath,
   setupMarkerContent,
 } from '@internal/workspace';
@@ -24,8 +25,9 @@ const otherSha = 'f'.repeat(40);
 
 const markerLine = (path: string, ...commands: string[]) =>
   `RUN mkdir -p "$(dirname "${path}")" && printf '%s' '${setupMarkerContent(commands)}' > "${path}"`;
+// The guarded command's own text is pinned in @internal/workspace's tests; here it just has to be the step.
 const guarded = (dir: string, command: string) =>
-  `RUN ( cd "${dir}" && sh -c '${command}' ) || { mkdir -p ".mastra-sandbox" && grep -qxF -- '${dir}' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' '${dir}' >> "${SETUP_FAILED_MARKER_PATH}"; }`;
+  `RUN ${guardedSetupCommand({ repoDir: dir, command: command.replaceAll("'\\''", "'"), continueOnFailure: true })}`;
 
 describe('buildRepoTemplate', () => {
   it('clones under /workspace/<repo>, installs git first, and sets the workdir', () => {
@@ -184,15 +186,14 @@ describe('buildMultiRepoTemplate', () => {
         'COPY --from=mastra-secret-5 /workspace/private /workspace/private',
         guarded('private', 'npm ci'),
         markerLine(repoSetupMarkerPath('private'), 'npm ci'),
-        'RUN touch .ready',
-        markerLine(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready'),
+        `${markerLine(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready')} && touch .ready`,
       ].join('\n'),
     );
     // Every RUN is one line: a Dockerfile instruction cannot span lines.
     expect(dockerfile).not.toContain('tok-1');
   });
 
-  it('leaves setup steps unguarded and still writes the workspace marker when the guard is off', () => {
+  it('leaves setup steps unguarded when the guard is off', () => {
     const dockerfile = buildMultiRepoTemplate({
       workingDirectory: '/workspace',
       continueOnSetupFailure: false,
@@ -200,7 +201,7 @@ describe('buildMultiRepoTemplate', () => {
     }).dockerfile;
     expect(dockerfile).toContain(`RUN cd "app" && echo it's # note`);
     expect(dockerfile).not.toContain(SETUP_FAILED_MARKER_PATH);
-    expect(dockerfile.trimEnd().endsWith(markerLine(WORKSPACE_SETUP_MARKER_PATH))).toBe(true);
+    expect(dockerfile).not.toContain(WORKSPACE_SETUP_MARKER_PATH);
   });
 
   it('keeps the credential out of the identity and the main stages', () => {

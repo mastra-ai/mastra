@@ -11,7 +11,13 @@ import { resolveCurrentSpan } from '../../observability/utils';
 import { getTransformedToolPayload, hasTransformedToolPayload } from '../../tools/payload-transform';
 import type { IdGeneratorContext } from '../../types';
 import { safeStringify } from '../../utils/safe-stringify';
-import { createSignal, isCreatedAgentSignal, isTransientSignalMessage, mastraDBMessageToSignal } from '../signals';
+import {
+  createSignal,
+  isCreatedAgentSignal,
+  isTransientSignalMessage,
+  isUserAuthoredMessage,
+  mastraDBMessageToSignal,
+} from '../signals';
 import type { CreatedAgentSignal } from '../signals';
 import { AIV4Adapter, AIV5Adapter, AIV6Adapter } from './adapters';
 import { CacheKeyGenerator } from './cache/CacheKeyGenerator';
@@ -59,7 +65,7 @@ import type {
 } from './state';
 import type { MastraToolInvocation, MastraToolInvocationPart } from './state/types';
 import type { AIV5Type, AIV5ResponseMessage, AIV6Type, MessageInput, MessageListInput } from './types';
-import { dropCrossProviderExecutedParts } from './utils/provider-compat';
+import { dropCrossProviderExecutedParts, pruneOpenAICompactionHistory } from './utils/provider-compat';
 import { preserveResponseItemIdsOnMerge } from './utils/response-item-metadata';
 import { stampPart, stampToolPartUpdate } from './utils/stamp-part';
 import {
@@ -474,14 +480,71 @@ export class MessageList {
   }
 
   public addSignal(signal: CreatedAgentSignal, options?: { source?: MessageSource }): CreatedAgentSignal {
-    const source = options?.source ?? 'input';
+    return this.addSignalAt(signal, options?.source ?? 'input');
+  }
+
+  /**
+   * Adds the signals a run takes before a model request. A user message that was sent before input the model has
+   * not answered yet goes before that input instead of after it: two replicas can each hold a message queued for
+   * one thread, and the replica that starts the next turn starts it with its own, whichever was sent first.
+   * Each takes a millisecond between that input and the message before it. When those milliseconds are too few
+   * for all of them, none moves: placing only some would put the latest of them first. Every other signal is
+   * added as `addSignal` adds it. Returns the transcript signals in the order given.
+   * @internal
+   */
+  public addSignalsInSendOrder(signals: CreatedAgentSignal[]): CreatedAgentSignal[] {
+    const sentBefore = new Map<number, Array<{ index: number; acceptedAt: number }>>();
+    signals.forEach((signal, index) => {
+      const input = this.laterUnansweredInputIndex(signal);
+      if (input === undefined) return;
+      const group = sentBefore.get(input) ?? [];
+      group.push({ index, acceptedAt: signal.acceptedAt!.getTime() });
+      sentBefore.set(input, group);
+    });
+    const placedAt = new Map<number, Date>();
+    for (const [input, group] of sentBefore) {
+      const time = this.messages[input]!.createdAt.getTime();
+      const previous = this.messages[input - 1]?.createdAt.getTime();
+      // Input that may already be saved is never moved to make room.
+      if (previous !== undefined && time - previous <= group.length) {
+        return signals.map(signal => this.addSignalAt(signal, 'input'));
+      }
+      // The latest sent is closest to the input; two sent in one millisecond keep the order they arrived in.
+      group
+        .sort((a, b) => b.acceptedAt - a.acceptedAt || b.index - a.index)
+        .forEach(({ index }, position) => placedAt.set(index, new Date(time - 1 - position)));
+    }
+    return signals.map((signal, index) => this.addSignalAt(signal, 'input', placedAt.get(index)));
+  }
+
+  /**
+   * Where the earliest input sent after a user message is in the list, among the input the model has not answered
+   * yet. `undefined` when there is none, so the message keeps its arrival order.
+   */
+  private laterUnansweredInputIndex(signal: CreatedAgentSignal): number | undefined {
+    if (signal.type !== 'user' || signal.transient || !signal.acceptedAt) return undefined;
+    if (!this.getMessageIndex().sorted) this.sortMessages();
+    const acceptedAt = signal.acceptedAt.getTime();
+    let later: number | undefined;
+    for (let index = this.messages.length - 1; index >= 0; index--) {
+      const message = this.messages[index]!;
+      // What the model answered, or read in an earlier turn, keeps its place.
+      if (message.role === 'assistant' || this.memoryMessages.has(message)) break;
+      if (message.role !== 'signal' || !isUserAuthoredMessage(message)) continue;
+      const accepted = (message.content.metadata?.signal as { acceptedAt?: unknown } | undefined)?.acceptedAt;
+      if (typeof accepted === 'string' && Date.parse(accepted) > acceptedAt) later = index;
+    }
+    return later;
+  }
+
+  private addSignalAt(signal: CreatedAgentSignal, source: MessageSource, placedAt?: Date): CreatedAgentSignal {
     // A signal that names the message it precedes (e.g. memory's temporal-gap reminder)
     // sorts just before that message instead of being stamped at arrival time.
     const precedesMessageId = signal.metadata?.precedesMessageId;
     const precededMessage = typeof precedesMessageId === 'string' ? this.getMessageById(precedesMessageId) : undefined;
     const createdAt = precededMessage
       ? new Date(precededMessage.createdAt.getTime() - 1)
-      : this.generateCreatedAt(source, new Date());
+      : (placedAt ?? this.generateCreatedAt(source, new Date()));
     const acceptedAt = signal.acceptedAt ?? signal.createdAt;
     const signalInput = {
       id: signal.id,
@@ -619,6 +682,9 @@ export class MessageList {
       ...(lastStepBoundary ? { lastStepBoundary } : {}),
       ...(prunedResponseMessageIds.length > 0 ? { prunedResponseMessageIds } : {}),
       ...(this.#embeddedMessages.size > 0 ? { embeddedMessages: Object.fromEntries(this.#embeddedMessages) } : {}),
+      ...(this.responseMessageSplits.size > 0
+        ? { responseMessageSplits: Object.fromEntries(this.responseMessageSplits) }
+        : {}),
     };
   }
 
@@ -670,7 +736,7 @@ export class MessageList {
     this.taggedSystemMessages = data.taggedSystemMessages;
     this.memoryInfo = data.memoryInfo;
     this._agentNetworkAppend = data.agentNetworkAppend;
-    this.responseMessageSplits.clear();
+    this.responseMessageSplits = new Map(Object.entries(state.responseMessageSplits ?? {}));
     for (const message of this.messages) {
       this.updateLastCreatedAt(message);
     }
@@ -1422,6 +1488,7 @@ export class MessageList {
         }
 
         messages = dropCrossProviderExecutedParts(messages, this.messages, options.targetProvider, this.logger);
+        messages = pruneOpenAICompactionHistory(messages, options.targetProvider);
 
         return messages
           .filter(message => message != null)
@@ -1762,20 +1829,29 @@ export class MessageList {
 
   /**
    * Same as {@link drainUnsavedMessages}, plus `restore`, which marks the drained
-   * messages unsaved again so a later save writes them after this one failed.
+   * messages unsaved again so a later save writes them after this one failed, and
+   * `generatedMessageIds`, the IDs of the response messages this run generated.
    */
-  public drainUnsavedMessagesForSave(): { messages: MastraDBMessage[]; restore: () => void } {
+  public drainUnsavedMessagesForSave(): {
+    messages: MastraDBMessage[];
+    generatedMessageIds: string[];
+    restore: () => void;
+  } {
     const userMessages = [...this.newUserMessages];
     const responseMessages = [...this.newResponseMessages];
     const resaveIds = [...this.#messagesToResave];
     const messages = this.messages.filter(
       m => this.newUserMessages.has(m) || this.newResponseMessages.has(m) || this.#messagesToResave.has(m.id),
     );
+    const generatedMessageIds = messages
+      .filter(message => this.newResponseMessages.has(message))
+      .map(message => message.id);
     this.newUserMessages.clear();
     this.newResponseMessages.clear();
     this.#messagesToResave.clear();
     return {
       messages: messages.map(message => this.transformMessageForTranscript(message)),
+      generatedMessageIds,
       restore: () => {
         for (const message of userMessages) {
           if (this.messages.includes(message)) this.newUserMessages.add(message);
@@ -2071,7 +2147,15 @@ export class MessageList {
       }
     }
 
-    this.logger?.warn(`updateToolInvocation: no matching tool call found for toolCallId=${toolCallId}`);
+    const message = `updateToolInvocation: no matching tool call found for toolCallId=${toolCallId}`;
+    // A provider-executed result streamed in the same step as its call (or
+    // before it) has no part in the list yet; buildMessagesFromChunks merges it
+    // at step end, so a miss here is expected rather than a warning.
+    if (inputPart.providerExecuted === true) {
+      this.logger?.debug(message);
+    } else {
+      this.logger?.warn(message);
+    }
     return false;
   }
 

@@ -20,7 +20,6 @@ import { transitionBodySchema } from '../routes/contracts.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import { resolveWorkItemRepository } from '../session/work-item-repository.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
-import type { IntakeEvaluator } from '../storage/domains/boards/base.js';
 import { WorkItemRelationError } from '../storage/domains/work-items/base.js';
 import type { UpdateWorkItemInput, Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { workItemNumber } from '../work-items/card-number.js';
@@ -50,8 +49,6 @@ export interface FactoryWorkItemToolDependencies {
   boards: BoardRegistry | ProjectBoardSource;
   /** The project's intake routes, which place a filed card. */
   intakeRoutes?: IntakeRoutesReader;
-  /** Which evaluator places a filed card; the old `route-list` by default. */
-  intakeEvaluator?: IntakeEvaluator;
   /** The board engine every stage move goes through; filing and moving items refuse while it is unavailable. */
   boardEngine: Pick<FactoryBoardEngine, 'requestMove'> | undefined;
   /** Writes audit rows with an explicit actor; tool calls have no HTTP request to read one from. */
@@ -220,7 +217,6 @@ export function createFactoryWorkItemTools(
           boards,
           boardEngine: deps.boardEngine,
           intakeRoutes: deps.intakeRoutes,
-          intakeEvaluator: deps.intakeEvaluator,
           audit,
           ...project,
           userId: scope.userId,
@@ -253,6 +249,7 @@ export function createFactoryWorkItemTools(
       id: 'factory_transition_work_item',
       description: [
         "Move a work item to another stage of its board, or with `rerun` run the stage it is already in again, as the person you are working with: the same requests the board's own move and Start buttons send.",
+        "Name `board` to move the card to another board, at one of that board's stages, as dragging it there on the board does: it keeps its number and history, so do not file a copy and cancel the original. A finished card stays on its board, and only a person in this turn can move a card across boards.",
         "The board's rules decide whether the move is allowed and what it starts. The run it starts counts as approved by that person, so it does not wait in the approval queue. The result has the card's `url`, to link it where you report the move.",
         'Use it when someone asks for a card\'s own stage work, such as "review this pull request" on a pull request that has a card: the card\'s review is recorded on the card and posted on the pull request.',
         'When the person asks for a side session, a review in this chat, or work the stage does not do (pushing fixes to a pull request, taking it over), do that instead.',
@@ -265,7 +262,18 @@ export function createFactoryWorkItemTools(
             .trim()
             .min(1)
             .max(64)
-            .describe('Destination stage key, as factory_inspect_work_item lists it (e.g. "planning" or "done").'),
+            .describe(
+              'Destination stage key, as factory_inspect_work_item lists it (e.g. "planning" or "done"); with `board`, a stage of that board.',
+            ),
+          board: z
+            .string()
+            .trim()
+            .min(1)
+            .max(200)
+            .optional()
+            .describe(
+              'The board to move the card to, by its id (e.g. "work") or its displayed name. Leave it out to stay on the card\'s board.',
+            ),
           rerun: z
             .boolean()
             .optional()
@@ -274,9 +282,21 @@ export function createFactoryWorkItemTools(
             ),
         })
         .strict(),
-      execute: async ({ workItem, stage, rerun: rerunRequested }) => {
+      execute: async ({ workItem, stage, board: boardRef, rerun: rerunRequested }) => {
         if (!deps.boardEngine) throw new Error('Factory stage transitions are not available right now.');
         const item = await requireItem(workItem);
+        const itemBoard = boardForWorkItem(item);
+        const board =
+          boardRef === undefined
+            ? itemBoard
+            : resolveBoardRef(await toBoardSource(deps.boards).load(project), boardRef);
+        const crossesBoards = board !== itemBoard;
+        // The transition service takes a cross-board move only from a person (or a card-move rule).
+        if (crossesBoards && !scope.interactive) {
+          throw new Error(
+            `Moving ${workItemLabel(item)} to another board needs a person in this turn: ask them to request it from a signed-in chat or the board.`,
+          );
+        }
         // Following the card is what lets this session hear when its run waits on someone, and
         // answer it from here. It comes after the request: a failed follow is reported with it.
         const followed = async <T extends object>(result: T) => {
@@ -298,7 +318,7 @@ export function createFactoryWorkItemTools(
             factoryProjectId: item.factoryProjectId,
             workItemId: item.id,
           }) ?? null;
-        const sameStage = item.stages.length === 1 && item.stages[0] === stage;
+        const sameStage = !crossesBoards && item.stages.length === 1 && item.stages[0] === stage;
         // Already there: report the stage instead of starting it again without being asked, which
         // would rerun a finished review or plan on a "move it to review".
         if (sameStage && rerunRequested !== true) {
@@ -329,14 +349,15 @@ export function createFactoryWorkItemTools(
           );
         }
         const parsed = transitionBodySchema.safeParse({
-          board: boardForWorkItem(item),
+          board,
           stage,
           expectedRevision: item.revision,
           requestId: randomUUID(),
           cause: 'factory_tools',
           ...(rerun ? { reenter: true } : {}),
         });
-        if (!parsed.success) throw new Error(`"${stage}" is not a valid stage name.`);
+        if (!parsed.success)
+          throw new Error(`"${stage}" is not a valid stage name, or "${board}" is not a valid board.`);
         const result = await deps.boardEngine.requestMove({
           ...parsed.data,
           ...project,
@@ -362,6 +383,7 @@ export function createFactoryWorkItemTools(
         return followed({
           workItemId: item.id,
           url,
+          ...(crossesBoards ? { board } : {}),
           stage: result.stage,
           revision: result.revision,
           ...(rerun ? { reran: true } : {}),

@@ -163,6 +163,7 @@ export const baseDurableAgenticInputSchema = z.object({
   runId: z.string(),
   agentId: z.string(),
   agentName: z.string().optional(),
+  signalsStored: z.boolean().optional(),
   messageListState: z.any(),
   toolsMetadata: z.array(z.any()),
   modelConfig: modelConfigSchema,
@@ -188,12 +189,15 @@ export const baseIterationStateSchema = z.object({
   runId: z.string(),
   agentId: z.string(),
   agentName: z.string().optional(),
+  signalsStored: z.boolean().optional(),
   // Absent when the run keeps the transcript in workflow state.
   messageListState: z.any().optional(),
   // Immutable untagged system-message baseline captured before the first
   // iteration. Each model attempt restores it before input-step processors run.
+  // This and `toolsMetadata` and `agentSpanData` are absent when the run keeps
+  // them in workflow state (see loadRunConstants).
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
-  toolsMetadata: z.array(z.any()),
+  toolsMetadata: z.array(z.any()).optional(),
   modelConfig: z.any(),
   options: durableOptionsSchema,
   state: z.any(),
@@ -230,6 +234,8 @@ export const baseIterationStateSchema = z.object({
   deadlineTimeout: z.object({ timeoutType: z.literal('total'), timeoutMs: z.number() }).optional(),
   // Set when abort() stopped a tool call — the loop stops and the run ends as aborted
   runAborted: z.boolean().optional(),
+  // A step wrote a tripwire part to the run's produced thread stream: nothing more of the stream goes to the thread
+  threadTripwire: z.boolean().optional(),
   // Set when onIterationComplete returns { continue: false, feedback } — allows
   // one more LLM turn with the feedback, then stops on the next predicate eval.
   pendingFeedbackStop: z.boolean().optional(),

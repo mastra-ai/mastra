@@ -3,8 +3,8 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import { Octokit } from '@octokit/rest';
+
 import type { IntegrationConnection } from '../../../capabilities/connection.js';
 import type {
   CreateIntakeCommentInput,
@@ -45,6 +45,7 @@ import type {
   VersionControl,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
   SourceControlInstallation,
@@ -55,8 +56,8 @@ import { attachDependabotRules } from '../../dependabot/rules.js';
 import { createDependabotSync } from '../../dependabot/sync.js';
 import type { DependabotSync, GithubDependabotAlert } from '../../dependabot/sync.js';
 import { GithubAppIdentity } from '../../github/app-identity.js';
-import type { GithubEventRules, GithubRuleOverrides } from '../../github/default-rules.js';
-import { resolveGithubRules } from '../../github/default-rules.js';
+import type { GithubEventRules } from '../../github/default-rules.js';
+import { defaultGithubRules } from '../../github/default-rules.js';
 import type {
   GithubIntegration,
   GithubRepositoryPermission,
@@ -618,6 +619,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
+    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#updatePullRequest({ ...input, state: 'closed' }),
@@ -646,15 +648,15 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   constructor(
     options: {
-      /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-      rules?: GithubRuleOverrides;
+
       /** GitHub App slug used to recognize Factory's own webhook writes. */
       slug?: string;
       /** Connect client, or options for one; defaults to the platform environment. */
       connect?: PlatformConnectOption;
     } = {},
   ) {
-    this.#rules = resolveGithubRules(options.rules);
+    assertNoRuleOverrides('PlatformGithubIntegration', options);
+    this.#rules = defaultGithubRules;
     this.#client = createPlatformConnectClient(options.connect);
     this.#endpointHost = new URL(this.#client.baseUrl).host;
     this.#slug = options.slug;
@@ -1561,38 +1563,63 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       ...actingUser(input.actingUserId),
     });
     const created = parsePullRequest(result);
-    if (input.actingUserId && input.connection.type === 'app-installation') {
-      try {
-        const user = await this.#fetchUserConnection(input.actingUserId);
-        const login = user.githubUsername;
-        if (user.connected && login) {
-          const { owner, repo } = splitRepository(input.sourceId);
-          const { token } = await this.#client.request<{ token: string }>(
-            'POST',
-            `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
-            { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
-          );
-          const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
-          const { data } = await octokit.issues.addAssignees({
-            owner,
-            repo,
-            issue_number: result.number,
-            assignees: [login],
-          });
-          if (!data.assignees?.some(assignee => assignee.login?.toLowerCase() === login.toLowerCase())) {
-            logPlatformWarn('GitHub did not assign the PR opener', { url: created.url, login });
-          } else {
-            created.assignees = data.assignees.flatMap(assignee => (assignee.login ? [assignee.login] : []));
-          }
-        }
-      } catch (error) {
-        logPlatformWarn('Failed to assign the PR opener', {
-          url: created.url,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
+    const assignees = await this.#assignPullRequest(
+      input,
+      result.number,
+      [input.assigneeUserId ?? input.actingUserId, ...(input.additionalAssigneeUserIds ?? [])].filter(
+        (id): id is string => Boolean(id),
+      ),
+      created.url,
+    );
+    if (assignees) created.assignees = assignees;
     return created;
+  }
+
+  async #pullRequestAssigneeLogins(userIds: string[]): Promise<string[]> {
+    const logins = new Map<string, string>();
+    for (const userId of new Set(userIds)) {
+      const user = await this.#fetchUserConnection(userId);
+      if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
+    }
+    return [...logins.values()];
+  }
+
+  async #assignPullRequest(
+    input: Pick<CreatePullRequestInput, 'connection' | 'sourceId'>,
+    number: number,
+    userIds: string[],
+    url: string,
+  ) {
+    if (userIds.length === 0 || input.connection.type !== 'app-installation') return;
+    try {
+      const logins = await this.#pullRequestAssigneeLogins(userIds);
+      if (logins.length === 0) return;
+      const { owner, repo } = splitRepository(input.sourceId);
+      const { token } = await this.#client.request<{ token: string }>(
+        'POST',
+        `${API_PREFIX}/github-app/installations/${input.connection.installationId}/token`,
+        { body: { repositories: [repo], permissions: REPOSITORY_TOKEN_PERMISSIONS } },
+      );
+      const octokit = new Octokit({ auth: token, request: { timeout: 15_000 } });
+      const { data } = await octokit.issues.addAssignees({
+        owner,
+        repo,
+        issue_number: number,
+        assignees: logins,
+      });
+      const assigned = data.assignees?.flatMap(assignee => (assignee.login ? [assignee.login] : [])) ?? [];
+      for (const login of logins) {
+        if (!assigned.some(assignee => assignee.toLowerCase() === login.toLowerCase())) {
+          logPlatformWarn('GitHub did not assign a requested PR assignee', { url, login });
+        }
+      }
+      return assigned;
+    } catch (error) {
+      logPlatformWarn('Failed to assign PR participants', {
+        url,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   async #updatePullRequest(input: UpdatePullRequestInput) {
@@ -1687,6 +1714,14 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   }
 
   async #createReview(input: CreateReviewInput) {
+    // A user OAuth token — a reviewer's PAT — authors the review as that user
+    // directly, so a separate account can approve a pull request the App
+    // opened. Connect signs the request as the installation and names an acting
+    // user, which cannot approve the App's own pull request, so an OAuth
+    // connection goes straight to GitHub with no acting-user header.
+    if (input.connection.type === 'oauth') {
+      return parseReview(await this.#createReviewWithToken(input, input.connection.accessToken));
+    }
     const review = await this.#client.request<GithubReview>(
       'POST',
       `${pullRequestPath(input, input.pullRequestId)}/reviews`,
@@ -1696,6 +1731,31 @@ export class PlatformGithubIntegration implements FactoryIntegration {
       },
     );
     return parseReview(review);
+  }
+
+  /** Create a review as the user the token belongs to, by calling GitHub directly. */
+  async #createReviewWithToken(input: CreateReviewInput, accessToken: string): Promise<GithubReview> {
+    const { owner, repo } = splitRepository(input.sourceId);
+    const octokit = new Octokit({ auth: accessToken, request: { timeout: 15_000 } });
+    const { data } = await octokit.pulls.createReview({
+      owner,
+      repo,
+      pull_number: requirePositiveId(input.pullRequestId, 'pull request'),
+      body: input.body,
+      commit_id: input.commitId,
+      event: input.event ? reviewEvent(input.event) : undefined,
+    });
+    return {
+      id: data.id,
+      htmlUrl: data.html_url,
+      body: data.body ?? null,
+      state: data.state as GithubReview['state'],
+      commitId: data.commit_id ?? null,
+      submittedAt: data.submitted_at ?? null,
+      user: data.user
+        ? { login: data.user.login, avatarUrl: data.user.avatar_url ?? null, htmlUrl: data.user.html_url ?? null }
+        : null,
+    };
   }
 
   async #publishCommitCheck(input: PublishCommitCheckInput): Promise<CommitCheck> {

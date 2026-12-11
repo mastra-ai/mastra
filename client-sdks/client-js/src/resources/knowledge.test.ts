@@ -44,14 +44,35 @@ describe('Knowledge resource', () => {
     expect(url(fetchMock, 1)).toBe('http://localhost:4111/api/knowledge/kb/activity?pageId=p1&cursor=c1&limit=10');
   });
 
-  it('reads link counts with repeated page ids and a page links', async () => {
+  it("reads a sequence page's items by range, types and keywords", async () => {
+    const fetchMock = mockFetch({ items: [], nextCursor: null });
+    const kb = client.getKnowledge('kb');
+    await kb.sequence('p/1');
+    await kb.sequence('p/1', {
+      since: '2026-11-01T00:00:00.000Z',
+      until: '2026-11-02T00:00:00.000Z',
+      order: 'asc',
+      cursor: 'c1',
+      limit: 10,
+    });
+    await kb.sequence('p/1', { q: 'deploy', types: ['deploy', 'incident'], untyped: true });
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
+      'http://localhost:4111/api/knowledge/kb/pages/p%2F1/sequence',
+      'http://localhost:4111/api/knowledge/kb/pages/p%2F1/sequence?since=2026-11-01T00%3A00%3A00.000Z&until=2026-11-02T00%3A00%3A00.000Z&order=asc&cursor=c1&limit=10',
+      'http://localhost:4111/api/knowledge/kb/pages/p%2F1/sequence?q=deploy&type=deploy&type=incident&untyped=true',
+    ]);
+  });
+
+  it('reads link counts with repeated page ids, a page links and item links', async () => {
     const fetchMock = mockFetch({ counts: {} });
     const kb = client.getKnowledge('kb');
     await kb.linkCounts(['a', 'b/c']);
     await kb.pageLinks('p/1', { direction: 'out' });
+    await kb.itemLinks('p/1', { itemIds: ['i1', 'i/2'], limit: 50 });
     expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
       'http://localhost:4111/api/knowledge/kb/link-counts?pageId=a&pageId=b%2Fc',
       'http://localhost:4111/api/knowledge/kb/pages/p%2F1/links?direction=out',
+      'http://localhost:4111/api/knowledge/kb/pages/p%2F1/item-links?itemId=i1&itemId=i%2F2&limit=50',
     ]);
   });
 

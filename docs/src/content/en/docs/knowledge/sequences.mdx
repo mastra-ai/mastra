@@ -1,0 +1,271 @@
+---
+title: 'Sequences'
+description: 'Keep dated logs and ordered lists in Knowledge: sequence pages, their items, item types and schemas, links to items, and who can write them.'
+packages:
+  - '@mastra/core'
+---
+
+# Sequences
+
+A sequence is a Knowledge page that holds a list of items. Use one for a stream of entries instead of a single document: the deploys of a service, the messages of a Slack channel, the events of an incident, or the steps of a runbook. Agents and importers add items one at a time, and agents read, search and link to them like pages.
+
+A sequence orders its items in one of two ways, chosen when the page is created:
+
+| Order | Items sort by | Use it for |
+| - | - | - |
+| `timeline` | When each item happened (`occurredAt`), newest first | Logs, messages, events, deploys |
+| `position` | A set place in the list, in order | Runbook steps, checklists, agendas |
+
+The order can't change after the page is created.
+
+:::alpha
+
+Knowledge is in alpha. Its API may change between releases.
+
+:::
+
+## What an item holds
+
+Each item has at least one of these fields:
+
+- `title`: one line.
+- `body`: markdown.
+- `links`: up to 10 `http(s)` links, each `{ url, title? }`.
+- `properties`: structured fields, checked against the sequence's schema when it has one. At most 16 KB.
+
+An item can also have a `type`, such as `deploy` or `rollback`, that agents filter on. On a timeline, `occurredAt` says when the item happened. Knowledge adds a `ref`, a `version` that goes up by one on each change, and an `externalId`. An importer sets the `externalId` from its source. For an agent's item, Knowledge makes one from the agent ID.
+
+An item's ref is the sequence page's ref, `@`, and the item's ID, for example `ops:acme#deploys/web-app@01M99BH3AGYKJ92A5BQK8HBFR7`. Agents pass it to read, edit or link to the item.
+
+A sequence's child pages are items too. They show in the sequence by their page name, and you change them with the page operations of `knowledge_page`.
+
+## Declare item types and schemas
+
+A property schema says which properties a sequence's items carry. Declare schemas by name in `propertySchemas` on the `Knowledge` instance. A schema can give each item type its own properties:
+
+```typescript title="src/mastra/knowledge.ts"
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge'
+import { LibSQLStore } from '@mastra/libsql'
+
+export const knowledge = new Knowledge({
+  id: 'acme',
+  storage: new LibSQLStore({ id: 'knowledge', url: 'file:./mastra.db' }),
+  tools: true,
+  scopes: {
+    ...knowledgeMemoryScopes(),
+    'team:$orgId:$teamId': { belongsTo: 'org:$orgId' },
+    'ops:$orgId': {
+      description: 'Operations logs',
+      belongsTo: 'org:$orgId',
+      access: [
+        { principal: 'org:$orgId', role: 'viewer' },
+        { principal: 'team:$orgId:sre', role: 'contributor' },
+      ],
+    },
+  },
+  propertySchemas: {
+    deploys: {
+      description: 'Deploys and rollbacks of one service',
+      types: {
+        deploy: {
+          label: 'Deploy',
+          propertiesSchema: {
+            type: 'object',
+            properties: {
+              env: { type: 'string', enum: ['staging', 'production'] },
+              version: { type: 'string' },
+            },
+            required: ['env', 'version'],
+          },
+        },
+      },
+    },
+  },
+})
+```
+
+A sequence names the schema its items follow with `itemSchema`. A typed item follows its type's `propertiesSchema`. An untyped item follows the schema's own `propertiesSchema`. A type the schema doesn't declare, and a sequence with no `itemSchema`, take free-form properties. An item whose properties don't fit is refused:
+
+```text
+A sequence item's "env" property is not one of its allowed values (type "deploy").
+```
+
+Schema fields can be strings, numbers, booleans, ISO dates and arrays of strings or numbers. Free-form properties take any plain JSON object. Either way, an item's properties can nest at most 2,500 levels deep and take at most 16 KiB as JSON.
+
+If a sequence names a schema that neither config nor storage declares, agents can still read and remove that sequence's items, but appends and edits are refused until the schema is declared again.
+
+You don't declare sequences in config. Agents and importers create them as they need them, and name a declared schema when they do.
+
+## Write items from an agent
+
+With write tools on, an agent creates a sequence with `knowledge_page` and the `sequence` option, then adds items with `knowledge_sequence`:
+
+```json
+{
+  "op": "write",
+  "scope": "ops:acme",
+  "name": "API deploys",
+  "body": "Deploys of the API service.",
+  "sequence": { "orderBy": "timeline", "itemSchema": "deploys" }
+}
+```
+
+```json
+{
+  "op": "append",
+  "in": "<sequence page ref>",
+  "type": "deploy",
+  "title": "Deployed API v1.8.0",
+  "properties": { "env": "production", "version": "1.8.0" }
+}
+```
+
+On a timeline, `occurredAt` defaults to now. An agent can set it to at most a minute ahead and a day back. On a `position` sequence, an append goes to the end unless the agent passes `after` or `before` with an item ref.
+
+The append returns the item with its `ref` and `version`. To edit or remove an item, the agent passes both. An edit replaces the whole item. The agent passes every field it wants to keep. A call with an old `version` is refused. The agent then reads the item again and retries.
+
+Items belong to the agent that wrote them, by agent ID. An agent edits only its own items. It removes another writer's item only with `owner`, as [Who can read and write items](#who-can-read-and-write-items) shows; otherwise that item reads as not found. Agents can't edit items an importer wrote. Every change logs a `sequence-updated` event on the sequence page, which [`knowledge_activity`](/reference/knowledge/knowledge-tools) returns.
+
+## Write items from an importer
+
+An [importer](/docs/knowledge/importers) declares a sequence page like a folder, with a `sequence` option, then writes items to it by the page's `sourceId`:
+
+```typescript title="src/mastra/importers/deploys.ts"
+import { KnowledgeImporter } from '@mastra/core/knowledge'
+import type { KnowledgeImporterContext } from '@mastra/core/knowledge'
+import { listDeploys } from '../ci'
+
+export class DeploysImporter extends KnowledgeImporter({
+  id: 'deploys',
+  label: 'Deploys',
+  description: 'Imports deploys from CI.',
+}) {
+  async import(ctx: KnowledgeImporterContext) {
+    await ctx.items.declare({
+      sourceId: 'web-app',
+      title: 'Web app deploys',
+      sequence: { orderBy: 'timeline', itemSchema: 'deploys' },
+    })
+
+    for (const run of await listDeploys(ctx.signal)) {
+      await ctx.items.sequenceItem('web-app', {
+        externalId: run.id,
+        occurredAt: run.finishedAt,
+        type: run.rolledBack ? 'rollback' : 'deploy',
+        title: `Deployed v${run.version}`,
+        properties: { env: run.env, version: run.version },
+        links: [{ url: run.url, title: 'CI run' }],
+      })
+    }
+  }
+}
+```
+
+`externalId` is the source's ID for the item. Writing the same `externalId` again replaces that item. A timeline item needs `occurredAt`, and an importer can set any time, not only a recent one. Call `ctx.items.removeSequenceItem(sequence, externalId)` only when the source says the item is gone.
+
+Sequence items need storage that supports them. On storage without sequences, a sequence item call fails without writing anything. Writes the run already flushed stay.
+
+## Read and search items
+
+`knowledge_read` on a sequence page returns the page and its first 20 items, newest first on a timeline and in order on a `position` sequence. To read more, or to filter, the agent passes `sequence`:
+
+```json
+{
+  "page": "ops:acme#deploys/web-app",
+  "sequence": { "types": ["rollback"], "since": "2026-12-01T00:00:00Z", "limit": 50 }
+}
+```
+
+`since` and `until` are refused on a `position` sequence, since its items have no dates. A result with more items has a `nextCursor` to pass as `cursor`. Reading an item ref returns that one item.
+
+`knowledge_search` finds items by their title, body, link titles and text properties, alongside pages and notes. With `in`, `since`, `until`, `types` or `untyped`, it returns only items:
+
+```json
+{ "query": "rolled back", "in": "ops:acme#deploys/web-app", "types": ["rollback"] }
+```
+
+With `vector` and `embedder` set on the `Knowledge` instance, items also match by meaning. See [Search](/docs/knowledge/search).
+
+## Link to items
+
+Write an item ref in double brackets to link to one item, from a page body or from another item's body:
+
+```markdown
+Caused by [[ops:acme#deploys/web-app@01M99BH3AGYKJ92A5BQK8HBFR6]].
+```
+
+Links work both ways. Reading an item returns `links: { in, out }`: the pages and items it links to, and the ones that link to it. Reading a page returns `linkedFromItems`, the items whose bodies link to it. Each list shows up to 20 refs, with a cursor for more. A link to an item that the run can't read doesn't show.
+
+When a page moves or is renamed, Knowledge re-resolves the links in items that point to it, but it doesn't rewrite item bodies. A link by name looks for the page in the item's scope first, then in every scope, so it keeps resolving after a move unless the name becomes ambiguous. It stays unresolved when two pages in the item's scope share the name, or when none there has it and more than one elsewhere does. A link by the old path stops resolving. After a rename, a link by the old name stops resolving too, or points to another page that has that name, such as one in another scope. Editing other fields of the item doesn't fix either case. Replace the link in the item body with the page's new path or name. Re-resolving stops at the limits described under [`reindexLinks()`](/reference/knowledge/knowledge-class#reindexlinks). Items past them keep their old links until they're edited or `knowledge.reindexLinks()` runs.
+
+## Who can read and write items
+
+Items take their access from the sequence page's scope:
+
+| Action | Role on the sequence page's scope |
+| - | - |
+| Read and search items | `viewer` |
+| Append, and edit or remove your own item | `contributor` |
+| Remove another writer's item (not a child-page item) | `owner` |
+
+In the example above, every run in `org:acme` reads the deploys, and only runs holding `team:acme:sre` add to them. A run with only `viewer` is refused:
+
+```text
+Appending an item needs contributor on "ops:acme"; this run has viewer there.
+```
+
+Moving or deleting a sequence page moves or hides all its items with it.
+
+### Set access per item type
+
+To give one item type other rules, list it in the scope's `itemTypeAccess`. Each entry has an `access` list in the same shape as the scope's `access`:
+
+```typescript oxfmt:false
+'ops:$orgId': {
+  description: 'Operations logs',
+  belongsTo: 'org:$orgId',
+  access: [
+    { principal: 'org:$orgId', role: 'viewer' },
+    { principal: 'team:$orgId:sre', role: 'contributor' },
+  ],
+  itemTypeAccess: {
+    // On-call can also log rollbacks.
+    rollback: {
+      access: [{ principal: 'team:$orgId:oncall', role: 'contributor' }],
+    },
+    // Only SRE sees postmortems.
+    postmortem: {
+      inheritAccess: false,
+      access: [{ principal: 'team:$orgId:sre', role: 'contributor' }],
+    },
+  },
+},
+```
+
+With this declaration:
+
+- A run holding `team:acme:oncall` appends `rollback` items, but not `deploy` items.
+- Every run in `org:acme` still reads rollbacks, and SRE still writes them.
+- Only runs holding `team:acme:sre` see or write `postmortem` items.
+
+A type starts from the scope's rules. A type rule replaces the scope rule for the same principal. At `ops:acme`, `team:$orgId:sre` and `team:acme:sre` name the same principal. Principals the type doesn't name keep their scope role. With `inheritAccess: false`, the type starts empty, and only the principals it names reach its items.
+
+A type rule can give a higher role than the scope does, for that type's items only. It never opens a page: every item read or write still needs read on the sequence page's scope. Types that `itemTypeAccess` doesn't list keep the scope's rules. The exception is a type that its property schema marks `sensitive: true`: if no scope lists it, only owners of the scope see and write its items.
+
+For a listed type, the type's roles take the place of the scope's in the [table above](#who-can-read-and-write-items). Removing another writer's `postmortem` item needs `owner` on `postmortem` items, so a scope owner that the type leaves out can't remove it. An edit that changes an item's type needs `contributor` on both the old type and the new one.
+
+A run with no role on a type doesn't see its items. Reads, search and item links leave them out, and a direct read of one returns not found. A refused write names the type:
+
+```text
+Appending a "rollback" item needs contributor on "rollback" items in "ops:acme"; this run has viewer there.
+Appending a "postmortem" item isn't allowed in "ops:acme" for this run.
+```
+
+For sensitive types, limits and startup errors, see [Item type access with `itemTypeAccess`](/reference/knowledge/scope-declarations#item-type-access-with-itemtypeaccess).
+
+## Related
+
+- [`knowledge_sequence` and `knowledge_read` reference](/reference/knowledge/knowledge-tools)
+- [`propertySchemas` in the `Knowledge` class reference](/reference/knowledge/knowledge-class)
+- [Importers](/docs/knowledge/importers)
+- [Scopes and access](/docs/knowledge/scopes-and-access)

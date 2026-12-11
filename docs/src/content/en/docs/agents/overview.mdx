@@ -57,6 +57,8 @@ export const mastra = new Mastra({
 })
 ```
 
+This Mastra instance uses in-memory storage, so you'll see a warning when it starts and data is lost on restart. To keep data, configure a [persistent storage adapter](/docs/storage).
+
 Once registered, it can be called from workflows, tools, or other agents, and has access to shared resources such as memory, logging, and observability features.
 
 Visit the [agent reference](/reference/agents/agent) for more information on available properties and configurations.

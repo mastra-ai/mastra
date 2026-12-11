@@ -4,49 +4,15 @@
  * which resolves its source-control provider; individual-session routes resolve
  * the provider from the durable session row.
  */
-import type { FailedDraft } from '../../chat/services/handoffFiles';
+export {
+  DraftSessionCreateError,
+  isSessionNotFound,
+} from '@mastra/playground-ui/domains/factory/session/thread/chat/services/sessionErrors';
 import { postSourceControlRepositoryOp, readJsonOrThrow } from './http';
 
-export interface FactoryUserSessionOwner {
-  id: string;
-  name: string;
-  avatarUrl?: string;
-}
+import type { FactoryUserSession } from '@internal/factory-contract';
 
-export interface FactoryUserSession {
-  id: string;
-  sessionId: string;
-  projectRepositoryId: string;
-  orgId: string;
-  userId: string;
-  /**
-   * Memory resource the session runs under (the Factory for runs and Slack
-   * sessions, the owner for user sessions). Only the single-session read reports it.
-   */
-  resourceId?: string;
-  owner?: FactoryUserSessionOwner;
-  visibility: 'org' | 'private';
-  title?: string;
-  branch: string;
-  baseBranch: string;
-  sandboxId: string | null;
-  sandboxWorkdir: string | null;
-  materializedAt: string | null;
-  createdAt: string;
-  updatedAt: string;
-  /** What the viewer may do with this session, computed by the server. */
-  capabilities?: {
-    recreateSandbox: boolean;
-    takeOwnership: boolean;
-    switchModel?: boolean;
-    ownershipLock?: SessionOwnershipLock;
-  };
-  /** The cards this session follows: the ones it asked for or subscribed to. Only the list read reports it. */
-  followedWorkItemIds?: readonly string[];
-}
-
-/** Why a session the viewer doesn't own keeps its owner. */
-export type SessionOwnershipLock = 'card' | 'slack-thread' | 'side-session';
+export type { FactoryUserSession, FactoryUserSessionOwner, SessionOwnershipLock } from '@internal/factory-contract';
 
 type FactoryUserSessionPayload = Omit<FactoryUserSession, 'title'> & { title?: string | null };
 
@@ -77,23 +43,6 @@ export type CreateUserSessionOptions = (
   visibility?: 'private' | 'org';
 };
 
-/**
- * A draft's session failed to start after its thread opened. The thread route
- * sends the person back to the draft with what they had picked; the draft's
- * images stay stashed under its id.
- */
-export class DraftSessionCreateError extends Error {
-  constructor(
-    message: string,
-    readonly draft: FailedDraft,
-    readonly draftPath: string,
-    options?: ErrorOptions,
-  ) {
-    super(message, options);
-    this.name = 'DraftSessionCreateError';
-  }
-}
-
 export async function createUserSession(
   baseUrl: string,
   projectRepositoryId: string,
@@ -117,11 +66,6 @@ export async function getUserSession(baseUrl: string, sessionId: string): Promis
   return normalizeUserSession(body.session);
 }
 
-/** The server answers a missing session and a teammate's private one with the same 404. */
-export function isSessionNotFound(error: Error): boolean {
-  return 'status' in error && error.status === 404;
-}
-
 export async function deleteUserSession(baseUrl: string, sessionId: string): Promise<void> {
   const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}`, {
     method: 'DELETE',
@@ -142,6 +86,22 @@ export async function recreateSessionSandbox(
   const body: { recreated?: boolean; aborted?: boolean; error?: string } = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error ?? `Failed to recreate sandbox (${res.status})`);
   return { recreated: body.recreated === true, aborted: body.aborted === true };
+}
+
+/** Reboot the session's sandbox, keeping its files. A sandbox that was already gone is recreated. */
+export async function restartSessionSandbox(
+  baseUrl: string,
+  sessionId: string,
+): Promise<{ restarted: boolean; recreated: boolean; aborted: boolean }> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/sandbox/restart`, {
+    method: 'POST',
+    credentials: 'include',
+  });
+  const body: { restarted?: boolean; recreated?: boolean; aborted?: boolean; error?: string } = await res
+    .json()
+    .catch(() => ({}));
+  if (!res.ok) throw new Error(body.error ?? `Failed to restart sandbox (${res.status})`);
+  return { restarted: body.restarted === true, recreated: body.recreated === true, aborted: body.aborted === true };
 }
 
 /** Start the session's sandbox without sending it a message. Resolves once it's running. */

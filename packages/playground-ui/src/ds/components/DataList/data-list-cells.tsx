@@ -1,8 +1,14 @@
 import { Children, cloneElement, isValidElement } from 'react';
 import type { ComponentPropsWithoutRef, ElementType, ReactNode } from 'react';
-import { dataListRowActionRevealStyles, dataListStickyStartStyles } from './shared';
-import type { DataListSticky } from './shared';
+import {
+  dataListCellAlignStyles,
+  dataListInteractiveCellStyles,
+  dataListRowActionRevealStyles,
+  dataListStickyStartStyles,
+} from './shared';
+import type { DataListAlign, DataListSticky } from './shared';
 import { Checkbox } from '@/ds/components/Checkbox';
+import { textTones } from '@/ds/primitives/text';
 import { cn } from '@/lib/utils';
 import { formatDate, formatTimestampPrecise } from '@/utils/date-format';
 import type { DatePreset } from '@/utils/date-format';
@@ -22,15 +28,54 @@ export type DataListCellProps = {
    * scrolls sideways.
    */
   sticky?: DataListSticky;
+  /** Where the content sits in the column. Give the column's `TopCell` the same `align`. */
+  align?: DataListAlign;
+  /** Ink of the cell's text. Defaults to `muted`; `ink` for a value that leads the row, `destructive` for an error. */
+  tone?: keyof typeof textTones;
+  /** Gives every digit the same width, so figures line up down the column. */
+  numeric?: boolean;
+  /**
+   * Typeface for the cell text. `mono` is for genuine code — paths, env values,
+   * serialized JSON — and machine identifiers.
+   */
+  font?: 'sans' | 'mono';
+  /**
+   * The cell holds a control (a link, a button, a menu or tooltip trigger): it stops clipping its content, so the
+   * control's focus ring shows in full. The content has to fit the column.
+   */
+  interactive?: boolean;
+  /**
+   * What an empty cell shows. `dash` (default) marks a missing value; `blank` leaves an optional slot (an icon,
+   * an action) empty.
+   */
+  empty?: 'dash' | 'blank';
 } & Omit<ComponentPropsWithoutRef<'div'>, 'children' | 'className'>;
 
-export function DataListCell({ children, className, as, sticky, ...rest }: DataListCellProps) {
+export function DataListCell({
+  children,
+  className,
+  as,
+  sticky,
+  align = 'start',
+  tone,
+  numeric,
+  font = 'sans',
+  interactive,
+  empty = 'dash',
+  ...rest
+}: DataListCellProps) {
   const Component = as || 'span';
   return (
     <Component
       className={cn(
-        'relative grid max-w-full min-w-0 items-center overflow-hidden text-body-sm whitespace-nowrap text-muted-foreground empty:before:text-subtle-foreground empty:before:content-["—"]',
+        'relative grid max-w-full min-w-0 items-center overflow-hidden text-body-sm whitespace-nowrap text-muted-foreground',
+        empty === 'dash' && 'empty:before:text-subtle-foreground empty:before:content-["—"]',
+        dataListCellAlignStyles[align],
+        tone && textTones[tone],
+        numeric && 'tabular-nums',
+        font === 'mono' && 'font-mono',
         sticky === 'start' && dataListStickyStartStyles,
+        interactive && dataListInteractiveCellStyles,
         className,
       )}
       {...rest}
@@ -60,7 +105,8 @@ export function DataListActionsCell({ children, className, ...rest }: DataListCe
 }
 
 const dataListTruncateContentStyles =
-  'block min-w-0 max-w-full truncate empty:before:content-["—"] empty:before:text-subtle-foreground [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden [&>*]:text-ellipsis [&>*]:whitespace-nowrap';
+  'block min-w-0 max-w-full truncate [&>*]:min-w-0 [&>*]:max-w-full [&>*]:overflow-hidden [&>*]:text-ellipsis [&>*]:whitespace-nowrap';
+const dataListTruncateContentDashStyles = 'empty:before:content-["—"] empty:before:text-subtle-foreground';
 const dataListInlineTextTruncateStyles = 'min-w-0 flex-1 truncate';
 
 function DataListInlineText({ children }: { children: string | number }) {
@@ -90,18 +136,13 @@ function DataListTruncatedCellContent({ children }: { children: ReactNode }) {
   });
 }
 
-export type DataListTextCellProps = DataListCellProps & {
-  /**
-   * Typeface for the cell text. `mono` is for genuine code — paths, env values,
-   * serialized JSON — and drops a size step to match the sans columns optically.
-   */
-  font?: 'sans' | 'mono';
-};
+export type DataListTextCellProps = DataListCellProps;
 
-export function DataListTextCell({ children, className, font = 'sans', ...rest }: DataListTextCellProps) {
+/** A cell of text on one line, cut with an ellipsis when it outgrows its column. */
+export function DataListTextCell({ children, empty = 'dash', ...rest }: DataListTextCellProps) {
   return (
-    <DataListCell className={cn(font === 'mono' && 'font-mono text-body-sm', className)} {...rest}>
-      <span className={dataListTruncateContentStyles}>
+    <DataListCell empty={empty} {...rest}>
+      <span className={cn(dataListTruncateContentStyles, empty === 'dash' && dataListTruncateContentDashStyles)}>
         <DataListTruncatedCellContent>{children}</DataListTruncatedCellContent>
       </span>
     </DataListCell>
@@ -111,7 +152,7 @@ export function DataListTextCell({ children, className, font = 'sans', ...rest }
 export function DataListNameCell({ children, className }: DataListCellProps) {
   return (
     <DataListCell className={cn('text-left text-label text-foreground', className)}>
-      <span className={dataListTruncateContentStyles}>
+      <span className={cn(dataListTruncateContentStyles, dataListTruncateContentDashStyles)}>
         <DataListTruncatedCellContent>{children}</DataListTruncatedCellContent>
       </span>
     </DataListCell>
@@ -120,8 +161,8 @@ export function DataListNameCell({ children, className }: DataListCellProps) {
 
 export function DataListDescriptionCell({ children, className }: DataListCellProps) {
   return (
-    <DataListCell className={cn('text-muted-foreground', className)}>
-      <span className={dataListTruncateContentStyles}>
+    <DataListCell className={className}>
+      <span className={cn(dataListTruncateContentStyles, dataListTruncateContentDashStyles)}>
         <DataListTruncatedCellContent>{children}</DataListTruncatedCellContent>
       </span>
     </DataListCell>
@@ -140,7 +181,7 @@ export function DataListRowHeaderCell({ children, className, ...rest }: DataList
       )}
       {...rest}
     >
-      <span className={cn(dataListTruncateContentStyles, 'relative z-10 w-full')}>
+      <span className={cn(dataListTruncateContentStyles, dataListTruncateContentDashStyles, 'relative z-10 w-full')}>
         <DataListTruncatedCellContent>{children}</DataListTruncatedCellContent>
       </span>
     </DataListCell>
@@ -153,30 +194,21 @@ export type DataListNumberCellProps = DataListCellProps & {
    * primary metric in a row (e.g. a total or headline number).
    */
   highlight?: boolean;
-  font?: 'sans' | 'mono';
 };
 
 /**
- * Right-aligned numeric cell with tabular figures, for metric and summary
- * tables. Pass `highlight` for the emphasized column.
+ * Numeric cell with tabular figures, aligned to the end by default, for metric
+ * and summary tables. Pass `highlight` for the emphasized column.
  */
 export function DataListNumberCell({
   children,
   className,
   highlight,
-  font = 'sans',
+  align = 'end',
   ...rest
 }: DataListNumberCellProps) {
   return (
-    <DataListCell
-      className={cn(
-        'justify-items-end text-right text-muted-foreground tabular-nums',
-        highlight && 'text-label text-foreground',
-        font === 'mono' && 'font-mono',
-        className,
-      )}
-      {...rest}
-    >
+    <DataListCell align={align} numeric className={cn(highlight && 'text-label text-foreground', className)} {...rest}>
       {children}
     </DataListCell>
   );
@@ -207,11 +239,14 @@ export function DataListSelectCell({ checked, onToggle, disabled, ...rest }: Dat
   return (
     <DataListCell
       as="label"
-      className={cn(
-        'size-8 justify-items-center self-center overflow-visible px-0',
-        disabled ? 'cursor-not-allowed' : 'cursor-pointer',
-      )}
+      align="center"
+      interactive
+      className={cn('size-8 self-center px-0', disabled ? 'cursor-not-allowed' : 'cursor-pointer')}
       onClick={e => e.stopPropagation()}
+      // A shift-click selects a range of rows, not the text between them.
+      onMouseDown={e => {
+        if (e.shiftKey) e.preventDefault();
+      }}
       data-selected={checked || undefined}
     >
       <Checkbox
@@ -220,7 +255,11 @@ export function DataListSelectCell({ checked, onToggle, disabled, ...rest }: Dat
         onCheckedChange={() => {}} // no-op: selection handled by onClick to capture shiftKey
         // The click still has to bubble to the cell above, which is what keeps it
         // off the host row. Base UI withholds this handler while disabled.
-        onClick={e => onToggle(e.shiftKey)}
+        onClick={e => {
+          // The shift-mousedown above is prevented, so focus has to be moved here.
+          e.currentTarget.focus();
+          onToggle(e.shiftKey);
+        }}
         aria-label={rest['aria-label']}
       />
     </DataListCell>

@@ -15,6 +15,7 @@ export function handleServerError(err: Error, c: Context): Response {
   // Deliberate HTTP errors (auth middleware, body limits, handlers) keep their
   // status + message; they are expected flows, not server faults.
   if (err instanceof HTTPException) {
+    if (err.res) return err.getResponse();
     return c.json({ error: err.message }, err.status);
   }
 

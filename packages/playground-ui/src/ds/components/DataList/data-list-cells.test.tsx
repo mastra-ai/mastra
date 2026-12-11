@@ -222,31 +222,23 @@ describe('DataListRowHeaderCell', () => {
 });
 
 describe('DataListNumberCell', () => {
-  it('is right-aligned with tabular figures', () => {
+  it('is end-aligned with tabular figures', () => {
     const { container } = render(<DataListNumberCell>1,200</DataListNumberCell>);
 
-    expect(cellOf(container).classList.contains('text-right')).toBe(true);
+    expect(cellOf(container).classList.contains('text-end')).toBe(true);
     expect(cellOf(container).classList.contains('tabular-nums')).toBe(true);
   });
 });
 
 describe('DataListIdCell', () => {
-  it('shortens a long id to its first eight characters', () => {
-    const { container } = render(<DataListIdCell id="0123456789abcdef" />);
+  it.each([
+    ['shortens a long id to its first eight characters', '0123456789abcdef', '01234567'],
+    ['leaves an id of exactly eight characters whole', '01234567', '01234567'],
+    ['leaves a short id whole', 'abc', 'abc'],
+  ] as const)('%s', (_title, value, expected) => {
+    const { container } = render(<DataListIdCell id={value} />);
 
-    expect(container.textContent).toBe('01234567');
-  });
-
-  it('leaves an id of exactly eight characters whole', () => {
-    const { container } = render(<DataListIdCell id="01234567" />);
-
-    expect(container.textContent).toBe('01234567');
-  });
-
-  it('leaves a short id whole', () => {
-    const { container } = render(<DataListIdCell id="abc" />);
-
-    expect(container.textContent).toBe('abc');
+    expect(container.textContent).toBe(expected);
   });
 
   it('shows nothing for an id it was never given', () => {
@@ -273,6 +265,24 @@ describe('DataListSelectCell', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select row' }), { shiftKey: true });
 
     expect(onToggle).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps a shift-click from selecting the text between rows', () => {
+    render(<DataListSelectCell checked={false} onToggle={vi.fn()} aria-label="Select row" />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Select row' });
+
+    expect(fireEvent.mouseDown(checkbox, { shiftKey: true })).toBe(false);
+    expect(fireEvent.mouseDown(checkbox)).toBe(true);
+  });
+
+  it('focuses the shift-clicked checkbox, so Space toggles that row', () => {
+    render(<DataListSelectCell checked={false} onToggle={vi.fn()} aria-label="Select row" />);
+    const checkbox = screen.getByRole('checkbox', { name: 'Select row' });
+
+    fireEvent.mouseDown(checkbox, { shiftKey: true });
+    fireEvent.click(checkbox, { shiftKey: true });
+
+    expect(document.activeElement).toBe(checkbox);
   });
 
   it('marks the cell as selected so the host row can highlight itself', () => {

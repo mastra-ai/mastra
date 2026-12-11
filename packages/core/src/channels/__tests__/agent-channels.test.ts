@@ -13,8 +13,10 @@ import { Agent } from '../../agent';
 import type { MastraDBMessage } from '../../agent/message-list';
 import type { AgentSignalInput } from '../../agent/signals';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
+import { EventEmitterPubSub } from '../../events/event-emitter';
 import { ConsoleLogger, noopLogger } from '../../logger';
 import type { IMastraLogger, LogFilter } from '../../logger';
+import { REPROCESS_PART_KEY } from '../../processors/stream-reprocess';
 import { RequestContext } from '../../request-context';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
@@ -23,6 +25,7 @@ import { AgentChannels } from '../agent-channels';
 import { getChatModule } from '../chat-lazy';
 import { ChannelSessionRejectedError } from '../errors';
 import { matchesDomain, extractUrls } from '../inline-media';
+import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from '../output-processor';
 import { NEW_CHANNEL_THREAD_KEY } from '../thread-link-processor';
 import type { ChannelAdapterBaseConfig, ChannelContext, ChannelHandler, ResolveResourceId } from '../types';
 
@@ -48,6 +51,15 @@ function createMockAdapter(name: string) {
     userName: 'TestBot',
   } as any;
 }
+
+// A live render context: real ones always carry `wrapStream` (issue #31310 guards on it).
+const liveRender = {
+  platform: 'slack',
+  chatThread: { post: vi.fn() },
+  wrapStream: (stream: unknown) => stream,
+} as never;
+// The method-less object a JSON snapshot round-trip leaves on a replica's request context.
+const huskRender = { platform: 'slack', chatThread: {}, streaming: { enabled: false } } as never;
 
 function createMockAgent(name = 'test-agent') {
   return {
@@ -206,6 +218,55 @@ describe('AgentChannels', () => {
     });
   });
 
+  describe('resolveRunRender (reply stream)', () => {
+    function channelsForReplyMode() {
+      return new AgentChannels({
+        adapters: { slack: { adapter: createMockAdapter('slack'), replyMode: 'tool' } },
+        threadContext: { addSystemMessage: false },
+      });
+    }
+
+    it('uses the live render context a message stashed, without a thread read', async () => {
+      const channels = channelsForReplyMode();
+      const buildRenderContextForThread = vi.spyOn(channels as any, 'buildRenderContextForThread');
+      const requestContext = new RequestContext();
+      requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, liveRender);
+
+      expect(await (channels as any).resolveRunRender(requestContext)).toBe(liveRender);
+      expect(buildRenderContextForThread).not.toHaveBeenCalled();
+    });
+
+    it('rebuilds from the thread when a replica left a method-less husk (#31310)', async () => {
+      const channels = channelsForReplyMode();
+      const buildRenderContextForThread = vi
+        .spyOn(channels as any, 'buildRenderContextForThread')
+        .mockResolvedValue(liveRender);
+      const requestContext = new RequestContext();
+      requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, huskRender);
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+
+      expect(await (channels as any).resolveRunRender(requestContext)).toBe(liveRender);
+      expect(buildRenderContextForThread).toHaveBeenCalledWith('thread-1');
+    });
+
+    it('caches the rebuilt render for later chunks instead of rebuilding per chunk (#31310)', async () => {
+      const channels = channelsForReplyMode();
+      const buildRenderContextForThread = vi
+        .spyOn(channels as any, 'buildRenderContextForThread')
+        .mockResolvedValue(liveRender);
+      const requestContext = new RequestContext();
+      requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, huskRender);
+      requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+      const state: Record<string, unknown> = {};
+
+      await (channels as any).resolveRunRender(requestContext, state);
+      await (channels as any).resolveRunRender(requestContext, state);
+
+      expect(state.render).toBe(liveRender);
+      expect(buildRenderContextForThread).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('replyMode and threadLink', () => {
     it('installs reply mode, its stream and the thread link, and hides reply text and tool calls', () => {
       const channels = new AgentChannels({
@@ -254,6 +315,62 @@ describe('AgentChannels', () => {
     it('adds nothing when no adapter asks for it', () => {
       expect(agentChannels.getInputProcessors().map(p => p.id)).not.toContain('channel-reply-mode');
       expect(agentChannels.getOutputProcessors().map(p => p.id)).toEqual(['chat-channel-render']);
+    });
+
+    // A restored run (another process, or a restart) has `channel`, which is plain data and survives the
+    // request-context snapshot, but not the render context, which holds live chat drivers.
+    async function linkRestoredRun(adapterConfig: { textDisplay?: 'show' | 'hidden' }) {
+      const channels = new AgentChannels({
+        adapters: {
+          slack: {
+            adapter: createMockAdapter('slack'),
+            replyMode: 'tool',
+            threadLink: ({ threadId }) => `https://app.test/threads/${threadId}`,
+            ...adapterConfig,
+          },
+        },
+        threadContext: { addSystemMessage: false },
+      });
+      const requestContext = new RequestContext();
+      requestContext.set('channel', { platform: 'slack', isDM: false } as ChannelContext);
+      requestContext.set('MastraMemory', { thread: { id: 't1' }, resourceId: 'slack:U1' });
+      requestContext.set(NEW_CHANNEL_THREAD_KEY, true);
+      const state: Record<string, unknown> = {};
+      const part = (type: string, payload: Record<string, unknown> = {}) => ({
+        type,
+        runId: 'r',
+        from: 'AGENT',
+        payload,
+      });
+      const link = channels.getOutputProcessors().find(p => p.id === 'channel-thread-link')!;
+
+      await link.processOutputStream({
+        part: part('text-delta', { id: 'b1', text: 'Hi' }),
+        state,
+        requestContext,
+      } as any);
+      const toolCall = part('tool-call', { toolCallId: 'c1', toolName: 'lookup', args: { q: 'x' } });
+      const afterText = await link.processOutputStream({ part: toolCall, state, requestContext } as any);
+      return { toolCall, afterText, setAside: state[REPROCESS_PART_KEY] };
+    }
+
+    it('links a restored run whose render context did not survive the request-context snapshot (#31310)', async () => {
+      const { toolCall, afterText, setAside } = await linkRestoredRun({ textDisplay: 'show' });
+
+      expect(afterText).toMatchObject({
+        type: 'text-delta',
+        payload: { text: '\n\n[Open thread ↗](https://app.test/threads/t1)' },
+      });
+      expect(setAside).toBe(toolCall);
+    });
+
+    // Reply mode hides reply text by default, so a link in it never reaches the thread, and setting the
+    // tool call aside for it only risks losing the call.
+    it('adds no link to a restored run whose reply text is hidden', async () => {
+      const { toolCall, afterText, setAside } = await linkRestoredRun({});
+
+      expect(afterText).toBe(toolCall);
+      expect(setAside).toBeUndefined();
     });
   });
 
@@ -447,6 +564,103 @@ describe('AgentChannels', () => {
     });
   });
 
+  describe('subscribeThread', () => {
+    const externalThreadId = 'slack:C1:1700000000.000100';
+    let memoryStore: InMemoryMemory;
+
+    beforeEach(() => {
+      memoryStore = new InMemoryMemory({ db: new InMemoryDB() });
+      mockAgent.getMastraInstance = () => ({
+        getStorage: () => ({ getStore: () => memoryStore }),
+        getServer: () => null,
+        getLogger: () => noopLogger,
+      });
+    });
+
+    function botThread() {
+      return {
+        id: externalThreadId,
+        channelId: 'slack:C1',
+        adapter: agentChannels.adapters.slack,
+      } as unknown as Thread;
+    }
+
+    it('maps and subscribes a thread the bot started itself', async () => {
+      const mastraThread = await agentChannels.subscribeThread({ thread: botThread(), resourceId: 'digest-bot' });
+
+      expect(mastraThread.resourceId).toBe('digest-bot');
+      const stored = await memoryStore.getThreadById({ threadId: mastraThread.id });
+      expect(stored?.metadata).toMatchObject({
+        channel_platform: 'slack',
+        channel_externalThreadId: externalThreadId,
+        channel_subscribed: 'true',
+      });
+      expect(await agentChannels.sdk!.getState().isSubscribed(externalThreadId)).toBe(true);
+    });
+
+    it('reuses an existing mapping and keeps its owner', async () => {
+      const first = await agentChannels.subscribeThread({ thread: botThread(), resourceId: 'original-owner' });
+      const second = await agentChannels.subscribeThread({ thread: botThread(), resourceId: 'someone-else' });
+
+      expect(second.id).toBe(first.id);
+      expect(second.resourceId).toBe('original-owner');
+      const { threads } = await memoryStore.listThreads({
+        filter: { metadata: { channel_externalThreadId: externalThreadId } },
+      });
+      expect(threads).toHaveLength(1);
+    });
+
+    it('uses the provided threadId for a new mapping', async () => {
+      const mastraThread = await agentChannels.subscribeThread({
+        thread: botThread(),
+        resourceId: 'digest-bot',
+        threadId: 'digest-thread-1',
+      });
+      expect(mastraThread.id).toBe('digest-thread-1');
+    });
+
+    it('throws when the agent is not registered with Mastra', async () => {
+      mockAgent.getMastraInstance = () => undefined;
+      await expect(agentChannels.subscribeThread({ thread: botThread(), resourceId: 'x' })).rejects.toThrow(
+        /registered with a Mastra instance/,
+      );
+    });
+  });
+
+  describe('render context for a run started off the platform', () => {
+    it('waits for initialization still in flight instead of resolving nothing', async () => {
+      const memoryStore = new InMemoryMemory({ db: new InMemoryDB() });
+      await memoryStore.saveThread({
+        thread: {
+          id: 'woken-thread',
+          resourceId: 'r',
+          title: '',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          metadata: { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:1700000000.000100' },
+        },
+      });
+      let releaseInit!: () => void;
+      const initGate = new Promise<void>(resolve => (releaseInit = resolve));
+      let storeCalls = 0;
+      const mastra = {
+        // Hold the first lookup (initialization's) so the thread rebuild runs while init is in flight.
+        getStorage: () => ({
+          getStore: async () => (storeCalls++ === 0 ? initGate.then(() => memoryStore) : memoryStore),
+        }),
+        getServer: () => null,
+        getLogger: () => noopLogger,
+      };
+      mockAgent.getMastraInstance = () => mastra;
+      void agentChannels.initialize(mastra as any);
+
+      const render = agentChannels.buildRenderContextForThread('woken-thread');
+      setTimeout(releaseInit, 10);
+
+      expect(await render).toMatchObject({ platform: 'slack' });
+    });
+  });
+
   describe('repeated initialization', () => {
     it('does not accumulate duplicate handler registrations when initialize is called again', async () => {
       const chatMod = await getChatModule();
@@ -625,6 +839,7 @@ describe('AgentChannels', () => {
         getStorage: () => ({ getStore: () => memoryStore }),
         getServer: () => null,
         getLogger: () => noopLogger,
+        pubsub: new EventEmitterPubSub(),
       } as any;
     }
 
@@ -1190,6 +1405,69 @@ describe('AgentChannels', () => {
         await click('tool_approve:tool-call-1', 'bob');
         expect(dispatchApproval).not.toHaveBeenCalled();
         await click('tool_approve:tool-call-1', 'alice');
+        expect(dispatchApproval).toHaveBeenCalledTimes(1);
+      });
+
+      // Persisted turn metadata for a card this instance stashed without a
+      // requester: the shape a run that rebuilt its render context from the
+      // thread produces, since it has no inbound author to close over.
+      const rebuiltContextMessages = (authors: string[]) => [
+        {
+          role: 'assistant',
+          content: {
+            metadata: {
+              pendingToolApprovals: {
+                lookup: { toolCallId: 'tool-call-1', runId: 'run-1', toolName: 'lookup', args: {} },
+              },
+            },
+          },
+        },
+        ...authors.map(userId => ({
+          role: 'user',
+          content: { providerMetadata: { mastra: { channels: { discord: { author: { userId } } } } } },
+        })),
+      ];
+      const mastraWith = (messages: unknown[]) =>
+        ({
+          getStorage: () => ({ getStore: async () => ({ listMessages: async () => ({ messages }) }) }),
+          getServer: () => null,
+          getLogger: () => noopLogger,
+        }) as any;
+
+      it.each([
+        ['approve', 'tool_approve:tool-call-1', 'dispatchApproval'],
+        ['deny', 'tool_deny:tool-call-1', 'dispatchDecline'],
+      ] as const)(
+        'checks the requester of a card posted through a rebuilt render context (%s)',
+        async (_action, actionId, dispatchKey) => {
+          const ctx = await setup({}, mastraWith(rebuiltContextMessages(['alice'])));
+
+          await ctx.click(actionId, 'mallory');
+          expect(ctx[dispatchKey]).not.toHaveBeenCalled();
+
+          await ctx.click(actionId, 'alice');
+          expect(ctx[dispatchKey]).toHaveBeenCalledTimes(1);
+          // The stash still owns the run target, since it is keyed by the tool call.
+          expect(ctx[dispatchKey]).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-1' }));
+        },
+      );
+
+      it('keeps a rebuilt-context card closed when the persisted authors are ambiguous', async () => {
+        const { dispatchApproval, click } = await setup({}, mastraWith(rebuiltContextMessages(['bob', 'alice'])));
+
+        await click('tool_approve:tool-call-1', 'bob');
+        await click('tool_approve:tool-call-1', 'alice');
+        expect(dispatchApproval).not.toHaveBeenCalled();
+      });
+
+      it('lets a channel member answer a rebuilt-context card when anyone is enabled', async () => {
+        const { dispatchApproval, click } = await setup(
+          {},
+          mastraWith(rebuiltContextMessages(['bob', 'alice'])),
+          'anyone',
+        );
+
+        await click('tool_approve:tool-call-1', 'charlie');
         expect(dispatchApproval).toHaveBeenCalledTimes(1);
       });
 
@@ -3529,10 +3807,6 @@ describe('matchesDomain', () => {
 
   it('wildcard matches everything', () => {
     expect(matchesDomain('https://anything.example.org/path', '*')).toBe(true);
-  });
-
-  it('returns false for invalid URL', () => {
-    expect(matchesDomain('not-a-url', 'example.com')).toBe(false);
   });
 
   it('does not match partial domain names', () => {

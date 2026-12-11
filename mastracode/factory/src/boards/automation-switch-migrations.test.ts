@@ -4,7 +4,7 @@ import type { FactoryStorageOps } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import type { StoredBoardInput, StoredBoardScope } from '../storage/domains/boards/base.js';
+import type { StoredBoardInput, StoredBoardRecord, StoredBoardScope } from '../storage/domains/boards/base.js';
 import {
   createFactoryStorageForTests,
   createIsolatedFactoryPostgresForTests,
@@ -15,7 +15,7 @@ import { occupiedPhasesOf, ProjectBoardCache } from './project-boards.js';
 import { createBoardRegistry } from './registry.js';
 import type { BoardRegistry } from './registry.js';
 import { boardDefinitionOf } from './stored-board.js';
-import { BOARD_MIGRATIONS, workSeedWithSelfReview } from './work-migrations.js';
+import { BOARD_MIGRATIONS, withReviewOutcomes, workSeedWithSelfReview } from './work-migrations.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { workBoard } from './work.js';
 
@@ -27,6 +27,21 @@ const WORKING = WORK.phases.filter(phase => phase.kind === 'working').map(phase 
 /** Work as a project's first load stores it (one not created through the create route): with Triage. */
 const FIRST_LOAD_WORK = workSeedWithTriage();
 const FIRST_LOAD_WORKING = FIRST_LOAD_WORK.phases.filter(phase => phase.kind === 'working').map(phase => phase.key);
+
+/** `board` after `work-review-tools-v1` alone: its Review grants the review tools, in one more write. */
+function withReviewTools(board: StoredBoardRecord): StoredBoardRecord {
+  return {
+    ...board,
+    revision: board.revision + 1,
+    updatedBy: 'factory',
+    updatedAt: expect.any(Date),
+    phases: board.phases.map(phase =>
+      phase.key === 'pr-review'
+        ? { ...phase, tools: ['source_control_review_change_request', 'source_control_request_reviewers'] }
+        : phase,
+    ),
+  };
+}
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
   "the retired project automation switches carried into a project's boards on %s",
@@ -156,7 +171,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     });
 
     describe('self-review', () => {
-      const OLDER_WORK = workSeedWithSelfReview();
+      /** A stored board whose self-review already ends with outcomes, so only the switch changes it. */
+      const reviewed = (board: StoredBoardInput): StoredBoardInput => ({
+        ...board,
+        phases: withReviewOutcomes(board.phases) ?? board.phases,
+      });
+      const OLDER_WORK = reviewed(workSeedWithSelfReview());
 
       it("removes Work's self-review phase, and every move into it, for a project that had it off", async () => {
         const { load, work } = await setup({ self_review_enabled: false }, [OLDER_WORK]);
@@ -175,7 +195,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
         const boards = await load();
 
-        expect(await work()).toEqual(before);
+        expect(await work()).toEqual(withReviewTools(before!));
         expect(boards.get('work')!.phases).toHaveProperty('review');
       });
 
@@ -186,7 +206,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
         await load();
 
-        expect(await work()).toEqual(before);
+        expect(await work()).toEqual(withReviewTools(before!));
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('keeps its self-review phase "review"'));
         // It ran: a later load, after the cards moved on, leaves the board to the person.
         warn.mockClear();
@@ -195,31 +215,32 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       });
 
       /** A stored board of the project's own with a self-review phase, as a custom loop might have it. */
-      const shipBoard = (buildMoves: string[]): StoredBoardInput => ({
-        key: 'ship',
-        name: 'Ship',
-        phases: [
-          { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
-          { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: buildMoves },
-          {
-            key: 'check',
-            name: 'Check',
-            kind: 'working',
-            runner: { skill: 'factory-self-review', context: 'review' },
-            tools: ['factory_record_review_verdict'],
-            nextPhases: ['build', 'pr'],
-          },
-          {
-            key: 'pr',
-            name: 'Pull request',
-            kind: 'working',
-            runner: { skill: 'factory-review', context: 'review' },
-            tools: ['factory_review_source', 'factory_record_review_verdict'],
-            nextPhases: ['build', 'shipped'],
-          },
-          { key: 'shipped', name: 'Shipped', kind: 'terminal' },
-        ],
-      });
+      const shipBoard = (buildMoves: string[]): StoredBoardInput =>
+        reviewed({
+          key: 'ship',
+          name: 'Ship',
+          phases: [
+            { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+            { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: buildMoves },
+            {
+              key: 'check',
+              name: 'Check',
+              kind: 'working',
+              runner: { skill: 'factory-self-review', context: 'review' },
+              tools: ['factory_record_review_verdict'],
+              nextPhases: ['build', 'pr'],
+            },
+            {
+              key: 'pr',
+              name: 'Pull request',
+              kind: 'working',
+              runner: { skill: 'factory-review', context: 'review' },
+              tools: ['factory_review_source', 'factory_record_review_verdict'],
+              nextPhases: ['build', 'shipped'],
+            },
+            { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+          ],
+        });
 
       it('removes the self-review phase from every board the project stored, not only Work', async () => {
         const {

@@ -1,3 +1,4 @@
+import { isRestoredWorkerControllerContext } from '../agent-controller/worker-run-binding';
 import {
   RequestContext,
   MASTRA_AUTH_TOKEN_KEY,
@@ -20,6 +21,18 @@ export const MASTRA_DURABLE_EXECUTIONS_KEY = 'mastra__durableExecutions';
  * resumed or recovered execution reports under (see `durable/segment-spans.ts`).
  */
 export const MASTRA_DURABLE_SEGMENTS_KEY = 'mastra__durableSegments';
+
+/**
+ * Reserved request-context key carrying `Record<runId, boolean>`: the `autoResumeSuspendedTools` a resumed execution
+ * runs with, so a step that suspends persists it on whichever worker runs the step. (#30190)
+ */
+export const MASTRA_DURABLE_AUTO_RESUME_KEY = 'mastra__durableAutoResume';
+
+/**
+ * Reserved request-context key carrying `Record<runId, boolean>`: whether the process that resumed the run holds
+ * output processors passed with the resume, so a worker without them leaves structured output to that reader.
+ */
+export const MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY = 'mastra__durableCallOutputProcessors';
 
 /**
  * JSON-safe snapshot of `requestContext.entries()`, for a run that continues
@@ -58,6 +71,17 @@ export function snapshotRequestContextEntries(
     if (key === MASTRA_DURABLE_EXECUTIONS_KEY) continue;
     // A segment's spans belong to the execution that carried them, not to the run's input.
     if (key === MASTRA_DURABLE_SEGMENTS_KEY) continue;
+    if (key === MASTRA_DURABLE_AUTO_RESUME_KEY) continue;
+    // Like the auto-resume flag, it describes one resumed segment, not the run's input.
+    if (key === MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY) continue;
+    // The channel render context holds live platform adapters, the chat-SDK
+    // thread and bound driver callbacks (`wrapStream`, `post`, ...). It is
+    // per-run state, not run input: JSON has no way to carry those methods, so a
+    // replica that restored it would call `render.wrapStream` on a husk and fail.
+    // The resumed run rebuilds it from its thread instead.
+    // Spelled as a literal rather than importing CHAT_CHANNEL_RENDER_CONTEXT_KEY:
+    // this module must not pull the channel layer (and its chat drivers) in.
+    if (key === '__mastra_chat_channel_render') continue;
     // Serialize each entry exactly once with a bounded pass: a shared-reference
     // graph would otherwise make JSON.stringify expand exponentially and wedge
     // the event loop on every durable step, and reading the value twice (probe
@@ -92,6 +116,7 @@ export function restoreRequestContext(
   entries?: Record<string, unknown>,
   runLevel?: RequestContext,
   liveRunContext?: RequestContext,
+  scopeGrant?: unknown,
 ): RequestContext {
   if (liveRunContext) return liveRunContext;
   if (entries) {
@@ -102,18 +127,29 @@ export function restoreRequestContext(
     // keep the live token on paths where the snapshot takes precedence.
     const restored: RequestContext = new RequestContext<unknown>([
       ...Object.entries(withoutLiveRequestKeys(entries)),
-      ...liveRequestEntries(runLevel),
+      ...liveRequestEntries(runLevel, entries),
     ]);
-    restoreRunAgentScopes(restored);
+    const controller = runLevel?.get('controller');
+    if (isRestoredWorkerControllerContext(controller)) {
+      restored.set('controller', controller);
+    }
+    restoreRunAgentScopes(restored, scopeGrant);
     return restored;
   }
   return runLevel ?? new RequestContext();
 }
 
-/** The token and user entries that `withoutLiveRequestKeys` drops, read from the live context. */
-export function liveRequestEntries(runLevel?: RequestContext): [string, unknown][] {
+/**
+ * The token and user entries that `withoutLiveRequestKeys` drops, read from the live context. Pass the
+ * snapshot `entries` being restored to also take any key dropped from them: the auth middleware's legacy
+ * `user` alias counts as live only next to `mastra__user`, so a resuming caller that sets just `user`
+ * replaces the starter's alias instead of leaving the run with no user.
+ */
+export function liveRequestEntries(runLevel?: RequestContext, entries?: Record<string, unknown>): [string, unknown][] {
   if (!runLevel) return [];
   const live = Object.fromEntries(runLevel.entries());
   const kept = withoutLiveRequestKeys(live);
-  return Object.entries(live).filter(([key]) => !(key in kept));
+  const restoredEntries = entries ? withoutLiveRequestKeys(entries) : {};
+  const droppedFromEntries = (key: string) => !!entries && key in entries && !(key in restoredEntries);
+  return Object.entries(live).filter(([key]) => !(key in kept) || droppedFromEntries(key));
 }

@@ -52,6 +52,8 @@ export const KNOWLEDGE_IMPORTER_DDL = [
     unresolvedLinks TEXT NOT NULL DEFAULT '[]',
     links TEXT NOT NULL DEFAULT '[]',
     linkSection TEXT,
+    template TEXT,
+    fingerprint TEXT,
     stub INTEGER NOT NULL DEFAULT 0,
     adopted INTEGER NOT NULL DEFAULT 0,
     unsettled INTEGER NOT NULL DEFAULT 0,
@@ -164,6 +166,8 @@ const toNode = (row: Row): KnowledgeImporterNodeRecord => ({
   unresolvedLinks: JSON.parse(String(row.unresolvedLinks)),
   links: JSON.parse(String(row.links)),
   linkSection: row.linkSection === null ? null : String(row.linkSection),
+  template: row.template == null ? null : String(row.template),
+  fingerprint: row.fingerprint == null ? null : String(row.fingerprint),
   stub: Number(row.stub) === 1,
   adopted: Number(row.adopted) === 1,
   unsettled: Number(row.unsettled) === 1,
@@ -202,6 +206,13 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
   async init(): Promise<void> {
     await this.#transaction(async tx => {
       for (const statement of KNOWLEDGE_IMPORTER_DDL) await tx.execute(statement);
+      // Node tables from before item templates and fingerprints.
+      const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.nodes}')`);
+      for (const column of ['template', 'fingerprint']) {
+        if (!columns.rows.some(row => String(row.name) === column)) {
+          await tx.execute(`ALTER TABLE "${T.nodes}" ADD COLUMN ${column} TEXT`);
+        }
+      }
     });
   }
 
@@ -456,22 +467,43 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     ).rows[0];
     return row ? toNode(row) : null;
   }
+  async getNodes(bindingId: string, sourceIds: string[]) {
+    if (sourceIds.length === 0) return [];
+    const rows = (
+      await this.#read.execute({
+        sql: `SELECT * FROM "${T.nodes}" WHERE bindingId = ? AND sourceId IN (SELECT value FROM json_each(?))`,
+        args: [bindingId, JSON.stringify([...new Set(sourceIds)])],
+      })
+    ).rows;
+    return rows.map(toNode);
+  }
   async getNodeByPage(pageId: string) {
     const row = (await this.#read.execute({ sql: `SELECT * FROM "${T.nodes}" WHERE pageId = ?`, args: [pageId] }))
       .rows[0];
     return row ? toNode(row) : null;
   }
+  async getNodesByPages(pageIds: string[]) {
+    if (pageIds.length === 0) return [];
+    const rows = (
+      await this.#read.execute({
+        sql: `SELECT * FROM "${T.nodes}" WHERE pageId IN (SELECT value FROM json_each(?))`,
+        args: [JSON.stringify([...new Set(pageIds)])],
+      })
+    ).rows;
+    return rows.map(toNode);
+  }
   async saveNode(node: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>) {
     try {
       await this.#transaction(async tx => {
         await tx.execute({
-          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, updatedAt)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, template, fingerprint, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (bindingId, sourceId) DO UPDATE SET
                   pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
                   aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
                   linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
-                  unsettled = excluded.unsettled, updatedAt = excluded.updatedAt`,
+                  unsettled = excluded.unsettled, template = excluded.template, fingerprint = excluded.fingerprint,
+                  updatedAt = excluded.updatedAt`,
           args: [
             node.bindingId,
             node.sourceId,
@@ -485,6 +517,8 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
             node.stub ? 1 : 0,
             node.adopted ? 1 : 0,
             node.unsettled ? 1 : 0,
+            node.template ?? null,
+            node.fingerprint ?? null,
             Date.now(),
           ],
         });
@@ -502,6 +536,79 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw new Error(`Knowledge page ${node.pageId} is already mapped to another imported node`, { cause: error });
+      }
+      throw error;
+    }
+  }
+  async writeNodes(input: {
+    deletes: { bindingId: string; sourceId: string }[];
+    saves: Omit<KnowledgeImporterNodeRecord, 'updatedAt'>[];
+  }) {
+    // A key saved twice keeps its last record, as saving one by one would.
+    const saves = [...new Map(input.saves.map(node => [`${node.bindingId}\u0000${node.sourceId}`, node])).values()];
+    if (!input.deletes.length && !saves.length) return;
+    const keys = (list: { bindingId: string; sourceId: string }[]) =>
+      JSON.stringify(list.map(k => [k.bindingId, k.sourceId]));
+    const inKeys = `(bindingId, sourceId) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))`;
+    try {
+      await this.#transaction(async tx => {
+        // Saved keys are deleted too, so a page one of them frees is free for the others' inserts: the
+        // unique page check runs row by row, and only the final mapping must hold. The insert still
+        // upserts, as the PG writer must for a concurrent batch saving the same key. Unlike PG, no second
+        // link-row delete is needed: the writer serializes, so no other transaction can commit a link row
+        // for these keys between the delete and the insert.
+        const all = keys([...input.deletes, ...saves]);
+        await tx.execute({ sql: `DELETE FROM "${T.nodeLinks}" WHERE ${inKeys}`, args: [all] });
+        await tx.execute({ sql: `DELETE FROM "${T.nodes}" WHERE ${inKeys}`, args: [all] });
+        if (!saves.length) return;
+        await tx.execute({
+          sql: `INSERT INTO "${T.nodes}" (bindingId, sourceId, pageId, kind, parentSourceId, aliases, unresolvedLinks, links, linkSection, stub, adopted, unsettled, template, fingerprint, updatedAt)
+                SELECT json_extract(value, '$.b'), json_extract(value, '$.s'), json_extract(value, '$.page'), json_extract(value, '$.kind'),
+                  json_extract(value, '$.parent'), json_extract(value, '$.aliases'), json_extract(value, '$.unresolved'), json_extract(value, '$.links'),
+                  json_extract(value, '$.section'), json_extract(value, '$.stub'), json_extract(value, '$.adopted'), json_extract(value, '$.unsettled'),
+                  json_extract(value, '$.template'), json_extract(value, '$.fingerprint'), ?
+                FROM json_each(?) WHERE true
+                ON CONFLICT (bindingId, sourceId) DO UPDATE SET
+                  pageId = excluded.pageId, kind = excluded.kind, parentSourceId = excluded.parentSourceId,
+                  aliases = excluded.aliases, unresolvedLinks = excluded.unresolvedLinks, links = excluded.links,
+                  linkSection = excluded.linkSection, stub = excluded.stub, adopted = excluded.adopted,
+                  unsettled = excluded.unsettled, template = excluded.template, fingerprint = excluded.fingerprint,
+                  updatedAt = excluded.updatedAt`,
+          args: [
+            Date.now(),
+            JSON.stringify(
+              saves.map(node => ({
+                b: node.bindingId,
+                s: node.sourceId,
+                page: node.pageId,
+                kind: node.kind,
+                parent: node.parentSourceId,
+                aliases: JSON.stringify(node.aliases),
+                unresolved: JSON.stringify(node.unresolvedLinks),
+                links: JSON.stringify(node.links),
+                section: node.linkSection,
+                stub: node.stub ? 1 : 0,
+                adopted: node.adopted ? 1 : 0,
+                unsettled: node.unsettled ? 1 : 0,
+                template: node.template ?? null,
+                fingerprint: node.fingerprint ?? null,
+              })),
+            ),
+          ],
+        });
+        const targets = saves.flatMap(n =>
+          [...new Set(n.links.map(link => link.sourceId))].map(t => [n.bindingId, n.sourceId, t]),
+        );
+        if (targets.length) {
+          await tx.execute({
+            sql: `INSERT INTO "${T.nodeLinks}" (bindingId, sourceId, targetSourceId) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') FROM json_each(?)`,
+            args: [JSON.stringify(targets)],
+          });
+        }
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new Error('Knowledge page writes map a page to two imported nodes', { cause: error });
       }
       throw error;
     }
@@ -611,6 +718,23 @@ export class LibSQLKnowledgeImporters implements KnowledgeImportersStorage {
         args: [change.runId, change.sourceId, change.pageId, change.change, change.title, change.path],
       }),
     );
+  }
+  async recordRunChanges(changes: KnowledgeImporterRunChangeRecord[]) {
+    // A key recorded twice keeps its first place and its last record, as recording one by one would.
+    const rows = [...new Map(changes.map(change => [`${change.runId}\u0000${change.sourceId}`, change])).values()];
+    if (!rows.length) return;
+    await this.#transaction(async tx => {
+      // 6 parameters a row, well under SQLite's 32,766.
+      for (let at = 0; at < rows.length; at += 500) {
+        const chunk = rows.slice(at, at + 500);
+        await tx.execute({
+          sql: `INSERT INTO "${T.changes}" (runId, sourceId, pageId, change, title, path) VALUES ${chunk.map(() => '(?, ?, ?, ?, ?, ?)').join(', ')}
+                ON CONFLICT (runId, sourceId) DO UPDATE SET
+                  pageId = excluded.pageId, change = excluded.change, title = excluded.title, path = excluded.path`,
+          args: chunk.flatMap(row => [row.runId, row.sourceId, row.pageId, row.change, row.title, row.path]),
+        });
+      }
+    });
   }
   async listRunChanges(
     runId: string,

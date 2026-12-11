@@ -65,4 +65,20 @@ describe('resolveProject', () => {
       'Pass --project <name|slug|id>, set MASTRA_PROJECT_ID, or run from a directory with a linked .mastra-project.json.',
     );
   });
+
+  it("prefers a slug over another project's identical name", async () => {
+    vi.mocked(fetchProjects).mockResolvedValue([
+      { id: 'proj-a', name: 'shared', slug: 'a' },
+      { id: 'proj-b', name: 'b', slug: 'shared' },
+    ] as never);
+    expect((await resolveProject('t', 'org', 'shared')).id).toBe('proj-b');
+  });
+
+  it('refuses a name more than one project has, instead of guessing', async () => {
+    vi.mocked(fetchProjects).mockResolvedValue([
+      { id: 'proj-a', name: 'twin', slug: 'twin-a' },
+      { id: 'proj-b', name: 'twin', slug: 'twin-b' },
+    ] as never);
+    await expect(resolveProject('t', 'org', 'twin')).rejects.toThrow('More than one project is named "twin"');
+  });
 });

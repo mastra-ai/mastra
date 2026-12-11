@@ -48,26 +48,46 @@ Detailed instructions for setting up the table using AWS CloudFormation or AWS C
 
 ### Basic usage
 
+Add the table name and region to `.env`. `DynamoDBStore` uses the AWS SDK default credential provider chain unless you pass `config.credentials`, so also set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` there, or use an AWS profile or IAM role:
+
+```bash title=".env"
+DYNAMODB_TABLE_NAME=mastra-single-table
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=your-access-key-id
+AWS_SECRET_ACCESS_KEY=your-secret-access-key
+```
+
+Register the store as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { DynamoDBStore } from '@mastra/dynamodb'
+
+export const mastra = new Mastra({
+  storage: new DynamoDBStore({
+    name: 'dynamodb',
+    config: {
+      id: 'dynamodb',
+      tableName: process.env.DYNAMODB_TABLE_NAME!,
+      region: process.env.AWS_REGION, // Defaults to 'us-east-1'
+    },
+  }),
+})
+```
+
+Agents registered on the instance use this store for memory. To give one agent its own store, pass it to `Memory`:
+
 ```typescript
 import { Memory } from '@mastra/memory'
 import { DynamoDBStore } from '@mastra/dynamodb'
 
-// Initialize the DynamoDB storage
-const storage = new DynamoDBStore({
-  id: 'dynamodb', // Unique identifier for this storage instance
-  config: {
-    tableName: 'mastra-single-table', // Name of your DynamoDB table
-    region: 'us-east-1', // Optional: AWS region, defaults to 'us-east-1'
-    // endpoint: "http://localhost:8000", // Optional: For local DynamoDB
-    // credentials: { accessKeyId: "YOUR_ACCESS_KEY", secretAccessKey: "YOUR_SECRET_KEY" } // Optional
-  },
-})
-
-// Example: Initialize Memory with DynamoDB storage
 const memory = new Memory({
-  storage,
+  storage: new DynamoDBStore({
+    name: 'dynamodb',
+    config: { id: 'dynamodb-agent-memory', tableName: process.env.DYNAMODB_TABLE_NAME! },
+  }),
   options: {
-    lastMessages: 10,
+    messageHistory: { maxTokens: 8000 },
   },
 })
 ```
@@ -88,8 +108,9 @@ For local development, you can use [DynamoDB Local](https://docs.aws.amazon.com/
    import { DynamoDBStore } from '@mastra/dynamodb'
 
    const storage = new DynamoDBStore({
-     id: 'dynamodb-local',
+     name: 'dynamodb-local',
      config: {
+       id: 'dynamodb-local',
        tableName: 'mastra-single-table', // Ensure this table is created in your local DynamoDB
        region: 'localhost', // Can be any string for local, 'localhost' is common
        endpoint: 'http://localhost:8000',
@@ -102,12 +123,53 @@ For local development, you can use [DynamoDB Local](https://docs.aws.amazon.com/
 
    You will still need to create the table and GSIs in your local DynamoDB instance, for example, using the AWS CLI pointed to your local endpoint.
 
-## Parameters
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check that the table and its GSIs exist as described in [Prerequisites](#prerequisites), and that your AWS credentials can read and write the table.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
   {
-    name: 'id',
+    name: 'name',
+    type: 'string',
+    description: 'Name for this storage instance.',
+    isOptional: false,
+  },
+  {
+    name: 'config.id',
     type: 'string',
     description: 'Unique identifier for this storage instance.',
     isOptional: false,
@@ -169,6 +231,7 @@ import { DynamoDBStore } from '@mastra/dynamodb'
 const storage = new DynamoDBStore({
   name: 'dynamodb',
   config: {
+    id: 'dynamodb',
     tableName: 'mastra-single-table',
     region: 'us-east-1',
     ttl: {

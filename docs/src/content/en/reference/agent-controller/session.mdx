@@ -147,6 +147,15 @@ unsubscribe()
 
 Returns: `() => void`
 
+When a processor such as Mastra Code's model rotation emits a `data-mastracode-model-fallback` part after moving a request to a fallback model, the reply gets that part under the same message ID the reply is saved with. The part is held until the reply's `step-start` arrives, so it isn't sent if the stream ends before then. If the reply hasn't started yet, the part arrives in its `message_start` event. Otherwise it arrives in a `message_update` event of type `part`, with its index. Its data holds `from` and `to` (each with `entryId` and `label`), `reason` (`'pool-exhausted'` or `'persistent-outage'`), `at`, and an optional `failure.kind`. To check a stored failure kind at runtime, compare it against `PROVIDER_FAILURE_KINDS` from `@mastra/core/error`:
+
+```typescript
+import { PROVIDER_FAILURE_KINDS, type ProviderFailureKind } from '@mastra/core/error'
+
+const isFailureKind = (value: string): value is ProviderFailureKind =>
+  (PROVIDER_FAILURE_KINDS as readonly string[]).includes(value)
+```
+
 #### `initialStateEvents()`
 
 Return what a subscriber joining mid-run is missing, as ordinary events the session never emits itself. The list holds a `message_start` for the reply in flight, the latest `om_status` for the active thread, and a `usage_update` whose `total` is the thread's token total. Deliver them to the joining subscriber right before calling `subscribe()`, in the same synchronous block, so no live event lands between the two.
@@ -157,6 +166,34 @@ const unsubscribe = session.subscribe(send)
 ```
 
 Returns: `AgentControllerEvent[]`
+
+### Memory
+
+#### `getMemory({ requestContext? }?)`
+
+Resolve the current mode agent's effective memory without starting an agent run. Dynamic memory factories receive the session's selected thread, resource, and current settings through the same request context as a turn.
+
+Use this method to prepare memory before the first message. Resolve memory again after changing the thread, mode, or memory settings. A memory implementation can perform its own model calls during preparation. `getMemory()` only resolves the instance.
+
+```typescript
+const memory = await session.getMemory()
+if (memory) {
+  console.log(memory.getMergedThreadConfig())
+}
+```
+
+<PropertiesTable
+  content={[
+  {
+    name: 'requestContext',
+    type: 'RequestContext',
+    isOptional: true,
+    description: 'Additional context values merged with the session-bound context, as for sendMessage().',
+  },
+]}
+/>
+
+Returns: `Promise<MastraMemory | undefined>`. Returns `undefined` when the current agent has no memory configured.
 
 ### Messages and run control
 
@@ -222,11 +259,13 @@ Returns: `string | null`
 
 #### `abort()`
 
-Abort the active run and clear pending suspension display state.
+Abort the active run and clear pending suspension display state. The returned promise resolves once tool calls that were waiting on approval or parked in `suspend()` are stored as denied, so you can read the thread right after awaiting it. It never rejects.
 
 ```typescript
-session.abort()
+await session.abort()
 ```
+
+Returns: `Promise<void>`
 
 ### Workspace
 
@@ -245,42 +284,58 @@ Returns: `Workspace | undefined`
 
 ### Session grants
 
-Session-scoped grants auto-approve tools without prompting. Grants are ephemeral: they reset when the session restarts and are never persisted.
+Grants auto-approve tools without prompting. A grant applies either to one thread or to the whole session.
 
-#### `grantCategory(category)`
+When a user answers an approval prompt with "Always allow", the session grants the tool's category on the thread that asked. That grant is saved in the thread's metadata and restored whenever a session loads the thread, on any host. The grant stays in place until it's revoked or Auto-approve is turned off while that thread is open, and because it doesn't change the thread's [permission rules](#permissions), revoking it brings back the category's previous policy.
 
-Grant a tool category for the current session. Tools in this category are auto-approved.
+Grants your code adds with `grantCategory()` or `grantTool()` stay in memory and reset when the session is rebuilt. Use them for host configuration, and re-apply them each time you create the session.
+
+#### `grantCategory(category, threadId?)`
+
+Grant a tool category. Tools in this category are auto-approved. Pass `threadId` to limit the grant to that thread, or omit it to grant it for every thread in the session.
 
 ```typescript
 session.grantCategory('edit')
 ```
 
-#### `grantTool(toolName)`
+#### `grantTool(toolName, threadId?)`
 
-Grant a specific tool for the current session.
+Grant a specific tool, for one thread or the whole session.
 
 ```typescript
 session.grantTool('mastra_workspace_execute_command')
 ```
 
-#### `getGrants()`
+#### `getGrants(threadId?)`
 
-Return the currently granted categories and tools.
+Return the granted categories and tools that apply to a thread, defaulting to the current thread. The result includes both that thread's grants and session-wide grants.
 
 ```typescript
 const grants = session.getGrants()
 // { categories: string[], tools: string[] }
 ```
 
-#### `hasCategoryGrant(category)`
+#### `hasCategoryGrant(category, threadId?)`
 
-Return whether a category has an in-memory session grant.
+Return whether a category is granted for a thread, defaulting to the current thread.
 
 ```typescript
 const allowed = session.hasCategoryGrant('edit')
 ```
 
 Returns: `boolean`
+
+#### `revokeCategoryGrant(category, threadId?)`
+
+Revoke a category grant from a thread, defaulting to the current thread, including the saved "Always allow" grant. Session-wide grants aren't affected.
+
+Resolves `true` when the thread had the grant, or `false` when it didn't.
+
+```typescript
+const revoked = await session.revokeCategoryGrant('edit')
+```
+
+Returns: `Promise<boolean>`
 
 #### `hasToolGrant(toolName)`
 
@@ -316,6 +371,40 @@ session.respondToToolApproval({ decision: 'approve', toolCallId: event.toolCallI
 session.respondToToolApproval({ decision: 'decline', toolCallId: event.toolCallId })
 session.respondToToolApproval({ decision: 'always_allow_category', toolCallId: event.toolCallId })
 ```
+
+The approval gate lives in memory. To decide an approval that has no gate in this process, such as one raised before a restart or on another server instance, use [`respondToPersistedToolApproval()`](#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-).
+
+#### `hasPersistedToolApproval(toolCallId)`
+
+Return whether a suspended run on the session's current thread is waiting on an approval for `toolCallId`. Use it to reject an outdated decision before you resume the run.
+
+```typescript
+const pending = await session.hasPersistedToolApproval(toolCallId)
+```
+
+Returns: `Promise<boolean>`
+
+#### `respondToPersistedToolApproval({ toolCallId, approved, alwaysAllowCategory?, requestContext? })`
+
+Decide a tool approval that's stored with a suspended run but has no gate parked on this session. This happens after a process restart, or when another server instance raised the approval. The method finds the suspended run on the session's current thread that waits on `toolCallId` and resumes it with the run's mode, model, tools, and step budget. It throws when no suspended run on the current thread waits on that tool call.
+
+Open the session on the thread that raised the approval. The lookup uses the session's current thread and resource, and only sees runs of the current mode's agent. When your modes use different agents, switch to the mode that raised the approval with [`session.mode.switch()`](#sessionmodeswitch-modeid-) first. Modes that share one agent need no switch:
+
+```typescript
+const session = await controller.createSession({ id: sessionId, resourceId, threadId })
+
+if (session.approval.isArmed({ toolCallId })) {
+  session.respondToToolApproval({ toolCallId, decision: 'approve' })
+} else if (await session.hasPersistedToolApproval(toolCallId)) {
+  await session.respondToPersistedToolApproval({ toolCallId, approved: true })
+}
+```
+
+Pass `approved: false` to decline the call. Pass `alwaysAllowCategory: true` with an approval to also grant the tool's category to the thread, like the `always_allow_category` decision.
+
+When several callers decide the same approval at once, the agent claims the run in storage before it resumes. The tool runs once, and the other callers reject. Depending on timing, a losing caller gets an `AGENT_RESUME_ALREADY_CLAIMED` error or the `No suspended run is waiting on tool call` error, which is also what a decision that arrives after the run has resumed gets. `hasPersistedToolApproval()` only checks for the approval and doesn't reserve it, so handle both errors. Claims work across processes only when the storage's workflow store supports concurrent updates, as the in-memory and PostgreSQL stores do. Other stores only reject duplicates within one process.
+
+Decide through the session, not by calling the agent's `approveToolCall()` directly. The session restores the run's controller request context, the mode's tool set, and the shared run options that a direct agent call skips.
 
 #### `respondToToolSuspension({ resumeData, address?, toolCallId?, requestContext? })`
 
@@ -418,7 +507,7 @@ Rename the active stored thread.
 await session.thread.rename({ title: 'Fix login failure' })
 ```
 
-### `session.thread.clone({ sourceThreadId?, title?, resourceId?, requestContext? })`
+### `session.thread.clone({ sourceThreadId?, title?, resourceId?, metadata?, options?, requestContext? })`
 
 Clone an owned thread and its messages, then bind the session to the clone. Pass `requestContext` when memory is a function that reads the signed-in user.
 
@@ -429,7 +518,81 @@ const clone = await session.thread.clone({
 })
 ```
 
+Pass `metadata` to set the clone's metadata. Pass `options` to choose which messages to copy: it takes the same `messageFilter`, `messageLimit` and `contextWindowOnly` as `memory.cloneThread()`. The clone keeps the source thread's observational and working memory. Without `options`, the clone copies every message. Pass `options: { contextWindowOnly: true }` to copy only the messages after `lastObservedAt`, the ones still in the context window. A filter that keeps no messages clones the memory without the conversation.
+
+```typescript
+const clone = await session.thread.clone({
+  sourceThreadId: 'thread-7',
+  metadata: { clonedFrom: 'thread-7' },
+  options: { messageFilter: { startDate: new Date() } },
+})
+```
+
 Returns: `Promise<AgentControllerThread>`
+
+### `session.thread.cloneToCurrentResource({ threadId, expectedResourceId, expectedProjectPath, metadata?, options?, requestContext? })`
+
+Clone a thread from another resource into the session's resource, then bind the session to the clone. The clone keeps the source thread's title. The call throws `Thread not found` when the source thread is missing, doesn't belong to `expectedResourceId`, has a `projectPath` metadata value other than `expectedProjectPath`, or already belongs to the session's resource.
+
+Pass `metadata` to use it for the clone in place of the source thread's metadata. Pass `options` to choose which messages to copy, with the same `messageFilter`, `messageLimit` and `contextWindowOnly` as `session.thread.clone()`.
+
+```typescript
+const clone = await session.thread.cloneToCurrentResource({
+  threadId: 'thread-7',
+  expectedResourceId: 'old-resource',
+  expectedProjectPath: '/projects/app',
+  metadata: { projectPath: '/projects/app-copy' },
+  options: { contextWindowOnly: true },
+})
+```
+
+Returns: `Promise<AgentControllerThread>`
+
+### `session.thread.branch({ sourceThreadId?, branchPointMessageId, title?, metadata? })`
+
+Branch an owned thread at a message into a shared-history child thread, then bind the session to the branch. The branch shares the source conversation up to and including `branchPointMessageId`, and only its divergent tail is stored. `sourceThreadId` defaults to the active thread.
+
+```typescript
+const branch = await session.thread.branch({
+  branchPointMessageId: 'msg-42',
+  title: 'Try a different approach',
+})
+```
+
+Returns: `Promise<AgentControllerBranch>`, an object with `thread` and `branch`. The `branch` field holds the fork metadata `{ parentThreadId, branchPointMessageId, branchPointCreatedAt, branchCreatedAt }`.
+
+Branching requires a memory implementation with `supportsThreadBranching`. Creating a branch throws
+`BRANCHING_UNSUPPORTED` otherwise; the lineage accessors below return `null` or an empty list instead.
+
+### `session.thread.getParent({ threadId? })`
+
+Return the parent thread of the active (or given) thread, or `null` for a root thread.
+
+```typescript
+const parent = await session.thread.getParent()
+```
+
+Returns: `Promise<AgentControllerThread | null>`
+
+### `session.thread.listBranches({ threadId?, page?, perPage? })`
+
+List the direct branches of the active (or given) thread with their fork-point metadata.
+
+```typescript
+const { branches } = await session.thread.listBranches({ perPage: false })
+```
+
+Returns: `Promise<PaginationInfo & { branches: AgentControllerBranch[] }>`
+
+### `session.thread.getBranchInfo({ threadId? })`
+
+Return the fork-point metadata of the active (or given) thread, or `null` for a root thread. Derived from the parent's branch list so the branch view can show where it forked from its source.
+
+```typescript
+const info = await session.thread.getBranchInfo()
+```
+
+Returns: `Promise<AgentControllerBranch['branch'] | null>`
 
 ### `session.thread.switch({ threadId, emitEvent?, requestContext? })`
 
@@ -443,7 +606,7 @@ await session.thread.switch({ threadId: 'thread-8' })
 
 ### `session.thread.delete({ threadId, requestContext? })`
 
-Delete an owned thread. Deleting the active thread also clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
+Delete an owned thread. Deleting the active thread first asks its run to stop and waits up to five seconds for the run to end, then clears the current binding. Pass `requestContext` when memory is a function that reads the signed-in user.
 
 ```typescript
 await session.thread.delete({ threadId: 'thread-8' })
@@ -663,6 +826,26 @@ await session.model.switch('__GATEWAY_ANTHROPIC_MODEL_SONNET__', {
 
 The client SDK exposes the same operation as `session.switchModel(modelId, { thinkingLevel })`.
 
+A run keeps the model it started with. Within the agent's `model` function, tools, and other dynamic runtime functions, `AgentControllerRequestContext.session.modelId` remains unchanged for the run's lifetime, on every server that runs one of its steps. A switch becomes visible on the next run.
+
+To keep another value fixed for a run, such as a fallback route resolved from settings a user can change, store it in `AgentControllerRequestContext.runPins` the first time the `model` function resolves it. A server that runs a later step of the run, or resumes it, reads the same value back. Values must be JSON-serializable.
+
+```typescript
+const agent = new Agent({
+  // ...
+  model: ({ requestContext }) => {
+    const controller = requestContext.get('controller')
+    // `get` returns `unknown`: narrow it to what this function stored.
+    let route = controller.runPins?.get('route') as string[] | undefined
+    if (!route) {
+      route = resolveRoute(controller.session.modelId)
+      controller.runPins?.set('route', route)
+    }
+    return modelFor(route)
+  },
+})
+```
+
 ## Observational Memory
 
 The observational-memory model selection, grouped by role under `session.om.observer` and `session.om.reflector`. Both roles expose the same methods. Selection intent and the effective concrete model ID are separate values.
@@ -720,7 +903,7 @@ const reflectorModel = session.om.reflector.resolvedModel()
 
 ## Permissions
 
-`session.permissions` owns the tool-approval policy represented in `session.state`: the per-category and per-tool rules consulted during approval resolution. These are distinct from the in-memory grants documented under [Session grants](#session-grants). Grants reset with the live session. Permission rules aren't durable unless the host restores the corresponding session state.
+`session.permissions` owns the tool-approval policy represented in `session.state`: the per-category and per-tool rules consulted during approval resolution. These are distinct from the grants documented under [Session grants](#session-grants), which are stored separately and never change these rules. Permission rules are persisted to thread metadata and restored when the session loads that thread.
 
 ### `session.permissions.getRules()`
 
@@ -942,9 +1125,9 @@ const added = await session.state.update(current => ({
 
 ## Persistence boundaries
 
-A `Session` is a live runtime object. Its event bus, arbitrary custom state, permission rules, permission grants, follow-ups, and active stream don't automatically survive controller or process recreation. The host must restore the host-owned state it needs.
+A `Session` is a live runtime object. Its event bus, arbitrary custom state, grants added by your code, follow-ups, and active stream don't automatically survive controller or process recreation. Permission rules and "Always allow" grants are saved on the thread and restored when a session loads it. The host must restore the host-owned state it needs.
 
-Configured storage persists threads and messages along with token usage, while thread settings restore mode, model, and supported preferences. Restored settings can include thinking level, observational memory, and subagent model selections with per-agent-type overrides. Persisted suspended runs can be recovered using their full suspension address and originating agent, but arbitrary custom state still requires host-managed persistence.
+Configured storage persists threads and messages along with token usage, while thread settings restore mode, model, and supported preferences. Restored settings can include thinking level, observational memory, and subagent model selections with per-agent-type overrides. Persisted suspended runs can be recovered using their full suspension address and originating agent, and stored tool approvals can be decided with [`respondToPersistedToolApproval()`](#respondtopersistedtoolapproval-toolcallid-approved-alwaysallowcategory-requestcontext-). Arbitrary custom state still requires host-managed persistence.
 
 While a run retains a source-thread view, successful in-memory preference writes remain available when returning to that thread even if best-effort metadata persistence fails. A cold restart can recover only persisted settings and controller defaults.
 

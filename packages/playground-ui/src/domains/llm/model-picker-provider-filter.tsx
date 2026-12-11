@@ -15,6 +15,13 @@ interface ModelPickerProviderFilterProps {
   sheet: boolean;
 }
 
+/** Why a provider's pill is marked: its models can't run (it has a notice), or it has no credentials. */
+function pillStatus(provider: ModelPickerProvider) {
+  if (provider.notice) return "can't run";
+  if (provider.connected === false) return 'not connected';
+  return undefined;
+}
+
 /** "All", one toggle per provider (pressing the active one again shows all), then the rest behind one button. */
 export function ModelPickerProviderFilter({
   providers,
@@ -26,7 +33,9 @@ export function ModelPickerProviderFilter({
   renderProviderIcon,
   sheet,
 }: ModelPickerProviderFilterProps) {
-  const pillClassName = cn('shrink-0 aria-pressed:bg-fill aria-pressed:text-foreground', sheet && 'h-11 px-4');
+  // A sheet is touch-first: 44px targets, with the pill's side inset as its knob.
+  const pillClassName = cn('shrink-0', sheet && 'h-11 [--control-px:1rem]');
+  const allPressed = !value && !browsingMore;
   return (
     <div
       role="group"
@@ -35,31 +44,37 @@ export function ModelPickerProviderFilter({
     >
       <Button
         type="button"
-        variant="ghost"
+        variant={allPressed ? 'subtle' : 'ghost'}
         size="sm"
         className={pillClassName}
-        aria-pressed={!value && !browsingMore}
+        aria-pressed={allPressed}
         onClick={() => onChange(undefined)}
       >
         All
       </Button>
       {providers.map(provider => {
-        const disconnected = provider.connected === false;
+        const status = pillStatus(provider);
         return (
           <Button
             key={provider.id}
             type="button"
-            variant="ghost"
+            variant={value === provider.id ? 'subtle' : 'ghost'}
             size="icon-sm"
-            className={cn('relative shrink-0 aria-pressed:bg-fill', sheet && 'size-11')}
+            className={cn('relative shrink-0', sheet && 'size-11')}
             aria-pressed={value === provider.id}
-            aria-label={disconnected ? `${provider.name}, not connected` : provider.name}
-            tooltip={disconnected ? `${provider.name} (not connected)` : provider.name}
+            aria-label={status ? `${provider.name}, ${status}` : provider.name}
+            tooltip={status ? `${provider.name} (${status})` : provider.name}
             onClick={() => onChange(value === provider.id ? undefined : provider.id)}
           >
             {renderProviderIcon(provider.id)}
-            {disconnected ? (
-              <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-destructive-indicator" />
+            {status ? (
+              <span
+                aria-hidden
+                className={cn(
+                  'absolute top-1 right-1 size-1.5 rounded-full',
+                  status === "can't run" ? 'bg-warning-indicator' : 'bg-destructive-indicator',
+                )}
+              />
             ) : null}
           </Button>
         );
@@ -67,7 +82,7 @@ export function ModelPickerProviderFilter({
       {moreCount > 0 ? (
         <Button
           type="button"
-          variant="ghost"
+          variant={browsingMore ? 'subtle' : 'ghost'}
           size="sm"
           className={pillClassName}
           aria-pressed={browsingMore}

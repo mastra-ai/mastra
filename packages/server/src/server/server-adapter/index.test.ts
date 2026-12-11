@@ -543,6 +543,25 @@ describe('FGA Middleware - checkRouteFGA', () => {
     );
   });
 
+  it.each([
+    ['POST', '/memory/threads/:threadId/branch'],
+    ['GET', '/memory/threads/:threadId/parent'],
+    ['GET', '/memory/threads/:threadId/branches'],
+    ['GET', '/memory/threads/:threadId/branch-history'],
+  ])('should defer %s %s FGA to the ancestry-aware route handler', async (method, path) => {
+    const fgaProvider = { ...createMockFGAProvider(false), requireForProtectedRoutes: true };
+    const mastra = { getServer: () => ({ fga: fgaProvider }) };
+    const requestContext = new Map<string, unknown>();
+    requestContext.set('user', { id: 'user-1' });
+
+    const result = await checkRouteFGA(mastra, { method, path, requiresAuth: true } as any, requestContext as any, {
+      threadId: 'thread-1',
+    });
+
+    expect(result).toBeNull();
+    expect(fgaProvider.check).not.toHaveBeenCalled();
+  });
+
   it('should derive built-in FGA metadata for protected workflow execution routes', async () => {
     const fgaProvider = createMockFGAProvider(true);
     const mastra = { getServer: () => ({ fga: fgaProvider }) };
@@ -1188,15 +1207,17 @@ describe('Knowledge route FGA metadata', () => {
     expect(result).toMatchObject({ status: 403 });
   });
 
-  it('checks the link-count and page-link routes against the knowledge key and refuses a denied caller with 403', async () => {
+  it('checks the link-count, page-link and item-link routes against the knowledge key and refuses a denied caller with 403', async () => {
     const { checkRouteFGA } = await import('./index');
     const linkRoutes = KNOWLEDGE_ROUTES.filter(
       route =>
         route.path === '/knowledge/:knowledgeKey/link-counts' ||
-        route.path === '/knowledge/:knowledgeKey/pages/:pageId/links',
+        route.path === '/knowledge/:knowledgeKey/pages/:pageId/links' ||
+        route.path === '/knowledge/:knowledgeKey/pages/:pageId/item-links',
     );
     expect(linkRoutes.map(route => route.path).sort()).toEqual([
       '/knowledge/:knowledgeKey/link-counts',
+      '/knowledge/:knowledgeKey/pages/:pageId/item-links',
       '/knowledge/:knowledgeKey/pages/:pageId/links',
     ]);
 
@@ -1298,22 +1319,16 @@ describe('resource working-memory route FGA metadata', () => {
 describe('validateCustomRoutePaths', () => {
   const mockHandler = vi.fn();
 
-  it('should throw when a custom route collides with the default /api prefix', () => {
+  it.each([
+    ['should throw when a custom route collides with the default /api prefix', '/api/foo'],
+    ['should throw when a custom route exactly matches the prefix', '/api'],
+  ] as const)('%s', (_title, path) => {
     const mastra = new Mastra({ logger: false });
     const adapter = new TestMastraServer({ app: {}, mastra });
 
-    expect(() =>
-      adapter.validateCustomRoutePathsForTest([{ path: '/api/foo', method: 'GET', handler: mockHandler }]),
-    ).toThrow(/must not start with "\/api"/);
-  });
-
-  it('should throw when a custom route exactly matches the prefix', () => {
-    const mastra = new Mastra({ logger: false });
-    const adapter = new TestMastraServer({ app: {}, mastra });
-
-    expect(() =>
-      adapter.validateCustomRoutePathsForTest([{ path: '/api', method: 'GET', handler: mockHandler }]),
-    ).toThrow(/must not start with "\/api"/);
+    expect(() => adapter.validateCustomRoutePathsForTest([{ path, method: 'GET', handler: mockHandler }])).toThrow(
+      /must not start with "\/api"/,
+    );
   });
 
   it('should allow routes outside the default /api prefix', () => {
@@ -1325,12 +1340,15 @@ describe('validateCustomRoutePaths', () => {
     ).not.toThrow();
   });
 
-  it('should allow /api/ routes when a custom prefix is configured', () => {
+  it.each([
+    ['should allow /api/ routes when a custom prefix is configured', '/mastra/api', '/api/my-endpoint'],
+    ['should not throw when prefix is empty', '', '/api/anything'],
+  ] as const)('%s', (_title, prefix, path) => {
     const mastra = new Mastra({ logger: false });
-    const adapter = new TestMastraServer({ app: {}, mastra, prefix: '/mastra/api' });
+    const adapter = new TestMastraServer({ app: {}, mastra, prefix });
 
     expect(() =>
-      adapter.validateCustomRoutePathsForTest([{ path: '/api/my-endpoint', method: 'GET', handler: mockHandler }]),
+      adapter.validateCustomRoutePathsForTest([{ path, method: 'GET', handler: mockHandler }]),
     ).not.toThrow();
   });
 
@@ -1351,15 +1369,6 @@ describe('validateCustomRoutePaths', () => {
       adapter.validateCustomRoutePathsForTest([
         { path: '/api/agents', method: 'GET', handler: mockHandler, _mastraInternal: true },
       ]),
-    ).not.toThrow();
-  });
-
-  it('should not throw when prefix is empty', () => {
-    const mastra = new Mastra({ logger: false });
-    const adapter = new TestMastraServer({ app: {}, mastra, prefix: '' });
-
-    expect(() =>
-      adapter.validateCustomRoutePathsForTest([{ path: '/api/anything', method: 'GET', handler: mockHandler }]),
     ).not.toThrow();
   });
 });

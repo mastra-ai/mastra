@@ -137,7 +137,7 @@ Create a workflow using `createWorkflow()` with `inputSchema` and `outputSchema`
         message: z.string()
       }),
       outputSchema: z.object({
-        output: z.string()
+        formatted: z.string()
       })
     })
       .then(step1)
@@ -159,7 +159,7 @@ Create a workflow using `createWorkflow()` with `inputSchema` and `outputSchema`
         message: v.string()
       })),
       outputSchema: toStandardJsonSchema(v.object({
-        output: v.string()
+        formatted: v.string()
       }))
     })
       .then(step1)
@@ -180,7 +180,7 @@ Create a workflow using `createWorkflow()` with `inputSchema` and `outputSchema`
         message: "string"
       }),
       outputSchema: type({
-        output: "string"
+        formatted: "string"
       })
     })
       .then(step1)
@@ -488,7 +488,7 @@ export const testStep = createStep({
   execute: async ({ inputData, mastra, writer }) => {
     const { city } = inputData
 
-    const testAgent = mastra?.getAgent('testAgent')
+    const testAgent = mastra?.getAgentById('test-agent')
     const stream = await testAgent?.stream(`What is the weather in ${city}?`)
 
     await stream!.textStream.pipeTo(writer!)
@@ -616,6 +616,8 @@ When a restart takes over a run whose lease lapsed, it logs a warning and double
 
 Use `restart()` to restart an active workflow run from the last active step. This will resume execution from the last active step, and the workflow will continue from there.
 
+On evented workflows with a pubsub that redelivers unacknowledged events, `restart()` is deprecated and logs a warning, because that pubsub redelivers the events of an interrupted run.
+
 ```typescript
 const run = await workflow.createRun()
 
@@ -627,6 +629,8 @@ const restartedResult = await run.restart()
 ### Identifying active workflow runs
 
 When a workflow run is active, it will have a `status` of `running` or `waiting`. You can check the workflow's `status` to confirm it's active, and use `active` to identify the active workflow run.
+
+A run on the evented engine has the status `pending` from its start until a worker takes it, and `running` from then on. A started run stays `pending` while no worker consumes the workflow topic. If the process that started the run stops before a worker takes it, [recovery](#restarting-active-workflow-runs) restarts the run when the PubSub backend doesn't redeliver unacknowledged events.
 
 ```typescript
 const activeRuns = await workflow.listActiveWorkflowRuns()

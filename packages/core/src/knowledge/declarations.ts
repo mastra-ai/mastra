@@ -9,6 +9,7 @@
 
 import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
 import { MAX_KNOWLEDGE_PIN_LIST_DEPTH, parseKnowledgePageRef } from '../storage/domains/knowledge/pages';
+import { KNOWLEDGE_SEQUENCE_ITEM_TYPE, MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES } from '../storage/domains/knowledge/schemas';
 import { decodeKnowledgeScopeValue, encodeKnowledgeScopeValue } from './scope-address';
 
 /** @experimental */
@@ -31,11 +32,42 @@ export function strongerKnowledgeRole(a: KnowledgeRole | null | undefined, b: Kn
  * Runs holding `principal` get `role` on the declared scope. `self` is the scope itself; `$params` in
  * the principal are bound from the scope's address, or through its `belongsTo`.
  *
+ * `role: 'none'` hides the scope from runs holding `principal`, whatever else grants them a role. In
+ * a `none` rule, a param the scope can't bind matches any one segment (`agent:$agentId` denies every
+ * `agent:<id>`). A `none` rule only hides the scope from runs that hold its principal: a run whose
+ * host leaves that principal out still gets the grants.
+ *
  * @experimental
  */
 export interface KnowledgeAccessRule {
   principal: 'self' | (string & {});
-  role: KnowledgeRole;
+  role: KnowledgeRole | 'none';
+}
+
+/**
+ * One run reaches at most one value of the `by` params across every scope type that declares the
+ * same group. `by` is a `$param` of the declaring pattern, or a list of them.
+ *
+ * @experimental
+ */
+export interface KnowledgeExclusiveGroup {
+  by: string | string[];
+}
+
+/**
+ * Access to one item type ({@link KnowledgeScopeDeclaration.itemTypeAccess}).
+ *
+ * @experimental
+ */
+export interface KnowledgeItemTypeAccess {
+  /**
+   * Start from the scope's own rules (default `true`): a rule here replaces the scope's rule for the
+   * same principal, and principals not named here keep their scope role. `false` starts empty, so
+   * only the principals named here reach items of this type.
+   */
+  inheritAccess?: boolean;
+  /** Grant-only rules; `$params` bind as in the scope's `access`. */
+  access: Array<KnowledgeAccessRule & { role: KnowledgeRole }>;
 }
 
 /** @experimental */
@@ -45,10 +77,26 @@ export interface KnowledgeScopeDeclaration {
   /** A short name for the scope type in UIs, e.g. `Organization`. Not shown to the model. */
   displayLabel?: string;
   access?: KnowledgeAccessRule[];
+  /** Opts this agent pattern into binding identities from the running Agent. */
+  mint?: 'run-identity';
   /** Tree placement only; grants nothing. A scope pattern, e.g. `org:$orgId`. */
   belongsTo?: string;
   /** Child scopes created with this scope, at `<address>/<name>`. */
-  children?: Array<{ name: string; description?: string; displayLabel?: string; access?: KnowledgeAccessRule[] }>;
+  children?: Array<{
+    name: string;
+    description?: string;
+    displayLabel?: string;
+    access?: KnowledgeAccessRule[];
+    itemTypeAccess?: Record<string, KnowledgeItemTypeAccess>;
+  }>;
+  /**
+   * Access to sequence items by item type, in sequences whose page lives in this scope, e.g.
+   * `{ refund: { access: [{ principal: 'team:$orgId:finance', role: 'contributor' }] } }`. Each type's
+   * rules have the shape of `access`. Reading or writing any item still needs read on this scope;
+   * a type's rules decide the role on its items from there. Types not listed keep this scope's
+   * access. At most 50 entries.
+   */
+  itemTypeAccess?: Record<string, KnowledgeItemTypeAccess>;
   /** Keyed pages created with this scope; they may nest (`pages` inside a page, same scope). */
   pages?: KnowledgePageTemplate[];
   /**
@@ -58,6 +106,13 @@ export interface KnowledgeScopeDeclaration {
   pinnedContext?: Array<string | KnowledgePinnedList>;
   /** Ordering of stored pins delivered through this scope; higher first. Default 0. */
   pinnedContextPriority?: number;
+  /**
+   * Keeps scopes of this type apart: `true` lets one run reach at most one scope of this type; a
+   * {@link KnowledgeExclusiveGroup} (or a list of them) lets it reach at most one value of the named
+   * params across every type that declares the same group. A run that reaches more is refused with
+   * `KnowledgeExclusiveScopeError`. Child scopes join their parent's groups.
+   */
+  exclusive?: true | KnowledgeExclusiveGroup | KnowledgeExclusiveGroup[];
 }
 
 /**
@@ -145,6 +200,8 @@ export function knowledgeMemoryScopes(
     'resource:$resourceId': {
       access: [{ principal: 'self', role: 'owner' }],
       ...(org ? { belongsTo: org } : {}),
+      // One resource per run, so one user's memory never meets another's in the same run.
+      exclusive: { by: '$resourceId' },
       pinnedContextPriority: 1,
     },
   };
@@ -184,16 +241,49 @@ export interface CompiledKnowledgeRule {
   reach: KnowledgeRuleReach;
 }
 
+/** A `role: 'none'` rule. */
+export interface CompiledKnowledgeDenial {
+  principal: KnowledgeScopePattern;
+  /** The principal's params the target binds from its address. */
+  bound: string[];
+  /** The principal's params the target binds through its `belongsTo` parent. Params in neither list match any one segment. */
+  parentBound: string[];
+  /** The declaration key or concrete address the rule is declared on. */
+  declaredOn: string;
+}
+
+/** An `exclusive` group: a run may reach one value of `params` across every declaration in the group. */
+export interface CompiledKnowledgeExclusiveGroup {
+  /** The group's identity: the declaration key for `exclusive: true`, else the sorted param names. */
+  id: string;
+  /** Param names without `$`, in key order. */
+  params: string[];
+  /** How errors name the group, e.g. `$agentId` or `client:$orgId:$clientId`. */
+  label: string;
+}
+
 export interface CompiledKnowledgeDeclaration {
   /** The declaration key, stored on materialized scope pages. */
   key: string;
   pattern: KnowledgeScopePattern;
   declaration: KnowledgeScopeDeclaration;
   rules: CompiledKnowledgeRule[];
+  /** `none` rules: its own and, for a template child, its parent's. */
+  denials: CompiledKnowledgeDenial[];
+  /** Its `exclusive` groups; a template child has its parent's. */
+  exclusive: CompiledKnowledgeExclusiveGroup[];
   belongsTo?: KnowledgeScopePattern;
   /** Set on template children: the parent declaration and the child's name. */
   child?: { parent: CompiledKnowledgeDeclaration; name: string };
   children: CompiledKnowledgeDeclaration[];
+  /** Item type access by type, from `itemTypeAccess`. */
+  itemTypeAccess: Map<string, CompiledKnowledgeItemType>;
+}
+
+/** One `itemTypeAccess` entry: the type's own rules and whether it starts from the scope's rules. */
+export interface CompiledKnowledgeItemType {
+  inheritAccess: boolean;
+  rules: CompiledKnowledgeRule[];
 }
 
 export interface KnowledgeScopeMatch {
@@ -202,6 +292,8 @@ export interface KnowledgeScopeMatch {
   params: Record<string, string>;
   /** Extra rules from a concrete-address declaration of this exact address. */
   concreteRules: CompiledKnowledgeRule[];
+  /** `none` rules from a concrete-address declaration of this address or, for a template child, of its parent's. */
+  concreteDenials: CompiledKnowledgeDenial[];
   concrete?: KnowledgeScopeDeclaration;
 }
 
@@ -209,7 +301,16 @@ export interface CompiledKnowledgeScopes {
   /** Every declaration, including template children, by key. */
   declarations: Map<string, CompiledKnowledgeDeclaration>;
   /** Concrete-address declarations and their compiled rules, by address. */
-  concrete: Map<string, { declaration: KnowledgeScopeDeclaration; rules: CompiledKnowledgeRule[] }>;
+  concrete: Map<
+    string,
+    {
+      declaration: KnowledgeScopeDeclaration;
+      rules: CompiledKnowledgeRule[];
+      denials: CompiledKnowledgeDenial[];
+      /** Item types this address adds to its pattern's `itemTypeAccess`. */
+      itemTypeAccess: Map<string, CompiledKnowledgeItemType>;
+    }
+  >;
   match(address: string): KnowledgeScopeMatch | null;
 }
 
@@ -362,6 +463,119 @@ function patternsOverlap(a: KnowledgeScopePattern, b: KnowledgeScopePattern): bo
   return a.segments.length === b.segments.length;
 }
 
+function describeRule(principal: string, role: string): string {
+  return `{ principal: "${principal}", role: "${role}" }`;
+}
+
+function compileExclusive(
+  key: string,
+  pattern: KnowledgeScopePattern,
+  exclusive: KnowledgeScopeDeclaration['exclusive'],
+): CompiledKnowledgeExclusiveGroup[] {
+  if (exclusive === undefined) return [];
+  if (exclusive === true) return [{ id: key, params: [...pattern.params], label: key }];
+  const invalid = () =>
+    new KnowledgeDeclarationError(
+      `Knowledge scope "${key}" has an empty or invalid exclusive group; use true, { by: '$param' } or a non-empty list of distinct $params.`,
+    );
+  const groups: unknown[] = Array.isArray(exclusive) ? exclusive : [exclusive];
+  if (groups.length === 0) throw invalid();
+  const ids = new Set<string>();
+  return groups.map(group => {
+    const by = (group as { by?: unknown } | null)?.by;
+    const names: unknown[] = typeof by === 'string' ? [by] : Array.isArray(by) ? by : [];
+    if (
+      names.length === 0 ||
+      new Set(names).size !== names.length ||
+      names.some(name => typeof name !== 'string' || !PARAM_PATTERN.test(name))
+    ) {
+      throw invalid();
+    }
+    const params = (names as string[]).map(name => name.slice(1)).sort();
+    const missing = params.filter(param => !pattern.params.includes(param));
+    if (missing.length) {
+      throw new KnowledgeDeclarationError(
+        `Knowledge scope "${key}" declares exclusive by "${missing.map(p => `$${p}`).join(', ')}", which "${key}" does not have.`,
+      );
+    }
+    const id = params.map(param => `$${param}`).join(',');
+    if (ids.has(id)) throw invalid();
+    ids.add(id);
+    return { id, params, label: id };
+  });
+}
+
+/** The params a grant binds on its declaration; `^name` for a param bound through `belongsTo`. */
+function grantBinds(rule: CompiledKnowledgeRule, declaration: CompiledKnowledgeDeclaration): string[] {
+  if (rule.reach.kind === 'self' || rule.reach.kind === 'exact') return declaration.pattern.params;
+  if (rule.reach.kind === 'prefix') return rule.principal!.params;
+  return rule.principal!.params.map(param => `^${param}`);
+}
+
+function denialBinds(denial: CompiledKnowledgeDenial): string[] {
+  return [...denial.bound, ...denial.parentBound.map(param => `^${param}`)];
+}
+
+/**
+ * Startup checks for `none` rules and `exclusive` groups: a denial removes whole grants (never part of
+ * one), no grant is dead on arrival, and no grant on an exclusive declaration reaches several keys.
+ */
+function checkKeepApart(
+  all: Map<string, CompiledKnowledgeDeclaration>,
+  concrete: CompiledKnowledgeScopes['concrete'],
+  scopes: CompiledKnowledgeScopes,
+): void {
+  const grantText = (rule: CompiledKnowledgeRule) => describeRule(rule.principal?.key ?? 'self', rule.role);
+  const noneText = (denial: CompiledKnowledgeDenial) => describeRule(denial.principal.key, 'none');
+  const partial = (target: string, denial: CompiledKnowledgeDenial, rule: CompiledKnowledgeRule) =>
+    new KnowledgeDeclarationError(
+      `Knowledge rule ${noneText(denial)} on "${target}" would hide only part of what ${grantText(rule)} grants. Bind no more of "${target}"'s params in the "none" principal than its grants bind.`,
+    );
+  const dead = (target: string, rule: CompiledKnowledgeRule, denial: CompiledKnowledgeDenial) =>
+    new KnowledgeDeclarationError(
+      `Knowledge rule ${grantText(rule)} on "${target}" can never apply: a "none" rule for the same principal on "${denial.declaredOn}" denies it. Remove one of them.`,
+    );
+
+  for (const declaration of all.values()) {
+    for (const rule of declaration.rules) {
+      const binds = grantBinds(rule, declaration);
+      for (const denial of declaration.denials) {
+        if (rule.principal && rule.principal.key === denial.principal.key) throw dead(declaration.key, rule, denial);
+        if (!denialBinds(denial).every(param => binds.includes(param))) throw partial(declaration.key, denial, rule);
+      }
+      if (rule.reach.kind === 'self') continue;
+      for (const group of declaration.exclusive) {
+        const missing = group.params.filter(param => !binds.includes(param));
+        if (missing.length) {
+          const names = missing.map(param => `$${param}`).join(', ');
+          throw new KnowledgeDeclarationError(
+            `Knowledge rule ${grantText(rule)} on exclusive scope "${declaration.key}" would reach every "${names}" at once. Bind "${names}" in the principal, or remove the rule.`,
+          );
+        }
+      }
+    }
+  }
+
+  for (const [address, entry] of concrete) {
+    const match = scopes.match(address)!;
+    const declaration = match.compiled;
+    const denials = [...(declaration.key === address ? [] : declaration.denials), ...entry.denials];
+    for (const rule of declaration.key === address ? [] : entry.rules) {
+      const binds = grantBinds(rule, declaration);
+      for (const denial of denials) {
+        if (denial.principal.key === rule.principal?.key) throw dead(address, rule, denial);
+        if (!denialBinds(denial).every(param => binds.includes(param))) throw partial(address, denial, rule);
+      }
+    }
+    if (!entry.denials.length || declaration.key === address) continue;
+    // A concrete `none` hides one address: every grant that can reach it must reach exactly one address.
+    for (const target of [declaration, ...declaration.children]) {
+      const wide = target.rules.find(rule => rule.reach.kind === 'prefix' || rule.reach.kind === 'belongsTo');
+      if (wide) throw partial(address, entry.denials[0]!, wide);
+    }
+  }
+}
+
 /**
  * Compiles and checks declarations: disjoint patterns per type, valid keys, every rule principal of a
  * declared type with params the target can bind, and every rule reach indexable (an address prefix
@@ -376,6 +590,18 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
 
   for (const [key, declaration] of Object.entries(declarations)) {
     const pattern = parsePattern(key, 'Knowledge scope key');
+    if (declaration.mint !== undefined) {
+      if (declaration.mint !== 'run-identity' || pattern.type !== 'agent' || pattern.params.length === 0) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge scope "${key}" can mint only an agent pattern with mint: 'run-identity'.`,
+        );
+      }
+      for (const param of pattern.params) {
+        if (!['agentId', 'orgId', 'resourceId', 'role', 'teamId'].includes(param)) {
+          throw new KnowledgeDeclarationError(`Knowledge scope "${key}" cannot mint unknown parameter $${param}.`);
+        }
+      }
+    }
     if (pattern.params.length === 0) {
       concreteEntries.push([key, declaration]);
       continue;
@@ -387,12 +613,21 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         `Knowledge scope patterns "${overlap.key}" and "${key}" overlap; patterns of a type must be pairwise disjoint.`,
       );
     }
-    const compiled: CompiledKnowledgeDeclaration = { key, pattern, declaration, rules: [], children: [] };
+    const compiled: CompiledKnowledgeDeclaration = {
+      key,
+      pattern,
+      declaration,
+      rules: [],
+      denials: [],
+      exclusive: [],
+      children: [],
+      itemTypeAccess: new Map(),
+    };
     byType.set(pattern.type, [...existing, compiled]);
     all.set(key, compiled);
   }
 
-  const concrete = new Map<string, { declaration: KnowledgeScopeDeclaration; rules: CompiledKnowledgeRule[] }>();
+  const concrete: CompiledKnowledgeScopes['concrete'] = new Map();
   for (const [address, declaration] of concreteEntries) {
     const pattern = parsePattern(address, 'Knowledge scope key');
     const owner = byType.get(pattern.type)?.find(candidate => matchKnowledgePattern(candidate.pattern, address));
@@ -404,10 +639,15 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
     const unsupported = (['belongsTo', 'children', 'pages'] as const).filter(field => declaration[field] !== undefined);
     if (unsupported.length) {
       throw new KnowledgeDeclarationError(
-        `Knowledge scope "${address}" is an address of "${owner.key}" and can only add displayLabel, description, access, pinnedContext and pinnedContextPriority; declare ${unsupported.join(', ')} on "${owner.key}".`,
+        `Knowledge scope "${address}" is an address of "${owner.key}" and can only add displayLabel, description, access, itemTypeAccess, pinnedContext and pinnedContextPriority; declare ${unsupported.join(', ')} on "${owner.key}".`,
       );
     }
-    concrete.set(address, { declaration, rules: [] });
+    if (declaration.exclusive !== undefined) {
+      throw new KnowledgeDeclarationError(
+        `Knowledge scope "${address}" is a concrete address; set exclusive on its declaration "${owner.key}" instead.`,
+      );
+    }
+    concrete.set(address, { declaration, rules: [], denials: [], itemTypeAccess: new Map() });
   }
 
   const checkTemplates = (owner: string, templates: KnowledgePageTemplate[] | undefined, under: string) => {
@@ -444,10 +684,18 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
       const childCompiled: CompiledKnowledgeDeclaration = {
         key,
         pattern: compiled.pattern,
-        declaration: { description: child.description, displayLabel: child.displayLabel, access: child.access },
+        declaration: {
+          description: child.description,
+          displayLabel: child.displayLabel,
+          access: child.access,
+          itemTypeAccess: child.itemTypeAccess,
+        },
         rules: [],
+        denials: [],
+        exclusive: [],
         child: { parent: compiled, name: child.name },
         children: [],
+        itemTypeAccess: new Map(),
       };
       compiled.children.push(childCompiled);
       all.set(key, childCompiled);
@@ -465,7 +713,13 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         const parent = compiledScopes.match(address.slice(0, slash));
         const child = parent?.compiled.children.find(candidate => candidate.child!.name === address.slice(slash + 1));
         if (parent && child)
-          return { declaration: child.key, compiled: child, params: parent.params, concreteRules: [] };
+          return {
+            declaration: child.key,
+            compiled: child,
+            params: parent.params,
+            concreteRules: [],
+            concreteDenials: parent.concreteDenials,
+          };
       }
       const colon = address.indexOf(':');
       if (colon === -1) return null;
@@ -478,6 +732,7 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
           compiled: typed,
           params,
           concreteRules: extra?.rules ?? [],
+          concreteDenials: extra?.denials ?? [],
           ...(extra ? { concrete: extra.declaration } : {}),
         };
       }
@@ -495,18 +750,39 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
     return pattern;
   };
 
-  const compileRules = (
+  const ruleText = (rule: KnowledgeAccessRule) => describeRule(rule.principal, rule.role);
+
+  const compileAccess = (
     target: string,
     rules: KnowledgeAccessRule[] | undefined,
     targetParams: string[],
     belongsTo: KnowledgeScopePattern | undefined,
     isConcrete: boolean,
-  ): CompiledKnowledgeRule[] =>
-    (rules ?? []).map(rule => {
+  ): { rules: CompiledKnowledgeRule[]; denials: CompiledKnowledgeDenial[] } => {
+    const compiledRules: CompiledKnowledgeRule[] = [];
+    const denials: CompiledKnowledgeDenial[] = [];
+    for (const rule of rules ?? []) {
+      if (rule.role === 'none') {
+        if (rule.principal === 'self') {
+          throw new KnowledgeDeclarationError(
+            `Knowledge rule ${ruleText(rule)} on "${target}" would hide the scope from itself; name another principal.`,
+          );
+        }
+        const principal = principalPattern(rule.principal, target);
+        const bound = principal.params.filter(param => targetParams.includes(param));
+        const parentBound = principal.params.filter(
+          param => !targetParams.includes(param) && !!belongsTo?.params.includes(param),
+        );
+        denials.push({ principal, bound, parentBound, declaredOn: target });
+        continue;
+      }
       if (!KNOWLEDGE_ROLES.includes(rule.role)) {
         throw new KnowledgeDeclarationError(`Knowledge rule on "${target}" has unknown role "${rule.role}".`);
       }
-      if (rule.principal === 'self') return { principal: null, role: rule.role, reach: { kind: 'self' } };
+      if (rule.principal === 'self') {
+        compiledRules.push({ principal: null, role: rule.role, reach: { kind: 'self' } });
+        continue;
+      }
       const principal = principalPattern(rule.principal, target);
       const bound = principal.params;
       const unbindable = bound.filter(param => !targetParams.includes(param) && !belongsTo?.params.includes(param));
@@ -516,22 +792,45 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
         );
       }
       if (isConcrete || (bound.length === targetParams.length && bound.every(param => targetParams.includes(param)))) {
-        return { principal, role: rule.role, reach: { kind: 'exact' } };
+        compiledRules.push({ principal, role: rule.role, reach: { kind: 'exact' } });
+        continue;
       }
       const leading = targetParams.slice(0, bound.length);
-      if (bound.every(param => leading.includes(param)))
-        return { principal, role: rule.role, reach: { kind: 'prefix' } };
+      if (bound.every(param => leading.includes(param))) {
+        compiledRules.push({ principal, role: rule.role, reach: { kind: 'prefix' } });
+        continue;
+      }
       if (
         belongsTo &&
         belongsTo.params.length === bound.length &&
         bound.every(param => belongsTo.params.includes(param))
       ) {
-        return { principal, role: rule.role, reach: { kind: 'belongsTo' } };
+        compiledRules.push({ principal, role: rule.role, reach: { kind: 'belongsTo' } });
+        continue;
       }
       throw new KnowledgeDeclarationError(
         `Knowledge rule principal "${rule.principal}" on "${target}" would reach scopes that aren't an address prefix; reorder "${target}"'s params so the bound ones come first, or bind them through belongsTo.`,
       );
-    });
+    }
+    return { rules: compiledRules, denials };
+  };
+
+  /** Item type rules grant only; `none` belongs on the scope's own `access`, which hides its items too. */
+  const compileRules = (
+    target: string,
+    rules: KnowledgeAccessRule[] | undefined,
+    targetParams: string[],
+    belongsTo: KnowledgeScopePattern | undefined,
+    isConcrete: boolean,
+  ): CompiledKnowledgeRule[] => {
+    const denied = rules?.find(rule => rule.role === 'none');
+    if (denied) {
+      throw new KnowledgeDeclarationError(
+        `Knowledge rule ${ruleText(denied)} on item type "${target}" can't use role "none"; put it on the scope's access, which hides the scope's items too.`,
+      );
+    }
+    return compileAccess(target, rules, targetParams, belongsTo, isConcrete).rules;
+  };
 
   for (const compiled of all.values()) {
     const parentDeclaration = compiled.child?.parent.declaration ?? compiled.declaration;
@@ -544,19 +843,29 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
       }
       compiled.belongsTo = belongsTo;
     }
-    compiled.rules = compileRules(
+    const access = compileAccess(
       compiled.key,
       compiled.declaration.access,
       compiled.pattern.params,
       compiled.belongsTo,
       compiled.pattern.params.length === 0,
     );
+    compiled.rules = access.rules;
+    // Parents come before their children in `all`, so a child's parent is compiled already.
+    compiled.denials = [...(compiled.child?.parent.denials ?? []), ...access.denials];
+    compiled.exclusive = compiled.child
+      ? compiled.child.parent.exclusive
+      : compileExclusive(compiled.key, compiled.pattern, compiled.declaration.exclusive);
   }
   for (const [address, entry] of concrete) {
     const match = compiledScopes.match(address)!;
     if (match.compiled.key === address) continue;
-    entry.rules = compileRules(address, entry.declaration.access, Object.keys(match.params), undefined, true);
+    const access = compileAccess(address, entry.declaration.access, Object.keys(match.params), undefined, true);
+    entry.rules = access.rules;
+    entry.denials = access.denials;
   }
+
+  checkKeepApart(all, concrete, compiledScopes);
 
   const checkPins = (owner: string, pins: Array<string | KnowledgePinnedList> | undefined, params: string[]) => {
     for (const entry of pins ?? []) {
@@ -585,6 +894,69 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
   };
   for (const compiled of all.values()) {
     if (!compiled.child) checkPins(compiled.key, compiled.declaration.pinnedContext, compiled.pattern.params);
+  }
+
+  const checkItemTypeAccess = (
+    owner: string,
+    itemTypeAccess: unknown,
+    compileTypeRules: (target: string, access: KnowledgeAccessRule[]) => CompiledKnowledgeRule[],
+  ) => {
+    const compiledTypes = new Map<string, CompiledKnowledgeItemType>();
+    if (itemTypeAccess === undefined) return compiledTypes;
+    if (!itemTypeAccess || typeof itemTypeAccess !== 'object' || Array.isArray(itemTypeAccess)) {
+      throw new KnowledgeDeclarationError(
+        `Knowledge itemTypeAccess on "${owner}" must map item types to { access, inheritAccess? }.`,
+      );
+    }
+    const entries = Object.entries(itemTypeAccess as Record<string, unknown>);
+    if (entries.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES) {
+      throw new KnowledgeDeclarationError(
+        `Knowledge itemTypeAccess on "${owner}" list ${entries.length} item types; at most ${MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPES}.`,
+      );
+    }
+    for (const [type, entry] of entries) {
+      if (!KNOWLEDGE_SEQUENCE_ITEM_TYPE.test(type)) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge itemTypeAccess key "${type}" on "${owner}" must be an item type key: lowercase letters, digits, "_" or "-", at most 64.`,
+        );
+      }
+      const { access, inheritAccess } = (entry ?? {}) as Partial<KnowledgeItemTypeAccess>;
+      if (!entry || typeof entry !== 'object' || !Array.isArray(access)) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge itemTypeAccess "${type}" on "${owner}" must be { access: [...], inheritAccess? } with access rules like the scope's.`,
+        );
+      }
+      if (inheritAccess !== undefined && typeof inheritAccess !== 'boolean') {
+        throw new KnowledgeDeclarationError(
+          `Knowledge itemTypeAccess "${type}" on "${owner}" has a non-boolean inheritAccess.`,
+        );
+      }
+      compiledTypes.set(type, {
+        inheritAccess: inheritAccess ?? true,
+        rules: compileTypeRules(`${owner} itemTypeAccess.${type}`, access),
+      });
+    }
+    return compiledTypes;
+  };
+  for (const compiled of all.values()) {
+    compiled.itemTypeAccess = checkItemTypeAccess(compiled.key, compiled.declaration.itemTypeAccess, (target, access) =>
+      compileRules(target, access, compiled.pattern.params, compiled.belongsTo, compiled.pattern.params.length === 0),
+    );
+  }
+  for (const [address, entry] of concrete) {
+    const match = compiledScopes.match(address)!;
+    if (match.compiled.key === address) continue;
+    const added = checkItemTypeAccess(address, entry.declaration.itemTypeAccess, (target, access) =>
+      compileRules(target, access, Object.keys(match.params), undefined, true),
+    );
+    for (const type of added.keys()) {
+      if (match.compiled.itemTypeAccess.has(type)) {
+        throw new KnowledgeDeclarationError(
+          `Knowledge itemTypeAccess "${type}" on "${address}" redefines a type "${match.compiled.key}" already lists; a concrete address may only add types.`,
+        );
+      }
+    }
+    entry.itemTypeAccess = added;
   }
   for (const [address, entry] of concrete) {
     checkPins(address, entry.declaration.pinnedContext, Object.keys(compiledScopes.match(address)!.params));

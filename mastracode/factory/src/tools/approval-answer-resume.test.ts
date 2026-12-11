@@ -15,6 +15,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { LibSQLStore } from '@mastra/libsql';
 import { PostgresStore } from '@mastra/pg';
+import { RedisStreamsPubSub } from '@mastra/redis-streams';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -84,17 +85,26 @@ beforeEach(async () => {
 afterEach(async () => {
   resetTenantCredentialResolverForTests();
   for (const stop of stops.splice(0).reverse()) await stop();
+  openedSchemas.clear();
   await mock.stop();
   vi.unstubAllEnvs();
   rmSync(directory, { recursive: true, force: true });
 });
 
-async function sessionStorage(backend: string) {
+const openedSchemas = new Set<string>();
+
+/** Opens the session database; a second call with the same `schemaName` opens it again, as another process would. */
+async function sessionStorage(backend: string, schemaName = `approval_answer_${randomUUID().replaceAll('-', '')}`) {
   if (backend === 'libsql') {
     return new LibSQLStore({ id: 'approval-answer', url: `file:${path.join(directory, 'mastra.db')}` });
   }
-  const schemaName = `approval_answer_${randomUUID().replaceAll('-', '')}`;
   const storage = new PostgresStore({ id: 'approval-answer', connectionString: postgresUrl!, schemaName });
+  if (openedSchemas.has(schemaName)) {
+    stops.push(() => storage.close());
+    return storage;
+  }
+  openedSchemas.add(schemaName);
+  // Registered first, so it runs after every controller sharing the schema has stopped.
   stops.push(async () => {
     // The resumed run can still be saving its last messages; Postgres aborts one side, so ask again.
     await vi.waitFor(() => storage.pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`), { timeout: 10_000 });
@@ -125,6 +135,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       parkedOn?: keyof typeof PARKED;
       /** The person moved the card from their own session, rather than filing it. */
       movedFromOwnSession?: boolean;
+      /**
+       * Answers go to a second Factory process sharing the database and pubsub, which reopens the
+       * session, as during a deploy when the old and new processes both serve requests.
+       */
+      answeredOnSecondProcess?: boolean;
     }) {
       const parkedOn = options?.parkedOn ?? 'plan';
       const parked = PARKED[parkedOn];
@@ -154,37 +169,57 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       mock.onMessage(/.*/, { content: 'Carrying on.' });
       const shipped: string[] = [];
 
-      const code = await createMastraCode({
-        cwd: directory,
-        homeDir: directory,
-        configDir: '.mastracode-test',
-        settingsPath,
-        storage: await sessionStorage(backend),
-        storageBackend: backend === 'libsql' ? 'libsql' : 'pg',
-        pubsub: new EventEmitterPubSub(),
-        disableMcp: true,
-        disableHooks: true,
-        disableEnvFile: true,
-        disablePlugins: true,
-        disableGithubSignals: true,
-        createInitialThread: false,
-        plansDir,
-        // Tools run unasked by default; this session asks a person first, as a gated Factory tool does.
-        ...(parkedOn === 'release' ? { initialState: { yolo: false } } : {}),
-        extraTools: {
-          ship_release: createTool({
-            id: 'ship_release',
-            description: 'Ship a release. A person approves each one.',
-            inputSchema: z.object({ version: z.string() }),
-            requireApproval: true,
-            execute: async ({ version }) => {
-              shipped.push(version);
-              return { shipped: version };
-            },
-          }),
-        },
-      });
-      stops.push(() => code.controller.shutdown?.());
+      const redisUrl = process.env.FACTORY_TEST_REDIS_URL;
+      const redisKeyPrefix = `approval-answer:${randomUUID()}`;
+      const openPubsub = () => {
+        if (!(backend === 'postgres' && redisUrl)) return new EventEmitterPubSub();
+        const redis = new RedisStreamsPubSub({ url: redisUrl, keyPrefix: redisKeyPrefix });
+        stops.push(() => redis.close());
+        return redis;
+      };
+      const pubsub = openPubsub();
+      if (pubsub instanceof RedisStreamsPubSub) vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+      const schemaName = `approval_answer_${randomUUID().replaceAll('-', '')}`;
+
+      /** One Factory process's Mastra Code. */
+      const boot = async (
+        processPubsub: EventEmitterPubSub | RedisStreamsPubSub,
+        { asksFirst }: { asksFirst: boolean },
+      ) => {
+        const booted = await createMastraCode({
+          cwd: directory,
+          homeDir: directory,
+          configDir: '.mastracode-test',
+          settingsPath,
+          storage: await sessionStorage(backend, schemaName),
+          storageBackend: backend === 'libsql' ? 'libsql' : 'pg',
+          pubsub: processPubsub,
+          disableMcp: true,
+          disableHooks: true,
+          disableEnvFile: true,
+          disablePlugins: true,
+          disableGithubSignals: true,
+          createInitialThread: false,
+          plansDir,
+          // Tools run unasked by default; this session asks a person first, as a gated Factory tool does.
+          ...(parkedOn === 'release' && asksFirst ? { initialState: { yolo: false } } : {}),
+          extraTools: {
+            ship_release: createTool({
+              id: 'ship_release',
+              description: 'Ship a release. A person approves each one.',
+              inputSchema: z.object({ version: z.string() }),
+              requireApproval: true,
+              execute: async ({ version }) => {
+                shipped.push(version);
+                return { shipped: version };
+              },
+            }),
+          },
+        });
+        stops.push(() => booted.controller.shutdown?.());
+        return booted;
+      };
+      const code = await boot(pubsub, { asksFirst: true });
 
       const seeded = await createFactoryStorageForTests();
       const sourceControl = seeded.sourceControl.forIntegration('github');
@@ -355,12 +390,37 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       );
       if (parkedOn === 'plan') await session.mode.switch({ modeId: 'plan' });
       void session.sendMessage({ content: 'Plan the fix.', requestContext: ownerContext() }).catch(() => {});
-      /** The tool the run is stopped on, however it stopped. */
-      const waitingOn = () =>
-        session.suspensions.resolve({ toolCallId: parked.toolCallId })?.toolName ??
-        session.approval.list().find(gate => gate.toolCallId === parked.toolCallId)?.toolName;
-      await vi.waitFor(() => expect(waitingOn()).toBe(parked.toolName), { timeout: 30_000 });
+      /** The tool a session's run is stopped on, however it stopped. */
+      const waitingOnIn = (live: typeof session) =>
+        live.suspensions.resolve({ toolCallId: parked.toolCallId })?.toolName ??
+        live.approval.list().find(gate => gate.toolCallId === parked.toolCallId)?.toolName;
+      const waitingOn = () => waitingOnIn(session);
+      await vi.waitFor(
+        () => {
+          expect(errors).toEqual([]);
+          expect(waitingOn()).toBe(parked.toolName);
+        },
+        { timeout: 30_000 },
+      );
       expect(errors).toEqual([]);
+
+      // Redis carries events between real processes; the in-process bus is shared as one would be.
+      // The second process keeps the host's defaults, so it runs tools unasked.
+      const answering = options?.answeredOnSecondProcess
+        ? await boot(pubsub instanceof RedisStreamsPubSub ? openPubsub() : pubsub, { asksFirst: false })
+        : code;
+      let reopened: typeof session | undefined;
+      if (answering !== code) {
+        reopened = await answering.controller.createSession({
+          id: phase.sessionId,
+          resourceId: phase.sessionId,
+          threadId: phase.sessionId,
+          ownerId: owner,
+          requestContext: ownerContext(),
+        });
+        // A person answers from the card the reopened session shows.
+        await vi.waitFor(() => expect(waitingOnIn(reopened!)).toBe(parked.toolName), { timeout: 30_000 });
+      }
 
       const audit: Array<{ actorId: string }> = [];
       const profileLookups: string[] = [];
@@ -368,7 +428,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         sessions: sourceControl.sessions,
         workItems: seeded.workItems,
         auditRecorder: { record: (event: { actorId: string }) => audit.push(event) } as never,
-        messaging: async () => ({ controller: code.controller }) as never,
+        messaging: async () => ({ controller: answering.controller }) as never,
       });
       const answer = (decision: 'approve' | 'decline') =>
         (
@@ -402,7 +462,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
               users,
               workItems: seeded.workItems,
             }),
-            controller: code.controller as never,
+            controller: answering.controller as never,
             audit: { record: (event: { actorId: string }) => audit.push(event) } as never,
             workItems: seeded.workItems,
           }),
@@ -418,6 +478,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       return {
         answer,
         answerOnWeb,
+        reopened,
         web,
         errors,
         audit,
@@ -590,6 +651,89 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         expect(errors).toEqual([]);
         expect([...new Set(resolved.map(tenant => tenant?.userId))]).toEqual([OWNER]);
         expect(audit.map(event => event.actorId)).toEqual([REQUESTER]);
+      },
+    );
+
+    // During a deploy the old and new processes serve requests together, so an answer can reach
+    // the process that did not park the call. That process, running tools unasked by default,
+    // approved the replayed call itself, failed, and left nothing waiting: the person's answer was
+    // refused with "Nothing is waiting". (COR-1692) Only Redis carries a run between processes,
+    // so the in-process bus has no second process to model.
+    describe.skipIf(backend !== 'postgres' || !process.env.FACTORY_TEST_REDIS_URL).each(['tool', 'web'] as const)(
+      'answered on a second process (%s)',
+      surface => {
+        const answerFrom = async (
+          fixture: Awaited<ReturnType<typeof parkedPhaseSession>>,
+          decision: 'approve' | 'decline',
+          toolCallId: string,
+        ) => {
+          if (surface === 'tool') return void (await fixture.answer(decision));
+          const response = await fixture.answerOnWeb(REQUESTER, decision, toolCallId);
+          expect(await response.json()).toMatchObject({ answered: decision, toolCallId });
+          expect(response.status).toBe(200);
+        };
+
+        it('runs a tool waiting for a person to allow it, once, and carries on as its owner', async () => {
+          const fixture = await parkedPhaseSession({ parkedOn: 'release', answeredOnSecondProcess: true });
+          const requestsBefore = mock.getRequests().length;
+          resolved = [];
+
+          await answerFrom(fixture, 'approve', PARKED.release.toolCallId);
+
+          await vi.waitFor(() => expect(fixture.shipped).toEqual(['1.2.0']), { timeout: 30_000 });
+          await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), {
+            timeout: 30_000,
+          });
+          await new Promise(resolve => setTimeout(resolve, 500));
+          expect(fixture.shipped).toEqual(['1.2.0']);
+          expect(fixture.errors).toEqual([]);
+          expect([...new Set(resolved.map(tenant => tenant?.userId))]).toEqual([OWNER]);
+          expect(fixture.audit.map(event => event.actorId)).toEqual([REQUESTER]);
+        });
+
+        it('declines a tool waiting for a person to allow it, so it never runs', async () => {
+          const fixture = await parkedPhaseSession({ parkedOn: 'release', answeredOnSecondProcess: true });
+          const requestsBefore = mock.getRequests().length;
+
+          await answerFrom(fixture, 'decline', PARKED.release.toolCallId);
+
+          await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), {
+            timeout: 30_000,
+          });
+          expect(fixture.shipped).toEqual([]);
+          expect(fixture.errors).toEqual([]);
+        });
+
+        it('resumes a plan on its answer', async () => {
+          const fixture = await parkedPhaseSession({ answeredOnSecondProcess: true });
+          const requestsBefore = mock.getRequests().length;
+
+          await answerFrom(fixture, 'approve', PARKED.plan.toolCallId);
+
+          await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(requestsBefore), {
+            timeout: 30_000,
+          });
+          expect(fixture.errors).toEqual([]);
+          // The plan carries on once, in Build, and the thread remembers Build for whoever opens it next.
+          const threadId = fixture.phase.sessionId;
+          await vi.waitFor(
+            async () =>
+              expect(
+                (await fixture.reopened!.thread.listMessages({ threadId })).filter(
+                  message => message.role === 'assistant' && JSON.stringify(message.content).includes('Carrying on.'),
+                ),
+              ).toHaveLength(1),
+            { timeout: 30_000 },
+          );
+          // The thread title can be generated in this window; only the turn itself counts.
+          const turns = mock
+            .getRequests()
+            .slice(requestsBefore)
+            .filter(request => !JSON.stringify(request.body).includes('generate a short title'));
+          expect(turns).toHaveLength(1);
+          expect(fixture.reopened!.mode.get()).toBe('build');
+          expect(await fixture.reopened!.thread.getSettingOn({ threadId, key: 'currentModeId' })).toBe('build');
+        });
       },
     );
 

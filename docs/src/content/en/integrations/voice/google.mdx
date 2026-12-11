@@ -13,46 +13,207 @@ packages:
 
 The Google Voice implementation in Mastra provides both text-to-speech (TTS) and speech-to-text (STT) capabilities using Google Cloud services. It supports multiple voices, languages, advanced audio configuration options, and both standard API key authentication and Vertex AI mode for enterprise deployments.
 
-### Usage example
+### Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-google@latest
+```
+
+### Usage
+
+#### Configure the API key
+
+Enable the Cloud Text-to-Speech and Cloud Speech-to-Text APIs in your Google Cloud project and create an API key. `GoogleVoice` reads `GOOGLE_API_KEY` when `speechModel.apiKey` or `listeningModel.apiKey` isn't set. To authenticate with a service account or Vertex AI instead, see [Authentication](#authentication).
+
+```bash title=".env"
+GOOGLE_API_KEY=your-google-cloud-api-key
+```
+
+#### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/voice-agent.ts"
+import { Agent } from '@mastra/core/agent'
 import { GoogleVoice } from '@mastra/voice-google'
 
-// Initialize with default configuration (uses GOOGLE_API_KEY environment variable)
+export const voiceAgent = new Agent({
+  id: 'voice-agent',
+  name: 'Voice Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new GoogleVoice(),
+})
+```
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { voiceAgent } from './agents/voice-agent'
+
+export const mastra = new Mastra({
+  agents: { voiceAgent },
+})
+```
+
+#### Speak agent replies
+
+Get the agent's voice with `getVoice()`, generate a reply, and convert it to audio with `speak()`, which returns a readable audio stream. Google returns LINEAR16 audio by default, which includes a WAV header. This example saves the audio to a file:
+
+```typescript
+import { createWriteStream } from 'node:fs'
+import { pipeline } from 'node:stream/promises'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const { text } = await agent.generate('Introduce yourself in one sentence.')
+const audio = await voice.speak(text)
+
+if (audio) await pipeline(audio, createWriteStream('reply.wav'))
+```
+
+#### Transcribe audio
+
+Call `listen()` with an audio stream to get the transcript. `getVoice()` returns the general voice type, so check that the result is a string before you pass it to the agent: `listen()` expects LINEAR16 audio unless you set `config.encoding`.
+
+```typescript
+import { createReadStream } from 'node:fs'
+import { mastra } from './mastra'
+
+const agent = mastra.getAgent('voiceAgent')
+const voice = await agent.getVoice()
+
+const transcript = await voice.listen(createReadStream('./recording.wav'), {
+  config: { encoding: 'LINEAR16', languageCode: 'en-US' },
+})
+
+if (typeof transcript === 'string') {
+  const response = await agent.generate(transcript)
+  console.log(response.text)
+}
+```
+
+### Verify the setup
+
+Run a short script that converts a sentence to speech through the agent's voice and counts the audio bytes that come back:
+
+```typescript title="src/verify-voice.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('voiceAgent').getVoice()
+  const audio = await voice.speak('Hello from Mastra')
+
+  let bytes = 0
+  if (audio) for await (const chunk of audio) bytes += chunk.length
+  console.log(bytes > 0 ? `Voice works: received ${bytes} bytes of audio` : 'No audio received')
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-voice.ts
+```
+
+The script prints `Voice works: received <n> bytes of audio`. If it throws, check `GOOGLE_API_KEY` and that the Text-to-Speech API is enabled.
+
+### Authentication
+
+The Google Voice provider supports two authentication methods:
+
+#### Standard mode (API key)
+
+Uses a Google Cloud API key for authentication. Suitable for development and basic use cases.
+
+```typescript
+// Using environment variable (GOOGLE_API_KEY)
 const voice = new GoogleVoice()
 
-// Text-to-Speech (plain text)
-const audioStream = await voice.speak('Hello, world!', {
-  languageCode: 'en-US',
-  audioConfig: {
-    audioEncoding: 'LINEAR16',
-  },
+// Using explicit API key
+const voice = new GoogleVoice({
+  speechModel: { apiKey: 'your-api-key' },
+  listeningModel: { apiKey: 'your-api-key' },
+  speaker: 'en-US-Casual-K',
 })
-
-// Text-to-Speech with SSML
-const ssmlStream = await voice.speak('ignored', {
-  input: {
-    ssml: '<speak>Take <say-as interpret-as="unit">5 mg</say-as> daily.</speak>',
-  },
-})
-
-// Text-to-Speech with Gemini-TTS model
-const geminiStream = await voice.speak('Hello from Gemini TTS!', {
-  voice: { name: 'Kore', modelName: 'gemini-2.5-flash-preview-tts' },
-  input: { prompt: 'Warm, calm tone.' },
-})
-
-// Speech-to-Text
-const transcript = await voice.listen(audioStream, {
-  config: {
-    encoding: 'LINEAR16',
-    languageCode: 'en-US',
-  },
-})
-
-// Get available voices for a specific language
-const voices = await voice.getSpeakers({ languageCode: 'en-US' })
 ```
+
+#### Vertex AI mode (service account)
+
+Uses Google Cloud project-based authentication with service accounts. Recommended for production and enterprise deployments.
+
+**Benefits:**
+
+- Better security (no API keys in code)
+- IAM-based access control
+- Project-level billing and quotas
+- Audit logging
+- Enterprise features
+
+**Configuration Options:**
+
+```typescript
+// Using Application Default Credentials (ADC)
+// Set GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT env vars
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1', // Optional, defaults to 'us-central1'
+})
+
+// Using service account key file
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  speechModel: {
+    keyFilename: '/path/to/service-account.json',
+  },
+  listeningModel: {
+    keyFilename: '/path/to/service-account.json',
+  },
+})
+
+// Using in-memory credentials
+const voice = new GoogleVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  speechModel: {
+    credentials: {
+      client_email: 'service-account@project.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----',
+    },
+  },
+})
+```
+
+##### Required permissions
+
+##### IAM roles
+
+For Text-to-Speech:
+
+- `roles/texttospeech.admin` - Text-to-Speech Admin (full access)
+- `roles/texttospeech.editor` - Text-to-Speech Editor (create and manage)
+- `roles/texttospeech.viewer` - Text-to-Speech Viewer (read-only)
+
+For Speech-to-Text:
+
+- `roles/speech.client` - Speech-to-Text Client
+
+##### OAuth scopes
+
+For synchronous Text-to-Speech synthesis:
+
+- `https://www.googleapis.com/auth/cloud-platform` - Full access to Google Cloud Platform services
+
+For long-audio Text-to-Speech operations:
+
+- `locations.longAudioSynthesize` - Create long-audio synthesis operations
+- `operations.get` - Get operation status
+- `operations.list` - List operations
 
 ### Constructor parameters
 
@@ -359,100 +520,6 @@ Gets the configured Google Cloud location/region.
 
 Returns: `string` - The location (default: `'us-central1'`)
 
-### Authentication
-
-The Google Voice provider supports two authentication methods:
-
-#### Standard mode (API key)
-
-Uses a Google Cloud API key for authentication. Suitable for development and basic use cases.
-
-```typescript
-// Using environment variable (GOOGLE_API_KEY)
-const voice = new GoogleVoice()
-
-// Using explicit API key
-const voice = new GoogleVoice({
-  speechModel: { apiKey: 'your-api-key' },
-  listeningModel: { apiKey: 'your-api-key' },
-  speaker: 'en-US-Casual-K',
-})
-```
-
-#### Vertex AI mode (service account)
-
-Uses Google Cloud project-based authentication with service accounts. Recommended for production and enterprise deployments.
-
-**Benefits:**
-
-- Better security (no API keys in code)
-- IAM-based access control
-- Project-level billing and quotas
-- Audit logging
-- Enterprise features
-
-**Configuration Options:**
-
-```typescript
-// Using Application Default Credentials (ADC)
-// Set GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_CLOUD_PROJECT env vars
-const voice = new GoogleVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  location: 'us-central1', // Optional, defaults to 'us-central1'
-})
-
-// Using service account key file
-const voice = new GoogleVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  speechModel: {
-    keyFilename: '/path/to/service-account.json',
-  },
-  listeningModel: {
-    keyFilename: '/path/to/service-account.json',
-  },
-})
-
-// Using in-memory credentials
-const voice = new GoogleVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  speechModel: {
-    credentials: {
-      client_email: 'service-account@project.iam.gserviceaccount.com',
-      private_key: '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----',
-    },
-  },
-})
-```
-
-##### Required permissions
-
-##### IAM roles
-
-For Text-to-Speech:
-
-- `roles/texttospeech.admin` - Text-to-Speech Admin (full access)
-- `roles/texttospeech.editor` - Text-to-Speech Editor (create and manage)
-- `roles/texttospeech.viewer` - Text-to-Speech Viewer (read-only)
-
-For Speech-to-Text:
-
-- `roles/speech.client` - Speech-to-Text Client
-
-##### OAuth scopes
-
-For synchronous Text-to-Speech synthesis:
-
-- `https://www.googleapis.com/auth/cloud-platform` - Full access to Google Cloud Platform services
-
-For long-audio Text-to-Speech operations:
-
-- `locations.longAudioSynthesize` - Create long-audio synthesis operations
-- `operations.get` - Get operation status
-- `operations.list` - List operations
-
 ### Important notes
 
 1. **Authentication**: Either a Google Cloud API key (standard mode) or service account credentials (Vertex AI mode) is required.
@@ -472,93 +539,171 @@ For long-audio Text-to-Speech operations:
 
 The GeminiLiveVoice class provides real-time voice interaction capabilities using Google's Gemini Live API. It supports bidirectional audio streaming, tool calling, session management, and both standard Google API and Vertex AI authentication methods.
 
-### Usage example
+### Installation
+
+```bash npm2yarn
+npm install @mastra/voice-google-gemini-live@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` plays audio and reads the microphone in Node.js. The examples on this page use it.
+
+### Usage
+
+#### Configure the API key
+
+Create a Gemini API key. `GeminiLiveVoice` doesn't read the key from the environment, so pass it as `apiKey`. The constructor throws when neither `apiKey` nor `vertexAI` is set.
+
+```bash title=".env"
+GOOGLE_API_KEY=your-gemini-api-key
+```
+
+#### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { GeminiLiveVoice } from '@mastra/voice-google-gemini-live'
+
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new GeminiLiveVoice({
+    apiKey: process.env.GOOGLE_API_KEY,
+    speaker: 'Puck',
+  }),
+})
+```
+
+`gemini-3.1-flash-live-preview` is the default model and `Puck` the default voice. To use Vertex AI instead of an API key, see [Authentication methods](#authentication-methods).
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
+})
+```
+
+#### Have a conversation
+
+Get the agent's voice with `getVoice()`, which also hands the agent's instructions and tools to the session. Call `connect()` before anything else, listen for events, and stream microphone audio with `send()`:
 
 ```typescript
-import { GeminiLiveVoice } from '@mastra/voice-google-gemini-live'
-import { playAudio, getMicrophoneStream } from '@mastra/node-audio'
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
 
-// Initialize with Gemini API (using API key)
-const voice = new GeminiLiveVoice({
-  apiKey: process.env.GOOGLE_API_KEY, // Required for Gemini API
-  model: 'gemini-2.0-flash-exp',
-  speaker: 'Puck', // Default voice
-  debug: true,
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
+await voice.connect()
+
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
-// Or initialize with Vertex AI (using OAuth)
-const voiceWithVertexAI = new GeminiLiveVoice({
+// Transcripts of what the user and the agent say
+voice.on('writing', ({ text, role }) => {
+  console.log(`${role}: ${text}`)
+})
+
+await voice.speak('Hello, how can I help you today?')
+
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
+await voice.send(microphoneStream)
+
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
+```
+
+### Verify the realtime setup
+
+Run a short script that connects, asks the agent to speak, and counts the audio chunks that arrive in the next 10 seconds:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+The script prints `Realtime voice works: received <n> audio chunks`. If it throws or prints `No audio received`, check `GOOGLE_API_KEY`.
+
+### Authentication methods
+
+#### Gemini API (development)
+
+The simplest method using an API key from [Google AI Studio](https://makersuite.google.com/app/apikey):
+
+```typescript
+const voice = new GeminiLiveVoice({
+  apiKey: 'your-api-key', // Required for Gemini API
+  model: 'gemini-3.1-flash-live-preview',
+})
+```
+
+#### Vertex AI (production)
+
+For production use with OAuth authentication and Google Cloud Platform:
+
+```typescript
+// Using service account key file
+const voice = new GeminiLiveVoice({
   vertexAI: true,
   project: 'your-gcp-project',
   location: 'us-central1',
   serviceAccountKeyFile: '/path/to/service-account.json',
-  model: 'gemini-2.0-flash-exp',
-  speaker: 'Puck',
 })
 
-// Or use the VoiceConfig pattern (recommended for consistency with other providers)
-const voiceWithConfig = new GeminiLiveVoice({
-  speechModel: {
-    name: 'gemini-2.0-flash-exp',
-    apiKey: process.env.GOOGLE_API_KEY,
-  },
-  speaker: 'Puck',
-  realtimeConfig: {
-    model: 'gemini-2.0-flash-exp',
-    apiKey: process.env.GOOGLE_API_KEY,
-    options: {
-      debug: true,
-      sessionConfig: {
-        interrupts: { enabled: true },
-      },
-    },
-  },
+// Using Application Default Credentials
+const voice = new GeminiLiveVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1',
 })
 
-// Establish connection (required before using other methods)
-await voice.connect()
-
-// Set up event listeners
-voice.on('speaker', audioStream => {
-  // Handle audio stream (NodeJS.ReadableStream)
-  playAudio(audioStream)
+// Using service account impersonation
+const voice = new GeminiLiveVoice({
+  vertexAI: true,
+  project: 'your-gcp-project',
+  location: 'us-central1',
+  serviceAccountEmail: 'service-account@project.iam.gserviceaccount.com',
 })
-
-voice.on('writing', ({ text, role }) => {
-  // Handle transcribed text
-  console.log(`${role}: ${text}`)
-})
-
-voice.on('turnComplete', ({ timestamp }) => {
-  // Handle turn completion
-  console.log('Turn completed at:', timestamp)
-})
-
-// Convert text to speech
-await voice.speak('Hello, how can I help you today?', {
-  speaker: 'Charon', // Override default voice
-  responseModalities: ['AUDIO', 'TEXT'],
-})
-
-// Process audio input
-const microphoneStream = getMicrophoneStream()
-await voice.send(microphoneStream)
-
-// Update session configuration
-await voice.updateSessionConfig({
-  speaker: 'Kore',
-  instructions: 'Be more concise in your responses',
-})
-
-// When done, disconnect
-await voice.disconnect()
-// Or use the synchronous wrapper
-voice.close()
 ```
 
 ### Configuration
 
-#### Constructor options
+#### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -573,7 +718,7 @@ voice.close()
     type: 'GeminiVoiceModel',
     description: 'The model ID to use for real-time voice interactions.',
     isOptional: true,
-    defaultValue: "'gemini-2.0-flash-exp'",
+    defaultValue: "'gemini-3.1-flash-live-preview'",
   },
   {
     name: 'speaker',
@@ -1071,13 +1216,24 @@ Input transcription, output transcription, and barge-in detection (`realtime_inp
 
 The following Gemini Live models are available:
 
-- `gemini-2.0-flash-exp` (default)
+- `gemini-3.1-flash-live-preview` (default)
+- `gemini-live-2.5-flash-preview-native-audio-09-2025`
+- `gemini-live-2.5-flash-native-audio`
+- `gemini-2.5-flash-native-audio-preview-12-2025`
+- `gemini-2.5-flash-native-audio-preview-09-2025`
+- `gemini-2.6.flash-preview-tts`
+
+The following model is deprecated but still usable. Use `gemini-live-2.5-flash-preview-native-audio-09-2025` instead:
+
+- `gemini-live-2.5-flash-preview-native-audio`
+
+The following models are still accepted by the type for backward compatibility, but Google has shut them down. New sessions using them fail:
+
+- `gemini-2.0-flash-exp`
 - `gemini-2.0-flash-exp-image-generation`
 - `gemini-2.0-flash-live-001`
-- `gemini-live-2.5-flash-preview-native-audio`
 - `gemini-2.5-flash-exp-native-audio-thinking-dialog`
 - `gemini-live-2.5-flash-preview`
-- `gemini-2.6.flash-preview-tts`
 
 ### Available voices
 
@@ -1087,48 +1243,6 @@ The following voice options are available:
 - `Charon`: Deep, authoritative
 - `Kore`: Neutral, professional
 - `Fenrir`: Warm, approachable
-
-### Authentication methods
-
-#### Gemini API (development)
-
-The simplest method using an API key from [Google AI Studio](https://makersuite.google.com/app/apikey):
-
-```typescript
-const voice = new GeminiLiveVoice({
-  apiKey: 'your-api-key', // Required for Gemini API
-  model: 'gemini-2.0-flash-exp',
-})
-```
-
-#### Vertex AI (production)
-
-For production use with OAuth authentication and Google Cloud Platform:
-
-```typescript
-// Using service account key file
-const voice = new GeminiLiveVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  location: 'us-central1',
-  serviceAccountKeyFile: '/path/to/service-account.json',
-})
-
-// Using Application Default Credentials
-const voice = new GeminiLiveVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  location: 'us-central1',
-})
-
-// Using service account impersonation
-const voice = new GeminiLiveVoice({
-  vertexAI: true,
-  project: 'your-gcp-project',
-  location: 'us-central1',
-  serviceAccountEmail: 'service-account@project.iam.gserviceaccount.com',
-})
-```
 
 ### Advanced features
 

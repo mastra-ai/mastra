@@ -156,9 +156,9 @@ Returns a `WorkflowRunOutput` object that implements the async iterable interfac
   content={[
   {
     name: 'fullStream',
-    type: 'ReadableStream<WorkflowStreamEvent>',
+    type: 'ReadableStream<WorkflowRunOutputChunk>',
     description:
-      'A ReadableStream of workflow events that you can iterate over to track progress in real-time. You can also iterate over the WorkflowRunOutput object directly.',
+      'A readable stream of workflow events and custom data chunks. You can also iterate over the WorkflowRunOutput object directly.',
   },
   {
     name: 'result',
@@ -209,7 +209,9 @@ console.log('Status:', stream.status)
 
 ## Stream events
 
-The stream emits event types during workflow execution. Each event has a `type` field and a `payload` containing relevant data:
+The stream emits workflow events with a `type` field and a `payload`. Steps can also emit custom `data-*` chunks with `writer.custom()`. Check `chunk.type` to identify a custom chunk, then narrow its `data` field from `unknown` before using it.
+
+Workflow events include:
 
 - **`workflow-start`**: Workflow execution begins
 - **`workflow-step-start`**: A step begins execution

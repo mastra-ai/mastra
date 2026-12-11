@@ -58,6 +58,7 @@ export function useOnboardingModelSetup({
   const scope = resolveScope({ local, companyLocked, stored: draft.modelScope });
   const effective: OnboardingDraft = {
     repository: draft.repository,
+    name: draft.name,
     modelScope: scope,
     model: company.choice,
     personal: personal.choice,

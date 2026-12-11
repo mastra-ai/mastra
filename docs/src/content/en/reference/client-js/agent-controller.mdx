@@ -275,13 +275,13 @@ Renames a thread.
 
 ### `deleteThread(threadId)`
 
-Deletes a thread. If it's the active thread, the session unbinds.
+Deletes a thread. If it's the active thread, its run is asked to stop first, with a wait of up to five seconds, and the session unbinds.
 
-### `listMessages(threadId, limit?)`
+### `listMessages(threadId, limit?)`, `listMessages(threadId, options)`
 
-Lists the messages of a thread with `createdAt` hydrated to `Date`.
+Lists the messages of a thread with `createdAt` hydrated to `Date`. With no second argument or a numeric `limit`, it returns an array of messages. Pass an options object with `page`, `perPage`, `orderBy`, `filter`, or `include` to get a paginated result instead.
 
-Returns: `Promise<MastraDBMessage[]>`
+Returns: `Promise<MastraDBMessage[]>` for the `limit` form, or `Promise<AgentControllerListMessagesResult>` (`{ messages, total, page, perPage, hasMore }`) for the options form
 
 ### `getGoal()`, `setGoal(objective, options?)`, `updateGoal(options)`, `clearGoal()`
 
@@ -289,7 +289,13 @@ Read, set, update, and clear the goal for the session's thread. `setGoal` accept
 
 ### `getPermissions()`, `setPermissionForCategory(category, policy)`, `setPermissionForTool(toolName, policy)`
 
-Read and set the per-category and per-tool approval policies.
+Read and set the per-category and per-tool approval policies. `getPermissions()` also returns `grants`: the categories and tools that run without asking on the current thread, including "Always allow" choices.
+
+### `revokeCategoryGrant(category)`
+
+Revokes an "Always allow" category grant on the session's current thread, so tools in that category follow the category's policy again.
+
+Returns: `Promise<{ revoked: boolean }>`. `revoked` is `false` when the thread had no grant for that category.
 
 ### `getResourceIds()`, `setResourceId(newResourceId)`
 

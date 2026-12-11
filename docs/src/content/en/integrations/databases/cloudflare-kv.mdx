@@ -30,30 +30,90 @@ The KV storage implementation provides a globally distributed, serverless key-va
 
 ### Usage
 
-```typescript
+Outside the Workers runtime, `CloudflareKVStorage` uses the Cloudflare REST API and creates the KV namespaces it needs. Create an API token with Workers KV Storage edit permission and add it to `.env` with your account ID:
+
+```bash title=".env"
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_API_TOKEN=your-api-token
+```
+
+The store reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { CloudflareKVStorage } from '@mastra/cloudflare/kv'
 
-// --- Example 1: Using Workers Binding ---
-const storageWorkers = new CloudflareKVStorage({
-  id: 'cloudflare-workers-storage',
-  bindings: {
-    threads: THREADS_KV, // KVNamespace binding for threads table
-    messages: MESSAGES_KV, // KVNamespace binding for messages table
-    // Add other tables as needed
-  },
-  keyPrefix: 'dev_', // Optional: isolate keys per environment
-})
-
-// --- Example 2: Using REST API ---
-const storageRest = new CloudflareKVStorage({
-  id: 'cloudflare-rest-storage',
-  accountId: process.env.CLOUDFLARE_ACCOUNT_ID!, // Cloudflare Account ID
-  apiToken: process.env.CLOUDFLARE_API_TOKEN!, // Cloudflare API Token
-  namespacePrefix: 'dev_', // Optional: isolate namespaces per environment
+export const mastra = new Mastra({
+  storage: new CloudflareKVStorage({
+    id: 'cloudflare-kv-storage',
+    accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+    apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+    namespacePrefix: 'dev_', // Optional: isolate namespaces per environment
+  }),
 })
 ```
 
-### Parameters
+Inside a Worker, pass KV namespace bindings instead. The constructor throws `Missing KV binding for table: <table>` unless you bind `mastra_threads`, `mastra_messages`, `mastra_workflow_snapshot`, and `mastra_scorers`. Memory also uses `mastra_resources` for working memory, so bind that namespace too. Without it, working-memory writes throw `No binding found for namespace mastra_resources` and reads return no resource. The `bindings` type lists every Mastra table name. The example asserts the type of the bindings it passes:
+
+```typescript
+import type { KVNamespace } from '@cloudflare/workers-types'
+import type { TABLE_NAMES } from '@mastra/core/storage'
+import { CloudflareKVStorage } from '@mastra/cloudflare/kv'
+
+const storage = new CloudflareKVStorage({
+  id: 'cloudflare-workers-storage',
+  bindings: {
+    mastra_threads: env.THREADS_KV,
+    mastra_messages: env.MESSAGES_KV,
+    mastra_resources: env.RESOURCES_KV,
+    mastra_workflow_snapshot: env.WORKFLOWS_KV,
+    mastra_scorers: env.SCORERS_KV,
+  } as Record<TABLE_NAMES, KVNamespace>,
+  keyPrefix: 'dev_', // Optional: isolate keys per environment
+})
+```
+
+### Verify the REST API setup
+
+With the REST API configuration registered in `src/mastra/index.ts`, run a short script that saves a thread through the registered store, reads it back, and deletes it. KV is eventually consistent. The script retries the read for up to a minute:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+
+let thread = null
+for (let attempt = 0; attempt < 60 && !thread; attempt++) {
+  if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+  thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+}
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `CLOUDFLARE_ACCOUNT_ID` and that the token can edit Workers KV.
+
+### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -65,8 +125,9 @@ const storageRest = new CloudflareKVStorage({
   },
   {
     name: 'bindings',
-    type: 'Record<string, KVNamespace>',
-    description: 'Cloudflare Workers KV bindings (for Workers runtime)',
+    type: '{ [key in TABLE_NAMES]: KVNamespace }',
+    description:
+      'Cloudflare Workers KV bindings, keyed by Mastra table name. Required for the Workers runtime instead of `accountId` and `apiToken`. See the Workers example above for the bindings to pass.',
     isOptional: true,
   },
   {
@@ -96,15 +157,9 @@ const storageRest = new CloudflareKVStorage({
 ]}
 />
 
-### Additional notes
-
 ### Schema management
 
-The storage implementation handles schema creation and updates automatically. It creates the following tables:
-
-- `threads`: Stores conversation threads
-- `messages`: Stores individual messages
-- `metadata`: Stores additional metadata for threads and messages
+Cloudflare KV is schemaless, so the storage implementation doesn't create tables. Records are stored as keys, as described in [Key structure & namespacing](#key-structure--namespacing).
 
 ### Consistency & propagation
 
@@ -147,13 +202,20 @@ class AgentDurableObject extends DurableObject<Env> {
   async run() {
     const memory = await this.storage.getStore('memory')
     await memory?.saveThread({
-      thread: { id: 'thread-1', resourceId: 'user-1', title: 'Chat', metadata: {} },
+      thread: {
+        id: 'thread-1',
+        resourceId: 'user-1',
+        title: 'Chat',
+        metadata: {},
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
     })
   }
 }
 ```
 
-### Parameters
+### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -166,7 +228,8 @@ class AgentDurableObject extends DurableObject<Env> {
   {
     name: 'tablePrefix',
     type: 'string',
-    description: 'Optional prefix for table names (only letters, numbers, and underscores allowed)',
+    description:
+      'Optional prefix for table names. Must start with a letter or underscore and contain only letters, numbers, and underscores.',
     isOptional: true,
   },
   {
@@ -189,11 +252,13 @@ Durable Objects storage uses SQLite under the hood, enabling efficient queries, 
 
 ## Schema management
 
-Both storage implementations handle schema creation and updates automatically. They create the following tables:
+The Durable Objects storage implementation handles schema creation and updates automatically. It creates tables for each domain it implements, including:
 
-- `threads`: Stores conversation threads
-- `messages`: Stores individual messages
-- `workflow_snapshot`: Stores workflow run state
+- `mastra_threads`, `mastra_messages`, and `mastra_resources`: Memory threads, messages, and resources
+- `mastra_workflow_snapshot`: Workflow run state
+- `mastra_scorers`: Scores
+
+It also creates tables for run fencing and background tasks. When you set `tablePrefix`, it prefixes every table name.
 
 ## Deprecated aliases
 

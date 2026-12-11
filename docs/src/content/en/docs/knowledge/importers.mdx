@@ -27,7 +27,7 @@ Each importer instance is one configured source, called a binding. It has an `id
 1. Collects the items it writes with `ctx.items`, and applies them to Knowledge in numbered batches. Each batch is applied in one storage transaction, together with the cursor you saved with `ctx.state`. Accepted writes and cursor state commit together. A cursor can advance past refused items. Resend those items explicitly.
 1. Ends with a result that counts what was created, updated, left unchanged, moved, removed or refused.
 
-Items name things by `sourceId`, the source's own stable ID. Your importer never names pages or paths. An item with `parent` set is placed under the page of that parent item. An item without one is placed directly under the target.
+Items name things by `sourceId`, the source's own stable ID. Your importer never names pages. An item with `parent` set is placed under the page of that parent item. An item with `path` set is placed at that path under the target. An item with neither is placed directly under the target.
 
 Importers need a Knowledge store that supports transactions: `@mastra/libsql`, `@mastra/pg` or the in-memory store.
 
@@ -116,6 +116,27 @@ export class HelpDeskImporter extends KnowledgeImporter({
 
 Set `parent` to another item's `sourceId` to nest pages. You can send a child before its parent. Until the parent is imported, the child waits directly under the target. After the parent is written, Knowledge moves waiting children under it in bounded batches, in the same run or a later one.
 
+### Place items by path
+
+When the source already has a tree of names, such as a site's URLs, set `path` instead of `parent`. It's a list of key segments under the target, ending with the item's own key:
+
+```typescript title="src/mastra/importers/site.ts"
+await ctx.items.upsert({ sourceId: url, title, body, path: ['agents', 'tools'] })
+```
+
+Knowledge creates any folder on the path that doesn't exist yet as an empty page. When an item's path names a folder, the item takes that folder over and keeps its page, position and children. Any body a person wrote in the folder is kept as a note, and comes back if the source later removes the item. When an item's path changes, its page and its children move to the new path. Folders stay when their items are removed, until a person deletes them.
+
+A path item is refused as `invalid` when:
+
+- It also sets `fallbackParent`, or sets `parent` to anything other than `null`.
+- Its path is empty, or a segment is empty or only whitespace.
+- The target's path and the item's path together are more than ten keys deep, or a segment is too long for a page key.
+- Its `sourceId` starts with `~path:`. Knowledge keeps that prefix for the folders it creates.
+
+A path item is refused as `occupied` when another item of the same importer already sits at the path, or when its path changes to one that another page holds. The exception is a folder Knowledge created for this importer: its children move under the item's page. When the item already has a page and its path changes onto such a folder, the folder is deleted to free the key. That move is refused as `occupied` if a person left notes on the folder, or if its body would replace a body the item's page keeps. On an item's first save, the folder's page becomes the item's page. Its notes stay, and no body is lost. A page a person moved out of the target stays where they put it.
+
+Placing by path needs a store that can change a page's key: PostgreSQL, LibSQL and the in-memory store. MySQL and MongoDB refuse every path item as `invalid`, and the run logs a warning once.
+
 To put a folder in the tree before you have its content, declare it. A declared item that creates its page gets a title and an empty body. Declaring an item whose page already exists keeps that page's body. An upsert of the item supplies or replaces the body:
 
 ```typescript title="src/mastra/importers/help-desk.ts"
@@ -183,6 +204,14 @@ The first run prints `succeeded` with every article counted as `created`. Run it
 
 Knowledge doesn't schedule runs. Call `run()` from your own scheduler, such as a cron job or a scheduled workflow. Only one run of a binding goes at a time. A second call while one is going returns `skipped`.
 
+By default a flush holds up to `bufferSize` items, whatever their size. When your host limits request size, set `maxFlushBytes` so a batch of large items is sent in parts instead of failing at the same items on every run:
+
+```typescript
+await knowledge.importers!.run('acme-help-desk', { maxFlushBytes: 8 * 1024 * 1024 })
+```
+
+The limit counts the request encoded as JSON. A host can also send its own limit when a run starts, and the runner keeps under the lower of the two. An item or saved cursor too big for a request on its own ends the run with the error code `flush_too_large`, before anything more is sent.
+
 ### Read the run result
 
 A finished run has an `outcome` of `succeeded`, `failed` or `canceled`, and `counts` of what changed. `succeeded` means the run processed everything your importer sent. It doesn't mean the source and Knowledge are in sync: items can still be refused. Check `counts.refused`, and `refused` for each refused item's `sourceId` and reason. When a run fails, `error.code` says why and `error.retryable` says whether running it again may help. When a run returns `status: 'unfinished'`, it ended but the runner couldn't confirm that Knowledge recorded its result, for example because a reply was lost. Errors from Knowledge that retrying can't fix are thrown from `run()`.
@@ -195,7 +224,9 @@ Use `ctx.reportBacklog()` in your importer when it stops early on purpose, for e
 
 When a page already sits at the binding's target, it becomes the importer's folder: its body and the pages under it are kept, and items are added under it. Folders are shared: if that page is another binding's folder or item, it stays that too, and both bindings keep writing and removing their own items under it. When the source removes an item whose page is another binding's folder, the page is kept as a stub, so that binding's folder keeps its ID. When an item's place is already taken by a page, your importer takes that page over, whoever wrote it. The page keeps its ID and anything nested under it, and the item's title and description replace its own. Its body replaces the page's body when the item sends one. A declare sends none. The page keeps its body until an upsert sends one. Unless the page was another importer's item, the body it had before the import is kept in a note on the page. From then on the importer updates it like a page it created. When the source removes the item, the page is never deleted: it gets that saved body back, or becomes a stub when no body was saved. Each takeover saves the body the page has at that moment and replaces the note an earlier takeover left, so edits made after a removal are what the next removal gives back. A page whose body is empty at that moment keeps no note, and its next removal leaves a stub. That includes the item coming back from the source after a removal. If someone deletes the note, the page becomes a stub instead, until a later takeover saves a new one.
 
-Importers write where they're configured. When an item of your importer takes over a page another binding imported as an item, that binding stops tracking it, and its next run writes its item again. When two bindings write the same page, the one that ran last owns it. When a binding moves its pages, pages other bindings imported under them move too, and those bindings' links to them are fixed on their next run, even one that sends nothing. Each run takes the page back and rewrites it, so give bindings separate targets unless you want that. When someone moves an imported page elsewhere in the same scope, it stays where they put it and keeps getting the item's updates. If the source then removes the item, the page is deleted where they put it. When someone moves it into another scope, it stays there as an ordinary page and the next run writes the item again at the target. People can add their own pages under imported pages. Those move along with their parent.
+Importers write where they're configured. When an item of your importer takes over a page another binding imported as an item, that binding stops tracking it, and its next run writes its item again. When two bindings write the same page, the one that ran last owns it. When a binding moves its pages, pages other bindings imported under them move too, and those bindings' links to them are fixed on their next run, even one that sends nothing. Each run takes the page back and rewrites it, so give bindings separate targets unless you want that. When someone moves an imported page elsewhere in the same scope, it stays where they put it and keeps getting the item's updates. If the source then removes the item, the page is deleted where they put it. When someone moves it into another scope, it stays there as an ordinary page, and the item is written again at the target the next time your importer sends it. People can add their own pages under imported pages. Those move along with their parent.
+
+When someone merges an imported page into another page, the importer leaves it alone. It keeps tracking the item, but later upserts of that item are skipped and counted in `counts.merged`, removing the item does nothing, and the page it was merged into is never touched. A new child of that item goes under its `fallbackParent` page when one exists, otherwise in the importer's folder, and it stays there. Existing children move under the page it was merged into. When that page is in the same scope, they keep getting their items' updates. When it's in another scope, they stay there as ordinary pages. Their items return to the importer's folder only when the source sends them again, which an incremental importer may not do.
 
 An item is refused when it can't be written, for example when someone changes the page at the same moment. A binding whose folder was deleted still removes the items it tracks. Its next write makes the folder again. Refused items are counted in `counts.refused`, and the run result lists them in `refused`, each with its `sourceId` and a `reason`. The list holds the first 100. Send the item again. An importer that reads from a cursor may already have saved a cursor past the refused item, so a normal next run doesn't always send it. Reset that cursor, or have your importer send the item again some other way.
 

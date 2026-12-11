@@ -1,6 +1,6 @@
 {
   "name": "@mastra/mcp-apps-components",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "description": "Prebuilt MCP Apps, ready to register as MCP server app resources",
   "license": "Apache-2.0",
   "type": "module",
@@ -72,7 +72,6 @@
   },
   "scripts": {
     "build": "tsx scripts/build-apps.ts && tsdown --silent --config tsdown.config.ts",
-    "pretest": "pnpm turbo build --filter @mastra/mcp-apps-components",
     "test": "vitest run --project 'unit:packages/mcp-apps-components'",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --type-aware .",
@@ -95,7 +94,7 @@
     "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/ext-apps": "^2.0.3",
     "@modelcontextprotocol/server": "2.4.0",
-    "@tailwindcss/vite": "4.3.3",
+    "@tailwindcss/vite": "4.3.5",
     "@tanstack/react-query": "^5.104.5",
     "@testing-library/react": "^16.3.3",
     "@types/node": "22.19.15",
@@ -106,11 +105,11 @@
     "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "tailwindcss": "4.3.3",
+    "tailwindcss": "4.3.5",
     "tsdown": "0.23.1",
     "tsx": "catalog:",
     "typescript": "catalog:",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vite-plugin-singlefile": "^2.3.4",
     "vitest": "catalog:",
     "zod": "catalog:"

@@ -12,7 +12,7 @@ import { loose, Route } from './route.js';
 
 export interface IntakeIntegration {
   id: string;
-  intake: Pick<Intake, 'listSources' | 'listItems' | 'bindingLabelFilters'>;
+  intake: Pick<Intake, 'listSources' | 'listItems' | 'bindingLabelFilters' | 'bindingRequiresAdmin'>;
 }
 
 interface AggregatedIntakeItem extends Omit<IntakeItem, 'source'> {
@@ -359,6 +359,20 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
               400,
             );
           }
+          if (
+            binding.factoryProjectId &&
+            integration?.intake.bindingRequiresAdmin &&
+            this.deps.auth.enabled() &&
+            !(await this.deps.auth.isOrganizationAdmin(loose(c), tenant.orgId))
+          ) {
+            return c.json(
+              {
+                error: 'organization_admin_required',
+                message: `Organization administrator access is required to bind a project to ${binding.integrationId}.`,
+              },
+              403,
+            );
+          }
           if (binding.factoryProjectId && projects) {
             const project = await projects.get({ orgId: tenant.orgId, id: binding.factoryProjectId });
             if (!project) return c.json({ error: 'factory_project_not_found' }, 404);
@@ -387,6 +401,8 @@ export class IntakeRoutes extends Route<IntakeRoutesDeps> {
               integrationId: binding.integrationId,
               sourceId: binding.sourceId,
               factoryProjectId: binding.factoryProjectId,
+              // Past the admin check above, so this save is an admin's (or auth is off).
+              adminApproved: integration?.intake.bindingRequiresAdmin === true,
             };
             try {
               if (shared) {

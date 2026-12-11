@@ -40,12 +40,23 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const devAgent = new Agent({
   id: 'dev-agent',
   name: 'dev-agent',
-  model: 'anthropic/claude-sonnet-4-6',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   instructions: 'You are a helpful development assistant.',
   workspace,
+})
+```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
 })
 ```
 
@@ -64,6 +75,45 @@ if (!result?.success) {
   console.error(result?.stderr)
 }
 ```
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Add the credentials to `.env`:
+
+```bash title=".env"
+AGENTCORE_RUNTIME_ARN=arn:aws:bedrock-agentcore:us-west-2:123456789012:runtime/your-runtime
+```
+
+The script uses the AWS SDK default credential provider chain, so run it with AWS credentials that can invoke the runtime.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.stop()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.stop()` stops it afterward.
 
 ## Constructor parameters
 
@@ -177,7 +227,7 @@ if (!result?.success) {
     name: 'status',
     type: 'ProviderStatus',
     description:
-      "Current lifecycle status: `'pending'`, `'starting'`, `'running'`, `'stopping'`, `'stopped'`, `'destroying'`, `'destroyed'`, or `'error'`.",
+      "Current lifecycle status: `'pending'`, `'initializing'`, `'ready'`, `'starting'`, `'running'`, `'stopping'`, `'stopped'`, `'destroying'`, `'destroyed'`, or `'error'`.",
   },
   {
     name: 'runtimeSessionId',

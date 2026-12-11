@@ -1,9 +1,10 @@
+import { needsApproval } from '@internal/factory-contract';
 import { createTool } from '@mastra/core/tools';
-import { z } from 'zod';
 
+import { z } from 'zod';
 import {
   awaitsAcceptance,
-  boardFlow,
+  triagePhase,
   boardForWorkItem,
   pullRequestSourceNumber,
   pullRequestSources,
@@ -16,7 +17,6 @@ import { factorySessionUrl, factoryWorkItemUrl } from '../links.js';
 import { parkedRunLabel } from '../routes/attention-parked.js';
 import { decisionRetryable, overtakenDecisionIds } from '../rules/decision-applicability.js';
 import { factoryDispatchFailureMetadata } from '../rules/dispatch-errors.js';
-import { needsApproval } from '../rules/types.js';
 import type { LiveSessions } from '../session/live-sessions.js';
 import type { AuditStorage } from '../storage/domains/audit/base.js';
 import type {
@@ -219,9 +219,9 @@ function isHeld(boards: BoardRegistry, item: Card): boolean {
   const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
   if (!board || !stage || board.phaseKind(stage) !== 'resting') return false;
   if (needsApproval(item, phase => awaitsAcceptance(board, phase))) return true;
-  const triage = boardFlow(board).triage;
-  const triageRole = triage ? board.roleForPhase(triage) : undefined;
-  if (!triageRole || item.sessions[triageRole] === undefined) return false;
+  const triage = triagePhase(board);
+  const triageContext = triage ? board.contextForPhase(triage) : undefined;
+  if (!triageContext || item.sessions[triageContext] === undefined) return false;
   return !item.stageHistory.some(entry => entry.stage !== triage && board.isWorking(entry.stage));
 }
 

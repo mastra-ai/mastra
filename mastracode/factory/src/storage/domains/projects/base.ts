@@ -1,11 +1,11 @@
+import { defaultModelPack, legacyModelPackSet, withDefaultModel } from '@internal/factory-contract';
+import type { ModelPack, ModelPackSet } from '@internal/factory-contract';
 import { isThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import type { ThinkingLevelSetting } from '@mastra/code-sdk/thinking';
 import { FactoryStorageDomain } from '@mastra/core/storage';
 import type { CollectionSchema, FactoryStorageOps } from '@mastra/core/storage';
 
 import { DEFAULT_THINKING_LEVEL } from '../../../default-thinking-level.js';
-import { defaultModelPack, legacyModelPackSet, withDefaultModel } from '../../../model-packs.js';
-import type { ModelPack, ModelPackSet } from '../../../model-packs.js';
 import { stampNewProjectIntake } from '../boards/base.js';
 import { FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA } from '../boards/schemas.js';
 
@@ -22,6 +22,17 @@ export type EffectiveModelScope = Exclude<FactoryModelScope, 'hybrid'>;
 export function effectiveModelScope(scope: FactoryModelScope, context: 'run' | 'session'): EffectiveModelScope {
   if (scope === 'hybrid') return context === 'run' ? 'factory' : 'user';
   return scope;
+}
+
+/**
+ * The pack set a board phase names its model pack in: the Factory's own, where its work-item runs
+ * route on it. Null where those runs route on each person's own packs: a phase names no pack there.
+ */
+export function phaseModelPackSet(
+  project: Pick<FactoryProject, 'modelScope' | 'modelPacks' | 'defaultModelPackId'>,
+): ModelPackSet | null {
+  if (effectiveModelScope(project.modelScope, 'run') !== 'factory') return null;
+  return { modelPacks: project.modelPacks, defaultModelPackId: project.defaultModelPackId };
 }
 
 /**
@@ -72,6 +83,12 @@ export interface FactoryProject {
   activeTemplateId: string | null;
   /** Repository slug → commit the active template was built at. */
   activeTemplateHeads: Record<string, string> | null;
+  /**
+   * Fingerprint of the settings, repositories, setup commands and Build
+   * variables the active template was built with; `null` for a template pinned
+   * before it was recorded.
+   */
+  activeTemplateInputs: string | null;
   /** Provider build id of the most recent build attempt; its status is read live from the provider. */
   lastBuildId: string | null;
   /** Repository slug → commit the most recent build attempt pinned, so its status can be read back. */
@@ -94,6 +111,8 @@ export interface FactoryProject {
   buildOnPushEnabled: boolean;
   /** Minutes after a push-triggered attempt during which further pushes do not build. */
   buildPushDebounceMinutes: number;
+  /** The project's saved selection of Connect connections for Factory sessions; hosts decide how runs use it. */
+  connectConnectionIds: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -130,6 +149,7 @@ export interface UpdateFactoryProjectInput {
   lastBuildAttemptedAt?: Date | null;
   buildOnPushEnabled?: boolean;
   buildPushDebounceMinutes?: number;
+  connectConnectionIds?: string[];
 }
 
 export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
@@ -153,6 +173,7 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     workspace_setup_command: { type: 'text', nullable: true },
     active_template_id: { type: 'text', nullable: true },
     active_template_heads: { type: 'json', nullable: true },
+    active_template_inputs: { type: 'text', nullable: true },
     last_build_id: { type: 'text', nullable: true },
     last_build_heads: { type: 'json', nullable: true },
     last_build_inputs: { type: 'text', nullable: true },
@@ -169,6 +190,7 @@ export const FACTORY_PROJECTS_SCHEMA: CollectionSchema = {
     self_review_enabled: { type: 'boolean', default: false },
     /** Set once the source-control domain has backfilled repository positions and environment membership. */
     environment_backfilled_at: { type: 'timestamp', nullable: true },
+    connect_connection_ids: { type: 'json', nullable: true },
     created_at: { type: 'timestamp' },
     updated_at: { type: 'timestamp' },
   },
@@ -192,6 +214,7 @@ interface FactoryProjectDbRow extends Record<string, unknown> {
   workspace_setup_command: string | null;
   active_template_id: string | null;
   active_template_heads: Record<string, string> | null;
+  active_template_inputs?: string | null;
   last_build_id: string | null;
   last_build_heads: Record<string, string> | null;
   last_build_inputs: string | null;
@@ -205,6 +228,7 @@ interface FactoryProjectDbRow extends Record<string, unknown> {
   build_push_debounce_minutes: number | null;
   self_review_enabled: boolean | null;
   environment_backfilled_at: Date | null;
+  connect_connection_ids: string[] | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -251,6 +275,7 @@ function toFactoryProject(row: FactoryProjectDbRow): FactoryProject {
     workspaceSetupCommand: row.workspace_setup_command ?? null,
     activeTemplateId: row.active_template_id ?? null,
     activeTemplateHeads: row.active_template_heads ?? null,
+    activeTemplateInputs: row.active_template_inputs ?? null,
     lastBuildId: row.last_build_id ?? null,
     lastBuildHeads: row.last_build_heads ?? null,
     lastBuildInputs: row.last_build_inputs ?? null,
@@ -260,6 +285,7 @@ function toFactoryProject(row: FactoryProjectDbRow): FactoryProject {
     buildStartUncertainSince: row.build_start_uncertain_since ?? null,
     buildOnPushEnabled: row.build_on_push_enabled ?? false,
     buildPushDebounceMinutes: row.build_push_debounce_minutes ?? DEFAULT_BUILD_PUSH_DEBOUNCE_MINUTES,
+    connectConnectionIds: row.connect_connection_ids ?? [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -358,6 +384,16 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
     return { autoRunEnabled: Boolean(row.auto_run_enabled), selfReviewEnabled: Boolean(row.self_review_enabled) };
   }
 
+  /** The oldest project with this exact name, for hosts that key a project by name. */
+  async findByName({ orgId, name }: { orgId: string; name: string }): Promise<FactoryProject | null> {
+    const [row] = await this.#db.findMany<FactoryProjectDbRow>(
+      'factory_projects',
+      { org_id: orgId, name },
+      { orderBy: [['created_at', 'asc']], limit: 1 },
+    );
+    return row ? toFactoryProject(row) : null;
+  }
+
   async getById({ id }: { id: string }): Promise<FactoryProject | null> {
     const row = await this.#db.findOne<FactoryProjectDbRow>('factory_projects', { id });
     return row ? toFactoryProject(row) : null;
@@ -404,6 +440,9 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
           ...(changes.buildOnPushEnabled !== undefined ? { build_on_push_enabled: changes.buildOnPushEnabled } : {}),
           ...(changes.buildPushDebounceMinutes !== undefined
             ? { build_push_debounce_minutes: changes.buildPushDebounceMinutes }
+            : {}),
+          ...(changes.connectConnectionIds !== undefined
+            ? { connect_connection_ids: changes.connectConnectionIds }
             : {}),
           updated_at: new Date(),
         };
@@ -590,7 +629,13 @@ export class FactoryProjectsStorage extends FactoryStorageDomain {
       ops.updateAtomic<FactoryProjectDbRow>('factory_projects', { id }, current => {
         if (current.last_build_id !== buildId) return null;
         pinned = true;
-        return { active_template_id: templateId, active_template_heads: heads, updated_at: now };
+        // The build being pinned is the last one started, so its inputs are the recorded last ones.
+        return {
+          active_template_id: templateId,
+          active_template_heads: heads,
+          active_template_inputs: current.last_build_inputs ?? null,
+          updated_at: now,
+        };
       }),
     );
     return pinned;

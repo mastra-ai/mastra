@@ -1,26 +1,29 @@
-import { describe, expect, it, vi } from 'vitest';
-import { defineBoard } from '../boards/define-board.js';
-import { phaseRunDecision } from '../boards/phase-runner.js';
-import { createBoardRegistry } from '../boards/registry.js';
-import { boardFlow, intakeTarget, rulePhaseField, withBoardClosure, withBoardFlow } from '../boards/semantics.js';
-import { selfReviewWorkBoard, createTriageWorkRegistry, triageWorkBoard } from '../boards/test-utils.js';
-import { BUILD_OBJECTIVE, workBoard } from '../boards/work.js';
-import { defaultGithubRules } from '../integrations/github/default-rules.js';
-import { defaultGitLabRules } from '../integrations/gitlab/default-rules.js';
-import { defaultIncidentioRules } from '../integrations/incidentio/default-rules.js';
-import { defaultJiraRules } from '../integrations/jira/default-rules.js';
-import { defaultLinearRules } from '../integrations/linear/default-rules.js';
-import { createProviderWorkItemForTests } from '../storage/test-utils.js';
-import { splitCardMetadata, workItemProviderAdapter } from '../work-items/providers/index.js';
-import { externalSourceForWorkItem } from './types.js';
+import { externalSourceForWorkItem } from '@internal/factory-contract';
 import type {
-  FactoryRuleItemContext,
   FactoryGithubRuleContext,
   FactoryGitLabRuleContext,
   FactoryIncidentioRuleContext,
   FactoryJiraRuleContext,
   FactoryLinearRuleContext,
-} from './types.js';
+  FactoryRuleItemContext,
+} from '@internal/factory-contract';
+import { describe, expect, it, vi } from 'vitest';
+import { defineBoard } from '../boards/define-board.js';
+import { phaseRunDecision } from '../boards/phase-runner.js';
+import { createBoardRegistry } from '../boards/registry.js';
+import { intakeTarget, rulePhaseField, withPullRequestLoop } from '../boards/semantics.js';
+import { selfReviewWorkBoard, createTriageWorkRegistry, triageWorkBoard } from '../boards/test-utils.js';
+import { BUILD_OBJECTIVE, workBoard } from '../boards/work.js';
+import { defaultDependabotRules } from '../integrations/dependabot/default-rules.js';
+import { defaultGithubRules } from '../integrations/github/default-rules.js';
+import { defaultGitLabRules } from '../integrations/gitlab/default-rules.js';
+import { defaultIncidentioRules } from '../integrations/incidentio/default-rules.js';
+import { defaultJiraRules } from '../integrations/jira/default-rules.js';
+import { defaultLinearRules } from '../integrations/linear/default-rules.js';
+import { defaultVantaRules } from '../integrations/vanta/default-rules.js';
+import type { Card } from '../storage/domains/work-items/base.js';
+import { createProviderWorkItemForTests } from '../storage/test-utils.js';
+import { splitCardMetadata, workItemProviderAdapter } from '../work-items/providers/index.js';
 
 function ruleItem(
   input: Omit<FactoryRuleItemContext, 'workItem' | 'acceptedAt'> &
@@ -49,7 +52,14 @@ const base = {
   causalChain: [],
   configVersion: 'deployment-1',
   intake: intakeTarget(workBoards)!,
-  flow: boardFlow(workBoard),
+  // An authoring card whose Work session opened its pull request.
+  ...withPullRequestLoop(workBoards, {
+    board: 'work',
+    metadata: { changeRequestAuthorContext: 'work' },
+    sessions: {},
+    stages: ['intake'],
+    stageHistory: [],
+  }),
 };
 const item = ruleItem({
   id: 'item-1',
@@ -66,7 +76,6 @@ const releaseBoard = defineBoard({
   id: 'release',
   title: 'Release',
   initialPhase: 'queued',
-  sourceClosed: { completed: 'shipped', canceled: 'dropped' },
   phases: {
     queued: { title: 'Queued', kind: 'resting', outcomes: { ship: 'shipped', drop: 'dropped' } },
     shipped: { title: 'Shipped', kind: 'terminal' },
@@ -82,32 +91,25 @@ const plainBoard = defineBoard({
     finished: { title: 'Finished', kind: 'terminal' },
   },
 });
-const closureBoards = createBoardRegistry({ boards: [releaseBoard, plainBoard] });
-
-/** Bound card fields a rule runner passes, including the board-declared closure targets. */
-function onBoard(board: string, stages: string[], source: string = item.source) {
-  const card = ruleItem({ ...item, source, stages }) as typeof item;
-  return {
-    item: card,
-    board,
-    itemRevision: 4,
-    ...withBoardClosure(closureBoards, { board, externalSource: null, stages }),
-  };
-}
-
 const allBoards = createBoardRegistry({ boards: [releaseBoard, plainBoard] });
 
-/** Binds `context` to `card` on `board` the way a rule runner does: closure, phase and flow included. */
+/** Binds `context` to `card` on `board` the way a rule runner does: phase and pull request loop included. */
 function bind<T extends FactoryGithubRuleContext>(context: T, card: FactoryRuleItemContext, board = 'work'): T {
-  const row = { board, externalSource: null, stages: card.stages };
+  const row = {
+    board,
+    externalSource: null,
+    stages: card.stages,
+    metadata: card.metadata ?? {},
+    sessions: {},
+    stageHistory: [],
+  };
   return {
     ...context,
     item: card,
     board,
     itemRevision: 5,
-    ...withBoardClosure(allBoards, row),
     ...rulePhaseField(allBoards, row),
-    ...withBoardFlow(allBoards, row),
+    ...withPullRequestLoop(allBoards, row),
   };
 }
 
@@ -227,217 +229,14 @@ describe('built-in board and integration handlers', () => {
     ).toBeUndefined();
   });
 
-  it('transitions linked GitHub issue cards deterministically on closure', async () => {
-    const rule = defaultGithubRules.issueClosed;
-    const github = githubContext('issueClosed');
-    const done = await rule?.({ ...github, ...onBoard('work', ['planning']) });
-    const canceled = await rule?.({
-      ...github,
-      ingress: { type: 'github', id: 'delivery-not-planned' },
-      ...onBoard('work', ['planning']),
-      issue: {
-        number: 42,
-        title: 'Issue 42',
-        url: 'https://github.test/acme/repo/issues/42',
-        createdAt: '2026-07-01T00:00:00Z',
-        stateReason: 'not_planned',
-      },
-    });
-
-    expect(done).toMatchObject({
-      type: 'transition',
-      board: 'work',
-      stage: 'done',
-      idempotencyKey: 'delivery-1:issue-closed',
-      message: { text: 'GitHub issue #42 was closed; this Work card was moved to Done.' },
-    });
-    expect(canceled).toMatchObject({
-      type: 'transition',
-      stage: 'canceled',
-      idempotencyKey: 'delivery-not-planned:issue-closed',
-      message: { text: 'GitHub issue #42 was closed (not_planned); this Work card was moved to Canceled.' },
-    });
-  });
-
-  it('only closes non-terminal linked work-board issue cards', async () => {
-    const githubRule = defaultGithubRules.issueClosed;
-    const linearRule = defaultLinearRules.issueClosed;
-    const github = githubContext('issueClosed');
-    const linear = linearContext();
-
-    expect(
-      githubRule?.({ ...github, item: ruleItem({ ...item, source: 'github-pr' }), board: 'work', itemRevision: 1 }),
-    ).toBeUndefined();
-    expect(githubRule?.({ ...github, ...onBoard('work', ['done']) })).toBeUndefined();
-    expect(
-      linearRule?.({
-        ...linear,
-        event: 'issueClosed',
-        ...onBoard('work', ['planning'], 'linear-issue'),
-        issue: { ...linear.issue, stateType: 'completed' },
-      }),
-    ).toMatchObject({
-      type: 'transition',
-      stage: 'done',
-      idempotencyKey: 'linear:issue-1:2026-07-02T00:00:00Z:issue-closed',
-    });
-    expect(
-      linearRule?.({
-        ...linear,
-        event: 'issueClosed',
-        ...onBoard('work', ['canceled'], 'linear-issue'),
-        issue: { ...linear.issue, stateType: 'canceled' },
-      }),
-    ).toBeUndefined();
-  });
-
-  describe('source-closed rules follow the board the card is on', () => {
-    const trackerIssue = (stateType: string) => ({
-      id: 'issue-1',
-      identifier: 'ENG-42',
-      title: 'Issue',
-      url: 'https://tracker.test/ENG-42',
-      state: stateType,
-      stateType,
-      priorityLabel: 'High',
-      assignee: null,
-      author: null,
-      labels: [],
-      createdAt: '2026-07-01T00:00:00Z',
-      updatedAt: '2026-07-02T00:00:00Z',
-    });
-    const gitlab = (): FactoryGitLabRuleContext => {
-      return {
-        ...base,
-        actor: { type: 'gitlab', username: 'author', trusted: true, factoryAuthored: false },
-        event: 'issueClosed',
-        deliveryId: 'delivery-1',
-        factory: { createdAt: '2026-06-01T00:00:00Z' },
-        repository: { id: 10, fullName: 'acme/repo', host: 'gitlab.test' },
-        issue: {
-          number: 42,
-          sourceKey: 'gitlab:10:issue:42',
-          title: 'Issue 42',
-          url: 'https://gitlab.test/acme/repo/-/issues/42',
-          state: 'closed',
-          authorTrusted: true,
-        },
-      } as FactoryGitLabRuleContext;
-    };
-    const cases = [
-      {
-        name: 'GitHub',
-        source: 'github-issue',
-        label: 'GitHub issue #42 was closed',
-        cancelSuffix: ' (not_planned)',
-        run: (canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultGithubRules.issueClosed?.({
-            ...githubContext('issueClosed'),
-            ...card,
-            issue: {
-              number: 42,
-              title: 'Issue 42',
-              url: 'https://github.test/acme/repo/issues/42',
-              createdAt: '2026-07-01T00:00:00Z',
-              ...(canceled ? { stateReason: 'not_planned' as const } : {}),
-            },
-          }),
-      },
-      {
-        name: 'GitLab',
-        source: 'gitlab-issue',
-        label: 'GitLab issue #42 was closed',
-        cancelSuffix: undefined,
-        run: (_canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultGitLabRules.issueClosed?.({ ...gitlab(), ...card }),
-      },
-      {
-        name: 'Linear',
-        source: 'linear-issue',
-        label: 'Linear issue ENG-42 was',
-        cancelSuffix: ' canceled',
-        run: (canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultLinearRules.issueClosed?.({
-            ...linearContext(),
-            event: 'issueClosed',
-            ...card,
-            issue: { ...linearContext().issue, stateType: canceled ? 'canceled' : 'completed' },
-          }),
-      },
-      {
-        name: 'Jira',
-        source: 'jira-issue',
-        label: 'Jira issue ENG-42 was',
-        cancelSuffix: ' canceled',
-        run: (canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultJiraRules.issueClosed?.({
-            ...base,
-            actor: { type: 'human', id: 'user-1' },
-            event: 'issueClosed',
-            ...card,
-            issue: { ...trackerIssue(canceled ? 'canceled' : 'completed'), project: 'ENG', site: null },
-          } as FactoryJiraRuleContext),
-      },
-      {
-        name: 'incident.io',
-        source: 'incidentio-follow-up',
-        label: 'incident.io follow-up ENG-42 was',
-        cancelSuffix: ' canceled',
-        run: (canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultIncidentioRules.followUpClosed?.({
-            ...base,
-            actor: { type: 'human', id: 'user-1' },
-            event: 'followUpClosed',
-            ...card,
-            issue: { ...trackerIssue(canceled ? 'canceled' : 'completed'), incident: null },
-          } as FactoryIncidentioRuleContext),
-      },
-    ];
-
-    it.each(cases)('$name keeps closing Work cards into Done and Canceled', async ({ source, run, cancelSuffix }) => {
-      // The board's move, which the project's close routes replace when they handle closes.
-      expect(await run(false, onBoard('work', ['execute'], source))).toMatchObject({
-        type: 'transition',
-        board: 'work',
-        stage: 'done',
-        message: { text: expect.stringMatching(/; this Work card was moved to Done\.$/) },
-        event: { type: 'work_item.closed', reason: 'completed' },
-      });
-      if (cancelSuffix === undefined) return;
-      expect(await run(true, onBoard('work', ['execute'], source))).toMatchObject({
-        board: 'work',
-        stage: 'canceled',
-        message: { text: expect.stringMatching(/; this Work card was moved to Canceled\.$/) },
-        event: { type: 'work_item.closed', reason: 'canceled' },
-      });
-    });
-
-    it.each(cases)(
-      '$name closes a custom-board card into the phase its board declares',
-      async ({ source, run, label, cancelSuffix }) => {
-        const completed = await run(false, onBoard('release', ['queued'], source));
-        expect(completed).toMatchObject({ type: 'transition', board: 'release', stage: 'shipped' });
-        const text = (completed as { message: { text: string } }).message.text;
-        expect(text.startsWith(label)).toBe(true);
-        expect(text.endsWith('; this Release card was moved to Shipped.')).toBe(true);
-        if (cancelSuffix === undefined) return;
-        expect(await run(true, onBoard('release', ['queued'], source))).toMatchObject({
-          type: 'transition',
-          board: 'release',
-          stage: 'dropped',
-          message: { text: expect.stringContaining(cancelSuffix + '; this Release card was moved to Dropped.') },
-        });
-      },
-    );
-
-    it.each(cases)(
-      '$name leaves cards alone when the board declares no mapping or the card is finished',
-      async ({ source, run }) => {
-        expect(await run(false, onBoard('plain', ['queued'], source))).toBeUndefined();
-        expect(await run(false, onBoard('release', ['shipped'], source))).toBeUndefined();
-        expect(await run(true, onBoard('work', ['done'], source))).toBeUndefined();
-      },
-    );
+  it("hands every source's close to the project's routes: no integration moves the card itself", () => {
+    expect(defaultGithubRules.issueClosed).toBeNull();
+    expect(defaultGitLabRules.issueClosed).toBeNull();
+    expect(defaultLinearRules.issueClosed).toBeNull();
+    expect(defaultJiraRules.issueClosed).toBeNull();
+    expect(defaultIncidentioRules.followUpClosed).toBeNull();
+    expect(defaultVantaRules.vulnerabilityClosed).toBeNull();
+    expect(defaultDependabotRules.alertClosed).toBeNull();
   });
 
   describe('Work phases start from their stored runners', () => {
@@ -603,7 +402,11 @@ describe('built-in board and integration handlers', () => {
 
     it('holds a card in Planning through its exit tool, with no board tool rule moving it', () => {
       expect(workBoard.tools).toEqual({});
-      expect(workBoard.phases.planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false });
+      expect(workBoard.phases.planning.exitTool).toEqual({
+        id: 'submit_plan',
+        autoApprove: false,
+        approved: 'advance',
+      });
     });
   });
 
@@ -660,6 +463,91 @@ describe('built-in board and integration handlers', () => {
       // The message has to carry the review URL: the agent reads the individual
       // line comments from its own PR subscription, not from this message.
       expect((decision as { message: string }).message).toContain('#pullrequestreview-99');
+    });
+
+    it("sends a card resting in review back to Building once no run is in flight, for its reviewer's review or a person's", async () => {
+      const rule = defaultGithubRules.pullRequestReviewSubmitted;
+      const base = reviewContext();
+      const factoryReview = (stage: string) =>
+        reviewContext({
+          item: ruleItem({ ...item, stages: [stage] }),
+          actor: { type: 'github', login: 'factory[bot]', trusted: false, factoryAuthored: true, human: false },
+          pullRequest: { ...base.pullRequest!, factoryAuthored: true },
+          review: { id: 99, state: 'commented', url: 'https://github.test/r', body: '## Verdict: request changes' },
+        });
+      const backToBuilding = {
+        type: 'transition',
+        idempotencyKey: 'delivery-1:address-review-feedback',
+        board: 'work',
+        stage: 'execute',
+        afterRun: true,
+      };
+      // The move waits out the review run that posted it, so its verdict still lands.
+      expect(await rule?.(factoryReview('pr-review'))).toMatchObject(backToBuilding);
+      // Off review there is no verdict to move it, so the builder is woken in place.
+      expect(await rule?.(factoryReview('execute'))).toMatchObject({ type: 'sendMessage', role: 'work' });
+      // A person's change request sends it back the same way.
+      expect(await rule?.(reviewContext({ item: ruleItem({ ...item, stages: ['pr-review'] }) }))).toMatchObject({
+        ...backToBuilding,
+        message: { role: 'work', text: expect.stringContaining('#pullrequestreview-99') },
+      });
+    });
+
+    it("sends feedback on a custom board to the session that authored the pull request, back to the phase its review's outcome names", async () => {
+      const delivery = defineBoard({
+        id: 'delivery',
+        name: 'Delivery',
+        initialPhase: 'todo',
+        phases: {
+          todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+          make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['qa', 'done'] },
+          qa: {
+            name: 'QA',
+            kind: 'working',
+            runner: { context: 'review' },
+            outcomes: [
+              { key: 'fix', label: 'Needs fixes', to: 'make' },
+              { key: 'ship', label: 'Ship it', to: 'qa' },
+            ],
+            nextPhases: ['make', 'done'],
+          },
+          done: { name: 'Done', kind: 'terminal' },
+        },
+      });
+      const boards = createBoardRegistry({ boards: [delivery] });
+      const session = { sessionId: 's', threadId: 't', branch: 'factory/x' };
+      const on = (stage: string, card: Partial<Pick<Card, 'metadata' | 'sessions'>>) =>
+        reviewContext({
+          item: ruleItem({ ...item, stages: [stage] }),
+          board: 'delivery',
+          ...withPullRequestLoop(boards, {
+            board: 'delivery',
+            metadata: {},
+            sessions: {},
+            stages: [stage],
+            stageHistory: [],
+            ...card,
+          }),
+        });
+      const rule = defaultGithubRules.pullRequestReviewSubmitted;
+      // The Dev session opened it: in QA the card goes back to Make with the feedback for Dev.
+      expect(await rule?.(on('qa', { metadata: { changeRequestAuthorContext: 'dev' } }))).toMatchObject({
+        type: 'transition',
+        board: 'delivery',
+        stage: 'make',
+        afterRun: true,
+        message: { role: 'dev' },
+      });
+      // A pull request opened before Factory recorded its author reaches the card's Dev session.
+      expect(await rule?.(on('make', { sessions: { review: session, dev: session } }))).toMatchObject({
+        type: 'sendMessage',
+        role: 'dev',
+      });
+      // Nobody outside review worked the card yet: Make's Dev context is told to fix it.
+      expect(await rule?.(on('make', { sessions: { review: session } }))).toMatchObject({
+        type: 'sendMessage',
+        role: 'dev',
+      });
     });
 
     it('stays quiet for reviews that are not asking for changes', async () => {
@@ -892,14 +780,23 @@ describe('built-in board and integration handlers', () => {
       });
     });
 
-    it('ignores re-requests that do not target Factory or come from untrusted senders', async () => {
+    // Who may request a review is the routes' call (`actor.trusted` on the default route), not the handler's.
+    it("hands an untrusted sender's review request to the routes", async () => {
+      const context = reReviewContext({
+        actor: { type: 'github', login: 'reader', trusted: false, factoryAuthored: false },
+      });
+      expect(await defaultGithubRules.pullRequestReviewRequested?.(context)).toMatchObject({
+        type: 'transition',
+        event: { type: 'pull_request.review_requested' },
+      });
+    });
+
+    it('ignores re-requests that do not target Factory', async () => {
       const rule = defaultGithubRules.pullRequestReviewRequested;
       for (const context of [
         // Review requested from a human reviewer, not Factory's bot.
         reReviewContext({ reviewRequest: { reviewer: 'ada', factoryReviewer: false } }),
         reReviewContext({ reviewRequest: undefined }),
-        // Untrusted sender.
-        reReviewContext({ actor: { type: 'github', login: 'reader', trusted: false, factoryAuthored: false } }),
         // Factory-authored ingress must not restart its own review.
         reReviewContext({ actor: { type: 'github', login: 'factory-app[bot]', trusted: true, factoryAuthored: true } }),
         // Card already in Reviewing: a pass is pending or running.
@@ -961,11 +858,18 @@ describe('built-in board and integration handlers', () => {
       });
     });
 
-    it('does nothing when the PR is still in Intake, is unlinked, or its card is not reviewing it', async () => {
+    // Whether a push to a card still in Intake re-reviews is the routes' call (`card.phase` on the default route).
+    it('hands a push to a pull request card in Intake to the routes', async () => {
+      const context = pushContext({ item: ruleItem({ ...prItem, stages: ['intake'] }) });
+      expect(await defaultGithubRules.pullRequestUpdated?.(context)).toMatchObject({
+        type: 'transition',
+        event: { type: 'pull_request.synchronized' },
+      });
+    });
+
+    it('does nothing when the PR is unlinked, or its card is not reviewing it', async () => {
       const rule = defaultGithubRules.pullRequestUpdated;
       for (const context of [
-        // Card is still in intake — a review pass has not started yet.
-        pushContext({ item: ruleItem({ ...prItem, stages: ['intake'] }) }),
         // No linked Review card to move.
         pushContext({ item: undefined, board: undefined, itemRevision: undefined }),
         // Card exists but is bound to the Work board (not a PR review card).
@@ -987,35 +891,24 @@ describe('built-in board and integration handlers', () => {
   });
 
   it.each(['issueOpened', 'pullRequestOpened'] as const)(
-    'keeps every %s in Intake and stamps whether it may be picked up on its own',
+    'files every %s in Intake, whoever sends it and whenever it was opened: the routes place it',
     async event => {
-      const trusted = githubContext(event);
-      const untrusted = {
-        ...githubContext(event),
-        actor: { type: 'github', login: 'reader', trusted: false, factoryAuthored: false } as const,
-      };
-      const factoryAuthored = {
-        ...githubContext(event),
-        actor: { type: 'github', login: 'factory-bot', trusted: false, factoryAuthored: true } as const,
-        ...(event === 'pullRequestOpened'
-          ? { pullRequest: { ...githubContext(event).pullRequest!, factoryAuthored: true } }
-          : {}),
-      };
-
-      const expectedEligibility = {
-        issueOpened: { trusted: true, factoryAuthored: false },
-        pullRequestOpened: { trusted: true, factoryAuthored: true },
-      }[event];
-
-      for (const [actor, eligible] of [
-        [trusted, expectedEligibility.trusted],
-        [untrusted, false],
-        [factoryAuthored, expectedEligibility.factoryAuthored],
-      ] as const) {
-        expect(await defaultGithubRules[event]?.(actor)).toMatchObject({
+      const contexts = [
+        githubContext(event),
+        githubContext(event, '2026-05-01T00:00:00Z'),
+        {
+          ...githubContext(event),
+          actor: { type: 'github', login: 'reader', trusted: false, factoryAuthored: false } as const,
+        },
+        {
+          ...githubContext(event),
+          actor: { type: 'github', login: 'factory-bot', trusted: false, factoryAuthored: true } as const,
+        },
+      ];
+      for (const context of contexts) {
+        expect(await defaultGithubRules[event]?.(context)).toMatchObject({
           type: 'upsertLinkedWorkItem',
           stage: 'intake',
-          metadata: { autoStartCandidate: eligible },
         });
       }
     },
@@ -1034,32 +927,6 @@ describe('built-in board and integration handlers', () => {
       ).toBeUndefined();
     }
   });
-
-  it('keeps a factory-authored pull request opened before the Factory from being picked up on its own', async () => {
-    const older = {
-      ...githubContext('pullRequestOpened', '2026-05-01T00:00:00Z'),
-      actor: { type: 'github', login: 'factory-bot', trusted: false, factoryAuthored: true } as const,
-    };
-
-    expect(await defaultGithubRules.pullRequestOpened?.(older)).toMatchObject({
-      type: 'upsertLinkedWorkItem',
-      stage: 'intake',
-      metadata: { autoStartCandidate: false },
-    });
-  });
-
-  it.each(['issueOpened', 'pullRequestOpened'] as const)(
-    'keeps trusted %s items created before the Factory in Intake',
-    async event => {
-      const olderContext = githubContext(event, '2026-05-01T00:00:00Z');
-
-      expect(await defaultGithubRules[event]?.(olderContext)).toMatchObject({
-        type: 'upsertLinkedWorkItem',
-        stage: 'intake',
-        metadata: { autoStartCandidate: false },
-      });
-    },
-  );
 
   it('uses the same issue and pull-request identities as board Intake', async () => {
     expect(await defaultGithubRules.issueOpened?.(githubContext('issueOpened'))).toMatchObject({
@@ -1150,32 +1017,25 @@ describe('built-in board and integration handlers', () => {
     });
   });
 
-  it("moves a merged pull request's own card to Done and carries a session-only message", async () => {
+  it("hands a merged pull request's own card to the project's routes", async () => {
     const context = githubContext('pullRequestMerged');
     context.pullRequest = { ...context.pullRequest!, state: 'closed', merged: true };
     const decision = await defaultGithubRules.pullRequestMerged?.(
       bind(context, ruleItem({ ...item, source: 'github-pr', sourceKey: 'github-pr:17' }), 'work'),
     );
-    expect(decision).toMatchObject({
-      type: 'transition',
-      board: 'work',
-      stage: 'done',
-      message: { text: expect.stringContaining('merged') },
-      // Tagged, so a route on the card's board naming the merge can send it elsewhere.
+    // The routes decide where it goes; Work's default sends it to Done.
+    expect(decision).toEqual({
+      type: 'routeEvent',
+      idempotencyKey: 'delivery-1:event-route',
       event: { type: 'pull_request.merged' },
     });
   });
 
-  it('moves the provenance-linked Work item to Done when its pull request merges', async () => {
+  it("hands the provenance-linked Work item to the project's routes when its pull request merges", async () => {
     const context = githubContext('pullRequestMerged');
     context.pullRequest = { ...context.pullRequest!, state: 'closed', merged: true };
     const decision = await defaultGithubRules.pullRequestMerged?.(bind(context, item, 'work'));
-    expect(decision).toMatchObject({
-      type: 'transition',
-      board: 'work',
-      stage: 'done',
-      event: { type: 'pull_request.merged' },
-    });
+    expect(decision).toMatchObject({ type: 'routeEvent', event: { type: 'pull_request.merged' } });
   });
 
   it("hands a merge or close on a pull request's own card on a board with no pull request loop to the routes alone", async () => {
@@ -1208,33 +1068,38 @@ describe('built-in board and integration handlers', () => {
     const context = githubContext('pullRequestMerged');
     context.pullRequest = { ...context.pullRequest!, number: 17, state: 'closed', merged: true };
     const decision = await defaultGithubRules.pullRequestMerged?.(
-      bind(context, ruleItem({ ...item, metadata: { openPullRequestNumber: 18 } }), 'work'),
+      // Its Work session opened the pull requests, which Factory records on the card.
+      bind(
+        context,
+        ruleItem({ ...item, metadata: { openPullRequestNumber: 18, changeRequestAuthorContext: 'work' } }),
+        'work',
+      ),
     );
     expect(decision).toMatchObject({ type: 'sendMessage', role: 'work', message: expect.stringContaining('#18') });
   });
 
-  it('does not move a Work item out for review for an untrusted pull request', async () => {
+  // The handler no longer decides trust: an untrusted opening reaches the routes as an event, and
+  // the default route only moves the card for `actor.trusted` (covered in dispatcher-intake-routes).
+  it("hands an untrusted pull request's opening to the routes rather than moving the Work item itself", async () => {
     const context = githubContext('pullRequestOpened');
     context.item = ruleItem({ ...item, stages: ['execute'] });
     context.board = 'work';
     context.actor = { type: 'github', login: 'forker', trusted: false, factoryAuthored: false };
     context.pullRequest = { ...context.pullRequest!, state: 'open', factoryAuthored: false };
-    expect(await defaultGithubRules.pullRequestOpened?.(context)).toBeUndefined();
+    expect(await defaultGithubRules.pullRequestOpened?.(context)).toMatchObject({
+      type: 'transition',
+      stage: 'pr-review',
+      event: { type: 'pull_request.opened' },
+    });
   });
 
-  it("cancels a pull request's own card when the PR is closed without merging", async () => {
+  it("hands a pull request's own card to the project's routes when the PR is closed without merging", async () => {
     const context = githubContext('pullRequestClosed');
     context.pullRequest = { ...context.pullRequest!, state: 'closed', merged: false };
     const decision = await defaultGithubRules.pullRequestClosed?.(
       bind(context, ruleItem({ ...item, source: 'github-pr', sourceKey: 'github-pr:17' }), 'work'),
     );
-    expect(decision).toMatchObject({
-      type: 'transition',
-      board: 'work',
-      stage: 'canceled',
-      message: { text: expect.stringContaining('closed without merging') },
-      event: { type: 'pull_request.closed' },
-    });
+    expect(decision).toMatchObject({ type: 'routeEvent', event: { type: 'pull_request.closed' } });
   });
 
   it('leaves non-review items alone when a PR is closed without merging', async () => {

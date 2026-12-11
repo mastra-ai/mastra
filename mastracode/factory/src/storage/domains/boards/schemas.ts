@@ -41,7 +41,7 @@ export const FACTORY_BOARD_PHASES_SCHEMA: CollectionSchema = {
     auto_start: { type: 'boolean', default: false },
     auto_start_when: { type: 'json', nullable: true },
     exit_tool: { type: 'json', nullable: true },
-    // Factory tools the phase grants the session working the card there, e.g. ["factory_record_review_verdict"].
+    // Restricted tools a working phase grants, e.g. ["source_control_create_change_request"].
     tools: { type: 'json', nullable: true },
     // Outcomes the phase's session may report, e.g. [{ key: "advance", label: "Plan approved", to: "execute" }].
     outcomes: { type: 'json', nullable: true },
@@ -78,9 +78,9 @@ export const FACTORY_INTAKE_ROUTES_SCHEMA: CollectionSchema = {
     // True on rows written since `pull_request.opened` files pull requests with no card. Null on rows
     // written before (0.28): there `pull_request.opened` only moves a card. Never backfilled.
     opened_files_pull_requests: { type: 'boolean', nullable: true },
-    // False on rows written since card-move rules decide outsiders' pull requests themselves. Null on
-    // rows written before: their card moves skip an outside author's pull request unless the rule
-    // tests `pullRequest.trusted`. Never backfilled; only an explicit API patch sets it false.
+    // Null or true on rows written before card-move rules decided outsiders' pull requests
+    // themselves: their card moves skipped an outside author's pull request. The route trust
+    // migration writes that into the conditions of each rule it narrowed. Read by nothing else.
     outsider_pull_requests_gated: { type: 'boolean', nullable: true },
     // A card-move route on `board_key` that sends the card to this other board (at `phase_key`). Null keeps it on `board_key`.
     move_to_board_key: { type: 'text', nullable: true },
@@ -118,9 +118,12 @@ export const FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA: CollectionSchema = {
     // 'explicit' once an admin set the order; null while it is derived from the route list, which
     // re-derives it on every rule write.
     intake_order_origin: { type: 'text', nullable: true },
-    // Which evaluator places the project's new items: 'intake-order' for projects created since it
-    // shipped (stamped with the project), or set by an admin. Null on older projects: 'route-list'.
+    // Unread: older releases kept which evaluator placed the project's new items here. Every project
+    // now files by its intake order.
     intake_evaluator: { type: 'text', nullable: true },
+    // Keys of the stored-route migrations applied to the project (`PULL_REQUEST_TRUST_MIGRATION`).
+    // Null before the first one.
+    route_migrations: { type: 'json', nullable: true },
   },
   uniqueIndexes: [{ name: 'factory_intake_route_locks_project', columns: ['org_id', 'factory_project_id'] }],
 };

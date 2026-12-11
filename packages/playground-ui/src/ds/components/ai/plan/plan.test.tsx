@@ -4,6 +4,12 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Button } from '../../Button';
+import {
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from '../../MessageScroller';
 import { TooltipProvider } from '../../Tooltip';
 import {
   Plan,
@@ -162,7 +168,7 @@ describe('Plan', () => {
           <PlanMain>
             <PlanContent>{'Plan'}</PlanContent>
             <PlanControls>
-              <PlanActionGroup className="justify-end">
+              <PlanActionGroup align="end">
                 <Button aria-label="Reject plan">Reject</Button>
               </PlanActionGroup>
               <PlanExpandButton />
@@ -535,5 +541,113 @@ describe('PlanContent without a ResizeObserver', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Expand plan' })).toBeTruthy();
+  });
+});
+
+describe('Plan in a chat that follows its end', () => {
+  // jsdom has no layout: the chat's viewport and content heights are set by hand,
+  // and content resizes are delivered through a captured observer.
+  const observers: { callback: ResizeObserverCallback; observed: Set<Element> }[] = [];
+  class ResizeObserverStub implements ResizeObserver {
+    readonly entry: { callback: ResizeObserverCallback; observed: Set<Element> };
+    constructor(callback: ResizeObserverCallback) {
+      this.entry = { callback, observed: new Set() };
+      observers.push(this.entry);
+    }
+    observe(target: Element) {
+      this.entry.observed.add(target);
+    }
+    unobserve(target: Element) {
+      this.entry.observed.delete(target);
+    }
+    disconnect() {
+      this.entry.observed.clear();
+    }
+  }
+
+  const renderChat = () => {
+    observers.length = 0;
+    vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+    let chatHeight = 400;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.dataset.slot === 'message-scroller-viewport') return chatHeight;
+        // The plan is taller than its collapsed card.
+        return 1000;
+      },
+    });
+    renderPlan(
+      <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+        <MessageScrollerViewport data-testid="chat">
+          <MessageScrollerContent>
+            <MessageScrollerItem messageId="plan">
+              <Plan>
+                <PlanBody>
+                  <PlanMain>
+                    <PlanContent>{'## Steps\n\n- Move data'}</PlanContent>
+                    <PlanControls />
+                  </PlanMain>
+                </PlanBody>
+              </Plan>
+            </MessageScrollerItem>
+          </MessageScrollerContent>
+        </MessageScrollerViewport>
+      </MessageScrollerProvider>,
+    );
+    const viewport = screen.getByTestId('chat');
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
+    const scrollTo = vi.fn((options: ScrollToOptions) => {
+      viewport.scrollTop = options.top ?? viewport.scrollTop;
+    });
+    viewport.scrollTo = scrollTo as unknown as typeof viewport.scrollTo;
+    const content = document.querySelector<HTMLElement>('[data-slot="message-scroller-content"]');
+    if (!content) throw new Error('Expected chat content to render.');
+    const grow = async (height: number) => {
+      chatHeight = height;
+      await act(async () => {
+        for (const observer of observers) {
+          if (observer.observed.has(content)) {
+            observer.callback([{ target: content } as ResizeObserverEntry], {} as ResizeObserver);
+          }
+        }
+      });
+    };
+    return { viewport, scrollTo, grow };
+  };
+
+  it('keeps the top of the plan in view when the reader expands it', async () => {
+    const { viewport, scrollTo, grow } = renderChat();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand plan' }));
+    await grow(1400);
+
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(viewport.scrollTop).toBe(0);
+  });
+
+  it('keeps the top of the plan in view when the reader expands it from its fade', async () => {
+    const { viewport, scrollTo, grow } = renderChat();
+
+    const fade = document.querySelector<HTMLElement>('[data-slot="collapsible-box-fade"]');
+    if (!fade) throw new Error('Expected the clipped plan to show its fade.');
+    fireEvent.click(fade);
+    await grow(1400);
+
+    expect(screen.getByRole('button', { name: 'Collapse plan' })).toBeTruthy();
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(viewport.scrollTop).toBe(0);
+  });
+
+  it('follows the chat again once the reader scrolls back to the end', async () => {
+    const { viewport, scrollTo, grow } = renderChat();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Expand plan' }));
+    await grow(1400);
+    viewport.scrollTop = 1000;
+    fireEvent.scroll(viewport);
+    await grow(1800);
+
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 1400, behavior: 'auto' });
   });
 });

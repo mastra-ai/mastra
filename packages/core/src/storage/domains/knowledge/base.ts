@@ -1,8 +1,16 @@
 import type { KnowledgeScopeDeclarations } from '../../../knowledge/declarations';
 import { StorageDomain } from '../base';
 import type { KnowledgeImportersStorage } from './importers';
-import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES } from './pages';
-import type { KnowledgePageStore } from './pages';
+import { KnowledgeMoveTooLargeError, MAX_KNOWLEDGE_MOVE_PAGES, MAX_KNOWLEDGE_PAGE_DEPTH } from './pages';
+import type {
+  KnowledgeListedPin,
+  KnowledgeNote,
+  KnowledgePage,
+  KnowledgePageStore,
+  KnowledgePageWrite,
+  KnowledgeReadScope,
+} from './pages';
+import type { KnowledgeSequencesStorage } from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -22,6 +30,8 @@ export interface KnowledgeStorageCapabilities {
   supportsPinKinds?: boolean;
   /** The adapter implements {@link KnowledgeStorage.transaction}. */
   supportsTransactions?: boolean;
+  /** Atomically checks materializeScope.expectedParentId before expanding children or templates. */
+  supportsExpectedParent?: boolean;
   /**
    * The adapter enforces {@link KnowledgeTransactionOptions.deadlineAt}. Without it, the option is
    * ignored and nothing bounds how long a transaction runs.
@@ -37,6 +47,19 @@ export interface KnowledgeStorageCapabilities {
    * report it, and core refuses oldest-first activity reads on them.
    */
   supportsActivityAscending?: boolean;
+  /**
+   * `movePage` and batched `move` writes accept a new `key`. Importer items placed by `path` need
+   * it, since a path change renames the page's key; adapters without it refuse those items.
+   */
+  supportsPageRekey?: boolean;
+  /**
+   * A write transaction excludes every other write transaction from its start (one at a time in
+   * process, or the database's write lock held from BEGIN, as SQLite's write transactions do), and
+   * `lockPages` holds nothing. Importer flushes then read their rows once instead of again after
+   * locking. Where a write made outside any transaction can land at once (the in-memory store), the
+   * flag still applies: `lockPages` holds nothing there, so a second read adds reads and no isolation.
+   */
+  serializedWriteTransactions?: boolean;
 }
 
 /** @experimental */
@@ -104,9 +127,14 @@ export class KnowledgeConflictError extends Error {
 }
 
 export class KnowledgeNotFoundError extends Error {
+  /** What was missing (`page`, `note`, ...) and the id or ref it was looked up by. */
+  readonly type: string;
+  readonly id: string;
   constructor(type: string, id: string) {
     super(`Knowledge ${type} not found: ${id}`);
     this.name = 'KnowledgeNotFoundError';
+    this.type = type;
+    this.id = id;
   }
 }
 
@@ -123,8 +151,8 @@ export class KnowledgeSchemaResetRequiredError extends Error {
 }
 
 export class KnowledgeUnsupportedCapabilityError extends Error {
-  constructor(capability: string) {
-    super(`This Knowledge storage adapter does not expose ${capability}.`);
+  constructor(capability: string, message?: string) {
+    super(message ?? `This Knowledge storage adapter does not expose ${capability}.`);
     this.name = 'KnowledgeUnsupportedCapabilityError';
   }
 }
@@ -239,14 +267,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /**
-   * On a {@link transaction} view: locks the pages' rows against other writers until commit. A no-op
-   * on stores whose transactions already exclude every other writer (one write transaction at a
-   * time).
+   * On a {@link transaction} view: locks the pages' rows against other writers until commit, and
+   * returns the id and version of each row it locked (a page that is gone has none). A no-op that
+   * returns nothing on stores whose transactions already exclude every other writer (one write
+   * transaction at a time). A store may also return nothing (`undefined`, its contract before
+   * versions were returned): callers then have no versions to check and read the rows again.
    *
    * @experimental
    */
-  lockPages(_ids: string[]): Promise<void> {
-    return Promise.resolve();
+  lockPages(_ids: string[]): Promise<{ id: string; version: number }[] | void> {
+    return Promise.resolve([]);
   }
 
   /**
@@ -288,6 +318,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return undefined;
   }
 
+  /**
+   * Sequence items on the same database and namespace as the pages, or undefined when the adapter
+   * has none. On a {@link transaction} view it belongs to that transaction.
+   *
+   * @experimental
+   */
+  get sequences(): KnowledgeSequencesStorage | undefined {
+    return undefined;
+  }
+
   async inspectSchema(): Promise<KnowledgeSchemaInspection> {
     return {
       status: 'unavailable',
@@ -309,6 +349,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   async getScopeDeclarations(): Promise<KnowledgeScopeDeclarations> {
+    return {};
+  }
+
+  /**
+   * Named property schemas the store supplies itself, such as the ones a hosted store keeps in its
+   * instance config. Knowledge checks each entry, skips an invalid one with a warning, and merges the
+   * rest under its config's `propertySchemas` (a name the config declares keeps the config's schema),
+   * reusing the answer for a short window. None by default.
+   *
+   * @experimental
+   */
+  async getSchemas(): Promise<Record<string, unknown>> {
     return {};
   }
 
@@ -348,12 +400,147 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   getPages(_input: Parameters<KnowledgePageStore['getPages']>[0]): ReturnType<KnowledgePageStore['getPages']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('getPages'));
   }
+  /**
+   * The page `parentId` and its ancestors, nearest first: for each row what {@link getPage} would
+   * return with the same `read`, deleted rows included. Stops after the first scope page, before
+   * the first row `getPage` would return null for, or after {@link MAX_KNOWLEDGE_PAGE_DEPTH} + 1
+   * rows. Lets a caller holding a page walk its parents in one call instead of one per level.
+   *
+   * The base class reads one {@link getPage} per level; adapters that can read the chain in one
+   * query override it.
+   *
+   * @experimental
+   */
+  async getPageParents(input: { parentId: string; read: KnowledgeReadScope }): Promise<KnowledgePage[]> {
+    const parents: KnowledgePage[] = [];
+    let id: string | null = input.parentId;
+    while (id && parents.length <= MAX_KNOWLEDGE_PAGE_DEPTH) {
+      const page = await this.getPage({ id, read: input.read });
+      if (!page) break;
+      parents.push(page);
+      id = page.isScope ? null : page.parentId;
+    }
+    return parents;
+  }
 
   getPageByPath(
     _input: Parameters<KnowledgePageStore['getPageByPath']>[0],
   ): ReturnType<KnowledgePageStore['getPageByPath']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('getPageByPath'));
   }
+
+  // Batch reads for importer flushes. Optional: an importer flush reads in batches only when the
+  // store implements every one, and reads one row at a time otherwise. Each answer equals the
+  // single-row read it names, so a caller can switch between the two without a behaviour change.
+
+  /**
+   * For each id, what {@link getPageParents} returns with `parentId: id`: that row and its
+   * ancestors, nearest first, deleted rows included. Every requested id is a key; a missing or
+   * unreadable one maps to `[]`.
+   *
+   * @experimental
+   */
+  getPageChains?(input: { ids: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgePage[]>>;
+  /**
+   * For each path, what {@link getPageByPath} returns for it under `scopeId`, in input order.
+   *
+   * @experimental
+   */
+  getPagesByPaths?(input: {
+    scopeId: string;
+    paths: string[][];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]>;
+  /**
+   * For each lookup, what {@link getPageByPath} returns for its `scopeId` and `path`, in input order.
+   * Like {@link getPagesByPaths}, but the paths may be under different scopes.
+   *
+   * @experimental
+   */
+  getPagesAtPaths?(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]>;
+  /**
+   * What {@link listPins} returns tier by tier, in one call: pins whose audience intersects a tier,
+   * ranked by the first tier they match, newest first within it (`createdAt` desc, then `id` desc),
+   * each pin once, at most `limit`. Takes the other {@link listPins} filters. `count` adds `total`,
+   * the number of pins matching any tier.
+   *
+   * @experimental
+   */
+  listPinsByTier?(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; total?: number }>;
+  /**
+   * For each parent, the position {@link createPage} places a new child after: the position of its
+   * last live child, or `null` with none. Every requested id is a key. Takes no read scope, like
+   * {@link createPage}: ask only for parents the caller may write under. A root (no parent) is not
+   * expressible; importers never create one.
+   *
+   * @experimental
+   */
+  getLastChildPositions?(input: { parentIds: string[] }): Promise<Record<string, string | null>>;
+  /**
+   * For each page, every note {@link listNotes} returns for it, unpaginated, oldest first.
+   * Every requested id is a key. Not bounded per page: ask only for pages whose notes you need.
+   *
+   * @experimental
+   */
+  listNotesByPages?(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, KnowledgeNote[]>>;
+  /**
+   * For each root, the live ordinary pages under it, the ones {@link lockSubtree} would lock (not the
+   * root, no scope pages, no deleted rows), unordered and not locked; `null` when it has more than
+   * `limit`. Every requested id is a key; a missing root maps to `[]`. Takes no read scope, like
+   * {@link lockSubtree}.
+   *
+   * @experimental
+   */
+  getPageSubtrees?(input: { rootIds: string[]; limit: number }): Promise<Record<string, KnowledgePage[] | null>>;
+  /**
+   * For each name, what {@link findPagesByName} returns for it with the same `read`, `scopeId` and
+   * `limit` (the limit applies per name). Every requested name is a key, as given.
+   *
+   * @experimental
+   */
+  findPagesByNames?(input: {
+    names: string[];
+    read: KnowledgeReadScope;
+    scopeId?: string;
+    limit?: number;
+  }): Promise<Record<string, KnowledgePage[]>>;
+  /**
+   * Source page ids (distinct, any order, unfiltered: core-internal) of body links with a `ref` in
+   * `refs` that resolved to a page in `toPageIds`. Core uses it to find the pages that link to a
+   * namesake by name, without reading the bodies of the pages that link to it by id or path.
+   *
+   * @experimental
+   */
+  listPageBodyLinkSourcesByRef?(input: { refs: string[]; toPageIds: string[] }): Promise<string[]>;
+
+  /**
+   * Applies `writes` in one transaction with the end state, activity rows and versions of making
+   * the matching single writes one by one in input order. Activity rows are written in input order
+   * (`replace-links` writes none). The store checks only versions (a write whose page is missing,
+   * deleted or at another version throws) and key clashes, and the description and note token
+   * bounds; the caller has already made every other check the single writes make (live parent, no
+   * live children, depth and move limits, stamp scopes, mentions). A store may group the
+   * statements, so a batch must also hold:
+   * - at most one `create`, one `move` and one `delete` per page, and no `create`, `update` or `move` of a deleted one;
+   * - a `create` doesn't take a key that a `move` in the batch frees.
+   * - at most one `add-note` or `remove-note` per note.
+   * A batch that breaks the first rule throws before writing; one that breaks the second may throw.
+   * Any throw applies nothing, and the caller then rolls back and writes one by one.
+   *
+   * @experimental
+   */
+  applyPageWrites?(input: { writes: KnowledgePageWrite[] }): Promise<void>;
+
   findPagesByName(
     _input: Parameters<KnowledgePageStore['findPagesByName']>[0],
   ): ReturnType<KnowledgePageStore['findPagesByName']> {
@@ -379,6 +566,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   mergePages(_input: Parameters<KnowledgePageStore['mergePages']>[0]): ReturnType<KnowledgePageStore['mergePages']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('mergePages'));
   }
+  /** Transaction entry fence for writers that may lock multiple page rows. */
+  async lockStructure(): Promise<void> {}
+
+  /** Transaction-only fence for host scope deletion; unsupported stores refuse before mutation. */
+  lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
+  retireScope(_input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
   deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('deletePage'));
   }
@@ -409,6 +608,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     _input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageLinks'));
+  }
+  listItemLinkWindow(
+    _input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinkWindow'));
+  }
+  listItemLinksTo(
+    _input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinksTo'));
   }
   countNotes(_input: Parameters<KnowledgePageStore['countNotes']>[0]): ReturnType<KnowledgePageStore['countNotes']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('countNotes'));

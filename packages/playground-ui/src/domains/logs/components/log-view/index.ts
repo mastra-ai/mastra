@@ -11,6 +11,7 @@ import {
   LogViewTitle,
 } from './log-view-header';
 import { LogViewRoot } from './log-view-root';
+import { LogViewSkeleton } from './log-view-skeleton';
 
 export const LogView = Object.assign(LogViewRoot, {
   Header: LogViewHeader,
@@ -22,6 +23,7 @@ export const LogView = Object.assign(LogViewRoot, {
   Copy: LogViewCopy,
   Refresh: LogViewRefresh,
   List: LogViewList,
+  Skeleton: LogViewSkeleton,
   Empty: LogViewEmpty,
   Fill: LogViewFill,
 });
@@ -31,4 +33,4 @@ export type { LogViewRefreshProps } from './log-view-header';
 export type { LogViewFiltersProps } from './log-view-filters';
 export type { LogViewEmptyProps } from './log-view-fill';
 export { LOG_VIEW_SEARCH_FIELD, filterLogsByFields, logViewSearchText } from './log-view-filter-fields';
-export type { LogViewListHandle, LogViewListProps, LogViewOrder } from '../log-view-list';
+export type { LogViewListHandle, LogViewListProps, LogViewNextPage, LogViewOrder } from '../log-view-list';

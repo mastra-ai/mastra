@@ -2,68 +2,67 @@ import * as React from 'react';
 
 import type { ConditionOperator } from '../types';
 
+import { RuleElementGroup } from './rule-element-group';
 import { RuleFieldSelect } from './rule-field-select';
+import { createDefaultElementRuleGroup, isElementRuleGroup, isQuantifier, withOperator } from './rule-operator-change';
 import { RuleOperatorSelect } from './rule-operator-select';
 import { RuleValueInput } from './rule-value-input';
 import { getFieldOptionAtPath } from './schema-utils';
 import type { RuleRowProps } from './types';
+import { ARRAY_FIELD_OPERATORS, WHOLE_ARRAY_OPERATORS } from './types';
 
 import { Button } from '@/ds/components/Button';
-import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
+import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { cn } from '@/lib/utils';
 
 const PRIMITIVE_TYPES = new Set(['string', 'number', 'boolean', 'integer']);
 
 /**
- * A single rule row with field selector, operator selector, and value input
+ * A single rule row with field selector, operator selector, and value input. On an array field, `some` and `every`
+ * add the conditions each item is tested against below the row.
  */
 export const RuleRow: React.FC<RuleRowProps> = ({ schema, rule, onChange, onRemove, className }) => {
-  const fieldType = React.useMemo(() => {
-    return getFieldOptionAtPath(schema, rule.field)?.type;
-  }, [schema, rule.field]);
+  const field = React.useMemo(() => getFieldOptionAtPath(schema, rule.field), [schema, rule.field]);
+  const fieldType = field?.type;
 
   const isPrimitive = fieldType !== undefined && PRIMITIVE_TYPES.has(fieldType);
   const isArray = fieldType === 'array';
-  const isArrayOperator = rule.operator === 'in' || rule.operator === 'not_in';
   const isExistenceOperator = rule.operator === 'exists' || rule.operator === 'not_exists';
 
-  // Show operator + value for primitive types, or for array types (restricted to in/not_in)
+  // Show operator + value for primitive types, or for array types (restricted to the operators that work on arrays)
   const showComparator = isPrimitive || isArray;
-  const showValueInput = !isExistenceOperator && (isPrimitive || (isArray && isArrayOperator));
+  const showValueInput =
+    !isExistenceOperator && (isPrimitive || (isArray && WHOLE_ARRAY_OPERATORS.includes(rule.operator)));
+  const elementGroup =
+    isArray && isQuantifier(rule.operator) && isElementRuleGroup(rule.value) ? rule.value : undefined;
 
   const handleFieldChange = React.useCallback(
-    (field: string) => {
-      onChange({ ...rule, field });
+    (nextField: string) => {
+      const next = getFieldOptionAtPath(schema, nextField);
+      const nextIsArray = next?.type === 'array';
+      if (nextIsArray) {
+        // Item conditions name fields of the old array's items, so another array starts them over.
+        if (isQuantifier(rule.operator)) {
+          onChange({ ...rule, field: nextField, value: createDefaultElementRuleGroup(next.items) });
+        } else if (ARRAY_FIELD_OPERATORS.includes(rule.operator)) {
+          onChange({ ...rule, field: nextField });
+        } else {
+          onChange(withOperator({ ...rule, field: nextField }, 'some', next.items));
+        }
+        return;
+      }
+      onChange(
+        isQuantifier(rule.operator)
+          ? withOperator({ ...rule, field: nextField }, 'equals')
+          : { ...rule, field: nextField },
+      );
     },
-    [rule, onChange],
+    [schema, rule, onChange],
   );
 
   const handleOperatorChange = React.useCallback(
-    (operator: ConditionOperator) => {
-      const isNewExistence = operator === 'exists' || operator === 'not_exists';
-
-      // Existence operators don't need a value
-      if (isNewExistence) {
-        onChange({ ...rule, operator, value: undefined });
-        return;
-      }
-
-      // Reset value when changing to/from array operators
-      const isArrayOperator = operator === 'in' || operator === 'not_in';
-      const wasArrayOperator = rule.operator === 'in' || rule.operator === 'not_in';
-
-      let newValue = rule.value;
-      if (isArrayOperator && !wasArrayOperator) {
-        // Converting to array operator: wrap value in array
-        newValue = rule.value !== undefined ? [rule.value] : [];
-      } else if (!isArrayOperator && wasArrayOperator) {
-        // Converting from array operator: take first value
-        newValue = Array.isArray(rule.value) ? rule.value[0] : rule.value;
-      }
-
-      onChange({ ...rule, operator, value: newValue });
-    },
-    [rule, onChange],
+    (operator: ConditionOperator) => onChange(withOperator(rule, operator, field?.items)),
+    [rule, onChange, field],
   );
 
   const handleValueChange = React.useCallback(
@@ -74,33 +73,44 @@ export const RuleRow: React.FC<RuleRowProps> = ({ schema, rule, onChange, onRemo
   );
 
   return (
-    <div className="flex justify-between gap-2">
-      <div className={cn('flex flex-wrap items-center gap-2', className)}>
-        <RuleFieldSelect schema={schema} value={rule.field} onChange={handleFieldChange} />
+    <div className={cn('flex min-w-0 flex-col gap-2', className)}>
+      <div className="flex min-w-0 items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <RuleFieldSelect schema={schema} value={rule.field} onChange={handleFieldChange} />
 
-        {showComparator && (
-          <>
-            <RuleOperatorSelect
-              value={rule.operator}
-              onChange={handleOperatorChange}
-              operators={isArray ? (['in', 'not_in'] as const) : undefined}
-            />
-
-            {showValueInput && (
-              <RuleValueInput
-                value={rule.value}
-                onChange={handleValueChange}
-                operator={rule.operator}
-                fieldType={fieldType}
+          {showComparator && (
+            <>
+              <RuleOperatorSelect
+                value={rule.operator}
+                onChange={handleOperatorChange}
+                operators={isArray ? ARRAY_FIELD_OPERATORS : undefined}
               />
-            )}
-          </>
-        )}
+
+              {showValueInput && (
+                <RuleValueInput
+                  value={rule.value}
+                  onChange={handleValueChange}
+                  operator={rule.operator}
+                  fieldType={fieldType}
+                />
+              )}
+            </>
+          )}
+        </div>
+
+        <Button
+          type="button"
+          onClick={onRemove}
+          tooltip="Remove rule"
+          size="icon-sm"
+          variant="ghost"
+          className="shrink-0"
+        >
+          <TrashIcon />
+        </Button>
       </div>
 
-      <Button type="button" onClick={onRemove} tooltip="Remove rule" size="icon-sm" variant="ghost">
-        <IconCrossMedium />
-      </Button>
+      {elementGroup && <RuleElementGroup items={field?.items} group={elementGroup} onChange={handleValueChange} />}
     </div>
   );
 };

@@ -1,46 +1,30 @@
 import { Badge } from '@mastra/playground-ui/components/Badge';
+import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
-import { Txt } from '@mastra/playground-ui/components/Txt';
-import { ModelPicker, cleanProviderId } from '@mastra/playground-ui/domains/llm';
-import type { ModelPickerProvider } from '@mastra/playground-ui/domains/llm';
-import { IconExclamationTriangle } from '@mastra/playground-ui/icons/central/IconExclamationTriangle';
+import { ModelNotice, ModelPicker, cleanProviderId } from '@mastra/playground-ui/domains/llm';
 import { IconLock } from '@mastra/playground-ui/icons/central/IconLock';
 import { useLLMProviders } from '@mastra/react/hooks/llm';
 import { usePlaygroundModelOptional } from '../context/playground-model-context';
-import { useBuilderFilteredModels, useBuilderFilteredProviders, useBuilderModelPolicy } from '@/domains/agent-builder';
+import { useBuilderModelPolicy } from '@/domains/agent-builder';
 import { useAgentBuilderAllowedModels } from '@/domains/agent-builder/hooks/use-agent-builder-allowed-models';
 import { findProviderById } from '@/domains/llm';
-import { useAllModels } from '@/domains/llm/hooks/use-filtered-models';
-import { useFilteredProviders } from '@/domains/llm/hooks/use-filtered-providers';
+import { useModelPickerProviders } from '@/domains/llm/hooks/use-model-picker-providers';
+import { providerNotice, useOnMastraPlatform } from '@/domains/llm/model-setup';
 
 export const ComposerModelSwitcher = () => {
   const selection = usePlaygroundModelOptional();
-  const { data: dataProviders, isLoading: providersLoading } = useLLMProviders();
   const policy = useBuilderModelPolicy();
-  const allProviders = dataProviders?.providers || [];
-  const sortedProviders = useFilteredProviders(useBuilderFilteredProviders(allProviders, policy), '', false);
-  const allowedModels = useBuilderFilteredModels(useAllModels(allProviders), policy);
-  const pickerProviders: ModelPickerProvider[] = sortedProviders.map(provider => ({
-    id: provider.id,
-    name: provider.name,
-    connected: provider.connected,
-    models: allowedModels
-      .filter(model => model.provider === provider.id)
-      .map(model => ({ id: model.model, releaseDate: model.releaseDate })),
-  }));
+  const { providers, isLoading: providersLoading, resolveProviderId } = useModelPickerProviders();
 
   if (!selection) return null;
-  const resolveProviderId = (providerId: string) => {
-    const cleaned = cleanProviderId(providerId);
-    return findProviderById(allProviders, cleaned)?.id || cleaned;
-  };
   // Reserve the picker footprint so the action row doesn't collapse then pop in.
   if (providersLoading) {
-    // Lighter than the default `bg-muted`: the composer surface is already light, so the
-    // skeleton would otherwise read as a dark pill instead of a placeholder.
+    // The composer is itself `muted`, so the skeleton takes the subtle fill.
     return (
       <Skeleton
-        className="h-control-sm w-32 rounded-full bg-fill-subtle before:via-fill"
+        shape="pill"
+        tone="subtle"
+        className="h-control-sm w-32"
         data-testid="composer-model-switcher-skeleton"
       />
     );
@@ -63,7 +47,7 @@ export const ComposerModelSwitcher = () => {
 
   return (
     <ModelPicker
-      providers={pickerProviders}
+      providers={providers}
       value={fullProviderId ? { provider: fullProviderId, model: selectedModel } : undefined}
       onValueChange={({ provider, model }) => setModel(provider, model)}
       defaultModel={agentModel && { provider: resolveProviderId(agentModel.provider), model: agentModel.model }}
@@ -78,6 +62,7 @@ export const ComposerModelWarning = () => {
   const selection = usePlaygroundModelOptional();
   const { data: dataProviders, isLoading: providersLoading } = useLLMProviders();
   const policy = useBuilderModelPolicy();
+  const { onPlatform } = useOnMastraPlatform();
   const {
     models: allowedModels,
     isLoading: allowedModelsLoading,
@@ -100,48 +85,33 @@ export const ComposerModelWarning = () => {
     !allowedModelsError &&
     !allowedModels.some(m => cleanProviderId(m.provider) === currentModelProvider && m.model === selectedModel);
 
-  const showProviderWarning = currentProvider && !currentProvider.connected;
+  const notice = currentProvider ? providerNotice(currentProvider, providers, onPlatform) : undefined;
 
-  if (!modelWarning && !stale && !showProviderWarning) return null;
-
-  const envVar =
-    currentProvider && Array.isArray(currentProvider.envVar)
-      ? currentProvider.envVar.join(', ')
-      : currentProvider?.envVar;
+  if (!modelWarning && !stale && !notice) return null;
 
   return (
-    <div className="flex flex-col gap-1 px-3 pb-1.5">
+    // Only the key notice? It waits for the open composer: the one-line composer has no row for it.
+    <div
+      className="flex flex-col gap-1 px-3 pb-1.5"
+      data-composer-open-only={!modelWarning && !stale ? true : undefined}
+    >
       {(modelWarning || stale) && (
-        <div
-          className="flex max-w-full min-w-0 items-start gap-1 text-warning-foreground"
-          data-testid="composer-model-stale-warning"
-          role="alert"
-        >
-          <IconExclamationTriangle className="mt-0.5 size-icon-xs shrink-0" />
-          <Txt as="span" variant="caption" className="min-w-0 break-words">
-            {modelWarning || (
-              <>
-                <code className="rounded bg-warning-subtle px-1 py-0.5 break-all text-warning-subtle-foreground">
-                  {provider}/{selectedModel}
-                </code>{' '}
-                is no longer allowed by admin policy. Pick a different model.
-              </>
-            )}
-          </Txt>
-        </div>
+        <ModelNotice data-testid="composer-model-stale-warning" role="alert">
+          {modelWarning || (
+            <>
+              <InlineCode>
+                {provider}/{selectedModel}
+              </InlineCode>{' '}
+              is no longer allowed by admin policy. Pick a different model.
+            </>
+          )}
+        </ModelNotice>
       )}
-      {showProviderWarning && (
-        <div className="flex max-w-full min-w-0 items-start gap-1 text-warning-foreground">
-          <IconExclamationTriangle className="mt-0.5 size-icon-xs shrink-0" />
-          <Txt as="span" variant="caption" className="min-w-0 break-words">
-            Set{' '}
-            <code className="rounded bg-warning-subtle px-1 py-0.5 break-all text-warning-subtle-foreground">
-              {envVar}
-            </code>{' '}
-            to use this provider
-          </Txt>
-        </div>
-      )}
+      {notice ? (
+        <ModelNotice role="status" action={notice.action}>
+          {notice.message}
+        </ModelNotice>
+      ) : null}
     </div>
   );
 };
