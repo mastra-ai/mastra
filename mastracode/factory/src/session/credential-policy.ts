@@ -29,18 +29,14 @@ export async function resolveFactoryCredentialTenant(
 }
 
 /**
- * The request context values {@link resolveFactoryModelPolicy} decides from, declared so the SDK may
- * reuse a policy while they are unchanged. Keep in step with what it reads. Its other inputs are
- * rows (the session, its run binding, the project) that no context value reflects: a change to them is
- * seen by the next preparation of a context that starts 15 s or more after its last lookup.
+ * Shared invocation and model-picker policy; no client-supplied owner or scope is trusted.
+ *
+ * Factory registers this with the SDK's `reusePolicy`. That is valid only while the request context
+ * values read here are the signed-in user and organization and the controller's session, resource
+ * and thread: reading any other context value means removing that opt-in. A change to a row read
+ * here (the session, its run binding, the project) is seen by the next preparation of a context that
+ * starts 15 s or more after its last lookup.
  */
-export function factoryModelPolicyInputs(requestContext: RequestContext): readonly unknown[] {
-  const principal = resolveAuthenticatedCredentialTenant(requestContext);
-  const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
-  return [principal?.userId, principal?.orgId, controller?.sessionId, controller?.resourceId, controller?.threadId];
-}
-
-/** Shared invocation and model-picker policy; no client-supplied owner or scope is trusted. */
 export async function resolveFactoryModelPolicy(
   requestContext: RequestContext,
   deps: FactoryModelPolicyDependencies,
