@@ -153,20 +153,28 @@ function appendHeld(saved: ThreadDraft, held: ThreadDraft): ThreadDraft {
 
 /**
  * Reads `key`'s saved draft, puts `held` after it and saves the result in one step, so no other read or write of
- * the key lands in between. A result past the limits comes back unsaved, with the reason in `error`.
+ * the key lands in between. A result that could not be saved comes back with the reason in `error`, and nothing
+ * from the step is kept. Rejects only when the read fails.
  */
-export function appendThreadDraft(key: string, held: ThreadDraft): Promise<{ draft: ThreadDraft; error?: string }> {
-  return transaction(async store => {
-    const draft = appendHeld(await getDraft(store, key), held);
-    try {
-      await putDraft(store, key, draft);
-      return { draft };
-    } catch (error) {
-      // Limits are checked before putDraft touches the store, so the read still commits on its own.
-      if (error instanceof DraftLimitError) return { draft, error: error.message };
-      throw error;
-    }
-  });
+export async function appendThreadDraft(
+  key: string,
+  held: ThreadDraft,
+): Promise<{ draft: ThreadDraft; error?: unknown }> {
+  const merged: { draft?: ThreadDraft } = {};
+  try {
+    return {
+      draft: await transaction(async store => {
+        const draft = appendHeld(await getDraft(store, key), held);
+        merged.draft = draft;
+        await putDraft(store, key, draft);
+        return draft;
+      }),
+    };
+  } catch (error) {
+    // A write can also fail as the step commits, after putDraft returned.
+    if (merged.draft === undefined) throw error;
+    return { draft: merged.draft, error };
+  }
 }
 
 async function putDraft(store: DraftStore, key: string, draft: ThreadDraft): Promise<void> {

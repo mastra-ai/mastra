@@ -20,6 +20,8 @@ interface Snapshot {
   status: DraftStatus;
 }
 const EMPTY_DRAFT: ThreadDraft = { text: '', attachments: [] };
+const saveError = (error: unknown) =>
+  error instanceof DraftLimitError ? error.message : 'Draft could not be saved locally.';
 const logoutListeners = new Set<(scope: string) => void>();
 
 export function clearDraftsOnLogout(scope: string) {
@@ -62,7 +64,7 @@ export function createThreadDraftState(initialKey?: string) {
     };
     return operation.then(
       () => finish(),
-      error => finish(error instanceof DraftLimitError ? error.message : 'Draft could not be saved locally.'),
+      error => finish(saveError(error)),
     );
   };
   const writeNow = (key: string) => {
@@ -120,12 +122,20 @@ export function createThreadDraftState(initialKey?: string) {
       maxWaitTimer ??= setTimeout(flush, 1000);
     }
   };
-  /** Shows what storage gave back, then the edits made while waiting for it. Resolves whether the read landed. */
-  const restore = async (reading: Promise<{ draft: ThreadDraft; error?: string }>) => {
+  /**
+   * Shows what storage gave back, then the edits made while waiting for it. `error` is why it could not be saved.
+   * Resolves whether the read landed.
+   */
+  const restore = async (reading: Promise<{ draft: ThreadDraft; error?: unknown }>) => {
     try {
       const { draft, error } = await reading;
       if (stopped) return false;
-      snapshot = { draft, status: { restoring: false, saving: false, error } };
+      // Text storage turned down stays due a save, so leaving the page retries it; past a limit it waits for an edit.
+      dirty = error !== undefined && !(error instanceof DraftLimitError);
+      snapshot = {
+        draft,
+        status: { restoring: false, saving: dirty, error: error === undefined ? undefined : saveError(error) },
+      };
     } catch {
       if (stopped) return false;
       unread = true;

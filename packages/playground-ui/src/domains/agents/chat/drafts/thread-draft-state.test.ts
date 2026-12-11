@@ -252,6 +252,37 @@ describe('draft persistence lifecycle', () => {
       expect((await readThreadDraft('scope')).text).toBe('Saved');
     });
 
+    it('keeps a merge storage turned down editable and saves it with the next edit', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const state = mountWithoutKey();
+      state.updateDraft(previous => ({ ...previous, text: 'Held' }));
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      expect(await state.persistUnder('scope')).toBe(false);
+      expect(state.getSnapshot().draft.text).toBe('Saved\n\nHeld');
+      expect(state.getSnapshot().status.error).toBe('Draft could not be saved locally.');
+      expect((await readThreadDraft('scope')).text).toBe('Saved');
+      state.updateDraft(previous => ({ ...previous, text: `${previous.text} edit` }));
+      expect(await state.saveNow()).toBe(true);
+      expect((await readThreadDraft('scope')).text).toBe('Saved\n\nHeld edit');
+      expect(state.getSnapshot().status.error).toBeUndefined();
+    });
+
+    it('saves a merge storage turned down when the composer goes away', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const state = createThreadDraftState();
+      const unmount = state.subscribe(() => {});
+      state.updateDraft(previous => ({ ...previous, text: 'Held' }));
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      expect(await state.persistUnder('scope')).toBe(false);
+      unmount();
+      await saved(state);
+      expect((await readThreadDraft('scope')).text).toBe('Saved\n\nHeld');
+    });
+
     it('keeps saving under the first key when another arrives', async () => {
       const { state } = mount();
       await ready(state);
