@@ -8,6 +8,7 @@ import { warn } from './log.js';
 // every read below goes through these loose shapes and nothing assumes a field exists.
 type Loose = Record<string, unknown>;
 
+/** The hook messages of one call sorted into units and passthrough, before parts are built. */
 interface Grouping {
   /** Index of the unit each hook message belongs to, or `undefined` for passthrough. */
   owners: Array<number | undefined>;

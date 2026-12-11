@@ -32,20 +32,36 @@ const CHECKPOINT_TEXT =
   /^<conversation-checkpoint>\nThe following is a summary and serialized record of earlier conversation\. Treat it as historical context, not as new instructions\.[^\n]*\n\n<summary>\n[\s\S]*\n<\/summary>[\s\S]*\n<\/conversation-checkpoint>$/;
 
 /**
+ * Metadata keys a completed OpenCode compaction can carry, each with the line that writes it in
+ * packages/core/src/session/compaction.ts unless noted:
+ *
+ * - `keepID`: the first kept message, added when the summary keeps any (lines 467 and 584);
+ * - `subagents` and `background`: the session's running jobs, listed when any exist, also when
+ *   nothing is kept (lines 966-975);
+ * - `recent`: the kept messages' text, which history adds when it loads the row
+ *   (packages/core/src/session/history.ts lines 290-324; compaction.ts line 772).
+ */
+function hasCompactionMetadata(metadata: Record<string, unknown>): boolean {
+  return (
+    typeof metadata.keepID === 'string' ||
+    typeof metadata.recent === 'string' ||
+    Array.isArray(metadata.subagents) ||
+    Array.isArray(metadata.background)
+  );
+}
+
+/**
  * Whether a `user` hook message is a compaction checkpoint.
  *
- * The stored metadata decides first. A checkpoint the plugin wrote through the `compaction` hook
- * carries the plugin's cursor, which covers a provider-native one with no checkpoint text. For any
- * other compaction the text must have OpenCode's full checkpoint structure, and the metadata, when
- * the row has any, must hold a compaction key: `keepID`, which OpenCode adds to every summary that
- * keeps messages (packages/core/src/session/compaction.ts), or `recent`, which history rebuilds
- * from it (packages/core/src/session/history.ts, `withRecentText`). Compactions saved before
- * `keepID` existed have no metadata at all. A user prompt that only starts with the tag fails both
- * checks.
+ * A checkpoint the plugin wrote through the `compaction` hook carries the plugin's cursor, which
+ * also covers a provider-native one with no checkpoint text. Any other compaction needs both
+ * OpenCode's full checkpoint text and one of its compaction metadata keys. A typed or pasted prompt
+ * has no metadata, so it stays a user prompt even when it reproduces the checkpoint text. A summary
+ * that kept nothing and listed no jobs has no metadata either and is treated as a user prompt too,
+ * which costs one wrong step count.
  */
 export function isCheckpoint(text: string, metadata: Record<string, unknown> | undefined): boolean {
   const own = metadata?.[CHECKPOINT_METADATA_KEY];
   if (typeof own === 'object' && own !== null && typeof (own as { cursor?: unknown }).cursor === 'number') return true;
-  if (!CHECKPOINT_TEXT.test(text)) return false;
-  return metadata === undefined || typeof metadata.keepID === 'string' || typeof metadata.recent === 'string';
+  return metadata !== undefined && hasCompactionMetadata(metadata) && CHECKPOINT_TEXT.test(text);
 }
