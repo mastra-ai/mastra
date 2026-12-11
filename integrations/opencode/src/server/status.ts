@@ -25,15 +25,28 @@ type Role = NonNullable<Activity['role']>;
  */
 export interface StatusStoreExtras extends StatusStore {
   /**
-   * Writes requested thresholds into the status of every session the store knows, so the footer
-   * follows a settings change before the next model call reports the effective values.
+   * Writes the changed requested thresholds into the status of every session the store knows
+   * whose memory is not off, so the footer follows a settings change before the next model call
+   * reports the effective values. Keys left out keep their value, which may be one the
+   * context-window guard clamped.
    */
-  requested(thresholds: Thresholds): void;
+  requested(thresholds: Partial<Thresholds>): void;
 }
 
 /** Whether `store` is this package's store, so a caller holding the contract type can use it. */
 export function hasRequested(store: StatusStore): store is StatusStoreExtras {
   return 'requested' in store;
+}
+
+/** A running blocking observation or reflection. */
+interface BlockingCycle {
+  operation: Operation;
+  inputTokens: number;
+  /**
+   * Set by a failure the engine retries. The retry opens a new cycle id and never closes this
+   * one (reflector-runner.ts:658-688), so the next start of the same operation drops it.
+   */
+  superseded?: boolean;
 }
 
 /** Reducer state of one session beyond what {@link Status} carries. */
@@ -45,7 +58,7 @@ interface Session {
    * failure closes only its own cycle, and one for a cycle this session never opened (such as a
    * late part of a cycle that began before a reset) changes nothing.
    */
-  blocking: Map<string, { operation: Operation; inputTokens: number }>;
+  blocking: Map<string, BlockingCycle>;
   /** Open background buffering cycles by cycle id, with the same rule as {@link blocking}. */
   buffering: Map<string, Operation>;
   /** The activation entry not yet sent to listeners, so a burst of chunk activations shows as one line. */
@@ -200,10 +213,18 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
 
   /** The phase the footer shows: a blocking cycle wins over background buffering. */
   const phaseOf = (state: Session): Status['phase'] => {
-    const blocking = [...state.blocking.values()];
-    if (blocking.some(cycle => cycle.operation === 'reflection')) return 'reflecting';
-    if (blocking.length > 0) return 'observing';
+    for (const cycle of state.blocking.values()) if (cycle.operation === 'reflection') return 'reflecting';
+    if (state.blocking.size > 0) return 'observing';
     return state.buffering.size > 0 ? 'buffering' : 'idle';
+  };
+
+  /** Opens a blocking cycle, dropping the cycles of the same operation that a retry replaces. */
+  const open = (state: Session, cycleId: string, cycle: BlockingCycle) => {
+    for (const [id, other] of state.blocking) {
+      if (other.superseded && other.operation === cycle.operation) state.blocking.delete(id);
+    }
+    state.blocking.set(cycleId, cycle);
+    update(state, { phase: phaseOf(state) });
   };
 
   /** Records a final failure of a cycle, worded by its operation, with the agent as `role`. */
@@ -251,15 +272,13 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
         return;
       }
       case 'om_observation_start':
-        state.blocking.set(event.cycleId, { operation: 'observation', inputTokens: event.tokensToObserve });
-        update(state, { phase: phaseOf(state) });
+        open(state, event.cycleId, { operation: 'observation', inputTokens: event.tokensToObserve });
         return;
       case 'om_reflection_start':
-        state.blocking.set(event.cycleId, {
+        open(state, event.cycleId, {
           operation: 'reflection',
           inputTokens: event.tokensToReflect || status.observationTokens,
         });
-        update(state, { phase: phaseOf(state) });
         return;
       case 'om_observation_end': {
         if (!state.blocking.delete(event.cycleId)) return;
@@ -294,8 +313,12 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
       }
       case 'om_observation_failed':
       case 'om_reflection_failed':
-        // A retried attempt is not final; the cycle stays open and its end or last failure follows.
-        if (raw.retrying === true) return;
+        if (raw.retrying === true) {
+          // Not final: the phase stays until the retry's own cycle starts and replaces this one.
+          const cycle = state.blocking.get(event.cycleId);
+          if (cycle !== undefined) cycle.superseded = true;
+          return;
+        }
         if (!state.blocking.delete(event.cycleId)) return;
         fail(state, raw, event.error, false, now);
         return;
@@ -458,11 +481,14 @@ export function createStatusStore({ flushMs = FLUSH_MS }: { flushMs?: number } =
 
     /** See {@link StatusStoreExtras.requested}. */
     requested(thresholds) {
+      const patch: Partial<Status> = {
+        ...(thresholds.messageTokens !== undefined ? { messageThreshold: thresholds.messageTokens } : {}),
+        ...(thresholds.observationTokens !== undefined ? { observationThreshold: thresholds.observationTokens } : {}),
+      };
+      if (Object.keys(patch).length === 0) return;
       for (const state of sessions.values()) {
-        update(state, {
-          messageThreshold: thresholds.messageTokens,
-          observationThreshold: thresholds.observationTokens,
-        });
+        // A session with memory off runs no engine, so it has no thresholds to follow.
+        if (state.status.reason === undefined) update(state, patch);
       }
     },
   };

@@ -238,19 +238,39 @@ describe('memory status of a session', () => {
     ]);
   });
 
-  it('keeps a reflection running while the engine retries a failed attempt', async () => {
+  // The engine retries a reflection under a new cycle id and never closes the first one
+  // (reflector-runner.ts:658-688): start c1, failed c1 retrying, start c2, then c2's outcome.
+  it('keeps a reflection running while the engine retries it, and ends with the retry', async () => {
     const store = createStatusStore();
     const writer = store.writer('ses_5');
 
     await writer.custom(startPart('c1', 'reflection'));
     await writer.custom(failedPart('c1', 'reflection', { retrying: true }));
     expect(store.get('ses_5').phase).toBe('reflecting');
+    await writer.custom(startPart('c2', 'reflection'));
+    expect(store.get('ses_5').phase).toBe('reflecting');
     expect(store.recent('ses_5')).toEqual([]);
 
-    await writer.custom(failedPart('c1', 'reflection'));
+    await writer.custom(failedPart('c2', 'reflection'));
     expect(store.get('ses_5').phase).toBe('idle');
     expect(store.recent('ses_5')).toEqual([
       { at: expect.any(Number), kind: 'failure', role: 'reflector', text: 'Reflection failed (42k tokens): overloaded' },
+    ]);
+  });
+
+  it('is idle once a retried reflection succeeds', async () => {
+    const store = createStatusStore();
+    const writer = store.writer('ses_15');
+    const end: DataOmObservationEndPart = { ...endPart('c2'), data: { ...endPart('c2').data, operationType: 'reflection' } };
+
+    await writer.custom(startPart('c1', 'reflection'));
+    await writer.custom(failedPart('c1', 'reflection', { retrying: true }));
+    await writer.custom(startPart('c2', 'reflection'));
+    await writer.custom(end);
+
+    expect(store.get('ses_15').phase).toBe('idle');
+    expect(store.recent('ses_15')).toEqual([
+      expect.objectContaining({ kind: 'reflection', text: expect.stringMatching(/^Reflected 42k -> 1k observation tokens/) }),
     ]);
   });
 
@@ -318,8 +338,9 @@ describe('memory status of a session', () => {
     expect(changes.map(change => change.status?.bufferedChunks ?? change.activity?.kind)).toEqual([0]);
 
     // A cycle that starts after the reset counts again.
-    await om.buffer({ threadId: 'ses_13', writer });
-    expect(store.get('ses_13').phase).toBe('idle');
+    await addMessages(storage, 'ses_13', 10, 'later', Date.now() + 1_000);
+    expect((await om.buffer({ threadId: 'ses_13', writer })).buffered).toBe(true);
+    expect(store.get('ses_13').bufferedChunks).toBe(1);
   });
 
   it('moves the footer of every known session to new thresholds without inventing sessions', async () => {
@@ -331,11 +352,18 @@ describe('memory status of a session', () => {
     store.recent('ses_unknown');
     store.set('ses_unknown', { attach: undefined });
 
-    store.requested({ messageTokens: 80_000, observationTokens: 30_000 });
+    // The guard clamped this session's reflection threshold; a message change must keep it.
+    store.set('ses_16', { managed: true, messageThreshold: 60_000, observationThreshold: 25_000 });
+    // Memory is off for this one, so it has no thresholds to follow.
+    store.set('ses_17', { managed: false, reason: 'child' });
+
+    store.requested({ messageTokens: 80_000 });
     await flushed();
 
-    expect(store.get('ses_14')).toMatchObject({ messageThreshold: 80_000, observationThreshold: 30_000 });
-    expect(changes.map(change => change.status?.sessionID)).toEqual(['ses_14']);
+    expect(store.get('ses_14')).toMatchObject({ messageThreshold: 80_000, observationThreshold: 40_000 });
+    expect(store.get('ses_16')).toMatchObject({ messageThreshold: 80_000, observationThreshold: 25_000 });
+    expect(store.get('ses_17')).toMatchObject({ messageThreshold: 0, observationThreshold: 0 });
+    expect(changes.map(change => change.status?.sessionID)).toEqual(['ses_14', 'ses_16', 'ses_17']);
   });
 
   it('sends one status event for a burst of parts and merges chunk activations into one entry', async () => {

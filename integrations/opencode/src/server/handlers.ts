@@ -63,7 +63,12 @@ function handlers(ctx: Pick<Plugin.Context, 'storage'>, runtime: HandlerRuntime)
       const view = await settings.set(ctx.storage, patch);
       // Requested values, so the footer moves at once; the next model call of each session
       // replaces them with the effective values after the context-window guard.
-      if (hasRequested(runtime.status)) runtime.status.requested(view.values);
+      if (hasRequested(runtime.status)) {
+        runtime.status.requested({
+          ...(patch.messageTokens !== undefined ? { messageTokens: view.values.messageTokens } : {}),
+          ...(patch.observationTokens !== undefined ? { observationTokens: view.values.observationTokens } : {}),
+        });
+      }
       return view;
     }),
 
@@ -86,8 +91,9 @@ function handlers(ctx: Pick<Plugin.Context, 'storage'>, runtime: HandlerRuntime)
 
 /**
  * Starts attaching and resolves once it has started, or with `refused` when the runtime turned
- * it down. Attaching counts as started at the first progress callback, so the runtime has to
- * report progress before its first batch: a rejection that comes first is a refusal (with the
+ * it down. Attaching counts as started at the first progress callback; the package that
+ * implements attaching reports progress once before its first batch, as the plans and the
+ * `Runtime.attach` contract require. A rejection that comes first is a refusal (with the
  * `unavailable` message) or a failure to start, and the caller hears of either. Later progress
  * goes to `status.attach`; a later failure is recorded as `lastError` and a failure entry,
  * because no caller is waiting any more. The runtime's promise is always handled.
@@ -124,7 +130,7 @@ function startAttach(runtime: HandlerRuntime, sessionID: string): Promise<{ refu
           const message = errorLine(error instanceof Error ? error.message : String(error));
           const at = Date.now();
           runtime.status.set(sessionID, { lastError: { message, at } });
-          runtime.status.activity(sessionID, { at, kind: 'failure', text: `Attaching failed: ${message}` });
+          runtime.status.activity(sessionID, { at, kind: 'failure', text: `Attach failed: ${message}` });
           if (started) {
             warn('Attaching memory to a session failed', error);
             return;
@@ -206,7 +212,7 @@ function inertHandlers({ reason: kind, message }: InertReason): RpcHandlers<type
   // The preset's thresholds, since the options that would override them did not parse.
   const defaults = optionThresholds(optionsSchema.parse(undefined));
   const at = Date.now();
-  const text = `Memory is off: ${message}`;
+  const text = `Memory is off. ${message}`;
   /** The status every session gets: off, with the reason and the preset thresholds. */
   const status = (sessionID: string): RpcStatus => ({
     ...initialStatus(sessionID),

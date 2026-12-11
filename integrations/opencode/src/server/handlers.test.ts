@@ -321,7 +321,7 @@ describe('memory RPC of a location', () => {
     const answer = (await location.call('status.get', { sessionID: 'ses_6' })) as StatusAnswer;
     expect(answer.status.attach).toBeUndefined();
     expect(answer.status.lastError).toEqual({ message: 'Observer call failed', at: expect.any(Number) });
-    expect(answer.activity).toEqual([{ at: expect.any(Number), kind: 'failure', text: 'Attaching failed: Observer call failed' }]);
+    expect(answer.activity).toEqual([{ at: expect.any(Number), kind: 'failure', text: 'Attach failed: Observer call failed' }]);
   });
 
   it('logs and rejects an attach that fails before it started', async () => {
@@ -409,7 +409,7 @@ describe('memory RPC when the server part cannot run', () => {
       observationTokens: 0,
       generation: 0,
     });
-    const refusal = { type: 'unavailable', message: `Memory is off: ${inert.message}`, data: { reason: inert.message } };
+    const refusal = { type: 'unavailable', message: `Memory is off. ${inert.message}`, data: { reason: inert.message } };
     await expect(location.call('attach', { sessionID: 'ses_1' })).resolves.toEqual(refusal);
     await expect(location.call('settings.set', { messageTokens: 80_000 })).resolves.toEqual(refusal);
     await expect(location.call('clear', { sessionID: 'ses_1' })).resolves.toEqual(refusal);

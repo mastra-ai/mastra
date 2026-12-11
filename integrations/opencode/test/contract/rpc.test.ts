@@ -123,7 +123,14 @@ describe('memory RPC of a running plugin', () => {
     expect((changed!.data as { status: RpcStatus }).status).toMatchObject({ pendingTokens: 12_345, phase: 'observing' });
 
     const activity = await until(
-      () => harness.events.slice(seen).find((event) => (event.type as string) === 'rpc.mastra-om.activity'),
+      () =>
+        harness.events
+          .slice(seen)
+          .find(
+            (event) =>
+              (event.type as string) === 'rpc.mastra-om.activity' &&
+              (event.data as { sessionID: string }).sessionID === session.id,
+          ),
       (event) => event !== undefined,
     );
     expect(activity!.data).toEqual({
