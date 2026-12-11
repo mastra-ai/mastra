@@ -183,11 +183,43 @@ describe('draft persistence lifecycle', () => {
     it('answers a save asked for before the key once that key holds the text', async () => {
       const state = mountWithoutKey();
       state.updateDraft(previous => ({ ...previous, text: 'Given back' }));
-      const saving = state.saveNow();
-      expect(await Promise.race([saving, Promise.resolve('waiting')])).toBe('waiting');
+      let settled = false;
+      const saving = state.saveNow().then(done => {
+        settled = true;
+        // Queued now, so it sees storage as it was when the save answered.
+        return { done, stored: readThreadDraft('scope') };
+      });
+      // One event-loop turn, not a duration: a save that answered at once has settled by now.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(settled).toBe(false);
       await state.persistUnder('scope');
-      expect(await saving).toBe(true);
-      expect((await readThreadDraft('scope')).text).toBe('Given back');
+      const { done, stored } = await saving;
+      expect(done).toBe(true);
+      expect((await stored).text).toBe('Given back');
+    });
+
+    it('leaves a newer save from another composer alone when nothing was typed', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const other = mount();
+      await ready(other.state);
+      const state = mountWithoutKey();
+      const persisting = state.persistUnder('scope');
+      other.state.updateDraft({ text: 'Newer', attachments: [] });
+      expect(await other.state.saveNow()).toBe(true);
+      expect(await persisting).toBe(true);
+      expect((await readThreadDraft('scope')).text).toBe('Newer');
+    });
+
+    it('leaves a draft another composer cleared alone when nothing was typed', async () => {
+      await writeThreadDraft('scope', { text: 'Saved', attachments: [] });
+      const other = mount();
+      await ready(other.state);
+      const state = mountWithoutKey();
+      const persisting = state.persistUnder('scope');
+      other.state.updateDraft({ text: '', attachments: [] });
+      expect(await persisting).toBe(true);
+      await saved(other.state);
+      expect((await readThreadDraft('scope')).text).toBe('');
     });
 
     it('keeps saving under the first key when another arrives', async () => {
@@ -198,6 +230,27 @@ describe('draft persistence lifecycle', () => {
       expect(await state.saveNow()).toBe(true);
       expect((await readThreadDraft('scope')).text).toBe('Typed');
       expect((await readThreadDraft('other')).text).toBe('');
+    });
+  });
+
+  describe('when the saved draft cannot be read', () => {
+    it('keeps the text editable and never writes over the record it could not read', async () => {
+      await writeThreadDraft('scope', { text: 'Original', attachments: [] });
+      const get = vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(() => {
+        throw new DOMException('Broken', 'UnknownError');
+      });
+      const { state, unmount } = mount();
+      state.updateDraft({ text: 'Given back', attachments: [] });
+      await ready(state);
+      get.mockRestore();
+      expect(await state.saveNow()).toBe(false);
+      state.updateDraft({ text: 'Edited', attachments: [] });
+      unmount();
+      expect(state.getSnapshot()).toEqual({
+        draft: { text: 'Edited', attachments: [] },
+        status: { restoring: false, saving: false, error: 'Draft could not be restored locally.' },
+      });
+      expect((await readThreadDraft('scope')).text).toBe('Original');
     });
   });
 
