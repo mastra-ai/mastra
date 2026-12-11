@@ -409,7 +409,13 @@ export const Empty: Story = {
   ),
 };
 
+/** Pass the list's own header, so its column names show from the start. */
 export const Loading: Story = {
+  render: () => <DataListSkeleton columns={COLUMNS} header={<RunsHeader />} numberOfRows={5} />,
+};
+
+/** For a list whose columns aren't known yet. */
+export const LoadingWithoutHeader: Story = {
   render: () => <DataListSkeleton columns={COLUMNS} numberOfRows={5} />,
 };
 
