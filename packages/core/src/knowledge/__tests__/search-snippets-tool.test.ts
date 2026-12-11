@@ -29,6 +29,7 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
       op: 'write',
       scope: 'resource:u-1',
       name: 'Finance handbook',
+      key: 'finance-handbook',
       description: 'How the finance team works.',
       body: `Office hours are 9 to 5. ${'Parking is free. '.repeat(30)}Any reimbursement over $500 needs a manager's sign-off. ${'Lunch is at noon. '.repeat(30)}`,
     });
@@ -199,6 +200,7 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
         op: 'write',
         scope: 'resource:u-1',
         name: `Large ${i}`,
+        key: `large-${i}`,
         body: `${big} needle-${i} at the end`,
       });
     }

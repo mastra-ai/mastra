@@ -75,6 +75,7 @@ export function createKnowledgeItemTypeTests(createStore: () => Promise<Knowledg
           op: 'write',
           scope: 'org:acme',
           name: 'Incident log',
+          key: 'incident-log',
           body: 'Incidents.',
           sequence: { orderBy: 'timeline' },
         })

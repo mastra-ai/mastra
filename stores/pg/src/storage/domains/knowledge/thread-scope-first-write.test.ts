@@ -87,7 +87,7 @@ describe('Knowledge Memory thread and resource scopes on Postgres', () => {
     const results = await Promise.allSettled(
       writers.map((knowledge, i) =>
         knowledge.createTools({ principals }).knowledge_page!.execute!(
-          { op: 'write', scope: 'thread:t-race', name: `Plan ${i}` } as never,
+          { op: 'write', scope: 'thread:t-race', name: `Plan ${i}`, key: `plan-${i}` } as never,
           {} as never,
         ),
       ),
@@ -112,7 +112,7 @@ describe('Knowledge Memory thread and resource scopes on Postgres', () => {
     const knowledge = new Knowledge({ storage, tools: { read: true, write: true }, scopes: knowledgeMemoryScopes() });
     const tools = knowledge.createTools({ principals: ['org:acme', 'resource:u-s', 'thread:t-s'] });
     await tools.knowledge_page!.execute!(
-      { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'holidays', body: 'holidays' } as never,
+      { op: 'write', scope: 'org:acme', name: 'Holidays', key: 'search-holidays', body: 'holidays' } as never,
       {} as never,
     );
     const { results } = (await tools.knowledge_search!.execute!(

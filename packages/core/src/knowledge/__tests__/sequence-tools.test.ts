@@ -29,6 +29,7 @@ describe('Knowledge sequence reads through the agent tools', () => {
       op: 'write',
       scope,
       name,
+      key: name.toLowerCase().replaceAll(' ', '-'),
       body: `The ${name} channel.`,
     });
     await sequences.markSequence({ pageId: written.page.id });
