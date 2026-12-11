@@ -50,6 +50,10 @@ export interface CredentialTenantResolverOptions {
    * After either, the resolver is first called again by the next preparation of that context that
    * starts 15 seconds or more after its last lookup. Without this option the resolver is called on
    * every preparation.
+   *
+   * The resolver must read those values before its first `await`. A policy is reused for the values
+   * the context held when its lookup started, and one that changes and changes back while the
+   * lookup runs goes unnoticed.
    */
   reusePolicy?: boolean;
 }
