@@ -44,13 +44,21 @@ export type Cleanup = () => void | Promise<void>;
  */
 export type Register = (ctx: Plugin.Context, runtime: Runtime) => Promise<void | Cleanup>;
 
+/** Why the server part runs inert, and the sentence the user sees. */
+export interface InertReason {
+  /** `invalid-options` when the options failed validation, `error` for any internal failure. */
+  reason: Extract<Status['reason'], 'invalid-options' | 'error'>;
+  /** Readable message: the option problems, or what failed. */
+  message: string;
+}
+
 /**
  * Registered instead of every module when the plugin cannot run (invalid options, a database that
- * does not open), so the TUI still gets answers. `reason` is the human-readable message. The inert
- * `status.get` answers with `managed: false`, `reason: 'invalid-options'` and this message in
- * `lastError.message`, which is where the TUI reads it.
+ * does not open), so the TUI still gets answers. The inert `status.get` answers with
+ * `managed: false`, `reason` set to `inert.reason` and `inert.message` in `lastError.message`,
+ * which is where the TUI reads it. The returned cleanup is awaited when the location unloads.
  */
-export type RegisterInert = (ctx: Plugin.Context, reason: string) => Promise<void | Cleanup>;
+export type RegisterInert = (ctx: Plugin.Context, inert: InertReason) => Promise<void | Cleanup>;
 
 // ---------------------------------------------------------------------------------------------
 // Runtime
@@ -183,8 +191,9 @@ export type ApplyResult = (
 /** The per-session cache of stored units over Mastra storage. Insert only. */
 export interface Mirror {
   /**
-   * Inserts the drafts not stored yet and returns every stored unit of the session plus the ones
-   * this call added. `clock` supplies a creation time for rows first seen outside the hot path.
+   * Inserts the drafts not stored yet. `stored` holds the stored copy of each draft passed in, in
+   * draft order; `added` holds the ones this call inserted. `clock` supplies a creation time for
+   * rows first seen outside the hot path.
    *
    * `stored` is read from storage on every call and the caller may mutate it: the engine mutates
    * list messages in place, and background buffering writes markers onto stored rows directly, so
@@ -228,6 +237,11 @@ export interface StatusStore {
   activity(sessionID: string, entry: Activity): void;
   /** The session's latest activity entries, oldest first, for `status.get`. */
   recent(sessionID: string): Activity[];
+  /**
+   * Drops the session's status back to its initial value, empties its activity history and
+   * notifies the subscribers, so a cleared memory leaves no stale entries in the UI.
+   */
+  reset(sessionID: string): void;
   /** Calls `listener` on every status or activity change; returns the unsubscribe function. */
   subscribe(listener: (change: StatusChange) => void): () => void;
 }
