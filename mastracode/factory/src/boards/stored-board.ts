@@ -1,14 +1,14 @@
-import {
-  FACTORY_PHASE_TOOLS,
-  storedBoardFields,
-  storedPhaseInputSchema,
-  storedBoardDefinitionSchema,
-} from '@internal/factory-contract';
-import type { FactoryPhaseTool } from '@internal/factory-contract';
+import { storedBoardFields, storedPhaseInputSchema, storedBoardDefinitionSchema } from '@internal/factory-contract';
 
 import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
-import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_AGENT_ID } from './define-board.js';
+import {
+  BoardDefinitionError,
+  compileBoardDefinition,
+  declarationOf,
+  FACTORY_AGENT_ID,
+  RETIRED_PHASE_TOOLS,
+} from './define-board.js';
 import type { AnyBoardConfig, BoardPhase, BoardPhaseDefinition } from './define-board.js';
 import type { InstalledBoard } from './registry.js';
 
@@ -324,15 +324,12 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
   });
 }
 
-/** The review tools phases granted before reviews ended with outcomes; board migrations drop them. */
-const grantable: ReadonlySet<string> = new Set(FACTORY_PHASE_TOOLS);
-
 /**
- * A stored phase's tools that a phase can still grant, or undefined when none remain, so a row
- * that still names the retired review tools compiles before the migrations rewrite it.
+ * A stored phase's tools without the retired review tools, once each, or undefined when none remain,
+ * so a row that still names them compiles before the migrations rewrite it.
  */
-export function grantedTools(tools: readonly string[] | null | undefined): FactoryPhaseTool[] | undefined {
-  const granted = tools?.filter((tool): tool is FactoryPhaseTool => grantable.has(tool));
+export function grantedTools(tools: readonly string[] | null | undefined): string[] | undefined {
+  const granted = tools ? [...new Set(tools.filter(tool => !RETIRED_PHASE_TOOLS.has(tool)))] : undefined;
   return granted?.length ? granted : undefined;
 }
 

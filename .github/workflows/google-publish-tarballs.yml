@@ -1,17 +1,22 @@
-name: Upload snapshot tarballs to Google Artifact Registry
+name: Upload tarballs to Google Artifact Registry
 
-# The only job that can write to Google Artifact Registry. google-publish.yml
-# builds and packs a branch with no Google access, then calls this file at
-# @main. The gar-npm-publish Workload Identity pool accepts this file at
+# The only job that can write to Google Artifact Registry for a branch.
+# google-publish.yml (snapshots) and npm-publish.yml (alphas dispatched on a
+# release branch) build and pack with no Google access, then call this file at
+# @main; npm-publish.yml on main uploads alphas itself. The gar-npm-publish Workload Identity pool accepts this file at
 # refs/heads/main and nothing else, so a branch can't change what runs with
 # the write credential: editing its own copy of either workflow changes the
 # job_workflow_ref Google sees, and the token exchange is refused.
 #
 # Branch code built the tarballs, so they are checked before anything is
-# uploaded: a known package name, a 0.0.0-<tag>-<timestamp> snapshot version
-# under a non-release tag, and no publishConfig that could change the tag or
-# send the token to another registry. A snapshot can't replace a version npm
-# has, can't move latest, and can't reach another registry.
+# uploaded: a known package name and no publishConfig that could change the
+# tag or send the token to another registry, plus, by tag:
+# - a snapshot: one 0.0.0-<tag>-<timestamp> version under a non-release tag.
+#   It can't replace a version npm has, move latest, or reach another registry.
+# - alpha: <x.y.z>-alpha.<n> versions, only from a run a release bot
+#   dispatched on a release/* branch (GitHub sets the actor and ref, the
+#   branch can't), and never a version npm already has with other contents.
+#   Someone who can push a branch can't put an alpha in front of npm's.
 
 on:
   workflow_call:
@@ -21,7 +26,7 @@ on:
         required: true
         type: string
       tag:
-        description: Snapshot dist-tag
+        description: Dist-tag, a snapshot tag or alpha
         required: true
         type: string
       dry_run:
@@ -38,6 +43,8 @@ permissions:
 env:
   GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
   GCP_SERVICE_ACCOUNT: npm-publisher@mastra-cloud.iam.gserviceaccount.com
+  # The apps that dispatch alphas on release branches.
+  ALPHA_DISPATCHERS: mastra-platform[bot] reilly-mastra-bot[bot]
 
 jobs:
   upload:
@@ -63,18 +70,31 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
           TARBALLS: ${{ runner.temp }}/tarballs
+          # The calling run's, set by GitHub.
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          ACTOR: ${{ github.actor }}
         run: |
           node <<'NODE'
           const { execFileSync } = require('node:child_process');
+          const crypto = require('node:crypto');
           const fs = require('node:fs');
           const path = require('node:path');
-          const { TAG, TARBALLS } = process.env;
+          const { TAG, TARBALLS, EVENT, REF, ACTOR, ALPHA_DISPATCHERS } = process.env;
           const fail = message => {
             console.log(`::error::${message}`);
             process.exit(1);
           };
-          // npm refuses tags that are semver ranges, such as v1 or x.
-          if (
+          const alpha = TAG === 'alpha';
+          if (alpha) {
+            if (EVENT !== 'workflow_dispatch' || !REF.startsWith('refs/heads/release/')) {
+              fail(`Alphas are only uploaded from a run dispatched on a release branch, not ${EVENT} on ${REF}.`);
+            }
+            if (!ALPHA_DISPATCHERS.split(' ').includes(ACTOR)) {
+              fail(`Alphas are only uploaded from a run a release bot dispatched, not ${ACTOR}.`);
+            }
+          } else if (
+            // npm refuses tags that are semver ranges, such as v1 or x.
             !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(TAG) ||
             /^(latest|next|alpha|beta|rc|stable)$/.test(TAG) ||
             /^v*(?:[xX]|0|[1-9][0-9]*)$/.test(TAG)
@@ -82,8 +102,10 @@ jobs:
             fail(`"${TAG}" is not a snapshot tag.`);
           }
           const unscoped = new Set(['mastra', 'create-mastra', 'mastracode', 'create-factory']);
-          const files = fs.readdirSync(TARBALLS).filter(file => file.endsWith('.tgz'));
+          // npm-publish.yml packs into one directory per package.
+          const files = fs.readdirSync(TARBALLS, { recursive: true }).filter(file => file.endsWith('.tgz'));
           if (files.length === 0) fail('No tarballs to upload.');
+          const npmChecks = [];
           const versions = new Set();
           const names = new Set();
           for (const file of files) {
@@ -94,7 +116,22 @@ jobs:
             if (!/^@mastra\/[a-z0-9][a-z0-9._-]*$/.test(manifest.name) && !unscoped.has(manifest.name)) {
               fail(`${id}: not a Mastra package.`);
             }
-            if (!new RegExp(`^0\\.0\\.0-${TAG}-\\d{14}$`).test(manifest.version)) {
+            if (alpha) {
+              if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.(0|[1-9]\d*)$/.test(manifest.version)) {
+                fail(`${id}: not an <x.y.z>-alpha.<n> version.`);
+              }
+              const tarball = fs.readFileSync(path.join(TARBALLS, file));
+              const integrity = `sha512-${crypto.createHash('sha512').update(tarball).digest('base64')}`;
+              const url = `https://registry.npmjs.org/${manifest.name.replace('/', '%2f')}/${manifest.version}`;
+              npmChecks.push(
+                fetch(url).then(async response => {
+                  if (response.status === 404) return;
+                  if (!response.ok) fail(`${id}: npm answered ${response.status}.`);
+                  const { dist } = await response.json();
+                  if (dist?.integrity !== integrity) fail(`${id}: npm has this version with other contents.`);
+                }),
+              );
+            } else if (!new RegExp(`^0\\.0\\.0-${TAG}-\\d{14}$`).test(manifest.version)) {
               fail(`${id}: not a 0.0.0-${TAG}-<timestamp> snapshot version.`);
             }
             const publishConfig = Object.keys(manifest.publishConfig ?? {}).filter(key => key !== 'access');
@@ -103,8 +140,12 @@ jobs:
             names.add(manifest.name);
             versions.add(manifest.version);
           }
-          if (versions.size !== 1) fail(`Expected one snapshot version, got ${[...versions].join(', ')}.`);
-          console.log(`${files.length} tarball(s), all ${[...versions][0]}`);
+          if (alpha) {
+            Promise.all(npmChecks).then(() => console.log(`${files.length} alpha tarball(s)`));
+          } else {
+            if (versions.size !== 1) fail(`Expected one snapshot version, got ${[...versions].join(', ')}.`);
+            console.log(`${files.length} tarball(s), all ${[...versions][0]}`);
+          }
           NODE
 
       # Workload Identity Federation: GitHub's OIDC token for this job is
@@ -139,7 +180,7 @@ jobs:
           const fs = require('node:fs');
           const path = require('node:path');
           const { TAG, TARBALLS, DRY_RUN, GAR_NPM_REGISTRY, PUBLISH_REGISTRY_TOKEN } = process.env;
-          const files = fs.readdirSync(TARBALLS).filter(file => file.endsWith('.tgz'));
+          const files = fs.readdirSync(TARBALLS, { recursive: true }).filter(file => file.endsWith('.tgz'));
           const npmPublish = file =>
             new Promise(resolve => {
               const args = ['publish', file, '--registry', GAR_NPM_REGISTRY, '--tag', TAG, '--access', 'public', '--ignore-scripts'];

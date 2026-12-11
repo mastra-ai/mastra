@@ -12,7 +12,7 @@ export type PsychoscriptCodeModeProcessorOptions = PsychoscriptCodeModeOptions;
  * Adds the `execute` tool to every step, over the tools the step resolved (MCP, workspace and
  * request-scoped tools included), and tells the model those tools are also callable in code.
  *
- * Programs are checkpointed to `cache`, else the Mastra server cache. With the default
+ * Programs are checkpointed to `checkpoints.cache`, else the Mastra server cache. With the default
  * `InMemoryServerCache`, nested approval and nested suspend work within the same process, and
  * periodic and shutdown checkpoints stay in process memory; resuming after a restart or on another
  * instance needs a persistent cache (Redis, Valkey, Convex).

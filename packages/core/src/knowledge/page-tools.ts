@@ -6,7 +6,6 @@ import type {
   KnowledgeNote,
   KnowledgePage,
   KnowledgePageActivityEvent,
-  KnowledgePageSearchHit,
   KnowledgePinKind,
   KnowledgeStorage,
   KnowledgeSequenceItemRecord,
@@ -78,6 +77,8 @@ import type { KnowledgeRunContext } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import { encodeKnowledgeScopeId } from './scope-address';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
+import { fuse, readSemanticPageHit } from './search';
+import type { SearchHit } from './search';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
 import { knowledgeEmbedFailedWarning } from './semantic';
 import type { KnowledgeSemanticIndex } from './semantic';
@@ -137,9 +138,6 @@ function pageEmbedFailed(storage: KnowledgeStorage, page: KnowledgePage): () => 
     return knowledgeEmbedFailedWarning(`page "${refs.get(page.id) ?? page.id}"`);
   };
 }
-
-/** Reciprocal-rank constant: results ranked well by either list rise; neither list's scores need comparing. */
-const RRF_K = 60;
 
 /** Which tools to build. `pins` adds `knowledge_pin`. @internal */
 export interface KnowledgePageToolGroups {
@@ -495,7 +493,7 @@ export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
         ? await run.roleOn(found)
         : knowledgeRoleOn(run.runtime.compiled, run.principals, {
             address,
-            parentAddress: run.runtime.firstWriteParentAddress(address, run.principals),
+            parentAddress: await run.runtime.firstWriteParentAddress(address, run.principals),
           });
       const can: HeldScopeAccess = !role ? 'none' : knowledgeRoleAtLeast(role, 'contributor') ? 'write' : 'read';
       return { address, ...(page ? { page } : {}), role, can };
@@ -772,31 +770,6 @@ async function requireAudienceAuthority(run: KnowledgeRun, audience: string[]): 
   }
 }
 
-type SearchHit = KnowledgePageSearchHit | { type: 'item'; item: KnowledgeSequenceItemRecord; page: KnowledgePage };
-
-const hitKey = (hit: SearchHit) =>
-  hit.type === 'page' ? `page:${hit.page.id}` : hit.type === 'note' ? `note:${hit.note.id}` : `item:${hit.item.id}`;
-
-/** Reciprocal rank fusion of ranked lists, best `max` first. */
-function fuse(lists: SearchHit[][], max: number): SearchHit[] {
-  const fused = new Map<string, { hit: SearchHit; score: number }>();
-  for (const list of lists) {
-    list.forEach((hit, rank) => {
-      const key = hitKey(hit);
-      const item = fused.get(key) ?? { hit, score: 0 };
-      if (hit.type === 'item' && item.hit.type === 'item' && hit.item.version > item.hit.item.version) {
-        item.hit = hit;
-      }
-      item.score += 1 / (RRF_K + rank + 1);
-      fused.set(key, item);
-    });
-  }
-  return [...fused.values()]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, max)
-    .map(item => item.hit);
-}
-
 function searchTool(host: KnowledgePageToolHost) {
   return createTool({
     id: 'knowledge_search',
@@ -923,14 +896,7 @@ function searchTool(host: KnowledgePageToolHost) {
               return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
             }
             if (itemsOnly) return null;
-            if (candidate.kind === 'page') {
-              const page = await run.storage.getPage({ id: candidate.id, read: run.read });
-              return page && !page.deletedAt && !page.isScope && inScope(page) ? { type: 'page', page } : null;
-            }
-            const note = await run.storage.getNote({ id: candidate.id, read: run.read });
-            if (!note || note.deletedAt) return null;
-            const page = await run.storage.getPage({ id: note.pageId, read: run.read });
-            return page && !page.deletedAt && inScope(page) ? { type: 'note', page, note } : null;
+            return readSemanticPageHit(run.storage, candidate, run.read, scopeIds);
           })
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {
@@ -2052,7 +2018,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           type: 'string',
           minLength: 1,
           description:
-            'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty.',
+            'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty; the result lists the ones it created in `createdParents`.',
         },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         body: {
@@ -2151,7 +2117,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         bestEffort(host, 'link', () =>
           checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
         );
-      const done = async (page: KnowledgePage, feedback?: { links?: Awaited<ReturnType<typeof checkLinks>> }) => {
+      const done = async (
+        page: KnowledgePage,
+        feedback?: { links?: Awaited<ReturnType<typeof checkLinks>>; madeParents?: KnowledgePage[] },
+      ) => {
         // A bare key's nearby candidates, or a search cut short, say more than the saved-body check can.
         const keyRefs = new Map(
           (links?.unresolved ?? [])
@@ -2162,8 +2131,20 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           ...feedback.links,
           unresolved: feedback.links.unresolved.map(entry => keyRefs.get(entry.ref) ?? entry),
         };
+        const made = feedback?.madeParents ?? [];
+        const refs = await pageRefs(run, [page, ...made]);
         return {
-          page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
+          page: { ...pageSummary(page, refs), version: page.version },
+          // Parents a path in name created, empty, so the caller can fill or remove them.
+          ...(made.length
+            ? {
+                createdParents: made.map(parent => ({
+                  id: parent.id,
+                  name: parent.name,
+                  ref: refs.refs.get(parent.id) ?? parent.id,
+                })),
+              }
+            : {}),
           ...(links?.rewritten.length ? { rewrittenLinks: links.rewritten } : {}),
           ...linkFeedbackResult(checked),
         };
@@ -2270,7 +2251,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           await syncKnowledgePageBodyLinks(storage, created);
           await refreshKnowledgeLinksTo(storage, [...made, created]);
         });
-        return done(created, { links: await bodyLinks(created) });
+        return done(created, { links: await bodyLinks(created), madeParents: made });
       }
 
       if (!args.page) throw new Error(`op "${args.op}" needs page.`);
