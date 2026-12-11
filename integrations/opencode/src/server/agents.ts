@@ -1,9 +1,18 @@
 import type { Plugin } from '@opencode/plugin';
-import { DENY_ALL, isSmallModelCandidate, listContains, SMALL_MODEL_FAMILIES } from '../host/model-path.js';
+import {
+  agentModel,
+  findModel,
+  lowerVariant,
+  minimalVariant,
+  sessionParent,
+  shapeHiddenAgent,
+  smallModel,
+} from '../host/model-path.js';
 import type { HostModelInfo, HostModelRef } from '../host/model-path.js';
 import type { Register, Role, Runtime } from './contracts.js';
 import { warn } from './log.js';
 import { helperState } from './model-state.js';
+import type { HelperEntry } from './model-state.js';
 
 /** Names and descriptions of the hidden agents, shown where OpenCode lists agents. */
 const AGENTS: Record<Role, { name: string; description: string }> = {
@@ -16,9 +25,6 @@ const AGENTS: Record<Role, { name: string; description: string }> = {
     description: 'Condenses Observational Memory observations. Set its model under agents.reflector.model.',
   },
 };
-
-/** Title of helper sessions; OpenCode shows it wherever child sessions are listed. */
-const HELPER_TITLE = 'Observational Memory';
 
 /** Deleted session ids remembered for late helper creations; older ones are long settled. */
 const DELETED_LIMIT = 256;
@@ -33,24 +39,30 @@ export interface ResolvedModel {
 }
 
 /**
- * Registers the hidden `observer` and `reflector` agents, shaped like OpenCode's `title` agent,
- * and drops helper session bookkeeping when an observed session is deleted.
+ * Registers the hidden `observer` and `reflector` agents and forgets helper sessions when a
+ * session is deleted.
  */
 export const register: Register = async (ctx, runtime) => {
-  const registration = await ctx.agent.transform(editor => {
-    for (const role of ['observer', 'reflector'] as const) {
-      editor.update(role, agent => {
-        agent.name = AGENTS[role].name as typeof agent.name;
-        agent.description = AGENTS[role].description;
-        agent.mode = 'primary';
-        agent.hidden = true;
-        agent.permissions.push({ ...DENY_ALL });
-      });
-    }
-  });
-  const off = runtime.events.on('session.deleted', 'model.helper-cleanup', event =>
+  const registration = await ctx.agent.transform(
+    /** Adds or reshapes both agents; see `shapeHiddenAgent` for how config overrides them. */
+    editor => {
+      for (const role of ['observer', 'reflector'] as const) {
+        editor.update(
+          role,
+          /** Gives the agent the shape of OpenCode's `title` agent. */
+          agent => shapeHiddenAgent(agent, AGENTS[role].name, AGENTS[role].description),
+        );
+      }
+    },
+  );
+  const off = runtime.events.on(
+    'session.deleted',
+    'model.helper-cleanup',
+    /** Forgets the deleted session's helpers, or the deleted helper itself. */
+    event =>
     forgetSession(ctx, runtime, event.data.sessionID),
   );
+  /** Removes the event handler and the agent transform when the location unloads. */
   return async () => {
     off();
     await registration.dispose();
@@ -58,41 +70,56 @@ export const register: Register = async (ctx, runtime) => {
 };
 
 /**
- * Resolves the model a role uses for a session: the role agent's model, then the `title`
- * agent's, then the small model of the session's provider, then the session's own model. A
- * candidate counts only when `ctx.model.list()` holds it. Config is applied after the plugin's
- * agent transform, so this runs at call time instead of copying `title` into the registration.
+ * Resolves the model a role uses for a session, the way OpenCode picks its title model: the role
+ * agent's model, then the `title` agent's, then the small model of the session's provider, then
+ * the session's own model. A candidate counts only when `ctx.model.list()` holds it. Variants
+ * follow the title rule, so a session running at a high reasoning variant does not run the
+ * Observer at that variant (see `minimalVariant` and `lowerVariant` in src/host/model-path.ts).
  *
- * The server default is a last resort for a session that has no model yet.
+ * A session without a model yet uses the small model of the server default's provider, then the
+ * server default.
  */
 export async function resolveRoleModel(ctx: Plugin.Context, role: Role, sessionID: string): Promise<ResolvedModel> {
   const models = (await ctx.model.list()).data;
-  const available = (ref: HostModelRef | undefined): ref is HostModelRef =>
-    ref !== undefined && listContains(models, ref);
 
-  const own = await agentModel(ctx, role);
-  if (available(own)) return { ref: own, source: 'agent' };
-  const title = await agentModel(ctx, 'title');
-  if (available(title)) return { ref: title, source: 'title' };
+  for (const [agentID, source] of [
+    [role, 'agent'],
+    ['title', 'title'],
+  ] as const) {
+    const ref = await agentModel(ctx, agentID);
+    const info = ref === undefined ? undefined : findModel(models, ref);
+    if (ref !== undefined && info !== undefined)
+      return { ref: withVariant(info, ref.variant ?? minimalVariant(info)), source };
+  }
 
-  const session = await ctx.session.get({ sessionID });
-  const current = session.model;
+  const current = (await ctx.session.get({ sessionID })).model;
   if (current !== undefined) {
     const small = smallModel(models, current.providerID);
-    if (small !== undefined) return { ref: small, source: 'small' };
-    if (available(current)) return { ref: current, source: 'session' };
+    if (small !== undefined) return { ref: withVariant(small, minimalVariant(small)), source: 'small' };
+    const info = findModel(models, current);
+    if (info !== undefined) {
+      return { ref: withVariant(info, lowerVariant(info, current.variant) ?? current.variant), source: 'session' };
+    }
   }
+
   const fallback = (await ctx.model.default()).data;
   if (fallback !== null && fallback.enabled !== false) {
-    return { ref: { providerID: fallback.providerID, id: fallback.id }, source: 'default' };
+    const small = smallModel(models, fallback.providerID);
+    if (small !== undefined) return { ref: withVariant(small, minimalVariant(small)), source: 'small' };
+    return { ref: withVariant(fallback, lowerVariant(fallback, undefined)), source: 'default' };
   }
   throw new Error(
     `No model is available for the ${role}. Set agents.${role}.model in opencode.json to a model from \`opencode models\`.`,
   );
 }
 
+/** A reference to `model`, with `variant` when there is one. */
+function withVariant(model: HostModelInfo, variant: string | undefined): HostModelRef {
+  return { providerID: model.providerID, id: model.id, ...(variant === undefined ? {} : { variant }) };
+}
+
 /** `provider/model`, with `#variant` when set: the form `status.models` shows. */
-export function modelLabel(ref: HostModelRef): string {
+function modelLabel(ref: HostModelRef): string {
   return `${ref.providerID}/${ref.id}${ref.variant === undefined ? '' : `#${ref.variant}`}`;
 }
 
@@ -104,21 +131,24 @@ export function reportRoleModel(runtime: Runtime, sessionID: string, role: Role,
   runtime.status.set(sessionID, { models: { ...models, [role]: label } });
 }
 
-/** The `ctx.storage` key of the helper session that serves `sessionID` with `ref`. */
-export function helperKey(sessionID: string, ref: HostModelRef): string {
-  return `helper/${sessionID}/${ref.providerID}/${ref.id}`;
+/**
+ * The `ctx.storage` key of a role's helper session for `sessionID`, or, without a role, the
+ * prefix of every helper key of that session.
+ */
+export function helperKey(sessionID: string, role?: Role): string {
+  return `helper/${sessionID}/${role ?? ''}`;
 }
 
 /**
- * The helper session that runs a role's calls for `sessionID` with `ref`, created on first use as
- * a hidden child of the observed session. The key leaves out the role, so both roles share one
- * helper when they resolve to the same model; the helper then keeps the agent of the role that
- * created it.
+ * The helper session that runs a role's calls for `sessionID`, created on that role's first call
+ * as a hidden child of the observed session. Each role has its own helper, so a role's agent
+ * settings (`agents.<role>.request`) apply only to its own calls.
  *
- * A stored id whose session is gone, or whose parent is not `sessionID`, is replaced. Concurrent
- * calls for one key share one creation.
+ * When the resolved model or variant differs from the one the helper last ran, the helper is
+ * switched to it. A stored id whose session is gone, or whose parent is not `sessionID`, is
+ * replaced. Concurrent calls for one role share one lookup.
  */
-export function helperSession(
+export async function helperSession(
   ctx: Plugin.Context,
   runtime: Runtime,
   sessionID: string,
@@ -126,27 +156,65 @@ export function helperSession(
   ref: HostModelRef,
 ): Promise<string> {
   const state = helperState(runtime);
-  const key = helperKey(sessionID, ref);
-  const known = state.pending.get(key);
-  if (known !== undefined) return known;
-  const created = findOrCreateHelper(ctx, runtime, sessionID, role, ref, key);
-  state.pending.set(key, created);
-  // A failed lookup must not stick: the next call tries again.
-  created.catch(() => {
-    if (state.pending.get(key) === created) state.pending.delete(key);
-  });
-  return created;
+  const key = helperKey(sessionID, role);
+  let pending = state.entries.get(key);
+  if (pending === undefined)
+    pending = remember(runtime, key, findOrCreateHelper(ctx, runtime, sessionID, role, ref, key));
+  const entry = await pending;
+  if (sameRef(entry.ref, ref)) return entry.helperID;
+  // Only the first caller after a change switches; later callers wait on its result.
+  if (state.entries.get(key) === pending) {
+    pending = remember(runtime, key, switchHelper(ctx, key, entry.helperID, ref));
+  } else {
+    pending = state.entries.get(key) ?? pending;
+  }
+  return (await pending).helperID;
 }
 
 /**
- * Drops the remembered helper for `sessionID` and `ref`, so the next call checks storage and the
- * host again. Called after a failed call, since the helper may be the reason.
+ * Drops the remembered helper of a role, so the next call checks storage and the host again.
+ * Called after a failed call, since the helper may be the reason.
  */
-export function forgetHelper(runtime: Runtime, sessionID: string, ref: HostModelRef): void {
-  helperState(runtime).pending.delete(helperKey(sessionID, ref));
+export function forgetHelper(runtime: Runtime, sessionID: string, role: Role): void {
+  const state = helperState(runtime);
+  const key = helperKey(sessionID, role);
+  state.entries.delete(key);
+  state.ids.delete(key);
 }
 
-/** Reads the stored helper, checks it still exists, or creates and stores a new one. */
+/** Stores a helper lookup in the shared cache; a failed lookup is dropped so the next call retries. */
+function remember(runtime: Runtime, key: string, lookup: Promise<HelperEntry>): Promise<HelperEntry> {
+  const state = helperState(runtime);
+  state.entries.set(key, lookup);
+  lookup.then(
+    /** Records the helper id, so its own deletion can be matched to this entry. */
+    entry => {
+      if (state.entries.get(key) === lookup) state.ids.set(key, entry.helperID);
+    },
+    /** Forgets the failed lookup. */
+    () => {
+      if (state.entries.get(key) === lookup) {
+        state.entries.delete(key);
+        state.ids.delete(key);
+      }
+    },
+  );
+  return lookup;
+}
+
+/** Moves a helper to `ref` and stores the new model with it. */
+async function switchHelper(
+  ctx: Plugin.Context,
+  key: string,
+  helperID: string,
+  ref: HostModelRef,
+): Promise<HelperEntry> {
+  await ctx.session.switchModel({ sessionID: helperID, model: ref });
+  await ctx.storage.set(key, storedValue(helperID, ref));
+  return { helperID, ref };
+}
+
+/** Reads the stored helper and checks it still exists, or creates and stores a new one. */
 async function findOrCreateHelper(
   ctx: Plugin.Context,
   runtime: Runtime,
@@ -154,95 +222,101 @@ async function findOrCreateHelper(
   role: Role,
   ref: HostModelRef,
   key: string,
-): Promise<string> {
+): Promise<HelperEntry> {
   const state = helperState(runtime);
-  if (state.deleted.has(sessionID)) throw new Error(`Session ${sessionID} was deleted`);
+  if (state.deleted.has(sessionID)) throw new Error(`session ${sessionID} was deleted`);
   const stored = readStored(await ctx.storage.get(key));
-  if (stored !== undefined && (await isHelperOf(ctx, stored.sessionID, sessionID))) {
-    // The key holds provider and model only, so a variant change from config reuses the helper.
-    if (stored.variant !== ref.variant) {
-      await ctx.session.switchModel({ sessionID: stored.sessionID, model: ref });
-      await ctx.storage.set(key, storedValue(stored.sessionID, ref));
-    }
-    return stored.sessionID;
+  if (stored !== undefined && (await sessionParent(ctx, stored.sessionID))?.parentID === sessionID) {
+    // A value without a model, from an older layout, makes the caller switch the helper once.
+    return { helperID: stored.sessionID, ref: stored.model ?? { providerID: '', id: '' } };
   }
 
-  const helper = await ctx.session.create({ parentID: sessionID, agent: role, model: ref, title: HELPER_TITLE });
+  const helper = await ctx.session.create({
+    parentID: sessionID,
+    agent: role,
+    model: ref,
+    title: `Observational Memory: ${role}`,
+  });
+  // The parent can be deleted while the helper is created or its key written; the delete handler
+  // has already run its cleanup by then, so this call cleans up after itself.
   if (state.deleted.has(sessionID)) {
-    throw new Error(`Session ${sessionID} was deleted`);
+    await discard(ctx, helper.id);
+    throw new Error(`session ${sessionID} was deleted`);
   }
   await ctx.storage.set(key, storedValue(helper.id, ref));
-  // The parent can be deleted while the key is written; the delete handler has already scanned.
   if (state.deleted.has(sessionID)) {
     await ctx.storage.remove(key);
-    throw new Error(`Session ${sessionID} was deleted`);
+    await discard(ctx, helper.id);
+    throw new Error(`session ${sessionID} was deleted`);
   }
-  return helper.id;
+  return { helperID: helper.id, ref };
 }
 
-/** Whether `helperID` exists and is a child of `sessionID`. */
-async function isHelperOf(ctx: Plugin.Context, helperID: string, sessionID: string): Promise<boolean> {
+/** Deletes a helper nobody will use; a failure leaves an empty child session and is only logged. */
+async function discard(ctx: Plugin.Context, helperID: string): Promise<void> {
   try {
-    const info = await ctx.session.get({ sessionID: helperID });
-    return info.parentID === sessionID;
-  } catch {
-    // A missing session rejects. Any other failure also means a new helper, which costs one
-    // empty session and keeps memory working.
-    return false;
+    await ctx.session.remove({ sessionID: helperID });
+  } catch (error) {
+    warn(`Could not remove the unused hidden session ${helperID}`, error);
   }
+}
+
+/** Whether two references name the same model and variant. */
+function sameRef(a: HostModelRef, b: HostModelRef): boolean {
+  return a.providerID === b.providerID && a.id === b.id && a.variant === b.variant;
 }
 
 /** The stored value of a helper key. */
-function storedValue(helperID: string, ref: HostModelRef): { sessionID: string; variant?: string } {
-  return { sessionID: helperID, ...(ref.variant === undefined ? {} : { variant: ref.variant }) };
+function storedValue(helperID: string, ref: HostModelRef): { sessionID: string; model: HostModelRef } {
+  return { sessionID: helperID, model: { ...ref } };
 }
 
 /** Parses a stored helper value; anything else counts as absent. */
-function readStored(value: unknown): { sessionID: string; variant?: string } | undefined {
+function readStored(value: unknown): { sessionID: string; model?: HostModelRef } | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const record = value as Record<string, unknown>;
   if (typeof record.sessionID !== 'string') return undefined;
-  return { sessionID: record.sessionID, ...(typeof record.variant === 'string' ? { variant: record.variant } : {}) };
-}
-
-/** The model of an agent, or undefined when the agent or its model is missing. */
-async function agentModel(ctx: Plugin.Context, agentID: string): Promise<HostModelRef | undefined> {
-  try {
-    return (await ctx.agent.get({ agentID })).data.model;
-  } catch {
-    // An unknown agent rejects; resolution moves to the next candidate.
-    return undefined;
-  }
-}
-
-/** The small model OpenCode would choose for titles on `providerID`, as a reference. */
-function smallModel(models: readonly HostModelInfo[], providerID: string): HostModelRef | undefined {
-  const candidates = models.filter(
-    model => model.providerID === providerID && model.enabled !== false && isSmallModelCandidate(model),
-  );
-  for (const family of SMALL_MODEL_FAMILIES) {
-    const match = candidates.find(model => model.family === family);
-    if (match !== undefined) return { providerID: match.providerID, id: match.id };
-  }
-  return undefined;
+  const model = record.model as Record<string, unknown> | undefined;
+  const valid =
+    typeof model === 'object' &&
+    model !== null &&
+    typeof model.providerID === 'string' &&
+    typeof model.id === 'string' &&
+    (model.variant === undefined || typeof model.variant === 'string');
+  return { sessionID: record.sessionID, ...(valid ? { model: model as unknown as HostModelRef } : {}) };
 }
 
 /**
- * Forgets the helpers of a deleted session and removes their stored keys. OpenCode deletes the
- * helper sessions with their parent; the keys are the plugin's. Never throws: it runs as an
- * event handler.
+ * Handles `session.deleted`. For a helper, its cached entry and stored key are dropped, so the
+ * next call creates a new one. For an observed session, every cached entry and stored key of its
+ * helpers is dropped; OpenCode removes the helper sessions themselves with their parent
+ * (packages/core/src/session.ts:425-439, noted in src/host/model-path.ts). Never throws: it runs
+ * as an event handler.
  */
 async function forgetSession(ctx: Plugin.Context, runtime: Runtime, sessionID: string): Promise<void> {
   const state = helperState(runtime);
+  const host = runtime.ctxFor(sessionID) ?? ctx;
+  const stale: string[] = [];
+  for (const [key, helperID] of state.ids) if (helperID === sessionID) stale.push(key);
+  for (const key of stale) {
+    state.entries.delete(key);
+    state.ids.delete(key);
+  }
+
   state.deleted.add(sessionID);
   for (const old of state.deleted) {
     if (state.deleted.size <= DELETED_LIMIT) break;
     state.deleted.delete(old);
   }
-  const prefix = `helper/${sessionID}/`;
-  for (const key of [...state.pending.keys()]) if (key.startsWith(prefix)) state.pending.delete(key);
-  const host = runtime.ctxFor(sessionID) ?? ctx;
+  const prefix = helperKey(sessionID);
+  for (const key of [...state.entries.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    state.entries.delete(key);
+    state.ids.delete(key);
+  }
+
   try {
+    for (const key of stale) await host.storage.remove(key);
     let after: string | undefined;
     do {
       const page = await host.storage.scan({ prefix, ...(after === undefined ? {} : { after }) });
@@ -250,6 +324,6 @@ async function forgetSession(ctx: Plugin.Context, runtime: Runtime, sessionID: s
       after = page.next;
     } while (after !== undefined);
   } catch (error) {
-    warn(`Removing the helper sessions of ${sessionID} failed`, error);
+    warn(`Could not remove the stored Observational Memory records of deleted session ${sessionID}`, error);
   }
 }
