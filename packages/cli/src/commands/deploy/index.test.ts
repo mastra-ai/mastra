@@ -100,7 +100,53 @@ describe('project resolution', () => {
     });
   });
 
+  describe('project saved in the deploy config', () => {
+    const linked = {
+      projectId: 'project-1',
+      projectName: 'my-app',
+      projectSlug: 'my-app',
+      organizationId: 'org-1',
+    };
+    const savedResolution = {
+      existing: true,
+      projectId: 'project-1',
+      projectName: 'my-app',
+      projectSlug: 'my-app',
+    };
+
+    it('keeps the saved link when the project still exists', async () => {
+      fetchProjectsMock.mockResolvedValue([
+        { id: 'project-1', name: 'my-app', slug: 'my-app', organizationId: 'org-1' },
+      ]);
+
+      await expect(resolveProject('token', 'org-1', linked)).resolves.toEqual(savedResolution);
+    });
+
+    it.each([false, true])('reports a deleted saved project instead of switching projects (yes: %s)', async yes => {
+      selectMock.mockClear();
+      createProjectMock.mockClear();
+      fetchProjectsMock.mockResolvedValue([
+        { id: 'project-2', name: 'my-app', slug: 'my-app', organizationId: 'org-1' },
+      ]);
+
+      await expect(resolveProject('token', 'org-1', linked, undefined, 'my-app', yes)).rejects.toThrow(
+        /\.mastra-project\.json \(project-1\).*Delete.*--project/,
+      );
+      expect(selectMock).not.toHaveBeenCalled();
+      expect(createProjectMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the saved link when the project list cannot be fetched', async () => {
+      fetchProjectsMock.mockRejectedValue(new Error('temporary API failure'));
+
+      await expect(resolveProject('token', 'org-1', linked)).resolves.toEqual(savedResolution);
+    });
+  });
+
   it('treats a linked config with a stale name as already linked', async () => {
+    fetchProjectsMock.mockResolvedValue([
+      { id: 'project-1', name: 'platform-name', slug: 'platform-name', organizationId: 'org-1' },
+    ]);
     // Stale local name: warn, but don't rewrite the config.
     const config = {
       projectId: 'project-1',
@@ -208,9 +254,7 @@ describe('deploy option validation', () => {
   });
 });
 
-// A headless deploy saved MASTRA_ORG_ID verbatim to .mastra-project.json, because the
-// platform accepted the deploy for the API token's org anyway. (#32508)
-describe('headless MASTRA_ORG_ID', () => {
+describe('deploy organization and linked config', () => {
   const linkedConfig = {
     projectId: 'proj_1',
     projectName: 'my-app',
@@ -236,6 +280,7 @@ describe('headless MASTRA_ORG_ID', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  // The platform accepted the deploy for the token's org but the CLI saved the malformed ID. (#32508)
   it('refuses a MASTRA_ORG_ID that is not an organization ID and leaves the project link alone', async () => {
     writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_1\nMASTRA_ORG_ID=2027\n');
 
@@ -257,6 +302,28 @@ describe('headless MASTRA_ORG_ID', () => {
     );
     expect(getTokenSpy).not.toHaveBeenCalled();
     getTokenSpy.mockRestore();
+  });
+
+  it('names the custom config that points to a deleted project before fetching environments', async () => {
+    const config = 'production-project.json';
+    writeFileSync(join(dir, config), JSON.stringify(linkedConfig));
+    vi.stubEnv('MASTRA_API_TOKEN', undefined);
+    vi.stubEnv('MASTRA_ORG_ID', linkedConfig.organizationId);
+    const getTokenSpy = vi.spyOn(credentials, 'getToken').mockResolvedValue('signed-in-token');
+    const loadCredentialsSpy = vi.spyOn(credentials, 'loadCredentials').mockResolvedValue(null);
+    fetchProjectsMock.mockResolvedValue([]);
+    fetchEnvironmentsMock.mockRejectedValue(new Error('Project not found'));
+
+    try {
+      await expect(unifiedDeployAction(dir, { config, yes: true })).rejects.toThrow(
+        /production-project\.json \(proj_1\).*Delete.*--project/,
+      );
+      expect(fetchEnvironmentsMock).not.toHaveBeenCalled();
+      expect(JSON.parse(readFileSync(join(dir, config), 'utf-8'))).toEqual(linkedConfig);
+    } finally {
+      getTokenSpy.mockRestore();
+      loadCredentialsSpy.mockRestore();
+    }
   });
 
   it('deploys to the organization a canonical MASTRA_ORG_ID names', async () => {

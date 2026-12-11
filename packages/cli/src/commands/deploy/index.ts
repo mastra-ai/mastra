@@ -57,7 +57,12 @@ import { createServerProject } from '../server/platform-api.js';
 import type { ServerProjectRegion } from '../server/platform-api.js';
 import { getDeployEnvFiles, loadDeployEnvFromDotenv, readEnvVars, getMastraVersion } from '../studio/deploy.js';
 import { createProject, fetchProjects as fetchStudioProjects } from '../studio/platform-api.js';
-import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
+import {
+  getProjectConfigToSave,
+  loadProjectConfig,
+  PROJECT_CONFIG_FILE,
+  saveProjectConfig,
+} from '../studio/project-config.js';
 import { maybeAutoProvisionDatabases } from './auto-provision-database.js';
 import { getOverwrittenEnvKeys } from './env-vars.js';
 import { missingHeadlessIdsError } from './headless-ids.js';
@@ -884,6 +889,7 @@ export async function resolveProject(
   flagProject?: string,
   defaultName?: string | null,
   autoAccept?: boolean,
+  configFile?: string,
 ): Promise<ProjectResolution> {
   const envProjectId = process.env.MASTRA_PROJECT_ID;
   if (envProjectId) {
@@ -916,11 +922,21 @@ export async function resolveProject(
   }
 
   if (projectConfig?.projectId && projectConfig.organizationId === orgId) {
+    const savedId = projectConfig.projectId;
+    // If the list is unavailable, let the deploy surface any API error as before.
+    const projects = await fetchProjects(token, orgId).catch(() => null);
+    if (projects && !projects.some(project => project.id === savedId)) {
+      const file = configFile || PROJECT_CONFIG_FILE;
+      throw new Error(
+        `The project saved in ${file} (${savedId}) no longer exists in this organization. ` +
+          `Delete ${file} to pick or create a project, or pass --project <id-or-slug> to deploy to another one.`,
+      );
+    }
     return {
       existing: true,
-      projectId: projectConfig.projectId,
-      projectName: projectConfig.projectName ?? projectConfig.projectId,
-      projectSlug: projectConfig.projectSlug ?? projectConfig.projectName ?? projectConfig.projectId,
+      projectId: savedId,
+      projectName: projectConfig.projectName ?? savedId,
+      projectSlug: projectConfig.projectSlug ?? projectConfig.projectName ?? savedId,
     };
   }
 
@@ -1589,7 +1605,15 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   const { orgId, orgName } = await resolveOrg(token, projectConfig, opts.org);
 
   // Step 4: Resolve project (does NOT create yet)
-  let resolution = await resolveProject(token, orgId, projectConfig, opts.project, packageName, autoAccept);
+  let resolution = await resolveProject(
+    token,
+    orgId,
+    projectConfig,
+    opts.project,
+    packageName,
+    autoAccept,
+    opts.config,
+  );
 
   if (resolution.existing && isFactoryProject) {
     const targetIsFactory = await lookupProjectFactoryFlag(token, orgId, resolution.projectId);
