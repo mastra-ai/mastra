@@ -1,24 +1,29 @@
+import { fileURLToPath } from 'node:url';
+import type { Plugin } from '@opencode/plugin';
+import type { MastraDBMessage, ObservationalMemory } from '../../src/server/contracts.js';
+import { coverageProblems } from '../support/coverage.js';
 import { messageText, sharedRuntime } from './harness.js';
-import type { ChatMessage, ChatRequest, Harness } from './harness.js';
+import type { ChatMessage, ChatRequest, Harness, PluginEntry } from './harness.js';
 
 // Shared pieces of the host history contract tests: scripted Observer and Reflector replies, the
-// built plugin's runtime as the tests read it, and a request validity check.
+// built plugin's runtime as the tests read it, request checks, and the turn driver's coverage
+// invariant over every `context` call (recorded by a plugin before this one and by
+// test/fixtures/after-plugin after it).
 
 /** The part of the built plugin's runtime the tests read. */
 export interface RuntimeLike {
-  shared<T>(key: string, init: () => T): T;
-  engine(sessionID: string): {
+  engine(sessionID: string): Pick<ObservationalMemory, 'getUnobservedMessages'> & {
     getRecord(threadId: string, resourceId?: string): Promise<{ activeObservations?: string; lastObservedAt?: Date } | null>;
     getStorage(): {
       listMessages(input: {
         threadId: string;
         perPage: false;
         orderBy: { field: 'createdAt'; direction: 'ASC' };
-      }): Promise<{ messages: Array<{ id: string; content: unknown }> }>;
+      }): Promise<{ messages: MastraDBMessage[] }>;
     };
   };
   status: {
-    get(sessionID: string): { managed: boolean; reason?: string };
+    get(sessionID: string): { managed: boolean; reason?: string; pendingTokens: number };
     recent(sessionID: string): Array<{ kind: string; text: string }>;
   };
 }
@@ -29,7 +34,7 @@ export function runtime(): RuntimeLike {
 }
 
 /** The stored units of a session, oldest first. */
-export async function units(sessionID: string): Promise<Array<{ id: string; content: unknown }>> {
+export async function units(sessionID: string): Promise<MastraDBMessage[]> {
   const { messages } = await runtime()
     .engine(sessionID)
     .getStorage()
@@ -93,4 +98,93 @@ export function texts(request: ChatRequest): string[] {
 /** The agent-loop requests (those offering tools) the model received from `since` on. */
 export function agentRequests(harness: Harness, since = 0): ChatRequest[] {
   return harness.model.requests.slice(since).filter((request) => request.tools.length > 0);
+}
+
+/** One call as the recording plugin before this one saw it. */
+interface Before {
+  sessionID: string;
+  view: string[];
+}
+
+/** One call as test/fixtures/after-plugin recorded it. */
+interface After {
+  sessionID: string;
+  sent: string[];
+  rows?: MastraDBMessage[];
+  record?: Parameters<ObservationalMemory['getUnobservedMessages']>[1];
+  lastUserId?: string;
+  floor?: string[];
+}
+
+const befores: Before[] = [];
+const afters = ((globalThis as Record<symbol, unknown>)[Symbol.for('mastra-om.after')] ??= []) as After[];
+
+/** Records each `context` call's view before the plugin's hook runs. Pass it as an in-process plugin. */
+export const beforePlugin: Plugin.Plugin = {
+  id: 'mastra-om-before',
+  async setup(ctx) {
+    await ctx.session.hook('context', (event) => {
+      befores.push({
+        sessionID: event.sessionID,
+        view: event.messages.map((message) => (message as { id?: string }).id ?? '-'),
+      });
+    });
+  },
+};
+
+/** The recording plugin that runs after this one; list it after the plugin in `packages`. */
+export const AFTER_PLUGIN: PluginEntry = {
+  package: fileURLToPath(new URL('../fixtures/after-plugin/', import.meta.url)),
+};
+
+/**
+ * The coverage invariant over every recorded `context` call of a managed session: each stored unit
+ * is in the request or covered by the record. Units the model has not read may be both: the
+ * current turn's, those new to the call, and the retention floor. A checkpoint the plugin wrote
+ * carries the units OpenCode compacted as text.
+ */
+export function coverage(sessionID: string): string[] {
+  const ins = befores.filter((call) => call.sessionID === sessionID);
+  const outs = afters.filter((call) => call.sessionID === sessionID);
+  const engine = runtime().engine(sessionID);
+  const problems: string[] = [];
+  let previous = new Set<string>();
+  outs.forEach((out, index) => {
+    const view = ins[index]?.view ?? [];
+    if (out.rows === undefined) return;
+    const opener = out.lastUserId === undefined ? -1 : view.indexOf(out.lastUserId);
+    const exempt = new Set([
+      ...(opener === -1 ? [] : view.slice(opener)),
+      ...view.filter((id) => !previous.has(id)),
+      ...(out.floor ?? []),
+    ]);
+    previous = new Set(view);
+    const rows = out.rows.map((row) => ({ ...row, createdAt: new Date(row.createdAt) }));
+    const record = out.record === undefined ? null : reviveRecord(out.record);
+    const pluginCheckpoints = new Set(rows.filter(isPluginCheckpointRow).map((row) => row.id));
+    for (const problem of coverageProblems({
+      engine,
+      rows,
+      record,
+      sent: new Set(out.sent),
+      view: new Set(view),
+      checkpointSent: out.sent.some((id) => pluginCheckpoints.has(id)),
+      exempt,
+    })) {
+      problems.push(`call ${index}: ${problem}`);
+    }
+  });
+  return problems;
+}
+
+/** A record read back from JSON, with its dates restored. */
+function reviveRecord(record: NonNullable<After['record']>): NonNullable<After['record']> {
+  const lastObservedAt = record.lastObservedAt === undefined ? undefined : new Date(record.lastObservedAt);
+  return { ...record, ...(lastObservedAt === undefined ? {} : { lastObservedAt }) };
+}
+
+/** Whether a stored unit is a checkpoint the plugin wrote. */
+function isPluginCheckpointRow(row: MastraDBMessage): boolean {
+  const own = (row.content.metadata as Record<string, { cursor?: unknown }> | undefined)?.['mastra-om'];
+  return typeof own?.cursor === 'number';
 }
