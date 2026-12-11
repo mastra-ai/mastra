@@ -1817,9 +1817,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
             const restarted = await boot(db, orgId);
             const upserted = await restarted.factory.upsertBoard(appWork, { projects: 'all' });
 
-            expect(upserted.updated).toContainEqual(scope);
+            // Its definition is the app's already, so only the mark is written.
+            expect(upserted.unchanged).toContainEqual(scope);
             expect(await workAfterMigration(restarted, scope)).toMatchObject({
               name: 'Ship work',
+              revision: 1,
               createdBy: `${NEW_PROJECT_SEED_ACTOR}:app-board`,
             });
             expect((await restarted.factory.upsertBoard(appWork, { projects: 'all' })).unchanged).toContainEqual(scope);

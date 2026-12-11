@@ -664,6 +664,29 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
   }
 
   /**
+   * Puts the app-board mark on a board, or takes it off, at `expectedRevision`, leaving its
+   * definition and revision as they are: what the board holds is unchanged, only whose it is.
+   */
+  async markAppBoard(
+    scope: StoredBoardScope,
+    key: string,
+    options: { expectedRevision: number; app: boolean },
+  ): Promise<StoredBoardRecord> {
+    await this.#write(scope, async ops => {
+      const row = await findBoard(ops, scope, key);
+      checkRevision(row, key, options.expectedRevision);
+      const updated = await ops.updateMany(
+        BOARDS,
+        { id: row.id, revision: row.revision },
+        { created_by: creatorFor(row.created_by, options.app) },
+      );
+      if (updated !== 1) throw new ConcurrentBoardWrite();
+      return { result: undefined, changed: true };
+    });
+    return (await this.get(scope, key))!;
+  }
+
+  /**
    * Stores Factory's boards (Work, app and seed boards) in the project, each key once: a key the
    * project has had before is skipped even if its board was deleted since, and a stored board is
    * never rewritten. A project stored before the list was kept counts the boards it has as stored.

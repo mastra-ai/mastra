@@ -283,8 +283,13 @@ export class BoardWrites {
       await boards.projectAgents(scope),
       await boards.projectModelPacks(scope),
     );
-    const marked = app === undefined || isAppBoard(row.createdBy) === app;
-    if (row.revision === expectedRevision && sameBoardDefinition(row, input) && marked) {
+    if (row.revision === expectedRevision && sameBoardDefinition(row, input)) {
+      // The app's definition, already stored without the mark (as releases before it stored it).
+      if (app !== undefined && isAppBoard(row.createdBy) !== app) {
+        const marked = await stored(() => storage.markAppBoard(scope, key, { expectedRevision, app }));
+        boards.invalidate(scope);
+        return { row: marked, written: false };
+      }
       return { row, written: false };
     }
     const takeKey = this.#takeReviewKey(scope, key, row);
