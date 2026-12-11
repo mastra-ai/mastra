@@ -11,6 +11,17 @@ import { resourceIdOf } from './mirror.js';
 import { isPluginCheckpoint } from './turn-engine.js';
 import { noteRevert, readFlags, writeFlags } from './turn-state.js';
 
+// Stand-ins. A fork holding a plugin checkpoint also gets copies of the parent's unobserved
+// units behind its newest one: OpenCode shows them only as checkpoint text, so no fork row maps
+// to them, and without copies the turn driver would see nothing unobserved behind the checkpoint
+// and drop it. A stand-in is a parent unit the record leaves unobserved that is (1) not mapped to
+// a fork row, (2) not visible in the parent's rows, (3) not a plugin checkpoint and (4) stored
+// before the parent's stored copy of that checkpoint (`standInBound`). Without a row mapping,
+// that copy is the oldest stored plugin checkpoint with the same cursor; with no stored copy,
+// condition (4) is dropped. Its id is `<forkSessionID>:<parentUnitID>`, never a row id. It
+// records the checkpoint row it stands behind (`STANDS_BEHIND`), and a revert that deletes that
+// row removes it and sets the revert note (src/server/revert.ts).
+
 /**
  * Key in a stand-in's plugin metadata naming the fork checkpoint row it stands behind. The entry
  * carries no `cursor`, so it is never mistaken for a plugin checkpoint.
@@ -114,10 +125,7 @@ async function copy(
   });
   const checkpoint = latestPluginCheckpoint(childRows);
   const unobserved = record === null ? messages : om.getUnobservedMessages(messages, record);
-  // The units the fork's checkpoint stands in for: the parent's unobserved units behind it, which
-  // OpenCode shows only as checkpoint text and `ctx.session.context` never lists, so no row maps
-  // to them. The fork gets its own copies, or the driver would find nothing unobserved behind the
-  // checkpoint and drop it with the kept range, the summary and the carried request.
+  // Stand-ins: see the rule at the top of this file.
   const bound = checkpoint === undefined ? undefined : standInBound(checkpoint, map, messages);
   const visible = new Set(parentRows.map((row) => row.id));
   const standIn = new Map(
