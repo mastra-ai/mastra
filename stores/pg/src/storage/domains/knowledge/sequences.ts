@@ -23,7 +23,6 @@ import type {
 
 import type { DbClient, TxClient } from '../../client';
 import { escapeLike, Params, PG_KNOWLEDGE_PAGES_TABLES, ReadFilter } from './pages';
-import type { PgPlacedPage } from './pages';
 
 type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 
@@ -627,50 +626,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   /**
-   * Places the pages a batch wrote. Every sequence touched is locked first, in id order, as a single
-   * write locks its two, so batches can't deadlock. A page staying in (or newly under) a timeline is
-   * placed by one set statement whatever the batch size; anything else (a position sequence, a move
-   * out of a sequence) takes the single-write path, which is rare in a batch.
-   */
-  async pagesPlaced(tx: Queryable, placed: PgPlacedPage[]) {
-    const touched = [...new Set(placed.flatMap(row => [row.parentId, row.from]).filter(id => id !== null))];
-    const locked = await tx.any(
-      `SELECT "pageId", "orderBy" FROM ${this.#t.sequences} WHERE "pageId" = ANY($1::text[]) ORDER BY "pageId" COLLATE "C" FOR UPDATE`,
-      [touched],
-    );
-    const orderBy = new Map(locked.map(row => [String(row.pageId), row.orderBy as KnowledgeSequenceOrderBy]));
-    const bulk: PgPlacedPage[] = [];
-    for (const row of placed) {
-      const stays = row.from === null || row.from === row.parentId || !orderBy.has(row.from);
-      if (row.live && stays && row.parentId !== null && orderBy.get(row.parentId) === 'timeline') bulk.push(row);
-      else await this.pagePlaced(tx, row.id, row.from, { actor: row.author });
-    }
-    if (!bulk.length) return;
-    const { createKnowledgeUlid, knowledgeSequenceItemSearchText, knowledgeSequencePageItemId } = await loadCore();
-    // Upserts each page's item at its time; an item already right is left alone, as a single write leaves it.
-    await tx.none(
-      `INSERT INTO ${this.#t.items} ("id", "sequenceId", "externalId", "writtenAt", "version", "occurredAt", "position", "title", "searchText", "writtenBy", "pageId")
-        SELECT v."id", p."parentId", v."externalId", now(), 1, v."at", NULL, p."name", v."searchText", v."writtenBy", p."id"
-        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[]) AS v("pageId", "id", "externalId", "searchText", "writtenBy", "at")
-        JOIN ${this.#t.pages} p ON p."id" = v."pageId"
-      ON CONFLICT ("sequenceId", "externalId") DO UPDATE SET
-        "occurredAt" = EXCLUDED."occurredAt", "position" = NULL, "title" = EXCLUDED."title", "searchText" = EXCLUDED."searchText",
-        "writtenBy" = EXCLUDED."writtenBy", "deletedAt" = NULL, "version" = ${this.#t.items}."version" + 1
-      WHERE ${this.#t.items}."deletedAt" IS NOT NULL OR ${this.#t.items}."title" IS DISTINCT FROM EXCLUDED."title"
-        OR ${this.#t.items}."position" IS NOT NULL OR ${this.#t.items}."occurredAt" IS DISTINCT FROM EXCLUDED."occurredAt"`,
-      [
-        bulk.map(row => row.id),
-        bulk.map(() => createKnowledgeUlid()),
-        bulk.map(row => knowledgeSequencePageItemId(row.id)),
-        bulk.map(row => knowledgeSequenceItemSearchText({ title: row.name, body: null, links: [], properties: null })),
-        bulk.map(row => row.author),
-        bulk.map(row => row.at.getTime()),
-      ],
-    );
-  }
-
-  /**
-   * The sequences table a batch's pages are placed against, or null while it doesn't exist (init
+   * The sequences table a batch's pages are checked against, or null while it doesn't exist (init
    * disabled). Once there it stays, so it is looked up until first found and never after.
    */
   async sequencesTable(tx: Queryable): Promise<string | null> {

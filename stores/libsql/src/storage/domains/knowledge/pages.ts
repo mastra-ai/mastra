@@ -4,6 +4,7 @@ import {
   knowledgePageKeyProblem,
   knowledgePageWriteActivity,
   knowledgePageWritePlacements,
+  KnowledgePageBatchPlacementError,
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   compareKnowledgeSearchHits,
@@ -64,11 +65,8 @@ export interface PageExecutor {
 /** Runs `operation` in one write transaction. */
 export type PageTransaction = <T>(operation: (tx: PageExecutor) => Promise<T>) => Promise<T>;
 
-/** Places a batch's written pages; see `LibSQLKnowledgeSequences.pagesPlaced`. */
-export type PagesPlaced = (
-  tx: PageExecutor,
-  placements: { pageId: string; from: string | null; actor?: string }[],
-) => Promise<void>;
+/** Whether a batch's written pages include one a sequence places; see `LibSQLKnowledgeSequences.pagesPlaced`. */
+export type PagesPlaced = (tx: PageExecutor, placements: { pageId: string; from: string | null }[]) => Promise<boolean>;
 
 /** Called after a page write that can change its sequence item: `from` is the page's parent before it. */
 export type PagePlaced = (
@@ -1966,8 +1964,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         }
       }
 
-      // Page items follow the batch as they follow the single writes: a move is placed from where it was.
-      if (this.#pagesPlaced) await this.#pagesPlaced(tx, knowledgePageWritePlacements(writes, formerParents));
+      // A batch doesn't place page items yet: one that would change a sequence's items is rolled back,
+      // for its caller to write page by page.
+      if (this.#pagesPlaced && (await this.#pagesPlaced(tx, knowledgePageWritePlacements(writes, formerParents))))
+        throw new KnowledgePageBatchPlacementError();
       const events = writes.flatMap(write => {
         const event = knowledgePageWriteActivity(write);
         return event ? [event] : [];

@@ -469,31 +469,25 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
-  /** Places each page a batch wrote, in write order, as `pagePlaced` places a single write. */
-  async pagesPlaced(tx: Executor, placements: { pageId: string; from: string | null; actor?: string }[]) {
-    if (!placements.length) return;
-    // Sequence tables, once there, stay; until then (init disabled) there is nothing to place in.
+  /** Whether any page a batch wrote is, or was, under a sequence page, so a sequence would place it. */
+  async pagesPlaced(tx: Executor, placements: { pageId: string; from: string | null }[]): Promise<boolean> {
+    if (!placements.length) return false;
+    // Sequence tables, once there, stay; until then (init disabled) no page is placed.
     if (!this.#provisioned.sequences) {
       const tables = await tx.execute({
         sql: `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`,
         args: [T.sequences],
       });
-      if (tables.rows.length === 0) return;
+      if (tables.rows.length === 0) return false;
       this.#provisioned.sequences = true;
     }
-    // One read finds the pages that are or were under a sequence page; only those are placed.
     const placed = await tx.execute({
-      sql: `SELECT json_extract(v.value, '$.id') AS id, json_extract(v.value, '$.from') AS "from"
-        FROM json_each(?) AS v JOIN "${PAGES}" p ON p.id = json_extract(v.value, '$.id')
+      sql: `SELECT 1 FROM json_each(?) AS v JOIN "${PAGES}" p ON p.id = json_extract(v.value, '$.id')
         WHERE EXISTS (SELECT 1 FROM "${T.sequences}" s WHERE s.pageId = p.parentId OR s.pageId = json_extract(v.value, '$.from'))
-        ORDER BY v.key`,
+        LIMIT 1`,
       args: [JSON.stringify(placements.map(each => ({ id: each.pageId, from: each.from })))],
     });
-    const actors = new Map(placements.map(each => [each.pageId, each.actor]));
-    for (const row of placed.rows)
-      await this.pagePlaced(tx, String(row.id), row.from == null ? null : String(row.from), {
-        actor: actors.get(String(row.id)),
-      });
+    return placed.rows.length > 0;
   }
 
   /**

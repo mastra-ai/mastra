@@ -1774,9 +1774,15 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           try {
             if (working.writes.length) await real.storage.applyPageWrites!({ writes: working.writes });
           } catch (error) {
-            // A position the batch computed from child pages alone may be held by a standalone item;
-            // op by op, the store appends the page after it.
-            if (!refusalFor(error) && (error as Error).name !== 'KnowledgeSequenceItemInvalidError') throw error;
+            // A position the batch computed from child pages alone may be held by a standalone item, and
+            // a store may not place sequence children in a batch at all; op by op, the store places them.
+            const name = (error as Error).name;
+            if (
+              !refusalFor(error) &&
+              name !== 'KnowledgeSequenceItemInvalidError' &&
+              name !== 'KnowledgePageBatchPlacementError'
+            )
+              throw error;
             throw new BatchFallback(`page writes: ${(error as Error).name}`);
           }
           for (const work of working.marks) await work(real.storage, real.importers);

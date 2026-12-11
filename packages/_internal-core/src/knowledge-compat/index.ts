@@ -596,39 +596,36 @@ export function knowledgePageWriteLastWriters<W extends KnowledgeBatchWrite>(
 /**
  * The pages a batch writes whose sequence page items the single writes would place, once each in
  * input order: created, moved, deleted, and updated with a new name or time. A moved page comes with
- * `from`, its parent before the batch from `formerParents`; the rest with null. `actor` is who wrote
- * the last of those writes, as the single write that placed it would credit the page item to.
+ * `from`, its parent before the batch from `formerParents`; the rest with null.
  */
 export function knowledgePageWritePlacements(
   writes: readonly (KnowledgeBatchWrite & { name?: string; occurredAt?: Date | null })[],
   formerParents: ReadonlyMap<string, string | null>,
-): { pageId: string; from: string | null; actor: string | undefined }[] {
-  const placements = new Map<string, { from: string | null; actor: string | undefined }>();
-  // The name and time an earlier write in the batch gave each page: an update repeating them
-  // changes nothing the item shows, so it doesn't take the credit. A repeat of what was stored
-  // before the batch is left to the store, which keeps an unchanged item as it is.
-  const written = new Map<string, { name?: string; time?: number | null }>();
-  const timeOf = (time: Date | null | undefined) => (time === undefined ? undefined : (time?.getTime() ?? null));
+): { pageId: string; from: string | null }[] {
+  const placements = new Map<string, string | null>();
   for (const write of writes) {
-    let places = write.op === 'create' || write.op === 'move' || write.op === 'delete';
-    if (write.op === 'update') {
-      const before = written.get(write.id!);
-      const time = timeOf(write.occurredAt);
-      places =
-        (write.name !== undefined && (!before || before.name !== write.name)) ||
-        (time !== undefined && (!before || before.time !== time));
-      written.set(write.id!, {
-        name: write.name ?? before?.name,
-        time: time !== undefined ? time : before?.time,
-      });
-    }
-    if (write.op === 'create') written.set(write.id!, { name: write.name, time: timeOf(write.occurredAt) ?? null });
+    const places =
+      write.op === 'create' ||
+      write.op === 'move' ||
+      write.op === 'delete' ||
+      (write.op === 'update' && (write.name !== undefined || write.occurredAt !== undefined));
     if (!places) continue;
     const from = write.op === 'move' ? (formerParents.get(write.id!) ?? null) : null;
-    const actor = write.op === 'delete' ? write.deletedBy : write.provenance?.author;
-    placements.set(write.id!, { from: placements.get(write.id!)?.from ?? from, actor });
+    placements.set(write.id!, placements.get(write.id!) ?? from);
   }
-  return [...placements].map(([pageId, placement]) => ({ pageId, ...placement }));
+  return [...placements].map(([pageId, from]) => ({ pageId, from }));
+}
+
+/**
+ * Thrown by a store's page batch that would change a sequence's page items. Batches don't place
+ * pages on a timeline yet, so the batch is rolled back and its caller writes the pages one at a time,
+ * which places them.
+ */
+export class KnowledgePageBatchPlacementError extends Error {
+  constructor() {
+    super('A page batch that changes a sequence page item is written one page at a time');
+    this.name = 'KnowledgePageBatchPlacementError';
+  }
 }
 
 /** The activity row the single write would log for `write`, or null (`replace-links` logs none). */

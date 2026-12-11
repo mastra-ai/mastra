@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { KnowledgePageBatchPlacementError } from '@internal/core/knowledge-compat';
 import { createClient } from '@libsql/client';
-import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
+import { Knowledge, KnowledgeImporter, knowledgeImporterFlushDigest } from '@mastra/core/knowledge';
 import type { KnowledgeImporterContext, KnowledgeImporterOp } from '@mastra/core/knowledge';
 
 import type { KnowledgePageWrite } from '@mastra/core/storage';
@@ -103,81 +104,49 @@ describe('KnowledgeLibSQL page time on a parent timeline', () => {
     });
   });
 
-  it('places pages a batch creates, updates, moves in and out of, and deletes under a timeline', async () => {
+  it('refuses a batch that would change its page items, and writes nothing', async () => {
     const { scope, page, read } = await channel('org:batch');
     const elsewhere = await store.createPage({ parentId: scope.id, name: 'elsewhere', key: 'elsewhere', provenance });
-    const create = (id: string, parentId: string, depth: number, occurredAt?: Date): KnowledgePageWrite => ({
+    const create = (id: string, parentId: string): KnowledgePageWrite => ({
       op: 'create',
       id,
       scopeId: scope.id,
       parentId,
       key: id.toLowerCase(),
       name: id,
-      position: `a${id.length}`,
-      depth,
-      ...(occurredAt ? { occurredAt } : {}),
+      position: 'a0',
+      depth: 2,
+      occurredAt: at('2024-02-01T00:00:00.000Z'),
       provenance,
     });
-    await store.applyPageWrites({
-      writes: [
-        create('T1', page.id, 2, at('2024-02-01T00:00:00.000Z')),
-        create('T2', page.id, 2, at('2024-01-01T00:00:00.000Z')),
-        create('OUTSIDE', elsewhere.id, 2, at('2024-01-15T00:00:00.000Z')),
-      ],
-    });
-    expect(await read()).toEqual([
-      { name: 'T2', at: '2024-01-01T00:00:00.000Z' },
-      { name: 'T1', at: '2024-02-01T00:00:00.000Z' },
-    ]);
-
-    // Update a time; move a page in from outside, and one out; delete one.
-    const [t1, outside] = await Promise.all(['T1', 'OUTSIDE'].map(id => store.getPage({ id, read: 'all' })));
-    await store.applyPageWrites({
-      writes: [
-        {
-          op: 'update',
-          id: 'T1',
-          scopeId: scope.id,
-          expectedVersion: t1!.version,
-          occurredAt: at('2023-12-01T00:00:00.000Z'),
-          provenance,
-        },
-        {
-          op: 'move',
-          id: 'OUTSIDE',
-          fromScopeId: scope.id,
-          expectedVersion: outside!.version,
-          parentId: page.id,
-          scopeId: scope.id,
-          depth: 2,
-          position: 'b0',
-          provenance,
-        },
-      ],
-    });
-    expect(await read()).toEqual([
-      { name: 'T1', at: '2023-12-01T00:00:00.000Z' },
-      { name: 'T2', at: '2024-01-01T00:00:00.000Z' },
-      { name: 'OUTSIDE', at: '2024-01-15T00:00:00.000Z' },
-    ]);
-    const [t2, inside] = await Promise.all(['T2', 'OUTSIDE'].map(id => store.getPage({ id, read: 'all' })));
-    await store.applyPageWrites({
-      writes: [
-        {
-          op: 'move',
-          id: 'OUTSIDE',
-          fromScopeId: scope.id,
-          expectedVersion: inside!.version,
-          parentId: elsewhere.id,
-          scopeId: scope.id,
-          depth: 2,
-          position: 'b1',
-          provenance,
-        },
-        { op: 'delete', id: 'T2', scopeId: scope.id, expectedVersion: t2!.version, deletedBy: 'alex' },
-      ],
-    });
-    expect(await read()).toEqual([{ name: 'T1', at: '2023-12-01T00:00:00.000Z' }]);
+    await expect(
+      store.applyPageWrites({ writes: [create('OUT', elsewhere.id), create('IN', page.id)] }),
+    ).rejects.toThrow(KnowledgePageBatchPlacementError);
+    expect(await store.getPage({ id: 'OUT', read: 'all' })).toBeNull();
+    expect(await store.getPage({ id: 'IN', read: 'all' })).toBeNull();
+    // Off the timeline a batch writes, time included; moving such a page in is refused too.
+    await store.applyPageWrites({ writes: [create('OUT', elsewhere.id)] });
+    const out = (await store.getPage({ id: 'OUT', read: 'all' }))!;
+    expect(out.occurredAt?.toISOString()).toBe('2024-02-01T00:00:00.000Z');
+    await expect(
+      store.applyPageWrites({
+        writes: [
+          {
+            op: 'move',
+            id: 'OUT',
+            fromScopeId: scope.id,
+            expectedVersion: out.version,
+            parentId: page.id,
+            scopeId: scope.id,
+            depth: 2,
+            position: 'b0',
+            provenance,
+          },
+        ],
+      }),
+    ).rejects.toThrow(KnowledgePageBatchPlacementError);
+    expect((await store.getPage({ id: 'OUT', read: 'all' }))!.parentId).toBe(elsewhere.id);
+    expect(await read()).toEqual([]);
   });
 });
 
@@ -234,6 +203,72 @@ describe('KnowledgeLibSQL importer thread pages on the channel timeline', () => 
       counts: { created: 0, updated: 0 },
     });
     expect(await read()).toEqual(first);
+  });
+});
+
+describe('KnowledgeLibSQL importer flushes of timeline children', () => {
+  it('fall back to item by item and land on the timeline; a flush off the timeline stays batched', async () => {
+    {
+      const knowledge = new Knowledge({
+        scopes: { 'docs:$orgId': {} },
+        storage: new LibSQLStore({ id: 'page-time-flush', url: `file:${join(dir, 'flush.db')}` }),
+        importers: [new Chat({ id: 'b1', target: 'docs:acme#chat' })],
+      });
+      const host = knowledge.importers!.host;
+      const started = await host.startRun('b1');
+      if (started.status !== 'started') throw new Error('run did not start');
+      let seq = 0;
+      const flush = async (ops: KnowledgeImporterOp[]) => {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt };
+      };
+      await flush([
+        { op: 'upsert', item: { sourceId: 'channel', title: 'Channel', body: '', sequence: { orderBy: 'timeline' } } },
+        { op: 'upsert', item: { sourceId: 'folder', title: 'Folder', body: '' } },
+      ]);
+      const children = (parent: string, n: number): KnowledgeImporterOp[] =>
+        Array.from({ length: n }, (_, i) => ({
+          op: 'upsert',
+          item: {
+            sourceId: `${parent}-${n}-${i}`,
+            title: `${parent}-${n}-${i}`,
+            body: 'thread',
+            parent,
+            occurredAt: new Date(Date.UTC(2024, 0, n - i)).toISOString(),
+          },
+        }));
+      for (const n of [5, 20, 40]) {
+        const filed = await flush(children('folder', n));
+        expect(filed.receipt).toMatchObject({ created: n, refused: [], pending: false });
+        expect(filed.receipt).not.toHaveProperty('fallback');
+        const timed = await flush(children('channel', n));
+        expect(timed.receipt).toMatchObject({
+          created: n,
+          refused: [],
+          pending: false,
+          fallback: 'page writes: KnowledgePageBatchPlacementError',
+        });
+      }
+      const storage = await knowledge.getStorage();
+      const [scope] = await storage.getScopesByAddress(['docs:acme']);
+      const sequence = (await storage.getPageByPath({ scopeId: scope!.id, path: ['chat', 'channel'], read: 'all' }))!;
+      const { items } = await storage.sequences!.listItems({
+        sequenceId: sequence.id,
+        read: 'all',
+        order: 'asc',
+        limit: 100,
+      });
+      const times = items.map(item => item.occurredAt!.getTime());
+      expect(items).toHaveLength(65);
+      expect(times).toEqual([...times].sort((a, b) => a - b));
+      expect(items[0]!.occurredAt!.toISOString()).toBe('2024-01-01T00:00:00.000Z');
+    }
   });
 });
 
@@ -358,13 +393,21 @@ describe('KnowledgeLibSQL pages on a schema from before page times, without init
         provenance,
       });
       expect(renamed.occurredAt).toBeUndefined();
+      // Batches write under a plain page: a batch doesn't place timeline children.
+      const folder = await old.createPage({ parentId: scope.id, name: 'folder', key: 'folder', provenance });
+      const filed = await old.createPage({
+        parentId: folder.id,
+        name: 'filed',
+        occurredAt: at('2020-01-01T00:00:00.000Z'),
+        provenance,
+      });
       await old.applyPageWrites({
         writes: [
           {
             op: 'create',
             scopeId: scope.id,
             id: 'batched',
-            parentId: channelPage.id,
+            parentId: folder.id,
             name: 'batched',
             position: 'zz',
             depth: 2,
@@ -374,9 +417,9 @@ describe('KnowledgeLibSQL pages on a schema from before page times, without init
           {
             op: 'update',
             scopeId: scope.id,
-            id: timed.id,
-            expectedVersion: timed.version,
-            name: 'timed2',
+            id: filed.id,
+            expectedVersion: filed.version,
+            name: 'filed2',
             occurredAt: null,
             provenance,
           },
@@ -384,18 +427,17 @@ describe('KnowledgeLibSQL pages on a schema from before page times, without init
       });
       const batched = (await old.getPage({ id: 'batched', read: 'all' }))!;
       expect(batched.occurredAt).toBeUndefined();
+      expect((await old.getPage({ id: filed.id, read: 'all' }))!.name).toBe('filed2');
       const { items } = await old.sequences!.listItems({
         sequenceId: channelPage.id,
         read: 'all',
         order: 'asc',
         limit: 10,
       });
-      const created = new Map([renamed, timed, batched].map(page => [page.id, page.createdAt.toISOString()]));
       expect(items.map(item => [item.title, item.occurredAt!.toISOString()]).sort()).toEqual(
         [
-          ['batched', created.get('batched')!],
-          ['renamed', created.get(renamed.id)!],
-          ['timed2', created.get(timed.id)!],
+          ['renamed', renamed.createdAt.toISOString()],
+          ['timed', timed.createdAt.toISOString()],
         ].sort(),
       );
 
@@ -428,19 +470,27 @@ describe('KnowledgeLibSQL pages on a schema from before page times, without init
         provenance,
       });
       expect(retimed.occurredAt).toEqual(at('2018-01-01T00:00:00.000Z'));
+      const refiled = (await old.getPage({ id: filed.id, read: 'all' }))!;
       await old.applyPageWrites({
         writes: [
           {
             op: 'update',
             scopeId: scope.id,
-            id: renamed.id,
-            expectedVersion: renamed.version,
+            id: refiled.id,
+            expectedVersion: refiled.version,
             occurredAt: at('2017-01-01T00:00:00.000Z'),
             provenance,
           },
         ],
       });
-      expect((await old.getPage({ id: renamed.id, read: 'all' }))!.occurredAt).toEqual(at('2017-01-01T00:00:00.000Z'));
+      expect((await old.getPage({ id: filed.id, read: 'all' }))!.occurredAt).toEqual(at('2017-01-01T00:00:00.000Z'));
+      const { items: after } = await old.sequences!.listItems({
+        sequenceId: channelPage.id,
+        read: 'all',
+        order: 'asc',
+        limit: 10,
+      });
+      expect(after.find(item => item.pageId === renamed.id)!.occurredAt).toEqual(renamed.createdAt);
     } finally {
       oldClient.close();
     }
@@ -559,44 +609,8 @@ describe('KnowledgeLibSQL a store opened on a schema from before page times, the
   });
 });
 
-describe('KnowledgeLibSQL a batch that retimes a page as one author and edits it as another', () => {
-  it('credits the timeline item to the author who retimed it', async () => {
-    const { scope, page } = await channel('org:actor');
-    const child = await store.createPage({
-      parentId: page.id,
-      name: 'child',
-      occurredAt: at('2024-01-01T00:00:00.000Z'),
-      provenance,
-    });
-    await store.applyPageWrites({
-      writes: [
-        {
-          op: 'update',
-          id: child.id,
-          scopeId: scope.id,
-          expectedVersion: child.version,
-          occurredAt: at('2024-06-01T00:00:00.000Z'),
-          provenance: { author: 'alice' },
-        },
-        {
-          op: 'update',
-          id: child.id,
-          scopeId: scope.id,
-          expectedVersion: child.version + 1,
-          body: 'edited',
-          provenance: { author: 'bob' },
-        },
-      ],
-    });
-    expect((await store.getPage({ id: child.id, read: 'all' }))!.updatedBy).toEqual({ author: 'bob' });
-    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
-    expect(items.map(item => [item.occurredAt?.toISOString(), item.writtenBy])).toEqual([
-      ['2024-06-01T00:00:00.000Z', 'alice'],
-    ]);
-  });
-});
 describe('KnowledgeLibSQL page times in year zero', () => {
-  it('stores and places them, singly and in batches, as the importer accepts them', async () => {
+  it('stores them singly and in batches, and places single writes, as the importer accepts them', async () => {
     const { scope, page, read } = await channel('org:year-zero');
     const zero = at('0000-01-01T00:00:00.000Z');
     const later = at('0000-06-01T00:00:00.000Z');
@@ -610,13 +624,16 @@ describe('KnowledgeLibSQL page times in year zero', () => {
       provenance,
     });
     expect(updated.occurredAt?.toISOString()).toBe(later.toISOString());
+    expect(await read()).toEqual([{ name: 'single', at: later.toISOString() }]);
+    // A batch stores them too, under a plain page: a batch doesn't place timeline children.
+    const folder = await store.createPage({ parentId: scope.id, name: 'folder', key: 'folder', provenance });
     await store.applyPageWrites({
       writes: [
         {
           op: 'create',
           id: 'ZERO',
           scopeId: scope.id,
-          parentId: page.id,
+          parentId: folder.id,
           key: 'zero',
           name: 'batched',
           position: 'a0',
@@ -624,22 +641,23 @@ describe('KnowledgeLibSQL page times in year zero', () => {
           occurredAt: later,
           provenance,
         },
+      ],
+    });
+    const batched = (await store.getPage({ id: 'ZERO', read: 'all' }))!;
+    expect(batched.occurredAt?.toISOString()).toBe(later.toISOString());
+    await store.applyPageWrites({
+      writes: [
         {
           op: 'update',
-          id: single.id,
+          id: 'ZERO',
           scopeId: scope.id,
-          expectedVersion: updated.version,
+          expectedVersion: batched.version,
           occurredAt: zero,
           provenance,
         },
       ],
     });
-    expect((await store.getPage({ id: 'ZERO', read: 'all' }))!.occurredAt?.toISOString()).toBe(later.toISOString());
-    expect((await store.getPage({ id: single.id, read: 'all' }))!.occurredAt?.toISOString()).toBe(zero.toISOString());
-    expect(await read()).toEqual([
-      { name: 'single', at: zero.toISOString() },
-      { name: 'batched', at: later.toISOString() },
-    ]);
+    expect((await store.getPage({ id: 'ZERO', read: 'all' }))!.occurredAt?.toISOString()).toBe(zero.toISOString());
   });
 });
 
@@ -659,92 +677,13 @@ describe('KnowledgeLibSQL a write that sets a page time it already has', () => {
     });
     const placed = await credit();
     expect(placed).toEqual([[time.toISOString(), 'alice', 1]]);
-    // Bob writes the same time singly, then in a batch: the item doesn't change, so neither does its credit.
-    const single = await store.updatePage({
+    // Bob writes the same time: the item doesn't change, so neither does its credit.
+    await store.updatePage({
       id: child.id,
       expectedVersion: child.version,
       occurredAt: time,
       provenance: { author: 'bob' },
     });
     expect(await credit()).toEqual(placed);
-    await store.applyPageWrites({
-      writes: [
-        {
-          op: 'update',
-          id: child.id,
-          scopeId: scope.id,
-          expectedVersion: single.version,
-          occurredAt: time,
-          provenance: { author: 'bob' },
-        },
-      ],
-    });
-    expect(await credit()).toEqual(placed);
-  });
-});
-
-describe('KnowledgeLibSQL a batch that retimes a page and then sets the same time again', () => {
-  it('credits the timeline item to the write that changed it', async () => {
-    const { scope, page } = await channel('org:same-time-batch');
-    const child = await store.createPage({
-      parentId: page.id,
-      name: 'child',
-      occurredAt: at('2024-01-01T00:00:00.000Z'),
-      provenance,
-    });
-    const time = at('2024-04-01T00:00:00.000Z');
-    await store.applyPageWrites({
-      writes: [
-        {
-          op: 'update',
-          id: child.id,
-          scopeId: scope.id,
-          expectedVersion: child.version,
-          occurredAt: time,
-          provenance: { author: 'alice' },
-        },
-        {
-          op: 'update',
-          id: child.id,
-          scopeId: scope.id,
-          expectedVersion: child.version + 1,
-          occurredAt: time,
-          provenance: { author: 'bob' },
-        },
-      ],
-    });
-    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
-    expect(items.map(item => [item.occurredAt?.toISOString(), item.writtenBy])).toEqual([
-      [time.toISOString(), 'alice'],
-    ]);
-  });
-});
-
-describe('KnowledgeLibSQL a batch that renames a page and then gives it the same name again', () => {
-  it('credits the timeline item to the rename', async () => {
-    const { scope, page } = await channel('org:same-name-batch');
-    const child = await store.createPage({ parentId: page.id, name: 'Old', provenance });
-    await store.applyPageWrites({
-      writes: [
-        {
-          op: 'update',
-          id: child.id,
-          scopeId: scope.id,
-          expectedVersion: child.version,
-          name: 'New',
-          provenance: { author: 'alice' },
-        },
-        {
-          op: 'update',
-          id: child.id,
-          scopeId: scope.id,
-          expectedVersion: child.version + 1,
-          name: 'New',
-          provenance: { author: 'bob' },
-        },
-      ],
-    });
-    const { items } = await store.sequences!.listItems({ sequenceId: page.id, read: 'all', order: 'asc', limit: 10 });
-    expect(items.map(item => [item.title, item.writtenBy])).toEqual([['New', 'alice']]);
   });
 });
