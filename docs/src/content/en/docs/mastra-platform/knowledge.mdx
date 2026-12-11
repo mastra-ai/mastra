@@ -125,7 +125,7 @@ These rules apply to agent runs and curators:
 - An agent run that holds two scopes of one exclusive group throws `KnowledgeExclusiveScopeError` before it reads anything. Give each run the scopes of one customer.
 - A curator can't read or write two scopes of one exclusive group. Saving a curator that does is refused, and the error names both scopes. Saving scopes that would make an existing curator span a group is refused too, and the error points at that curator. Use one curator per customer scope.
 - A curator can't read or write a scope that a `none` rule hides from it.
-- A curator run can't be reverted after its scopes became one exclusive group. Revert it before you change the scopes.
+- A scopes change that makes a curator span an exclusive group blocks reverts of its earlier runs. Restore a configuration where that curator reaches only one scope in the group, then revert.
 
 These rules don't limit the Knowledge page, the setup agent, or the Knowledge MCP server. They can read and change every scope in the instance, as far as your role in the organization allows.
 
