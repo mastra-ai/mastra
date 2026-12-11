@@ -633,6 +633,7 @@ describe('Workspace tools receive workspace via ToolOptions fallback (GH-14203)'
     const coreTools = await (agent as any).listWorkspaceTools({
       requestContext: new RequestContext(),
       getModel: () => agent.getModel(),
+      getWorkspace: () => agent.getWorkspace(),
     });
 
     const listFilesCoreTool = coreTools[WORKSPACE_TOOLS.FILESYSTEM.LIST_FILES];
@@ -709,6 +710,7 @@ describe('Read-before-write records survive across listWorkspaceTools calls (GH-
       threadId: 'thread-1',
       requestContext: new RequestContext(),
       getModel: () => agent.getModel(),
+      getWorkspace: () => agent.getWorkspace(),
     });
     await run1Tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE].execute!({ path: 'notes.txt' }, {
       toolCallId: 'read-1',
@@ -730,6 +732,7 @@ describe('Read-before-write records survive across listWorkspaceTools calls (GH-
       threadId: 'thread-1',
       requestContext: new RequestContext(),
       getModel: () => agent.getModel(),
+      getWorkspace: () => agent.getWorkspace(),
     });
     const editResult = await run2Tools[WORKSPACE_TOOLS.FILESYSTEM.EDIT_FILE].execute!(
       { path: 'notes.txt', old_string: 'original notes', new_string: 'updated notes' },
@@ -777,6 +780,7 @@ describe('Read-before-write records survive across listWorkspaceTools calls (GH-
       threadId: 'thread-1',
       requestContext: new RequestContext(),
       getModel: () => agent.getModel(),
+      getWorkspace: () => agent.getWorkspace(),
     });
     await run1Tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE].execute!({ path: 'notes.txt' }, {
       toolCallId: 'read-1',
@@ -788,6 +792,7 @@ describe('Read-before-write records survive across listWorkspaceTools calls (GH-
       threadId: 'thread-1',
       requestContext: new RequestContext(),
       getModel: () => agent.getModel(),
+      getWorkspace: () => agent.getWorkspace(),
     });
     await expect(
       run2Tools[WORKSPACE_TOOLS.FILESYSTEM.EDIT_FILE].execute!(

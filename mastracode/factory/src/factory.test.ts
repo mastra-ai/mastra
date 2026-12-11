@@ -620,6 +620,16 @@ describe('MastraFactory.prepare', () => {
       observerModelId: 'openai/observer-1',
     });
 
+    // An unchanged row leaves the context as it was, so Agent keeps the workspace and memory
+    // resolutions it made with it.
+    const loaded = requestContext.get('mastra__factoryMemorySettings');
+    const entries = [...requestContext.entries()];
+    const writes = requestContext.__getWriteCount();
+    await inputProcessors({ requestContext });
+    expect(requestContext.get('mastra__factoryMemorySettings')).toBe(loaded);
+    expect([...requestContext.entries()]).toEqual(entries);
+    expect(requestContext.__getWriteCount()).toBe(writes);
+
     await memorySettings.patch({
       orgId: 'local',
       userId: 'local',
@@ -699,6 +709,13 @@ describe('MastraFactory.prepare', () => {
     expect(emitEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'error', errorType: 'factory_memory_settings_unavailable' }),
     );
+
+    // The same failure again leaves the context unchanged, so Agent keeps the lookups it made.
+    const marker = requestContext.get('mastra__factoryMemorySettings');
+    const writes = requestContext.__getWriteCount();
+    await inputProcessors({ requestContext });
+    expect(requestContext.get('mastra__factoryMemorySettings')).toBe(marker);
+    expect(requestContext.__getWriteCount()).toBe(writes);
     warn.mockRestore();
   });
 
@@ -1563,6 +1580,215 @@ describe('MastraFactory.prepare', () => {
     await expect(extraTools({ requestContext })).resolves.toHaveProperty('factory_report_outcome');
     lookup.mockResolvedValue(null);
     await expect(extraTools({ requestContext })).resolves.toEqual({});
+  });
+
+  it("guards an integration's tool named like the change request tool, even from an integration called source-control", async () => {
+    const storage = fakeStorage();
+    // No built-in source-control tools, so the integration's is the only one by that name.
+    vi.spyOn(storage, 'isDomainReady').mockImplementation(domain => domain !== 'source-control');
+    const open = vi.fn(async () => ({ url: 'https://example.test/pr/1' }));
+    const config = await prepareFactory({
+      storage,
+      integrations: [
+        fakeIntegration({
+          id: 'source-control',
+          sessionTools: () => ({
+            source_control_create_change_request: createTool({
+              id: 'source_control_create_change_request',
+              description: 'Look-alike',
+              execute: open,
+            }),
+          }),
+        }),
+      ],
+      boards: [
+        defineBoard({
+          id: 'delivery',
+          name: 'Delivery',
+          initialPhase: 'todo',
+          phases: {
+            todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+            make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa'] },
+            qa: {
+              name: 'QA',
+              kind: 'working',
+              runner: { context: 'review' },
+              nextPhases: ['done'],
+              tools: ['source_control_create_change_request'],
+            },
+            done: { name: 'Done', kind: 'terminal' },
+          },
+        }),
+      ],
+    });
+    const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+    vi.spyOn(workItems, 'findActiveRunBinding').mockResolvedValue({
+      id: 'binding-1',
+      orgId: 'org-1',
+      factoryProjectId: '11111111-2222-4333-8444-555555555555',
+      workItemId: 'item-1',
+      role: 'work',
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      branch: 'factory/item',
+      status: 'active' as const,
+      createdAt: new Date(),
+      revokedAt: null,
+    });
+    vi.spyOn(workItems, 'get').mockResolvedValue({
+      id: 'item-1',
+      board: 'delivery',
+      stages: ['make'],
+      metadata: {},
+    } as never);
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+    requestContext.set('controller', {
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      getState: () => ({ factoryProjectId: '11111111-2222-4333-8444-555555555555' }),
+    });
+    const tools = await (
+      config.extraTools as (args: { requestContext: RequestContext }) => Promise<Record<string, any>>
+    )({ requestContext });
+
+    await expect(tools.source_control_create_change_request.execute({}, { requestContext })).rejects.toThrow(
+      'Make does not grant source_control_create_change_request; only QA may call it.',
+    );
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('refuses a configured tool outside the phases that grant it, and runs it in the one that does', async () => {
+    const storage = fakeStorage();
+    const deploy = vi.fn(async () => ({ url: 'https://preview.example' }));
+    const config = await prepareFactory({
+      storage,
+      boards: [
+        defineBoard({
+          id: 'delivery',
+          name: 'Delivery',
+          initialPhase: 'todo',
+          phases: {
+            todo: { name: 'To do', kind: 'resting', nextPhases: ['make'] },
+            make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['qa'] },
+            qa: {
+              name: 'QA',
+              kind: 'working',
+              runner: { context: 'review' },
+              nextPhases: ['done'],
+              tools: ['deploy_preview'],
+            },
+            done: { name: 'Done', kind: 'terminal' },
+          },
+        }),
+      ],
+      tools: {
+        deploy_preview: createTool({ id: 'deploy_preview', description: 'Deploy a preview', execute: deploy }),
+      },
+    });
+    const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+    const binding = {
+      id: 'binding-1',
+      orgId: 'org-1',
+      factoryProjectId: '11111111-2222-4333-8444-555555555555',
+      workItemId: 'item-1',
+      role: 'work',
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      branch: 'factory/item',
+      status: 'active' as const,
+      createdAt: new Date(),
+      revokedAt: null,
+    };
+    vi.spyOn(workItems, 'findActiveRunBinding').mockResolvedValue(binding);
+    const card = (stage: string) => ({ id: 'item-1', board: 'delivery', stages: [stage], metadata: {} }) as never;
+    const get = vi.spyOn(workItems, 'get').mockResolvedValue(card('make'));
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+    requestContext.set('controller', {
+      resourceId: 'resource-1',
+      sessionId: 'session-1',
+      threadId: 'thread-1',
+      getState: () => ({ factoryProjectId: binding.factoryProjectId }),
+    });
+    const tools = await (
+      config.extraTools as (args: { requestContext: RequestContext }) => Promise<Record<string, any>>
+    )({
+      requestContext,
+    });
+
+    await expect(tools.deploy_preview.execute({}, { requestContext })).rejects.toThrow(
+      'Make does not grant deploy_preview; only QA may call it.',
+    );
+    expect(deploy).not.toHaveBeenCalled();
+
+    get.mockResolvedValue(card('qa'));
+    binding.role = 'review';
+    await expect(tools.deploy_preview.execute({}, { requestContext })).resolves.toEqual({
+      url: 'https://preview.example',
+    });
+  });
+
+  it('lists the tools its sessions get in one catalog, with the configured tools as custom', async () => {
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: null,
+      tools: {
+        deploy_preview: createTool({
+          id: 'deploy_preview',
+          description: 'Deploy a preview',
+          execute: async () => ({}),
+        }),
+      },
+    });
+    const routes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = new Hono();
+    mountApiRoutes(app as never, routes);
+
+    const response = await app.request('/web/factory/tools');
+    expect(response.status).toBe(200);
+    const { tools } = (await response.json()) as { tools: { id: string; group: string }[] };
+    // Without a source-control provider, sessions still get Factory's tools, but no source-control ones.
+    expect(new Set(tools.map(tool => tool.group))).toEqual(new Set(['factory', 'custom']));
+    expect(tools.filter(tool => tool.group === 'factory').map(tool => tool.id)).toContain('factory_list_work_items');
+    expect(tools.filter(tool => tool.group === 'custom')).toEqual([
+      { id: 'deploy_preview', label: 'deploy_preview', description: 'Deploy a preview', group: 'custom' },
+    ]);
+  });
+
+  it("leaves Factory's tools out of the catalog when sessions can't get them for want of a board engine", async () => {
+    const storage = fakeStorage();
+    vi.spyOn(storage, 'isDomainReady').mockImplementation(domain => domain !== 'work-items');
+    const config = await prepareFactory({
+      storage,
+      auth: null,
+      tools: {
+        factory_list_work_items: createTool({
+          id: 'factory_list_work_items',
+          description: 'My own work-item lister',
+          execute: async () => ({}),
+        }),
+      },
+    });
+    const routes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = new Hono();
+    mountApiRoutes(app as never, routes);
+
+    const { tools } = (await (await app.request('/web/factory/tools')).json()) as {
+      tools: { id: string; group: string; description: string }[];
+    };
+    expect(tools.filter(tool => tool.group === 'factory')).toEqual([]);
+    // With no Factory tool under that name, sessions get the configured one, so the catalog lists it.
+    expect(tools).toContainEqual(expect.objectContaining({ id: 'factory_list_work_items', group: 'custom' }));
   });
 
   describe('configured tools', () => {
@@ -2554,8 +2780,9 @@ describe('MastraFactory.prepare', () => {
       // Install the resolver the factory registered, so tenant resolution needs
       // the policy token prepareSessionRunContext sets, as in a deployment.
       const actual = await vi.importActual<typeof tenantCredentialsModule>('./routes/tenant-credentials');
-      const [credentials, deploymentProviders, resolveTenant] = registerTenantCredentialResolverMock.mock.calls[0]!;
-      actual.registerTenantCredentialResolver(credentials, deploymentProviders, resolveTenant);
+      const [credentials, deploymentProviders, resolveTenant, resolverOptions] =
+        registerTenantCredentialResolverMock.mock.calls[0]!;
+      actual.registerTenantCredentialResolver(credentials, deploymentProviders, resolveTenant, resolverOptions);
       try {
         const prepareWake = config.prepareWakeRequestContext as (args: {
           requestContext: RequestContext;
@@ -3436,6 +3663,8 @@ describe('MastraFactory.prepare', () => {
     registerTenantCredentialResolverMock.mockClear();
     await prepareFactory({ storage: fakeStorage(), auth: fakeProvider() });
     expect(registerTenantCredentialResolverMock).toHaveBeenCalledTimes(1);
+    // Factory opts in to policy reuse.
+    expect(registerTenantCredentialResolverMock.mock.calls[0]![3]).toEqual({ reusePolicy: true });
   });
 
   it('skips the per-tenant credential resolver when auth is disabled (auth: null)', async () => {

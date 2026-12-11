@@ -127,7 +127,7 @@ export function restoreRequestContext(
     // keep the live token on paths where the snapshot takes precedence.
     const restored: RequestContext = new RequestContext<unknown>([
       ...Object.entries(withoutLiveRequestKeys(entries)),
-      ...liveRequestEntries(runLevel),
+      ...liveRequestEntries(runLevel, entries),
     ]);
     const controller = runLevel?.get('controller');
     if (isRestoredWorkerControllerContext(controller)) {
@@ -139,10 +139,17 @@ export function restoreRequestContext(
   return runLevel ?? new RequestContext();
 }
 
-/** The token and user entries that `withoutLiveRequestKeys` drops, read from the live context. */
-export function liveRequestEntries(runLevel?: RequestContext): [string, unknown][] {
+/**
+ * The token and user entries that `withoutLiveRequestKeys` drops, read from the live context. Pass the
+ * snapshot `entries` being restored to also take any key dropped from them: the auth middleware's legacy
+ * `user` alias counts as live only next to `mastra__user`, so a resuming caller that sets just `user`
+ * replaces the starter's alias instead of leaving the run with no user.
+ */
+export function liveRequestEntries(runLevel?: RequestContext, entries?: Record<string, unknown>): [string, unknown][] {
   if (!runLevel) return [];
   const live = Object.fromEntries(runLevel.entries());
   const kept = withoutLiveRequestKeys(live);
-  return Object.entries(live).filter(([key]) => !(key in kept));
+  const restoredEntries = entries ? withoutLiveRequestKeys(entries) : {};
+  const droppedFromEntries = (key: string) => !!entries && key in entries && !(key in restoredEntries);
+  return Object.entries(live).filter(([key]) => !(key in kept) || droppedFromEntries(key));
 }

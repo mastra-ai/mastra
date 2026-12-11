@@ -3011,6 +3011,30 @@ export class AgentThreadStreamRuntime {
     state.acceptedIdleMessagesByIdentity.set(identity, { runId, terminalReason: CANCELLED_BEFORE_RUN });
   }
 
+  /**
+   * The accepted identity stops a retry from running the same turn twice. A run
+   * that failed before any model step finished ran no turn, so let a retry of
+   * the message start a new run instead of being answered with this one.
+   */
+  #releaseIdentityIfRunFailsBeforeModelStep(
+    state: AgentThreadRuntimeState,
+    identity: string,
+    runId: string,
+    output: MastraModelOutput<any>,
+  ): void {
+    if (typeof output._waitUntilFinished !== 'function') return;
+    void output
+      ._waitUntilFinished()
+      .then(() => {
+        if (output.status !== 'failed' || output._hasFinishedModelStep()) return;
+        const acceptedMessage = state.acceptedIdleMessagesByIdentity.get(identity);
+        if (acceptedMessage?.runId === runId && !acceptedMessage.admission) {
+          state.acceptedIdleMessagesByIdentity.delete(identity);
+        }
+      })
+      .catch(() => {});
+  }
+
   #isApprovalSuspendedRun(state: AgentThreadRuntimeState, runId: string) {
     return state.approvalSuspendedRunIds.has(runId);
   }
@@ -3999,6 +4023,7 @@ export class AgentThreadStreamRuntime {
         );
         // The run started, so the admission a duplicate is waiting on succeeded.
         settleMessageIdentity?.({ runId });
+        if (messageIdentity) this.#releaseIdentityIfRunFailsBeforeModelStep(state, messageIdentity, runId, output);
         return { runId, output };
       } catch (error) {
         const message = getErrorFromUnknown(error).message;
@@ -5496,6 +5521,18 @@ export class AgentThreadStreamRuntime {
         return parkedProduced.agent.abortRunStream(runId);
       }
       if (state.threadKeysByRunId.get(runId) === key) {
+        // A durable run that already started, from a wake the session did not send (an agent-level signal or
+        // notification), reads no recorded abort: its agent's stop ends it here or on the worker executing it.
+        // A local teardown leaves it running.
+        const startedDurable = state.threadRunsById.get(runId);
+        if (
+          !options.localOnly &&
+          startedDurable?.agent.__hasDurableExecution?.() &&
+          startedDurable.agent.abortRunStream
+        ) {
+          startedDurable.agent.abortRunStream(runId);
+          return true;
+        }
         // Reserved locally (a sendSignal wake that has not prepared its run yet):
         // record the abort intent so preparation aborts the run before it starts.
         this.abortRun(runId, resolvedPubSub, abortOptions);

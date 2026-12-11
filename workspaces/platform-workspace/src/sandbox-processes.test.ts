@@ -3,12 +3,14 @@ import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-
+import { SANDBOX_TIMEOUT_GRACE_MS } from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle } from '@internal/workspace';
-import { AuthenticationError, TimeoutError } from 'e2b';
+
+import { SandboxError } from '@mastra/core/workspace';
+import { AuthenticationError, SandboxNotRunningError, SandboxUnreachableError, TimeoutError } from 'e2b';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PlatformSandbox, SandboxDestroyedError } from './sandbox.js';
+import { PlatformSandbox, SandboxDestroyedError, SandboxExecTransportError } from './sandbox.js';
 
 type Listener = { onStdout?: (data: string) => void; onStderr?: (data: string) => void };
 type Child = { child: ChildProcess; cmd: string; listeners: Listener[]; done: Promise<number> };
@@ -30,15 +32,16 @@ class HostVm {
   readonly children = new Map<number, Child>();
   readonly calls: string[] = [];
   readonly timeouts: Array<number | undefined> = [];
-  private streams = new Map<string, Array<() => void>>();
+  readonly attachTimeouts: Array<number | undefined> = [];
+  private streams = new Map<string, Array<(error?: Error) => void>>();
 
   /**
    * End every stream opened with `jwt` the way envd did when the probe's lease
    * reached its TTL: `wait()` rejects with an `[unavailable]` TimeoutError and
    * the process keeps running.
    */
-  expire(jwt: string) {
-    for (const end of this.streams.get(jwt) ?? []) end();
+  expire(jwt: string, error?: Error) {
+    for (const end of this.streams.get(jwt) ?? []) end(error);
     this.streams.delete(jwt);
   }
 
@@ -56,6 +59,7 @@ class HostVm {
       },
       connect: async (pid, opts = {}) => {
         record('connect');
+        this.attachTimeouts.push(opts.timeoutMs);
         const entry = this.children.get(pid);
         if (!entry || !this.running(entry)) throw new Error(`process ${pid} not found`);
         entry.listeners.push(opts);
@@ -106,11 +110,11 @@ class HostVm {
     void done.then(code => streaming && (exitCode = code));
     const ended = new Promise<never>((_, reject) => {
       const ends = this.streams.get(jwt) ?? [];
-      ends.push(() => {
+      ends.push(error => {
         streaming = false;
         const listeners = this.children.get(pid)?.listeners;
         if (listeners) listeners.splice(listeners.indexOf(listener), 1);
-        reject(new TimeoutError('[unavailable] the connection to sandbox ended before the stream completed'));
+        reject(error ?? new TimeoutError('[unavailable] the connection to sandbox ended before the stream completed'));
       });
       this.streams.set(jwt, ends);
     });
@@ -170,6 +174,12 @@ describe('PlatformSandbox.processes', () => {
     vi.unstubAllEnvs();
   });
 
+  /** What the proxy says about the VM; undefined is an older proxy that doesn't say. */
+  let vmState: 'running' | 'paused' | undefined;
+  beforeEach(() => {
+    vmState = undefined;
+  });
+
   function makeSandbox(
     fetchMock: ReturnType<typeof vi.fn>,
     commandsFor: (jwt: string) => CommandsApi = jwt => vm.commandsFor(jwt),
@@ -181,10 +191,13 @@ describe('PlatformSandbox.processes', () => {
       projectId: 'proj_123',
       environmentId: 'env_123',
       ...options,
-      fetch: fetchMock as unknown as typeof fetch,
-      e2bExecRunner: () => {
-        throw new Error('process operations must not exec');
-      },
+      // Asking whether the sandbox is asleep doesn't take a response from the queue.
+      fetch: (async (input: unknown, init?: RequestInit) => {
+        if (String(input).endsWith('/sandbox/sbx_1') && (init?.method ?? 'GET') === 'GET') {
+          return json({ id: 'sbx_1', status: 'ready', ...(vmState && { state: vmState }) });
+        }
+        return fetchMock(input, init);
+      }) as typeof fetch,
       e2bCommandsFactory: lease => {
         leases.push(lease.jwt);
         return commandsFor(lease.jwt);
@@ -300,7 +313,9 @@ describe('PlatformSandbox.processes', () => {
     expect(vm.calls).toEqual(['first run', 'second run', 'second kill']);
   });
 
-  it("lifts the SDK's stream deadline unless a timeout is set", async () => {
+  // The SDK's deadline cuts the output stream, not the process, which then
+  // dies unseen on its next write. Timeouts are enforced by killing instead.
+  it("puts a deadline on a process's output stream only as a backstop for its timeout", async () => {
     const { sandbox } = makeSandbox(vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease()));
     await (await sandbox.processes!.spawn('true')).wait();
     await (await sandbox.processes!.spawn('true', { timeout: 1_000 })).wait();
@@ -312,7 +327,8 @@ describe('PlatformSandbox.processes', () => {
     );
     await (await bounded.processes.spawn('true')).wait();
 
-    expect(vm.timeouts).toEqual([0, 1_000, 5_000]);
+    // The sandbox's own timeout isn't a default for processes.
+    expect(vm.timeouts).toEqual([0, 6_000, 0]);
   });
 
   it('keeps streaming after the lease the process started with expires', async () => {
@@ -372,6 +388,263 @@ describe('PlatformSandbox.processes', () => {
     expect(await sandbox.processes!.list()).toEqual([]);
   });
 
+  describe('executeCommand through a sandbox sleep', () => {
+    /** A sandbox that refuses every lease it slept under, the way envd does once it's paused. */
+    function sleepingSandbox(fetchMock: ReturnType<typeof vi.fn>) {
+      const slept = new Set<string>();
+      const { sandbox, leases } = makeSandbox(fetchMock, jwt =>
+        vm.commandsFor(jwt, {
+          list: () => (slept.has(jwt) ? new TimeoutError('[unavailable] The sandbox was not found') : undefined),
+        }),
+      );
+      const sleep = (jwt: string) => {
+        slept.add(jwt);
+        vmState = 'paused';
+        vm.expire(jwt);
+      };
+      return { sandbox, leases, sleep };
+    }
+
+    const started = () => until(() => [...vm.children.values()].some(c => c.cmd.includes('echo before')));
+
+    it('with a timeout, waits for the command on a fresh lease, which wakes the sandbox, instead of running it again', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(e2bLease('second'));
+      const { sandbox, sleep } = sleepingSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after', undefined, { timeout: 60_000 });
+      await started();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      sleep('first');
+
+      expect(await result).toMatchObject({ success: true, exitCode: 0, stdout: 'before\nafter\n' });
+      expect(vm.calls.filter(call => call.endsWith(' run'))).toEqual(['first run']);
+      expect(vm.calls).toContain('second connect');
+    });
+
+    it('keeps the backstop deadline on the reattached stream of a timed command', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(e2bLease('second'));
+      const { sandbox, sleep } = sleepingSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after', undefined, { timeout: 60_000 });
+      await started();
+      sleep('first');
+      await result;
+
+      // Without it, a failed timeout kill would leave the replacement stream open-ended.
+      const [deadline] = vm.attachTimeouts;
+      expect(deadline).toBeGreaterThan(60_000);
+      expect(deadline).toBeLessThanOrEqual(60_000 + SANDBOX_TIMEOUT_GRACE_MS);
+    });
+
+    it('keeps waiting through a second sleep that comes later', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(created())
+          .mockResolvedValueOnce(e2bLease('first'))
+          .mockResolvedValueOnce(e2bLease('second'))
+          .mockResolvedValueOnce(e2bLease('third'));
+        const { sandbox, sleep } = sleepingSandbox(fetchMock);
+
+        const result = sandbox.executeCommand!('echo before; sleep 0.6; echo after', undefined, { timeout: 60_000 });
+        await started();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        sleep('first');
+        await until(() => vm.calls.includes('second connect'));
+        // The reattached stream ran a while before the next sleep.
+        vi.setSystemTime(Date.now() + 5 * 60_000);
+        sleep('second');
+
+        expect(await result).toMatchObject({ success: true, exitCode: 0, stdout: 'before\nafter\n' });
+        expect(vm.calls).toContain('third connect');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      [
+        'a sandbox that stopped answering',
+        () => new SandboxUnreachableError('the connection to sandbox ended before the stream completed'),
+      ],
+      ['a sandbox that went to sleep', () => new SandboxNotRunningError('The sandbox was not found')],
+    ])('reattaches when the stream ends because of %s, without an [unavailable] code', async (_name, error) => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
+      const { sandbox } = makeSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after', undefined, { timeout: 60_000 });
+      await started();
+      vm.expire('first', error());
+
+      expect(await result).toMatchObject({ success: true, stdout: 'before\nafter\n' });
+    });
+
+    it("doesn't reattach when the stream reached its own deadline", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
+      const { sandbox } = makeSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after');
+      await started();
+      vm.expire('first', new TimeoutError('[deadline_exceeded] context deadline exceeded'));
+
+      await expect(result).rejects.toBeInstanceOf(TimeoutError);
+      expect(vm.calls).not.toContain('first connect');
+    });
+
+    it("fails as a transport error, not an exit, when the sandbox can't be reached", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockImplementation(async () => e2bLease('later'));
+      const { sandbox } = makeSandbox(fetchMock, jwt =>
+        vm.commandsFor(jwt, { list: () => (jwt === 'first' ? undefined : new Error('connection refused')) }),
+      );
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after');
+      await started();
+      vm.expire('first');
+      (sandbox as unknown as { _lease: unknown })._lease = null;
+
+      // Both reattach tries failed: the second, on a fresh lease, couldn't reach the VM either.
+      await expect(result).rejects.toMatchObject({
+        name: 'SandboxExecTransportError',
+        attempts: 2,
+        wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
+      });
+    });
+
+    it('says the sandbox is gone when it was destroyed while asleep', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(json({ error: { message: 'Gone', type: 'gone' } }, { status: 410 }));
+      const { sandbox, sleep } = sleepingSandbox(fetchMock);
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after', undefined, { timeout: 60_000 });
+      await started();
+      sleep('first');
+
+      await expect(result).rejects.toBeInstanceOf(SandboxDestroyedError);
+    });
+  });
+
+  describe('a process with no timeout lets the sandbox sleep', () => {
+    function sleepingSandbox(fetchMock: ReturnType<typeof vi.fn>) {
+      const slept = new Set<string>();
+      const made = makeSandbox(fetchMock, jwt =>
+        vm.commandsFor(jwt, {
+          list: () => (slept.has(jwt) ? new TimeoutError('[unavailable] The sandbox was not found') : undefined),
+        }),
+      );
+      const sleep = (jwt: string) => {
+        slept.add(jwt);
+        vmState = 'paused';
+        vm.expire(jwt);
+      };
+      return { ...made, sleep };
+    }
+
+    it('fails the wait as asleep instead of waking the sandbox, and the process keeps running', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease('first'));
+      const { sandbox, leases, sleep } = sleepingSandbox(fetchMock);
+
+      const handle = await sandbox.processes!.spawn('echo before; sleep 5; echo after');
+      const result = handle.wait();
+      await until(() => handle.stdout === 'before\n');
+      sleep('first');
+
+      const error = await result.catch(e => e);
+      expect(error).toBeInstanceOf(SandboxError);
+      expect(error).toMatchObject({ code: 'SANDBOX_ASLEEP' });
+      expect(error.message).toContain("It's paused, not ended");
+      expect(leases).toEqual(['first']);
+      expect(vm.calls).not.toContain('first connect');
+      const child = [...vm.children.values()].find(c => c.cmd.includes('echo before'));
+      expect(child?.child.exitCode).toBeNull();
+      expect(child?.child.signalCode).toBeNull();
+    });
+
+    it('wakes the sandbox for a command run to completion, which a caller is waiting on', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(e2bLease('second'));
+      const { sandbox, sleep } = sleepingSandbox(fetchMock);
+      const streamed: string[] = [];
+
+      const result = sandbox.executeCommand('echo before; sleep 0.5; echo after', [], {
+        onStdout: data => streamed.push(data),
+      });
+      await until(() => [...vm.children.values()].some(c => c.cmd.includes('echo before')));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      sleep('first');
+
+      expect(await result).toMatchObject({ success: true, exitCode: 0, stdout: 'before\nafter\n' });
+      expect(streamed.join('')).toBe('before\nafter\n');
+      expect(vm.calls.filter(call => call.endsWith(' run'))).toEqual(['first run']);
+      expect(vm.calls).toContain('second connect');
+    });
+
+    it('takes E2B saying the sandbox is not running as asleep, without asking the proxy', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease('first'));
+      const { sandbox, leases } = makeSandbox(fetchMock);
+
+      const handle = await sandbox.processes!.spawn('echo before; sleep 5; echo after');
+      const result = handle.wait();
+      await until(() => handle.stdout === 'before\n');
+      vm.expire('first', new SandboxNotRunningError('The sandbox was not found'));
+
+      await expect(result).rejects.toMatchObject({ code: 'SANDBOX_ASLEEP' });
+      expect(leases).toEqual(['first']);
+    });
+
+    it('wakes the sandbox for the next wait someone asks for, and finishes the process', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(created())
+        .mockResolvedValueOnce(e2bLease('first'))
+        .mockResolvedValueOnce(e2bLease('second'));
+      const { sandbox, leases, sleep } = sleepingSandbox(fetchMock);
+
+      const handle = await sandbox.processes!.spawn('echo before; read _; echo after');
+      const first = handle.wait();
+      await until(() => handle.stdout === 'before\n');
+      sleep('first');
+      await expect(first).rejects.toMatchObject({ code: 'SANDBOX_ASLEEP' });
+      expect(handle.exitCode).toBeUndefined();
+
+      const second = handle.wait();
+      await until(() => vm.calls.includes('second connect'));
+      await handle.sendStdin('go\n');
+      expect(await second).toMatchObject({ success: true, stdout: 'before\nafter\n' });
+      expect(leases).toEqual(['first', 'second']);
+    });
+
+    it('reattaches without waking when the proxy says the sandbox is still running', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValue(e2bLease('first'));
+      const { sandbox } = makeSandbox(fetchMock);
+      vmState = 'running';
+
+      const result = sandbox.executeCommand!('echo before; sleep 0.4; echo after');
+      await until(() => [...vm.children.values()].some(c => c.cmd.includes('echo before')));
+      vm.expire('first');
+
+      expect(await result).toMatchObject({ success: true, stdout: 'before\nafter\n' });
+    });
+  });
+
   it('tries the reattach again on the next wait when the VM could not be reached', async () => {
     const fetchMock = vi
       .fn()
@@ -391,7 +664,8 @@ describe('PlatformSandbox.processes', () => {
 
     rotateLease(sandbox);
     vm.expire('first');
-    expect(await first).toMatchObject({ success: false });
+    // Not an exit: the process may still be running, so the wait fails instead of inventing a code.
+    await expect(first).rejects.toThrow('[unavailable]');
     expect(handle.exitCode).toBeUndefined();
 
     unreachable = false;

@@ -104,7 +104,9 @@ import type {
   NotificationRecord,
   SendNotificationSignalInput,
 } from '../notifications/types';
+import { requeueNotificationIfWakeFails } from '../notifications/wake-outcome';
 import type {
+  AnySpan,
   DefinitionSource,
   TracingProperties,
   ObservabilityContext,
@@ -2350,7 +2352,7 @@ export class Agent<
    */
   private async resolveSkills(
     requestContext?: RequestContext,
-    workspaceOverride?: AnyWorkspace,
+    workspaceOverride?: AnyWorkspace | null,
     tracingContext?: TracingContext,
   ): Promise<WorkspaceSkills | undefined> {
     const rc = requestContext || new RequestContext();
@@ -2374,7 +2376,9 @@ export class Agent<
     }
 
     // Resolve workspace-level skills (if configured)
-    const workspace = workspaceOverride ?? (await this.getWorkspace({ requestContext: rc }));
+    // `null` means the caller resolved the workspace and there is none.
+    const workspace =
+      workspaceOverride === null ? undefined : (workspaceOverride ?? (await this.getWorkspace({ requestContext: rc })));
     const configuredWorkspaceSkills = workspace?.skills;
     const workspaceSkills = configuredWorkspaceSkills?.getScoped
       ? await configuredWorkspaceSkills.getScoped({ requestContext: rc })
@@ -5357,6 +5361,7 @@ export class Agent<
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
     getModel,
+    getMemory,
     ...rest
   }: {
     runId?: string;
@@ -5368,6 +5373,7 @@ export class Agent<
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let convertedMemoryTools: Record<string, CoreTool> = {};
@@ -5378,7 +5384,7 @@ export class Agent<
     }
 
     // Get memory tools if available
-    const memory = await this.getMemory({ requestContext });
+    const memory = await getMemory();
 
     // Skip memory tools if there's no usable context — thread-scoped needs threadId, resource-scoped needs resourceId
     if (!threadId && !resourceId) {
@@ -5519,6 +5525,7 @@ export class Agent<
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
     getModel,
+    getWorkspace,
     ...rest
   }: {
     runId?: string;
@@ -5529,6 +5536,7 @@ export class Agent<
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getWorkspace: () => Promise<AnyWorkspace | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let convertedWorkspaceTools: Record<string, CoreTool> = {};
@@ -5539,7 +5547,7 @@ export class Agent<
     }
 
     // Get workspace tools if available
-    const workspace = await this.getWorkspace({ requestContext });
+    const workspace = await getWorkspace();
 
     if (!workspace) {
       return convertedWorkspaceTools;
@@ -5613,6 +5621,7 @@ export class Agent<
     backgroundTaskEnabled,
     suppressEagerSkillTools,
     getModel,
+    getWorkspace,
     ...rest
   }: {
     runId?: string;
@@ -5624,6 +5633,7 @@ export class Agent<
     backgroundTaskEnabled?: boolean;
     suppressEagerSkillTools: boolean;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getWorkspace: () => Promise<AnyWorkspace | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let convertedSkillTools: Record<string, CoreTool> = {};
@@ -5632,14 +5642,10 @@ export class Agent<
       return convertedSkillTools;
     }
 
-    const workspace = await this.getWorkspace({ requestContext });
+    const workspace = await getWorkspace();
 
     // Resolve skills from agent-level config and/or workspace (pass workspace to avoid double resolution)
-    const skills = await this.resolveSkills(
-      requestContext,
-      workspace ?? undefined,
-      observabilityContext.tracingContext,
-    );
+    const skills = await this.resolveSkills(requestContext, workspace ?? null, observabilityContext.tracingContext);
     if (!skills) {
       return convertedSkillTools;
     }
@@ -5700,6 +5706,7 @@ export class Agent<
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
     getModel,
+    getWorkspace,
     ...rest
   }: {
     runId?: string;
@@ -5709,6 +5716,7 @@ export class Agent<
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getWorkspace: () => Promise<AnyWorkspace | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let convertedBrowserTools: Record<string, CoreTool> = {};
@@ -5717,13 +5725,15 @@ export class Agent<
       return convertedBrowserTools;
     }
 
-    // Check if browser is configured
-    if (!this.#browser) {
+    // `#browser` is shared by every request on this agent and follows the workspace resolved
+    // last, so take a derived browser from this assembly's own workspace.
+    const browser = this.#hasExplicitBrowser ? this.#browser : (await getWorkspace())?.browser;
+    if (!browser) {
       return convertedBrowserTools;
     }
 
     // Get browser tools from the provider
-    const browserTools = this.#browser.getTools();
+    const browserTools = browser.getTools();
 
     if (Object.keys(browserTools).length > 0) {
       this.logger.debug(`[Agent:${this.name}] - Adding browser tools: ${Object.keys(browserTools).join(', ')}`, {
@@ -5781,6 +5791,8 @@ export class Agent<
     backgroundTaskEnabled,
     tools,
     getModel,
+    getWorkspace,
+    getMemory,
     memoryConfig,
     runMessages,
     ...rest
@@ -5804,6 +5816,8 @@ export class Agent<
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getWorkspace: () => Promise<AnyWorkspace | undefined>;
+    getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     const convertedProcessorTools: Record<string, CoreTool> = {};
@@ -5822,6 +5836,7 @@ export class Agent<
         requestContext,
         returnEmptyIfThreadMissing: true,
         runId,
+        getMemory,
       }).then(result => {
         if (!runMessages?.length) return result.messages;
         const seen = new Set(result.messages.map(m => m.id));
@@ -5853,8 +5868,8 @@ export class Agent<
         return;
       }
 
-      const workspace = await this.getWorkspace({ requestContext });
-      const memory = await this.getMemory({ requestContext });
+      const workspace = await getWorkspace();
+      const memory = await getMemory();
       const model = await getModel();
 
       for (const [toolName, tool] of Object.entries(loadedTools)) {
@@ -6214,6 +6229,7 @@ export class Agent<
     requestContext,
     returnEmptyIfThreadMissing,
     runId,
+    getMemory,
   }: {
     resourceId?: string;
     threadId: string;
@@ -6222,8 +6238,10 @@ export class Agent<
     requestContext: RequestContext;
     returnEmptyIfThreadMissing?: boolean;
     runId?: string;
+    /** The memory a tool assembly already resolved, when called from one. */
+    getMemory?: () => Promise<MastraMemory | undefined>;
   }): Promise<{ messages: MastraDBMessage[] }> {
-    const memory = await this.getMemory({ requestContext });
+    const memory = await (getMemory ? getMemory() : this.getMemory({ requestContext }));
     if (!memory) {
       return { messages: [] };
     }
@@ -6271,6 +6289,7 @@ export class Agent<
     backgroundTaskEnabled,
     model: activeModel,
     getModel,
+    getMemory,
     ...rest
   }: {
     runId?: string;
@@ -6283,14 +6302,17 @@ export class Agent<
     backgroundTaskEnabled?: boolean;
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let toolsForRequest: Record<string, CoreTool> = {};
 
-    const memory = await this.getMemory({ requestContext });
-
     // Mastra tools passed into the Agent
     const assignedTools = await this.listTools({ requestContext, resolveWebSearch: false });
+
+    // After the callback: memory is resolved once per assembly, so it must see what a `tools`
+    // callback wrote to route it, as every later source does.
+    const memory = await getMemory();
 
     const assignedToolEntries = Object.entries(assignedTools || {});
     const model = activeModel ?? (assignedToolEntries.length > 0 ? await getModel() : undefined);
@@ -6352,6 +6374,7 @@ export class Agent<
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
     getModel,
+    getMemory,
     ...rest
   }: {
     runId?: string;
@@ -6364,11 +6387,12 @@ export class Agent<
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let toolsForRequest: Record<string, CoreTool> = {};
 
-    const memory = await this.getMemory({ requestContext });
+    const memory = await getMemory();
     const toolsetEntries = Object.entries(toolsets || {});
 
     if (toolsetEntries.length > 0) {
@@ -6440,6 +6464,7 @@ export class Agent<
     backgroundTaskEnabled,
     model: activeModel,
     getModel,
+    getMemory,
     ...rest
   }: {
     runId?: string;
@@ -6452,10 +6477,11 @@ export class Agent<
     backgroundTaskEnabled?: boolean;
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     let toolsForRequest: Record<string, CoreTool> = {};
-    const memory = await this.getMemory({ requestContext });
+    const memory = await getMemory();
     // Convert client tools
     const clientToolsForInput = Object.entries(clientTools || {});
     if (clientToolsForInput.length > 0) {
@@ -6589,6 +6615,7 @@ export class Agent<
     delegation,
     backgroundTaskEnabled,
     getModel,
+    getMemory,
     ...rest
   }: {
     runId?: string;
@@ -6600,6 +6627,7 @@ export class Agent<
     delegation?: DelegationConfig;
     backgroundTaskEnabled?: boolean;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     const convertedAgentTools: Record<string, CoreTool> = {};
@@ -7770,7 +7798,7 @@ export class Agent<
           resourceId,
           logger: this.logger,
           mastra: this.#mastra,
-          memory: await this.getMemory({ requestContext }),
+          memory: await getMemory(),
           agentName: this.name,
           agentId: this.id,
           requestContext,
@@ -7807,6 +7835,7 @@ export class Agent<
     autoResumeSuspendedTools,
     backgroundTaskEnabled,
     getModel,
+    getMemory,
     ...rest
   }: {
     runId?: string;
@@ -7817,6 +7846,7 @@ export class Agent<
     autoResumeSuspendedTools?: boolean;
     backgroundTaskEnabled?: boolean;
     getModel: () => Promise<MastraLanguageModel | MastraLegacyLanguageModel>;
+    getMemory: () => Promise<MastraMemory | undefined>;
   } & Partial<ObservabilityContext>) {
     const observabilityContext = resolveObservabilityContext(rest);
     const convertedWorkflowTools: Record<string, CoreTool> = {};
@@ -8075,7 +8105,7 @@ export class Agent<
           resourceId,
           logger: this.logger,
           mastra: this.#mastra,
-          memory: await this.getMemory({ requestContext }),
+          memory: await getMemory(),
           agentName: this.name,
           agentId: this.id,
           requestContext,
@@ -8129,6 +8159,11 @@ export class Agent<
     resolvedDefaultOptions?: AgentExecutionOptionsBase<any>;
     /** Parent of the `agent:prepare-tools` span. Without it, tool assembly is not traced. */
     tracingContext?: TracingContext;
+    /**
+     * @internal Parent of the `agent:prepare-tools` span only. Unlike `tracingContext`, the built
+     * tools do not keep it as their fallback context, so a span that ends before they run can be used.
+     */
+    prepareSpanParent?: AnySpan;
   }): Promise<Record<string, CoreTool>> {
     const requestContext = options.requestContext ?? new RequestContext();
     const defaultOptions = options.resolvedDefaultOptions ?? (await this.getDefaultOptions({ requestContext }));
@@ -8170,6 +8205,7 @@ export class Agent<
       model: options.model,
       runMessages: options.runMessages,
       tracingContext: options.tracingContext,
+      prepareSpanParent: options.prepareSpanParent,
     });
   }
 
@@ -8195,6 +8231,7 @@ export class Agent<
     hooks,
     model,
     runMessages,
+    prepareSpanParent,
     ...rest
   }: {
     toolsets?: ToolsetsInput;
@@ -8217,6 +8254,7 @@ export class Agent<
     hooks?: ToolHooks;
     model?: MastraLanguageModel | MastraLegacyLanguageModel;
     runMessages?: MastraDBMessage[];
+    prepareSpanParent?: AnySpan;
   } & Partial<ObservabilityContext>): Promise<Record<string, CoreTool>> {
     const observabilityContext = resolveObservabilityContext(rest);
     let mastraProxy = undefined;
@@ -8232,12 +8270,26 @@ export class Agent<
     // override (e.g. generate({ model })) wins over the configured model for all sources.
     let modelSnapshot: Promise<MastraLanguageModel | MastraLegacyLanguageModel> | undefined;
     const getResolvedModel = () => (modelSnapshot ??= Promise.resolve(model ?? this.getModel({ requestContext })));
+    // Workspace and memory follow the same rule: resolved at first use, where the sources resolved
+    // them before, and shared by every later source of this assembly even if the request context
+    // changes in between. The first call returns the getter's own promise.
+    let workspaceSnapshot: Promise<AnyWorkspace | undefined> | undefined;
+    const getAssemblyWorkspace = () => (workspaceSnapshot ??= this.getWorkspace({ requestContext }));
+    let memorySnapshot: Promise<MastraMemory | undefined> | undefined;
+    const getAssemblyMemory = () => (memorySnapshot ??= this.getMemory({ requestContext }));
 
     // Tool sources resolve before the first model call; name the slow ones so a trace shows what held the run up.
-    const prepareSpan = observabilityContext.tracingContext?.currentSpan?.createChildSpan({
-      type: SpanType.GENERIC,
-      name: 'agent:prepare-tools',
-    });
+    // Tracing must not fail or change tool assembly, which a durable cold rebuild depends on, so every call
+    // into this span is guarded.
+    let prepareSpan: AnySpan | undefined;
+    try {
+      prepareSpan = (prepareSpanParent ?? observabilityContext.tracingContext?.currentSpan)?.createChildSpan({
+        type: SpanType.GENERIC,
+        name: 'agent:prepare-tools',
+      });
+    } catch {
+      // No span; assembly goes on.
+    }
     const slowSourcesMs: Record<string, number> = {};
     let failedSource: string | undefined;
     const traced = async <T extends object>(source: string, list: () => Promise<T>): Promise<T> => {
@@ -8268,6 +8320,7 @@ export class Agent<
           backgroundTaskEnabled,
           model,
           getModel: getResolvedModel,
+          getMemory: getAssemblyMemory,
         }),
       );
 
@@ -8283,6 +8336,7 @@ export class Agent<
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
           getModel: getResolvedModel,
+          getMemory: getAssemblyMemory,
         }),
       );
 
@@ -8299,6 +8353,7 @@ export class Agent<
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
           getModel: getResolvedModel,
+          getMemory: getAssemblyMemory,
         }),
       );
 
@@ -8315,6 +8370,7 @@ export class Agent<
           backgroundTaskEnabled,
           model,
           getModel: getResolvedModel,
+          getMemory: getAssemblyMemory,
         }),
       );
 
@@ -8350,6 +8406,7 @@ export class Agent<
           delegation,
           backgroundTaskEnabled: backgroundTaskPolicy?.allowDelegationDispatch ?? backgroundTaskEnabled,
           getModel: getResolvedModel,
+          getMemory: getAssemblyMemory,
         }),
       );
 
@@ -8364,6 +8421,7 @@ export class Agent<
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
           getModel: getResolvedModel,
+          getMemory: getAssemblyMemory,
         }),
       );
 
@@ -8378,6 +8436,7 @@ export class Agent<
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
           getModel: getResolvedModel,
+          getWorkspace: getAssemblyWorkspace,
         }),
       );
 
@@ -8413,6 +8472,7 @@ export class Agent<
           backgroundTaskEnabled,
           suppressEagerSkillTools: hasOnDemandProcessor && !hasSkillsProcessor,
           getModel: getResolvedModel,
+          getWorkspace: getAssemblyWorkspace,
         }),
       );
 
@@ -8426,6 +8486,7 @@ export class Agent<
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
           getModel: getResolvedModel,
+          getWorkspace: getAssemblyWorkspace,
         }),
       );
 
@@ -8458,6 +8519,8 @@ export class Agent<
           autoResumeSuspendedTools,
           backgroundTaskEnabled,
           getModel: getResolvedModel,
+          getWorkspace: getAssemblyWorkspace,
+          getMemory: getAssemblyMemory,
         }),
       );
 
@@ -8465,20 +8528,28 @@ export class Agent<
         ...requestResolvedTools,
         ...inputProcessorLoadedTools,
       };
+    } catch (error) {
+      // Covers every tool source and the skill detection between them, so the span never stays open.
+      try {
+        prepareSpan?.error({
+          error: error instanceof Error ? error : new Error(String(error)),
+          endSpan: true,
+          metadata: { ...(failedSource ? { failedSource } : {}), slowSourcesMs },
+        });
+      } catch {
+        // The assembly's own error is what the caller gets.
+      }
+      throw error;
+    }
+    try {
       prepareSpan?.end({
         output: {
           toolCount: Object.keys(allTools).length,
           ...(Object.keys(slowSourcesMs).length > 0 ? { slowSourcesMs } : {}),
         },
       });
-    } catch (error) {
-      // Covers every tool source and the skill detection between them, so the span never stays open.
-      prepareSpan?.error({
-        error: error instanceof Error ? error : new Error(String(error)),
-        endSpan: true,
-        metadata: { ...(failedSource ? { failedSource } : {}), slowSourcesMs },
-      });
-      throw error;
+    } catch {
+      // Ignored for the same reason as at creation.
     }
 
     // Capture the raw registration keys before `formatTools` renames them.
@@ -11770,6 +11841,13 @@ export class Agent<
         status: 'delivered',
         deliveredSignalId: result.signal.id,
         deliveryReason: decision.reason,
+      });
+      requeueNotificationIfWakeFails({
+        mastra: this.#mastra,
+        storage: notifications,
+        record: updated,
+        signalId: result.signal.id,
+        accepted: delivered,
       });
 
       results.push({

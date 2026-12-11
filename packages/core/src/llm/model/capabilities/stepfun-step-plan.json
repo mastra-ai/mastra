@@ -17,16 +17,16 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "step-5-preview": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
     "step-5": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "step-3.5-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high"]
       }
     ],
     "step-3.5-flash-2603": [
@@ -35,10 +35,10 @@
         "values": ["low", "high"]
       }
     ],
-    "step-3.5-flash": [
+    "step-5-preview": [
       {
         "type": "effort",
-        "values": ["low", "high"]
+        "values": ["low", "medium", "high"]
       }
     ]
   }

@@ -1,20 +1,30 @@
-import type { KnowledgeScopeDeclarations, CompiledKnowledgeScopes } from './declarations';
+import type { KnowledgeExclusiveGroup, KnowledgeScopeDeclarations, CompiledKnowledgeScopes } from './declarations';
 import { bindKnowledgePattern } from './declarations';
 import { decodeKnowledgeScopeValue } from './scope-address';
 
-/** Agent identity declarations. Identities grant nothing until an access rule names them. @experimental */
+/**
+ * Agent identity declarations. Identities grant nothing until an access rule names them. A run holds
+ * one agent and one user: its agent forms share an exclusive group by `$agentId`, and its user forms
+ * one by `$resourceId` (shared with `resource:$resourceId`). Persona roles and teams stay open.
+ * @experimental
+ */
 export function knowledgeAgentScopes(): KnowledgeScopeDeclarations {
-  return Object.fromEntries(
-    [
-      'agent:$agentId',
-      'agent:$agentId:org:$orgId',
-      'agent:$agentId:user:$resourceId',
-      'agent:persona:role:$role',
-      'agent:persona:role:$role:org:$orgId',
-      'agent:persona:role:$role:user:$resourceId',
-      'agent:persona:team:$teamId',
-    ].map(key => [key, { mint: 'run-identity', access: [] }]),
-  );
+  const byAgent: KnowledgeExclusiveGroup = { by: '$agentId' };
+  const byUser: KnowledgeExclusiveGroup = { by: '$resourceId' };
+  const forms: Array<[string, KnowledgeExclusiveGroup | KnowledgeExclusiveGroup[] | undefined]> = [
+    ['agent:$agentId', byAgent],
+    ['agent:$agentId:org:$orgId', byAgent],
+    ['agent:$agentId:user:$resourceId', [byAgent, byUser]],
+    ['agent:persona:role:$role', undefined],
+    ['agent:persona:role:$role:org:$orgId', undefined],
+    ['agent:persona:role:$role:user:$resourceId', byUser],
+    ['agent:persona:team:$teamId', undefined],
+  ];
+  const scopes: KnowledgeScopeDeclarations = {};
+  for (const [key, exclusive] of forms) {
+    scopes[key] = { mint: 'run-identity', access: [], ...(exclusive ? { exclusive } : {}) };
+  }
+  return scopes;
 }
 
 /**

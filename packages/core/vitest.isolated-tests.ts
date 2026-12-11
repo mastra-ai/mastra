@@ -91,6 +91,7 @@ export const isolatedTestFiles = [
   'src/agent/durable/workflows/steps/tool-call-provider-executed.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-provider-fallback.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-result-processors.test.ts', // vi.mock
+  'src/agent/durable/workflows/steps/tool-call-shared-build-stop.test.ts', // vi.mock
   'src/agent/durable/workflows/steps/tool-call-xproc-workspace.test.ts', // vi.mock
   'src/agent/message-list/prompt/download-assets.test.ts', // vi.mock,global
   'src/auth/ee/__tests__/capabilities-fga.test.ts', // env

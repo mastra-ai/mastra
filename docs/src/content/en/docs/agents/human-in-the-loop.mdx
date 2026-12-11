@@ -723,32 +723,34 @@ const supervisorAgent = new Agent({
 
 const stream = await supervisorAgent.stream('Find user with ID 12345')
 
-for await (const chunk of stream.fullStream) {
-  // highlight-next-line
-  if (chunk.type === 'tool-call-approval') {
-    console.log('Tool requires approval:', chunk.payload.toolName)
-    console.log('Arguments:', chunk.payload.args)
-
-    // Approve the tool call
-    // highlight-start
-    const resumeStream = await supervisorAgent.approveToolCall({
-      runId: stream.runId,
-      toolCallId: chunk.payload.toolCallId,
-    })
-    //highlight-end
-
-    for await (const resumeChunk of resumeStream.textStream) {
-      process.stdout.write(resumeChunk)
+async function consumeSupervisorStream(currentStream: typeof stream) {
+  for await (const chunk of currentStream.fullStream) {
+    if (chunk.type === 'text-delta') {
+      process.stdout.write(chunk.payload.text)
     }
 
-    // To decline instead, use:
-    const declineStream = await supervisorAgent.declineToolCall({
-      runId: stream.runId,
-      toolCallId: chunk.payload.toolCallId,
-    })
+    // highlight-next-line
+    if (chunk.type === 'tool-call-approval') {
+      console.log('Tool requires approval:', chunk.payload.toolName)
+      console.log('Arguments:', chunk.payload.args)
+
+      // Approve the tool call. To decline instead, call supervisorAgent.declineToolCall() with the same arguments.
+      // highlight-start
+      const resumeStream = await supervisorAgent.approveToolCall({
+        runId: currentStream.runId,
+        toolCallId: chunk.payload.toolCallId,
+      })
+      // highlight-end
+
+      await consumeSupervisorStream(resumeStream)
+    }
   }
 }
+
+await consumeSupervisorStream(stream)
 ```
+
+Read the resumed stream's `fullStream`, not `textStream`. The resumed run can pause again for another approval, and `textStream` only carries text, so a loop over it never sees the next `tool-call-approval` chunk and the run stays suspended.
 
 ### Use `suspend()` in supervisor agents
 
@@ -787,22 +789,37 @@ const conditionalTool = createTool({
 
 ```typescript
 // When using this tool through a subagent in supervisor agents
-for await (const chunk of stream.fullStream) {
-  if (chunk.type === 'tool-call-suspended') {
-    console.log('Tool suspended:', chunk.payload.suspendPayload.message)
+async function consumeSupervisorStream(currentStream: typeof stream) {
+  for await (const chunk of currentStream.fullStream) {
+    if (chunk.type === 'text-delta') {
+      process.stdout.write(chunk.payload.text)
+    }
 
-    // Resume with confirmation
-    const resumeStream = await supervisorAgent.resumeStream(
-      { confirmed: true },
-      { runId: stream.runId },
-    )
+    if (chunk.type === 'tool-call-suspended') {
+      console.log('Tool suspended:', chunk.payload.suspendPayload.message)
 
-    for await (const resumeChunk of resumeStream.textStream) {
-      process.stdout.write(resumeChunk)
+      // Resume with confirmation
+      const resumeStream = await supervisorAgent.resumeStream(
+        { confirmed: true },
+        { runId: currentStream.runId },
+      )
+      await consumeSupervisorStream(resumeStream)
+    }
+
+    if (chunk.type === 'tool-call-approval') {
+      const resumeStream = await supervisorAgent.approveToolCall({
+        runId: currentStream.runId,
+        toolCallId: chunk.payload.toolCallId,
+      })
+      await consumeSupervisorStream(resumeStream)
     }
   }
 }
+
+await consumeSupervisorStream(stream)
 ```
+
+The function calls itself on each resumed stream, so a later suspension or approval in the same run is handled too.
 
 ### Supervisor approval with `generate()`
 
