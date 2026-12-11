@@ -4,7 +4,7 @@
 
 BREAKING: Durable agents now reject options passed to `stream()`, `generate()`, or `resume()` that a process continuing the run can't get. A durable run can continue on another evented or Inngest worker, after recovery, or on another server, and that process has only the agent's configuration. Before, these options silently stopped applying there.
 
-These options now throw `AGENT_DURABLE_UNCARRIED_OPTIONS` before the run starts: `stopWhen`, `prepareStep`, `onIterationComplete`, a function `requireToolApproval`, the functions in `hooks`, `delegation`, and `transform`, non-empty `inputProcessors`, `outputProcessors`, and `errorProcessors`, and `mcp`. Move them to the agent's `defaultOptions`, which apply in whichever process runs the step, and read per-call values from `requestContext`:
+These options now throw `AGENT_DURABLE_UNCARRIED_OPTIONS` before the run starts: `stopWhen`, `prepareStep`, `onIterationComplete`, a function `requireToolApproval`, the functions in `hooks`, `delegation`, and `transform`, non-empty `inputProcessors`, `outputProcessors`, and `errorProcessors`, `mcp`, and `isTaskComplete` scorers or an `onComplete` the agent's `defaultOptions` don't set. Move them to the agent's `defaultOptions`, which apply in whichever process runs the step, and read per-call values from `requestContext`:
 
 ```ts
 // Before
