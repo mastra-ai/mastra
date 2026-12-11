@@ -68,7 +68,7 @@ class TransformerTestBuilder {
     spanId: string;
     parentSpanId: string;
     name?: string;
-    messages?: Array<{ role: string; content: string }>;
+    messages?: Array<{ role: string; content: string | Array<{ type: string; text?: string }> }>;
     output?: any;
     startedAt?: string;
   }) {
@@ -392,8 +392,9 @@ describe('Transformer Functions', () => {
           parentSpanId: 'agent-1',
           messages: [
             { role: 'system', content: 'You help in a fruit shop.' },
-            { role: 'user', content: 'How many coconuts are left?' },
-            { role: 'assistant', content: 'Ten coconuts are left.' },
+            // The user asked the same question before, in the same chat.
+            { role: 'user', content: '<user timeZone="Asia/Calcutta">How much do 2 coconuts cost?</user>' },
+            { role: 'assistant', content: 'Two coconuts cost 6 dollars.' },
             { role: 'user', content: '<user timeZone="Asia/Calcutta">How much do 2 coconuts cost?</user>' },
           ],
         })
@@ -402,8 +403,8 @@ describe('Transformer Functions', () => {
       const { input } = transformTraceToScorerInputAndOutput(trace);
       expect(input.inputMessages.map(getTextContent)).toEqual(['How much do 2 coconuts cost?']);
       expect(input.rememberedMessages.map(getTextContent)).toEqual([
-        'How many coconuts are left?',
-        'Ten coconuts are left.',
+        '<user timeZone="Asia/Calcutta">How much do 2 coconuts cost?</user>',
+        'Two coconuts cost 6 dollars.',
       ]);
     });
 
@@ -424,11 +425,26 @@ describe('Transformer Functions', () => {
             createdAt: '2026-12-11T08:05:59.053Z',
           },
         })
-        .addLLMSpan({ spanId: 'llm-1', parentSpanId: 'agent-1' })
+        .addLLMSpan({
+          spanId: 'llm-1',
+          parentSpanId: 'agent-1',
+          messages: [
+            { role: 'user', content: 'Hello' },
+            { role: 'assistant', content: 'Hi! How can I help?' },
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: '<user timeZone="Asia/Calcutta">What is in this picture?</user>' },
+                { type: 'file' },
+              ],
+            },
+          ],
+        })
         .buildTrace();
 
       const { input } = transformTraceToScorerInputAndOutput(trace);
       expect(input.inputMessages.map(getTextContent)).toEqual(['What is in this picture?']);
+      expect(input.rememberedMessages.map(getTextContent)).toEqual(['Hello', 'Hi! How can I help?']);
     });
 
     it('should throw for trace without agent span', () => {

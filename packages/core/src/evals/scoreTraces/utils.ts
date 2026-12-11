@@ -1,5 +1,5 @@
 import type { MastraDBMessage } from '../../agent';
-import { isCreatedAgentSignal, signalToMessage } from '../../agent/signals';
+import { isCreatedAgentSignal } from '../../agent/signals';
 import type { CreatedAgentSignal } from '../../agent/signals';
 import { SpanType } from '../../observability';
 import type { SpanRecord, TraceRecord } from '../../storage';
@@ -42,19 +42,6 @@ function hasMessagesArray(value: unknown): value is SpanInputWithMessages {
 /** Studio chat sends the user's message as a signal, and the run records the signal as its input. */
 function asUserSignal(value: unknown): CreatedAgentSignal | undefined {
   return isCreatedAgentSignal(value) && value.type === 'user' ? value : undefined;
-}
-
-/**
- * The text the model got for a user signal. With attributes it is wrapped in its tag, such as
- * <user timeZone="…">question</user>. A recorded signal can lose data that the conversion needs
- * (a file URL is recorded as `{}`, a long tag name is truncated), and then there is no text.
- */
-function modelTextOf(signal: CreatedAgentSignal): string | undefined {
-  try {
-    return normalizeMessageContent(signalToMessage(signal).content as SpanMessage['content']);
-  } catch {
-    return undefined;
-  }
 }
 
 function hasTextProperty(value: unknown): value is SpanOutputWithText {
@@ -124,6 +111,16 @@ function normalizeMessageContent(content: string | Array<{ type: string; text: s
   // Extract text parts and return only the last one (AI SDK convention)
   const textParts = content.filter(part => part.type === 'text');
   return textParts.length > 0 ? textParts[textParts.length - 1]?.text || '' : '';
+}
+
+/** All text of a message. A signal with a file has its tag in the first text part. */
+function allText(content: SpanMessage['content']): string {
+  return typeof content === 'string'
+    ? content
+    : content
+        .filter(part => part.type === 'text')
+        .map(part => part.text)
+        .join('\n');
 }
 
 /**
@@ -207,15 +204,26 @@ function extractSystemMessages(llmSpan: SpanRecord): Array<{ role: 'system'; con
  * Extract conversation history (remembered messages) from LLM span
  * Excludes system messages and the current input message
  */
-function extractRememberedMessages(llmSpan: SpanRecord, currentInputContent: string): MastraDBMessage[] {
+function extractRememberedMessages(
+  llmSpan: SpanRecord,
+  currentInputContent: string,
+  inputIsSignal: boolean,
+): MastraDBMessage[] {
   const input = llmSpan.input;
   if (!hasMessagesArray(input)) {
     return [];
   }
-  const filtered = input.messages.filter(isSpanMessage) as unknown as SpanMessage[];
-  const messages = filtered
-    .filter(msg => msg.role !== 'system')
-    .filter(msg => normalizeMessageContent(msg.content) !== currentInputContent);
+  const filtered = (input.messages.filter(isSpanMessage) as unknown as SpanMessage[]).filter(
+    msg => msg.role !== 'system',
+  );
+  // The model gets a signal as a user message that can be wrapped in its tag, such as
+  // <user timeZone="…">question</user>. Drop only that turn, so an earlier same question stays.
+  const signalTurn = inputIsSignal
+    ? filtered.findLastIndex(msg => msg.role === 'user' && allText(msg.content).includes(currentInputContent))
+    : -1;
+  const messages = inputIsSignal
+    ? filtered.filter((_, index) => index !== signalTurn)
+    : filtered.filter(msg => normalizeMessageContent(msg.content) !== currentInputContent);
 
   return messages.map(msg => createMastraDBMessage(msg, llmSpan.startedAt));
 }
@@ -341,9 +349,12 @@ export function transformTraceToScorerInputAndOutput(trace: TraceRecord): {
   const systemMessages = extractSystemMessages(primaryLLMSpan);
 
   // Extract remembered messages from LLM span (excluding current input)
-  const signal = asUserSignal(rootAgentSpan.input);
-  const currentInputContent = (signal && modelTextOf(signal)) || inputMessages[0]?.content.content || '';
-  const rememberedMessages = extractRememberedMessages(primaryLLMSpan, currentInputContent);
+  const currentInputContent = inputMessages[0]?.content.content || '';
+  const rememberedMessages = extractRememberedMessages(
+    primaryLLMSpan,
+    currentInputContent,
+    asUserSignal(rootAgentSpan.input) !== undefined,
+  );
 
   const input = {
     inputMessages,
