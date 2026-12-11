@@ -877,7 +877,7 @@ Returns: [`Promise<DurableAgentStreamResult>`](#durableagentstreamresult)
     type: "AgentExecutionOptions['isTaskComplete']",
     isOptional: true,
     description:
-      'Per-call completion policy. Scorer instances and `onComplete` live on the in-process run registry; the JSON-safe primitives (`strategy`, `timeout`, `parallel`, `suppressFeedback`, `scorerNames`) are serialized for cross-process observability.',
+      "Completion policy for the run. Set `scorers` and `onComplete` in the agent's `defaultOptions`, where every process gets them. A call can set `strategy`, `timeout`, `parallel`, and `suppressFeedback` over them, or `scorers: []` to turn checks off. Passing other scorers or another `onComplete` to the call throws, because a process that continues the run can't get them. See [Options passed to a call](/docs/harness/durable-agents#options-passed-to-a-call).",
   },
   {
     name: 'delegation',

@@ -534,6 +534,7 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     ...(delegation ? { delegation } : {}),
     ...(hooks ? { hooks } : {}),
     ...(onIterationComplete ? { onIterationComplete } : {}),
+    ...(isTaskComplete ? { isTaskComplete } : {}),
   };
   // On a durable engine, agents the harness built read these from their defaultOptions. A shared agent the scenario
   // built itself gets them with the call, which a durable run rejects for the ones it can't carry.
@@ -631,7 +632,6 @@ export async function runLoopScenario(opts: RunLoopScenarioOptions): Promise<Loo
     ...(maxSteps ? { maxSteps } : {}),
     // Durable needs maxSteps as a fallback when stopWhen was the only bound
     ...(!maxSteps && stopWhen && isDurable ? { maxSteps: 10 } : {}),
-    ...(isTaskComplete ? { isTaskComplete } : {}),
     ...(structuredOutput ? { structuredOutput } : {}),
     ...(activeTools ? { activeTools } : {}),
     ...(maxProcessorRetries !== undefined ? { maxProcessorRetries } : {}),

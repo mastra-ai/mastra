@@ -23,6 +23,10 @@ import {
 const REPLY = 'Hello there.';
 const noop = () => undefined;
 
+function passingScorer(id: string) {
+  return { id, name: id, run: vi.fn(async () => ({ score: 1, reason: 'Done.' })) } as any;
+}
+
 const rejectedOptions: [label: string, options: Record<string, unknown>][] = [
   ['stopWhen', { stopWhen: stepCountIs(3) }],
   ['prepareStep', { prepareStep: noop }],
@@ -38,6 +42,8 @@ const rejectedOptions: [label: string, options: Record<string, unknown>][] = [
   ],
   ['errorProcessors', { errorProcessors: [{ id: 'call-error', processAPIError: async () => ({ retry: false }) }] }],
   ['mcp', { mcp: { extra: {}, elicitation: { sendRequest: async () => ({ action: 'decline' }) } } }],
+  ['isTaskComplete.scorers', { isTaskComplete: { scorers: [passingScorer('call-scorer')] } }],
+  ['isTaskComplete.onComplete', { isTaskComplete: { onComplete: noop } }],
 ];
 
 const UNCARRIED_WARNING = 'fires only in this process';
@@ -169,6 +175,26 @@ describeForAllEngines('AIMock loop scenario: options a durable run cannot carry'
     } else {
       expect(await textOf(agent.stream('Hi', adding))).toBe(REPLY);
     }
+  });
+
+  it("takes a call's serializable isTaskComplete and transform settings over the Agent's defaultOptions", async () => {
+    replyWithText();
+    const scorer = passingScorer('default-scorer');
+    const onComplete = vi.fn();
+    const { agent } = await createSharedAgent(getMock(), {
+      engine,
+      defaultOptions: {
+        isTaskComplete: { scorers: [scorer], onComplete },
+        transform: { transformToolPayload: noop },
+      },
+    });
+
+    const text = await textOf(
+      agent.stream('Hi', { isTaskComplete: { strategy: 'any' }, transform: { targets: ['transcript'] } }),
+    );
+    expect(text).toBe(REPLY);
+    expect(scorer.run).toHaveBeenCalledTimes(1);
+    expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
   it(

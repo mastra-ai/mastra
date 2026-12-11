@@ -86,7 +86,14 @@ function buildAgent(
     probe,
     block,
     modelBlock,
-  }: { variant: Variant; probe: Probe; block?: Gate; modelBlock?: { call: number; gate: Gate } },
+    scorer = { calls: 0 },
+  }: {
+    variant: Variant;
+    probe: Probe;
+    block?: Gate;
+    modelBlock?: { call: number; gate: Gate };
+    scorer?: { calls: number };
+  },
 ) {
   return new core.Agent({
     id: 't20-agent',
@@ -105,23 +112,28 @@ function buildAgent(
         },
       }),
     },
+    ...(variant === 'ceiling'
+      ? {
+          defaultOptions: {
+            isTaskComplete: {
+              scorers: [
+                createScorer({ id: 't20-never-complete', description: 'always incomplete' }).generateScore(async () => {
+                  scorer.calls++;
+                  return 0;
+                }),
+              ],
+              suppressFeedback: false,
+            },
+          },
+        }
+      : {}),
   });
 }
 
 type Variant = 'default' | 'ceiling';
 
-function streamOptions(runId: string, variant: Variant, scorer: { calls: number }) {
-  const options: Record<string, unknown> = { runId, maxSteps: MAX };
-  if (variant === 'ceiling') {
-    const never = createScorer({ id: 't20-never-complete', description: 'always incomplete' }).generateScore(
-      async () => {
-        scorer.calls++;
-        return 0;
-      },
-    );
-    options.isTaskComplete = { scorers: [never], suppressFeedback: false };
-  }
-  return options;
+function streamOptions(runId: string) {
+  return { runId, maxSteps: MAX };
 }
 
 async function drain(fullStream: AsyncIterable<{ type: string }>) {
@@ -198,7 +210,7 @@ describe('T20 step budget across recovery', () => {
         const runId = `t20-${engine}-${variant}`;
         const probe: Probe = { modelCalls: 0, started: [] };
         const scorer = { calls: 0 };
-        const agent = buildAgent({ Agent, createTool }, { variant, probe });
+        const agent = buildAgent({ Agent, createTool }, { variant, probe, scorer });
         const runner =
           engine === 'plain'
             ? agent
@@ -207,10 +219,7 @@ describe('T20 step budget across recovery', () => {
               : createEventedAgent({ agent });
         const mastra = new Mastra({ logger: false, storage: new InMemoryStore(), agents: { t20: runner as any } });
         try {
-          const result: any = await (mastra.getAgent('t20') as any).stream(
-            'Go.',
-            streamOptions(runId, variant, scorer),
-          );
+          const result: any = await (mastra.getAgent('t20') as any).stream('Go.', streamOptions(runId));
           const types = await drain(result.fullStream);
           result.cleanup?.();
           evaluate({ variant, types, probe, scorerCalls: scorer.calls, restarted: false });
@@ -237,9 +246,7 @@ describe('T20 step budget across recovery', () => {
         },
       });
       scenarios.push(scenario);
-      const original = await scenario.start(({ agent }) =>
-        agent.stream('Go.', streamOptions(runId, 'default', { calls: 0 })),
-      );
+      const original = await scenario.start(({ agent }) => agent.stream('Go.', streamOptions(runId)));
       // Graph 1 runs on past the checkpoint (its gate is released in afterEach);
       // its fate is not the subject, and this branch must not reject unhandled.
       const drained = original.driven
@@ -269,9 +276,9 @@ describe('T20 step budget across recovery', () => {
     }, 30_000);
   }
 
-  // The harness runs `ceiling` only on the in-process cells: `isTaskComplete` is a
-  // closure and is never persisted, so a recovered run cannot be given the same
-  // failing scorer. What a restart *can* be held to is the other half of the
+  // The harness runs `ceiling` only on the in-process cells: the failing scorer is a
+  // closure that is never persisted, and graph 2 is built without it, so the
+  // recovered run doesn't grade. What a restart *can* be held to is the other half of the
   // variant — the budget is persisted state. Graph 1 is the harness ceiling shape
   // exactly (the script answers at once and the failing scorer keeps asking for
   // another step), cut off inside the model call that failing feedback asked for;
@@ -294,13 +301,12 @@ describe('T20 step budget across recovery', () => {
             variant: generation === 1 ? 'ceiling' : 'default',
             probe,
             modelBlock: generation === 1 ? { call: 2, gate } : undefined,
+            scorer,
           });
         },
       });
       scenarios.push(scenario);
-      const original = await scenario.start(({ agent }) =>
-        agent.stream('Go.', streamOptions(runId, 'ceiling', scorer)),
-      );
+      const original = await scenario.start(({ agent }) => agent.stream('Go.', streamOptions(runId)));
       // Graph 1 is parked inside its second model call once the gate resolves; its
       // gate is released in afterEach, so its fate is not the subject here.
       const drained = original.driven

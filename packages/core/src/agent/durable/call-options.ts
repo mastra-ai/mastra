@@ -12,8 +12,9 @@ import type { AgentExecutionOptionsBase } from '../agent.types';
  * - `rejected-members`: rejected when it holds a function the Agent's defaultOptions don't.
  * - `reported`: reports on the run, so it works only while the caller is alive.
  * - `memory`: travels with the run, except `onTitleGenerated`, which is reported.
+ * - `completion`: travels with the run, except scorers and `onComplete` the Agent's defaultOptions don't hold, which are rejected.
  */
-type Reach = 'run' | 'stream' | 'rejected' | 'rejected-members' | 'reported' | 'memory';
+type Reach = 'run' | 'stream' | 'rejected' | 'rejected-members' | 'reported' | 'memory' | 'completion';
 
 /** Every per-call option, so a new one fails the build until someone decides how a durable run treats it. */
 const OPTION_REACH = {
@@ -56,7 +57,7 @@ const OPTION_REACH = {
   returnScorerData: 'run',
   tracingOptions: 'run',
   prepareStep: 'rejected',
-  isTaskComplete: 'run',
+  isTaskComplete: 'completion',
   requireToolApproval: 'rejected',
   autoResumeSuspendedTools: 'run',
   toolCallConcurrency: 'run',
@@ -149,6 +150,19 @@ function uncarriedOptions(
         const onTitleGenerated = (value as { onTitleGenerated?: unknown }).onTitleGenerated;
         if (onTitleGenerated && onTitleGenerated !== (defaultValue as { onTitleGenerated?: unknown })?.onTitleGenerated)
           reported.push('memory.onTitleGenerated');
+        break;
+      }
+      case 'completion': {
+        // A process that didn't prepare the run gets scorers and onComplete only from the defaults.
+        const { scorers, onComplete } = value as { scorers?: unknown[]; onComplete?: unknown };
+        const configured = defaultValue as { scorers?: unknown[]; onComplete?: unknown } | undefined;
+        if (
+          scorers?.length &&
+          (scorers.length !== configured?.scorers?.length ||
+            scorers.some((scorer, index) => scorer !== configured.scorers?.[index]))
+        )
+          rejected.push(`${key}.scorers`);
+        if (onComplete && onComplete !== configured?.onComplete) rejected.push(`${key}.onComplete`);
         break;
       }
     }
