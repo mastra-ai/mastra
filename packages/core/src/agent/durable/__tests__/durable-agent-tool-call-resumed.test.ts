@@ -329,6 +329,7 @@ describe('durable tool-call-resumed chunk (#24280)', () => {
         model: model as LanguageModelV2,
         memory: new MockMemory(),
         tools: { ask_user: askUserTool },
+        defaultOptions: { requireToolApproval: () => false },
       });
       const durableAgent = createDurableAgent({ agent, pubsub });
       new Mastra({ agents: { durableAgent }, storage: store, logger: false });
@@ -336,7 +337,7 @@ describe('durable tool-call-resumed chunk (#24280)', () => {
     };
 
     const firstAgent = createAgent();
-    const stream = await firstAgent.stream('ask', { memory, maxSteps: 3, requireToolApproval: () => false });
+    const stream = await firstAgent.stream('ask', { memory, maxSteps: 3 });
     await runUntil(stream, 'tool-call-suspended');
     const workflows = (await store.getStore('workflows'))!;
     await vi.waitFor(async () => {
@@ -386,15 +387,12 @@ describe('durable tool-call-resumed chunk (#24280)', () => {
           execute: async (input: { value: string }) => ({ done: input.value }),
         }),
       },
+      defaultOptions: { transform: { targets: ['display'], transformToolPayload: ctx => `[redacted ${ctx.phase}]` } },
     });
     const durableAgent = createDurableAgent({ agent, pubsub });
     new Mastra({ agents: { durableAgent }, storage: new InMemoryStore(), logger: false });
 
-    const stream = await durableAgent.stream('go', {
-      memory,
-      maxSteps: 3,
-      transform: { targets: ['display'], transformToolPayload: ctx => `[redacted ${ctx.phase}]` },
-    } as any);
+    const stream = await durableAgent.stream('go', { memory, maxSteps: 3 });
     await runUntil(stream, 'tool-call-approval');
 
     const chunks = await drain(await durableAgent.approveToolCall({ runId: stream.runId, toolCallId: 'tc-1', memory }));

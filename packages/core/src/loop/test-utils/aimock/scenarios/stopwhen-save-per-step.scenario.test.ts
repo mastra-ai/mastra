@@ -15,7 +15,13 @@ import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
 import { MockMemory } from '../../../../memory';
 import { createTool } from '../../../../tools';
-import { createSharedAgent, runLoopScenario, useLoopScenarioAimock, describeForAllEngines } from '../aimock-scenario';
+import {
+  createSharedAgent,
+  describeForAllEngines,
+  isDurableEngineVariant,
+  runLoopScenario,
+  useLoopScenarioAimock,
+} from '../aimock-scenario';
 
 describeForAllEngines('AIMock loop scenario: stopWhen step bookkeeping after resume with savePerStep', engine => {
   const getMock = useLoopScenarioAimock();
@@ -80,8 +86,8 @@ describeForAllEngines('AIMock loop scenario: stopWhen step bookkeeping after res
         {
           runId: output.runId,
           savePerStep,
-          stopWhen,
-          ...(engine === 'normal' || engine === 'fs' ? {} : { maxSteps: 10 }),
+          // A durable agent takes stopWhen from its defaultOptions, which the first call set.
+          ...(isDurableEngineVariant(engine) ? { maxSteps: 10 } : { stopWhen }),
         },
       );
       for await (const _chunk of resumed.fullStream) {

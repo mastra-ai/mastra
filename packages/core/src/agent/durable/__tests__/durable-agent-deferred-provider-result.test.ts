@@ -139,9 +139,10 @@ interface SetupOptions {
   deferredResult: Record<string, unknown>;
   outputProcessors?: any[];
   isError?: boolean;
+  transform?: ToolPayloadTransformPolicy;
 }
 
-function setup(pubsub: EventEmitterPubSub, { deferredResult, outputProcessors, isError }: SetupOptions) {
+function setup(pubsub: EventEmitterPubSub, { deferredResult, outputProcessors, isError, transform }: SetupOptions) {
   const mockMemory = new MockMemory();
   const baseAgent = new Agent({
     id: 'deferred-provider-agent',
@@ -151,6 +152,7 @@ function setup(pubsub: EventEmitterPubSub, { deferredResult, outputProcessors, i
     memory: mockMemory,
     tools: { getWeather: weatherTool },
     ...(outputProcessors ? { outputProcessors } : {}),
+    ...(transform ? { defaultOptions: { transform } } : {}),
   });
   const durableAgent = createDurableAgent({ agent: baseAgent, pubsub });
   new Mastra({
@@ -349,10 +351,10 @@ describe('DurableAgent deferred provider-executed tool results (#14282)', () => 
 
     const { mockMemory, durableAgent } = setup(pubsub, {
       deferredResult: { hits: 3, source: 'DEFERRED-SECRET-SOURCE' },
+      transform: policy,
     });
 
     const result = await durableAgent.stream('search and check weather', {
-      transform: policy,
       memory: { thread: 'thread-deferred-4', resource: 'resource-deferred-4' },
     });
     await drain(result.fullStream);

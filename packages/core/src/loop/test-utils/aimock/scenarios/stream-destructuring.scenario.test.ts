@@ -304,19 +304,21 @@ describeForAllEngines('AIMock loop scenario: stream result destructuring', engin
     const llm = getMock();
     llm.on({ endpoint: 'chat', sequenceIndex: 0 }, { content: 'Rejected draft.' });
     llm.on({ endpoint: 'chat', sequenceIndex: 1 }, { content: 'Accepted answer.' });
-    const { agent } = await createSharedAgent(llm, { engine });
-    const result: any = await agent.stream('Retry this answer', {
-      maxProcessorRetries: 1,
-      outputProcessors: [
-        {
-          id: 'request-retry',
-          processOutputStep: async ({ retryCount, abort, messageList }) => {
-            if (retryCount === 0) abort('Please rewrite the rejected draft', { retry: true });
-            return messageList;
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      defaultOptions: {
+        outputProcessors: [
+          {
+            id: 'request-retry',
+            processOutputStep: async ({ retryCount, abort, messageList }) => {
+              if (retryCount === 0) abort('Please rewrite the rejected draft', { retry: true });
+              return messageList;
+            },
           },
-        },
-      ],
+        ],
+      },
     });
+    const result: any = await agent.stream('Retry this answer', { maxProcessorRetries: 1 });
     const output = result.output ?? result;
     try {
       await output.consumeStream();

@@ -1,6 +1,12 @@
 import { it, expect } from 'vitest';
+import type { AgentConfig } from '../../../../agent/types';
 import { MockMemory } from '../../../../memory/mock';
-import { createSharedAgent, describeForAllEngines, useLoopScenarioAimock } from '../aimock-scenario';
+import {
+  createSharedAgent,
+  describeForAllEngines,
+  isDurableEngineVariant,
+  useLoopScenarioAimock,
+} from '../aimock-scenario';
 
 /**
  * Regression class: where system text comes from and where it ends up.
@@ -65,11 +71,19 @@ describeForAllEngines('AIMock loop scenario: system messages', engine => {
       const memory = new MockMemory();
       const threadId = `system-messages-${engine}`;
       const resourceId = `system-messages-resource-${engine}`;
-      const { agent } = await createSharedAgent(llm, { engine, instructions: c.instructions, memory });
+      // A durable run rejects a per-call prepareStep, so the agent gets it from its defaultOptions.
+      const { prepareStep, ...callOptions } = c.options ?? {};
+      const fromDefaults = prepareStep !== undefined && isDurableEngineVariant(engine);
+      const { agent } = await createSharedAgent(llm, {
+        engine,
+        instructions: c.instructions,
+        memory,
+        ...(fromDefaults ? { defaultOptions: { prepareStep } as AgentConfig['defaultOptions'] } : {}),
+      });
 
       const result: any = await agent.stream(c.input, {
         memory: { thread: threadId, resource: resourceId },
-        ...c.options,
+        ...(fromDefaults ? callOptions : c.options),
       });
       const output = result.output ?? result;
       const fullStream = result.fullStream;
