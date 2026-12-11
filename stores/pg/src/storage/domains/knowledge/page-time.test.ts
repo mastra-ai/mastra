@@ -614,7 +614,7 @@ async function racesMarking(write: (scopeId: string, parentId: string) => Promis
       typeof text === 'string' &&
       /"parentId" = \$1 AND NOT "isScope" AND "deletedAt" IS NULL ORDER BY "id" LIMIT/.test(text)
     ) {
-      markingPid = (this as { processID: number }).processID;
+      markingPid ??= (this as { processID: number }).processID;
       scanned();
       await gate;
     }

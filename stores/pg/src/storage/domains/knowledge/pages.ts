@@ -417,12 +417,13 @@ function iso(value: Date): string {
   return value.toISOString();
 }
 
+/** A page time earlier than PostgreSQL stores. */
+class PageTimeRangeError extends Error {}
+
 /**
  * A page time as PostgreSQL reads it back to the same instant. An ISO year at or before zero is
  * written as an era year: ISO 0000 is 1 BC, which `timestamptz` holds but rejects in ISO form.
  */
-class PageTimeRangeError extends Error {}
-
 function pgTime(value: Date | null | undefined): string | null {
   if (!value) return null;
   const year = value.getUTCFullYear();
