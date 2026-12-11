@@ -176,6 +176,8 @@ export interface FactoryApiRoutesDeps {
   /** The board engine routes and the run-start path submit moves to; wraps the transition service by default. */
   factoryBoardEngine?: FactoryBoardEngine;
   sessionRetirement?: import('../sandbox/session-retirement.js').SessionRetirementCoordinator;
+  /** Whether other Factory processes share this deployment's sessions (a shared pubsub is configured). */
+  crossProcess?: boolean;
   /** Moves a thread with its observation vectors onto another memory resource. */
   moveThread?: (input: { threadId: string; resourceId: string }) => Promise<unknown>;
   /** Stores a title a person typed on a thread, pinned so automatic naming leaves it alone. */
@@ -863,6 +865,11 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       : buildSourceControlSessionRoutes({
           auth: deps.auth,
           sourceControls,
+          versionControls: new Map(
+            sourceControlRegistrations.flatMap(({ integration }) =>
+              integration.versionControl ? [[integration.id, integration.versionControl] as const] : [],
+            ),
+          ),
           projects: deps.domains.projects,
           ...(deps.users ? { users: deps.users } : {}),
           projectSessions,
@@ -870,6 +877,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           audit: deps.audit,
           memorySettings: deps.domains.memorySettings,
           sessionRetirement: deps.sessionRetirement,
+          crossProcess: deps.crossProcess,
           // A local sandbox's destroy keeps the session directory, so recreate
           // couldn't deliver the fresh checkout it promises there.
           sandboxRecreateSupported: deps.sandbox !== undefined && deps.sandbox.provider !== 'local',

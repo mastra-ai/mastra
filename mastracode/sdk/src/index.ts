@@ -93,7 +93,7 @@ import {
 import { builtinSubagents } from './agents/subagents/index.js';
 import { attachOMThreadStatePersistence, restoreOMThreadStateForCurrentThread } from './agents/thread-caveman-state.js';
 import { createDynamicTools, createToolHooks } from './agents/tools.js';
-import type { PostToolObserver, ToolLike } from './agents/tools.js';
+import type { PostToolObserver, PreToolGate, ToolLike } from './agents/tools.js';
 
 import { getDynamicWorkspace, getGoalJudgeTools, mastraCodeSkillsProcessor } from './agents/workspace.js';
 import {
@@ -338,6 +338,14 @@ export interface MastraCodeConfig {
       }) => Record<string, ToolLike | undefined> | Promise<Record<string, ToolLike | undefined>>);
   /** Observe completed tool calls without replacing or modifying the built-in tool implementation. */
   postToolObserver?: PostToolObserver;
+  /**
+   * Runs before every tool call executes, including one resumed by an approval. The call waits
+   * for it to settle, so an embedder can hold tools back while it changes something they depend on.
+   * It cannot replace the call's result; throwing from it fails the call without running the tool.
+   * It covers this agent's own tool calls: a subagent that is not forked runs its tools on an
+   * agent of its own, which this gate (like the `PreToolUse` hooks) does not see.
+   */
+  preToolGate?: PreToolGate;
   /**
    * Stateless input processor instances prepended before Mastra Code's mandatory processors,
    * or a per-request resolver for processors that depend on trusted request context.
@@ -1635,7 +1643,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       backgroundToolsEnabled,
       scheduleTools,
     ),
-    hooks: createToolHooks(hookManager, config?.postToolObserver),
+    hooks: createToolHooks(hookManager, config?.postToolObserver, config?.preToolGate),
     ...(config?.scorers ? { scorers: config.scorers } : {}),
     // TaskSignalProvider bundles the task tools + TaskStateProcessor: it merges
     // the tools into the toolset and registers the task state-signal processor,

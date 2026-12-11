@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { RebasePendingError } from '../../capabilities/version-control.js';
 import { SourceControlStorageInMemory } from '../../storage/domains/source-control/inmemory.js';
 import { GitLabApiClient, GitLabApiError } from './api.js';
 import type { GitLabDiscussionPosition, GitLabMergeRequest, GitLabNote } from './api.js';
@@ -223,6 +224,7 @@ describe('buildGitLabVersionControl', () => {
           draft: false,
           merged: false,
           mergeable: true,
+          needsRebase: false,
           baseBranch: 'main',
           headBranch: 'feature',
           headSha: 'head-sha',
@@ -791,13 +793,15 @@ describe('buildGitLabVersionControl', () => {
 
   it('publishes commit checks as GitLab commit statuses with mapped states', async () => {
     const result = setup();
-    const setCommitStatus = vi.spyOn(result.api, 'setCommitStatus').mockImplementation(async (_project, sha, status) => ({
-      id: 5,
-      sha,
-      name: status.name,
-      status: status.state,
-      target_url: null,
-    }));
+    const setCommitStatus = vi
+      .spyOn(result.api, 'setCommitStatus')
+      .mockImplementation(async (_project, sha, status) => ({
+        id: 5,
+        sha,
+        name: status.name,
+        status: status.state,
+        target_url: null,
+      }));
     const base = {
       connection: CONNECTION,
       sourceId: 'acme/app',
@@ -809,7 +813,13 @@ describe('buildGitLabVersionControl', () => {
 
     await expect(
       result.versionControl.publishCommitCheck!({ ...base, status: 'failure', title: 'x'.repeat(300) }),
-    ).resolves.toEqual({ id: '5', name: 'Factory Review / tests', headSha: 'a'.repeat(40), status: 'failure', url: null });
+    ).resolves.toEqual({
+      id: '5',
+      name: 'Factory Review / tests',
+      headSha: 'a'.repeat(40),
+      status: 'failure',
+      url: null,
+    });
     await result.versionControl.publishCommitCheck!({ ...base, status: 'in-progress', title: 'Running' });
     await result.versionControl.publishCommitCheck!({ ...base, status: 'neutral', title: 'Static only' });
 
@@ -820,5 +830,193 @@ describe('buildGitLabVersionControl', () => {
     ]);
     expect(setCommitStatus.mock.calls[0]![2].ref).toBe('feature/tests');
     expect(setCommitStatus.mock.calls[0]![2].description).toHaveLength(255);
+  });
+});
+
+// A fake GitLab at the HTTP boundary: it answers the merge request read and the
+// rebase call the way GitLab documents them, so the real client and the real
+// polling run against it.
+describe('rebasing a merge request that fell behind its target branch', () => {
+  const BEHIND = mergeRequest({ sha: 'a'.repeat(40), detailed_merge_status: 'need_rebase' });
+
+  function gitlab(
+    reads: Array<Partial<GitLabMergeRequest>>,
+    rebase: () => Response = () => json({ rebase_in_progress: true }, 202),
+  ) {
+    const requests: string[] = [];
+    let read = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const { pathname, search } = new URL(String(url));
+      requests.push(`${init?.method} ${pathname}${search}`);
+      if (init?.method === 'PUT' && pathname.endsWith('/merge_requests/17/rebase')) return rebase();
+      if (init?.method === 'GET' && pathname.endsWith('/merge_requests/17')) {
+        const next = reads[Math.min(read, reads.length - 1)]!;
+        read += 1;
+        return json({ ...BEHIND, ...next });
+      }
+      return json({ message: '404 Not Found' }, 404);
+    });
+    const api = new GitLabApiClient({ baseUrl: 'https://gitlab.example.com', accessToken: 'glpat-secret', fetchImpl });
+    const versionControl = buildGitLabVersionControl({
+      contextForConnection: async () => ({ api, connection: CONNECTION, host: 'gitlab.example.com' }),
+      rebasePolling: { intervalMs: 1, timeoutMs: 40, pendingTimeoutMs: 400 },
+    });
+    const rebasePullRequest = () =>
+      versionControl.rebasePullRequest!({ connection: CONNECTION, sourceId: 'acme/app', pullRequestId: '17' });
+    return { requests, rebasePullRequest, versionControl };
+  }
+
+  function json(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  }
+
+  it('tells the board that a merge request needs a rebase', async () => {
+    const { versionControl } = gitlab([{}]);
+    await expect(
+      versionControl.getPullRequest({ connection: CONNECTION, sourceId: 'acme/app', pullRequestId: '17' }),
+    ).resolves.toMatchObject({ needsRebase: true });
+  });
+
+  it('waits for GitLab to finish and returns the rebased head', async () => {
+    const rebased = 'b'.repeat(40);
+    const { requests, rebasePullRequest } = gitlab([
+      {},
+      { rebase_in_progress: true },
+      { rebase_in_progress: true },
+      { rebase_in_progress: false, sha: rebased, detailed_merge_status: 'mergeable', merge_error: null },
+    ]);
+
+    await expect(rebasePullRequest()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
+
+    expect(requests).toEqual([
+      'GET /api/v4/projects/acme%2Fapp/merge_requests/17',
+      'PUT /api/v4/projects/acme%2Fapp/merge_requests/17/rebase',
+      'GET /api/v4/projects/acme%2Fapp/merge_requests/17?include_rebase_in_progress=true&include_diverged_commits_count=true',
+      'GET /api/v4/projects/acme%2Fapp/merge_requests/17?include_rebase_in_progress=true&include_diverged_commits_count=true',
+      'GET /api/v4/projects/acme%2Fapp/merge_requests/17?include_rebase_in_progress=true&include_diverged_commits_count=true',
+    ]);
+  });
+
+  it('reports why GitLab could not rebase, such as a conflict', async () => {
+    const { rebasePullRequest } = gitlab([
+      {},
+      {
+        rebase_in_progress: false,
+        merge_error: 'Rebase failed: Rebase locally, resolve all conflicts, then push the branch.',
+      },
+    ]);
+
+    await expect(rebasePullRequest()).rejects.toThrow(/Rebase locally, resolve all conflicts/);
+  });
+
+  it('does not mistake an error left from an earlier attempt for a failed rebase', async () => {
+    const rebased = 'c'.repeat(40);
+    const { rebasePullRequest } = gitlab([
+      {},
+      {
+        rebase_in_progress: false,
+        sha: rebased,
+        detailed_merge_status: 'mergeable',
+        merge_error: 'Rebase failed earlier',
+      },
+    ]);
+
+    await expect(rebasePullRequest()).resolves.toMatchObject({ headSha: rebased });
+  });
+
+  // Technical: GitLab reports `conflict` ahead of `need_rebase`, and a failed rebase leaves the head where it was.
+  it('reports a failed rebase of a merge request GitLab shows as conflicting, not as behind', async () => {
+    const { rebasePullRequest } = gitlab([
+      { detailed_merge_status: 'conflict' },
+      {
+        rebase_in_progress: false,
+        detailed_merge_status: 'conflict',
+        diverged_commits_count: 2,
+        merge_error: 'Rebase failed: Rebase locally, resolve all conflicts, then push the branch.',
+      },
+    ]);
+
+    await expect(rebasePullRequest()).rejects.toThrow(/Rebase locally, resolve all conflicts/);
+  });
+
+  it('accepts an unmoved head when the branch was already on top of its target', async () => {
+    const { rebasePullRequest } = gitlab([
+      { detailed_merge_status: 'mergeable' },
+      {
+        rebase_in_progress: false,
+        detailed_merge_status: 'mergeable',
+        diverged_commits_count: 0,
+        merge_error: 'Rebase failed earlier',
+      },
+    ]);
+
+    await expect(rebasePullRequest()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: BEHIND.sha });
+  });
+
+  it('passes on a refusal such as a source branch protected from force push', async () => {
+    const { rebasePullRequest } = gitlab([{}], () =>
+      json({ message: '403 Forbidden - Source branch is protected from force push' }, 403),
+    );
+
+    await expect(rebasePullRequest()).rejects.toThrow(/protected from force push/);
+  });
+
+  it('says the rebase is still pending when GitLab has not finished, and lets the caller keep waiting', async () => {
+    const rebased = 'd'.repeat(40);
+    const stillRunning = Array.from({ length: 80 }, () => ({ rebase_in_progress: true }));
+    const { rebasePullRequest } = gitlab([{}, ...stillRunning, { rebase_in_progress: false, sha: rebased }]);
+
+    const pending = await rebasePullRequest().catch(error => error);
+
+    expect(pending).toBeInstanceOf(RebasePendingError);
+    expect(pending.message).toMatch(/still rebasing/);
+    expect(pending.previousHeadSha).toBe(BEHIND.sha);
+    await expect(pending.waitForOutcome()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
+  });
+
+  // Technical: the PUT was accepted, so a failed read says nothing about whether the branch will move.
+  it('treats a read that fails after GitLab accepted the rebase as pending, not as a failed rebase', async () => {
+    const rebased = 'e'.repeat(40);
+    let reads = 0;
+    const requests: string[] = [];
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const { pathname } = new URL(String(url));
+      requests.push(`${init?.method} ${pathname}`);
+      if (init?.method === 'PUT') return json({ rebase_in_progress: true }, 202);
+      reads += 1;
+      if (reads === 1) return json(BEHIND);
+      if (reads <= 3) return json({ message: '502 Bad Gateway' }, 502);
+      return json({ ...BEHIND, rebase_in_progress: false, sha: rebased });
+    });
+    const api = new GitLabApiClient({ baseUrl: 'https://gitlab.example.com', accessToken: 'glpat-secret', fetchImpl });
+    const versionControl = buildGitLabVersionControl({
+      contextForConnection: async () => ({ api, connection: CONNECTION, host: 'gitlab.example.com' }),
+      rebasePolling: { intervalMs: 1, timeoutMs: 40 },
+    });
+
+    const pending = await versionControl.rebasePullRequest!({
+      connection: CONNECTION,
+      sourceId: 'acme/app',
+      pullRequestId: '17',
+    }).catch(error => error);
+
+    expect(pending).toBeInstanceOf(RebasePendingError);
+    await expect(pending.waitForOutcome()).resolves.toEqual({ previousHeadSha: BEHIND.sha, headSha: rebased });
+    expect(requests.filter(request => request.startsWith('PUT'))).toHaveLength(1);
+  });
+
+  it('gives up on a pending rebase GitLab never finishes', async () => {
+    const { rebasePullRequest } = gitlab([{}, { rebase_in_progress: true }]);
+
+    const pending = await rebasePullRequest().catch(error => error);
+
+    await expect(pending.waitForOutcome()).rejects.toThrow(/did not finish rebasing/);
+  });
+
+  it('refuses a merge request that is already merged or closed', async () => {
+    const { requests, rebasePullRequest } = gitlab([{ state: 'merged' }]);
+
+    await expect(rebasePullRequest()).rejects.toThrow(/open merge request/);
+    expect(requests.some(request => request.startsWith('PUT'))).toBe(false);
   });
 });

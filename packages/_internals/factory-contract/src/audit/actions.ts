@@ -17,7 +17,7 @@ export const AUDIT_ACTIONS = {
   agent: ['commit', 'push', 'pr_opened', 'signaled'],
   intake: ['config_updated', 'binding_updated', 'label_route_updated', 'routed_again'],
   intake_order: ['updated', 'evaluator_updated'],
-  session: ['owner_transferred'],
+  session: ['owner_transferred', 'change_request_rebased'],
   board: ['created', 'updated', 'deleted', 'reset'],
   skill: ['created', 'updated', 'reverted', 'deleted'],
   intake_route: ['created', 'updated', 'deleted', 'reordered', 'rerouted'],

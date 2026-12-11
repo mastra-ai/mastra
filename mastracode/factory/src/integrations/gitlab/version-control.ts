@@ -1,4 +1,5 @@
 import type { IntegrationConnection } from '../../capabilities/connection.js';
+import { RebasePendingError } from '../../capabilities/version-control.js';
 import type {
   CommitCheckStatus,
   PullRequest,
@@ -40,7 +41,14 @@ export interface GitLabVersionControlDependencies {
     connection: IntegrationConnection,
     host: string | undefined,
   ): Promise<GitLabVersionControlContext>;
+  /** How a rebase waits for GitLab's background job; defaults suit production. */
+  rebasePolling?: { intervalMs?: number; timeoutMs?: number; pendingTimeoutMs?: number };
 }
+
+const REBASE_POLL_INTERVAL_MS = 1_000;
+const REBASE_TIMEOUT_MS = 120_000;
+/** How long a caller that keeps waiting on a pending rebase is given before it is told GitLab never finished. */
+const REBASE_PENDING_TIMEOUT_MS = 600_000;
 
 export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies): VersionControl {
   let storage: SourceControlStorageHandle | undefined;
@@ -128,6 +136,74 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
       message: result.message ?? (merged ? 'Merge request merged.' : 'Merge request was not merged.'),
       sha: result.squash_commit_sha ?? result.merge_commit_sha ?? result.sha ?? null,
     };
+  };
+
+  const rebasePullRequest: NonNullable<VersionControl['rebasePullRequest']> = async input => {
+    const context = await deps.contextForConnection(input.connection);
+    const mergeRequestIid = requirePositiveId(input.pullRequestId, 'merge request');
+    const before = await context.api.getMergeRequest(input.sourceId, mergeRequestIid);
+    if (before.state !== 'opened') throw new Error('Only an open merge request can be rebased.');
+    await context.api.rebaseMergeRequest(input.sourceId, mergeRequestIid);
+
+    // GitLab rebases in a background job and reports its outcome only on the merge request.
+    const intervalMs = deps.rebasePolling?.intervalMs ?? REBASE_POLL_INTERVAL_MS;
+    const pause = () => new Promise(resolve => setTimeout(resolve, intervalMs));
+    /** The outcome once GitLab has one; `null` while its job runs. Throws `RebaseFailed` when GitLab could not rebase. */
+    const readOutcome = async () => {
+      const current = await context.api.getMergeRequest(input.sourceId, mergeRequestIid, {
+        includeRebaseInProgress: true,
+        includeDivergedCommitsCount: true,
+      });
+      if (current.rebase_in_progress) return null;
+      // A moved head is the proof of a rebase; `merge_error` can be left over from an earlier attempt.
+      // An unmoved head is fine only when GitLab counts no commits between the branch and its target:
+      // a status other than `need_rebase` proves nothing, since a failed rebase leaves `conflict` too.
+      if (current.sha !== before.sha || current.diverged_commits_count === 0) {
+        return { previousHeadSha: before.sha, headSha: current.sha };
+      }
+      throw new RebaseFailed(
+        `GitLab could not rebase this merge request: ${current.merge_error?.trim() || 'it did not report a reason'}. Rebase the branch by hand and resolve any conflicts.`,
+      );
+    };
+    // GitLab took the job, so from here an unanswered read or a slow job says nothing about the branch:
+    // it may still be rewritten. Whoever keeps waiting rides out failed reads until GitLab answers.
+    const waitForOutcome = async () => {
+      const deadline = Date.now() + (deps.rebasePolling?.pendingTimeoutMs ?? REBASE_PENDING_TIMEOUT_MS);
+      for (;;) {
+        let failedRead: unknown;
+        try {
+          const outcome = await readOutcome();
+          if (outcome) return outcome;
+        } catch (error) {
+          if (error instanceof RebaseFailed) throw error;
+          failedRead = error;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error('GitLab did not finish rebasing this merge request.', { cause: failedRead });
+        }
+        await pause();
+      }
+    };
+    const pending = (cause?: unknown) =>
+      new RebasePendingError('GitLab is still rebasing this merge request. Check it again in a moment.', {
+        previousHeadSha: before.sha,
+        waitForOutcome,
+        cause,
+      });
+
+    const deadline = Date.now() + (deps.rebasePolling?.timeoutMs ?? REBASE_TIMEOUT_MS);
+    for (;;) {
+      let outcome: Awaited<ReturnType<typeof readOutcome>>;
+      try {
+        outcome = await readOutcome();
+      } catch (error) {
+        if (error instanceof RebaseFailed) throw error;
+        throw pending(error);
+      }
+      if (outcome) return outcome;
+      if (Date.now() >= deadline) throw pending();
+      await pause();
+    }
   };
 
   const listComments: VersionControl['listComments'] = async input => {
@@ -423,7 +499,13 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
         await new Promise(resolve => setTimeout(resolve, 250 * attempt));
       }
     }
-    return { id: String(status.id), name: status.name, headSha: status.sha, status: input.status, url: status.target_url };
+    return {
+      id: String(status.id),
+      name: status.name,
+      headSha: status.sha,
+      status: input.status,
+      url: status.target_url,
+    };
   };
 
   const listRequestedReviewers: VersionControl['listRequestedReviewers'] = async input => {
@@ -562,6 +644,7 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     updatePullRequest,
     closePullRequest,
     mergePullRequest,
+    rebasePullRequest,
     listComments,
     resolveReviewThread,
     createComment,
@@ -584,6 +667,9 @@ export function buildGitLabVersionControl(deps: GitLabVersionControlDependencies
     publishCommitCheck,
   };
 }
+
+/** GitLab finished its rebase job and the branch is not rebased. */
+class RebaseFailed extends Error {}
 
 const GITLAB_COMMIT_STATUS_DESCRIPTION_LIMIT = 255;
 
@@ -836,6 +922,7 @@ function toPullRequest(mergeRequest: GitLabMergeRequest): PullRequest {
     draft: isDraft(mergeRequest),
     merged: mergeRequest.state === 'merged' || Boolean(mergeRequest.merged_at),
     mergeable: mergeableState(mergeRequest.merge_status),
+    needsRebase: mergeRequest.detailed_merge_status === 'need_rebase',
     baseBranch: mergeRequest.target_branch,
     headBranch: mergeRequest.source_branch,
     headSha: mergeRequest.sha,

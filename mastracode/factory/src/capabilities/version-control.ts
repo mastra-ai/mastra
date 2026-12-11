@@ -46,6 +46,8 @@ export interface PullRequest {
   draft: boolean;
   merged: boolean;
   mergeable: boolean | null;
+  /** True when the provider reports that the head branch must be rebased onto the base branch before it can merge. */
+  needsRebase?: boolean;
   baseBranch: string;
   headBranch: string;
   headSha: string;
@@ -108,6 +110,35 @@ export interface MergePullRequestResult {
   merged: boolean;
   message: string;
   sha: string | null;
+}
+
+export interface RebasePullRequestResult {
+  /** The head before the rebase. Equal to `headSha` when the branch was already up to date. */
+  previousHeadSha: string;
+  /** The head after the rebase finished. */
+  headSha: string;
+}
+
+/**
+ * Thrown by `rebasePullRequest` when the provider accepted the rebase but its
+ * outcome was still unknown when the wait ended: the provider may yet rewrite
+ * the branch. The caller decides whether to keep waiting.
+ */
+export class RebasePendingError extends Error {
+  /** The head the rebase was asked to replace. */
+  readonly previousHeadSha: string;
+  /** Keeps asking the provider; settles as `rebasePullRequest` would have, or rejects when it never finishes. */
+  readonly waitForOutcome: () => Promise<RebasePullRequestResult>;
+
+  constructor(
+    message: string,
+    options: { previousHeadSha: string; waitForOutcome: () => Promise<RebasePullRequestResult>; cause?: unknown },
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause });
+    this.name = 'RebasePendingError';
+    this.previousHeadSha = options.previousHeadSha;
+    this.waitForOutcome = options.waitForOutcome;
+  }
 }
 
 export interface PullRequestComment {
@@ -306,6 +337,15 @@ export interface VersionControl {
   updatePullRequest(input: UpdatePullRequestInput): Promise<PullRequest>;
   closePullRequest(input: PullRequestRef): Promise<PullRequest>;
   mergePullRequest(input: MergePullRequestInput): Promise<MergePullRequestResult>;
+  /**
+   * Rebase the change request's head branch onto its base branch on the
+   * provider, without merging it, and resolve once the provider has finished.
+   * Rejects when the provider could not rebase (conflicts, a protected head
+   * branch), and with a {@link RebasePendingError} when the provider accepted
+   * the rebase but had not reported an outcome by the end of the wait.
+   * Optional because not every provider can rebase server-side.
+   */
+  rebasePullRequest?(input: PullRequestRef): Promise<RebasePullRequestResult>;
   listComments(input: ListPullRequestCommentsInput): Promise<PullRequestCommentPage>;
   createComment(input: CreatePullRequestCommentInput): Promise<PullRequestComment>;
   updateComment(input: UpdatePullRequestCommentInput): Promise<PullRequestComment>;

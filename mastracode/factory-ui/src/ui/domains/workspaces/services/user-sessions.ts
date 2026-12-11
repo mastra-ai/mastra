@@ -88,6 +88,77 @@ export async function recreateSessionSandbox(
   return { recreated: body.recreated === true, aborted: body.aborted === true };
 }
 
+/** A rebase the code host had not finished when the request that started it was answered. */
+export type SessionBackgroundRebase = { id: string } & (
+  | { status: 'pending' }
+  /** The session's checkout is on the rebased branch. */
+  | { status: 'synced'; headSha: string }
+  /** The code host rebased, but the checkout could not follow; `error` says how to finish it. */
+  | { status: 'unsynced'; headSha: string; error: string }
+  /** The code host could not rebase, or never finished. */
+  | { status: 'failed'; error: string }
+);
+
+/** The change request a session opened on its code host, and whether the viewer may rebase it. */
+export interface SessionChangeRequestState {
+  changeRequest: {
+    provider: string;
+    id: string;
+    url: string;
+    state: 'open' | 'closed';
+    merged: boolean;
+    headSha: string;
+    /** The code host says the branch must be rebased before it can merge. */
+    needsRebase: boolean;
+  } | null;
+  canRebase: boolean;
+  /** Present while a rebase runs past its request, and for a while after it settles. */
+  rebase?: SessionBackgroundRebase;
+}
+
+export async function getSessionChangeRequest(baseUrl: string, sessionId: string): Promise<SessionChangeRequestState> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/change-request`, {
+    headers: { Accept: 'application/json' },
+    credentials: 'include',
+  });
+  return readJsonOrThrow<SessionChangeRequestState>(res, 'Failed to load the change request');
+}
+
+export type RebasedSessionChangeRequest =
+  | {
+      /** The code host took the rebase but has not finished; the session follows on its own when it does. */
+      pending: true;
+    }
+  | {
+      pending: false;
+      headSha: string;
+      /** False when the code host rebased but the session's checkout could not follow; `error` says why. */
+      checkoutSynced: boolean;
+      error?: string;
+    };
+
+/** Rebase the session's change request on its code host and move the session's checkout onto the result. */
+export async function rebaseSessionChangeRequest(
+  baseUrl: string,
+  sessionId: string,
+): Promise<RebasedSessionChangeRequest> {
+  const res = await fetch(`${baseUrl}/web/user-sessions/${encodeURIComponent(sessionId)}/change-request/rebase`, {
+    method: 'POST',
+    credentials: 'include',
+  });
+  const body: { headSha?: string; checkoutSynced?: boolean; pending?: boolean; error?: string } = await res
+    .json()
+    .catch(() => ({}));
+  if (res.ok && body.pending === true) return { pending: true };
+  if (!res.ok || !body.headSha) throw new Error(body.error ?? `Failed to rebase (${res.status})`);
+  return {
+    pending: false,
+    headSha: body.headSha,
+    checkoutSynced: body.checkoutSynced === true,
+    ...(body.error ? { error: body.error } : {}),
+  };
+}
+
 /** Reboot the session's sandbox, keeping its files. A sandbox that was already gone is recreated. */
 export async function restartSessionSandbox(
   baseUrl: string,

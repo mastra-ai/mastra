@@ -813,6 +813,127 @@ export async function refreshMergeRequestCheckout(
   return { headSha: expectedHeadSha, changed: true };
 }
 
+export interface SyncedSessionBranch {
+  /** The remote head the checkout now sits on. */
+  headSha: string;
+  /** False when the checkout was already there. */
+  changed: boolean;
+}
+
+/**
+ * Move a session's checkout onto the remote head of its own branch, after the
+ * provider rewrote that branch (a server-side rebase). Credentials stay scoped
+ * to the Git process.
+ *
+ * Local work is never dropped: the checkout must be on the session branch with
+ * no uncommitted tracked changes, and its tip must already be on the remote,
+ * either reachable from the new head or from one of `pushedHeads`, the heads
+ * the branch had on the provider before the rewrite. Anything else is refused.
+ * Untracked and ignored files are left alone too: when the new head tracks one
+ * of their paths, the checkout is refused instead of replacing the file.
+ */
+export async function syncSessionBranchToRemote(
+  sandbox: ExecutableSandbox,
+  workdir: string,
+  input: { branch: string; expectedHeadSha: string; pushedHeads?: readonly string[]; access: RepositoryAccess },
+): Promise<SyncedSessionBranch> {
+  const { branch, access } = input;
+  const isSha = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
+  const pushedHeads = input.pushedHeads ?? [];
+  assertRepositoryLocator(undefined, access.cloneUrl, 'pull-failed');
+  if (!isValidGitRef(branch) || !isSha(input.expectedHeadSha) || !pushedHeads.every(isSha)) {
+    throw new MaterializeError('Refusing to sync a session branch with invalid branch or head metadata.', 'pull-failed');
+  }
+  const expectedHeadSha = input.expectedHeadSha.toLowerCase();
+  const token = access.authorization?.token;
+  if (!token) throw new MaterializeError('Repository access did not include usable credentials.', 'pull-failed');
+  const env = gitAuthenticationEnvironment(
+    access.cloneUrl,
+    token,
+    access.authorization?.username ?? 'x-access-token',
+    'pull-failed',
+  );
+
+  const current = await execute(sandbox, 'git', ['-C', workdir, 'branch', '--show-current']);
+  if (current.exitCode !== 0) throw classifyGitFailure(current, 'pull-failed');
+  if (current.stdout.trim() !== branch) {
+    throw new MaterializeError(
+      `The checkout is not on the session branch '${branch}'. Check it out before syncing.`,
+      'pull-failed',
+    );
+  }
+  // Untracked files stay where they are; git refuses the checkout below if one would be overwritten.
+  const status = await execute(sandbox, 'git', ['-C', workdir, 'status', '--porcelain', '--untracked-files=no']);
+  if (status.exitCode !== 0) throw classifyGitFailure(status, 'pull-failed');
+  if (status.stdout.trim()) {
+    throw new MaterializeError(
+      'The session checkout has uncommitted changes. Commit and push them, or discard them, then try again.',
+      'pull-failed',
+    );
+  }
+  const head = await execute(sandbox, 'git', ['-C', workdir, 'rev-parse', '--verify', 'HEAD']);
+  if (head.exitCode !== 0) throw classifyGitFailure(head, 'pull-failed');
+  const localHead = head.stdout.trim().toLowerCase();
+
+  const fetch = await gitTransfer(sandbox, ['-C', workdir, 'fetch', 'origin', `refs/heads/${branch}`], {
+    env,
+    timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS,
+    phase: 'session branch sync fetch',
+  });
+  if (fetch.exitCode !== 0) throw classifyGitFailure(fetch, 'pull-failed');
+  const fetched = await execute(sandbox, 'git', ['-C', workdir, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}']);
+  if (fetched.exitCode !== 0) throw classifyGitFailure(fetched, 'pull-failed');
+  if (fetched.stdout.trim().toLowerCase() !== expectedHeadSha) {
+    throw new MaterializeError(
+      `The remote branch '${branch}' is not at the expected head; someone pushed to it. Try again.`,
+      'pull-failed',
+    );
+  }
+  if (localHead === expectedHeadSha) return { headSha: expectedHeadSha, changed: false };
+
+  // Everything local must already be on the remote: in the new head's history, or in a head the rewrite replaced.
+  let pushed = false;
+  for (const known of [expectedHeadSha, ...pushedHeads.map(sha => sha.toLowerCase())]) {
+    const ancestor = await execute(sandbox, 'git', ['-C', workdir, 'merge-base', '--is-ancestor', localHead, known]);
+    if (ancestor.exitCode === 0) {
+      pushed = true;
+      break;
+    }
+    // 1 means "not an ancestor"; a head this clone never fetched fails otherwise and proves nothing.
+  }
+  if (!pushed) {
+    throw new MaterializeError(
+      `The session branch '${branch}' has commits that were never pushed. Push them, then try again.`,
+      'pull-failed',
+    );
+  }
+  // Git replaces an ignored file without asking when the new head tracks its path; an agent's
+  // local `.env` is exactly that. `--no-overwrite-ignore` makes it refuse, as it does for untracked files.
+  const updated = await execute(
+    sandbox,
+    'git',
+    ['-C', workdir, 'checkout', '--no-overwrite-ignore', '-B', branch, 'FETCH_HEAD'],
+    { timeoutMs: CHECKOUT_COMMAND_TIMEOUT_MS, phase: 'session branch sync checkout' },
+  );
+  if (updated.exitCode !== 0) {
+    const collisions = /would be overwritten by checkout:\n((?:[ \t]+.*\n?)+)/.exec(updated.stderr)?.[1];
+    if (collisions) {
+      const files = collisions
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+        .join(', ');
+      // The new head is already fetched, so the checkout can be finished without credentials.
+      throw new MaterializeError(
+        `The remote branch now tracks files this checkout holds as untracked or ignored local files: ${files}. Move or delete them, then run \`git checkout -B ${branch} ${expectedHeadSha}\` in the checkout.`,
+        'pull-failed',
+      );
+    }
+    throw classifyGitFailure(updated, 'pull-failed');
+  }
+  return { headSha: expectedHeadSha, changed: true };
+}
+
 async function checkoutSessionBranchImpl(
   sandbox: ExecutableSandbox,
   workdir: string,
