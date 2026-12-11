@@ -459,7 +459,9 @@ export class MastraGateway extends MastraModelGateway {
       return { cacheKey: `${baseUrl}:custom-resolver`, resolve: resolved => this.resolveLanguageModel(resolved) };
     }
     const v2 = this.isV2() || request.apiKey.startsWith('mskv2_') || request.apiKey.startsWith('msk-gateway-');
-    if (!v2) return { cacheKey: `${baseUrl}:legacy`, resolve: resolved => this.legacyModel(resolved, true, baseUrl) };
+    const anthropicOAuth = !!this.config?.customFetch && request.providerId === 'anthropic' && !request.api;
+    if (!v2 || anthropicOAuth)
+      return { cacheKey: `${baseUrl}:legacy`, resolve: resolved => this.legacyModel(resolved, true, baseUrl) };
     const selection = await this.selectModel({ ...request, options, baseUrl });
     return {
       cacheKey: `${baseUrl}:${selection.sdk}:${selection.api}`,

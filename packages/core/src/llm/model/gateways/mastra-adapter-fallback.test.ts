@@ -13,11 +13,19 @@ afterAll(() => {
   if (path) writeFileSync(path, JSON.stringify(evidence, null, 2));
 });
 
-const cases = ['openai', 'anthropic', 'google', 'x-ai', 'deepseek', 'qwen'].flatMap(owner =>
-  [false, true].flatMap(oauth => [false, true].map(stream => ({ owner, oauth, stream }))),
-);
+const cases = [
+  ...['openai', 'anthropic', 'google', 'x-ai', 'deepseek', 'qwen'].flatMap(owner =>
+    [false, true].flatMap(oauth =>
+      [false, true].map(stream => ({ owner, oauth, stream, keyPrefix: oauth ? 'msk_' : 'mskv2_' })),
+    ),
+  ),
+  ...['mskv2_', 'msk-gateway-'].flatMap(keyPrefix =>
+    [false, true].map(stream => ({ owner: 'anthropic', oauth: true, stream, keyPrefix })),
+  ),
+];
 describe('Gateway fallback requests over HTTP', () => {
-  it.each(cases)('preserves $owner replies (OAuth: $oauth, stream: $stream)', async ({ owner, oauth, stream }) => {
+  it.each(cases)('preserves $owner (OAuth: $oauth, stream: $stream, key: $keyPrefix)', async testCase => {
+    const { owner, oauth, stream, keyPrefix } = testCase;
     const requests: Array<{ path: string; body: string; authorization?: string; gatewayAuthorization?: string }> = [];
     const server = createServer(async (request, response) => {
       if (request.method !== 'POST') {
@@ -87,7 +95,7 @@ describe('Gateway fallback requests over HTTP', () => {
     try {
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing HTTP test port');
-      const apiKey = oauth ? 'msk_legacy_fallback_test' : 'mskv2_fallback_test';
+      const apiKey = `${keyPrefix}fallback_test`;
       const gateway = new MastraGateway({
         apiKey,
         baseUrl: `http://127.0.0.1:${address.port}`,
