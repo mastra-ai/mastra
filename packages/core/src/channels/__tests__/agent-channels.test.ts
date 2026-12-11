@@ -1016,6 +1016,7 @@ describe('AgentChannels', () => {
         runId: 'run-1',
         toolName: 'lookup',
         args: {},
+        requesterId: 'clicker-1',
       });
       const dispatchApproval = vi.fn().mockResolvedValue(undefined);
       (channels as any).dispatchApproval = dispatchApproval;
@@ -1046,6 +1047,7 @@ describe('AgentChannels', () => {
           runId: 'run-1',
           toolName: 'deleteCustomerTool',
           args: { id: 'c-1' },
+          requesterId: 'clicker-1',
         });
         const dispatchApproval = vi.fn().mockResolvedValue(undefined);
         const dispatchDecline = vi.fn().mockResolvedValue(undefined);
@@ -1205,6 +1207,19 @@ describe('AgentChannels', () => {
           });
         return { adapter, channels, logger, dispatchApproval, dispatchDecline, click };
       }
+
+      it('marks the card approved for the stream that renders its call, wherever that runs', async () => {
+        const { channels, click } = await setup({ requesterId: 'alice', messageId: 'card-1' });
+
+        await click('tool_approve:tool-call-1', 'alice');
+
+        // An open stream of the same run renders the result, not one the click starts.
+        // SAFETY: reads the private card stash, as the other approval tests in this file do.
+        expect((channels as any).pendingApprovalCards.get('tool-call-1')).toMatchObject({
+          messageId: 'card-1',
+          approval: { byUser: 'alice' },
+        });
+      });
 
       it('ignores approve and decline clicks from a user other than the requester', async () => {
         const { adapter, logger, dispatchApproval, dispatchDecline, click } = await setup({ requesterId: 'alice' });
@@ -1471,8 +1486,25 @@ describe('AgentChannels', () => {
         expect(dispatchApproval).toHaveBeenCalledTimes(1);
       });
 
-      it('keeps the permissive behavior when no requester was recorded', async () => {
-        const { dispatchApproval, click } = await setup({});
+      it('lets nobody answer, and says so on the card, when no requester was recorded', async () => {
+        const { adapter, dispatchApproval, dispatchDecline, click } = await setup({});
+        await click('tool_approve:tool-call-1', 'mallory');
+        await click('tool_deny:tool-call-1', 'mallory');
+        expect(dispatchApproval).not.toHaveBeenCalled();
+        expect(dispatchDecline).not.toHaveBeenCalled();
+        expect(adapter.editMessage).toHaveBeenCalledWith(
+          'channel-1:thread-1',
+          'card-1',
+          expect.objectContaining({
+            children: expect.arrayContaining([
+              expect.objectContaining({ content: expect.stringContaining("Couldn't confirm who asked") }),
+            ]),
+          }),
+        );
+      });
+
+      it('lets anyone answer when no requester was recorded and the channel allows any approver', async () => {
+        const { dispatchApproval, click } = await setup({}, undefined, 'anyone');
         await click('tool_approve:tool-call-1', 'mallory');
         expect(dispatchApproval).toHaveBeenCalledTimes(1);
       });

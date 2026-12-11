@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type { Agent } from '../agent/agent';
 import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
-import { createSignal } from '../agent/signals';
+import { createSignal, isUserAuthoredMessage } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
 import { InMemoryServerCache } from '../cache/inmemory';
 import { MastraError } from '../error';
@@ -44,6 +44,8 @@ import {
   CONTINUE_RUN_ACTION_ID,
   CONTINUE_RUN_MESSAGE,
   formatArgsSummary,
+  formatToolApprovalSettled,
+  formatToolApprovalUnconfirmed,
   formatToolApproved,
   formatToolDenied,
   stripToolPrefix,
@@ -114,6 +116,25 @@ type ChannelAgent = Pick<
   | 'getMemory'
   | 'getWorkspace'
 >;
+
+/** The channel author `buildEventContext` stamps on a stored message's provider metadata. */
+const providerAuthorSchema = z.object({
+  mastra: z.object({
+    channels: z.record(z.string(), z.object({ author: z.object({ userId: z.string() }).optional() })),
+  }),
+});
+
+/** Thread metadata key for approval cards nobody in their channel could answer, by tool call id. */
+const UNCONFIRMED_CARDS_KEY = 'channel_unconfirmedApprovalCards';
+const unconfirmedCardsSchema = z.record(z.string(), z.object({ messageId: z.string() }));
+
+/** A suspended tool call's arguments, as an approval card shows them. */
+const toolArgsSchema = z.record(z.string(), z.unknown());
+
+/** The author `buildEventContext` writes into a channel signal's attributes. */
+const signalAuthorSchema = z.object({
+  signal: z.object({ attributes: z.object({ platform: z.string(), authorId: z.string() }) }),
+});
 
 /** Messages read per page when recovering a pending approval from Memory. */
 const APPROVAL_LOOKUP_PAGE_SIZE = 50;
@@ -944,6 +965,7 @@ export class AgentChannels {
 
               const stashed = this.pendingApprovalCards.get(toolCallId);
               let requesterId = stashed?.requesterId;
+              let ambiguous = false;
               if (stashed?.runId) {
                 runId = stashed.runId;
                 toolName = stashed.toolName;
@@ -960,7 +982,12 @@ export class AgentChannels {
               // one: it is keyed by toolCallId and survives parallel same-tool
               // approvals, where the persisted metadata keeps only the latest.
               if (!requesterId) {
-                const { result: lookup } = await this.lookupPersistedApproval({ mastra, card, platform });
+                const { result: lookup } = await this.lookupPersistedApproval({
+                  mastra,
+                  card,
+                  platform,
+                  resourceId: mastraThread.resourceId,
+                });
                 if (!stashed?.runId) {
                   if (lookup.status === 'answered') {
                     this.log('info', 'Tool approval already answered', actionEventContext);
@@ -973,14 +1000,10 @@ export class AgentChannels {
                   }
                 }
                 if (lookup.status === 'pending') {
-                  // If the user turn that led to the approval has messages from
-                  // more than one author we can't tell who triggered the tool, so
-                  // no one may answer the card.
-                  if (adapterConfig?.toolApprovers !== 'anyone' && lookup.authors.length > 1) {
-                    this.log('info', 'Ignoring tool approval action: requester is ambiguous', actionEventContext);
-                    return;
-                  }
-                  requesterId = lookup.authors[0];
+                  // With more than one author in the user turn that led to the
+                  // approval we can't tell who triggered the tool.
+                  ambiguous = lookup.authors.length > 1;
+                  if (lookup.authors.length === 1) requesterId = lookup.authors[0];
                 }
               }
 
@@ -990,9 +1013,39 @@ export class AgentChannels {
               }
 
               // Only the user whose message triggered the tool call may answer
-              // its approval card. Skip the check when either identity is unknown.
+              // its approval card. In a shared thread where nobody can be
+              // confirmed as that user, nobody here may answer: the call stays
+              // pending for another approval path, and the card says so in
+              // place of its buttons. A direct message has one person in it.
               const actorId = event.user?.userId;
-              if (adapterConfig?.toolApprovers !== 'anyone' && requesterId && actorId && requesterId !== actorId) {
+              const unconfirmed = !requesterId && (ambiguous || !chatThread.isDM);
+              if (adapterConfig?.toolApprovers !== 'anyone' && unconfirmed) {
+                this.log('info', 'Ignoring tool approval action: the requester is unknown', actionEventContext);
+                const { resolved } = this.resolveToolDisplay(
+                  platform,
+                  adapterConfig?.toolDisplay,
+                  false,
+                  adapterConfig?.cards,
+                  adapterConfig?.formatToolCall,
+                );
+                await this.rememberUnconfirmedCard(mastra, mastraThread.id, toolCallId, messageId);
+                try {
+                  await adapter.editMessage(
+                    chatThread.id,
+                    messageId,
+                    formatToolApprovalUnconfirmed(
+                      toolName ? stripToolPrefix(toolName) : 'tool',
+                      toolArgs ? formatArgsSummary(toolArgs) : '',
+                      adapterConfig?.unconfirmedRequesterMessage,
+                      resolved === 'cards',
+                    ),
+                  );
+                } catch (err) {
+                  this.log('debug', 'Failed to edit unconfirmed approval card', { ...actionEventContext, error: err });
+                }
+                return;
+              }
+              if (adapterConfig?.toolApprovers !== 'anyone' && requesterId && requesterId !== actorId) {
                 this.log('info', `Ignoring tool approval action from ${actorId}: only ${requesterId} may answer`, {
                   ...actionEventContext,
                   requesterId,
@@ -1159,8 +1212,12 @@ export class AgentChannels {
               const { requestContext } = handlerContext;
               requestContext.set('channel', channelContext);
 
+              // A stream of this run still open in this process (an inbound
+              // message's, kept until idle) renders the result, so mark the card
+              // it holds too; the resumed run's own stream gets `approvalContext`.
+              if (stashed) this.pendingApprovalCards.set(toolCallId, { ...stashed, messageId, approval: { byUser } });
               const renderContext = this._buildRenderContext(chatThread, platform, {
-                approvalContext: { toolCallId, messageId },
+                approvalContext: { toolCallId, messageId, byUser },
                 requesterId,
               });
               requestContext.set(CHAT_CHANNEL_RENDER_CONTEXT_KEY, renderContext);
@@ -2369,7 +2426,7 @@ export class AgentChannels {
     {
       approvalContext,
       requesterId,
-    }: { approvalContext?: { toolCallId: string; messageId: string }; requesterId?: string } = {},
+    }: { approvalContext?: { toolCallId: string; messageId: string; byUser?: string }; requesterId?: string } = {},
   ): ChatChannelRenderContext {
     const adapter = this.adapters[platform]!;
     const adapterConfig = this.adapterConfigs[platform];
@@ -2687,6 +2744,7 @@ export class AgentChannels {
     mastra: Mastra;
     card: ApprovalCardKey;
     platform: string;
+    resourceId?: string;
   }): Promise<{ result: ApprovalLookupResult; cached: boolean }> {
     const key = approvalCardKey(args.card);
     const cached = this.getApprovalLookup(key);
@@ -2696,7 +2754,12 @@ export class AgentChannels {
 
     // Entries are per card, so a card posted later for a reused toolCallId
     // gets its own key and needs no invalidation.
-    const promise = this.readPersistedApproval({ mastra: args.mastra, platform: args.platform, ...args.card });
+    const promise = this.readPersistedApproval({
+      mastra: args.mastra,
+      platform: args.platform,
+      resourceId: args.resourceId,
+      ...args.card,
+    });
     this.approvalLookupsInFlight.set(key, promise);
     try {
       const result = await promise;
@@ -2708,6 +2771,118 @@ export class AgentChannels {
     } finally {
       this.approvalLookupsInFlight.delete(key);
     }
+  }
+
+  /**
+   * Records an approval card nobody in its channel could answer, on its
+   * thread, so the process that later sees the call answered elsewhere (a
+   * dashboard approval) can settle the card. See {@link settleApprovalCard}.
+   */
+  private async rememberUnconfirmedCard(mastra: Mastra, threadId: string, toolCallId: string, messageId: string) {
+    const memoryStore = await mastra.getStorage()?.getStore('memory');
+    if (!memoryStore) return;
+    try {
+      await memoryStore.updateThreadMetadata({
+        id: threadId,
+        update: thread => ({
+          [UNCONFIRMED_CARDS_KEY]: {
+            ...unconfirmedCardsSchema.safeParse(thread.metadata?.[UNCONFIRMED_CARDS_KEY]).data,
+            [toolCallId]: { messageId },
+          },
+        }),
+      });
+    } catch (err) {
+      this.log('warn', 'Failed to record an approval card nobody could answer', { threadId, toolCallId, error: err });
+    }
+  }
+
+  /**
+   * Updates an approval card nobody in its channel could answer (see
+   * `unconfirmedRequesterMessage`) once its call was answered elsewhere, such
+   * as in a dashboard: to Denied, or to Approved and whether the call
+   * completed, as the thread's stored tool call says. Call it after the run
+   * that answered the call ends. Returns whether a card was updated; a call
+   * still waiting, or a card already settled, leaves everything as it is.
+   */
+  async settleApprovalCard({ threadId, toolCallId }: { threadId: string; toolCallId: string }): Promise<boolean> {
+    const memoryStore = await this.getMastra()?.getStorage()?.getStore('memory');
+    const thread = await memoryStore?.getThreadById({ threadId });
+    const card = unconfirmedCardsSchema.safeParse(thread?.metadata?.[UNCONFIRMED_CARDS_KEY]).data?.[toolCallId];
+    if (!memoryStore || !card) return false;
+
+    // shortcut: reads the newest page only, as it runs once the answering run ends; page back if runs grow longer.
+    const { messages } = await memoryStore.listMessages({
+      threadId,
+      perPage: APPROVAL_LOOKUP_PAGE_SIZE,
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+    });
+    // Newest first: a store that never updates a saved message keeps each state of the call.
+    const invocation = messages
+      .flatMap(m => (m.role === 'assistant' ? (m.content?.parts ?? []) : []))
+      .flatMap(part =>
+        part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId ? [part.toolInvocation] : [],
+      )[0];
+    const state = invocation?.state;
+    if (!invocation || (state !== 'result' && state !== 'output-error' && state !== 'output-denied')) return false;
+
+    const loaded = await this.loadChannelThread(threadId);
+    if (!loaded) return false;
+    const { adapter, chatThread } = loaded.render;
+    const displayName = stripToolPrefix(invocation.toolName);
+    const argsSummary = formatArgsSummary(toolArgsSchema.safeParse(invocation.args).data ?? {});
+    const message =
+      state === 'output-denied'
+        ? formatToolDenied(displayName, argsSummary, undefined, false)
+        : formatToolApprovalSettled(
+            displayName,
+            argsSummary,
+            state === 'result' && !invocation.isError,
+            undefined,
+            false,
+          );
+    await adapter.editMessage(chatThread.id, card.messageId, message);
+    await memoryStore.updateThreadMetadata({
+      id: threadId,
+      update: current => {
+        const { [toolCallId]: _settled, ...rest } =
+          unconfirmedCardsSchema.safeParse(current.metadata?.[UNCONFIRMED_CARDS_KEY]).data ?? {};
+        return { [UNCONFIRMED_CARDS_KEY]: rest };
+      },
+    });
+    return true;
+  }
+
+  /**
+   * The approval a suspended run in the thread still waits on for `toolCallId`,
+   * read from the run's stored suspension: for stores that never update a saved
+   * message, and so keep the tool call without its pending entry.
+   */
+  private async suspendedApproval(args: {
+    threadId: string;
+    resourceId?: string;
+    toolCallId: string;
+  }): Promise<PersistedPendingApproval | undefined> {
+    const agent = this.getDispatchAgent();
+    if (!agent) return undefined;
+    let runs: Awaited<ReturnType<typeof agent.listSuspendedRuns>>['runs'];
+    try {
+      ({ runs } = await agent.listSuspendedRuns({ threadId: args.threadId, resourceId: args.resourceId }));
+    } catch (error) {
+      if (error instanceof MastraError && error.id === 'AGENT_LIST_SUSPENDED_RUNS_NO_STORAGE') return undefined;
+      throw error;
+    }
+    for (const run of runs) {
+      const call = run.toolCalls.find(c => c.requiresApproval && c.toolCallId === args.toolCallId);
+      if (call) {
+        return {
+          toolCallId: args.toolCallId,
+          runId: run.runId,
+          toolName: call.toolName ?? 'tool',
+          args: toolArgsSchema.safeParse(call.args).data ?? {},
+        };
+      }
+    }
+    return undefined;
   }
 
   /**
@@ -2775,11 +2950,13 @@ export class AgentChannels {
     threadId,
     toolCallId,
     platform,
+    resourceId,
   }: {
     mastra: Mastra;
     threadId: string;
     toolCallId: string;
     platform: string;
+    resourceId?: string;
   }): Promise<ApprovalLookupResult> {
     const storage = mastra.getStorage();
     const memoryStore = storage ? await storage.getStore('memory') : undefined;
@@ -2790,9 +2967,10 @@ export class AgentChannels {
     let found: PersistedPendingApproval | undefined;
     // Messages older than the approval, newest-first.
     let earlier: MastraDBMessage[] = [];
+    // Channel messages arrive as `user` signals, so a `user` role alone would find no requester.
     const turnBounds = () => {
-      const start = earlier.findIndex(m => m.role === 'user');
-      const end = earlier.findIndex((m, i) => i > start && m.role !== 'user');
+      const start = earlier.findIndex(isUserAuthoredMessage);
+      const end = earlier.findIndex((m, i) => i > start && !isUserAuthoredMessage(m));
       return { start, end };
     };
     for (let page = 0; ; page++) {
@@ -2817,13 +2995,19 @@ export class AgentChannels {
           }
           // Agents store the pending entry on the newest assistant message that
           // carries the tool call, so reaching that message without one means
-          // the approval was answered; older history cannot hold it.
-          const answered =
+          // the approval was answered, unless the store never updates a saved
+          // message: then the run's own suspension says whether it still waits.
+          const called =
             msg.role === 'assistant' &&
             (msg.content?.parts ?? []).some(
               part => part.type === 'tool-invocation' && part.toolInvocation.toolCallId === toolCallId,
             );
-          if (answered) return { status: 'answered' };
+          if (called) {
+            found = await this.suspendedApproval({ threadId, resourceId, toolCallId });
+            if (!found) return { status: 'answered' };
+            earlier = messages.slice(index + 1);
+            break;
+          }
         }
       }
       // Stop once the user turn that led to the approval is fully read.
@@ -2834,18 +3018,20 @@ export class AgentChannels {
 
     if (!found) return { status: 'missing' };
 
-    // Recover the card's owner from the user turn that led to it.
+    // Recover the card's owner from the user turn that led to it. Stores that keep no provider
+    // metadata still have the author in the signal attributes `buildEventContext` wrote.
     const turn = turnBounds();
+    const authorOf = (m: MastraDBMessage) => {
+      const stamped = providerAuthorSchema.safeParse(m.content?.providerMetadata).data;
+      const signal = signalAuthorSchema.safeParse(m.content?.metadata).data?.signal.attributes;
+      return (
+        stamped?.mastra.channels[platform]?.author?.userId ??
+        (signal?.platform === platform ? signal.authorId : undefined)
+      );
+    };
     const authors = new Set(
       (turn.start === -1 ? [] : earlier.slice(turn.start, turn.end === -1 ? undefined : turn.end))
-        .map(
-          m =>
-            (
-              m.content?.providerMetadata?.mastra as
-                | { channels?: Record<string, { author?: { userId?: string } }> }
-                | undefined
-            )?.channels?.[platform]?.author?.userId,
-        )
+        .map(authorOf)
         .filter((id): id is string => !!id),
     );
     return {

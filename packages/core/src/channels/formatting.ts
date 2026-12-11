@@ -194,6 +194,45 @@ export function formatToolApproved(
   return `${header} ⋯\n✓ Approved${suffix}`;
 }
 
+/**
+ * Format an approved call's card once the call ends: the decision, then whether
+ * the call completed. A call approved and then blocked (its tool taken away, or
+ * failing) says so instead of staying "Approved".
+ */
+export function formatToolApprovalSettled(
+  toolName: string,
+  argsSummary: string,
+  completed: boolean,
+  byUser: string | undefined,
+  useCards: boolean,
+): PostableMessage {
+  const header = formatToolHeader(toolName, argsSummary);
+  const approved = `✓ Approved${byUser ? ` by ${byUser}` : ''}`;
+  const lines = completed ? [`${header} ✓`, approved] : [`${header} ✗`, approved, "✗ It didn't complete."];
+
+  if (useCards) {
+    return ui().Card({ children: lines.map(line => ui().CardText(line)) });
+  }
+
+  return lines.join('\n');
+}
+
+/** Format an approval card nobody in the channel can answer, because who asked is unknown */
+export function formatToolApprovalUnconfirmed(
+  toolName: string,
+  argsSummary: string,
+  message = "Couldn't confirm who asked, so this can't be approved here.",
+  useCards: boolean,
+): PostableMessage {
+  const header = formatToolHeader(toolName, argsSummary);
+
+  if (useCards) {
+    return ui().Card({ children: [ui().CardText(header), ui().CardText(message)] });
+  }
+
+  return `${header}\n${message}`;
+}
+
 /** Format a "denied" status message */
 export function formatToolDenied(
   toolName: string,

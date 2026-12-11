@@ -160,6 +160,16 @@ export interface ChannelAdapterBaseConfig {
   toolApprovers?: 'requester' | 'anyone';
 
   /**
+   * Shown on an approval card in place of its buttons when nobody can be
+   * confirmed as the requester (e.g. their message was saved without an
+   * author), so nobody in a shared channel may answer it. The call stays pending;
+   * point people to where else they can approve it.
+   *
+   * @default "Couldn't confirm who asked, so this can't be approved here."
+   */
+  unconfirmedRequesterMessage?: string;
+
+  /**
    * Show platform typing indicators (and adaptive status text where supported,
    * e.g. Slack Assistant mode displays `<App Name> <status>`).
    *

@@ -6,6 +6,7 @@ import {
   formatArgsSummary,
   formatResult,
   formatToolApproval,
+  formatToolApprovalSettled,
   formatToolResult,
   formatToolRunning,
   stripToolPrefix,
@@ -28,6 +29,24 @@ export interface PendingApprovalRecord {
   args?: Record<string, unknown>;
   /** Platform user id of the person whose message triggered the tool call. */
   requesterId?: string;
+  /** Set once the card's Approve was pressed: who pressed it, for the settled card. */
+  approval?: { byUser?: string };
+}
+
+/**
+ * The approval card a tool display that shows no tool calls (`'hidden'`) ends
+ * on when an approved call's result or error arrives, or `null` when the call
+ * had no approved card to settle.
+ */
+export function settledApprovalCard(
+  record: PendingApprovalRecord | undefined,
+  { displayName, argsSummary, completed }: { displayName: string; argsSummary: string; completed: boolean },
+): { messageId: string; message: PostableMessage } | null {
+  if (!record?.approval || !record.messageId) return null;
+  return {
+    messageId: record.messageId,
+    message: formatToolApprovalSettled(displayName, argsSummary, completed, record.approval.byUser, false),
+  };
 }
 
 /**

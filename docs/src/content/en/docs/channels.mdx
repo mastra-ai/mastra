@@ -164,7 +164,28 @@ channels: {
 },
 ```
 
-This bypasses only the requester check: actions still need a pending tool approval and a mapped thread. The default isn't a strict identity guarantee when a run has no recorded requester (for example, a scheduled run); in that case, another channel member may be able to respond. If stored messages identify multiple possible requesters after a restart, requester-only mode instead rejects their clicks.
+This bypasses only the requester check: actions still need a pending tool approval and a mapped thread. When Mastra can't tell who requested the call (for example, a scheduled run, or stored messages that name no author or several), nobody in a shared channel can answer the card in requester-only mode. A direct message has one person in it, so that person can still answer. The call stays pending, and the card shows a message in place of its buttons. Use `unconfirmedRequesterMessage` to tell people where else they can approve it:
+
+```typescript title="src/mastra/agents/your-agent.ts" oxfmt:false
+channels: {
+  adapters: {
+    slack: {
+      adapter: createSlackAdapter(),
+      unconfirmedRequesterMessage: "Couldn't confirm who asked. Approve it from the dashboard.",
+    },
+  },
+},
+```
+
+When the call is then answered somewhere else, call `settleApprovalCard()` after the run that answered it ends. The card changes to show the answer and whether the call completed:
+
+```typescript
+await agent.getChannels()?.settleApprovalCard({ threadId, toolCallId })
+```
+
+It returns `false` and changes nothing while the call still waits, or once the card was already settled.
+
+With `toolDisplay: 'hidden'`, an approved card ends on the outcome of its call: it shows `✓` when the call completed, and `It didn't complete` when the call failed or its tool was no longer available.
 
 Set `toolDisplay: 'text'` on an adapter to render tool calls as plain text instead of interactive cards. In `'hidden'` mode, `autoResumeSuspendedTools` can resume data-bearing `suspend()` flows when a later user message arrives on the same thread. This requires memory. Hidden mode only suppresses approval buttons. It doesn't turn a message into consent. Tools that require approval remain suspended until an explicit approval or decline is submitted through a UI or API action.
 

@@ -54,6 +54,13 @@ describe('resolveSlackAdapterConfig', () => {
     expect('toolApprovers' in resolveSlackAdapterConfig({})).toBe(false);
   });
 
+  it('forwards the message for approval cards nobody can confirm asking', () => {
+    const message = 'Approve it from the web chat.';
+    expect(resolveSlackAdapterConfig({ unconfirmedRequesterMessage: message }).unconfirmedRequesterMessage).toBe(
+      message,
+    );
+  });
+
   it('carries textDisplay through to the resolved adapter config', () => {
     expect(resolveSlackAdapterConfig({ textDisplay: 'hidden' }).textDisplay).toBe('hidden');
     expect(resolveSlackAdapterConfig({ adapterConfig: { textDisplay: 'hidden' } }).textDisplay).toBe('hidden');
