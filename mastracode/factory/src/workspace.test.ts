@@ -5120,14 +5120,16 @@ describe('factory environment sandbox context', () => {
       project: { sandboxSettings: { cpuCount: 2, idleTimeoutMinutes: 45 } },
     });
     addProject({ setupCommand: 'pnpm i' });
-    addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+    // The row id is the sandbox identity; the thread id is what the session's URL shows.
+    addSession({ id: 'session-row-a', sessionId: 'session-a', factoryProjectId: 'factory-1' });
 
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
 
     expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
     const ctx = mocks.createSandbox.mock.calls[0]![0] as any;
     expect(ctx).toMatchObject({
-      sessionId: 'session-a',
+      sessionId: 'session-row-a',
+      threadId: 'session-a',
       factoryId: 'factory-1',
       factoryName: 'Platform',
       repoFullName: 'octocat/hello',
@@ -5149,6 +5151,7 @@ describe('factory environment sandbox context', () => {
       'sandboxId',
       'sessionId',
       'setupCommand',
+      'threadId',
       'workingDirectory',
       'workspaceSetupCommand',
     ]);
@@ -5354,7 +5357,14 @@ describe('factory environment sandbox context', () => {
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
     await resolver({ requestContext: createGithubRequestContext('project-1', 'session-b') });
 
-    const singleRepoKeys = ['getRepositoryAccess', 'repoFullName', 'sandboxId', 'sessionId', 'setupCommand'];
+    const singleRepoKeys = [
+      'getRepositoryAccess',
+      'repoFullName',
+      'sandboxId',
+      'sessionId',
+      'setupCommand',
+      'threadId',
+    ];
     for (const call of mocks.createSandbox.mock.calls) {
       const ctx = call[0] as any;
       expect(ctx).toMatchObject({ repoFullName: 'octocat/hello', setupCommand: 'pnpm i' });

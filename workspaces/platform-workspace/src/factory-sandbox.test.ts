@@ -360,6 +360,36 @@ describe('PlatformFactorySandbox', () => {
     expect(JSON.parse(create[1].body as string).publicPorts).toBe(true);
   });
 
+  it("tags the session sandbox with the session's thread when it is created", async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const createdResponse = () =>
+      new Response(JSON.stringify({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetchMock = vi.fn(async () => createdResponse());
+    const sandbox = new PlatformFactorySandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_1',
+      environmentId: 'env_1',
+      fetch: fetchMock,
+    });
+    const createHeaders = async (ctx: FactorySandboxContext) => {
+      fetchMock.mockClear();
+      await sandbox.create(ctx, {})._start();
+      const create = fetchMock.mock.calls.find(([, init]) => (init as RequestInit)?.method === 'POST')!;
+      return (create[1] as RequestInit).headers as Headers;
+    };
+
+    const tagged = await createHeaders({ sessionId: 'sess_4', threadId: 'thread_4', getRepositoryAccess: undefined });
+    expect(tagged.get('x-mastra-session-id')).toBe('sess_4');
+    expect(tagged.get('x-mastra-thread-id')).toBe('thread_4');
+
+    const untagged = await createHeaders({ sessionId: 'sess_5', getRepositoryAccess: undefined });
+    expect(untagged.get('x-mastra-session-id')).toBe('sess_5');
+    expect(untagged.get('x-mastra-thread-id')).toBeNull();
+  });
+
   describe('builds', () => {
     function buildFetch(
       results: Array<{ status: 'ready' | 'pending' | 'failed'; templateId: string; error?: string }>,
