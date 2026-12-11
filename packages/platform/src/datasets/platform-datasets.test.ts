@@ -904,14 +904,61 @@ describe('experiments run here and uploaded', () => {
     expect(platform.submitted).toHaveLength(2);
     const [experiment] = (await dataset.listExperiments()).experiments;
     expect(experiment?.status).toBe('running');
-    const { experimentId } = (error as MastraError).details as { experimentId: string };
-    expect(experimentId).toBe(experiment!.id);
+    const details = (error as MastraError).details as { experimentId: string; status: 'completed' | 'failed' };
+    expect(details).toEqual({ experimentId: experiment!.id, status: 'completed' });
 
-    // Once the Platform is reachable again, the ID from the error is enough to close the run.
+    // Once the Platform is reachable again, the error's details are enough to close the run.
     platform.faults.transient = [];
-    expect(await dataset.finalizeExperiment({ experimentId })).toMatchObject({
-      status: 'completed',
-      succeededCount: 2,
+    expect(await dataset.finalizeExperiment(details)).toMatchObject({ status: 'completed', succeededCount: 2 });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('keeps a failed run failed when it is finalized later, from the error details', async () => {
+    const { dataset } = await datasetWith('failed, finalize down', ['q1', 'q2']);
+    platform.faults.transient.push({ method: 'POST', path: /\/finalize$/, status: 503, times: 10 });
+
+    const error = await dataset
+      .startExperiment({
+        task: () => {
+          throw new Error('The model is down');
+        },
+      })
+      .catch((e: unknown) => e);
+
+    expect(error).toMatchObject({ id: 'PLATFORM_EXPERIMENT_NOT_FINALIZED', cause: { status: 503 } });
+    const details = (error as MastraError).details as { experimentId: string; status: 'completed' | 'failed' };
+    expect(details.status).toBe('failed');
+
+    platform.faults.transient = [];
+    expect(await dataset.finalizeExperiment(details)).toMatchObject({ status: 'failed', failedCount: 2 });
+    await project.datasets.delete({ id: dataset.id });
+  });
+
+  it('reports the run error and the experiment to finalize when a stopped run cannot be finalized either', async () => {
+    const { dataset } = await datasetWith('platform down, finalize down', ['q1', 'q2', 'q3', 'q4', 'q5']);
+    platform.faults.rejectUploadsAfter = 1;
+    platform.faults.transient.push({ method: 'POST', path: /\/finalize$/, status: 503, times: 10 });
+
+    const error = await dataset
+      .startExperiment({ task: ({ input }) => input, maxConcurrency: 1 })
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(MastraError);
+    expect(error).toMatchObject({
+      id: 'PLATFORM_EXPERIMENT_NOT_FINALIZED',
+      // What stopped the run stays the cause.
+      cause: { id: 'EXPERIMENT_EVENT_OBSERVER_FAILED', cause: { status: 400 } },
+    });
+    const [experiment] = (await dataset.listExperiments()).experiments;
+    expect(experiment?.status).toBe('running');
+    const details = (error as MastraError).details as { experimentId: string; status: 'completed' | 'failed' };
+    expect(details).toEqual({ experimentId: experiment!.id, status: 'failed' });
+
+    platform.faults.transient = [];
+    expect(await dataset.finalizeExperiment(details)).toMatchObject({
+      status: 'failed',
+      succeededCount: 1,
+      skippedCount: 4,
     });
     await project.datasets.delete({ id: dataset.id });
   });

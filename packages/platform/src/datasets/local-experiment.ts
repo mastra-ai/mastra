@@ -167,6 +167,27 @@ export async function launchLocalExperiment(
     if (created) await dataset.finalizeExperiment({ experimentId: created, status });
   };
 
+  // The experiment stays running with what was uploaded; the details are what finalizing again needs.
+  const notFinalized = (
+    experimentId: string,
+    status: 'completed' | 'failed',
+    finalizeError: unknown,
+    runError?: unknown,
+  ) =>
+    new MastraError(
+      {
+        id: 'PLATFORM_EXPERIMENT_NOT_FINALIZED',
+        domain: 'EVAL',
+        category: 'THIRD_PARTY',
+        details: { experimentId, status },
+        text:
+          `Platform experiment ${experimentId} ${runError ? 'failed' : 'ran'}, but it couldn't be finalized ` +
+          `(${toError(finalizeError).message}). The results that were uploaded are kept. Once the Platform is ` +
+          `reachable, finalize it with finalizeExperiment({ experimentId, status: '${status}' }).`,
+      },
+      runError ?? finalizeError,
+    );
+
   const done = (async (): Promise<PlatformExperimentSummary> => {
     let summary: ExperimentSummary;
     try {
@@ -180,28 +201,21 @@ export async function launchLocalExperiment(
       });
     } catch (error) {
       failStart(error);
-      // Close what was uploaded as failed, but report the run's error rather than a finalize failure.
-      await finalize('failed').catch(failure =>
-        mastra.getLogger()?.error(`Failed to finalize Platform experiment ${created}`, { error: failure }),
-      );
+      if (!created) throw error;
+      // Close what was uploaded as failed. If that fails too, say so, keeping the run's error as the cause.
+      try {
+        await finalize('failed');
+      } catch (failure) {
+        throw notFinalized(created, 'failed', failure, error);
+      }
       throw error;
     }
     markStarted({ experimentId: summary.experimentId, totalItems: summary.totalItems });
     await retryFailedUploads();
     // Close the experiment so it doesn't stay running; items not uploaded count as skipped.
-    await finalize(summary.status === 'failed' ? 'failed' : 'completed').catch(error => {
-      throw new MastraError(
-        {
-          id: 'PLATFORM_EXPERIMENT_NOT_FINALIZED',
-          domain: 'EVAL',
-          category: 'THIRD_PARTY',
-          details: { experimentId: summary.experimentId },
-          text:
-            `Platform experiment ${summary.experimentId} ran and its results were uploaded, but it couldn't be ` +
-            'finalized. Retry with finalizeExperiment({ experimentId }) once the Platform is reachable.',
-        },
-        error,
-      );
+    const status = summary.status === 'failed' ? 'failed' : 'completed';
+    await finalize(status).catch(error => {
+      throw notFinalized(summary.experimentId, status, error);
     });
     // As core reports results its storage couldn't save: the message only, the rest is in the result.
     const results = summary.results.map(result => {

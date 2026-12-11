@@ -491,8 +491,8 @@ export class PlatformDataset extends Dataset {
    * uploaded as the item finishes, and the experiment is finalized at the end. A failed upload
    * doesn't stop the run: the item gets `persistenceError`, counts in `persistenceFailures`, and
    * shows as skipped on the Platform. When the experiment can't be finalized, throws
-   * `PLATFORM_EXPERIMENT_NOT_FINALIZED` with its ID in `details.experimentId`; retry with
-   * `finalizeExperiment`. Uploads run one at a time, even with `maxConcurrency` above 1.
+   * `PLATFORM_EXPERIMENT_NOT_FINALIZED`; pass its `details` (`experimentId` and `status`) to
+   * `finalizeExperiment` to retry. Uploads run one at a time, even with `maxConcurrency` above 1.
    */
   override async startExperiment<I = unknown, O = unknown, E = unknown>(
     config: PlatformStartExperimentConfig<I, O, E>,
