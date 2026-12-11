@@ -13,12 +13,19 @@ export type EventOf<Type extends EventType> = Extract<OpenCodeEvent, { type: Typ
 /**
  * Every event type the plugin reacts to, subscribed from the start so no handler registered
  * later misses events while a stream reopens. A deleted session is cleared, an interrupted
- * execution aborts a blocking Observer call, and a committed revert drops reverted units. Event
+ * execution aborts a blocking Observer call, and a committed revert drops reverted units.
+ *
+ * A staged revert (`data.revert.messageID`) is where the revert boundary must be resolved: by the
+ * time `session.revert.committed` fires, OpenCode has already deleted the reverted rows
+ * (packages/core/src/session/projector.ts, packages/core/src/session/revert.ts), and message ids
+ * do not order reliably for queued prompts. A cleared revert drops the staged boundary. Event
  * shapes: packages/schema/src/session-event.ts.
  */
 export const SUBSCRIBED_TYPES = [
   'session.deleted',
   'session.execution.interrupted',
+  'session.revert.staged',
+  'session.revert.cleared',
   'session.revert.committed',
 ] as const;
 

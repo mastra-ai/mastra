@@ -3,23 +3,25 @@ import { describe, expect, it } from 'vitest';
 import type { EventContext } from '../host/events.js';
 import { createEventHub } from './events.js';
 
-type FakeEvent = { id: string; type: 'session.deleted'; data: { sessionID: string } };
+type FakeEvent = { id: string; type: string; data: Record<string, unknown> & { sessionID: string } };
 
 /**
  * A location context whose stream is fed by the test. Every location sees every event of the
- * server, as OpenCode's own streams do, so the same event is pushed to all of them.
+ * server, as OpenCode's own streams do, so the same event is pushed to all of them. Like the
+ * host's stream, it delivers only the types the subscriber asked for.
  */
 function location(bus: Set<(event: FakeEvent) => void>): EventContext & { subscriptions: number } {
   const ctx = {
     subscriptions: 0,
     event: {
-      subscribe: ({ signal }: { signal?: AbortSignal } = {}) => {
+      subscribe: ({ signal, types }: { signal?: AbortSignal; types?: readonly string[] } = {}) => {
         ctx.subscriptions++;
         return {
           async *[Symbol.asyncIterator]() {
             const pending: FakeEvent[] = [];
             let wake: (() => void) | undefined;
             const push = (event: FakeEvent) => {
+              if (types && !types.includes(event.type)) return;
               pending.push(event);
               wake?.();
             };
@@ -135,6 +137,43 @@ describe('process-wide event subscriber', () => {
     await flush();
 
     expect(handled).toEqual(['ses_a', 'ses_b']);
+    hub.close();
+  });
+
+  // The revert boundary must be read when the revert is staged: the committed event arrives after
+  // OpenCode deleted the reverted rows.
+  it('delivers staged and cleared reverts along with the commit, and nothing it did not ask for', async () => {
+    const bus = new Set<(event: FakeEvent) => void>();
+    const hub = createEventHub();
+    const handled: string[] = [];
+    hub.on('session.revert.staged', 'lifecycle', event => {
+      handled.push(`staged:${event.data.sessionID}:${event.data.revert.messageID}`);
+    });
+    hub.on('session.revert.cleared', 'lifecycle', event => {
+      handled.push(`cleared:${event.data.sessionID}`);
+    });
+    hub.on('session.revert.committed', 'lifecycle', event => {
+      handled.push(`committed:${event.data.sessionID}:${event.data.to}`);
+    });
+    hub.attach(location(bus));
+    await flush();
+
+    const events: FakeEvent[] = [
+      { id: 'evt_1', type: 'session.revert.staged', data: { sessionID: 'ses_a', revert: { messageID: 'msg_3' } } },
+      { id: 'evt_2', type: 'session.revert.cleared', data: { sessionID: 'ses_a' } },
+      { id: 'evt_3', type: 'session.revert.staged', data: { sessionID: 'ses_a', revert: { messageID: 'msg_5' } } },
+      { id: 'evt_4', type: 'session.text.delta', data: { sessionID: 'ses_a' } },
+      { id: 'evt_5', type: 'session.revert.committed', data: { sessionID: 'ses_a', to: 'msg_5' } },
+    ];
+    for (const event of events) for (const push of bus) push(event);
+    await flush();
+
+    expect(handled).toEqual([
+      'staged:ses_a:msg_3',
+      'cleared:ses_a',
+      'staged:ses_a:msg_5',
+      'committed:ses_a:msg_5',
+    ]);
     hub.close();
   });
 });
