@@ -1,4 +1,5 @@
 import { pullRequestSourceNumber, reviewedPullRequest } from '../../boards/index.js';
+import { changeRequestReview } from '../../boards/phase-outcomes.js';
 import type { PullRequestRef, VersionControl } from '../../capabilities/version-control.js';
 import { factorySessionUrl } from '../../links.js';
 import type { FactoryReviewStatusEvent, FactoryReviewStatusReporter } from '../../rules/dispatcher.js';
@@ -101,7 +102,7 @@ export function createGithubReviewStatusReporter(deps: GithubReviewStatusReporte
           ...(deps.gifDarkUrl ? { gifDarkUrl: deps.gifDarkUrl } : {}),
           ...(event.reason ? { reason: event.reason } : {}),
           ...(event.replayed ? { continuesRun: true } : {}),
-          ...(final ? { stats: recorded => readStats(item, event, recorded) } : {}),
+          ...(final ? { stats: recorded => readStats(item, event, recorded, number) } : {}),
         },
         isFactoryAuthor,
       );
@@ -115,23 +116,19 @@ async function readStats(
   item: Card,
   event: FactoryReviewStatusEvent,
   state: ReviewStatusState,
+  number: number,
 ): Promise<ReviewStatusStats> {
   // A run that never started reviewed nothing: no duration or verdict to show.
   if (!state.startedAt) return {};
   const startedAt = Date.parse(state.startedAt);
   const stats: ReviewStatusStats = {};
   if (event.endedAt) stats.durationMs = Math.max(0, event.endedAt.getTime() - startedAt);
-  // The card keeps the latest verdict; it is this run's only if recorded after the run started.
-  const verdict = item.metadata?.reviewVerdict;
-  const reviewedAt = item.metadata?.reviewedAt;
-  if (
-    event.phase === 'completed' &&
-    (verdict === 'approve' || verdict === 'request changes') &&
-    typeof reviewedAt === 'string' &&
-    Date.parse(reviewedAt) >= startedAt
-  ) {
-    stats.verdict = verdict;
-    const reviewedHeadSha = commitSha(item.metadata?.reviewedHeadSha);
+  // The card keeps the latest review of each change request; it is this run's only if recorded
+  // after the run started, on the pull request this comment is on.
+  const review = changeRequestReview(item.metadata, { number });
+  if (event.phase === 'completed' && review?.at !== undefined && Date.parse(review.at) >= startedAt) {
+    stats.review = { label: review.label, sentBack: review.sentBack, ...(review.verdict ? { verdict: true } : {}) };
+    const reviewedHeadSha = commitSha(review.headSha);
     if (reviewedHeadSha) stats.reviewedHeadSha = reviewedHeadSha;
   }
   return stats;

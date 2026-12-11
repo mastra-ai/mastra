@@ -69,7 +69,16 @@
     "qwen3.6-35b-flex"
   ],
   "reasoning": {
-    "mimo-v2.6-pro-flex": [
+    "nw-large": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high", "max"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen3.6-35b-flex": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -78,34 +87,7 @@
         "type": "budget_tokens"
       }
     ],
-    "glm-5.3-flex": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen-3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "deepseek-v4.1-flash-speed": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh", "max"]
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "qwen3.6-35b-flex": [
+    "mimo-v2.6-pro-flex": [
       {
         "type": "effort",
         "values": ["none", "high"]
@@ -132,7 +114,16 @@
         "type": "budget_tokens"
       }
     ],
-    "glm-5.3": [
+    "nw-small": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -148,6 +139,21 @@
       },
       {
         "type": "budget_tokens"
+      }
+    ],
+    "qwen-3.8-27b-flex": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "gemma-4-31b": [
+      {
+        "type": "effort",
+        "values": ["none", "max"]
       }
     ],
     "nw-large-flex": [
@@ -168,16 +174,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen-3.8-27b-flex": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "glm-5.3-flash-flex": [
+    "glm-5.3-flex": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -195,7 +192,16 @@
         "type": "budget_tokens"
       }
     ],
-    "nw-small": [
+    "nw-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh", "max"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen-3.8-27b": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
@@ -204,7 +210,7 @@
         "type": "budget_tokens"
       }
     ],
-    "nw-large": [
+    "kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "max"]
@@ -213,7 +219,16 @@
         "type": "budget_tokens"
       }
     ],
-    "glm-5.3-flash": [
+    "deepseek-v4.1-flash-flex": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh", "max"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "glm-5.3-flash-flex": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -222,7 +237,7 @@
         "type": "budget_tokens"
       }
     ],
-    "deepseek-v4.1-flash-flex": [
+    "deepseek-v4.1-flash-speed": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "xhigh", "max"]
@@ -240,25 +255,10 @@
         "type": "budget_tokens"
       }
     ],
-    "gemma-4-31b": [
+    "glm-5.3": [
       {
         "type": "effort",
-        "values": ["none", "max"]
-      }
-    ],
-    "nw-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh", "max"]
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "kimi-k3.1-pro": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "max"]
+        "values": ["low", "high", "max"]
       },
       {
         "type": "budget_tokens"

@@ -1,16 +1,17 @@
 import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
+import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
-import { TransactionClient, TransactionDeadlineError } from '../../client';
+import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
 import type { TxClient } from '../../client';
 import type { DbClient, PgDomainConfig } from '../../db';
 import { resolvePgConfig } from '../../db';
 import { PgKnowledgeImporters, pgKnowledgeImportersDDL } from './importers';
 import { PgKnowledgePages, pgKnowledgePagesDDL } from './pages';
 import { inspectPgKnowledgePagesSchema, initPgKnowledgePagesSchema, resetPgKnowledgePagesSchema } from './pages-schema';
+import { PG_KNOWLEDGE_SEQUENCE_TABLES, PgKnowledgeSequences, pgKnowledgeSequencesDDL } from './sequences';
 
 const loadKnowledgePagesCore = createKnowledgePagesCoreLoader(coreFeatures, () => import('@mastra/core/storage'));
 
@@ -84,14 +85,29 @@ export function getPgKnowledgeIsolationKey(config: PgKnowledgeIsolationConfig): 
  * A `DbClient` over one open transaction, for a {@link KnowledgePG} transaction view. Every query runs
  * on the transaction; `tx` opens a savepoint, so a store method that fails undoes only its own
  * statements and leaves the transaction usable. Savepoints nest, so calls on a view are awaited one
- * at a time, as on a single connection.
+ * at a time, as on a single connection. Its statements are this package's own SQL, so they may
+ * reuse the transaction's timeouts; see `TransactionTimeoutOptions`.
  */
 class TransactionDbClient implements DbClient {
+  readonly #raw: TxClient;
   readonly #tx: TxClient;
   #savepoints = 0;
+  #savepointDepth = 0;
+  #structureHeld: 'shared' | 'exclusive' | undefined;
+
+  async lockStructure(key: string, exclusive: boolean): Promise<void> {
+    if (this.#structureHeld === 'exclusive' || (this.#structureHeld === 'shared' && !exclusive)) return;
+    await this.#tx.query(
+      `SELECT ${exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared'}(hashtext($1)::bigint)`,
+      [key],
+    );
+    // Locks acquired within a savepoint can disappear on rollback.
+    if (this.#savepointDepth === 0) this.#structureHeld = exclusive ? 'exclusive' : 'shared';
+  }
 
   constructor(tx: TxClient) {
-    this.#tx = tx;
+    this.#raw = tx;
+    this.#tx = trustedTransactionClient(tx);
   }
 
   get $pool(): never {
@@ -111,13 +127,20 @@ class TransactionDbClient implements DbClient {
   query: DbClient['query'] = (query, values) => this.#tx.query(query, values);
 
   tx<T>(callback: (t: TxClient) => Promise<T>): Promise<T> {
-    const tx = this.#tx;
+    const tx = this.#raw;
     if (!(tx instanceof TransactionClient)) {
       return Promise.reject(
         new Error('Knowledge transactions need a client from @mastra/pg (a pool, connection string or PoolAdapter).'),
       );
     }
-    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, () => callback(tx));
+    return tx.savepoint(`knowledge_sp_${++this.#savepoints}`, async () => {
+      this.#savepointDepth++;
+      try {
+        return await callback(this.#tx);
+      } finally {
+        this.#savepointDepth--;
+      }
+    });
   }
 }
 
@@ -146,13 +169,16 @@ type PageStoreMethod = {
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export class KnowledgePG extends KnowledgeStorage {
   static getExportDDL(schemaName?: string): string[] {
-    return pgKnowledgePagesDDL(schemaName).map(statement => `${statement};`);
+    return [...pgKnowledgePagesDDL(schemaName), ...pgKnowledgeSequencesDDL(schemaName)].map(
+      statement => `${statement};`,
+    );
   }
 
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #pages: PgKnowledgePages;
   readonly #importers?: PgKnowledgeImporters;
+  readonly #sequences?: PgKnowledgeSequences;
 
   /** The importer tables' DDL, for provisioning them ahead of time when storage init is disabled. */
   static getImportersExportDDL(schemaName?: string): string[] {
@@ -168,6 +194,8 @@ export class KnowledgePG extends KnowledgeStorage {
     this.#pages = new PgKnowledgePages({
       client,
       schemaName,
+      lockStructure:
+        client instanceof TransactionDbClient ? (key, exclusive) => client.lockStructure(key, exclusive) : undefined,
       bounds: async () => {
         const core = await loadKnowledgePagesCore();
         return {
@@ -175,7 +203,24 @@ export class KnowledgePG extends KnowledgeStorage {
           assertKnowledgeNoteTextWithinBound: core.assertKnowledgeNoteTextWithinBound,
         };
       },
+      placed: (tx, pageId, from, options) =>
+        this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      ...(coreFeatures.has('knowledge-sequences')
+        ? {
+            itemLinks: {
+              links: PG_KNOWLEDGE_SEQUENCE_TABLES.itemLinks,
+              items: PG_KNOWLEDGE_SEQUENCE_TABLES.items,
+              sequences: PG_KNOWLEDGE_SEQUENCE_TABLES.sequences,
+            },
+          }
+        : {}),
     });
+    if (coreFeatures.has('knowledge-sequences')) {
+      this.#sequences = new PgKnowledgeSequences({
+        client,
+        schemaName,
+      });
+    }
   }
 
   override getCapabilities() {
@@ -185,11 +230,18 @@ export class KnowledgePG extends KnowledgeStorage {
       supportsSchemaInspection: true,
       supportsExplicitReset: true,
       supportsPinKinds: true,
+      supportsExpectedParent: true,
       supportsTransactions: true,
       enforcesTransactionDeadline: true,
       supportsActivityDateRange: true,
       supportsActivityAscending: true,
+      supportsPageRekey: true,
     } as const;
+  }
+
+  /** Same client and schema as the pages: on a transaction view, the view's transaction. */
+  override get sequences(): PgKnowledgeSequences | undefined {
+    return this.#sequences;
   }
 
   /** Same client and schema as the pages: on a transaction view, the view's transaction. */
@@ -199,6 +251,7 @@ export class KnowledgePG extends KnowledgeStorage {
 
   async init(): Promise<void> {
     await initPgKnowledgePagesSchema(this.#client, this.#schemaName);
+    await this.#sequences?.init();
   }
 
   override async transaction<T>(
@@ -215,6 +268,7 @@ export class KnowledgePG extends KnowledgeStorage {
             schemaName: this.#schemaName,
             storageIsolationKey: this.getStorageIsolationKey(),
           });
+          if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
           transactionClients.set(view, tx);
           return operation(view);
         },
@@ -241,12 +295,17 @@ export class KnowledgePG extends KnowledgeStorage {
     await this.#client.tx(async tx => {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
+      const sequences = this.#sequences
+        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName }).sharesTablesWith(this.#sequences)
+        : undefined;
+      await sequences?.dropOnReset();
       await resetPgKnowledgePagesSchema(client, this.#schemaName);
+      await sequences?.init();
     });
   }
 
   async dangerouslyClearAll(): Promise<void> {
-    await this.#pages.clearAll();
+    await this.#pages.clearAll(this.#sequences?.clearTables);
   }
 
   /**
@@ -299,7 +358,7 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.getPages(input);
   }
 
-  override lockPages(ids: string[]): Promise<void> {
+  override lockPages(ids: string[]): Promise<{ id: string; version: number }[]> {
     return this.#pages.lockPages(ids);
   }
 
@@ -309,6 +368,66 @@ export class KnowledgePG extends KnowledgeStorage {
 
   override getPage(input: Parameters<KnowledgePageStore['getPage']>[0]): ReturnType<KnowledgePageStore['getPage']> {
     return this.#pages.getPage(input);
+  }
+
+  override getPageParents(
+    input: Parameters<KnowledgeStorage['getPageParents']>[0],
+  ): ReturnType<KnowledgeStorage['getPageParents']> {
+    return this.#pages.getPageParents(input);
+  }
+
+  override getPageChains(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageChains']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageChains']>> {
+    return this.#pages.getPageChains(input);
+  }
+
+  override getPagesByPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesByPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesByPaths']>> {
+    return this.#pages.getPagesByPaths(input);
+  }
+
+  override getPagesAtPaths(
+    input: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPagesAtPaths']>> {
+    return this.#pages.getPagesAtPaths(input);
+  }
+
+  override listPinsByTier(
+    input: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPinsByTier']>> {
+    return this.#pages.listPinsByTier(input);
+  }
+
+  override getLastChildPositions(
+    input: Parameters<NonNullable<KnowledgeStorage['getLastChildPositions']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getLastChildPositions']>> {
+    return this.#pages.getLastChildPositions(input);
+  }
+
+  override findPagesByNames(
+    input: Parameters<NonNullable<KnowledgeStorage['findPagesByNames']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['findPagesByNames']>> {
+    return this.#pages.findPagesByNames(input);
+  }
+
+  override getPageSubtrees(
+    input: Parameters<NonNullable<KnowledgeStorage['getPageSubtrees']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['getPageSubtrees']>> {
+    return this.#pages.getPageSubtrees(input);
+  }
+
+  override listNotesByPages(
+    input: Parameters<NonNullable<KnowledgeStorage['listNotesByPages']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listNotesByPages']>> {
+    return this.#pages.listNotesByPages(input);
+  }
+
+  override applyPageWrites(
+    input: Parameters<NonNullable<KnowledgeStorage['applyPageWrites']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['applyPageWrites']>> {
+    return this.#pages.applyPageWrites(input);
   }
 
   override getPageByPath(
@@ -357,6 +476,18 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.mergePages(input);
   }
 
+  override lockStructure(): Promise<void> {
+    return this.#pages.lockStructure();
+  }
+
+  override lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    return this.#pages.lockScopeDeletion(input);
+  }
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#pages.retireScope(input);
+  }
+
   override deletePage(
     input: Parameters<KnowledgePageStore['deletePage']>[0],
   ): ReturnType<KnowledgePageStore['deletePage']> {
@@ -390,6 +521,11 @@ export class KnowledgePG extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['listPageBodyLinkSources']> {
     return this.#pages.listPageBodyLinkSources(input);
   }
+  override listPageBodyLinkSourcesByRef(
+    input: Parameters<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>>[0],
+  ): ReturnType<NonNullable<KnowledgeStorage['listPageBodyLinkSourcesByRef']>> {
+    return this.#pages.listPageBodyLinkSourcesByRef(input);
+  }
 
   override countPageLinks(
     input: Parameters<KnowledgePageStore['countPageLinks']>[0],
@@ -401,6 +537,18 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return this.#pages.listPageLinks(input);
+  }
+
+  override listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return this.#pages.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
   }
 
   override countNotes(

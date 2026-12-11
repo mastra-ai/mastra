@@ -1,14 +1,14 @@
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import type { MessageFactoryPart } from '@mastra/react/ui';
-import type { ComponentProps } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { AttachFileMenu } from './attachments/attach-file-menu';
 import { ComposerAttachments as ChatComposerAttachments } from './attachments/attachment';
 import { ComposerAttachmentsProvider, useComposerAttachments } from './attachments/composer-attachments';
 import { ComposerFileDrop } from './attachments/composer-file-drop';
 import { BracketOverlay } from './bracket-overlay';
 import { FallbackThreadInputProvider, useAgentChatFeatures, useResolvedThreadInput } from './features';
-import type { AgentChatSlots } from './features';
+import type { AgentChatFeatures, AgentChatSlots } from './features';
 import { SuggestedPromptList } from './suggested-prompt-list';
 import { TaskPanel } from './task-panel';
 import { useComposerAutofocus } from './use-composer-autofocus';
@@ -16,6 +16,8 @@ import { startViewTransition } from './view-transition';
 import { SaveFullConversationAction } from '@/domains/chat';
 import { useChatMessages, useChatRunning, useChatSend } from '@/domains/chat/context/chat-context';
 import { MessageRow } from '@/domains/chat/messages/message-row';
+import { ActivityAppearanceProvider } from '@/ds/components/ai/activity';
+
 import {
   ChatAnnotationsProvider,
   ComposerAnnotations,
@@ -23,7 +25,6 @@ import {
   TranscriptAnnotations,
   useChatAnnotations,
 } from '@/ds/components/ai/annotations';
-
 import type { ChatAnnotation } from '@/ds/components/ai/annotations';
 import { ArrivalScope } from '@/ds/components/Arrival';
 import { Avatar } from '@/ds/components/Avatar';
@@ -46,6 +47,7 @@ import type { ThreadRailTurn } from '@/ds/components/ThreadRail';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
 import { quietTextHover } from '@/ds/primitives/typography';
+import { cn } from '@/lib/utils';
 
 const EMPTY_SUGGESTED_PROMPTS: string[] = [];
 
@@ -109,6 +111,14 @@ export interface ThreadProps {
   isHistoryLoading?: boolean;
   onLoadPrevious?: () => void | Promise<void>;
   isLoadingPrevious?: boolean;
+}
+
+function landingDockClasses(landing: AgentChatFeatures['landing']) {
+  // Eases with the side panels' slide, so opening one carries the landing down instead of snapping it there.
+  const base =
+    'static flex flex-1 flex-col justify-end pt-12 before:hidden transition-[padding] duration-slow ease-in-out-custom motion-reduce:transition-none';
+  if (landing === 'bottom') return `${base} pb-(--chat-gutter)`;
+  return `${base} pb-[max(--spacing(12),30dvh)]`;
 }
 
 const ThreadContent = ({
@@ -205,95 +215,97 @@ const ThreadContent = ({
                   data-testid="thread-history-older-skeleton"
                   aria-busy="true"
                   aria-label="Loading older messages"
-                  className="py-3"
                 >
-                  {LoadingSkeleton ? <LoadingSkeleton /> : null}
+                  <div className="py-3">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>
                 </ChatShell.Column>
               )}
               {isEmpty && isHistoryLoading ? (
-                <ChatShell.Column data-testid="thread-history-skeleton" aria-busy="true" className="flex-1 py-4">
-                  {LoadingSkeleton ? <LoadingSkeleton /> : null}
+                <ChatShell.Column data-testid="thread-history-skeleton" aria-busy="true" className="flex-1">
+                  <div className="py-4">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>
                 </ChatShell.Column>
               ) : landingShown ? null : (
-                <ChatShell.Transcript
-                  ref={messagesContainerRef}
-                  data-testid="thread-message-column"
-                  className="flex-1 gap-4 py-4"
-                >
-                  <BracketOverlay containerRef={messagesContainerRef} />
-                  <TranscriptAnnotations />
-                  {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
-                  <ArrivalScope>
-                    {turnGroups.map((group, index) => {
-                      const isLiveTurn = index === turnGroups.length - 1;
-                      // The first turn opens at the top already; room under it would only add empty scroll.
-                      const holdsRoom = isLiveTurn && isRunning && group.opensTurn && index > 0;
-                      return (
-                        <ChatShell.Turn
-                          key={group.key}
-                          opensTurn={group.opensTurn}
-                          holdsRoom={holdsRoom}
-                          className="gap-4"
-                        >
-                          {group.entries.map(message => (
-                            <MessageScrollerItem
-                              key={getClientMessageKey(message)}
-                              messageId={message.id}
-                              scrollAnchor={threadRailAnchorIds.has(message.id)}
-                            >
-                              <MessageRow
-                                message={message}
-                                hasModelList={hasModelList}
-                                isSpeaking={readAloud?.isSpeaking ?? false}
-                                onReadAloud={readAloud?.readAloud}
-                                onStopSpeaking={readAloud?.stop}
-                                mcpAppTools={mcpAppTools ?? features.mcpAppTools}
-                              />
-                            </MessageScrollerItem>
-                          ))}
-                          {isLiveTurn && showPending && (
-                            <PendingIndicator className="animate-in delay-300 duration-200 fade-in-0 fill-mode-backwards" />
-                          )}
-                        </ChatShell.Turn>
-                      );
-                    })}
-                  </ArrivalScope>
-                  {!isRunning && <SaveFullConversationAction />}
+                <ChatShell.Transcript ref={messagesContainerRef} data-testid="thread-message-column" className="flex-1">
+                  <div className="flex flex-1 flex-col gap-4 py-4">
+                    <BracketOverlay containerRef={messagesContainerRef} />
+                    {features.slots?.transcriptAnnotations ?? <TranscriptAnnotations />}
+                    {features.slots?.transcriptStart}
+                    {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
+                    <ActivityAppearanceProvider value={features.activityAppearance ?? 'row'}>
+                      <ArrivalScope>
+                        {turnGroups.map((group, index) => {
+                          const isLiveTurn = index === turnGroups.length - 1;
+                          // The first turn opens at the top already; room under it would only add empty scroll.
+                          const holdsRoom = isLiveTurn && isRunning && group.opensTurn && index > 0;
+                          return (
+                            <ChatShell.Turn key={group.key} opensTurn={group.opensTurn} holdsRoom={holdsRoom}>
+                              <div className="flex flex-col gap-4">
+                                {group.entries.map(message => (
+                                  <Fragment key={getClientMessageKey(message)}>
+                                    <MessageScrollerItem
+                                      messageId={message.id}
+                                      scrollAnchor={threadRailAnchorIds.has(message.id)}
+                                    >
+                                      <MessageRow
+                                        message={message}
+                                        hasModelList={hasModelList}
+                                        isSpeaking={readAloud?.isSpeaking ?? false}
+                                        onReadAloud={readAloud?.readAloud}
+                                        onStopSpeaking={readAloud?.stop}
+                                        mcpAppTools={mcpAppTools ?? features.mcpAppTools}
+                                        footer={features.slots?.messageFooter?.(message)}
+                                      />
+                                    </MessageScrollerItem>
+                                    {features.slots?.afterMessage?.(message)}
+                                  </Fragment>
+                                ))}
+                                {isLiveTurn && showPending && <PendingIndicator delayed />}
+                              </div>
+                            </ChatShell.Turn>
+                          );
+                        })}
+                      </ArrivalScope>
+                    </ActivityAppearanceProvider>
+                    {!isRunning && <SaveFullConversationAction />}
+                  </div>
                 </ChatShell.Transcript>
               )}
             </ChatShell.Content>
             <ChatShell.Dock
               data-testid={landingShown ? 'thread-landing' : undefined}
-              className={
-                landingShown
-                  ? 'static flex flex-1 flex-col justify-end pt-12 pb-[max(--spacing(12),30dvh)] before:hidden'
-                  : undefined
-              }
+              className={landingShown ? landingDockClasses(features.landing) : undefined}
             >
               {landingShown ? null : <ChatShell.ScrollButton busy={isRunning} />}
-              <ChatShell.Column className={landingShown ? 'gap-6 px-1 md:px-1' : 'gap-2 px-1 md:px-1'}>
-                {landingShown ? (
-                  <>
-                    <ThreadWelcome agentName={agentName} avatarUrl={agentAvatarUrl} />
-                    {agentId ? features.slots?.channelsCard?.(agentId) : null}
-                  </>
-                ) : (
-                  <>
-                    {showThumbnailInChat && agentId && threadId ? features.slots?.browserThumbnail?.(agentName) : null}
-                    <TaskPanel />
-                  </>
-                )}
-                <div className={landingShown ? 'starter-prompt' : undefined}>
-                  <AgentComposer
-                    agentId={agentId}
-                    threadId={threadId}
-                    hasModelList={hasModelList}
-                    hideModelSwitcher={hideModelSwitcher}
-                    runOptionsSlot={runOptionsSlot}
-                    refreshThreadList={refreshThreadList}
-                  />
+              <ChatShell.Column composer>
+                <div className={cn('flex flex-col', landingShown ? 'gap-6' : 'gap-2')}>
+                  {landingShown ? (
+                    <>
+                      <ThreadWelcome
+                        agentName={agentName}
+                        avatarUrl={agentAvatarUrl}
+                        nameSlot={features.slots?.welcomeAgentName}
+                      />
+                      {agentId ? features.slots?.channelsCard?.(agentId) : null}
+                    </>
+                  ) : (
+                    <>
+                      {showThumbnailInChat && agentId && threadId
+                        ? features.slots?.browserThumbnail?.(agentName)
+                        : null}
+                      <TaskPanel />
+                    </>
+                  )}
+                  <div className={landingShown ? 'starter-prompt' : undefined}>
+                    <AgentComposer
+                      agentId={agentId}
+                      threadId={threadId}
+                      hasModelList={hasModelList}
+                      hideModelSwitcher={hideModelSwitcher}
+                      runOptionsSlot={runOptionsSlot}
+                      refreshThreadList={refreshThreadList}
+                    />
+                  </div>
+                  {landingShown ? <SuggestedPromptList prompts={suggestedPrompts ?? EMPTY_SUGGESTED_PROMPTS} /> : null}
                 </div>
-                {landingShown ? <SuggestedPromptList prompts={suggestedPrompts ?? EMPTY_SUGGESTED_PROMPTS} /> : null}
               </ChatShell.Column>
             </ChatShell.Dock>
           </ChatShell.Viewport>
@@ -311,20 +323,26 @@ export const Thread = (props: ThreadProps) => (
   </ChatAnnotationsProvider>
 );
 
-const ThreadWelcome = ({ agentName, avatarUrl }: { agentName?: string; avatarUrl?: string }) => {
+const ThreadWelcome = ({
+  agentName,
+  avatarUrl,
+  nameSlot,
+}: {
+  agentName?: string;
+  avatarUrl?: string;
+  nameSlot?: ReactNode;
+}) => {
   return (
     <div data-testid="thread-welcome" className="flex w-full flex-col items-center gap-4">
       <div className="starter-heading">
         <Avatar src={avatarUrl} name={agentName || 'Agent'} size="lg" />
       </div>
-      <Txt
-        as="h1"
-        variant="display"
-        tone="muted"
-        className="starter-heading mx-auto max-w-2xl text-center font-normal text-balance"
-      >
-        What can <span className="font-medium text-foreground">{agentName || 'this agent'}</span> do for you today?
-      </Txt>
+      <div className="starter-heading">
+        <Txt as="h1" variant="display" tone="muted" align="center" wrap="balance" className="mx-auto max-w-2xl">
+          What can {nameSlot ?? <span className="font-medium text-foreground">{agentName || 'this agent'}</span>} do for
+          you today?
+        </Txt>
+      </div>
     </div>
   );
 };
@@ -448,7 +466,7 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
         >
           <ComposerRing busy={isRunning}>
             <ComposerBox sendingPulseKey={sendPulseKey}>
-              <ComposerAnnotations />
+              {features.slots?.composerAnnotations ?? <ComposerAnnotations />}
               <ChatComposerAttachments />
               <ComposerInput
                 ref={textareaRef}
@@ -495,6 +513,7 @@ const AgentComposer = ({ agentId, threadId, hasModelList, hideModelSwitcher, run
           </ComposerRing>
         </Composer>
       </ComposerFileDrop>
+      {features.slots?.composerStatus}
     </div>
   );
 };

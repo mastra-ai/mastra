@@ -86,7 +86,7 @@ You can also delete experiments with the [Core API](/reference/datasets/deleteEx
 
 ## Experiment targets
 
-Use `targetType` and `targetId` to select an agent, workflow, or scorer registered on your Mastra instance. The target processes each dataset item. The experiment's `scorers` evaluate the target's output afterward.
+Use `targetType` and `targetId` to select an agent, agent controller, workflow, or scorer registered on your Mastra instance. The target processes each dataset item. The experiment's `scorers` evaluate the target's output afterward.
 
 For custom execution, pass an inline `task` function instead. See [dataset experiments with an inline task](/docs/evals/evals-with-memory#dataset-experiments-with-an-inline-task) for an example that controls each item's memory thread.
 
@@ -124,6 +124,34 @@ Thread injection is skipped in the following cases:
 
 - If the request context sets `MASTRA_THREAD_ID_KEY`, the runner uses that thread as-is. Items and retries using the same thread id share a conversation.
 - If the agent has no memory, or the request context explicitly sets the resource id to an empty string or `null`, the runner skips thread injection.
+
+### Registered agent controller
+
+Some agents only run inside an [agent controller](/docs/harness/agent-controller) session. Mastra Code's `code-agent` is one of them: it reads the session's state and model from the live controller context, so calling it as an `agent` target fails. Use `targetType: 'agent-controller'` with the key the controller is registered under in `agentControllers`:
+
+```typescript title="src/mastra/experiments/agent-controller-target.ts"
+const summary = await dataset.startExperiment({
+  name: 'code-agent-eval',
+  targetType: 'agent-controller',
+  targetId: 'code',
+  agentModel: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
+  scorers: ['accuracy'],
+})
+```
+
+Each item runs in a new session with its own memory resource, and the session is removed when the item finishes. The item's `input` must be a string, which the runner sends as the user message. The session runs on the controller's default model unless you pass `agentModel` as a `provider/modelId` string. `agentModel` selects the session's model, so it only reaches an agent whose model function reads `requestContext.get('controller').session.modelId`, as Mastra Code's does. When the agent has a fixed model, each item fails instead of running on a model the experiment doesn't record. Scorers receive the run's stored messages, as they do for an `agent` target. Configure memory on the controller that uses the same storage as Mastra, so the runner can read the run's messages.
+
+Sessions share the controller's workspace. For a coding agent such as Mastra Code, every item edits the same project folder, so run the experiment with `maxConcurrency: 1` or give the controller a workspace per session.
+
+Nobody can answer a tool approval or a suspended tool during an experiment. When the agent calls a tool that needs approval or suspends, the runner stops the session and fails the item with an error that names the tool. Each item starts a new session, so permissions granted in other sessions don't apply. A session runs its tools live, so an item with `toolMocks` or `unmockedToolPolicy: 'deny'` fails instead of running. To let tools run without [approval](/docs/harness/agent-controller#approve-tools-and-resume-suspensions), register a separate controller for experiments with `initialState: { yolo: true }`. This setting applies to every session on the controller, so don't set it on a controller that real users talk to.
+
+Agent controller targets can't run as durable experiments, because a session runs as the calling user. When server RBAC is configured, starting an experiment on an agent controller or running one of its items over HTTP also requires the `agent-controller:execute` permission. Studio FGA checks the same permission on the controller. The server's FGA provider authorizes each session with the experiment's `requestContext`, not an item's. An item's `requestContext` still reaches the run, without its `user`, `actor`, or `organizationId` keys. To run one item over HTTP, pass `agentModel` as an object:
+
+```bash
+curl -X POST http://localhost:4111/api/datasets/dataset-id/experiments/experiment-id/items/item-id/run \
+  -H "Content-Type: application/json" \
+  -d '{ "agentModel": { "provider": "anthropic", "modelId": "claude-sonnet-5-5" } }'
+```
 
 ### Registered workflow
 
@@ -254,11 +282,23 @@ await dataset.updateItem({
 
 Omitting `scorerIds` from an update preserves its current value. Each item version stores its scorer ID list, including an empty list. Scorer definitions aren't copied into the item version and continue to use their existing registry or Editor behavior.
 
-Mastra resolves each item's scorer IDs before running its target. It checks registered scorers first, then asks the Editor to hydrate a stored scorer. A stale item-level ID produces the `EXPERIMENT_ITEM_SCORER_NOT_FOUND` code for that item. Mastra skips target execution without retrying that item, while the rest of the experiment continues.
+Mastra resolves scorer IDs the same way at every level by checking registered scorers first and then asking the Editor to load a stored scorer, so stored scorers work even in a durable run's worker that never loaded them. Mastra doesn't resolve IDs from lower-priority sources that the precedence rules ignore.
 
-A missing ID in the selected run-level or dataset-level source fails experiment setup. Mastra doesn't resolve IDs from lower-priority sources that the precedence rules ignore.
+When an Editor is configured, creating an experiment pins the current version of every stored scorer it can use, at the experiment, dataset, and item level. Each item is scored with the pinned version, even if someone edits the scorer while the experiment runs. Scorers registered in code aren't versioned, so they aren't pinned.
 
-Workflow step scorers are available only through a run-level categorized `scorers` configuration. Item-level IDs apply to the flat agent, workflow, and trajectory scorer dispatch.
+An unknown ID in the experiment's `scorers` option rejects `startExperiment()`, `startExperimentAsync()`, or `createExperiment()` with the `EXPERIMENT_SCORER_NOT_FOUND` code before Mastra creates the experiment. The server returns a `400` response for this error.
+
+If an item's scorer can't be found once the experiment is running, that item fails with the `EXPERIMENT_ITEM_SCORER_NOT_FOUND` code. This happens for a stale item-level or dataset-level ID, or for a scorer deleted after the experiment started. Mastra skips target execution without retrying that item, while the rest of the experiment continues.
+
+A scorer lookup that fails for another reason, such as unavailable storage, isn't reported as a missing ID. Mastra surfaces the original error instead. Where you see it depends on when the lookup runs:
+
+- `startExperiment()` and `createExperiment()` reject when the lookup for the experiment's `scorers` option fails. `startExperiment()` also rejects when the lookup for the dataset's scorers fails.
+- `startExperimentAsync()` rejects when the lookup for the experiment's `scorers` option fails. The other lookups run after the call returns. A failure in one of them marks the experiment `failed`.
+- If a lookup for an item's scorers fails while `startExperiment()` runs items, Mastra marks the experiment `failed`. `startExperiment()` returns a summary with `status: 'failed'` instead of rejecting, and the `experiment.run.finished` event carries the original error when an event observer is configured.
+- In a durable experiment, a failed lookup marks the experiment `failed`.
+- `runExperimentItem()` rejects with the original error and doesn't mark the experiment `failed`. The caller decides whether to retry the item.
+
+Workflow step scorers are available only through a run-level categorized `scorers` configuration, and their IDs follow the same lookup and start-time check as the other run-level IDs. Item-level IDs apply to the flat agent, workflow, and trajectory scorer dispatch.
 
 ## Control persistence per run
 
@@ -562,25 +602,48 @@ By default each `runExperimentItem` call executes the item once. Pass `maxRetrie
 
 ### Ingest external results
 
-If your workers execute and score items themselves, create the experiment without a target:
+If your workers execute and score items themselves, they usually identify cases by their own IDs (for example scenario IDs). Store those as each item's `externalId` and map them to Mastra item IDs:
 
-```typescript title="src/mastra/experiments/ingestion.ts"
-const { experimentId } = await dataset.createExperiment({
-  id: 'temporal-wf-run-42',
-  name: 'external-eval',
-})
-```
+1. Sync the cases with [`addItems()`](/reference/datasets/addItems) and build the ID map from what it returns. An item whose `externalId` already exists with the same payload resolves to the existing item, so syncing on every run is safe:
 
-Submit one result per item with [`submitExperimentResult()`](/reference/datasets/submitExperimentResult). Submissions are upserts keyed by `(experimentId, itemId, attempt)`. A retried worker converges on a single row instead of duplicating results:
+   ```typescript title="src/mastra/experiments/ingestion.ts"
+   const items = await dataset.addItems({
+     items: scenarios.map(scenario => ({
+       externalId: scenario.id,
+       input: scenario.input,
+       groundTruth: scenario.expected,
+     })),
+   })
+   const itemIds = new Map(items.map(item => [item.externalId, item.id]))
 
-```typescript
-await dataset.submitExperimentResult({
-  experimentId,
-  itemId: 'item-1',
-  output: { translation: 'Hola' },
-  scores: [{ scorerId: 'accuracy', score: 0.92, reason: 'Faithful translation' }],
-})
-```
+   const { experimentId } = await dataset.createExperiment({
+     id: 'temporal-wf-run-42',
+     name: 'external-eval',
+   })
+   ```
+
+   Creating the experiment without a target is what lets you submit results yourself.
+
+1. Submit one result per item with [`submitExperimentResult()`](/reference/datasets/submitExperimentResult), passing the Mastra `itemId`. Submissions are upserts keyed by `(experimentId, itemId, attempt)`. A retried worker converges on a single row instead of duplicating results:
+
+   ```typescript
+   const { scoreFailures } = await dataset.submitExperimentResult({
+     experimentId,
+     itemId: itemIds.get(scenario.id)!,
+     output: { translation: 'Hola' },
+     scores: [{ scorerId: 'accuracy', score: 0.92, reason: 'Faithful translation' }],
+   })
+   ```
+
+1. Check `scoreFailures`. The result row is saved before its scores, and any score that couldn't be saved is listed with the reason instead of failing the call. Resubmit the result to retry those scores, or report them. Score IDs are derived from the experiment, item, attempt, and scorer. When you resubmit, stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner) replace the earlier score. Other stores may keep a duplicate:
+
+   ```typescript
+   if (scoreFailures.length > 0) {
+     console.warn(`Scores not saved for ${scenario.id}`, scoreFailures)
+   }
+   ```
+
+1. Finalize the experiment, as described in [Finalize](#finalize).
 
 `input` and `groundTruth` default to the dataset item's values at the experiment's pinned dataset version. Inline `scores` are persisted to the scores store under the experiment, so they show up in comparisons alongside native scorer runs. Experiments created with a target reject `submitExperimentResult` so two writers can't race on the same rows.
 
@@ -605,6 +668,7 @@ Caller-driven calls are designed to be retried aggressively (for example by a Te
 
 - **Create is idempotent on `id`.** Calling `createExperiment` again with the same caller-supplied `id` returns the existing experiment. Reusing an `id` that belongs to another dataset or an experiment with a different target fails with `EXPERIMENT_ID_CONFLICT` (HTTP `409`).
 - **Results upsert on `(experimentId, itemId, attempt)`.** Re-submitting the same key updates the existing row, and the last write wins for all mutable fields. A retried worker never creates duplicates.
+- **Score failures are reported.** Scores that fail to save come back in `scoreFailures` while the row stays saved. Score IDs are deterministic. Resubmitting replaces the earlier score on stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner), and other stores may keep a duplicate.
 - **`attempt` separates deliberate trials from retries.** Retries of the same run should reuse the same `attempt` (default `0`) so they converge. To record repeated trials of an item as separate rows, submit with `attempt: 0`, `attempt: 1`, and so on.
 - **The dataset version is pinned at creation.** Submissions are validated against the items visible at that version, so editing or deleting items afterward doesn't affect an in-flight experiment. Submitting an `itemId` that isn't visible at the pinned version fails with `404`.
 - **Finalize is idempotent and terminal.** Finalizing an already-completed experiment returns the stored record without recomputing. After finalization, further submissions are rejected with `EXPERIMENT_ALREADY_FINALIZED` (HTTP `409`).

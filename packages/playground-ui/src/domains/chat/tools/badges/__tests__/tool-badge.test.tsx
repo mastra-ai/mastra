@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolBadge } from '../tool-badge';
+import { ToolResumeAnswer } from '../tool-resume-answer';
 import { ToolCallProvider } from '@/domains/chat/context/tool-call-context';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 
@@ -28,6 +29,51 @@ const renderWithProviders = (node: ReactNode) =>
 afterEach(() => cleanup());
 
 describe('ToolBadge', () => {
+  describe('when the call is suspended with a resume schema', () => {
+    const sizeSchema = { type: 'object', properties: { size: { type: 'string' } }, required: ['size'] };
+    const suspended = (props: { suspendPayload?: unknown; resumeSchema?: unknown }) => (
+      <ToolBadge
+        toolName="pickSize"
+        args={{}}
+        result={undefined}
+        toolOutput={[]}
+        toolCallId="call-1"
+        toolApprovalMetadata={undefined}
+        isNetwork={false}
+        resumeAnswer={schema => <ToolResumeAnswer schema={schema} onResume={vi.fn(async () => {})} />}
+        {...props}
+      />
+    );
+
+    it('asks through the form even when the tool suspended without a payload', () => {
+      renderWithProviders(suspended({ resumeSchema: JSON.stringify(sizeSchema) }));
+
+      expect(screen.getByRole('textbox', { name: /size/i })).toBeTruthy();
+      expect(screen.queryByTestId('tool-resume-payload')).toBeNull();
+    });
+
+    it("prefers the payload's schema over the record's, and leaves the schema out of the question", () => {
+      const teamSchema = { type: 'object', properties: { team: { type: 'string' } } };
+      renderWithProviders(
+        suspended({
+          suspendPayload: { question: 'Which team?', resumeSchema: teamSchema },
+          resumeSchema: JSON.stringify(sizeSchema),
+        }),
+      );
+
+      expect(screen.getByRole('textbox', { name: /team/i })).toBeTruthy();
+      expect(screen.queryByRole('textbox', { name: /size/i })).toBeNull();
+      expect(screen.getByTestId('tool-resume-payload').textContent).not.toContain('properties');
+    });
+
+    it('shows only the form when the payload carried nothing but its schema', () => {
+      renderWithProviders(suspended({ suspendPayload: { resumeSchema: sizeSchema } }));
+
+      expect(screen.getByRole('textbox', { name: /size/i })).toBeTruthy();
+      expect(screen.queryByTestId('tool-resume-payload')).toBeNull();
+    });
+  });
+
   it('offers nothing to open for a call whose only arguments are internal metadata', () => {
     renderWithProviders(
       <ToolBadge

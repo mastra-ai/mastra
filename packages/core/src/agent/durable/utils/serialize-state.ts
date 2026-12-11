@@ -24,9 +24,14 @@ import type {
 
 /**
  * Extract serializable metadata from a CoreTool
- * This strips out the execute function and converts the schema to JSON Schema
+ * This strips out the execute function and converts the schema to JSON Schema.
+ * It keeps the description and schema because `serializeClientTools` stores them, and a
+ * worker in another process rebuilds call-time client tools from them.
  */
-export function serializeToolMetadata(name: string, tool: CoreTool): SerializableToolMetadata {
+export function serializeToolMetadata(
+  name: string,
+  tool: CoreTool,
+): SerializableToolMetadata & { inputSchema: JSONSchema7 } {
   // Extract JSON Schema from the parameters
   let inputSchema: JSONSchema7 = { type: 'object' };
 
@@ -58,10 +63,17 @@ export function serializeToolMetadata(name: string, tool: CoreTool): Serializabl
 }
 
 /**
- * Extract serializable metadata from all tools
+ * Extract the tool metadata stored in `workflowInput.toolsMetadata`.
+ * Only the fields the durable loop reads are kept: the record is stored and reloaded
+ * on every step, and descriptions and input schemas can make it hundreds of KB.
  */
 export function serializeToolsMetadata(tools: Record<string, CoreTool>): SerializableToolMetadata[] {
-  return Object.entries(tools).map(([name, tool]) => serializeToolMetadata(name, tool));
+  return Object.entries(tools).map(([name, tool]) => ({
+    id: 'id' in tool && typeof tool.id === 'string' ? tool.id : name,
+    name,
+    requireApproval: (tool as any).requireApproval,
+    hasSuspendSchema: (tool as any).hasSuspendSchema,
+  }));
 }
 
 /**
@@ -164,8 +176,10 @@ export function serializeDurableState(params: {
   savePerStep?: boolean;
   observationalMemory?: boolean;
   fixedMemory?: boolean;
+  scopeGrant?: SerializableDurableState['scopeGrant'];
 }): SerializableDurableState {
   return {
+    scopeGrant: params.scopeGrant,
     memoryConfig: params.memoryConfig,
     threadId: params.threadId,
     resourceId: params.resourceId,
@@ -305,6 +319,7 @@ export function serializeDurableOptions(options: {
   returnScorerData?: boolean;
   hasErrorProcessors?: boolean;
   emptyErrorProcessorOverride?: boolean;
+  callOutputProcessors?: boolean;
   providerOptions?: SerializableDurableOptions['providerOptions'];
   structuredOutput?: SerializableDurableOptions['structuredOutput'];
   skipBgTaskWait?: boolean;
@@ -312,8 +327,6 @@ export function serializeDurableOptions(options: {
   backgroundTaskPolicy?: SerializableDurableOptions['backgroundTaskPolicy'];
   tracingOptions?: SerializableDurableOptions['tracingOptions'];
   actor?: SerializableDurableOptions['actor'];
-  instructionsOverride?: SerializableDurableOptions['instructionsOverride'];
-  systemMessage?: SerializableDurableOptions['systemMessage'];
   transform?: SerializableDurableOptions['transform'];
   isTaskComplete?: SerializableDurableOptions['isTaskComplete'];
 }): SerializableDurableOptions {
@@ -349,6 +362,7 @@ export function serializeDurableOptions(options: {
     returnScorerData: options.returnScorerData,
     hasErrorProcessors: options.hasErrorProcessors,
     emptyErrorProcessorOverride: options.emptyErrorProcessorOverride,
+    callOutputProcessors: options.callOutputProcessors,
     providerOptions: options.providerOptions,
     structuredOutput: options.structuredOutput,
     skipBgTaskWait: options.skipBgTaskWait,
@@ -356,8 +370,6 @@ export function serializeDurableOptions(options: {
     backgroundTaskPolicy: options.backgroundTaskPolicy,
     tracingOptions: options.tracingOptions,
     actor: options.actor,
-    instructionsOverride: options.instructionsOverride,
-    systemMessage: options.systemMessage,
     transform: options.transform,
     isTaskComplete: options.isTaskComplete,
   };
@@ -370,6 +382,7 @@ export function createWorkflowInput(params: {
   runId: string;
   agentId: string;
   agentName?: string;
+  signalsStored?: boolean;
   agentVersionId?: string;
   messageList: MessageList;
   tools: Record<string, CoreTool>;
@@ -400,6 +413,7 @@ export function createWorkflowInput(params: {
     runId: params.runId,
     agentId: params.agentId,
     agentName: params.agentName,
+    ...(params.signalsStored ? { signalsStored: true } : {}),
     agentVersionId: params.agentVersionId,
     messageListState: params.messageList.serialize(),
     toolsMetadata: serializeToolsMetadata(params.tools),

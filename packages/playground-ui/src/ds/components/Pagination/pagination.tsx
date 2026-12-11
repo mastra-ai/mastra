@@ -38,7 +38,7 @@ export function PaginationItem(props: PaginationItemProps) {
 const paginationLinkClass = cn(
   controlSizeClasses.sm,
   focusRing,
-  'relative inline-flex min-w-control-sm cursor-pointer items-center justify-center gap-1 rounded-full px-2.5 text-muted-foreground tabular-nums',
+  'relative inline-flex min-w-control-sm cursor-pointer items-center justify-center gap-1 rounded-full px-2 text-muted-foreground tabular-nums',
   'aria-disabled:cursor-not-allowed aria-disabled:text-placeholder',
 );
 

@@ -16,11 +16,13 @@ import type { SchemaCompatLayer } from '@mastra/schema-compat';
 import type { JSONSchema7Definition } from 'json-schema';
 import { z } from 'zod/v4';
 import { verifyRunLease } from '../../agent/run-lease-fence';
+import { CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT } from '../../agent/scopes';
 import { MastraFGAPermissions } from '../../auth/ee';
 import type { ActorSignal } from '../../auth/ee';
 import {
   backgroundOverrideJsonSchema,
   backgroundOverrideZodSchema,
+  isModelBackgroundOverrideAllowed,
   isToolBackgroundEligible,
 } from '../../background-tasks';
 import { MastraBase } from '../../base';
@@ -292,6 +294,10 @@ function trackableToolError(mastraError: MastraError, err: unknown, model: strin
   });
 }
 
+function isErrorToolResult(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as { isError?: unknown }).isError === true;
+}
+
 export class CoreToolBuilder extends MastraBase {
   private originalTool: ToolToConvert;
   private options: ToolOptions;
@@ -328,14 +334,19 @@ export class CoreToolBuilder extends MastraBase {
     // every user tool's schema would advertise `_background` even though the
     // runtime would never honor it (issue #22724), and mutating every schema
     // with a v4 Zod field breaks v3-authored tools (keyValidator._parse
-    // crashes in schema-compat validation).
-    const isBackgroundEligible =
+    // crashes in schema-compat validation). Eligible tools that set
+    // `modelOverrides: false` also skip it: each injected `_background` adds
+    // five optional parameters, which can push strict tools past provider
+    // limits (issue #28638).
+    const backgroundConfigInput = {
+      toolName: this.options.name,
+      toolConfig: this.options.backgroundConfig,
+      agentConfig: this.options.agentBackgroundConfig,
+    };
+    const injectBackgroundOverride =
       !!input.backgroundTaskEnabled &&
-      isToolBackgroundEligible({
-        toolName: this.options.name,
-        toolConfig: this.options.backgroundConfig,
-        agentConfig: this.options.agentBackgroundConfig,
-      });
+      isToolBackgroundEligible(backgroundConfigInput) &&
+      isModelBackgroundOverrideAllowed(backgroundConfigInput);
     this.isResumableTool = Boolean(
       input.autoResumeSuspendedTools ||
       (this.originalTool as unknown as ToolAction<any, any>).id?.startsWith('agent-') ||
@@ -343,7 +354,7 @@ export class CoreToolBuilder extends MastraBase {
     );
 
     if (!isVercelTool(this.originalTool) && !isProviderDefinedTool(this.originalTool)) {
-      if (isBackgroundEligible || this.isResumableTool) {
+      if (injectBackgroundOverride || this.isResumableTool) {
         let schema = this.originalTool.inputSchema;
         if (typeof schema === 'function' && !isStandardSchemaWithJSON(schema)) {
           schema = schema();
@@ -365,7 +376,7 @@ export class CoreToolBuilder extends MastraBase {
         //   `TypeError: keyValidator._parse is not a function`.
         if (isZodObject(schema) && isZodV4Schema(schema)) {
           let nextSchema: z.ZodObject<any> = schema as z.ZodObject<any>;
-          if (isBackgroundEligible) {
+          if (injectBackgroundOverride) {
             nextSchema = safeExtendZodObject(nextSchema, {
               _background: backgroundOverrideZodSchema,
             });
@@ -383,7 +394,7 @@ export class CoreToolBuilder extends MastraBase {
             const properties: Record<string, JSONSchema7Definition> = { ...(jsonSchema.properties ?? {}) };
             const injectedKeys: string[] = [];
 
-            if (isBackgroundEligible) {
+            if (injectBackgroundOverride) {
               properties._background = backgroundOverrideJsonSchema;
               injectedKeys.push('_background');
             }
@@ -764,6 +775,12 @@ export class CoreToolBuilder extends MastraBase {
               : cleanedArgs;
           }
 
+          const requestContext = mergeRequestContexts(options.requestContext, execOptions.requestContext);
+          (
+            execOptions as MastraToolInvocationOptions & {
+              [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?: (context: RequestContext) => void;
+            }
+          )[CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]?.(requestContext);
           // Pass sanitized args as first parameter, context as second
           // Properly structure context based on execution source
           const baseContext = {
@@ -772,7 +789,7 @@ export class CoreToolBuilder extends MastraBase {
             mastra: wrappedMastra,
             memory: options.memory,
             runId: options.runId,
-            requestContext: mergeRequestContexts(options.requestContext, execOptions.requestContext),
+            requestContext,
             actor: execOptions.actor,
             // Workspace for file operations and command execution
             // Execution-time workspace (from prepareStep/processInputStep) takes precedence over build-time workspace
@@ -847,6 +864,7 @@ export class CoreToolBuilder extends MastraBase {
                 suspendPayload,
                 threadId,
                 resourceId,
+                runId: options.runId,
                 outputWriter: execOptions.outputWriter || options.outputWriter,
                 flushMessages: execOptions.flushMessages,
                 ...(execOptions.isBackgroundTask ? { isBackgroundTask: true } : {}),
@@ -969,6 +987,21 @@ export class CoreToolBuilder extends MastraBase {
         } else if (isValidationError(result)) {
           // Mastra tools validate in Tool.execute() and return the error object instead of throwing
           toolSpan?.end({ output: result, ...executionFailureTermination(result), attributes: { success: false } });
+          return result;
+        }
+
+        // Tools (notably MCP tools) report failures as `{ isError: true }` results instead of throwing.
+        // The model still receives the result unchanged; only the span records the failure.
+        if (!suspensionRequested && isErrorToolResult(result)) {
+          // Generic message: the result content can echo arguments and already lives in the span output.
+          const failure = new MastraError({
+            id: 'TOOL_RESULT_ERROR',
+            domain: ErrorDomain.TOOL,
+            category: ErrorCategory.USER,
+            text: `Tool '${options.name}' returned an error result`,
+          });
+          toolSpan?.update({ output: result });
+          toolSpan?.error({ error: failure, ...executionFailureTermination(failure), attributes: { success: false } });
           return result;
         }
 
@@ -1354,6 +1387,7 @@ export class CoreToolBuilder extends MastraBase {
         return validation;
       },
       hasSuspendSchema: !!this.getSuspendSchema(),
+      resumeSchema: this.getResumeSchema() ?? undefined,
       execute: this.originalTool.execute
         ? this.createExecute(
             this.originalTool,

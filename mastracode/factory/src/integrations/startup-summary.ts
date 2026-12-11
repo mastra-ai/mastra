@@ -7,9 +7,11 @@ const DISPLAY_NAMES: Record<string, string> = {
   jira: 'Jira',
   linear: 'Linear',
   vanta: 'Vanta',
+  'mastra-alerts': 'Mastra Alerts',
 };
 
-function displayName(id: string): string {
+/** The name people know an integration by, such as `GitHub` for `github`. */
+export function integrationDisplayName(id: string): string {
   return DISPLAY_NAMES[id] ?? id;
 }
 
@@ -27,7 +29,7 @@ export async function describeIntegrations(integrations: readonly FactoryIntegra
     ),
   );
   const groups = { connected: [] as string[], available: [] as string[], 'status unknown': [] as string[] };
-  statuses.forEach((status, i) => status && groups[status].push(displayName(integrations[i]!.id)));
+  statuses.forEach((status, i) => status && groups[status].push(integrationDisplayName(integrations[i]!.id)));
 
   const parts = Object.entries(groups)
     .filter(([, names]) => names.length > 0)

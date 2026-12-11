@@ -13,7 +13,7 @@ import { execSync } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
 import { mkdir, rm, stat, access, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import * as p from '@clack/prompts';
 import { coreFeatures } from '@mastra/core/features';
 import { ZipArchive } from 'archiver';
@@ -33,8 +33,14 @@ import { abortableDelay, isRetryablePollingError, withPollingRetries } from '../
 import { runBuild } from '../../utils/run-build.js';
 import { checkBuildStaleness } from '../../utils/source-hash.js';
 import { fetchOrgs } from '../auth/api.js';
-import { MASTRA_PLATFORM_API_URL, MASTRA_STUDIO_URL } from '../auth/client.js';
+import {
+  API_TOKEN_REJECTED_MESSAGE,
+  isEnvApiToken,
+  MASTRA_PLATFORM_API_URL,
+  MASTRA_STUDIO_URL,
+} from '../auth/client.js';
 import { getToken, getCurrentOrgId, loadCredentials } from '../auth/credentials.js';
+import { getEnvOrgId } from '../auth/env-org-id.js';
 import { fetchDatabases } from '../db/platform-api.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
 import {
@@ -45,13 +51,22 @@ import {
 } from '../deploy-preflight.js';
 import { fetchEnvironments, fetchProjects, createEnvironment } from '../env/platform-api.js';
 import type { Environment } from '../env/platform-api.js';
+import { NAME_LOOKUP_TIMEOUT_MS, warnOnProjectNameMismatch } from '../project/name-mismatch.js';
+import { projectNameHeader } from '../project/project-name-header.js';
 import { createServerProject } from '../server/platform-api.js';
 import type { ServerProjectRegion } from '../server/platform-api.js';
 import { getDeployEnvFiles, loadDeployEnvFromDotenv, readEnvVars, getMastraVersion } from '../studio/deploy.js';
 import { createProject, fetchProjects as fetchStudioProjects } from '../studio/platform-api.js';
-import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
+import {
+  getProjectConfigToSave,
+  loadProjectConfig,
+  PROJECT_CONFIG_FILE,
+  resolveConfigPath,
+  saveProjectConfig,
+} from '../studio/project-config.js';
 import { maybeAutoProvisionDatabases } from './auto-provision-database.js';
 import { getOverwrittenEnvKeys } from './env-vars.js';
+import { missingHeadlessIdsError } from './headless-ids.js';
 import { assertDeployDir } from './validate-dir.js';
 
 /**
@@ -795,7 +810,7 @@ async function resolveOrg(
   projectConfig: { organizationId?: string } | null,
   flagOrg?: string,
 ): Promise<{ orgId: string; orgName: string }> {
-  const envOrgId = process.env.MASTRA_ORG_ID;
+  const envOrgId = getEnvOrgId();
   if (envOrgId) {
     return { orgId: envOrgId, orgName: envOrgId };
   }
@@ -851,8 +866,30 @@ async function resolveOrg(
 /* ------------------------------------------------------------------ */
 
 type ProjectResolution =
-  | { existing: true; projectId: string; projectName: string; projectSlug: string }
+  | { existing: true; projectId: string; projectName: string; projectSlug: string; platformName?: string | null }
   | { existing: false; projectName: string };
+
+/** Does the config already link this project, exactly as a deploy would save it? */
+export function configLinksResolvedProject(
+  projectConfig: { projectId?: string; projectName?: string; projectSlug?: string; organizationId?: string } | null,
+  resolved: { projectId: string; projectName: string; projectSlug: string },
+  orgId: string,
+): boolean {
+  return (
+    projectConfig?.projectId === resolved.projectId &&
+    projectConfig.organizationId === orgId &&
+    projectConfig.projectName === resolved.projectName &&
+    projectConfig.projectSlug === resolved.projectSlug
+  );
+}
+
+function escapeDiagnosticControls(value: string): string {
+  // oxlint-disable-next-line no-control-regex
+  return value.replace(
+    /[\u0000-\u001f\u007f-\u009f]/g,
+    char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
 
 export async function resolveProject(
   token: string,
@@ -861,6 +898,7 @@ export async function resolveProject(
   flagProject?: string,
   defaultName?: string | null,
   autoAccept?: boolean,
+  configPath?: string,
 ): Promise<ProjectResolution> {
   const envProjectId = process.env.MASTRA_PROJECT_ID;
   if (envProjectId) {
@@ -893,11 +931,29 @@ export async function resolveProject(
   }
 
   if (projectConfig?.projectId && projectConfig.organizationId === orgId) {
+    const savedId = projectConfig.projectId;
+    // If the list is unavailable, let the deploy surface any API error as before.
+    const signal = AbortSignal.timeout(NAME_LOOKUP_TIMEOUT_MS);
+    const expired = new Promise<null>(resolve => {
+      signal.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    const projects = await Promise.race([fetchProjects(token, orgId, signal).catch(() => null), expired]);
+    const savedProject = projects?.find(project => project.id === savedId);
+    if (projects && !savedProject) {
+      const fromHere = configPath ? relative(process.cwd(), configPath) : PROJECT_CONFIG_FILE;
+      const file = escapeDiagnosticControls(configPath && fromHere.startsWith('..') ? configPath : fromHere);
+      const shownId = escapeDiagnosticControls(savedId);
+      throw new Error(
+        `The project saved in ${file} (${shownId}) no longer exists in this organization. ` +
+          `Delete ${file} to pick or create a project, or pass --project <id-or-slug> to deploy to another one.`,
+      );
+    }
     return {
       existing: true,
-      projectId: projectConfig.projectId,
-      projectName: projectConfig.projectName ?? projectConfig.projectId,
-      projectSlug: projectConfig.projectSlug ?? projectConfig.projectName ?? projectConfig.projectId,
+      projectId: savedId,
+      projectName: projectConfig.projectName ?? savedId,
+      projectSlug: projectConfig.projectSlug ?? projectConfig.projectName ?? savedId,
+      platformName: savedProject?.name ?? null,
     };
   }
 
@@ -1161,6 +1217,7 @@ export async function uploadToEnvironment(
     });
 
     if (!workersResp.ok) {
+      if (workersResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
       const err = await workersResp.json().catch(() => ({}));
       throw new Error(
         `Failed to enable dedicated workers: ${(err as { detail?: string }).detail || workersResp.statusText}`,
@@ -1179,8 +1236,9 @@ export async function uploadToEnvironment(
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
     'x-organization-id': orgId,
-    'x-project-name': opts.projectName,
   };
+  const projectNameValue = projectNameHeader(opts.projectName);
+  if (projectNameValue) createHeaders['x-project-name'] = projectNameValue;
   if (opts.gitBranch) createHeaders['x-git-branch'] = opts.gitBranch;
   if (opts.mastraVersion) createHeaders['x-mastra-version'] = opts.mastraVersion;
 
@@ -1198,6 +1256,7 @@ export async function uploadToEnvironment(
   });
 
   if (!createResp.ok) {
+    if (createResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
     const err = await createResp.json().catch(() => ({}));
     const detail = (err as { detail?: string }).detail;
     // 413 = bundle over the platform limit; its detail already names the size and the fix.
@@ -1223,6 +1282,7 @@ export async function uploadToEnvironment(
   );
 
   if (!completeResp.ok) {
+    if (completeResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
     const err = await completeResp.json().catch(() => ({}));
     throw new Error(`Failed to complete upload: ${(err as { detail?: string }).detail || completeResp.statusText}`);
   }
@@ -1382,6 +1442,7 @@ export async function pollEnvironmentDeploy(
             clearTimeout(requestTimeout);
           }
 
+          if (resp.status === 401 && isEnvApiToken(currentToken)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
           if (!resp.ok && resp.status !== 401) {
             let detail: string | undefined;
             try {
@@ -1429,7 +1490,14 @@ export async function pollEnvironmentDeploy(
         }
         lastError = undefined;
         const { deploy } = result;
-        if (deploy.status === 'running' || deploy.status === 'failed' || deploy.status === 'stopped') {
+        if (
+          deploy.status === 'running' ||
+          deploy.status === 'sleeping' ||
+          deploy.status === 'failed' ||
+          deploy.status === 'stopped' ||
+          deploy.status === 'crashed' ||
+          deploy.status === 'cancelled'
+        ) {
           return deploy;
         }
       }
@@ -1520,10 +1588,12 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   const targetDir = resolve(dir || process.cwd());
   await assertDeployDir(dir, targetDir);
   loadDeployEnvFromDotenv(targetDir);
+  // Reject a malformed MASTRA_ORG_ID before any platform call, including the auth check.
+  getEnvOrgId();
 
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
   if (isHeadless && (!process.env.MASTRA_ORG_ID || !process.env.MASTRA_PROJECT_ID)) {
-    throw new Error('MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set');
+    throw missingHeadlessIdsError({ org: !process.env.MASTRA_ORG_ID, project: !process.env.MASTRA_PROJECT_ID });
   }
 
   const autoAccept = opts.yes ?? isHeadless;
@@ -1552,7 +1622,15 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   const { orgId, orgName } = await resolveOrg(token, projectConfig, opts.org);
 
   // Step 4: Resolve project (does NOT create yet)
-  let resolution = await resolveProject(token, orgId, projectConfig, opts.project, packageName, autoAccept);
+  let resolution = await resolveProject(
+    token,
+    orgId,
+    projectConfig,
+    opts.project,
+    packageName,
+    autoAccept,
+    resolveConfigPath(targetDir, opts.config),
+  );
 
   if (resolution.existing && isFactoryProject) {
     const targetIsFactory = await lookupProjectFactoryFlag(token, orgId, resolution.projectId);
@@ -1579,6 +1657,17 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     projectId = resolution.projectId;
     projectName = resolution.projectName;
     projectSlug = resolution.projectSlug;
+    // Warn on a stale local name; show the platform name.
+    projectName =
+      (await warnOnProjectNameMismatch({
+        token,
+        orgId,
+        projectId,
+        projectConfig,
+        targetDir,
+        configFile: opts.config,
+        platformName: resolution.platformName,
+      })) ?? projectName;
   } else {
     projectName = resolution.projectName;
 
@@ -1646,11 +1735,12 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
 
   // Show confirmation for existing project
   if (resolution.existing) {
-    const isAlreadyLinked =
-      projectConfig?.projectId === projectId &&
-      projectConfig.organizationId === orgId &&
-      projectConfig.projectName === projectName &&
-      projectConfig.projectSlug === projectSlug;
+    const configToSave = getProjectConfigToSave(projectId, projectName, projectSlug, orgId, projectConfig);
+    const isAlreadyLinked = configLinksResolvedProject(
+      projectConfig,
+      { projectId, projectName: configToSave.projectName, projectSlug },
+      orgId,
+    );
 
     p.note(
       [
@@ -1676,11 +1766,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     }
 
     if (!isAlreadyLinked) {
-      await saveProjectConfig(
-        targetDir,
-        getProjectConfigToSave(projectId, projectName, projectSlug, orgId, projectConfig),
-        opts.config,
-      );
+      await saveProjectConfig(targetDir, configToSave, opts.config);
       p.log.success(`Saved ${opts.config || '.mastra-project.json'}`);
     }
   }
@@ -2000,7 +2086,9 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     collectLogs: collectedLogs,
   });
 
-  if (finalStatus.status === 'running') {
+  // A serverless environment can scale to zero right after it starts, so `sleeping` is a successful deploy too.
+  if (finalStatus.status === 'running' || finalStatus.status === 'sleeping') {
+    p.log.info(`  Deploy ID: ${deployResult.id}`);
     p.log.info(`  Studio: ${pc.cyan(publicUrls.studioUrl)}`);
     p.log.info(`  ${publicUrls.serverLabel}: ${pc.cyan(publicUrls.serverUrl)}`);
     p.outro(`Deploy succeeded in ${elapsed(performance.now() - tTotal)}!`);

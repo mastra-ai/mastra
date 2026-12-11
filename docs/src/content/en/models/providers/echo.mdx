@@ -9,7 +9,7 @@ description: "Browse Echo model IDs, capabilities, context windows, and pricing.
 
 Access 1 Echo model through Mastra's model router. Authentication is handled automatically using the `ECHO_API_KEY` environment variable.
 
-Learn more in the [Echo documentation](https://echo.tracerml.ai).
+Learn more in the [Echo documentation](https://app.tracerml.ai/docs).
 
 ```bash title=".env"
 ECHO_API_KEY=your-api-key
@@ -30,14 +30,14 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
 
 :::note
 
-Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Echo documentation](https://echo.tracerml.ai) for details.
+Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-specific features may not be available. Check the [Echo documentation](https://app.tracerml.ai/docs) for details.
 
 :::
 
@@ -72,6 +72,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://echo.tracerml.ai/v1",
     id: "echo/echo",
@@ -91,8 +92,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "echo/echo"
       : "echo/echo";

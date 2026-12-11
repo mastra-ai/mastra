@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState, forwardRef } from 'react';
 import { getIsLinkActive, Sidebar, SidebarProvider, useSidebar } from '.';
 import type { SidebarProviderProps, SidebarSection } from '.';
+import { Avatar } from '@/ds/components/Avatar';
+import { Badge } from '@/ds/components/Badge';
 import {
   Dialog,
   DialogBody,
@@ -11,7 +13,6 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/ds/components/Dialog';
-import { Kbd } from '@/ds/components/Kbd';
 import { LogoWithoutText } from '@/ds/components/Logo';
 import { TooltipProvider } from '@/ds/components/Tooltip';
 import {
@@ -34,10 +35,10 @@ import { IconBell2 } from '@/ds/icons/central/IconBell2';
 import { IconBook } from '@/ds/icons/central/IconBook';
 import { IconBrain } from '@/ds/icons/central/IconBrain';
 import { IconCalendarClock4 } from '@/ds/icons/central/IconCalendarClock4';
+import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { IconFileText } from '@/ds/icons/central/IconFileText';
 import { IconHistory } from '@/ds/icons/central/IconHistory';
 import { IconHome } from '@/ds/icons/central/IconHome';
-import { IconMagnifyingGlass } from '@/ds/icons/central/IconMagnifyingGlass';
 import { IconMaintenance } from '@/ds/icons/central/IconMaintenance';
 import { IconRescueRing } from '@/ds/icons/central/IconRescueRing';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
@@ -48,7 +49,6 @@ import { IconSparklesTwo } from '@/ds/icons/central/IconSparklesTwo';
 import { IconUserDuo } from '@/ds/icons/central/IconUserDuo';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import type { LinkComponentProps } from '@/ds/types/link-component';
-import { cn } from '@/lib/utils';
 
 const StoryLink = forwardRef<HTMLAnchorElement, LinkComponentProps>(({ href, children, ...props }, ref) => (
   <a ref={ref} href={href} {...props}>
@@ -66,7 +66,7 @@ const HelperCopy = () => (
 );
 
 const DefaultFrame = ({ children }: { children: React.ReactNode }) => (
-  <div className="flex h-125 w-210 rounded-lg border border-border bg-sidebar">
+  <div className="flex h-125 w-210 overflow-hidden rounded-lg border border-border bg-background">
     {children}
     <div className="min-w-0 flex-1 p-6">
       <HelperCopy />
@@ -83,10 +83,10 @@ const StudioFrame = ({ children }: { children: React.ReactNode }) => (
           <p className="truncate text-heading text-foreground">Traces</p>
           <p className="truncate text-meta text-muted-foreground">Observability / Traces</p>
         </div>
-        <span className="rounded-md border border-border bg-card px-2.5 py-1 text-meta text-foreground">Live</span>
+        <Badge size="sm">Live</Badge>
       </header>
       <section className="min-h-0 flex-1 overflow-y-auto rounded-studio-frame bg-card shadow-raised [--studio-frame-inset:0.5rem] [--studio-frame-radius:1.5rem]">
-        <div className="grid min-h-full grid-rows-[auto_minmax(0,1fr)] gap-4 p-5">
+        <div className="grid min-h-full grid-rows-[auto_minmax(0,1fr)] gap-4 p-4">
           <div className="grid grid-cols-3 gap-3">
             {[
               ['Trace volume', '1,284'],
@@ -209,57 +209,15 @@ const StudioSidebarBody = () => {
 
   return (
     <Sidebar>
-      <div className="mb-2 pt-2">
-        {state === 'collapsed' ? (
-          <div className="flex flex-col items-center gap-2">
-            <div className="relative grid size-9 place-items-center">
-              <LogoWithoutText
-                className={cn(
-                  'size-[1.5rem] shrink-0 transition-opacity duration-150',
-                  !isMobile && 'group-hover/sidebar:opacity-0',
-                )}
-              />
-              {!isMobile && (
-                <div className="absolute inset-0 opacity-0 transition-opacity duration-150 group-hover/sidebar:opacity-100">
-                  <Sidebar.Trigger />
-                </div>
-              )}
-            </div>
-            <span className="size-6 rounded-full border border-border bg-muted" aria-label="Signed in" />
-          </div>
-        ) : (
-          <span className="flex items-center justify-between pr-2 pl-3">
-            <span className="flex min-w-0 flex-1 items-center gap-2">
-              <LogoWithoutText className="size-[1.5rem] shrink-0" />
-              <span className="truncate font-display text-subheading tracking-tight whitespace-nowrap">
-                Mastra Studio
-              </span>
-              {!isMobile && <Sidebar.Trigger />}
-            </span>
-            <span className="size-7 rounded-full border border-border bg-muted" aria-label="Signed in" />
-          </span>
-        )}
-      </div>
-
-      <div className="mb-2">
-        <Sidebar.NavList>
-          <Sidebar.NavLink asChild state={state} link={{ name: 'Search', url: '#', icon: <IconMagnifyingGlass /> }}>
-            <button
-              type="button"
-              aria-label="Search and navigate"
-              className={`${raisedSurfaceStyle} state-layer text-foreground hover:text-foreground [&_svg]:text-muted-foreground [&:hover_svg]:text-foreground`}
-            >
-              <IconMagnifyingGlass />
-              <Sidebar.NavLabel state={state}>Search</Sidebar.NavLabel>
-              {state !== 'collapsed' && (
-                <span aria-hidden="true" className="ml-auto">
-                  <Kbd size="xs">⌘K</Kbd>
-                </span>
-              )}
-            </button>
-          </Sidebar.NavLink>
-        </Sidebar.NavList>
-      </div>
+      {/* As Studio composes it: the brand, search and the collapse trigger; collapsed, the logo and the account. */}
+      <Sidebar.Header
+        collapsedLogo={<LogoWithoutText className="size-6" />}
+        actions={<Avatar name="Ada Lovelace" size="sm" />}
+      >
+        <Sidebar.Brand logo={<LogoWithoutText className="size-6" />} title="Mastra Studio" />
+        {!isMobile && <Sidebar.SearchTrigger aria-label="Search and navigate" shortcut="⌘K" />}
+        <Sidebar.Trigger />
+      </Sidebar.Header>
 
       <div className="mb-1">
         <Sidebar.NavList>
@@ -277,7 +235,7 @@ const StudioSidebarBody = () => {
         />
       </Sidebar.Nav>
 
-      <Sidebar.Footer className="pb-3">
+      <Sidebar.Footer>
         <Sidebar.NavList>
           <Sidebar.NavLink state={state} link={{ name: 'Settings', url: '/settings', icon: <SettingsIcon /> }} />
           <Sidebar.NavLink state={state} link={{ name: 'Resources', url: '/resources', icon: <IconBook /> }} />
@@ -285,9 +243,9 @@ const StudioSidebarBody = () => {
         {state !== 'collapsed' && (
           <>
             <hr className="mx-6 my-2 h-px border-0 bg-border" />
-            <span className="ml-3 inline-flex h-5 items-center rounded-full bg-fill px-2.5 font-body text-meta leading-none text-muted-foreground">
+            <Badge size="sm" className="ml-3">
               v0.0.0
-            </span>
+            </Badge>
           </>
         )}
       </Sidebar.Footer>
@@ -296,7 +254,7 @@ const StudioSidebarBody = () => {
 };
 
 const meta: Meta<typeof Sidebar> = {
-  title: 'Layout/SidebarParts',
+  title: 'Design System/Layout/SidebarParts',
   component: Sidebar,
   decorators: [withProvider()],
   parameters: {
@@ -310,7 +268,7 @@ type Story = StoryObj<typeof Sidebar>;
 export const Default: Story = {
   render: () => (
     <DefaultFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar variant="divided">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavList>
@@ -328,10 +286,44 @@ export const Default: Story = {
   ),
 };
 
+export const RowActions: Story = {
+  parameters: {
+    docs: {
+      description: {
+        story:
+          '`Sidebar.NavAction revealOnHover` shows a row’s action only while that row is hovered or focused, or while its menu is open. Touch screens always show it.',
+      },
+    },
+  },
+  render: () => (
+    <DefaultFrame>
+      <Sidebar variant="divided">
+        <Sidebar.Nav>
+          <Sidebar.NavSection>
+            <Sidebar.NavList>
+              {['Fix flaky login', 'Ship the billing page', 'Audit tool calls'].map(name => (
+                <Sidebar.NavLink
+                  key={name}
+                  link={{ name, url: '#' }}
+                  action={
+                    <Sidebar.NavAction revealOnHover aria-label={`Actions for ${name}`}>
+                      <IconDotGrid1x3Horizontal />
+                    </Sidebar.NavAction>
+                  }
+                />
+              ))}
+            </Sidebar.NavList>
+          </Sidebar.NavSection>
+        </Sidebar.Nav>
+      </Sidebar>
+    </DefaultFrame>
+  ),
+};
+
 export const WithSections: Story = {
   render: () => (
     <DefaultFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar variant="divided">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavHeader>Main</Sidebar.NavHeader>
@@ -371,7 +363,7 @@ export const WithNestedItems: Story = {
   },
   render: () => (
     <DefaultFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar variant="divided">
         <Sidebar.Nav>
           <Sidebar.Sections
             sections={[
@@ -421,7 +413,7 @@ export const WithNestedItems: Story = {
 export const WithFooter: Story = {
   render: () => (
     <DefaultFrame>
-      <Sidebar className="border-r border-border bg-background">
+      <Sidebar variant="divided">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavList>
@@ -464,7 +456,7 @@ export const FullSidebar: Story = {
 };
 
 const SidebarBody = () => (
-  <Sidebar className="border-r border-border bg-background">
+  <Sidebar variant="divided">
     <Sidebar.Nav>
       <Sidebar.NavSection>
         <Sidebar.NavHeader>Workspace</Sidebar.NavHeader>
@@ -546,13 +538,13 @@ export const Floating: Story = {
     docs: {
       description: {
         story:
-          'Floating variant via pure composition: parent gets `m-3` and `gap-3`, the `Sidebar` gets `rounded-2xl shadow-raised`. Works with resize, collapse, and mobile drawer exactly like the default variant.',
+          'The `raised` variant draws the sidebar as a card beside the content. Works with resize, collapse, and mobile drawer exactly like the default variant.',
       },
     },
   },
   render: () => (
     <DefaultFrame>
-      <Sidebar className="m-1 rounded-2xl bg-card shadow-raised">
+      <Sidebar variant="raised">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavHeader>Workspace</Sidebar.NavHeader>
@@ -576,7 +568,7 @@ const ParityFrame = ({ children }: { children: React.ReactNode }) => (
 );
 
 const ParityBody = () => (
-  <Sidebar className="rounded-md border border-border bg-background">
+  <Sidebar variant="divided">
     <Sidebar.Nav>
       <Sidebar.NavSection>
         <Sidebar.NavHeader>Workspace</Sidebar.NavHeader>
@@ -633,7 +625,7 @@ export const AsChild: Story = {
       const [supportOpen, setSupportOpen] = useState(false);
 
       return (
-        <Sidebar className="border-r border-border bg-background">
+        <Sidebar variant="divided">
           <Sidebar.Nav>
             <Sidebar.NavSection>
               <Sidebar.NavHeader>Navigation</Sidebar.NavHeader>
@@ -709,7 +701,7 @@ export const Mobile: Story = {
   },
   render: () => (
     <MobileFrame>
-      <Sidebar mobileMode="drawer" className="border-r border-border bg-background">
+      <Sidebar mobileMode="drawer" variant="divided">
         <Sidebar.Nav>
           <Sidebar.NavSection>
             <Sidebar.NavHeader>Workspace</Sidebar.NavHeader>

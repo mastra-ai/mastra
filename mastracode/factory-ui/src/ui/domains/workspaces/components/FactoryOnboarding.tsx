@@ -4,7 +4,7 @@ import { useIsMobile } from '@mastra/playground-ui/hooks/use-is-mobile';
 import { useEffect, useRef, useState } from 'react';
 
 import { useApiConfig } from '../../../../api/config';
-import { connectLinear } from '../../factory/services/linear';
+import { useLinearConnect } from '../../../../hooks/useLinearConnect';
 import { useCompleteFactorySetup } from '../hooks/useCompleteFactorySetup';
 import type { OnboardingModelLane } from '../hooks/useOnboardingModelLane';
 import { useOnboardingModelSetup } from '../hooks/useOnboardingModelSetup';
@@ -26,13 +26,12 @@ import { OnboardingAccountsRow } from './onboarding/OnboardingAccountsRow';
 import { OnboardingCodebaseRow } from './onboarding/OnboardingCodebaseRow';
 import { OnboardingModelRow } from './onboarding/OnboardingModelRow';
 import { OnboardingModelSection } from './onboarding/OnboardingModelSection';
-import { OnboardingSlot } from './onboarding/OnboardingSlot';
+import { OnboardingSlot } from '@mastra/playground-ui/domains/factory/onboarding';
 import type { OnboardingModelPreview } from './onboarding/OnboardingModelSection';
 import { OnboardingWorkRow } from './onboarding/OnboardingWorkRow';
 import { OnboardingPreview } from './onboarding/preview/OnboardingPreview';
 import { ProjectManagementFactoryStep } from './ProjectManagementFactoryStep';
 import { VcsFactoryStep } from './VcsFactoryStep';
-import './onboarding/onboarding.css';
 
 interface SectionPreview extends OnboardingModelPreview {
   repository?: SourceControlRepository;
@@ -66,6 +65,7 @@ export interface FactoryOnboardingProps {
  */
 export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallback }: FactoryOnboardingProps) {
   const { baseUrl } = useApiConfig();
+  const linear = useLinearConnect();
   const complete = useCompleteFactorySetup({ local });
   const [draft, setDraft] = useState<OnboardingDraft>(() => {
     const saved = readOnboardingDraft();
@@ -131,10 +131,8 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
     persistOnboardingStep('vcs');
     manageGithubConnection(baseUrl);
   };
-  const connectLinearFromOnboarding = () => {
-    persistOnboardingStep('project-management');
-    connectLinear(baseUrl);
-  };
+  const connectLinearFromOnboarding = () =>
+    void linear.connect({ beforeRedirect: () => persistOnboardingStep('project-management') });
   const createFactory = () => {
     if (complete.isPending) return;
     updateDraft({
@@ -146,6 +144,8 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
   };
   const companyPreview = lanePreview(setup.company, preview.providerId, preview.method);
   const personalPreview = lanePreview(setup.personal, preview.personalProviderId, preview.personalMethod);
+  const previewRepository = preview.repository ?? draft.repository;
+  const previewFactoryName = draft.name?.trim() || previewRepository?.name;
 
   return (
     <div className="bg-background text-foreground min-h-dvh min-[900px]:grid min-[900px]:grid-cols-[minmax(0,600px)_minmax(0,1fr)]">
@@ -161,7 +161,7 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
         </header>
         <main
           ref={mainRef}
-          className="mx-auto flex w-full max-w-[520px] flex-col gap-2 px-4 pt-6 pb-6 min-[900px]:px-5"
+          className="mx-auto flex w-full max-w-[520px] flex-col gap-2 px-4 pt-6 pb-6 min-[900px]:px-6"
         >
           <Txt as="h1" variant="display" className="mb-4">
             Set up your factory
@@ -170,11 +170,13 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
             {openStep === 'vcs' ? (
               <VcsFactoryStep
                 initialRepository={draft.repository}
+                initialName={draft.name}
                 githubRedirecting={githubRedirecting}
                 githubCallback={githubCallback}
                 onDismissGithubCallback={onDismissGithubCallback}
                 onConnect={connectGithubFromOnboarding}
                 onManageConnection={manageGithubFromOnboarding}
+                onNameChange={name => updateDraft({ name })}
                 onPreviewRepository={repository => setPreview(current => ({ ...current, repository }))}
                 onSelectRepository={repository => {
                   // The GitHub result has served its purpose; kept, it would reopen Change on GitHub over a GitLab pick.
@@ -183,7 +185,7 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
                 }}
               />
             ) : (
-              <OnboardingCodebaseRow repository={draft.repository} {...change('vcs')} />
+              <OnboardingCodebaseRow repository={draft.repository} factoryName={draft.name} {...change('vcs')} />
             )}
           </OnboardingSlot>
           <OnboardingSlot>
@@ -224,8 +226,8 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
             )}
           </OnboardingSlot>
         </main>
-        <Txt as="p" variant="meta" tone="muted" className="mt-auto px-6 pt-2 pb-32 min-[900px]:pb-5">
-          You can change your codebase, work sources and model anytime in Settings.
+        <Txt as="p" variant="meta" tone="muted" className="mt-auto px-6 pt-2 pb-16 min-[900px]:pb-6">
+          You can change your factory name, codebase, work sources and model anytime in Settings.
         </Txt>
       </div>
       {/* The page scrolls the form; the preview stays pinned to the viewport beside it, like ChatGPT's main pane. */}
@@ -236,7 +238,8 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
               step={openStep}
               modelScope={setup.scope}
               local={local}
-              repository={preview.repository ?? draft.repository}
+              repository={previewRepository}
+              factoryName={previewFactoryName}
               source={previewSource}
               providerId={companyPreview.providerId}
               connectionMethod={companyPreview.method}

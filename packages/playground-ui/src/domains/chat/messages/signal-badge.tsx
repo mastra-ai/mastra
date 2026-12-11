@@ -1,12 +1,11 @@
-import type { TaskItem } from '@mastra/core/signals';
-
 import { PinnedKnowledgeActivity } from '../knowledge/pinned-knowledge';
 import { pinnedKnowledgeFromSignal } from '../knowledge/pinned-knowledge-data';
 import { NotificationSignalNotice } from './notification-signal-notice';
-import { formatSignalValue, isRecord, isSignalData, signalContentsToText } from './signal-data';
+import { formatSignalValue, getTaskSignalData, isRecord, isSignalData, signalContentsToText } from './signal-data';
 import type { SignalData } from './signal-data';
 import { parseSkillBody } from './skill-activation';
 import { SkillMessage } from './skill-message';
+import { useAgentChatFeatures } from '@/domains/agents/chat/features';
 import { SignalActivity } from '@/ds/components/ai/activity';
 
 export type SignalBadgeProps = {
@@ -22,33 +21,6 @@ const getStateLabel = (signal: SignalData) => {
   };
 };
 
-function isTaskItemArray(value: unknown): value is TaskItem[] {
-  return (
-    Array.isArray(value) &&
-    value.every(
-      item =>
-        isRecord(item) &&
-        typeof item.id === 'string' &&
-        typeof item.content === 'string' &&
-        (item.status === 'pending' || item.status === 'in_progress' || item.status === 'completed') &&
-        typeof item.activeForm === 'string',
-    )
-  );
-}
-
-function getTaskSignalData(signal: SignalData): TaskItem[] | undefined {
-  const isTaskSignal =
-    signal.id === 'tasks' || signal.tagName === 'current-task-list' || signal.tagName === 'task-list-update';
-  if (!isTaskSignal) return undefined;
-
-  const metadata = signal.metadata;
-  const value = isRecord(metadata?.value) ? metadata.value : undefined;
-  const tasks = value?.tasks;
-  if (!isTaskItemArray(tasks)) return undefined;
-
-  return tasks;
-}
-
 /** A typed skill signal (`tagName: 'skill'`, skill name in `attributes.name`), parsed into its activation. */
 function getSkillActivation(signal: SignalData, text: string) {
   if (signal.tagName !== 'skill') return undefined;
@@ -57,6 +29,7 @@ function getSkillActivation(signal: SignalData, text: string) {
 }
 
 export const SignalBadge = ({ signal: value, defaultOpen }: SignalBadgeProps) => {
+  const { contextSignals } = useAgentChatFeatures();
   if (!isSignalData(value)) return null;
 
   const text = signalContentsToText(value.contents);
@@ -68,7 +41,16 @@ export const SignalBadge = ({ signal: value, defaultOpen }: SignalBadgeProps) =>
     if (pinned) return <PinnedKnowledgeActivity pinned={pinned} defaultOpen={defaultOpen} />;
 
     const state = getStateLabel(value);
-    return <SignalActivity kind="state" label={state.id} mode={state.mode} message={text} defaultOpen={defaultOpen} />;
+    return (
+      <SignalActivity
+        kind="state"
+        label={state.id}
+        mode={state.mode}
+        message={text}
+        defaultOpen={defaultOpen}
+        copyable={contextSignals === 'with-tools'}
+      />
+    );
   }
 
   if (value.type === 'notification') return <NotificationSignalNotice signal={value} defaultOpen={defaultOpen} />;

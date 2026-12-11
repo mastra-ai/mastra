@@ -19,23 +19,32 @@ Each topic maps to a Redis stream key. Subscriptions with a group use a Redis co
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/redis-streams
+npm install @mastra/redis-streams @mastra/redis ioredis
 ```
+
+`@mastra/redis` and `ioredis` provide the shared server cache in the usage example.
 
 Requires Redis 7.0 or later. The reclaim loop relies on `XCLAIM` removing trimmed entries from the pending list, which earlier versions don't do.
 
 ## Usage example
 
-Provide a Redis connection URL.
+Set a server cache that every process shares together with the pubsub: agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run from an offset work through any process. Replicas of one deployment use the same `keyPrefix` values, and another deployment on the same Redis needs its own on both the pubsub and the cache.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
+
+// One URL for the pubsub and the cache, so both reach the same Redis.
+const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379'
 
 export const mastra = new Mastra({
-  pubsub: new RedisStreamsPubSub({
-    url: 'redis://localhost:6379',
-  }),
+  pubsub: new RedisStreamsPubSub({ url: redisUrl, keyPrefix: 'mastra:my-app' }),
+  cache: new RedisServerCache(
+    { client: new Redis(redisUrl) },
+    { keyPrefix: 'mastra:my-app:cache:' },
+  ),
 })
 ```
 
@@ -69,6 +78,8 @@ const pubsub = new RedisStreamsPubSub({
 })
 ```
 
+The client must come from `redis` 6, the version `@mastra/redis-streams` depends on, and can use either protocol version (`RESP: 2` or `RESP: 3`). The pubsub uses the client's options unchanged, including its [command timeout](#command-timeout).
+
 ## Constructor parameters
 
 <PropertiesTable
@@ -97,7 +108,8 @@ const pubsub = new RedisStreamsPubSub({
   {
     name: 'redisOptions',
     type: 'RedisClientOptions',
-    description: 'Options passed to the underlying `redis` client for advanced configuration.',
+    description:
+      'Options passed to the underlying `redis` client for advanced configuration. The client connects with protocol version 3 (RESP3); set `RESP: 2` for a Redis-compatible server or proxy that rejects the `HELLO 3` handshake. See [command timeout](#command-timeout) for `commandOptions.timeout`.',
     isOptional: true,
   },
   {
@@ -111,15 +123,24 @@ const pubsub = new RedisStreamsPubSub({
     name: 'client',
     type: 'RedisClientType | RedisClusterType',
     description:
-      'A pre-configured, unconnected `redis` client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
+      'A pre-configured, unconnected `redis` 6 client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
     isOptional: true,
   },
   {
     name: 'maxStreamLength',
     type: 'number',
-    description: 'Approximate maximum number of entries kept per stream. Set to 0 to disable trimming.',
+    description:
+      "Approximate maximum number of entries kept per stream. Set to 0 to disable trimming. On the topics in `deleteAcknowledgedTopics`, trimming never removes an entry that an existing `group` still holds or hasn't read yet, so those streams can grow past this value. See [acknowledged entries](#acknowledged-entries).",
     isOptional: true,
     defaultValue: '10000',
+  },
+  {
+    name: 'deleteAcknowledgedTopics',
+    type: 'readonly string[]',
+    description:
+      'Topics whose entries are deleted once every consumer group on the stream has acknowledged them. Other topics keep acknowledged entries, up to `maxStreamLength`. Pass `[]` to keep acknowledged entries on every topic. See [acknowledged entries](#acknowledged-entries).',
+    isOptional: true,
+    defaultValue: "['workflows', 'workflows-finish']",
   },
   {
     name: 'streamIdleTtlMs',
@@ -141,7 +162,7 @@ const pubsub = new RedisStreamsPubSub({
     name: 'reclaimIdleMs',
     type: 'number',
     description:
-      'Minimum idle time, in milliseconds, before a pending event is eligible for reclaim. Keep this well above typical processing time to avoid double delivery, and at 30000 or more for evented workflows: a step event reclaimed sooner can be dropped as a duplicate.',
+      "Minimum idle time, in milliseconds, before a pending event is eligible for reclaim. Keep this well above typical processing time to avoid double delivery. The orchestration worker's heartbeat resets an event's idle time every `leaseRenewIntervalMs` (10 seconds by default). Keep `reclaimIdleMs` above that interval, or an evented workflow step that's still running can be delivered again.",
     isOptional: true,
     defaultValue: '60000',
   },
@@ -157,7 +178,7 @@ const pubsub = new RedisStreamsPubSub({
     name: 'inFlightTimeoutMs',
     type: 'number',
     description:
-      'How long a handler may hold an event without acking or nacking before the reclaim loop nacks it on its behalf. The event is republished with an incremented `deliveryAttempt`, so `maxDeliveryAttempts` still applies. Set this to recover hung handlers in single-consumer groups. `0` disables it.',
+      "Deprecated: leave it at `0`. A value above `0` logs a warning when the pubsub is created. How long a handler may hold an event without acking or nacking before the reclaim loop nacks it on its behalf. The event is republished with an incremented `deliveryAttempt`, so `maxDeliveryAttempts` still applies. The nack happens while the handler may still be running, so a slow handler and the event's redelivery run at the same time. Instead, renew long-running handlers with `extend`; reclaim redelivers the events of a consumer that stopped renewing them. The reclaim loop checks the timeout on each pass, and the orchestration worker's heartbeat resets it every `leaseRenewIntervalMs` (10 seconds by default). `0` disables it.",
     isOptional: true,
     defaultValue: '0',
   },
@@ -264,6 +285,30 @@ When `maxmemory` is set and the policy isn't `noeviction`, `RedisStreamsPubSub` 
 redis-server --maxmemory-policy noeviction
 ```
 
+### Command timeout
+
+The pubsub creates its `redis` clients without a command timeout. A command issued while the client reconnects, for example during a Redis restart or failover, waits and runs once the connection is back. Only `publish` gives up, after `publishRetryBudgetMs`. To set a timeout on these clients, pass `commandOptions` in `redisOptions` or `cluster`.
+
+A `client` you pass keeps its own options, and the `redis` default rejects a command that waits more than 5 seconds to be sent (`commandOptions.timeout`). When Redis stays unreachable for longer than that:
+
+- `publish` retries the command for up to `publishRetryBudgetMs`.
+- `subscribe` and the lease methods reject. A durable agent execution that can't renew its lease stops.
+- An acknowledgement is dropped. With a `group` and `reclaimIntervalMs` above `0`, the event is delivered again after `reclaimIdleMs`. Otherwise it isn't delivered again.
+
+Create your client without the timeout to match the clients the pubsub creates:
+
+```typescript
+import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { createClient } from 'redis'
+
+const pubsub = new RedisStreamsPubSub({
+  client: createClient({
+    url: process.env.REDIS_URL,
+    commandOptions: { timeout: undefined },
+  }),
+})
+```
+
 ### Reclaim streams created without a TTL
 
 Streams written while `streamIdleTtlMs` was `0`, including by versions before the 7-day default, have no TTL. They stay in Redis until a new write gives them one. To reclaim them:
@@ -295,23 +340,37 @@ done
 
 The loop only touches streams without a TTL, so it's safe to run more than once. After step 2, a stream that's still in use keeps its data, because every write refreshes the TTL.
 
+## Acknowledged entries
+
+On the topics in `deleteAcknowledgedTopics`, an entry is deleted as soon as it's acknowledged, unless another consumer group hasn't read it yet or still holds it unacknowledged. In that case the entry stays until the last of those groups acknowledges it, or until a subscriber without a `group` unsubscribes and leaves its entries to the groups that remain. The check and the delete run in one Lua script, so they work on Redis 7.0 and later and on Redis Cluster.
+
+The default list holds `workflows` and `workflows-finish`. The evented workflow engine publishes large events to these topics, and each event is read once. Without deletion, a busy deployment keeps up to `maxStreamLength` events it has already handled, which can reach gigabytes.
+
+A deleted entry is gone for every reader. A consumer group created later, or a subscriber that starts from `earliest`, doesn't receive it. All other topics, such as agent run streams, keep acknowledged entries so that late subscribers can replay them. Only add your own topic to the list when nothing needs to replay its handled events.
+
+`maxStreamLength` trims the listed topics too, but never removes an entry that a consumer group passed as `group` still holds or hasn't read yet. A step that runs for a long time under heavy traffic, or a backlog published while every worker is down, stays in the stream until it's handled. Such a stream can grow past `maxStreamLength`, and the pubsub logs a warning with its length at most once a minute per topic. Subscribers without a `group` don't keep entries from being trimmed, because a process that crashes leaves its group behind and nothing would ever read the entries it kept. Other topics trim to `maxStreamLength` regardless of consumer groups.
+
+This protection starts when the first `group` subscribes to the topic. Until a worker has subscribed once, the stream has no such group and trims to `maxStreamLength`, so a backlog published before the first worker ever starts can lose its oldest entries.
+
+A `group` that nothing reads anymore, for example one left by a deployment that used another group name, keeps every later entry on a listed topic. Remove it with `XGROUP DESTROY` when you see the warning and your workers are up.
+
 ## Redelivery and reclaim
 
 When a subscriber calls `nack`, the event is republished with an incremented `deliveryAttempt` and the original is acknowledged. Once an event reaches `maxDeliveryAttempts`, it's dropped instead of redelivered. Separately, each subscription periodically reclaims events that an earlier consumer in the group read but never acknowledged, controlled by `reclaimIntervalMs` and `reclaimIdleMs`.
 
-A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. In a single-consumer group there's no sibling to do that, so set `inFlightTimeoutMs` to have the subscription nack the event itself after that long.
+A subscription never reclaims an event its own handler is still processing, so a slow handler isn't invoked twice for the same event. If a handler hangs, a different consumer in the group reclaims the event once it has been idle for `reclaimIdleMs`. A handler that runs longer than that calls `extend` to keep the event.
+
+Only the consumer that holds an event can acknowledge it. Once another consumer has reclaimed the event, a late `ack` or `nack` from the consumer that lost it does nothing: the event isn't acknowledged, republished, or deleted, and stays with the consumer that holds it. If that consumer stops too, the event is reclaimed again. The check and the acknowledgement run in one Lua script.
 
 ### Evented agent worker takeover
 
-With Postgres or libSQL storage, distributed evented agents publish worker orchestration events through Redis. If a worker exits before acknowledging an event, another worker can reclaim it and finish the run while the original API process stays alive. Configure the API process with `MASTRA_WORKERS=false` and worker processes with `MASTRA_WORKERS=orchestration`. All processes must share the same database, Redis connection settings, and `keyPrefix`. With libSQL, use a libSQL server such as sqld or Turso when processes run on more than one machine. A database file only works when every process runs on the same machine, because the step guards depend on SQLite file locking, which isn't reliable on network filesystems. An in-memory (`:memory:`) database isn't shared between processes.
-
-Keep `reclaimIdleMs` above 30 seconds (the default is 60 seconds). A lower value can reclaim an event while the stopped worker still holds the step, causing the event to be acknowledged without running.
+With Postgres or libSQL storage, distributed evented agents publish worker orchestration events through Redis. If a worker exits before acknowledging an event, another worker can reclaim it and finish the run while the original API process stays alive. Configure the API process with `MASTRA_WORKERS=false` and worker processes with `MASTRA_WORKERS=orchestration`. All processes must share the same database, Redis connection settings, `keyPrefix`, and server cache. With libSQL, use a libSQL server such as sqld or Turso when processes run on more than one machine. A database file only works when every process runs on the same machine, because the step guards depend on SQLite file locking, which isn't reliable on network filesystems. An in-memory (`:memory:`) database isn't shared between processes.
 
 Runs started on older versions can finish after upgrading, but don't have guaranteed crash recovery. An evented workflow run, including a nested workflow run, that was already running with `shouldPersistSnapshot` returning `false` has no stored record, so it fails at its next step after the upgrade. Let those runs finish before upgrading. Saved steps without occurrence identifiers keep their existing unguarded behavior. Other storage adapters keep distributed internal orchestration on the worker process. Worker takeover isn't verified with libSQL embedded replicas (`syncUrl`) shared by several workers.
 
 Worker takeover needs a pubsub that delivers each event to one worker of a consumer group and redelivers the events a stopped worker held, as Redis Streams does. See [evented workflows and agents](/docs/server/pubsub#evented-workflows-and-agents) for the backends and storage adapters that qualify.
 
-An interrupted step can execute again, so make external side effects idempotent. Completed step occurrences are protected against stale redeliveries, and a completed loop iteration reuses its saved result and loop decision. Guarded execution persists the records needed for recovery even when `shouldPersistSnapshot` returns `false`. Resume, time travel, restart races, and individual `foreach` items aren't covered by these occurrence guards. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat) for agent tools.
+An interrupted step can execute again, so make external side effects idempotent. Completed step occurrences are protected against stale redeliveries, and a completed loop iteration reuses its saved result and loop decision. Guarded execution persists the records needed for recovery even when `shouldPersistSnapshot` returns `false`. Restart races, individual `foreach` items, two deliveries of the same resume or time travel event handled at the same moment, and, with `storageVersion: 2`, a late copy of a finished step that arrives under a new event ID aren't covered by these occurrence guards. See [make tools safe to repeat](/docs/harness/durable-agents#make-tools-safe-to-repeat) for agent tools.
 
 ## Distributed leasing
 

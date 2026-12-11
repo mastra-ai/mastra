@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import type { FactoryRuleItemContext, FactoryStageRuleContext } from '@internal/factory-contract';
 
-import type { FactoryRuleItemContext, FactoryStageRuleContext } from '../rules/types.js';
+import { describe, expect, it } from 'vitest';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import { cardRuleFacts } from './card-facts.js';
 import { phaseRunDecision } from './phase-runner.js';
@@ -46,7 +46,6 @@ describe('the Work board seed', () => {
                 {
                   runner: phase.runner,
                   exitTool: phase.exitTool,
-                  tools: phase.tools,
                   autoStart: phase.autoStart,
                   autoStartWhen: phase.autoStartWhen,
                   nextPhases: phase.nextPhases,
@@ -60,8 +59,7 @@ describe('the Work board seed', () => {
     expect(working).toEqual({
       planning: {
         runner: { agentId: 'code-agent', skill: 'factory-plan', context: 'work' },
-        exitTool: { id: 'submit_plan', autoApprove: false },
-        tools: undefined,
+        exitTool: { id: 'submit_plan', autoApprove: false, approved: 'advance' },
         autoStart: undefined,
         autoStartWhen: undefined,
         nextPhases: ['execute', 'intake', 'done', 'canceled'],
@@ -74,7 +72,6 @@ describe('the Work board seed', () => {
           goal: { objective: BUILD_OBJECTIVE, maxRuns: 20 },
         },
         exitTool: undefined,
-        tools: undefined,
         autoStart: undefined,
         autoStartWhen: undefined,
         nextPhases: ['pr-review', 'planning', 'done', 'canceled'],
@@ -82,13 +79,17 @@ describe('the Work board seed', () => {
       'pr-review': {
         runner: { agentId: 'code-agent', skill: 'factory-review', context: 'review' },
         exitTool: undefined,
-        tools: ['factory_record_review_verdict', 'factory_review_source'],
         autoStart: undefined,
         autoStartWhen: undefined,
         nextPhases: ['intake', 'planning', 'execute', 'done', 'canceled'],
       },
     });
     expect(workBoard.tools).toEqual({});
+    // Pull request review ends with an outcome: approval keeps the card, requested changes send it back to Building.
+    expect(workBoard.phases['pr-review']!.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'pr-review' },
+      { key: 'request-changes', label: 'Changes requested', to: 'execute' },
+    ]);
   });
 
   it("states the build goal's done, continue and waiting criteria in the stored objective the judge reads", () => {

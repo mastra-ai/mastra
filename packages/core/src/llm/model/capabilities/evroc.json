@@ -34,10 +34,13 @@
     "zai-org/GLM-5.2"
   ],
   "reasoning": {
-    "openai/gpt-oss-120b": [
+    "zai-org/GLM-5.2": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["high", "max"]
       }
     ],
     "mistralai/Mistral-Medium-3.5-128B": [
@@ -75,13 +78,10 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "zai-org/GLM-5.2": [
-      {
-        "type": "toggle"
-      },
+    "openai/gpt-oss-120b": [
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["low", "medium", "high"]
       }
     ]
   }

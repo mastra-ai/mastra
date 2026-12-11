@@ -4,7 +4,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 
 const STATE_ID = 'factory-environment';
 
-export type EnvironmentRepositorySetupStatus = 'ok' | 'failed' | 'skipped';
+export type EnvironmentRepositorySetupStatus = 'ok' | 'failed' | 'skipped' | 'not built';
 
 /** One repository of the booted environment as the agent is told about it: never a token or a clone URL. */
 export interface SessionEnvironmentRepositoryState {
@@ -14,10 +14,22 @@ export interface SessionEnvironmentRepositoryState {
   /** The branch the checkout ended on after boot; `null` when it stays detached. */
   branch: string | null;
   defaultBranch: string;
-  /** `ok` ran or was already set up, `failed` exited non-zero, `skipped` has no setup command. */
+  /**
+   * `ok` ran or was already set up, `failed` exited non-zero, `skipped` has no
+   * setup command, `not built` is waiting for the next environment build.
+   */
   setupStatus: EnvironmentRepositorySetupStatus;
+  /** Why the environment build couldn't provide this repository; never a credential. */
+  buildError?: string;
   /** The change request this session opened in the repository, once it has. */
   changeRequestUrl?: string;
+  /**
+   * The commit the environment build ran this repository's setup command on,
+   * when the session's sandbox was created from that build.
+   */
+  builtCommit?: string;
+  /** The checkout's commit at boot, kept only when it differs from `builtCommit`. */
+  checkoutCommit?: string;
 }
 
 export interface SessionEnvironmentState {
@@ -41,25 +53,65 @@ export interface SessionEnvironmentTeardown {
   command: string;
 }
 
+// Change request URLs set in this process since the session's current boot
+// began, by repository slug in lower case. A boot builds its state from rows
+// it read earlier, so `recordSessionEnvironment` merges these over it and a
+// change request opened during the boot is not lost. Only the URL is kept:
+// the boot reads the branch from the checkout itself.
+const unrecordedChangeRequests = new Map<string, Map<string, string>>();
+
+/**
+ * Mark the start of a boot, before it reads the stored rows. A URL set before
+ * this point was stored before it was set here, so the boot's read already
+ * has it; keeping it would let it override a newer row stored by another
+ * process. Call it only for the session's current workspace, right before the
+ * read starts.
+ */
+export function beginSessionEnvironmentBoot(sessionId: string): void {
+  unrecordedChangeRequests.delete(sessionId);
+}
+
+/**
+ * Record the state a boot materialized, replacing the previous one. Change
+ * request URLs set in this process since the boot began are merged over it.
+ */
 export function recordSessionEnvironment(
   sessionId: string,
   state: SessionEnvironmentState,
   teardown: SessionEnvironmentTeardown[] = [],
 ): void {
-  environments.set(sessionId, { state, teardown });
+  const urls = unrecordedChangeRequests.get(sessionId);
+  unrecordedChangeRequests.delete(sessionId);
+  // A URL set here wins over the stored row the boot applied: it was set by
+  // this process after the boot read the rows, so it is the newer one.
+  const repositories = urls
+    ? state.repositories.map(repo => {
+        const changeRequestUrl = urls.get(repo.slug.toLowerCase());
+        return changeRequestUrl ? { ...repo, changeRequestUrl } : repo;
+      })
+    : state.repositories;
+  environments.set(sessionId, { state: urls ? { ...state, repositories } : state, teardown });
 }
 
 /**
  * Record what a source-control tool did in one environment repository (the
  * branch it pushed, the change request it opened) so the next signal snapshot
- * tells the agent. A no-op when the session's environment is not recorded in
- * this process or the slug is not part of it.
+ * tells the agent. A change request URL is also kept until the next
+ * `recordSessionEnvironment` or boot start, so a boot in progress does not
+ * replace it with older rows. Otherwise a no-op when the session's
+ * environment is not recorded in this process or the slug is not part of it.
+ * Callers store the row before calling this.
  */
 export function updateSessionEnvironmentRepository(
   sessionId: string,
   slug: string,
   patch: { branch?: string; changeRequestUrl?: string },
 ): void {
+  if (patch.changeRequestUrl !== undefined) {
+    const urls = unrecordedChangeRequests.get(sessionId) ?? new Map<string, string>();
+    urls.set(slug.toLowerCase(), patch.changeRequestUrl);
+    unrecordedChangeRequests.set(sessionId, urls);
+  }
   const entry = environments.get(sessionId);
   if (!entry) return;
   const wanted = slug.toLowerCase();
@@ -82,8 +134,56 @@ export function setSessionEnvironmentNote(sessionId: string, note: string | null
   entry.state = note ? { ...rest, note } : rest;
 }
 
+// What the agent is told about the build its sandbox booted from; kept apart
+// from the state, which every boot records afresh.
+const buildNotes = new Map<string, string>();
+
+/** Set or clear what the agent is told about the environment build its sandbox runs. */
+export function setSessionEnvironmentBuildNote(sessionId: string, note: string | null): void {
+  if (note) buildNotes.set(sessionId, note);
+  else buildNotes.delete(sessionId);
+}
+
+// What the agent is told when its sandbox runs on a different VM from the last start.
+// Kept apart from the state so sessions without an environment get it too,
+// and so an idle unload, which clears the state, keeps a note not yet sent.
+const sandboxNotes = new Map<string, { text: string; replacement: string }>();
+// Sessions whose current note went out in a snapshot at least once.
+const sentSandboxNotes = new Set<string>();
+
+/**
+ * Set or withdraw what the agent is told about its sandbox being replaced. A
+ * session with no recorded environment still gets a snapshot with only this
+ * note. `replacement` names the replacement, for example the new VM id; it
+ * only enters the snapshot's cache key, so two replacements in a row with
+ * the same text are both sent. Withdrawing (`null`) only drops a note the
+ * processor already sent: a start between the replacement and the next
+ * model step must not lose it.
+ */
+export function setSessionSandboxNote(sessionId: string, note: string | null, replacement = ''): void {
+  if (note) {
+    sandboxNotes.set(sessionId, { text: note, replacement });
+    sentSandboxNotes.delete(sessionId);
+  } else if (sentSandboxNotes.has(sessionId)) {
+    clearSessionSandboxNote(sessionId);
+  }
+}
+
+/** Drop the note, sent or not, when the VM is replaced on purpose or the session is retired. */
+export function clearSessionSandboxNote(sessionId: string): void {
+  sandboxNotes.delete(sessionId);
+  sentSandboxNotes.delete(sessionId);
+}
+
+/**
+ * Forget the session's environment state, its teardown commands, its build
+ * note and the change request URLs not yet recorded; the next boot reads
+ * those back from storage.
+ */
 export function clearSessionEnvironment(sessionId: string): void {
   environments.delete(sessionId);
+  buildNotes.delete(sessionId);
+  unrecordedChangeRequests.delete(sessionId);
 }
 
 export function peekSessionEnvironment(sessionId: string): SessionEnvironmentState | undefined {
@@ -97,6 +197,10 @@ export function peekSessionEnvironmentTeardown(sessionId: string): SessionEnviro
 
 export function __clearSessionEnvironmentsForTests(): void {
   environments.clear();
+  buildNotes.clear();
+  unrecordedChangeRequests.clear();
+  sandboxNotes.clear();
+  sentSandboxNotes.clear();
 }
 
 function escapeText(value: string): string {
@@ -121,6 +225,10 @@ function isUntrustedCheckout(requestContext: RequestContext | undefined): boolea
   return controller?.getState?.().untrustedCheckout === true;
 }
 
+// Cache keys of the snapshots a session without an environment gets.
+const SANDBOX_NOTE_KEY_PREFIX = 'sandbox:';
+const NO_SANDBOX_NOTE_KEY = `${SANDBOX_NOTE_KEY_PREFIX}none`;
+
 function environmentCacheKey(state: SessionEnvironmentState): string {
   return `environment:${createHash('sha256').update(JSON.stringify(state)).digest('hex').slice(0, 16)}`;
 }
@@ -130,25 +238,73 @@ function environmentCacheKey(state: SessionEnvironmentState): string {
  * workspace root is the session's working directory and every environment
  * repository is a directory beneath it. Snapshot mode only; a new snapshot
  * is emitted when the booted set changes (a start after an environment edit).
+ * A session without an environment gets a snapshot holding just its sandbox
+ * note while the note is set, and a neutral one that replaces it once the
+ * note clears.
  */
 export class FactoryEnvironmentStateProcessor implements Processor<'factory-environment'> {
   readonly id = STATE_ID;
   readonly stateId = STATE_ID;
 
+  /**
+   * The snapshot for the session's environment and notes; nothing while the
+   * one in the window still matches. Records that the sandbox note was sent.
+   */
   async computeStateSignal(args: ComputeStateSignalArgs): Promise<ComputeStateSignalResult> {
     const sessionId = sessionIdFromContext(args.requestContext);
     if (!sessionId) return;
     const state = environments.get(sessionId)?.state;
-    if (!state) return;
-    const untrusted = isUntrustedCheckout(args.requestContext);
-    const cacheKey = environmentCacheKey(state) + (untrusted ? ':untrusted' : '');
+    const noteEntry = sandboxNotes.get(sessionId);
+    const sandboxNote = noteEntry?.text;
+    // The replacement goes into the key, never into the contents.
+    const noteKey = noteEntry
+      ? createHash('sha256')
+          .update(JSON.stringify([noteEntry.replacement, noteEntry.text]))
+          .digest('hex')
+          .slice(0, 16)
+      : undefined;
+    // Every path below either sends a snapshot holding the note or finds one
+    // in the window, so from here on the model has it.
+    if (sandboxNote) sentSandboxNotes.add(sessionId);
     const hasBase = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
-    if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
-      return;
+    const windowKey = hasBase
+      ? (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey)
+      : undefined;
+    const inWindow = (cacheKey: string) => windowKey === cacheKey;
+    if (!state) {
+      // A note-only snapshot stays in the window after its note clears, and
+      // a later note with the same text would match it and never be sent. A
+      // neutral snapshot with its own key replaces it. A session that never
+      // had a note has no such snapshot and gets nothing.
+      const noteOnlyInWindow = windowKey?.startsWith(SANDBOX_NOTE_KEY_PREFIX) && windowKey !== NO_SANDBOX_NOTE_KEY;
+      if (!sandboxNote && !noteOnlyInWindow) return;
+      const cacheKey = noteKey ? `${SANDBOX_NOTE_KEY_PREFIX}${noteKey}` : NO_SANDBOX_NOTE_KEY;
+      if (inWindow(cacheKey)) return;
+      return {
+        id: STATE_ID,
+        cacheKey,
+        mode: 'snapshot',
+        tagName: 'factory-environment',
+        contents: sandboxNote ? escapeText(sandboxNote) : 'No sandbox replacement to report.',
+      };
+    }
+    const untrusted = isUntrustedCheckout(args.requestContext);
+    const buildNote = buildNotes.get(sessionId);
+    const cacheKey =
+      environmentCacheKey(state) +
+      (buildNote ? `:${environmentCacheKey({ ...state, note: buildNote })}` : '') +
+      (noteKey ? `:sandbox-${noteKey}` : '') +
+      (untrusted ? ':untrusted' : '');
+    if (inWindow(cacheKey)) return;
     const lines = state.repositories.map(
       (repo, index) =>
         `${index + 1}. ${escapeText(repo.slug)} at ${escapeText(repo.dir)} on ${escapeText(repo.branch ?? '(detached)')} (default ${escapeText(repo.defaultBranch)}, setup ${repo.setupStatus})` +
-        (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : ''),
+        (repo.builtCommit ? `, setup ran at ${escapeText(repo.builtCommit.slice(0, 12))}` : '') +
+        (repo.builtCommit && repo.checkoutCommit
+          ? `; the checkout is at ${escapeText(repo.checkoutCommit.slice(0, 12))}, so build output and installed dependencies may be out of date`
+          : '') +
+        (repo.changeRequestUrl ? `, change request ${escapeText(repo.changeRequestUrl)}` : '') +
+        (repo.buildError ? `\n   ${escapeText(repo.buildError)}` : ''),
     );
     const only = state.repositories.length === 1 ? state.repositories[0] : undefined;
     const contents =
@@ -160,6 +316,8 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
       (untrusted
         ? ''
         : "\nA directory's AGENTS.md loads after you open a file there with view or an edit tool, not through execute_command. Before your first change in a directory, read any AGENTS.md in it or its parent directories you have not seen yet.") +
+      (buildNote ? `\n${escapeText(buildNote)}` : '') +
+      (sandboxNote ? `\n${escapeText(sandboxNote)}` : '') +
       (state.note ? `\n${escapeText(state.note)}` : '');
     return {
       id: STATE_ID,

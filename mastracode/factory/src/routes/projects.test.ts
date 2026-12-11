@@ -1180,7 +1180,7 @@ describe('ProjectRoutes', () => {
       }
     }
 
-    async function seedEnvironment() {
+    async function seedEnvironment(sandbox: FactorySandbox = new StubFactorySandbox()) {
       const seed = await createFactoryStorageForTests();
       const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Env' } });
       const github = seed.sourceControl.forIntegration('github');
@@ -1217,10 +1217,7 @@ describe('ProjectRoutes', () => {
         context.set('factoryAuthUser' as never, { workosId: 'user-1', organizationId: 'org-1' } as never);
         await next();
       });
-      mountApiRoutes(
-        app as never,
-        projectRoutes(seed, ['github'], undefined, undefined, { sandbox: new StubFactorySandbox() }),
-      );
+      mountApiRoutes(app as never, projectRoutes(seed, ['github'], undefined, undefined, { sandbox }));
       return { seed, project, github, links, app };
     }
 
@@ -1452,6 +1449,64 @@ describe('ProjectRoutes', () => {
       expect(refused.status).toBe(400);
     });
 
+    describe('a setting whose schema became a list of choices', () => {
+      /** Offers CPU as a list, the way a provider does once a free range turns out to be wrong. */
+      class ChoiceFactorySandbox extends FactorySandbox<{ cpuCount?: number; label?: string }> {
+        readonly provider = 'stub';
+        readonly settings = {
+          type: 'object',
+          properties: {
+            cpuCount: { type: 'integer', default: 2, oneOf: [{ const: 1 }, { const: 2 }, { const: 4 }, { const: 8 }] },
+            label: { type: 'string' },
+          },
+          additionalProperties: false,
+        } as const;
+        create(_ctx: FactorySandboxContext) {
+          throw new Error('not constructed in route tests');
+        }
+      }
+      const read = async (app: Hono, projectId: string) =>
+        (await (await app.request(`/web/factory/projects/${projectId}/environment`)).json()).environment.settings;
+
+      it.each([3, 64, 0])(
+        'drops a stored %i that is not a choice when the environment is read, so the default applies, and saves that',
+        async stored => {
+          const { seed, project, app } = await seedEnvironment(new ChoiceFactorySandbox());
+          await seed.projects.update({
+            orgId: 'org-1',
+            id: project.id,
+            input: { sandboxSettings: { cpuCount: stored, label: 'kept' } },
+          });
+
+          expect(await read(app, project.id)).toEqual({ label: 'kept' });
+          expect((await seed.projects.getById({ id: project.id }))?.sandboxSettings).toEqual({ label: 'kept' });
+        },
+      );
+
+      it('clears the stored settings when the only stored value is not a choice', async () => {
+        const { seed, project, app } = await seedEnvironment(new ChoiceFactorySandbox());
+        await seed.projects.update({ orgId: 'org-1', id: project.id, input: { sandboxSettings: { cpuCount: 3 } } });
+
+        expect(await read(app, project.id)).toEqual({});
+        expect((await seed.projects.getById({ id: project.id }))?.sandboxSettings).toBeNull();
+      });
+
+      it('leaves an offered value alone', async () => {
+        const { seed, project, app } = await seedEnvironment(new ChoiceFactorySandbox());
+        await seed.projects.update({ orgId: 'org-1', id: project.id, input: { sandboxSettings: { cpuCount: 4 } } });
+        const before = (await seed.projects.getById({ id: project.id }))?.updatedAt;
+
+        expect(await read(app, project.id)).toEqual({ cpuCount: 4 });
+        expect((await seed.projects.getById({ id: project.id }))?.updatedAt).toEqual(before);
+      });
+
+      it('still refuses a save that sets a value that is not a choice', async () => {
+        const { project, app } = await seedEnvironment(new ChoiceFactorySandbox());
+
+        expect((await patch(app, project.id, { settings: { cpuCount: 3 } })).status).toBe(400);
+      });
+    });
+
     it('reports no sandbox and refuses settings when the factory has none configured', async () => {
       const seed = await createFactoryStorageForTests();
       const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Env' } });
@@ -1542,18 +1597,31 @@ describe('ProjectRoutes', () => {
         withHistory = false;
         /** Extra provider output, as a user's setup command might print it. */
         printed = '';
+        /** Log pages the fake serves, one per read, from offset 0. */
+        logPages: string[][] = [];
         readonly builds: FactorySandboxBuilds<Settings> = {
           start: async (ctx, settings) => {
             this.starts.push({ sessionId: ctx.sessionId, settings });
             return { buildId: 'tpl-1:build-1', status: 'building', templateId: 'tpl-1' };
           },
-          get: async (ctx, _settings, buildId) => {
+          get: async (ctx, _settings, buildId, options) => {
             this.reads.push({
               buildId,
               heads: { api: await ctx.resolveHead!('https://github.com/acme/api.git') },
             });
+            if (this.logPages.length && options?.logsOffset !== undefined) {
+              let start = 0;
+              const page = this.logPages.find(lines => (start += lines.length) > options.logsOffset!) ?? [];
+              return { buildId, status: 'failed', error: 'setup failed', ...(page.length ? { logs: page } : {}) };
+            }
             return this.printed
-              ? { buildId, status: 'failed', error: `setup failed: ${this.printed}`, logs: [this.printed] }
+              ? {
+                  buildId,
+                  status: 'failed',
+                  error: `setup failed: ${this.printed}`,
+                  // Like real providers, the log only comes back when asked for.
+                  ...(options?.logsOffset === 0 ? { logs: [this.printed] } : {}),
+                }
               : { buildId, status: 'ready', templateId: 'tpl-1' };
           },
           list: async () =>
@@ -1678,12 +1746,15 @@ describe('ProjectRoutes', () => {
         });
 
         const detail = await app.request(
-          `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-2')}`,
+          `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-2')}?logsOffset=0`,
         );
         expect(detail.status).toBe(200);
         const detailText = await detail.text();
         expect(detailText).not.toContain('npm-sentinel-77');
-        expect(JSON.parse(detailText).build).toMatchObject({ error: 'setup failed: auth failed for ***' });
+        expect(JSON.parse(detailText).build).toMatchObject({
+          error: 'setup failed: auth failed for ***',
+          logs: ['auth failed for ***'],
+        });
       });
 
       it('reports triggers and the last build on GET without calling the provider', async () => {
@@ -1692,7 +1763,7 @@ describe('ProjectRoutes', () => {
         expect(environment.sandbox.capabilities.builds).toEqual({ available: true, history: true });
         expect(environment.buildTriggers).toEqual({
           schedule: { enabled: false, cron: null, timezone: null, scheduleAvailable: true },
-          push: { enabled: false, debounceMinutes: 10 },
+          push: { enabled: false, debounceMinutes: 30 },
         });
         expect(environment.build).toBeNull();
         expect(environment.buildRequested).toBeUndefined();
@@ -1726,6 +1797,23 @@ describe('ProjectRoutes', () => {
         });
         // The route decoded the composite id and resolved heads from the pinned template, not GitHub.
         expect(sandbox.reads.at(-1)).toEqual({ buildId: 'tpl-1:build-1', heads: { api: SHA } });
+
+        // The route passes `logsOffset` through and returns that one page; the caller pages on.
+        sandbox.logPages = [['line 1', 'line 2'], ['line 3']];
+        const page = async (query: string) => {
+          const res = await app.request(
+            `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-1')}${query}`,
+          );
+          return { status: res.status, build: ((await res.json()) as { build?: { logs?: string[] } }).build };
+        };
+        expect((await page('?logsOffset=0')).build?.logs).toEqual(['line 1', 'line 2']);
+        expect((await page('?logsOffset=2')).build?.logs).toEqual(['line 3']);
+        expect((await page('?logsOffset=3')).build?.logs).toBeUndefined();
+        // A status poll reads no log at all.
+        expect((await page('')).build?.logs).toBeUndefined();
+        expect((await page('?logsOffset=-1')).status).toBe(400);
+        expect((await page('?logsOffset=abc')).status).toBe(400);
+        sandbox.logPages = [];
 
         sandbox.withHistory = true;
         const history = await app.request(`/web/factory/projects/${project.id}/environment/builds`);

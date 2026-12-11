@@ -211,8 +211,8 @@ describeParity('tool choice', target => {
   mid-stream `error` parts and aborts that an HTTP fixture cannot express.
 - Multi-turn runs, `generate()` turns and suspend/approve/decline continuations go through the `run`
   handle; see the header of `parity.ts`.
-- Known engine differences are declared with a ticket (`KNOWN_CHUNK_DIFFERENCES`, per-scenario
-  `differences`) and fail the suite once they stop reproducing.
+- Declare known engine differences with a `reason` in `KNOWN_CHUNK_DIFFERENCES` or in per-scenario
+  `differences`. The suite fails when a declared difference stops reproducing.
 - Parity scenario files are named `parity-<topic>.scenario.test.ts`.
 
 ### Error-state scenarios
@@ -283,6 +283,7 @@ Tools support lifecycle hooks and streaming output:
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `signal-send-message.scenario.test.ts`                  | `subscribeToThread()` + `sendMessage()` flow: signal accepted with `action: 'wake'`, subscription receives the agent's response text; `sendStateSignal()` with `ifIdle: { behavior: 'persist' }` persists state without waking the agent; signal metadata includes correct `type`, `tagName`, `contents`, and `state` fields |
 | `signal-edge-cases.scenario.test.ts`                    | multiple subscribers on one thread both receive the same run; unsubscribed subscriber stops receiving messages; `sendStateSignal()` with unchanged `cacheKey` + `contents` is skipped (cache dedup)                                                                                                                          |
+| `state-signal-batching.scenario.test.ts`                | from four state processors on, a step reads the thread once and writes the changed tracking once, merged into the latest metadata; tracking survives a tripwire or a throw in a later processor; fallback `saveThread` for threads outside the memory's storage or deleted mid-step; fewer processors keep a save per signal |
 | `signal-no-subscriber.scenario.test.ts`                 | `sendMessage()` to an idle, non-subscribed thread still wakes and completes a run (`action: 'wake'`, no subscriber required); `sendStateSignal()` with `ifIdle: { behavior: 'persist' }` persists (`action: 'persist'`, no `runId`) without waking a run                                                                     |
 | `agents-as-tools.scenario.test.ts`                      | supervisor delegates to a subagent (`agent-<key>`); result plumbed back                                                                                                                                                                                                                                                      |
 | `dynamic-instructions.scenario.test.ts`                 | instructions resolved from request context land in the system prompt                                                                                                                                                                                                                                                         |

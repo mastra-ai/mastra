@@ -25,15 +25,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "glm-5.2": [
+    "glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "high", "max"]
-      }
-    ],
-    "gemma-4-31b-it": [
-      {
-        "type": "toggle"
+        "values": ["low", "high", "max"]
       }
     ],
     "qwen3.8-27b": [
@@ -42,15 +37,20 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
+    "gemma-4-31b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
     "qwen3.5-397b": [
       {
         "type": "toggle"
       }
     ],
-    "glm-5.3-flash": [
+    "glm-5.2": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "high", "max"]
       }
     ],
     "gemma-4-26b-a4b-it": [

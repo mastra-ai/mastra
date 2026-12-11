@@ -1,5 +1,113 @@
 # create-mastra
 
+## 1.43.1-alpha.3
+
+## 1.43.1-alpha.2
+
+## 1.43.1-alpha.1
+
+## 1.43.1-alpha.0
+
+## 1.43.0
+
+## 1.43.0-alpha.0
+
+## 1.42.0
+
+### Patch Changes
+
+- Fixed preview registry detection, dist-tag lookup, and package version resolution when running under pnpm 11+ with `pnpm_config_registry`. ([#32719](https://github.com/mastra-ai/mastra/pull/32719))
+
+## 1.42.0-alpha.10
+
+## 1.42.0-alpha.9
+
+### Patch Changes
+
+- Fixed preview registry detection, dist-tag lookup, and package version resolution when running under pnpm 11+ with `pnpm_config_registry`. ([#32719](https://github.com/mastra-ai/mastra/pull/32719))
+
+## 1.42.0-alpha.8
+
+## 1.42.0-alpha.7
+
+## 1.42.0-alpha.6
+
+## 1.42.0-alpha.5
+
+## 1.42.0-alpha.4
+
+## 1.42.0-alpha.3
+
+## 1.42.0-alpha.2
+
+## 1.42.0-alpha.1
+
+## 1.41.1-alpha.0
+
+## 1.41.0
+
+### Minor Changes
+
+- Added support for templates in a folder of a GitHub repository. Pass the folder to `--template` in degit format, `<owner>/<repository>[/<path>][#<ref>]`. Only that folder is installed, so it must be a standalone Mastra project. ([#32106](https://github.com/mastra-ai/mastra/pull/32106))
+
+  ```bash
+  npx create-mastra@latest my-app --template mastra-ai/mastra/templates/template-agent-harness#main
+  ```
+
+## 1.41.0-alpha.22
+
+## 1.41.0-alpha.21
+
+## 1.41.0-alpha.20
+
+## 1.41.0-alpha.19
+
+### Minor Changes
+
+- Added support for templates in a folder of a GitHub repository. Pass the folder to `--template` in degit format, `<owner>/<repository>[/<path>][#<ref>]`. Only that folder is installed, so it must be a standalone Mastra project. ([#32106](https://github.com/mastra-ai/mastra/pull/32106))
+
+  ```bash
+  npx create-mastra@latest my-app --template mastra-ai/mastra/templates/template-agent-harness#main
+  ```
+
+## 1.41.0-alpha.18
+
+## 1.41.0-alpha.17
+
+## 1.41.0-alpha.16
+
+## 1.41.0-alpha.15
+
+## 1.41.0-alpha.14
+
+## 1.41.0-alpha.13
+
+## 1.40.3-alpha.12
+
+## 1.40.3-alpha.11
+
+## 1.40.3-alpha.10
+
+## 1.40.3-alpha.9
+
+## 1.40.3-alpha.8
+
+## 1.40.3-alpha.7
+
+## 1.40.3-alpha.6
+
+## 1.40.3-alpha.5
+
+## 1.40.3-alpha.4
+
+## 1.40.3-alpha.3
+
+## 1.40.3-alpha.2
+
+## 1.40.3-alpha.1
+
+## 1.40.3-alpha.0
+
 ## 1.40.2
 
 ### Patch Changes

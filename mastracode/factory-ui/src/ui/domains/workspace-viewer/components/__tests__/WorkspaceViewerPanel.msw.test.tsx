@@ -4,13 +4,14 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import type { WorkspaceChangePatches, WorkspaceChangesScope } from '../../../../../api/types';
+import type { WorkspaceChangePatches, WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-contract';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { openPropertiesMenu, openPropertySubmenu } from '../../../../../../e2e/ui/properties-menu';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { WorkspaceViewerPanel } from '../WorkspaceViewerPanel';
 import {
   htmlFile,
+  largeTypescriptFile,
   markdownFile,
   typescriptFile,
   unknownLanguageFile,
@@ -158,7 +159,7 @@ describe('WorkspaceViewerPanel', () => {
       const user = userEvent.setup();
       renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
       await openFiles(user);
-      if (file.path.startsWith('src/')) await user.click(await screen.findByRole('button', { name: 'src' }));
+      if (file.path.startsWith('src/')) await user.click(await screen.findByRole('treeitem', { name: /^src/ }));
       await user.click(await screen.findByText(file.name));
 
       const viewer = await screen.findByLabelText('Workspace file viewer');
@@ -169,6 +170,25 @@ describe('WorkspaceViewerPanel', () => {
       expect(viewer.querySelector('pre span[style]')).toBeNull();
       expect(viewer.querySelector('pre')?.textContent).toBe(file.content);
       expect(viewer.querySelector('script')).toBeNull();
+    });
+
+    it('opens a file too large to color in a read-only editor that draws only part of it', async () => {
+      installHandlers();
+      server.use(
+        treeHolding(largeTypescriptFile.path),
+        http.get(FILE_URL, () => HttpResponse.json(largeTypescriptFile)),
+      );
+      const user = userEvent.setup();
+      renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+      await openFiles(user);
+      await user.click(await screen.findByRole('button', { name: 'src' }));
+      await user.click(await screen.findByText(largeTypescriptFile.name));
+
+      const editor = await screen.findByRole('textbox', { name: largeTypescriptFile.path });
+      expect(editor).toHaveAttribute('contenteditable', 'false');
+      expect(editor.textContent).toContain('export const value0 = compute(0, "row 0");');
+      expect(editor.textContent).not.toContain('value1999');
+      expect(screen.getByLabelText('Workspace file viewer').querySelector('pre')).toBeNull();
     });
 
     it('shows unknown languages as literal plain text', async () => {
@@ -285,7 +305,7 @@ describe('WorkspaceViewerPanel', () => {
       expect(screen.queryByText('agent.ts')).not.toBeInTheDocument();
       expect(treeRequests).toEqual(['']);
 
-      await user.click(screen.getByRole('button', { name: 'src' }));
+      await user.click(screen.getByRole('treeitem', { name: /^src/ }));
       expect(await screen.findByText('agent.ts')).toBeInTheDocument();
       expect(treeRequests).toEqual(['', 'src']);
     });
@@ -377,7 +397,7 @@ describe('WorkspaceViewerPanel', () => {
       const user = userEvent.setup();
       const { client } = renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
       await openFiles(user);
-      await user.click(await screen.findByRole('button', { name: 'src' }));
+      await user.click(await screen.findByRole('treeitem', { name: /^src/ }));
       await screen.findByText('agent.ts');
 
       await user.click(screen.getByRole('button', { name: 'Refresh workspace files' }));
@@ -392,7 +412,7 @@ describe('WorkspaceViewerPanel', () => {
       const { client } = renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
       await openFiles(user);
 
-      await user.click(await screen.findByRole('button', { name: 'src' }));
+      await user.click(await screen.findByRole('treeitem', { name: /^src/ }));
       await user.click(await screen.findByText('agent.ts'));
 
       const viewer = await screen.findByLabelText('Workspace file viewer');
@@ -404,7 +424,7 @@ describe('WorkspaceViewerPanel', () => {
       await waitForMutationsIdle(client);
       await user.click(screen.getByRole('button', { name: 'Back to files' }));
 
-      expect(screen.getByRole('button', { name: 'src' })).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByRole('treeitem', { name: /^src/ })).toHaveAttribute('aria-expanded', 'true');
       expect(screen.getByText('agent.ts')).toBeInTheDocument();
     });
 
@@ -422,7 +442,7 @@ describe('WorkspaceViewerPanel', () => {
                   available: true,
                   entries: [{ name: 'README.md', path: 'README.md', type: 'file' }],
                 }
-              : { workspacePath: WORKSPACE, path: '', available: false, entries: [] },
+              : { workspacePath: WORKSPACE, path: '', available: false, reason: 'unsupported', entries: [] },
           ),
         ),
         http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/sandbox/start`, ({ params }) => {
@@ -436,13 +456,48 @@ describe('WorkspaceViewerPanel', () => {
       renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
       await openFiles(user);
 
-      expect(await screen.findByText(/The sandbox isn.t running/)).toBeInTheDocument();
+      expect(await screen.findByText('Wake the sandbox to read its files.')).toBeInTheDocument();
       expect(starts).toEqual([]);
 
       await user.click(screen.getByRole('button', { name: 'Wake sandbox' }));
 
       expect(await screen.findByText('README.md')).toBeInTheDocument();
       expect(starts).toEqual([WORKSPACE]);
+    });
+
+    it('reads the files again without starting the sandbox when it could not be reached', async () => {
+      installHandlers();
+      let reachable = false;
+      const starts: string[] = [];
+      server.use(
+        http.get(TREE_URL, () =>
+          HttpResponse.json(
+            reachable
+              ? {
+                  workspacePath: WORKSPACE,
+                  path: '',
+                  available: true,
+                  entries: [{ name: 'README.md', path: 'README.md', type: 'file' }],
+                }
+              : { workspacePath: WORKSPACE, path: '', available: false, reason: 'attach-failed', entries: [] },
+          ),
+        ),
+        http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/sandbox/start`, ({ params }) => {
+          starts.push(String(params.sessionId));
+          return HttpResponse.json({ started: true });
+        }),
+      );
+      const user = userEvent.setup();
+
+      renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
+      await openFiles(user);
+      expect(await screen.findByText("Couldn't reach the sandbox.")).toBeInTheDocument();
+
+      reachable = true;
+      await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+      expect(await screen.findByText('README.md')).toBeInTheDocument();
+      expect(starts).toEqual([]);
     });
 
     it('shows why the sandbox could not start', async () => {
@@ -478,7 +533,7 @@ describe('WorkspaceViewerPanel', () => {
 
       renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
       await openFiles(user);
-      await user.click(await screen.findByRole('button', { name: 'src' }));
+      await user.click(await screen.findByRole('treeitem', { name: /^src/ }));
 
       expect(await screen.findByText(/not available in this session/)).toBeInTheDocument();
       expect(screen.getByText('README.md')).toBeInTheDocument();
@@ -727,23 +782,33 @@ describe('WorkspaceViewerPanel', () => {
     });
   });
 
-  describe('when the session sandbox is not running', () => {
-    it('offers to wake the sandbox instead of pretending changes are pending', async () => {
+  describe('when the session workspace cannot be read', () => {
+    it.each([
+      // A server that predates `reason` meant the sandbox wasn't running.
+      [undefined, "The sandbox isn't running.", 'Wake sandbox'],
+      ['not-started', "The sandbox isn't running.", 'Wake sandbox'],
+      ['unsupported', 'Wake the sandbox to read its files.', 'Wake sandbox'],
+      // The read failed on a sandbox that may be up, so reading again comes before starting it.
+      ['attach-failed', "Couldn't reach the sandbox.", 'Try again'],
+      // Starting a session whose VM is gone provisions a new one.
+      ['gone', 'The sandbox no longer exists.', 'Start a new sandbox'],
+      // The sandbox is up and git failed, so no action can help.
+      ['unreadable', "Git couldn't read this workspace.", undefined],
+    ] as const)('says why changes are unavailable and what to do (%s)', async (reason, message, action) => {
       installHandlers();
       // Changes are the live-VM-backed surface: the server reports
-      // `available: false` when no session sandbox is running (nothing is
-      // ever provisioned by browsing).
+      // `available: false` when it can't read the session's checkout without
+      // starting its sandbox (nothing is ever provisioned by browsing).
+      const unavailable = { workspacePath: WORKSPACE, available: false, ...(reason ? { reason } : {}), changes: [] };
       server.use(
-        http.get(CHANGES_URL, () => HttpResponse.json({ workspacePath: WORKSPACE, available: false, changes: [] })),
+        http.get(CHANGES_URL, () => HttpResponse.json(unavailable satisfies WorkspaceChanges)),
         http.get(PATCHES_URL, () =>
           HttpResponse.json({
-            workspacePath: WORKSPACE,
-            available: false,
-            changes: [],
+            ...unavailable,
             scope: 'branch',
             patches: {},
             omittedPatches: {},
-          }),
+          } satisfies WorkspaceChangePatches),
         ),
       );
       const user = userEvent.setup();
@@ -752,8 +817,9 @@ describe('WorkspaceViewerPanel', () => {
 
       await user.click(await screen.findByRole('button', { name: 'Changes, unavailable' }));
 
-      expect(await screen.findByText(/The sandbox isn.t running/)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Wake sandbox' })).toBeInTheDocument();
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      const actions = screen.queryAllByRole('button', { name: /Wake sandbox|Try again|Start a new sandbox/ });
+      expect(actions.map(button => button.textContent)).toEqual(action ? [action] : []);
     });
   });
 });

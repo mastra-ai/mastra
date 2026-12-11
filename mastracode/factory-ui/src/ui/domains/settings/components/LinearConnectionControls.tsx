@@ -1,7 +1,6 @@
 import { Button } from '@mastra/playground-ui/components/Button';
 
-import { useApiConfig } from '../../../../api/config';
-import { connectLinear } from '../../factory/services/linear';
+import { useLinearConnect } from '../../../../hooks/useLinearConnect';
 import { IconChainLink3 } from '@mastra/playground-ui/icons/central/IconChainLink3';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 
@@ -12,23 +11,30 @@ export function LinearConnectButton({
   action?: 'Connect' | 'Reconnect';
   label?: string;
 }) {
-  const { baseUrl } = useApiConfig();
+  const linear = useLinearConnect();
   return (
-    <Button size="sm" icon={<IconChainLink3 />} aria-label={label} onClick={() => connectLinear(baseUrl)}>
+    <Button
+      size="sm"
+      icon={<IconChainLink3 />}
+      aria-label={label}
+      loading={linear.pending}
+      onClick={() => void linear.connect()}
+    >
       {action}
     </Button>
   );
 }
 
 export function AddLinearWorkspaceButton() {
-  const { baseUrl } = useApiConfig();
+  const linear = useLinearConnect();
   return (
     <Button
       size="sm"
       variant="ghost"
       icon={<IconPlusMedium />}
       aria-label="Add workspace to Linear"
-      onClick={() => connectLinear(baseUrl)}
+      loading={linear.pending}
+      onClick={() => void linear.connect()}
     >
       Add workspace
     </Button>

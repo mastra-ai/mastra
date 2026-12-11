@@ -28,9 +28,11 @@ npm install @mastra/cloudflare-d1@latest
 
 ## Usage
 
+The recommended route for serving Mastra from a Worker is the [Deploy to Cloudflare](/integrations/deploy/cloudflare) guide. It sets up `D1Store` in a Worker entry you write yourself.
+
 ### Using with Mastra CloudflareDeployer
 
-The standard way to use D1Store with Mastra on Cloudflare is with `CloudflareDeployer`. Import `env` from `cloudflare:workers` and initialize `D1Store` inline inside `new Mastra({...})`.
+If you use `CloudflareDeployer` instead, import `env` from `cloudflare:workers` and initialize `D1Store` inline inside `new Mastra({...})`.
 
 ```typescript title="src/mastra/index.ts"
 import { env } from 'cloudflare:workers'
@@ -39,7 +41,7 @@ import { Mastra } from '@mastra/core'
 import { CloudflareDeployer } from '@mastra/deployer-cloudflare'
 
 export const mastra = new Mastra({
-  storage: new D1Store({ binding: env.DB }),
+  storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
   deployer: new CloudflareDeployer({
     name: 'my-worker',
     d1_databases: [
@@ -72,7 +74,7 @@ type Env = {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const mastra = new Mastra({
-      storage: new D1Store({ binding: env.DB }),
+      storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
     })
 
     const agent = mastra.getAgent('my-agent')
@@ -85,12 +87,21 @@ export default {
 
 ### Using with REST API
 
-For non-Workers environments (Node.js, serverless functions, etc.), use the REST API approach:
+For non-Workers environments (Node.js, serverless functions, etc.), use the REST API approach. Create an API token with D1 edit permission and add it to `.env` with your account and database IDs:
+
+```bash title=".env"
+CLOUDFLARE_ACCOUNT_ID=your-account-id
+CLOUDFLARE_D1_DATABASE_ID=your-database-id
+CLOUDFLARE_API_TOKEN=your-api-token
+```
+
+`D1Store` reads only the options you pass, so read the variables in the constructor:
 
 ```typescript
 import { D1Store } from '@mastra/cloudflare-d1'
 
 const storage = new D1Store({
+  id: 'd1-storage',
   accountId: process.env.CLOUDFLARE_ACCOUNT_ID!, // Cloudflare Account ID
   databaseId: process.env.CLOUDFLARE_D1_DATABASE_ID!, // D1 Database ID
   apiToken: process.env.CLOUDFLARE_API_TOKEN!, // Cloudflare API Token
@@ -123,7 +134,46 @@ Or in `wrangler.jsonc`:
 }
 ```
 
-## Parameters
+## Verify the setup
+
+Workers bindings exist only inside the Worker runtime, so verify the database from Node.js through the REST API. Use the `.env` values from [Using with REST API](#using-with-rest-api) and run a short script that saves a thread, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { D1Store } from '@mastra/cloudflare-d1'
+
+const storage = new D1Store({
+  id: 'd1-storage',
+  accountId: process.env.CLOUDFLARE_ACCOUNT_ID!,
+  databaseId: process.env.CLOUDFLARE_D1_DATABASE_ID!,
+  apiToken: process.env.CLOUDFLARE_API_TOKEN!,
+})
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`, and the database now has Mastra's tables. In the Workers runtime, `D1Store` uses the same tables through the binding when both use the same `tablePrefix`. If the script throws, check the three IDs and that the token can edit D1.
+
+## Constructor parameters
 
 <PropertiesTable
   content={[
@@ -168,6 +218,7 @@ The storage implementation handles schema creation and updates automatically. It
 
 - `threads`: Stores conversation threads
 - `messages`: Stores individual messages
+- `resources`: Stores resource-scoped working memory
 - `metadata`: Stores additional metadata for threads and messages
 
 ### Initialization
@@ -186,6 +237,7 @@ type Env = {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const storage = new D1Store({
+      id: 'd1-storage',
       binding: env.DB,
     })
 

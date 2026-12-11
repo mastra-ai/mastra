@@ -2,7 +2,7 @@
  * Reports from sessions doing the work back to whoever follows it: a side
  * session's origin, or every subscriber of a work item. The agent reports with
  * `factory_message_origin`; when a run ends without one, the run-end backstop
- * sends it, so each run produces exactly one final report per recipient.
+ * sends it.
  */
 
 import type {
@@ -149,6 +149,8 @@ export async function repeatsLastFailure(
  * already says it is done. A session woken again after it finished (a PR it
  * subscribed to gets comments, reviews and CI results) ends each of those runs
  * with nothing new to say, so the follower hears "finished" once, not per wake.
+ * Skipped for a run that took a kickoff: a card runs all its stages in one
+ * session, so that `done` belongs to an earlier stage.
  */
 async function alreadyReportedDone(
   notifications: FactoryReporting['notifications'],
@@ -227,7 +229,11 @@ export async function workItemReportAttributes(
 }
 
 export type FactoryRunOutcome =
-  | { status: 'done' }
+  | {
+      status: 'done';
+      /** The run took a board kickoff, so its end is a stage's end and not a wake's. */
+      boardStarted?: boolean;
+    }
   | { status: 'failed'; reason: string; failureCode?: string }
   | {
       status: 'blocked';
@@ -319,6 +325,7 @@ export async function sendRunEndReport(
     }
     if (
       outcome.status === 'done' &&
+      !outcome.boardStarted &&
       (await alreadyReportedDone(reporting.notifications, {
         senderSessionId: sender.sessionId,
         recipientThreadId: recipient.threadId,
@@ -357,12 +364,16 @@ export type FactoryRunEndReporter = (input: FactoryRunEndInput) => Promise<Facto
 export function createWorkItemRunEndReporter({
   workItems,
   reporting,
+  onRunEnd,
 }: {
   workItems: Pick<WorkItemsStorage, 'listWorkItemSubscribers' | 'getForProject'>;
   /** Resolved per report: the controller exists only once the mount is up. */
   reporting: () => Promise<FactoryReporting | null>;
+  /** Told of every run end first, e.g. integrations' `afterWorkItemRun`; must not throw. */
+  onRunEnd?: (input: FactoryRunEndInput) => Promise<void>;
 }): FactoryRunEndReporter {
   return async input => {
+    await onRunEnd?.(input);
     try {
       const resolved = await reporting();
       if (!resolved) return { waiting: false };
@@ -457,6 +468,50 @@ export function createStageChangeNotifier({
   };
 }
 
+/**
+ * Tells a session whose command was refused for an environment build how the
+ * build ended, on the thread the session is on when the build ends. A session
+ * that isn't live isn't told; its next command gets the build's answer anyway.
+ */
+export function createEnvironmentBuildNotifier({
+  reporting,
+  currentThreadId,
+  logger = console,
+}: {
+  reporting: () => Promise<FactoryReporting | null>;
+  currentThreadId: (sessionId: string) => Promise<string | undefined>;
+  logger?: Pick<Console, 'info'>;
+}): (waiter: { sessionId: string }, message: string) => Promise<void> {
+  return async (waiter, message) => {
+    const resolved = await reporting();
+    const threadId = await currentThreadId(waiter.sessionId);
+    if (!resolved || !threadId) {
+      logger.info('[Mastra Factory] environment build waiter not told', {
+        sessionId: waiter.sessionId,
+        reason: resolved ? 'no-thread' : 'no-reporting',
+      });
+      return;
+    }
+    const result = await resolved.deliver(
+      { sessionId: waiter.sessionId, threadId },
+      {
+        kind: 'environment-build',
+        priority: 'medium',
+        summary: message,
+        payload: { message },
+        sourceId: waiter.sessionId,
+      },
+    );
+    if (result.delivered === 'skipped') {
+      logger.info('[Mastra Factory] environment build waiter not told', {
+        sessionId: waiter.sessionId,
+        threadId,
+        reason: result.reason,
+      });
+    }
+  };
+}
+
 /** Reports one run end of a session; the thread is the one the run used. */
 export type FactorySessionRunEndReporter = (input: {
   sessionId: string;
@@ -483,6 +538,7 @@ interface SessionReportDependencies {
     'findActiveRunBindingForSession' | 'findRunBindingBySession' | 'listWorkItemSubscribers' | 'getForProject'
   >;
   reporting: () => Promise<FactoryReporting | null>;
+  onRunEnd?: (input: FactoryRunEndInput) => Promise<void>;
 }
 
 /** How much of a gated call's arguments an approval notice quotes. */

@@ -13,9 +13,13 @@ import { executionFailureTermination } from '../../loop/shared/execution-outcome
 import { isMastraTimeoutError } from '../../loop/timeout';
 import type { Mastra } from '../../mastra';
 import { resolveExportedSpanId } from '../../observability';
-import type { AIModelGenerationSpan, ExportedSpan, Span, SpanType } from '../../observability';
+import type { AIModelGenerationSpan, ExportedSpan, ObservabilityInstance, Span, SpanType } from '../../observability';
 import type { RequestContext } from '../../request-context';
-import { MASTRA_DURABLE_SEGMENTS_KEY } from '../request-context-snapshot';
+import {
+  MASTRA_DURABLE_AUTO_RESUME_KEY,
+  MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY,
+  MASTRA_DURABLE_SEGMENTS_KEY,
+} from '../request-context-snapshot';
 import { DurableStepIds, MAP_FINAL_OUTPUT_STEP_ID } from './constants';
 import { getExecutionClaim, resolveLeaseProvider } from './execution-fence';
 import type { RunRegistryEntry } from './types';
@@ -79,6 +83,50 @@ export function carrySegmentSpans(target: CarrierTarget, runId: string, segment:
 }
 
 /**
+ * Record the `autoResumeSuspendedTools` a resumed execution of `runId` runs with on the request context it hands the
+ * engine, which carries it to every step of the segment wherever it runs. (#30190)
+ */
+export function carrySegmentAutoResume(requestContext: RequestContext, runId: string, value: boolean): void {
+  const current = requestContext.getRaw(MASTRA_DURABLE_AUTO_RESUME_KEY);
+  requestContext.setRaw(MASTRA_DURABLE_AUTO_RESUME_KEY, {
+    ...(current && typeof current === 'object' ? current : {}),
+    [runId]: value,
+  });
+}
+
+/** The `autoResumeSuspendedTools` a resume carried for the current execution of `runId`, if any. */
+export function segmentAutoResume(
+  requestContext: Pick<RequestContext, 'getRaw'> | undefined,
+  runId: string,
+): boolean | undefined {
+  const all = requestContext?.getRaw?.(MASTRA_DURABLE_AUTO_RESUME_KEY);
+  const value = all && typeof all === 'object' ? (all as Record<string, unknown>)[runId] : undefined;
+  return typeof value === 'boolean' ? value : undefined;
+}
+
+/**
+ * Record whether the process resuming `runId` holds output processors the resume call passed. The run's persisted
+ * `callOutputProcessors` only describes the call that started it; this travels with the resumed segment to every
+ * step, so a worker that lacks those processors does not build structured output from text they still rewrite.
+ */
+export function carrySegmentCallOutputProcessors(requestContext: RequestContext, runId: string, value: boolean): void {
+  const current = requestContext.getRaw(MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY);
+  requestContext.setRaw(MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY, {
+    ...(current && typeof current === 'object' ? current : {}),
+    [runId]: value,
+  });
+}
+
+/** Whether the resume of the current execution of `runId` carried call-time output processors. */
+export function segmentCallOutputProcessors(
+  requestContext: Pick<RequestContext, 'getRaw'> | undefined,
+  runId: string,
+): boolean {
+  const all = requestContext?.getRaw?.(MASTRA_DURABLE_CALL_OUTPUT_PROCESSORS_KEY);
+  return all && typeof all === 'object' ? (all as Record<string, unknown>)[runId] === true : false;
+}
+
+/**
  * The pair the current execution reports under: the one a resume or recovery carried for `runId`,
  * else the run's first pair from `state` (the workflow input or the loop state). A carried `null`
  * means the execution opened no spans, so its steps end none. `carried` tells the two apart.
@@ -125,6 +173,33 @@ export function liveSegmentSpan<S extends { id: string }>(
   ...candidates: Array<S | undefined>
 ): S | undefined {
   return data ? candidates.find(span => span?.id === data.id) : undefined;
+}
+
+/** The AGENT_RUN behind `agentSpanData`: this process's live span, else one rebuilt from the snapshot. */
+export function liveOrRebuiltAgentSpan(
+  agentSpanData: ExportedSpan<SpanType.AGENT_RUN> | undefined,
+  reg: RunRegistryEntry | undefined,
+  observability: ObservabilityInstance | undefined,
+): Span<SpanType.AGENT_RUN> | undefined {
+  if (!agentSpanData) return undefined;
+  return (
+    liveSegmentSpan(agentSpanData, reg?.resumeAgentSpan, reg?.agentSpan) ?? observability?.rebuildSpan(agentSpanData)
+  );
+}
+
+/**
+ * The AGENT_RUN the current execution of `runId` reports under (see {@link segmentSpanData}), as a
+ * parent for spans a step opens before it has one of its own. Never end or update it.
+ */
+export function segmentAgentSpan(
+  mastra: Mastra | undefined,
+  requestContext: RequestContext,
+  runId: string,
+  state: { agentSpanData?: unknown },
+  reg: RunRegistryEntry | undefined,
+): Span<SpanType.AGENT_RUN> | undefined {
+  const { agentSpanData } = segmentSpanData(requestContext, runId, state, reg);
+  return liveOrRebuiltAgentSpan(agentSpanData, reg, mastra?.observability?.getSelectedInstance({ requestContext }));
 }
 
 /**

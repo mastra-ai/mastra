@@ -42,7 +42,11 @@ interface Tool {
 }
 
 const viewPullRequest: Tool = { id: 'toolu_view', name: 'execute_command', args: { command: 'gh pr view 30471' } };
-const reviewSource: Tool = { id: 'toolu_review', name: 'factory_review_source', args: { changeRequestId: '30471' } };
+const reviewSource: Tool = {
+  id: 'toolu_review',
+  name: 'source_control_get_change_request',
+  args: { changeRequestId: '30471' },
+};
 const crossCheck: Tool = { id: 'toolu_cross', name: 'execute_command', args: { command: 'git log --format=%an' } };
 const writeNotes: Tool = { id: 'toolu_write', name: 'write_file', args: { path: 'review.md', content: 'notes' } };
 const postComment: Tool = {
@@ -51,7 +55,11 @@ const postComment: Tool = {
   args: { changeRequestId: '30471', body: 'Looks good' },
 };
 
-const CALLS_BEFORE_THE_COMMENT = ['Tool: factory_review_source', 'Tool: execute_command', 'Tool: write_file'];
+const CALLS_BEFORE_THE_COMMENT = [
+  'Tool: source_control_get_change_request',
+  'Tool: execute_command',
+  'Tool: write_file',
+];
 
 function toolPart(tool: Tool, state: 'call' | 'result'): MastraMessagePart {
   return {

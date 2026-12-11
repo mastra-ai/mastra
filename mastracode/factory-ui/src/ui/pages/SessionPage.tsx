@@ -1,14 +1,17 @@
-import { useState } from 'react';
-import { useParams } from 'react-router';
+import { useDraftedCardId } from '@mastra/playground-ui/domains/factory/card-session';
 
 import { EmptyThreadState } from '../domains/chat/components/EmptyThreadState';
-import { SessionView } from '../domains/chat/components/SessionView';
+import { SessionView } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/SessionView';
+import { RouteThreadSync } from '../../hooks/useRouteThreadSync';
 import { CardDraftPage } from './CardDraftPage';
 
 export function SessionPage() {
-  const { workItemId } = useParams<{ workItemId?: string }>();
-  // Lives as long as the transcript: a card's Start opens its thread on this same page, so nothing remounts.
-  const [draftedCardId] = useState(workItemId);
+  const draftedCardId = useDraftedCardId();
   if (draftedCardId) return <CardDraftPage workItemId={draftedCardId} />;
-  return <SessionView emptyState={<EmptyThreadState />} />;
+  return (
+    <>
+      <RouteThreadSync />
+      <SessionView emptyState={<EmptyThreadState />} />
+    </>
+  );
 }

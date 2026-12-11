@@ -1,34 +1,22 @@
 {
-  "attachment": ["nvidia/nemotron-3.5-super-vl-120b-a12b", "z-ai/glm-5.3-flash"],
+  "attachment": ["nvidia/nemotron-3.5-super-vl-120b-a12b"],
   "temperature": [
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "openai/gpt-oss-20b",
-    "z-ai/glm-5.3",
-    "z-ai/glm-5.3-flash"
+    "nvidia/nemotron-3.5-super-vl-120b-a12b"
   ],
   "structuredOutput": [
     "nvidia/nemotron-3-ultra-550b-a55b",
     "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "nvidia/nemotron-3.5-super-vl-120b-a12b",
-    "openai/gpt-oss-20b",
-    "z-ai/glm-5.3",
-    "z-ai/glm-5.3-flash"
+    "nvidia/nemotron-3.5-super-vl-120b-a12b"
   ],
   "reasoning": {
-    "openai/gpt-oss-20b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "nvidia/nemotron-3.5-lightning-30b-a3b": [
+    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
       {
         "type": "toggle"
       }
     ],
-    "nvidia/nemotron-3.5-super-vl-120b-a12b": [
+    "nvidia/nemotron-3.5-lightning-30b-a3b": [
       {
         "type": "toggle"
       }
@@ -37,18 +25,6 @@
       {
         "type": "effort",
         "values": ["none", "medium", "high"]
-      }
-    ],
-    "z-ai/glm-5.3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "z-ai/glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ]
   }

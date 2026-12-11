@@ -4,8 +4,8 @@
  * and other modules can operate on the state without coupling to the
  * MastraTUI class.
  */
-import { Container, TUI, ProcessTerminal } from '@earendil-works/pi-tui';
-import type { CombinedAutocompleteProvider, Component, Terminal, Text } from '@earendil-works/pi-tui';
+import { Container, ProcessTerminal } from '@earendil-works/pi-tui';
+import type { CombinedAutocompleteProvider, Component, Terminal, Text, TUI } from '@earendil-works/pi-tui';
 import type { KnowledgeInspector } from '@mastra/code-sdk';
 import type { BackgroundCompletionEvents } from '@mastra/code-sdk/agents/background-completion-events';
 import type { MastraCodeAnalytics } from '@mastra/code-sdk/analytics';
@@ -35,6 +35,7 @@ import type { GradientAnimator } from './components/obi-loader.js';
 import type { OMMarkerComponent, OMMarkerData } from './components/om-marker.js';
 import type { OMProgressComponent } from './components/om-progress.js';
 import type { PlanApprovalInlineComponent } from './components/plan-approval-inline.js';
+import type { InlinePrompt } from './components/prompt-choices.js';
 import type { ShellStreamComponent } from './components/shell-output.js';
 import type { SlashCommandComponent } from './components/slash-command.js';
 import type { SubagentExecutionComponent } from './components/subagent-execution.js';
@@ -49,10 +50,12 @@ import type { FooterAnimationRenderer } from './footer-animation-renderer.js';
 import { GoalManager } from './goal-manager.js';
 import { MouseController } from './mouse/controller.js';
 import type { OnboardingInlineComponent } from './onboarding-inline.js';
+import { MastraTUI, PromptSlot } from './prompt-slot.js';
 import { pruneChatContainer } from './prune-chat.js';
 import { installRenderScheduler } from './render-scheduler.js';
 import type { RenderScheduler } from './render-scheduler.js';
 import type { FactoryRuntimeInfo, LocalRuntime, TuiController, TuiSession } from './runtime.js';
+import type { ThemeSync } from './theme-sync.js';
 import { getEditorTheme, getTermWidth, mastra } from './theme.js';
 import { VoiceController } from './voice/voice-controller.js';
 
@@ -154,6 +157,9 @@ export interface MastraTUIBaseOptions {
   /** Thread ID requested by `mastracode resume`. */
   resumeThreadId?: string;
 
+  /** `mastracode --new`: start on a new thread instead of resuming the latest one. */
+  startNewThread?: boolean;
+
   /** Preserve an explicitly configured initial model until a thread selects a pack. */
   initialModelOverride?: boolean;
 
@@ -240,8 +246,16 @@ export interface TUIState {
   renderScheduler?: RenderScheduler;
   mouseController?: MouseController;
   footerAnimationRenderer?: FooterAnimationRenderer;
+  /** Follows terminal light/dark switches while the UI runs. */
+  themeSync?: ThemeSync;
+  /** The /theme choice of this session, kept even when saving it failed. */
+  themePreference?: string;
+  /** True while the /theme picker previews themes, so a theme sync leaves the preview alone. */
+  themePickerOpen?: boolean;
   chatContainer: Container;
   editorContainer: Container;
+  /** Menus open here, in place of the prompt. */
+  promptSlot: PromptSlot;
   idleCounter?: IdleCounterComponent;
   lastRenderedMessageAt?: number;
   editor: CustomEditor;
@@ -317,13 +331,6 @@ export interface TUIState {
   /** Queue of pending inline questions waiting to be shown (when one is already active) */
   pendingInlineQuestions: Array<() => void>;
   activeInlinePlanApproval?: PlanApprovalInlineComponent;
-  /**
-   * Focus deferred because a command overlay was open when a plan approval
-   * arrived. Handed off (setFocus) when the overlay stack empties, guarded by
-   * `pendingFocus === activeInlinePlanApproval` so a stale value never steals
-   * focus. See installOverlayFocusHandoff in setup.ts.
-   */
-  pendingFocus?: Component;
   activeOnboarding?: OnboardingInlineComponent;
   lastSubmitPlanComponent?: Component;
   pendingSubmitPlanComponents: Map<string, PlanApprovalInlineComponent>;
@@ -343,6 +350,8 @@ export interface TUIState {
   pendingApprovalDismiss: ((context?: { reason?: string; message?: string }) => void) | null;
   /** Inline tool approval prompt currently waiting for y / a / Y / n. */
   activeInlineApproval?: { handleInput(data: string): void; handlesExpand?(): boolean };
+  /** Prompts whose choices are open in the prompt slot, and how to close them. */
+  inlinePromptChoices: Map<InlinePrompt, () => void>;
 
   // ── Status line ───────────────────────────────────────────────────────
   projectInfo: ProjectInfo;
@@ -438,7 +447,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
   if (!options.terminal) {
     Object.defineProperty(terminal, 'columns', { get: getTermWidth });
   }
-  const ui = new TUI(terminal);
+  const ui = new MastraTUI(terminal);
   const assistantRenderRegistry = new AssistantRenderRegistry();
   let result: TUIState;
   const renderScheduler = installRenderScheduler(ui, () => {
@@ -456,6 +465,8 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
   globalBackgroundNoticeContainer.addChild(globalBackgroundNotice);
   const editor = new CustomEditor(ui, getEditorTheme());
   editor.requestRender = () => ui.requestRender();
+  const promptSlot = new PromptSlot(ui, editorContainer, editor);
+  ui.promptSlot = promptSlot;
   const { mouseDialogs, mouseInput } = loadSettings().preferences;
   const mouseController = new MouseController(ui, editor, {
     dialogMouseEnabled: mouseDialogs,
@@ -481,6 +492,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     mouseController,
     chatContainer,
     editorContainer,
+    promptSlot,
     editor,
     footer,
     terminal,
@@ -526,6 +538,7 @@ export function createTUIState(options: MastraTUIOptions): TUIState {
     pendingSlashCommandMessageIds: [],
     pendingQueueSubmissions: 0,
     pendingApprovalDismiss: null,
+    inlinePromptChoices: new Map(),
 
     // Status line
     projectInfo: detectProject(process.cwd()),

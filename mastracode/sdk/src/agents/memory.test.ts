@@ -7,6 +7,7 @@ const memoryConstructorMock = vi.fn();
 const memorySettledMock = vi.fn(async (): Promise<void> => {});
 const getOmScopeMock = vi.fn();
 const resolveModelMock = vi.fn();
+const activeHostRouteModelIdsMock = vi.fn((): string[] | undefined => undefined);
 const loadSettingsMock = vi.fn();
 const embedInSubprocessMock = vi.fn();
 const fastembedDoEmbedMock = vi.fn();
@@ -41,6 +42,7 @@ vi.mock('../utils/project.js', () => ({
 
 vi.mock('./model.js', async () => ({
   getActiveMemoryRoute: (await vi.importActual<typeof import('./model.js')>('./model.js')).getActiveMemoryRoute,
+  activeHostRouteModelIds: activeHostRouteModelIdsMock,
   resolveModel: resolveModelMock,
   canUseProvider: () => false,
 }));
@@ -76,6 +78,7 @@ type MemoryConfig = {
         threadTitle: boolean;
         instruction: string;
         observeAttachments: unknown;
+        observeReasoning?: boolean;
       };
       reflection: {
         bufferActivation: unknown;
@@ -158,6 +161,7 @@ describe('getDynamicMemory', () => {
     getOmScopeMock.mockReset();
     resolveModelMock.mockReset();
     resolveModelMock.mockImplementation((modelId: string) => ({ modelId }));
+    activeHostRouteModelIdsMock.mockReset().mockReturnValue(undefined);
     loadSettingsMock.mockReset();
     loadSettingsMock.mockReturnValue({ models: {} });
     delete process.env.MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY;
@@ -186,13 +190,14 @@ describe('getDynamicMemory', () => {
     expect(config.embedder).toBeUndefined();
 
     expect(config.options.generateTitle.model({ requestContext })).toEqual({
-      modelId: 'google/gemini-3.5-flash',
+      modelId: 'google/gemini-3.8-flash',
     });
 
     const om = config.options.observationalMemory;
     expect(om).toMatchObject({
       enabled: true,
       temporalMarkers: true,
+      liveDateHints: false,
       retrieval: true,
       scope: 'thread',
       activateAfterIdle: { default: 'auto', anthropic: '1h' },
@@ -215,14 +220,13 @@ describe('getDynamicMemory', () => {
     expect(om.observation.instruction).toContain('Do NOT observe or extract information from these messages');
     expect(om.reflection.instruction).toBeUndefined();
 
-    expect(om.autoModels).toEqual({ google: 'google/gemini-3.5-flash' });
+    expect(om.autoModels).toMatchObject({ google: 'google/gemini-3.8-flash' });
     expect(om.observation.model({ requestContext })).toBe('auto');
     expect(om.reflection.model({ requestContext })).toBe('auto');
     expect(requestContext.get('user')).toEqual({ workosId: 'user-1', organizationId: 'org-1' });
-    expect(resolveModelMock).toHaveBeenLastCalledWith('google/gemini-3.5-flash', {
+    expect(resolveModelMock).toHaveBeenLastCalledWith('google/gemini-3.8-flash', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
 
     // Memory routes its auto pick through Mastra Code's credential-aware resolver.
@@ -230,7 +234,6 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).toHaveBeenLastCalledWith('openai/gpt-5.4-mini', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
   });
 
@@ -342,6 +345,22 @@ describe('getDynamicMemory', () => {
       observerModelSelection: 'openai/session-observer',
       reflectorModelSelection: 'openai/session-reflector',
     });
+  });
+
+  it('leaves assistant reasoning out of the Observer input', async () => {
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('thread');
+
+    const { getDynamicMemory } = await import('./memory.js');
+    const memory = getDynamicMemory(
+      { storage: true } as never,
+      undefined as never,
+    )({
+      requestContext: createRequestContext({}) as never,
+    }) as unknown as { config: MemoryConfig };
+
+    expect(memory.config.options.observationalMemory.observation.observeReasoning).toBe(false);
   });
 
   it('applies the Factory row thresholds and observe-attachments over session state', async () => {
@@ -485,9 +504,9 @@ describe('getDynamicMemory', () => {
     expect(om.observation.model({ requestContext })).toBe('auto');
     expect(om.reflection.model({ requestContext })).toBe('auto');
     expect(requestContext.get('om.observer.selectionMode')).toBe('auto');
-    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
     expect(requestContext.get('om.reflector.selectionMode')).toBe('auto');
-    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-4-5');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
 
     modelId = 'openai/gpt-5.6-sol';
     expect(om.observation.model({ requestContext })).toBe('auto');
@@ -495,6 +514,28 @@ describe('getDynamicMemory', () => {
     expect(om.reflection.model({ requestContext })).toBe('auto');
     expect(requestContext.get('om.reflector.effectiveModelId')).toBe('openai/gpt-6-luna');
     expect(resolveModelMock).not.toHaveBeenCalled();
+  });
+
+  it('gives an auto role the low-cost model of each provider left on the host route, in order', async () => {
+    const state: Record<string, unknown> = {
+      observerModelSelection: 'auto',
+      reflectorModelSelection: 'auto',
+      currentModelId: 'anthropic/claude-opus-4-8',
+    };
+    const requestContext = createRequestContext(state);
+    const { config } = await createMemoryConfig(state);
+    const om = config.options.observationalMemory;
+
+    activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'openai/gpt-5.6-sol']);
+    expect(om.observation.model({ requestContext })).toEqual([
+      { id: 'anthropic/claude-haiku-5-5', model: { modelId: 'anthropic/claude-haiku-5-5' } },
+      { id: 'openai/gpt-6-luna', model: { modelId: 'openai/gpt-6-luna' } },
+    ]);
+    expect(requestContext.get('om.observer.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
+
+    activeHostRouteModelIdsMock.mockReturnValue(['anthropic/claude-opus-4-8', 'anthropic/claude-sonnet-5-5']);
+    expect(om.reflection.model({ requestContext })).toBe('auto');
+    expect(requestContext.get('om.reflector.effectiveModelId')).toBe('anthropic/claude-haiku-5-5');
   });
 
   it('keeps an explicit role pinned while the auto role follows the main model', async () => {
@@ -650,12 +691,10 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).toHaveBeenNthCalledWith(1, 'openai/gpt-5.4-mini', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
     expect(resolveModelMock).toHaveBeenNthCalledWith(2, 'anthropic/claude-sonnet-4-5', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
   });
 });
@@ -669,6 +708,7 @@ describe('model-route OM models', () => {
     getOmScopeMock.mockReturnValue('thread');
     resolveModelMock.mockReset();
     resolveModelMock.mockImplementation((modelId: string) => ({ modelId }));
+    activeHostRouteModelIdsMock.mockReset().mockReturnValue(undefined);
     loadSettingsMock.mockReset();
     loadSettingsMock.mockReturnValue({ models: {} });
     vi.unstubAllEnvs();

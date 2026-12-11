@@ -27,9 +27,25 @@ const reviewSkill = createSkill({
   `,
   references: {
     'checklist.md': '# Review Checklist\n- No unused imports\n- Error handling present',
+    'languages/typescript.md': '# TypeScript\n- No `any` without a comment',
+  },
+  scripts: {
+    'lint.sh': '#!/bin/sh\npnpm lint',
+  },
+  assets: {
+    'badge.svg':
+      '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="4"/></svg>',
   },
 })
 ```
+
+The agent reads bundled files with the `skill_read` tool using paths like `references/languages/typescript.md`, `scripts/lint.sh`, or `assets/badge.svg`. Keys containing `/` become nested directories.
+
+:::note
+
+The skill holds every bundled file in memory for as long as it exists. A [filesystem skill](/docs/skills#filesystem-path-skills) reads its `scripts/` and `assets/` files from disk only when the agent opens them, so keep large scripts and binary files there. It reads `references/` when the skill loads, to index them for search. To load skills from a database, return them from an async [`skills` resolver](/docs/skills#dynamic-skills), which runs per request.
+
+:::
 
 ## Parameters
 
@@ -58,7 +74,21 @@ const reviewSkill = createSkill({
     type: 'Record<string, string>',
     isOptional: true,
     description:
-      'Supporting documents the agent can read with the `skill_read` tool. Keys are filenames, values are file contents.',
+      'Supporting documents the agent can read with the `skill_read` tool. Keys are paths inside `references/`, values are file contents.',
+  },
+  {
+    name: 'scripts',
+    type: 'Record<string, string>',
+    isOptional: true,
+    description:
+      'Scripts the agent can read with the `skill_read` tool. Keys are paths inside `scripts/`, values are file contents.',
+  },
+  {
+    name: 'assets',
+    type: 'Record<string, string | Uint8Array>',
+    isOptional: true,
+    description:
+      'Templates, images, or other files the agent can read with the `skill_read` tool. Keys are paths inside `assets/`. Values can be text or binary. `skill_read` returns supported images and PDFs up to 10 MiB to the model as media. Other binary files, such as ZIP archives, and media over 10 MiB come back as their path and size only.',
   },
   {
     name: 'license',
@@ -96,6 +126,8 @@ Returns an `InlineSkill` object that implements the `Skill` interface:
 interface InlineSkill extends Skill {
   __inline: true
   __referenceContents: Record<string, string>
+  __scriptContents?: Record<string, string>
+  __assetContents?: Record<string, string | Uint8Array>
 }
 ```
 
@@ -107,6 +139,7 @@ The skill is assigned a synthetic path of `inline/<name>` (e.g., `inline/code-re
 
 - `name` is required and must be a valid slug
 - `description` is required
+- Keys in `references`, `scripts`, and `assets` must be relative file paths separated by `/`, without empty, `.`, or `..` segments, and can't start with a drive letter such as `C:`. A key can't also be the directory of another key
 
 If validation fails, an `Error` is thrown with details about the invalid fields.
 

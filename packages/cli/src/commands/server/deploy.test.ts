@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// The project-name check looks the project up on the platform; keep these
+// deploy tests off the network. It's covered in project/name-mismatch.test.ts.
+vi.mock('../project/name-mismatch.js', () => ({
+  warnOnProjectNameMismatch: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
@@ -447,20 +453,23 @@ describe('serverDeployAction', () => {
     const { serverDeployAction } = await import('./deploy.js');
 
     await expect(serverDeployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID (or --org/--project flags, or .mastra-project.json) are required when MASTRA_API_TOKEN is set',
+      'MASTRA_ORG_ID (or --org or .mastra-project.json) and MASTRA_PROJECT_ID (or --project or .mastra-project.json) are required when MASTRA_API_TOKEN is set.',
     );
   });
 
   it('throws when headless mode missing project', async () => {
     process.env.MASTRA_API_TOKEN = 'headless-token';
-    process.env.MASTRA_ORG_ID = 'org-1';
+    process.env.MASTRA_ORG_ID = 'org_1';
     vi.resetModules();
 
     const { serverDeployAction } = await import('./deploy.js');
 
-    await expect(serverDeployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID (or --org/--project flags, or .mastra-project.json) are required when MASTRA_API_TOKEN is set',
+    const error = await serverDeployAction(undefined, {}).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message.split('\n')[0]).toBe(
+      'MASTRA_PROJECT_ID (or --project or .mastra-project.json) is required when MASTRA_API_TOKEN is set.',
     );
+    expect((error as Error).message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
   });
 
   it('allows headless mode to rely on .mastra-project.json without env vars or flags', async () => {
@@ -555,7 +564,15 @@ describe('serverDeployAction', () => {
     exitSpy.mockRestore();
   });
 
-  it('--project <slug> bypasses the selector when it matches an existing project', async () => {
+  it.each([
+    ['--project <slug> bypasses the selector when it matches an existing project', 'Daniel', 'daniel', 'daniel'],
+    [
+      '--project <name> bypasses the selector when it matches an existing project by name',
+      'My App',
+      'my-app-slug',
+      'My App',
+    ],
+  ] as const)('%s', async (_title, name, slug, project) => {
     vi.resetModules();
 
     const { loadProjectConfig } = await import('../studio/project-config.js');
@@ -563,7 +580,7 @@ describe('serverDeployAction', () => {
 
     const platform = await import('./platform-api.js');
     vi.mocked(platform.fetchServerProjects).mockResolvedValue([
-      { id: 'proj-a', name: 'Daniel', slug: 'daniel', organizationId: 'org-1' } as never,
+      { id: 'proj-a', name, slug, organizationId: 'org-1' } as never,
       { id: 'proj-b', name: 'Other', slug: 'other', organizationId: 'org-1' } as never,
     ]);
 
@@ -575,35 +592,7 @@ describe('serverDeployAction', () => {
     });
 
     const { serverDeployAction } = await import('./deploy.js');
-    await expect(serverDeployAction(undefined, { project: 'daniel' })).rejects.toThrow();
-
-    expect(prompts.select).not.toHaveBeenCalled();
-    expect(platform.createServerProject).not.toHaveBeenCalled();
-
-    exitSpy.mockRestore();
-  });
-
-  it('--project <name> bypasses the selector when it matches an existing project by name', async () => {
-    vi.resetModules();
-
-    const { loadProjectConfig } = await import('../studio/project-config.js');
-    vi.mocked(loadProjectConfig).mockResolvedValue(null);
-
-    const platform = await import('./platform-api.js');
-    vi.mocked(platform.fetchServerProjects).mockResolvedValue([
-      { id: 'proj-a', name: 'My App', slug: 'my-app-slug', organizationId: 'org-1' } as never,
-      { id: 'proj-b', name: 'Other', slug: 'other', organizationId: 'org-1' } as never,
-    ]);
-
-    const prompts = await import('@clack/prompts');
-    vi.mocked(prompts.confirm).mockResolvedValueOnce(false as never);
-
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-      throw new Error('__exit__');
-    });
-
-    const { serverDeployAction } = await import('./deploy.js');
-    await expect(serverDeployAction(undefined, { project: 'My App' })).rejects.toThrow();
+    await expect(serverDeployAction(undefined, { project })).rejects.toThrow();
 
     expect(prompts.select).not.toHaveBeenCalled();
     expect(platform.createServerProject).not.toHaveBeenCalled();

@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import { EventEmitter } from 'node:events';
 import { ReadableStream, TransformStream } from 'node:stream/web';
 import type { TransformStreamDefaultController } from 'node:stream/web';
@@ -45,6 +47,7 @@ import { getChunkProducedAt, stampChunkProducedAt } from './produced-at';
 import { getTransformedSchema } from './schema';
 import { packStepMessageMirrors, unpackStepMessageMirrors } from './step-message-mirrors';
 import { dedupeStepRequests, rehydrateStepRequests } from './step-request-dedupe';
+import { ToolCallRepeats } from './tool-call-repeats';
 
 const primaryUsageCountKeys = ['inputTokens', 'outputTokens', 'totalTokens'] as const satisfies ReadonlyArray<
   keyof LanguageModelUsage
@@ -441,6 +444,19 @@ function partMatches(a: StepMessagePart | undefined, b: StepMessagePart | undefi
   return true;
 }
 
+/**
+ * @internal
+ * True when the run looped on its own response through a feedback continuation
+ * (`onIterationComplete` feedback). Only then does the response message hold earlier
+ * iterations that output processors must not see again.
+ */
+export function isFeedbackContinuation(messageList: MessageList, steps: readonly unknown[] | undefined): boolean {
+  if (!steps || steps.length < 2) return false;
+  // Only `onIterationComplete` feedback sets this marker; completion-check results can also carry
+  // `suppressFeedback`, and must not separate the response.
+  return messageList.get.response.db().some(message => message.content.metadata?.iterationFeedback === true);
+}
+
 /** @internal */
 export function findIterationOffsetInParts(parts: StepMessagePart[], stepText: string | undefined): number | undefined {
   if (!stepText) return undefined;
@@ -530,6 +546,10 @@ export function findStepPartBoundaries<OUTPUT>(
   return { offsets };
 }
 
+function joinTextParts(message: MastraDBMessage | undefined): string {
+  return (message?.content.parts ?? []).map(part => (part.type === 'text' ? part.text : '')).join('');
+}
+
 /** @internal */
 export function clearStepPartIndexes(messages: MastraDBMessage[]): void {
   for (const message of messages) {
@@ -594,7 +614,12 @@ export function reconcileBufferedStepTexts<OUTPUT>(
     index++;
   }
 
-  if (index === steps.length) return;
+  if (index === steps.length) {
+    // Every step survived unchanged; text a processor appended belongs to the last step.
+    const appended = processedText.slice(offset);
+    if (appended && steps.length) steps[steps.length - 1]!.text += appended;
+    return;
+  }
 
   steps[index]!.text = processedText.slice(offset);
   for (const step of steps.slice(index + 1)) step.text = '';
@@ -616,6 +641,8 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   #finishCallbackSent = false;
   #emitter = new EventEmitter();
   #bufferedSteps: LLMStepResult<OUTPUT>[] = [];
+  /** Run-lifetime; not cleared by `#truncateRunBuffers()`. */
+  #modelStepFinished = false;
   #bufferedReasoningDetails: Record<string, LLMStepResult<OUTPUT>['reasoning'][number]> = {};
   /**
    * Per-step counterpart of `#bufferedReasoningDetails`. Reset on `step-finish`
@@ -663,16 +690,14 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   };
   #bufferedFiles: LLMStepResult<OUTPUT>['files'] = [];
   /** Run-level sources, files and tool calls as of the last `step-start` that has no `step-finish` yet. */
-  #runOutputAtStepStart?: { sources: number; files: number; toolCalls: number };
+  #runOutputAtStepStart?: { sources: number; files: number };
   // Records keyed by provider-supplied tool call IDs have no prototype, so IDs like "__proto__"
   // or "constructor" are plain keys.
   #toolCallArgsDeltas: Record<string, LLMStepResult<OUTPUT>['text'][]> = Object.create(null);
   #toolCallDeltaIdNameMap: Record<string, string> = Object.create(null);
   #toolCallStreamingMeta: Record<string, ToolCallStreamingMeta> = Object.create(null);
-  /** Recorded calls whose input streams again in a retry; the retry's tool-call replaces them. */
-  #replaceableToolCallIds = new Set<string>();
-  /** Calls recorded since the last accepted step; only these can be replaced by a retry. */
-  #attemptToolCallIds = new Set<string>();
+  /** Which tool calls are shown, once per attempt; thread followers apply the same rule to produced streams. */
+  #toolCallRepeats = new ToolCallRepeats();
   /**
    * Tool calls whose input stream ended without any deltas. Their args only arrive with the
    * final `tool-call` chunk, so they wait here instead of being emitted as a synthetic `{}` call.
@@ -1125,7 +1150,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       };
       self.#toolCalls.push(synthetic);
       self.#bufferedByStep.toolCalls.push(synthetic);
-      self.#attemptToolCallIds.add(synthetic.payload.toolCallId);
+      self.#toolCallRepeats.record(synthetic.payload.toolCallId);
       self.#emitChunk(synthetic);
       controller.enqueue(synthetic);
     };
@@ -1216,14 +1241,11 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               if (self.#runOutputAtStepStart) {
                 self.#bufferedSources.length = self.#runOutputAtStepStart.sources;
                 self.#bufferedFiles.length = self.#runOutputAtStepStart.files;
-                for (const call of self.#toolCalls.slice(self.#runOutputAtStepStart.toolCalls)) {
-                  self.#replaceableToolCallIds.add(call.payload.toolCallId);
-                }
               }
+              self.#toolCallRepeats.stepStart();
               self.#runOutputAtStepStart = {
                 sources: self.#bufferedSources.length,
                 files: self.#bufferedFiles.length,
-                toolCalls: self.#toolCalls.length,
               };
               Object.assign(self.#bufferedByStep, { sources: [], files: [], toolCalls: [], toolResults: [] });
               if (self.#reasoningAtStepStart) {
@@ -1271,9 +1293,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               // A call recorded in this step whose input streams again comes from a failed attempt being
               // retried (the failure itself may never reach this stream), so the retry's call replaces it.
               // Ids reused by a later step are separate calls.
-              if (self.#attemptToolCallIds.has(chunk.payload.toolCallId)) {
-                self.#replaceableToolCallIds.add(chunk.payload.toolCallId);
-              }
+              self.#toolCallRepeats.inputStreamingStart(chunk.payload.toolCallId);
               self.#toolCallDeltaIdNameMap[chunk.payload.toolCallId] = chunk.payload.toolName;
               self.#toolCallStreamingMeta[chunk.payload.toolCallId] = {
                 toolName: chunk.payload.toolName,
@@ -1395,30 +1415,18 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   chunk.payload.observability = meta.observability;
                 }
               }
+              const { show, replaces } = self.#toolCallRepeats.toolCall(chunk.payload.toolCallId);
               // The retry's real call replaces the one recorded from the failed attempt.
-              if (self.#replaceableToolCallIds.delete(chunk.payload.toolCallId)) {
-                self.#attemptToolCallIds.delete(chunk.payload.toolCallId);
+              if (replaces) {
                 for (const calls of [self.#toolCalls, self.#bufferedByStep.toolCalls]) {
                   const index = calls.findLastIndex(tc => tc.payload.toolCallId === chunk.payload.toolCallId);
-                  if (index === -1) continue;
-                  calls.splice(index, 1);
-                  // Keep the step-start boundary on the same call, so a later retry can still replace this one.
-                  if (
-                    calls === self.#toolCalls &&
-                    self.#runOutputAtStepStart &&
-                    index < self.#runOutputAtStepStart.toolCalls
-                  ) {
-                    self.#runOutputAtStepStart.toolCalls--;
-                  }
+                  if (index !== -1) calls.splice(index, 1);
                 }
               }
               // A call already recorded under this id in this step (a repeated tool-call) is not emitted twice.
-              if (self.#attemptToolCallIds.has(chunk.payload.toolCallId)) {
-                return;
-              }
+              if (!show) return;
               self.#toolCalls.push(chunk);
               self.#bufferedByStep.toolCalls.push(chunk);
-              self.#attemptToolCallIds.add(chunk.payload.toolCallId);
               const toolCallPayload = chunk.payload;
               // @ts-expect-error TODO: What does this mean??? Why is there a nested output, what is the type supposed to be
               if (toolCallPayload?.output?.from === 'AGENT' && toolCallPayload?.output?.type === 'finish') {
@@ -1441,10 +1449,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
               const stepReason = chunk.payload.stepResult.reason as string;
               const attemptFailed = stepReason === 'retry' || stepReason === 'error';
               flushPendingToolCalls(controller, { onlyStreamed: attemptFailed });
-              if (!attemptFailed) {
-                self.#attemptToolCallIds.clear();
-                self.#replaceableToolCallIds.clear();
-              }
+              self.#toolCallRepeats.stepFinish(stepReason);
               self.updateUsageCount(chunk.payload.output.usage);
               // A resumed suspended step reaches its step-finish here; its usage is now in #usageCount.
               self.#suspendedStepUsage = undefined;
@@ -1538,6 +1543,12 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                 },
                 providerMetadata: providerMetadata ?? chunk.payload.providerMetadata,
               };
+
+              // Record the finished step before the callback so a throwing callback
+              // can't hide that the model already acted.
+              if (stepResult.finishReason !== 'error' && stepResult.finishReason !== 'retry') {
+                self.#modelStepFinished = true;
+              }
 
               await options?.onStepFinish?.({
                 ...(self.#model.modelId && self.#model.provider && self.#model.version ? { model: self.#model } : {}),
@@ -1850,9 +1861,10 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
 
                   const outputTextBeforeProcessing = resolveOutputTextSkippingCompletionChecks(self.messageList);
                   const stepMessage = resolveOutputMessageSkippingCompletionChecks(self.messageList);
-                  const iterationPartOffset = stepMessage
-                    ? findIterationPartOffset(self.messageList, stepMessage, lastStepText)
-                    : undefined;
+                  const iterationPartOffset =
+                    stepMessage && isFeedbackContinuation(self.messageList, self.#bufferedSteps)
+                      ? findIterationPartOffset(self.messageList, stepMessage, lastStepText)
+                      : undefined;
                   const separatedIteration =
                     stepMessage && iterationPartOffset !== undefined
                       ? self.messageList.splitResponseMessageAtPartOffset(stepMessage.id, iterationPartOffset)
@@ -1868,6 +1880,20 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                   const earlierTextBeforeProcessing = earlierStepMessage
                     ? resolveMessageText(earlierStepMessage)
                     : undefined;
+                  // When one unsplit response holds every step's text, a processor edit is reconciled across all
+                  // buffered steps. If the response id rotated mid-run (signal, completion retry, resume), earlier
+                  // steps live in an earlier message, so only the last step is updated.
+                  const wholeTextCandidate =
+                    !separatedIteration && stepMessage && self.#bufferedSteps.length > 1
+                      ? joinTextParts(stepMessage)
+                      : undefined;
+                  const holdsEveryStep =
+                    wholeTextCandidate !== undefined &&
+                    wholeTextCandidate === self.#bufferedSteps.map(step => step.text).join('');
+                  const wholeStepPartBoundaries = holdsEveryStep
+                    ? findStepPartBoundaries(stepMessage!, self.#bufferedSteps)
+                    : undefined;
+                  const wholeTextBeforeProcessing = holdsEveryStep ? wholeTextCandidate : undefined;
                   const processorStepMessageId = separatedIteration?.currentMessageId ?? stepMessage?.id;
                   const processorStepMessage = processorStepMessageId
                     ? self.messageList.get.response.db().find(message => message.id === processorStepMessageId)
@@ -1935,6 +1961,27 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
                         ? processedOutputText
                         : `${processedEarlierText}${stepText ?? ''}`
                       : processedOutputText;
+
+                    const processedWholeText =
+                      wholeTextBeforeProcessing !== undefined
+                        ? processedStepMessage
+                          ? joinTextParts(processedStepMessage)
+                          : ''
+                        : undefined;
+                    if (
+                      processedWholeText !== undefined &&
+                      self.#status !== 'canceled' &&
+                      processedWholeText !== wholeTextBeforeProcessing
+                    ) {
+                      reconcileBufferedStepTexts(
+                        self.#bufferedSteps,
+                        processedWholeText,
+                        processedStepMessage,
+                        wholeStepPartBoundaries,
+                        wholeTextBeforeProcessing,
+                      );
+                      stepText = lastStep?.text;
+                    }
 
                     if (processedEarlierText !== undefined) {
                       reconcileBufferedStepTexts(
@@ -2943,6 +2990,13 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
   _getImmediateProviderMetadata() {
     return this.#stepProviderMetadata;
   }
+  /**
+   * @internal Whether any model step finished without failing or being retried
+   * during this run. Unlike the step buffer, goal-evaluation truncation keeps it.
+   */
+  _hasFinishedModelStep(): boolean {
+    return this.#modelStepFinished;
+  }
   /** @internal  */
   _getBaseStream() {
     // The caller now owns the base stream's reader; delayed-promise getters must
@@ -3184,8 +3238,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#toolCallDeltaIdNameMap = Object.create(null);
     this.#toolCallStreamingMeta = Object.create(null);
     this.#pendingToolCalls = Object.create(null);
-    this.#replaceableToolCallIds.clear();
-    this.#attemptToolCallIds.clear();
+    this.#toolCallRepeats.reset();
   }
 
   #createEventedStream() {
@@ -3313,8 +3366,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
       toolCallDeltaIdNameMap: this.#toolCallDeltaIdNameMap,
       toolCallStreamingMeta: this.#toolCallStreamingMeta,
       pendingToolCalls: this.#pendingToolCalls,
-      replaceableToolCallIds: [...this.#replaceableToolCallIds],
-      attemptToolCallIds: [...this.#attemptToolCallIds],
+      ...this.#toolCallRepeats.serialize(),
       toolCalls: this.#toolCalls,
       toolResults: this.#toolResults,
       warnings: this.#warnings,
@@ -3347,8 +3399,7 @@ export class MastraModelOutput<OUTPUT = undefined> extends MastraBase {
     this.#toolCallDeltaIdNameMap = Object.assign(Object.create(null), state.toolCallDeltaIdNameMap);
     this.#toolCallStreamingMeta = Object.assign(Object.create(null), state.toolCallStreamingMeta);
     this.#pendingToolCalls = Object.assign(Object.create(null), state.pendingToolCalls);
-    this.#replaceableToolCallIds = new Set(state.replaceableToolCallIds ?? []);
-    this.#attemptToolCallIds = new Set(state.attemptToolCallIds ?? []);
+    this.#toolCallRepeats.restore(state);
     this.#toolCalls = state.toolCalls;
     this.#toolResults = state.toolResults;
     this.#warnings = state.warnings;

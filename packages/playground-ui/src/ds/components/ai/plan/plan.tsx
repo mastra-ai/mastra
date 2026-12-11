@@ -6,6 +6,7 @@ import { Button } from '@/ds/components/Button';
 import { CollapsibleBox, DEFAULT_COLLAPSED_HEIGHT, useCollapsibleBox } from '@/ds/components/CollapsibleBox';
 import type { CollapsibleBoxState } from '@/ds/components/CollapsibleBox';
 import { MarkdownRenderer } from '@/ds/components/MarkdownRenderer';
+import { useOptionalMessageScroller } from '@/ds/components/MessageScroller';
 import { Txt } from '@/ds/components/Txt';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconClipboard2 } from '@/ds/icons/central/IconClipboard2';
@@ -33,7 +34,19 @@ export interface PlanProps extends ComponentProps<'div'> {
 }
 
 export function Plan({ children, collapsedHeight = DEFAULT_COLLAPSED_HEIGHT, className, ...props }: PlanProps) {
-  const contextValue = useCollapsibleBox({ collapsedHeight });
+  const box = useCollapsibleBox({ collapsedHeight });
+  const scroller = useOptionalMessageScroller();
+  // Every way of expanding the plan (its button, its fade) comes through here. In a chat
+  // that follows its end, keep the plan's start in view instead of riding its growth down.
+  const setExpanded = (expanded: boolean) => {
+    if (expanded && !box.isExpanded) scroller?.stopFollowing();
+    box.setExpanded(expanded);
+  };
+  const contextValue: CollapsibleBoxState = {
+    ...box,
+    setExpanded,
+    toggleExpanded: () => setExpanded(!box.isExpanded),
+  };
 
   return (
     <PlanContext.Provider value={contextValue}>
@@ -126,7 +139,7 @@ export type PlanBodyProps = ComponentProps<'div'>;
 
 export function PlanBody({ children, className, ...props }: PlanBodyProps) {
   return (
-    <div data-slot="plan-body" className={cn('px-5 pt-4 pb-5', className)} {...props}>
+    <div data-slot="plan-body" className={cn('p-4', className)} {...props}>
       {children}
     </div>
   );
@@ -136,7 +149,7 @@ export type PlanIntroProps = ComponentProps<'div'>;
 
 export function PlanIntro({ children, className, ...props }: PlanIntroProps) {
   return (
-    <div data-slot="plan-intro" className={cn('mb-5 space-y-1', className)} {...props}>
+    <div data-slot="plan-intro" className={cn('mb-4 space-y-1', className)} {...props}>
       {children}
     </div>
   );
@@ -202,7 +215,7 @@ export function PlanContent({ children, ...props }: PlanContentProps) {
   return (
     <CollapsibleBox data-slot="plan-content" state={state} {...props}>
       <div className="[&_code]:bg-muted [&_h1]:text-title [&_h2]:text-heading [&_h3]:text-subheading [&_p]:text-body">
-        <MarkdownRenderer className="text-foreground">{children}</MarkdownRenderer>
+        <MarkdownRenderer>{children}</MarkdownRenderer>
       </div>
     </CollapsibleBox>
   );
@@ -237,7 +250,7 @@ export function PlanControls({ children, className, ...props }: PlanControlsProp
       {...props}
     >
       {hasActions ? (
-        <div className="grid w-full max-w-sm grid-cols-[1fr_auto_1fr] items-center gap-2 px-10">{children}</div>
+        <div className="grid w-full max-w-sm grid-cols-[1fr_auto_1fr] items-center gap-2 px-8">{children}</div>
       ) : (
         <PlanExpandButton />
       )}
@@ -245,11 +258,18 @@ export function PlanControls({ children, className, ...props }: PlanControlsProp
   );
 }
 
-export type PlanActionGroupProps = ComponentProps<'div'>;
+export type PlanActionGroupProps = ComponentProps<'div'> & {
+  /** `end` packs the group's buttons against the end edge (the confirming pair of a footer). Defaults to `start`. */
+  align?: 'start' | 'end';
+};
 
-export function PlanActionGroup({ children, className, ...props }: PlanActionGroupProps) {
+export function PlanActionGroup({ children, align = 'start', className, ...props }: PlanActionGroupProps) {
   return (
-    <div data-slot="plan-action-group" className={cn('flex justify-start gap-2 empty:hidden', className)} {...props}>
+    <div
+      data-slot="plan-action-group"
+      className={cn('flex gap-2 empty:hidden', align === 'end' ? 'justify-end' : 'justify-start', className)}
+      {...props}
+    >
       {children}
     </div>
   );

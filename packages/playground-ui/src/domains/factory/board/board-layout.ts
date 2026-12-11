@@ -1,3 +1,6 @@
+import { dataListOwnTracksRowStyles } from '@/ds/components/DataList';
+import { focusRing } from '@/ds/primitives/transitions';
+
 export const BOARD_LAYOUTS = ['board', 'list'] as const;
 export type BoardLayout = (typeof BOARD_LAYOUTS)[number];
 
@@ -25,10 +28,13 @@ export function boardLayoutParams(current: URLSearchParams, layout: BoardLayout)
 export const BOARD_CARD_LAYOUT_CLASS =
   'relative flex min-h-36 flex-col gap-3 rounded-card border border-surface-rim bg-fill-subtle p-2';
 
-// The icon track fits a source icon plus an attached PR icon (2 × 1rem + gap-1.5) so titles line up across rows.
-// The last track fits the widest timestamp, "just now".
-export const BOARD_LIST_ROW_LAYOUT_CLASS =
-  'grid min-h-10 grid-cols-[2.375rem_minmax(0,1fr)_var(--spacing-avatar-sm)_2.625rem] items-center gap-x-3 rounded-lg px-3 py-1 max-sm:grid-cols-[2.375rem_minmax(0,1fr)_auto] max-sm:gap-y-1 max-sm:py-2';
+// A list row's own tracks (`DataList.RowWrapper tracks="own"`). The icon track fits a source icon plus an attached
+// PR icon (2 × 1rem + gap-1.5) so titles line up across rows. The last track fits the widest timestamp, "just now".
+export const BOARD_LIST_ROW_TRACKS =
+  '[--data-list-row-columns:2.375rem_minmax(0,1fr)_var(--spacing-avatar-sm)_2.625rem] max-sm:[--data-list-row-columns:2.375rem_minmax(0,1fr)_auto]';
+
+/** A loading placeholder for a list row, on the same tracks. */
+export const BOARD_LIST_ROW_LAYOUT_CLASS = `${dataListOwnTracksRowStyles} ${BOARD_LIST_ROW_TRACKS}`;
 
 export const BOARD_LIST_GROUP_HEADER_LAYOUT_CLASS = 'mb-1 flex min-h-9 items-center gap-2 rounded-lg py-1 pr-1 pl-3';
 
@@ -36,3 +42,6 @@ export const BOARD_LIST_GROUP_HEADER_SURFACE_CLASS = 'bg-fill-subtle dark:bg-car
 
 export const BOARD_SCROLL_SURFACE_CLASS =
   '[container-type:inline-size] m-px min-h-0 min-w-0 flex-1 [scrollbar-gutter:stable] overflow-auto overscroll-x-contain rounded-[calc(var(--studio-frame-radius,1.5rem)-1px)] lg:overscroll-x-auto';
+
+/** A small inline link to a related card or an upstream issue; sits above the card's stretched link. */
+export const RELATED_ITEM_LINK_CLASS = `hover:text-foreground relative z-10 flex w-fit max-w-full items-center gap-1 rounded-sm hover:underline ${focusRing}`;

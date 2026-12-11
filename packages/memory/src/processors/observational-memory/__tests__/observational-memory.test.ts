@@ -1735,6 +1735,35 @@ describe('Observer Agent Helpers', () => {
       expect(formatted).toContain('Here is my answer');
     });
 
+    it('leaves reasoning out when includeReasoning is false', () => {
+      const user = createTestMessage('Which revision of the drawing is current?', 'user');
+      const answer = createTestMessage('ignored', 'assistant');
+      answer.content = {
+        format: 2,
+        parts: [
+          { type: 'reasoning' as any, reasoning: 'I need to think about this carefully' },
+          { type: 'text', text: 'Here is my answer' },
+        ],
+      };
+      const thinking = createTestMessage('ignored', 'assistant');
+      thinking.content = {
+        format: 2,
+        parts: [{ type: 'reasoning' as any, reasoning: 'I should open the drawing and read the revision block.' }],
+      };
+
+      const formatted = formatMessagesForObserver([user, answer, thinking], { includeReasoning: false });
+      const history = buildObserverHistoryMessage([user, answer, thinking], { includeReasoning: false }) as any;
+      const historyText = history.content.map((part: any) => part.text ?? '').join('\n');
+
+      for (const text of [formatted, historyText]) {
+        expect(text).not.toContain('think about this carefully');
+        expect(text).not.toContain('revision block');
+        expect(text).not.toMatch(/^Reasoning\b/m);
+        expect(text).toContain('Here is my answer');
+        expect(text).toContain('Which revision of the drawing is current?');
+      }
+    });
+
     it('should skip obscured/encrypted reasoning parts', () => {
       const msg = createTestMessage('ignored', 'assistant');
       msg.content = {
@@ -3213,9 +3242,12 @@ describe('Observer Agent Helpers', () => {
         expect(joined).toContain('[File #1: floorplan.pdf]');
       });
 
-      it('honors a mimeType allowlist with glob patterns', () => {
+      it.each([
+        ['honors a mimeType allowlist with glob patterns', 'image/*', false],
+        ['treats a bare "*" allowlist as allow-all', '*', true],
+      ] as const)('%s', (_title, value, expected) => {
         const historyMessage = buildObserverHistoryMessage([buildMessageWithAttachments()], {
-          attachmentFilter: ['image/*'],
+          attachmentFilter: [value],
         });
         const content = historyMessage.content as any[];
 
@@ -3223,7 +3255,7 @@ describe('Observer Agent Helpers', () => {
           true,
         );
         expect(content.some(part => part.type === 'file' && part.data === 'https://example.com/floorplan.pdf')).toBe(
-          false,
+          expected,
         );
 
         const joined = content
@@ -3241,27 +3273,6 @@ describe('Observer Agent Helpers', () => {
         const content = historyMessage.content as any[];
 
         expect(content.some(part => part.type === 'image' || part.type === 'file')).toBe(false);
-
-        const joined = content
-          .filter(part => part.type === 'text')
-          .map(part => part.text)
-          .join('\n');
-        expect(joined).toContain('[Image #1: diagram.png]');
-        expect(joined).toContain('[File #1: floorplan.pdf]');
-      });
-
-      it('treats a bare "*" allowlist as allow-all', () => {
-        const historyMessage = buildObserverHistoryMessage([buildMessageWithAttachments()], {
-          attachmentFilter: ['*'],
-        });
-        const content = historyMessage.content as any[];
-
-        expect(content.some(part => part.type === 'image' && part.image === 'https://example.com/diagram.png')).toBe(
-          true,
-        );
-        expect(content.some(part => part.type === 'file' && part.data === 'https://example.com/floorplan.pdf')).toBe(
-          true,
-        );
 
         const joined = content
           .filter(part => part.type === 'text')
@@ -3524,6 +3535,159 @@ describe('Observer Agent Helpers', () => {
       );
     });
 
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning sends reasoning to the Observer: $sent',
+      async ({ observeReasoning, sent }) => {
+        let capturedPrompt: any;
+
+        const om = new ObservationalMemory({
+          storage: createInMemoryStorage(),
+          observation: {
+            messageTokens: 1000,
+            bufferTokens: false,
+            model: 'test-model',
+            ...(observeReasoning === undefined ? {} : { observeReasoning }),
+          },
+          reflection: { observationTokens: 1000 },
+        });
+
+        vi.spyOn(om.observer as any, 'createAgent').mockReturnValue({
+          stream: async (prompt: any) => {
+            capturedPrompt = prompt;
+            return {
+              getFullOutput: async () => ({
+                text: '<observations>\n- user asked about the drawing\n</observations>',
+                usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+              }),
+            };
+          },
+        });
+
+        const user = createTestMessage('Which revision of the drawing is current?', 'user');
+        const assistant = createTestMessage('ignored', 'assistant');
+        assistant.content = {
+          format: 2,
+          parts: [
+            { type: 'reasoning' as any, reasoning: 'I should open the drawing and read the revision block.' },
+            { type: 'text', text: 'Revision C is current.' },
+          ],
+        };
+
+        await om.observer.call(undefined, [user, assistant]);
+
+        const promptText = capturedPrompt[0].content.map((part: any) => part.text ?? '').join('\n');
+        expect(promptText).toContain('Revision C is current.');
+        if (sent) {
+          expect(promptText).toContain('Reasoning: I should open the drawing and read the revision block.');
+        } else {
+          expect(promptText).not.toContain('revision block');
+          expect(promptText).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
+
+    const createReasoningOm = (observeReasoning: boolean | undefined) =>
+      new ObservationalMemory({
+        storage: createInMemoryStorage(),
+        scope: 'resource',
+        observation: {
+          messageTokens: 1000,
+          bufferTokens: false,
+          model: 'test-model',
+          ...(observeReasoning === undefined ? {} : { observeReasoning }),
+        },
+        reflection: { observationTokens: 1000 },
+      });
+
+    const createReasoningReply = (threadId: string) => {
+      const assistant = createTestMessage('ignored', 'assistant', `${threadId}-reply`);
+      assistant.threadId = threadId;
+      assistant.content = {
+        format: 2,
+        parts: [
+          { type: 'reasoning' as any, reasoning: `Private plan for ${threadId}: check the revision block.` },
+          { type: 'text', text: `Reply for ${threadId}: Revision C is current.` },
+        ],
+      };
+      return assistant;
+    };
+
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning sends reasoning to the multi-thread Observer: $sent',
+      async ({ observeReasoning, sent }) => {
+        let capturedPrompt: any;
+        const om = createReasoningOm(observeReasoning);
+
+        // Capture the request, then stop: only the prompt matters here.
+        vi.spyOn(om.observer as any, 'createAgent').mockReturnValue({
+          stream: async (prompt: any) => {
+            capturedPrompt = prompt;
+            throw new Error('prompt captured');
+          },
+        });
+
+        await expect(
+          om.observer.callMultiThread(
+            undefined,
+            new Map([
+              ['thread-1', [createReasoningReply('thread-1')]],
+              ['thread-2', [createReasoningReply('thread-2')]],
+            ]),
+            ['thread-1', 'thread-2'],
+          ),
+        ).rejects.toThrow('prompt captured');
+
+        const promptText = capturedPrompt[0].content.map((part: any) => part.text ?? '').join('\n');
+        expect(promptText).toContain('Reply for thread-1: Revision C is current.');
+        expect(promptText).toContain('Reply for thread-2: Revision C is current.');
+        if (sent) {
+          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-1: check the revision block\./m);
+          expect(promptText).toMatch(/^Reasoning\b.*Private plan for thread-2: check the revision block\./m);
+        } else {
+          expect(promptText).not.toContain('Private plan');
+          expect(promptText).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
+
+    it.each([
+      { observeReasoning: undefined, sent: true },
+      { observeReasoning: true, sent: true },
+      { observeReasoning: false, sent: false },
+    ])(
+      'observeReasoning $observeReasoning puts sibling-thread reasoning in actor context: $sent',
+      async ({ observeReasoning, sent }) => {
+        const om = createReasoningOm(observeReasoning);
+
+        const context: string = await (om as any).formatUnobservedContextBlocks(
+          new Map([
+            ['current-thread', [createReasoningReply('current-thread')]],
+            ['sibling-thread', [createReasoningReply('sibling-thread')]],
+          ]),
+          'current-thread',
+          undefined,
+        );
+
+        expect(context).toContain('<other-conversation');
+        expect(context).toContain('Reply for sibling-thread: Revision C is current.');
+        expect(context).not.toContain('current-thread');
+        if (sent) {
+          expect(context).toMatch(/^Reasoning\b.*Private plan for sibling-thread: check the revision block\./m);
+        } else {
+          expect(context).not.toContain('Private plan');
+          expect(context).not.toMatch(/^Reasoning\b/m);
+        }
+      },
+    );
+
     it('auto mode resolves function-based observer model and drops attachments for text-only models', async () => {
       let capturedPrompt: any;
 
@@ -3712,6 +3876,196 @@ describe('Observer Agent Helpers', () => {
       }
     });
 
+    it('auto mode drops attachments when any model of a fallback list is text-only', async () => {
+      let capturedPrompt: any;
+
+      const fallbackListFn = () => [
+        { id: 'vision', model: 'openai/gpt-4o' },
+        { id: 'text-only', model: 'deepseek/deepseek-v4-flash' },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi
+        .spyOn(llmModule, 'modelSupportsAttachments')
+        .mockImplementation(routerId => routerId === 'openai/gpt-4o');
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+
+        expect(spy).toHaveBeenCalledWith('deepseek/deepseek-v4-flash');
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(false);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('auto mode ignores a disabled text-only model in a fallback list', async () => {
+      let capturedPrompt: any;
+
+      const fallbackListFn = () => [
+        { id: 'vision', model: 'openai/gpt-4o' },
+        { id: 'text-only', model: 'deepseek/deepseek-v4-flash', enabled: false },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi
+        .spyOn(llmModule, 'modelSupportsAttachments')
+        .mockImplementation(routerId => routerId === 'openai/gpt-4o');
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+
+        expect(spy).not.toHaveBeenCalledWith('deepseek/deepseek-v4-flash');
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(true);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('auto mode leaves no unhandled rejection when an async fallback resolver fails', async () => {
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      const fallbackListFn = () => [
+        { id: 'primary', model: 'openai/gpt-4o' },
+        { id: 'broken', model: async () => Promise.reject(new Error('missing provider key')) },
+      ];
+
+      const observer = new ObserverRunner({
+        observationConfig: {
+          model: fallbackListFn,
+          messageTokens: 1000,
+          bufferTokens: false,
+          previousObserverTokens: 1000,
+          observeAttachments: 'auto',
+        } as any,
+        observedMessageIds: new Set(),
+        resolveModel: async () => ({ model: fallbackListFn as any }),
+        tokenCounter: {
+          countMessages: () => 1,
+        } as any,
+      });
+
+      let capturedPrompt: any;
+      vi.spyOn(observer as any, 'createAgent').mockReturnValue({
+        stream: async (prompt: any) => {
+          capturedPrompt = prompt;
+          return {
+            getFullOutput: async () => ({
+              text: '<observations>\n- test\n</observations>',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+            }),
+          };
+        },
+      });
+
+      const llmModule = await import('@mastra/core/llm');
+      const spy = vi.spyOn(llmModule, 'modelSupportsAttachments').mockReturnValue(true);
+
+      try {
+        const message = createTestMessage('ignored', 'user');
+        message.content = {
+          format: 2,
+          parts: [
+            { type: 'text', text: 'Please check this image.' },
+            { type: 'image', image: 'https://example.com/photo.png', mimeType: 'image/png' } as any,
+          ],
+        };
+        const requestContext = new RequestContext();
+        requestContext.set(MASTRA_THREAD_ID_KEY, 'test-thread');
+
+        await observer.call(undefined, [message], undefined, { requestContext });
+        await new Promise(resolve => setImmediate(resolve));
+
+        expect(unhandled).not.toHaveBeenCalled();
+        // A model it can't identify still counts as taking attachments.
+        const content = capturedPrompt[0].content as any[];
+        expect(content.some((part: any) => part.type === 'image')).toBe(true);
+      } finally {
+        spy.mockRestore();
+        process.off('unhandledRejection', unhandled);
+      }
+    });
+
     it('should keep skip-continuation task guidance separate from resolved output sections', async () => {
       let capturedPrompt: any;
 
@@ -3801,7 +4155,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'anthropic', modelId: 'claude-opus-4-6', model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
     });
 
     it('serializes auto as selection metadata without resolving it as a routed model', async () => {
@@ -3821,16 +4175,23 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'openai', modelId: 'gpt-5.5', model: 'openai/gpt-5.5' },
         }),
-      ).resolves.toMatchObject({ model: 'google/gemini-2.5-flash' });
+      ).resolves.toMatchObject({ model: 'google/gemini-3.5-flash-lite' });
     });
 
-    it('preserves the exact actor model for unknown and custom providers', async () => {
+    it.each([
+      ['preserves the exact actor model for unknown and custom providers', 'custom-gateway', 'custom-model'],
+      [
+        'preserves a built-in actor model instance whose sibling route is not known to be usable',
+        'anthropic',
+        'claude-opus-4-6',
+      ],
+    ] as const)('%s', async (_title, provider, modelId) => {
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const actorModel = new MockLanguageModelV2({ provider: 'custom-gateway', modelId: 'custom-model' });
+      const actorModel = new MockLanguageModelV2({ provider, modelId });
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto' });
 
       const resolved = await (om as any).resolveObservationModel(1, {
-        currentModel: { provider: 'custom-gateway', modelId: 'custom-model', model: actorModel },
+        currentModel: { provider, modelId, model: actorModel },
       });
 
       expect(resolved.model).toBe(actorModel);
@@ -3846,18 +4207,6 @@ describe('Observer Agent Helpers', () => {
 
       expect(mainAgent.getModel).toHaveBeenCalledOnce();
       expect(resolved.model).toBe(fallbackModel);
-    });
-
-    it('preserves a built-in actor model instance whose sibling route is not known to be usable', async () => {
-      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const actorModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-opus-4-6' });
-      const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto' });
-
-      const resolved = await (om as any).resolveObservationModel(1, {
-        currentModel: { provider: 'anthropic', modelId: 'claude-opus-4-6', model: actorModel },
-      });
-
-      expect(resolved.model).toBe(actorModel);
     });
 
     it('maps a plain string-backed router captured by the processor path to its provider low-cost model', async () => {
@@ -4078,7 +4427,7 @@ describe('Observer Agent Helpers', () => {
 
     it('routes the pick through resolveModel with the request context', async () => {
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
       const resolveModel = vi.fn(async () => routedModel);
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
       const requestContext = new RequestContext();
@@ -4088,7 +4437,7 @@ describe('Observer Agent Helpers', () => {
         currentModel: { model: 'anthropic/claude-opus-4-6' },
       });
 
-      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
       expect(resolved.model).toBe(routedModel);
     });
 
@@ -4102,6 +4451,32 @@ describe('Observer Agent Helpers', () => {
 
       expect(resolved.model).toBe(actorModel);
       expect(resolveModel).not.toHaveBeenCalled();
+    });
+
+    it('routes the provider pick through resolveModel for an actor router that exposes no id', async () => {
+      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
+      // A host-scoped gateway, like the request-scoped router Mastra Code builds: the router has
+      // no id because the id alone can't rebuild its route, but the host's resolveModel can.
+      const actorModel = new ModelRouterLanguageModel('anthropic/claude-opus-5-5', [
+        {
+          id: 'host-gateway',
+          name: 'Host gateway',
+          handlesModel: (modelId: string) => modelId === 'anthropic/claude-opus-5-5',
+        } as any,
+      ]);
+      expect(actorModel.id).toBeUndefined();
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
+      const resolveModel = vi.fn(async () => routedModel);
+      const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
+      const requestContext = new RequestContext();
+
+      const resolved = await (om as any).resolveObservationModel(1, {
+        requestContext,
+        currentModel: { model: actorModel },
+      });
+
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
+      expect(resolved.model).toBe(routedModel);
     });
 
     it('lets a dynamic model function choose auto or a concrete model per request', async () => {
@@ -4120,7 +4495,7 @@ describe('Observer Agent Helpers', () => {
           requestContext: autoContext,
           currentModel: { model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
       await expect(
         (om as any).resolveObservationModel(1, {
           requestContext: pinnedContext,
@@ -4145,7 +4520,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
         }),
-      ).resolves.toMatchObject({ model: 'deepseek/deepseek-v4-flash' });
+      ).resolves.toMatchObject({ model: 'deepseek/deepseek-flash' });
       await expect(
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
@@ -5107,15 +5482,17 @@ _range: \`ignored-by-reconciler\`_
       expect(result.observations).not.toContain('[O1-N1]');
     });
 
-    it('should reconcile reflected markdown groups back to canonical grouped observations', () => {
-      const sourceObservations = `<observation-group id="group-a" range="m1:m2">
+    it.each([
+      [
+        'should reconcile reflected markdown groups back to canonical grouped observations',
+        `<observation-group id="group-a" range="m1:m2">
 - 🔴 User is building a React app
 </observation-group>
 
 <observation-group id="group-b" range="m3:m4">
 - 🟡 Needs help with auth flow
-</observation-group>`;
-      const output = `
+</observation-group>`,
+        `
 <observations>
 ## Group \`merged-project\`
 _range: \`ignored-by-reconciler\`_
@@ -5123,45 +5500,39 @@ _range: \`ignored-by-reconciler\`_
 [O1] - 🔴 User is building a React app
 [O2] - 🟡 Needs help with auth flow
 </observations>
-      `;
-
-      const result = parseReflectorOutput(output, sourceObservations);
-
-      expect(result.observations).toBe(`<observation-group id="merged-project" range="m1:m4" kind="reflection">
+      `,
+        `<observation-group id="merged-project" range="m1:m4" kind="reflection">
 - 🔴 User is building a React app
 - 🟡 Needs help with auth flow
-</observation-group>`);
-    });
-
-    it('should keep original group ids for unchanged reflected sections', () => {
-      const sourceObservations = `<observation-group id="group-a" range="m1:m2">
+</observation-group>`,
+      ],
+      [
+        'should keep original group ids for unchanged reflected sections',
+        `<observation-group id="group-a" range="m1:m2">
 - 🔴 User is building a React app
-</observation-group>`;
-      const output = `
+</observation-group>`,
+        `
 <observations>
 ## Group \`group-a\`
 _range: \`ignored-by-reconciler\`_
 
 [O1] - 🔴 User is building a React app
 </observations>
-      `;
-
-      const result = parseReflectorOutput(output, sourceObservations);
-
-      expect(result.observations).toBe(`<observation-group id="group-a" range="m1:m2" kind="reflection">
+      `,
+        `<observation-group id="group-a" range="m1:m2" kind="reflection">
 - 🔴 User is building a React app
-</observation-group>`);
-    });
-
-    it('should compact merged ranges across already-merged source groups', () => {
-      const sourceObservations = `<observation-group id="group-a" range="m1:m2">
+</observation-group>`,
+      ],
+      [
+        'should compact merged ranges across already-merged source groups',
+        `<observation-group id="group-a" range="m1:m2">
 - 🔴 User is building a React app
 </observation-group>
 
 <observation-group id="group-c" range="m3:m4" kind="reflection">
 - 🟡 Needs help with auth flow
-</observation-group>`;
-      const output = `
+</observation-group>`,
+        `
 <observations>
 ## Group \`merged-project\`
 _range: \`ignored-by-reconciler\`_
@@ -5169,14 +5540,19 @@ _range: \`ignored-by-reconciler\`_
 [O1] - 🔴 User is building a React app
 [O2] - 🟡 Needs help with auth flow
 </observations>
-      `;
+      `,
+        `<observation-group id="merged-project" range="m1:m4" kind="reflection">
+- 🔴 User is building a React app
+- 🟡 Needs help with auth flow
+</observation-group>`,
+      ],
+    ] as const)('%s', (_title, sourceObservationsValue, outputValue, expected) => {
+      const sourceObservations = sourceObservationsValue;
+      const output = outputValue;
 
       const result = parseReflectorOutput(output, sourceObservations);
 
-      expect(result.observations).toBe(`<observation-group id="merged-project" range="m1:m4" kind="reflection">
-- 🔴 User is building a React app
-- 🟡 Needs help with auth flow
-</observation-group>`);
+      expect(result.observations).toBe(expected);
     });
 
     it('should compact a real reflected group with bloated legacy reflection metadata', () => {
@@ -6787,33 +7163,37 @@ describe('Scenario: Reflection Creates New Generation', () => {
 
 describe('Current Task Validation', () => {
   describe('hasCurrentTaskSection', () => {
-    it('should detect <current-task> XML tag', () => {
-      const observations = `<observations>
+    it.each([
+      [
+        'should detect <current-task> XML tag',
+        `<observations>
 - 🔴 User preference
 - 🟡 Some task
 </observations>
 
 <current-task>
 Implement the login feature
-</current-task>`;
-
-      expect(hasCurrentTaskSection(observations)).toBe(true);
-    });
-
-    it('should detect <current-task> tag case-insensitively', () => {
-      const observations = `<Current-Task>
+</current-task>`,
+        true,
+      ],
+      [
+        'should detect <current-task> tag case-insensitively',
+        `<Current-Task>
 The user wants to refactor the API
-</Current-Task>`;
-
-      expect(hasCurrentTaskSection(observations)).toBe(true);
-    });
-
-    it('should return false when missing', () => {
-      const observations = `- 🔴 User preference
+</Current-Task>`,
+        true,
+      ],
+      [
+        'should return false when missing',
+        `- 🔴 User preference
 - 🟡 Some observation
-- ������ Minor note`;
+- ������ Minor note`,
+        false,
+      ],
+    ] as const)('%s', (_title, observationsValue, expected) => {
+      const observations = observationsValue;
 
-      expect(hasCurrentTaskSection(observations)).toBe(false);
+      expect(hasCurrentTaskSection(observations)).toBe(expected);
     });
   });
 
@@ -7279,6 +7659,116 @@ Ask about favorite Italian dishes
     const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
     expect(systemMessage).toBeDefined();
     expect(systemMessage.content).toContain(customInstruction);
+  });
+
+  const markSystemPrompt = (calls: string[], name: string) => ({
+    id: `mark-${name}`,
+    processLLMRequest: ({ prompt }: { prompt: any[] }) => {
+      calls.push(name);
+      return {
+        prompt: prompt.map(message =>
+          message.role === 'system' ? { ...message, providerOptions: { test: { marked: name } } } : message,
+        ),
+      };
+    },
+  });
+
+  const observerOutput = `<observations>
+- User likes pizza
+</observations>
+<current-task>
+- Primary: Discussing food preferences
+</current-task>`;
+
+  const textResult = (text: string) => ({
+    rawCall: { rawPrompt: null, rawSettings: {} },
+    finishReason: 'stop' as const,
+    usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    content: [{ type: 'text' as const, text }],
+    warnings: [],
+  });
+
+  it("runs the observation config's input processors on the observer's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult(observerOutput);
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'observer')],
+      },
+      reflection: { observationTokens: 10000 },
+      scope: 'thread',
+    });
+    await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['observer']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'observer' } });
+  });
+
+  it("runs the reflection config's input processors on the reflector's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({ doGenerate: async () => textResult(observerOutput) }) as any,
+      },
+      reflection: {
+        observationTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult('<observations>\n- User likes pizza\n</observations>');
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'reflector')],
+      },
+      scope: 'thread',
+    });
+    const record = await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+    await storage.updateActiveObservations({
+      id: record.id,
+      observations: '- Existing observation 1\n- Existing observation 2',
+      tokenCount: 50000,
+      lastObservedAt: new Date(Date.now() - 60_000),
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['reflector']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'reflector' } });
   });
 });
 
@@ -9690,6 +10180,7 @@ describe('Resource Scope: other-conversation blocks after observation', () => {
       ].join('\n\n'),
       tokenCount: 50,
       lastObservedAt: threadAObservedAt, // Resource-level cursor set to Thread A's observation time
+      observedMessageIds: ['msg-a-1', 'msg-a-2'],
     });
 
     // Verify setup: resource-level lastObservedAt is set
@@ -9753,12 +10244,13 @@ describe('Resource Scope: other-conversation blocks after observation', () => {
     const omContent = omContents.join('\n\n');
 
     expect(omContents[0]).toContain(
-      'The following observations block contains your memory of past conversations with this user.',
+      'The following observations blocks contain your memory of past conversations with this user.',
     );
-    expect(omContents).toContain('<observations>');
-    expect(omContents).toContain(`<thread id="thread-A">\n- 🔴 User's favorite color is blue\n</thread>`);
     expect(omContents).toContain(
-      `<thread id="thread-A">\n- 🔴 User is debugging observational memory prompt ordering\n</thread>`,
+      `<observations>\n<thread id="thread-A">\n- 🔴 User's favorite color is blue\n</thread>\n</observations>`,
+    );
+    expect(omContents).toContain(
+      `<observations>\n<thread id="thread-A">\n- 🔴 User is debugging observational memory prompt ordering\n</thread>\n</observations>`,
     );
 
     // KEY ASSERTION: Thread A's already-observed messages (≤ lastObservedAt) should NOT
@@ -10738,6 +11230,62 @@ describe('Async Buffering Config Validation', () => {
     expect(om.buffering.isAsyncReflectionEnabled()).toBe(false);
   });
 
+  describe('tiny messageTokens with fractional bufferTokens', () => {
+    const createOM = (observation: Record<string, unknown>) =>
+      new ObservationalMemory({
+        storage: createInMemoryStorage(),
+        scope: 'thread',
+        model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }),
+        observation: observation as any,
+      });
+
+    it('allows messageTokens: 2 with default buffering', () => {
+      const om = createOM({ messageTokens: 2 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+      expect(om.buffering.isAsyncObservationEnabled()).toBe(true);
+    });
+
+    it('allows messageTokens: 3 with default buffering', () => {
+      const om = createOM({ messageTokens: 3 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+    });
+
+    it('allows messageTokens: 2 with explicit bufferTokens: 0.2', () => {
+      const om = createOM({ messageTokens: 2, bufferTokens: 0.2 });
+      expect((om as any).observationConfig.bufferTokens).toBe(1);
+    });
+
+    it('names messageTokens and its minimum for messageTokens: 1 with default buffering', () => {
+      let error: Error | undefined;
+      try {
+        createOM({ messageTokens: 1 });
+      } catch (e) {
+        error = e as Error;
+      }
+      expect(error?.message).toContain('observation.messageTokens must be at least 2');
+      expect(error?.message).toContain('bufferTokens: false');
+      expect(error?.message).not.toContain('bufferTokens must be > 0');
+    });
+
+    it('allows messageTokens: 1 when buffering is disabled', () => {
+      const om = createOM({ messageTokens: 1, bufferTokens: false });
+      expect(om.buffering.isAsyncObservationEnabled()).toBe(false);
+    });
+
+    it('resolves memory.omEngine for messageTokens: 2', async () => {
+      const memory = new Memory({
+        storage: new InMemoryStore(),
+        options: {
+          observationalMemory: {
+            model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }) as any,
+            observation: { messageTokens: 2 },
+          },
+        },
+      });
+      await expect(memory.omEngine).resolves.toBeInstanceOf(ObservationalMemory);
+    });
+  });
+
   it('should throw if bufferActivation is zero', () => {
     expect(
       () =>
@@ -10905,17 +11453,20 @@ describe('Async Buffering Config Validation', () => {
 // =============================================================================
 
 describe('Async Buffering Defaults & Disabling', () => {
-  it('should enable async buffering by default (no explicit config)', () => {
+  it.each([
+    ['should enable async buffering by default (no explicit config)', 'thread', true],
+    ['should disable async buffering by default for resource scope', 'resource', false],
+  ] as const)('%s', (_title, scope, expected) => {
     const om = new ObservationalMemory({
       storage: createInMemoryStorage(),
-      scope: 'thread',
+      scope,
       model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }),
       observation: { messageTokens: 50000 },
       reflection: { observationTokens: 20000 },
     });
 
-    expect(om.buffering.isAsyncObservationEnabled()).toBe(true);
-    expect(om.buffering.isAsyncReflectionEnabled()).toBe(true);
+    expect(om.buffering.isAsyncObservationEnabled()).toBe(expected);
+    expect(om.buffering.isAsyncReflectionEnabled()).toBe(expected);
   });
 
   it('should apply correct default values for async buffering', () => {
@@ -10962,19 +11513,6 @@ describe('Async Buffering Defaults & Disabling', () => {
     expect(obsConfig.blockAfter).toBeUndefined();
     expect(reflConfig.bufferActivation).toBeUndefined();
     expect(reflConfig.blockAfter).toBeUndefined();
-  });
-
-  it('should disable async buffering by default for resource scope', () => {
-    const om = new ObservationalMemory({
-      storage: createInMemoryStorage(),
-      scope: 'resource',
-      model: createStreamCapableMockModel({ defaultObjectGenerationMode: 'json' }),
-      observation: { messageTokens: 50000 },
-      reflection: { observationTokens: 20000 },
-    });
-
-    expect(om.buffering.isAsyncObservationEnabled()).toBe(false);
-    expect(om.buffering.isAsyncReflectionEnabled()).toBe(false);
   });
 
   it('should throw when resource scope has explicit async config', () => {

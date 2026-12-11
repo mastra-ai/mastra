@@ -10,50 +10,133 @@ packages:
 
 The `XAIRealtimeVoice` class provides realtime voice interaction capabilities using the xAI Grok Voice Agent API. It implements Mastra's `MastraVoice` realtime contract and supports bidirectional audio streaming, text turns, server VAD, xAI voices, function tools, and xAI server-side tools.
 
-## Usage example
+## Installation
 
-```typescript
+```bash npm2yarn
+npm install @mastra/voice-xai-realtime@latest @mastra/node-audio@latest
+```
+
+`@mastra/node-audio` plays audio and reads the microphone in Node.js. The examples on this page use it.
+
+## Usage
+
+### Configure the API key
+
+`XAIRealtimeVoice` reads `XAI_API_KEY` when you don't pass `apiKey` or `ephemeralToken`, and `connect()` throws when none is available. See [Authentication](#authentication) for ephemeral tokens.
+
+```bash title=".env"
+XAI_API_KEY=your-xai-api-key
+```
+
+### Add the voice to an agent
+
+Pass the provider as `voice` when you create the agent:
+
+```typescript title="src/mastra/agents/realtime-agent.ts"
 import { Agent } from '@mastra/core/agent'
-import { getMicrophoneStream, playAudio } from '@mastra/node-audio'
 import { XAIRealtimeVoice } from '@mastra/voice-xai-realtime'
 
-const voice = new XAIRealtimeVoice({
-  apiKey: process.env.XAI_API_KEY,
-  model: 'grok-voice-think-fast-1.0',
-  speaker: 'eve',
-  instructions: 'You are a concise voice assistant.',
-  turnDetection: { type: 'server_vad' },
+export const realtimeAgent = new Agent({
+  id: 'realtime-agent',
+  name: 'Realtime Agent',
+  instructions: 'You are a helpful voice assistant. Keep answers short.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  voice: new XAIRealtimeVoice({
+    speaker: 'eve',
+    turnDetection: { type: 'server_vad' },
+  }),
+})
+```
+
+`grok-voice-think-fast-1.0` is the default model and `eve` the default voice.
+
+Register the agent on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { realtimeAgent } from './agents/realtime-agent'
+
+export const mastra = new Mastra({
+  agents: { realtimeAgent },
+})
+```
+
+### Have a conversation
+
+Get the agent's voice with `getVoice()`, which also hands the agent's instructions and tools to the session. Call `connect()` before anything else, listen for events, and stream microphone audio with `send()`:
+
+```typescript
+import { getMicrophone, playAudio } from '@mastra/node-audio'
+import { mastra } from './mastra'
+
+const voice = await mastra.getAgent('realtimeAgent').getVoice()
+await voice.connect()
+
+// Each response arrives as a readable stream of PCM audio
+voice.on('speaker', stream => {
+  playAudio(stream)
 })
 
-const agent = new Agent({
-  id: 'voice-agent',
-  name: 'Voice Agent',
-  instructions: 'You are a helpful voice assistant.',
-  model: 'xai/grok-4.3',
-  voice,
-})
-
-await agent.voice.connect()
-
-agent.voice.on('speaker', audioStream => {
-  playAudio(audioStream)
-})
-
-agent.voice.on('writing', ({ text, role }) => {
+// Transcripts of what the user and the agent say
+voice.on('writing', ({ text, role }) => {
   console.log(`${role}: ${text}`)
 })
 
-await agent.voice.speak('How can I help you today?')
+await voice.speak('Hello, how can I help you today?')
 
-const microphoneStream = getMicrophoneStream()
-await agent.voice.send(microphoneStream)
+// send() starts relaying microphone audio and returns immediately
+const { mic, stream: microphoneStream } = getMicrophone()
+await voice.send(microphoneStream)
 
-agent.voice.close()
+// Call this from your own conversation logic, for example when the user hangs up
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.close()
+}
 ```
+
+## Verify the setup
+
+Run a short script that connects, asks the agent to speak, and counts the audio chunks that arrive in the next 10 seconds:
+
+```typescript title="src/verify-realtime.ts"
+import { mastra } from './mastra'
+
+async function main() {
+  const voice = await mastra.getAgent('realtimeAgent').getVoice()
+
+  let chunks = 0
+  voice.on('speaking', () => {
+    chunks++
+  })
+
+  await voice.connect()
+  await voice.speak('Hello from Mastra')
+  await new Promise(resolve => setTimeout(resolve, 10_000))
+  voice.close()
+
+  console.log(
+    chunks > 0 ? `Realtime voice works: received ${chunks} audio chunks` : 'No audio received',
+  )
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-realtime.ts
+```
+
+The script prints `Realtime voice works: received <n> audio chunks`. If it throws or prints `No audio received`, check `XAI_API_KEY`.
+
+## Authentication
+
+Use `apiKey` or `XAI_API_KEY` for server-side applications. This provider is built for Node.js server-side runtimes. If you already create xAI ephemeral tokens on your server, you can pass one as `ephemeralToken`; the provider uses the `xai-client-secret.<token>` WebSocket protocol instead of an authorization header. If both `apiKey` and `ephemeralToken` are configured, the provider uses the ephemeral token.
 
 ## Configuration
 
-### Constructor options
+### Constructor parameters
 
 <PropertiesTable
   content={[
@@ -152,10 +235,6 @@ const voice = new XAIRealtimeVoice({
   },
 })
 ```
-
-## Authentication
-
-Use `apiKey` or `XAI_API_KEY` for server-side applications. This provider is built for Node.js server-side runtimes. If you already create xAI ephemeral tokens on your server, you can pass one as `ephemeralToken`; the provider uses the `xai-client-secret.<token>` WebSocket protocol instead of an authorization header. If both `apiKey` and `ephemeralToken` are configured, the provider uses the ephemeral token.
 
 ## Methods
 

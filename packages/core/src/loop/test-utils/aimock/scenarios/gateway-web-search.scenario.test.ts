@@ -1,5 +1,8 @@
+import { createAnthropic } from '@ai-sdk/anthropic-v6';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
+import { MastraModelGateway } from '../../../../llm/model/gateways/base';
+import type { GatewayLanguageModel } from '../../../../llm/model/gateways/base';
 import { MastraGateway } from '../../../../llm/model/gateways/mastra';
 import { ModelRouterLanguageModel } from '../../../../llm/model/router';
 import { createTool, webSearchTool } from '../../../../tools';
@@ -28,6 +31,45 @@ const providerTool = (id: string, args: Record<string, unknown> = {}) => ({
   name: id.slice(id.indexOf('.') + 1),
   args,
 });
+
+/**
+ * A host gateway shaped like Mastra Code's: every model id sits under its own prefix, `mastra/...`
+ * ids are forwarded to the Mastra gateway, and any other id calls the provider directly.
+ */
+class HostGateway extends MastraModelGateway {
+  readonly id = 'mastracode';
+  readonly name = 'Host gateway';
+  readonly #baseUrl: string;
+
+  constructor(baseUrl: string) {
+    super();
+    this.#baseUrl = baseUrl;
+  }
+
+  async fetchProviders() {
+    return {};
+  }
+
+  buildUrl() {
+    return undefined;
+  }
+
+  async getApiKey() {
+    return 'test-key';
+  }
+
+  async resolveLanguageModel({ providerId, modelId, apiKey }: { providerId: string; modelId: string; apiKey: string }) {
+    if (providerId === 'mastra') {
+      const [gatewayProviderId, ...rest] = modelId.split('/');
+      return new MastraGateway({ apiKey, baseUrl: this.#baseUrl }).resolveLanguageModel({
+        providerId: gatewayProviderId!,
+        modelId: rest.join('/'),
+        apiKey,
+      });
+    }
+    return createAnthropic({ apiKey, baseURL: `${this.#baseUrl}/v1` })(modelId) as unknown as GatewayLanguageModel;
+  }
+}
 
 describeForAllEngines('AIMock loop scenario: web search through the Mastra gateway', engine => {
   const getMock = useLoopScenarioAimock();
@@ -85,6 +127,46 @@ describeForAllEngines('AIMock loop scenario: web search through the Mastra gatew
     });
   }
 
+  // Technical: the agent resolved webSearchTool to the model provider's native tool before the
+  // request reached the gateway, and threw for every provider without one, although the gateway
+  // runs its own web search for any tool-calling model.
+  for (const model of [
+    'mastra/deepseek/deepseek-v4-flash-latest',
+    'mastra/~deepseek/deepseek-flash-latest',
+    'mastra/~openai/gpt-sol-latest',
+  ]) {
+    it(`an agent with webSearchTool on ${model} asks the gateway for its web search`, async () => {
+      const { text, errors } = await runWithTools(gatewayModel(model), { web_search: webSearchTool });
+
+      expect(errors).toBe('');
+      expect(text).toBe('Mostly clear, 4°C.');
+      expect(sentBodies[0]?.model).toBe(model.slice('mastra/'.length));
+      expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+    });
+  }
+
+  // Technical: a model built by MastraGateway.resolveLanguageModel and passed to the agent directly
+  // reports `openrouter` as its provider, so webSearchTool could not tell it was on the gateway.
+  for (const [providerId, modelId] of [
+    ['deepseek', 'deepseek-v4-flash-latest'],
+    ['openai', 'gpt-6.1-sol'],
+  ] as const) {
+    it(`an agent with webSearchTool on a ${providerId} model from MastraGateway.resolveLanguageModel asks the gateway for its web search`, async () => {
+      const model = () =>
+        new MastraGateway({ apiKey: 'test-key', baseUrl: getMock().url }).resolveLanguageModel({
+          providerId,
+          modelId,
+          apiKey: 'test-key',
+        });
+      const { text, errors } = await runWithTools(model, { web_search: webSearchTool });
+
+      expect(errors).toBe('');
+      expect(text).toBe('Mostly clear, 4°C.');
+      expect(sentBodies[0]?.model).toBe(`${providerId}/${modelId}`);
+      expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+    });
+  }
+
   it('web search is swapped without disturbing function tools or an explicit gateway search tool', async () => {
     const lookup = createTool({
       id: 'lookup',
@@ -111,6 +193,73 @@ describeForAllEngines('AIMock loop scenario: web search through the Mastra gatew
 
     expect(sentToolTypes()).toEqual(['openrouter:web_search']);
   });
+
+  const hostGatewayModel = (id: string) => () =>
+    new ModelRouterLanguageModel(id as `${string}/${string}`, [new HostGateway(getMock().url)]);
+
+  // Technical: the swap was keyed on the router's gateway id being `mastra`, so a host gateway
+  // forwarding `mastra/...` models sent the native tool and the gateway answered 422.
+  for (const nativeToolId of ['anthropic.web_search_20250305', 'openai.web_search']) {
+    it(`a session that falls back to a gateway model behind a host gateway keeps web search (${nativeToolId})`, async () => {
+      // The session's first model was a direct Anthropic/OpenAI one, so its native search tool is
+      // still in the tool list when the fallback model runs.
+      const { text, errors } = await runWithTools(
+        hostGatewayModel('mastracode/mastra/deepseek/deepseek-v4-flash-latest'),
+        { web_search: providerTool(nativeToolId) },
+      );
+
+      expect(errors).toBe('');
+      expect(text).toBe('Mostly clear, 4°C.');
+      expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+    });
+  }
+
+  it('an agent with webSearchTool on a gateway model behind a host gateway asks the gateway for its web search', async () => {
+    const { text, errors } = await runWithTools(
+      hostGatewayModel('mastracode/mastra/deepseek/deepseek-v4-flash-latest'),
+      { web_search: webSearchTool },
+    );
+
+    expect(errors).toBe('');
+    expect(text).toBe('Mostly clear, 4°C.');
+    expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+  });
+
+  it('a generate call to a gateway model behind a host gateway sends the gateway web search', async () => {
+    getMock().on({}, { content: 'Mostly clear, 4°C.' });
+
+    await hostGatewayModel('mastracode/mastra/alibaba/qwen4-max')().doGenerate({
+      prompt: [{ role: 'user', content: [{ type: 'text', text: 'What is the weather in London?' }] }],
+      tools: [providerTool('anthropic.web_search_20250305')],
+    } as any);
+
+    expect(sentToolTypes()).toEqual(['openrouter:web_search']);
+  });
+
+  it('a model the host gateway sends straight to its provider keeps the native web search', async () => {
+    const { text } = await runWithTools(hostGatewayModel('mastracode/anthropic/claude-sonnet-5-5'), {
+      web_search: providerTool('anthropic.web_search_20250305'),
+    });
+
+    expect(text).toBe('Mostly clear, 4°C.');
+    expect(sentToolTypes()).toEqual(['web_search_20250305']);
+  });
+
+  // Durable preparation logs a tool conversion error and runs the turn without any tools, so on
+  // those engines the model answers as if web search were never configured.
+  const itFailsOnDurablePreparation = engine === 'normal' || engine === 'fs' ? it : it.fails;
+
+  itFailsOnDurablePreparation(
+    'an agent with webSearchTool on a model that is not on the gateway and has no native web search fails with a message naming the supported providers',
+    async () => {
+      await expect(
+        runWithTools(hostGatewayModel('mastracode/deepseek/deepseek-chat'), { web_search: webSearchTool }),
+      ).rejects.toThrow(
+        'The built-in webSearchTool supports OpenAI, Anthropic, Google, and xAI models. Could not infer a supported provider from "deepseek".',
+      );
+      expect(sentBodies).toHaveLength(0);
+    },
+  );
 
   it('the OAuth Anthropic route keeps the native Anthropic web search', async () => {
     // This route calls the Anthropic Messages API, which runs the native tool itself.

@@ -161,6 +161,15 @@ export interface SubscribeAgentThreadParams {
 }
 
 export type AbortAgentThreadParams = GeneratedRequest<Body<'POST /agents/:agentId/threads/abort'>>;
+export type AgentThreadObjective = NonNullable<
+  GeneratedResponse<'GET /agents/:agentId/threads/:threadId/objective'>['goal']
+>;
+export type AgentThreadObjectiveParams = { threadId: string; resourceId?: string };
+export type SetAgentThreadObjectiveParams = AgentThreadObjectiveParams &
+  GeneratedRequest<Body<'PUT /agents/:agentId/threads/:threadId/objective'>>;
+export type UpdateAgentThreadObjectiveParams = AgentThreadObjectiveParams &
+  GeneratedRequest<Body<'PATCH /agents/:agentId/threads/:threadId/objective'>>;
+export type AgentThreadObjectiveResponse = GeneratedResponse<'GET /agents/:agentId/threads/:threadId/objective'>;
 
 /** Cancels pending signals on the server process handling the request. */
 export type CancelQueuedAgentMessagesParams = GeneratedRequest<Body<'POST /agents/:agentId/threads/signals/cancel'>>;
@@ -195,6 +204,13 @@ export interface ProcessAgentThreadStreamOptions<WITH_RUN_STATUS extends boolean
         /** Delay between reconnect attempts in milliseconds. Defaults to 1000. */
         delayMs?: number;
       };
+  /**
+   * Takes the stream for dead when it sends nothing, heartbeats included, for this many milliseconds: processing
+   * rejects, or reconnects with `reconnect`. A Mastra server writes a heartbeat every 25 seconds on a quiet thread
+   * stream, so about 60 seconds tells a dead connection (a phone left on a lost network) from a quiet thread. By
+   * default, processing waits on the stream however long it stays silent.
+   */
+  idleTimeoutMs?: number;
 }
 
 export interface RequestOptions {
@@ -587,6 +603,29 @@ export type CloneMemoryThreadResponse = GeneratedResponse<'POST /memory/threads/
   thread: StorageThreadType;
   clonedMessages: MastraDBMessage[];
 };
+
+export type BranchMemoryThreadParams = GeneratedRequest<Body<'POST /memory/threads/:threadId/branch'>> &
+  GeneratedRequest<QueryParams<'POST /memory/threads/:threadId/branch'>> &
+  RequestContextOptions;
+
+export type BranchMemoryThreadResponse = GeneratedResponse<'POST /memory/threads/:threadId/branch'>;
+
+export type GetMemoryThreadParentParams = GeneratedRequest<QueryParams<'GET /memory/threads/:threadId/parent'>> &
+  RequestContextOptions;
+
+export type GetMemoryThreadParentResponse = GeneratedResponse<'GET /memory/threads/:threadId/parent'>;
+
+export type ListMemoryThreadBranchesParams = GeneratedRequest<QueryParams<'GET /memory/threads/:threadId/branches'>> &
+  RequestContextOptions;
+
+export type ListMemoryThreadBranchesResponse = GeneratedResponse<'GET /memory/threads/:threadId/branches'>;
+
+export type GetMemoryThreadBranchHistoryParams = GeneratedRequest<
+  QueryParams<'GET /memory/threads/:threadId/branch-history'>
+> &
+  RequestContextOptions;
+
+export type GetMemoryThreadBranchHistoryResponse = GeneratedResponse<'GET /memory/threads/:threadId/branch-history'>;
 
 export type TransferMemoryThreadParams = GeneratedRequest<
   Body<'POST /memory/threads/:threadId/transfer'> & QueryParams<'POST /memory/threads/:threadId/transfer'>

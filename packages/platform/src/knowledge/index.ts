@@ -1,5 +1,6 @@
 import { Knowledge } from '@mastra/core/knowledge';
 import type { KnowledgeConfig, KnowledgeScopeDeclarations } from '@mastra/core/knowledge';
+import type { IMastraLogger } from '@mastra/core/logger';
 import {
   MastraCompositeStore,
   KnowledgeStorage,
@@ -10,12 +11,27 @@ import {
   KnowledgePageHasChildrenError,
   KnowledgePageKeyConflictError,
 } from '@mastra/core/storage';
-import type { KnowledgePageStore } from '@mastra/core/storage';
+import type { KnowledgeListedPin, KnowledgePageStore } from '@mastra/core/storage';
 import type { PlatformAccessToken } from '@mastra/platform-workspace';
+import { handleImporterRun } from './importer-run';
+
+/**
+ * The part of a core importer class (`class X extends KnowledgeImporter({ ... })`) that
+ * PlatformKnowledge uses. It's declared here instead of using core's `KnowledgeImporterClass` because
+ * older cores in this package's peer range don't have that type. Replace it with core's type in the
+ * next breaking release.
+ *
+ * @experimental
+ */
+export interface PlatformKnowledgeImporterClass {
+  new (...args: any[]): unknown;
+  readonly id: string;
+  toManifest(): { readonly id: string; readonly label: string };
+}
 
 export interface PlatformKnowledgeOptions extends Omit<
   KnowledgeConfig,
-  'storage' | 'vector' | 'embedder' | 'embedderOptions' | 'scopes'
+  'storage' | 'vector' | 'embedder' | 'embedderOptions' | 'scopes' | 'importers'
 > {
   /** A token, or a function called before every request so long-lived clients never hold an expired one. */
   accessToken?: PlatformAccessToken;
@@ -25,11 +41,29 @@ export interface PlatformKnowledgeOptions extends Omit<
    * Knowledge API URL. Falls back to `MASTRA_KNOWLEDGE_API_URL`, then `https://knowledge-api.mastra.ai`.
    */
   apiUrl?: string;
+  /**
+   * Importer classes this app offers Platform, e.g. `[HelpSpotImporter]`, so Platform can read their
+   * manifests. Pass the classes, not instances: Platform supplies each binding's target, settings and
+   * credentials. Needs a `@mastra/core` with Knowledge importers.
+   *
+   * @experimental
+   */
+  importers?: readonly PlatformKnowledgeImporterClass[];
+  /**
+   * Env var names an importer may never read, even if Platform names one for a credential. The app's
+   * own `MASTRA_KNOWLEDGE_ACCESS_TOKEN`, `MASTRA_PLATFORM_ACCESS_TOKEN` and `MASTRA_PLATFORM_SECRET_KEY`
+   * are always denied.
+   *
+   * @experimental
+   */
+  deniedCredentialEnv?: readonly string[];
 }
 
 // These are the schema-v4 page-store methods, not arbitrary object properties or storage lifecycle methods.
 // `renameScopeDeclaration` is left to the base class, which rejects it: its `check` callback can't be
-// serialized, so the hosted store couldn't validate affected scopes before re-keying them.
+// serialized, so the hosted store couldn't validate affected scopes before re-keying them. `listItemLinkWindow`
+// and `listItemLinksTo` are left to the base class too until the hosted service answers them; readers then
+// list no item links.
 const operations = [
   'materializeScope',
   'getScopesByAddress',
@@ -69,12 +103,23 @@ const operations = [
 
 // Fails to compile when a page-store method is neither forwarded nor deliberately left to the base class.
 type UnforwardedOperation = Exclude<keyof KnowledgePageStore, (typeof operations)[number]>;
-const operationsAreExhaustive: [UnforwardedOperation] extends ['renameScopeDeclaration']
-  ? ['renameScopeDeclaration'] extends [UnforwardedOperation]
+type LeftToBase = 'renameScopeDeclaration' | 'listItemLinkWindow' | 'listItemLinksTo';
+const operationsAreExhaustive: [UnforwardedOperation] extends [LeftToBase]
+  ? [LeftToBase] extends [UnforwardedOperation]
     ? true
     : never
   : never = true;
 void operationsAreExhaustive;
+
+// Optional batch reads Core uses when a store has them. A service without one answers 404 "Knowledge
+// operation not found": the client then answers that call from the single-item operations and stops
+// offering the method, so Core goes back to its own per-item reads.
+const batchOperations = ['getPagesAtPaths', 'listPinsByTier'] as const;
+type BatchOperation = (typeof batchOperations)[number];
+
+function isUnknownOperation(error: unknown): boolean {
+  return (error as { status?: unknown }).status === 404 && (error as Error).message === 'Knowledge operation not found';
+}
 
 function encode(value: unknown): string {
   return JSON.stringify(value, function (key, item: unknown) {
@@ -93,6 +138,8 @@ function decode<T>(text: string): T {
 }
 
 class RemoteKnowledgeStorage extends KnowledgeStorage {
+  readonly #unsupported = new Set<BatchOperation>();
+
   constructor(
     private readonly endpoint: string,
     private readonly token: PlatformAccessToken,
@@ -102,6 +149,11 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
       get(target, key) {
         if (typeof key === 'string' && operations.includes(key as (typeof operations)[number])) {
           return (input?: unknown) => target.request(key, input);
+        }
+        if (typeof key === 'string' && batchOperations.includes(key as BatchOperation)) {
+          const operation = key as BatchOperation;
+          if (target.#unsupported.has(operation)) return undefined;
+          return (input: never) => target.#batch(operation, input);
         }
         const value: unknown = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
@@ -188,6 +240,55 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     return decode<{ result?: unknown }>(text).result;
   }
 
+  async #batch(operation: BatchOperation, input: never): Promise<unknown> {
+    try {
+      return await this.request(operation, input);
+    } catch (error) {
+      if (!isUnknownOperation(error)) throw error;
+      this.#unsupported.add(operation);
+      return operation === 'getPagesAtPaths' ? this.#pagesAtPaths(input) : this.#pinsByTier(input);
+    }
+  }
+
+  #pagesAtPaths({ lookups, read }: Parameters<NonNullable<KnowledgeStorage['getPagesAtPaths']>>[0]) {
+    return Promise.all(lookups.map(lookup => this.request('getPageByPath', { ...lookup, read })));
+  }
+
+  /** What `listPinsByTier` returns, from `listPins` tier by tier, as Core reads them without it. */
+  async #pinsByTier({
+    tiers,
+    count,
+    limit = Infinity,
+    ...filters
+  }: Parameters<NonNullable<KnowledgeStorage['listPinsByTier']>>[0]) {
+    const pins: KnowledgeListedPin[] = [];
+    const seen = new Set<string>();
+    for (const audience of tiers) {
+      let cursor: string | undefined;
+      do {
+        const page = (await this.request('listPins', {
+          ...filters,
+          audience,
+          cursor,
+          ...(Number.isFinite(limit) && { limit: limit - pins.length }),
+        })) as { pins: KnowledgeListedPin[]; nextCursor?: string };
+        for (const pin of page.pins) {
+          if (seen.has(pin.id) || pins.length >= limit) continue;
+          seen.add(pin.id);
+          pins.push(pin);
+        }
+        cursor = page.nextCursor;
+      } while (cursor && pins.length < limit);
+      if (pins.length >= limit) break;
+    }
+    if (!count) return { pins };
+    const audience = [...new Set(tiers.flat())];
+    const { total } = (await this.request('listPins', { ...filters, audience, limit: 1, count: true })) as {
+      total?: number;
+    };
+    return { pins, total };
+  }
+
   /**
    * The scope declarations the instance supplies, such as the ones its importers write to, with their
    * access rules. A service that doesn't have the operation yet answers 404 "Knowledge operation not
@@ -199,8 +300,7 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
     try {
       result = await this.request('getScopeDeclarations');
     } catch (error) {
-      const status = (error as { status?: unknown }).status;
-      if (status === 404 && (error as Error).message === 'Knowledge operation not found') return {};
+      if (isUnknownOperation(error)) return {};
       throw error;
     }
     if (!result || typeof result !== 'object' || Array.isArray(result)) {
@@ -228,6 +328,12 @@ class RemoteKnowledgeStorage extends KnowledgeStorage {
 const DEFAULT_API_URL = 'https://knowledge-api.mastra.ai';
 
 export class PlatformKnowledge extends Knowledge {
+  readonly #importerClasses: readonly PlatformKnowledgeImporterClass[];
+  readonly #deniedCredentialEnv: readonly string[];
+  #importerWarnings: string[] = [];
+  readonly #apiUrl: string;
+  readonly #instanceId: string;
+
   constructor(options: PlatformKnowledgeOptions = {}) {
     // `MASTRA_KNOWLEDGE_ACCESS_TOKEN` is a Knowledge-only credential, narrower than the general
     // Platform token, so it's preferred when set.
@@ -253,6 +359,8 @@ export class PlatformKnowledge extends Knowledge {
       projectId: _projectId,
       instanceId: _instanceId,
       apiUrl: _apiUrl,
+      importers = [],
+      deniedCredentialEnv = [],
       ...config
     } = options;
     const endpoint = `${apiUrl.replace(/\/$/, '')}/v1/knowledge/${encodeURIComponent(instanceId)}`;
@@ -271,6 +379,74 @@ export class PlatformKnowledge extends Knowledge {
       // and overlapping patterns break every call), so PlatformKnowledge takes no `scopes` option.
       scopes: {},
       storage,
+    });
+    this.#apiUrl = apiUrl;
+    this.#instanceId = instanceId;
+    // Older cores in the peer range have no importers on Knowledge: Platform could list the classes but
+    // never run them, so refuse rather than start half-working.
+    if (importers.length > 0 && !('importers' in Knowledge.prototype)) {
+      throw new TypeError(
+        'PlatformKnowledge `importers` needs a @mastra/core with Knowledge importers. Upgrade @mastra/core.',
+      );
+    }
+    const classes: PlatformKnowledgeImporterClass[] = [];
+    const seen = new Set<PlatformKnowledgeImporterClass>();
+    for (const importer of importers) {
+      if (typeof importer !== 'function' || typeof importer.toManifest !== 'function') {
+        throw new TypeError(
+          'PlatformKnowledge `importers` takes importer classes, e.g. `[HelpSpotImporter]`, not instances: Platform supplies each binding.',
+        );
+      }
+      // Every class is judged once, so a dropped class listed again doesn't warn again.
+      if (seen.has(importer)) continue;
+      seen.add(importer);
+      if (classes.some(known => known.id === importer.id)) {
+        this.#importerWarnings.push(
+          `PlatformKnowledge has two importer classes with the id "${importer.id}"; keeping the first one listed. Give each class its own id.`,
+        );
+        continue;
+      }
+      classes.push(importer);
+    }
+    this.#importerClasses = Object.freeze(classes);
+    this.#deniedCredentialEnv = Object.freeze([...deniedCredentialEnv]);
+  }
+
+  // The logger a Knowledge starts with drops warnings, so they wait for the first one the app's Mastra
+  // hands over. Mastra hands one over more than once while it starts; warn only the first time.
+  override __setLogger(logger: IMastraLogger): void {
+    super.__setLogger(logger);
+    for (const message of this.#importerWarnings) this.logger.warn(message);
+    this.#importerWarnings = [];
+  }
+
+  /**
+   * The importer classes from the `importers` option, each id once, in the order given.
+   *
+   * @experimental
+   */
+  get importerClasses(): readonly PlatformKnowledgeImporterClass[] {
+    return this.#importerClasses;
+  }
+
+  /**
+   * Answers Mastra Platform's trigger for one importer run. Mount it at
+   * `POST /_mastra/knowledge-importers/run` with `registerApiRoute`. The request's run token is the only input: the run is claimed
+   * from this instance's Knowledge API, its credentials are read from the app's environment, and it
+   * runs one of `importerClasses` in the background. Answers 202 once started, 401 without a run
+   * token, 404 for another instance's run.
+   *
+   * @experimental
+   */
+  handleImporterRun(request: Request): Promise<Response> {
+    return handleImporterRun(request, {
+      apiUrl: this.#apiUrl,
+      instanceId: this.#instanceId,
+      importers: this.#importerClasses,
+      deniedCredentialEnv: this.#deniedCredentialEnv,
+      onDeniedCredential: name =>
+        this.logger.warn(`Knowledge importer run asked for ${name}, which importers may not read`),
+      onError: error => this.logger.error('Knowledge importer run failed', { error }),
     });
   }
 }

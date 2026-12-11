@@ -93,20 +93,67 @@ npx convex deploy
 
 ## Usage
 
-```typescript
+Add your deployment URL and a deploy key for that deployment, both from the Convex dashboard, to `.env`:
+
+```bash title=".env"
+CONVEX_URL=https://your-project.convex.cloud
+CONVEX_ADMIN_KEY=your-deploy-key
+```
+
+`ConvexStore` reads only the options you pass. Register it as `storage` on the Mastra instance, and pass `ConvexServerCache` as `cache` if you set up the cache handler:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { ConvexServerCache, ConvexStore } from '@mastra/convex'
 
-const storage = new ConvexStore({
-  id: 'convex-storage',
-  deploymentUrl: process.env.CONVEX_URL!,
-  adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
-})
-
-const cache = new ConvexServerCache({
-  deploymentUrl: process.env.CONVEX_URL!,
-  adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+export const mastra = new Mastra({
+  storage: new ConvexStore({
+    id: 'convex-storage',
+    deploymentUrl: process.env.CONVEX_URL!,
+    adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+  }),
+  // Optional: requires convex/mastra/cache.ts
+  cache: new ConvexServerCache({
+    deploymentUrl: process.env.CONVEX_URL!,
+    adminAuthToken: process.env.CONVEX_ADMIN_KEY!,
+  }),
 })
 ```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `CONVEX_URL`, `CONVEX_ADMIN_KEY`, and that `convex/mastra/storage.ts` is deployed.
 
 ## ConvexStore parameters
 
@@ -257,10 +304,7 @@ The storage implementation uses typed Convex tables for each Mastra domain:
 
 ### Architecture
 
-All typed tables include:
-
-- An `id` field for Mastra's record ID (distinct from Convex's auto-generated `_id`)
-- A `by_record_id` index for efficient lookups by Mastra ID
+All typed tables include an `id` field for Mastra's record ID (distinct from Convex's auto-generated `_id`). Most also have a `by_record_id` index for efficient lookups by Mastra ID. `mastraVectorsTable` instead uses a `by_index_id` index on the index name and record ID.
 
 The adapter stores data in a layout compatible with Mastra's storage contract and uses Convex's automatic indexing and real-time capabilities.
 

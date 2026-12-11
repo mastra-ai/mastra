@@ -21,6 +21,8 @@ export {
 } from './errors';
 export type { ReservedThreadMetadataKey, SessionBeforeAgentEndListener, SuspensionAddress } from './session';
 export type { MessageAuthor } from './message-author';
+export { CONTROLLER_RUN_BINDING_KEY } from './worker-run-binding';
+export type { ControllerRunBinding } from './worker-run-binding';
 export {
   askUserTool,
   assignTaskIds,
@@ -38,6 +40,7 @@ export type {
   AvailableModel,
   CustomAvailableModel,
   CustomModelCatalogProvider,
+  AgentControllerBranch,
   AgentControllerConfig,
   AgentControllerDisplayState,
   AgentControllerEvent,
@@ -49,6 +52,7 @@ export type {
   AgentControllerRequestState,
   AgentControllerRequestStateUpdater,
   AgentControllerRequestStateUpdateResult,
+  AgentControllerSessionCreatedInfo,
   AgentControllerSessionDeletedListener,
   AgentControllerStateSchema,
   AgentControllerSubagent,

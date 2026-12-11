@@ -45,6 +45,9 @@ const node = (
     links: { sourceId: string; rel: string | null }[];
     linkSection: string;
     bindingId: string;
+    unresolvedLinks: string[];
+    stub: boolean;
+    adopted: boolean;
   }> = {},
 ) => ({
   bindingId: extra.bindingId ?? 'b1',
@@ -53,11 +56,12 @@ const node = (
   kind: 'page',
   parentSourceId: extra.parentSourceId ?? null,
   aliases: extra.aliases ?? [],
-  unresolvedLinks: [],
+  unresolvedLinks: extra.unresolvedLinks ?? [],
   links: extra.links ?? [],
   linkSection: extra.linkSection ?? null,
-  stub: false,
-  adopted: false,
+  template: null as string | null,
+  stub: extra.stub ?? false,
+  adopted: extra.adopted ?? false,
   unsettled: extra.unsettled ?? false,
 });
 
@@ -432,6 +436,126 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
     });
 
     describe('nodes', () => {
+      it('keeps a node template and fingerprint through saveNode and writeNodes, and reads null when absent', async () => {
+        await importers.saveNode({ ...node('a', 'page-a'), template: 'see \uE000b\uE001', fingerprint: 'v1' });
+        await importers.saveNode(node('b', 'page-b'));
+        expect(await importers.getNode('b1', 'a')).toMatchObject({ template: 'see \uE000b\uE001', fingerprint: 'v1' });
+        expect(await importers.getNode('b1', 'b')).toMatchObject({ template: null, fingerprint: null });
+        if (importers.writeNodes) {
+          await importers.writeNodes({
+            deletes: [],
+            saves: [
+              { ...node('a', 'page-a'), template: null, fingerprint: 'v2' },
+              { ...node('c', 'page-c'), template: 't', fingerprint: null },
+            ],
+          });
+          expect(await importers.getNode('b1', 'a')).toMatchObject({ template: null, fingerprint: 'v2' });
+          expect(await importers.getNode('b1', 'c')).toMatchObject({ template: 't', fingerprint: null });
+        }
+      });
+      it("reads many of a binding's nodes in one call, each as getNode returns it", async ctx => {
+        // Optional: adapters written before it leave it out, and the importer reads one getNode each.
+        if (!importers.getNodes) ctx.skip();
+        const getNodes = importers.getNodes!.bind(importers);
+        await importers.registerBinding({ id: 'b2', importer: 'notion', target: 'org:acme#other' });
+        await importers.saveNode(node('a', 'page-a', { links: [{ sourceId: 'b', rel: 'see' }] }));
+        await importers.saveNode(node('b', 'page-b', { aliases: ['old-b'] }));
+        await importers.saveNode(node('c', 'b2-c', { bindingId: 'b2' }));
+        const found = await getNodes('b1', ['b', 'missing', 'a', 'b', 'c']);
+        expect(found.map(n => n.sourceId).sort()).toEqual(['a', 'b']);
+        for (const each of found) expect(each).toEqual(await importers.getNode('b1', each.sourceId));
+        expect(await getNodes('b1', [])).toEqual([]);
+        expect((await getNodes('b2', ['a', 'c'])).map(n => n.sourceId)).toEqual(['c']);
+      });
+
+      it('reads the nodes of many pages in one call, each as getNodeByPage returns it', async ctx => {
+        if (!importers.getNodesByPages) ctx.skip();
+        const getNodesByPages = importers.getNodesByPages!.bind(importers);
+        await importers.registerBinding({ id: 'b2', importer: 'notion', target: 'org:acme#other' });
+        await importers.saveNode(node('a', 'page-a', { links: [{ sourceId: 'b', rel: 'see' }], unsettled: true }));
+        await importers.saveNode(node('b', 'page-b', { aliases: ['old-b'] }));
+        await importers.saveNode(node('c', 'page-c', { bindingId: 'b2' }));
+        const asked = ['page-b', 'missing', 'page-a', 'page-b', 'page-c'];
+        const found = await getNodesByPages(asked);
+        expect(found.map(n => n.pageId).sort()).toEqual(['page-a', 'page-b', 'page-c']);
+        for (const each of found) expect(each).toEqual(await importers.getNodeByPage(each.pageId));
+        expect(await getNodesByPages([])).toEqual([]);
+        await importers.deleteNode('b1', 'b');
+        expect((await getNodesByPages(['page-b', 'page-a'])).map(n => n.sourceId)).toEqual(['a']);
+      });
+
+      it('writeNodes deletes, then saves as saveNode would one by one', async ctx => {
+        if (!importers.writeNodes) ctx.skip();
+        const writeNodes = importers.writeNodes!.bind(importers);
+        await importers.registerBinding({ id: 'b2', importer: 'notion', target: 'org:acme#other' });
+        await importers.saveNode(node('a', 'page-a', { links: [{ sourceId: 'b', rel: 'see' }] }));
+        await importers.saveNode(node('b', 'page-b'));
+        await importers.saveNode(node('c', 'page-c', { bindingId: 'b2' }));
+        await writeNodes({
+          deletes: [
+            { bindingId: 'b1', sourceId: 'b' },
+            { bindingId: 'b1', sourceId: 'missing' },
+          ],
+          saves: [
+            node('a', 'page-a', { links: [{ sourceId: 'c', rel: null }], aliases: ['z', 'y'], unsettled: true }),
+            // page-b is free once b is deleted, in the same call.
+            node('d', 'page-b', { parentSourceId: 'a', unresolvedLinks: ['q', 'p'] }),
+            node('e', 'page-e', { stub: true }),
+            node('e', 'page-e2', { adopted: true, linkSection: 'See also' }),
+          ],
+        });
+        expect(await importers.getNode('b1', 'b')).toBeNull();
+        expect(await importers.getNode('b1', 'a')).toMatchObject({
+          pageId: 'page-a',
+          links: [{ sourceId: 'c', rel: null }],
+          aliases: ['z', 'y'],
+          unsettled: true,
+        });
+        expect(await importers.getNodeByPage('page-b')).toMatchObject({
+          sourceId: 'd',
+          parentSourceId: 'a',
+          unresolvedLinks: ['q', 'p'],
+        });
+        expect(await importers.getNode('b1', 'e')).toMatchObject({ pageId: 'page-e2', adopted: true, stub: false });
+        expect(await importers.getNodeByPage('page-e')).toBeNull();
+        expect(await importers.getNode('b2', 'c')).toMatchObject({ pageId: 'page-c' });
+        expect((await importers.listLinkingNodes('b1', ['b'])).items).toEqual([]);
+        expect((await importers.listLinkingNodes('b1', ['c'])).items).toEqual(['a']);
+        await writeNodes({ deletes: [], saves: [] });
+      });
+
+      it('writeNodes applies nothing when a page would map to two nodes', async ctx => {
+        if (!importers.writeNodes) ctx.skip();
+        const writeNodes = importers.writeNodes!.bind(importers);
+        await importers.saveNode(node('a', 'page-a'));
+        await importers.saveNode(node('b', 'page-b'));
+        for (const saves of [
+          [node('x', 'page-x'), node('y', 'page-x')],
+          [node('x', 'page-x'), node('y', 'page-a')],
+        ]) {
+          await expect(writeNodes({ deletes: [{ bindingId: 'b1', sourceId: 'b' }], saves })).rejects.toThrow();
+          expect(await importers.getNode('b1', 'x')).toBeNull();
+          expect(await importers.getNode('b1', 'y')).toBeNull();
+          expect(await importers.getNode('b1', 'b')).toMatchObject({ pageId: 'page-b' });
+          expect(await importers.getNodeByPage('page-a')).toMatchObject({ sourceId: 'a' });
+        }
+      });
+
+      it('writeNodes hands pages between saved keys as saving them in order would', async ctx => {
+        if (!importers.writeNodes) ctx.skip();
+        const writeNodes = importers.writeNodes!.bind(importers);
+        await importers.saveNode(node('a', 'page-1'));
+        await importers.saveNode(node('b', 'page-2'));
+        // One by one: a takes page-3 (freeing page-1), b takes page-1 (freeing page-2), a takes page-2.
+        await writeNodes({
+          deletes: [],
+          saves: [node('a', 'page-3'), node('b', 'page-1'), node('a', 'page-2')],
+        });
+        expect(await importers.getNode('b1', 'a')).toMatchObject({ pageId: 'page-2' });
+        expect(await importers.getNode('b1', 'b')).toMatchObject({ pageId: 'page-1' });
+        expect(await importers.getNodeByPage('page-3')).toBeNull();
+      });
+
       it('maps source IDs to pages, by page and by alias, and pages through them in byte order', async () => {
         await importers.saveNode(node('b', 'page-b', { aliases: ['old-b'] }));
         await importers.saveNode(node('a', 'page-a'));
@@ -608,6 +732,36 @@ export function createKnowledgeImportersStorageTests(createFixture: () => Promis
         expect(all.map(c => c.sourceId).sort()).toEqual(['a', 'm', 'z']);
         expect(all.find(c => c.sourceId === 'a')).toMatchObject({ change: 'updated', title: 'A' });
         expect(first.items[0]?.sourceId).toBe('z');
+      });
+
+      it('recordRunChanges records as recordRunChange would one by one', async ctx => {
+        if (!importers.recordRunChanges) ctx.skip();
+        await start();
+        const change = (sourceId: string, kind: 'created' | 'updated', title = sourceId) => ({
+          runId,
+          sourceId,
+          pageId: `p-${sourceId}`,
+          change: kind,
+          title,
+          path: sourceId,
+        });
+        await importers.recordRunChange(change('m', 'created'));
+        // m was recorded before; a repeats within the batch and keeps its first place with its last record.
+        await importers.recordRunChanges!([
+          change('z', 'created'),
+          change('a', 'created'),
+          change('m', 'updated', 'M'),
+          change('a', 'updated', 'A'),
+          change('b', 'created'),
+        ]);
+        await importers.recordRunChanges!([]);
+        const { items } = await importers.listRunChanges(runId, { limit: 10 });
+        expect(items.map(c => [c.sourceId, c.change, c.title])).toEqual([
+          ['m', 'updated', 'M'],
+          ['z', 'created', 'z'],
+          ['a', 'updated', 'A'],
+          ['b', 'created', 'b'],
+        ]);
       });
     });
 

@@ -19,7 +19,7 @@ npm install @mastra/modal
 
 Add a `ModalSandbox` to a workspace and assign it to an agent:
 
-```typescript
+```typescript title="src/mastra/agents/dev-agent.ts"
 import { Agent } from '@mastra/core/agent'
 import { Workspace } from '@mastra/core/workspace'
 import { ModalSandbox } from '@mastra/modal'
@@ -32,12 +32,56 @@ const workspace = new Workspace({
   }),
 })
 
-const agent = new Agent({
+export const devAgent = new Agent({
   id: 'dev-agent',
+  name: 'Dev Agent',
+  instructions: 'You are a coding assistant working in this workspace.',
   model: '__GATEWAY_ANTHROPIC_MODEL_OPUS__',
   workspace,
 })
 ```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { devAgent } from './agents/dev-agent'
+
+export const mastra = new Mastra({
+  agents: { devAgent },
+})
+```
+
+## Verify the setup
+
+Run one command in the sandbox through the registered agent's workspace.
+
+Create a script next to the `src/mastra` directory:
+
+```typescript title="src/verify-sandbox.ts"
+import { mastra } from './mastra'
+
+const workspace = await mastra.getAgent('devAgent').getWorkspace()
+if (!workspace?.sandbox?.executeCommand) {
+  throw new Error('The agent has no sandbox')
+}
+
+await workspace.init()
+try {
+  const result = await workspace.sandbox.executeCommand('echo', ['Sandbox works'])
+  console.log(result.stdout.trim())
+} finally {
+  await workspace.destroy()
+}
+```
+
+Run it:
+
+```bash
+npx tsx --env-file=.env src/verify-sandbox.ts
+```
+
+The script prints `Sandbox works`. `workspace.init()` starts the sandbox and `workspace.destroy()` removes it afterward.
 
 ## Authentication
 
@@ -92,6 +136,13 @@ Get your credentials from the [Modal dashboard](https://modal.com/settings/token
       "Wall-clock max lifetime in milliseconds. The sandbox is terminated when this expires, regardless of activity. Modal's maximum is 24 hours (86_400_000).",
     isOptional: true,
     defaultValue: '300000 (5 minutes)',
+  },
+  {
+    name: 'idleTimeoutMs',
+    type: 'number',
+    description:
+      'Idle window in milliseconds. Modal terminates the sandbox after this long without activity, and a running command counts as activity. Must be a positive whole number of seconds (a multiple of 1000). `timeoutMs` still caps the total lifetime.',
+    isOptional: true,
   },
   {
     name: 'env',
@@ -216,6 +267,8 @@ await sandbox.processes.spawn('npm install')
 await sandbox._stop()
 await sandbox._start()
 ```
+
+`clone({ idleTimeoutMinutes })` sets `idleTimeoutMs` on the clone, capped at Modal's 24-hour maximum. A template `timeoutMs` stays the clone's hard lifetime and is raised to the idle window when shorter; without one, the clone gets Modal's 24-hour maximum lifetime and the idle timeout normally ends it. The hard lifetime still ends a command that runs past it. `idleTimeoutMinutes: 0` turns the idle timeout off. A clone that reconnects to a running sandbox with the same `id` keeps the timeouts that sandbox was created with.
 
 ## Volumes and persistent files
 

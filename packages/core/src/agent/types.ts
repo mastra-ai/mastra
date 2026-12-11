@@ -1,3 +1,5 @@
+/** Docs for this @mastra/core version are bundled at node_modules/@mastra/core/dist/docs/SKILL.md. Read it before guessing APIs from these types. */
+
 import type { GenerateTextOnStepFinishCallback } from '@internal/ai-sdk-v4';
 import type { CallSettings } from '@internal/ai-sdk-v5';
 import type { ProviderDefinedTool } from '@internal/external-types';
@@ -610,6 +612,11 @@ export interface GoalConfig {
    * budget). When omitted the judge uses the model loop's default (5).
    */
   maxSteps?: number;
+  /**
+   * Input processors for the default goal judge's Agent, for example a cache
+   * processor. None by default. Ignored when a custom `scorer` is supplied.
+   */
+  inputProcessors?: InputProcessorOrWorkflow[];
   /**
    * Custom goal scorer (a {@link MastraScorer} or a registered scorer id). When
    * omitted, a default rubric scorer judges the objective with the judge model.

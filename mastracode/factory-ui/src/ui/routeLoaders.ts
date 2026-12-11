@@ -1,16 +1,29 @@
-import { DEFAULT_BOARD_ID } from '@mastra/factory/boards/default-board';
-import { PULL_REQUEST_SOURCE_FILTER } from '@mastra/factory/work-items/card-source-filters';
+import { DEFAULT_BOARD_ID, PULL_REQUEST_SOURCE_FILTER } from '@internal/factory-contract';
 import { noop } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
 import type { LoaderFunctionArgs, ShouldRevalidateFunction } from 'react-router';
 
 import type { ApiConfig } from '../api/config';
-import { boardCatalogQueryOptions } from '../hooks/useBoardCatalog';
-import { intakeRoutesQueryOptions } from '../hooks/useIntakeRoutes';
 import { defaultModelQueryOptions } from '../hooks/use-default-model';
 import { providersQueryOptions } from '../hooks/use-providers';
+import { availableModelsQueryOptions } from '../hooks/useAvailableModels';
 import { factoriesQueryOptions } from '../hooks/useFactories';
-import { factoryDecisionHistoryQueryOptions, runQueueQueryOptions } from '../hooks/useFactoryDecisions';
+import {
+  boardCatalogQueryOptions,
+  factoryDecisionHistoryQueryOptions,
+  intakeRoutesQueryOptions,
+  prefetchBoardContent,
+  prefetchBoardRouting,
+  prefetchBoardSettings,
+  prefetchCardSessionPanel,
+  prefetchProviderSettings,
+  sessionActivityQueryOptions,
+  workItemActivityQueryOptions,
+  workItemSessionRepositoryQueryOptions,
+  workItemStartersQueryOptions,
+  pullRequestSubscriptionsQueryOptions,
+  voiceSettingsQueryOptions,
+} from '@mastra/react/hooks/factory';
 import { factoryProjectQueryOptions } from '../hooks/useFactoryDefaultModel';
 import { gitLabStatusQueryOptions } from '../hooks/useGitLabData';
 import { githubStatusQueryOptions } from '../hooks/useGithubStatus';
@@ -21,28 +34,19 @@ import { linearStatusQueryOptions } from '../hooks/useLinearData';
 import { activePlatformConnectionQueryOptions } from '../hooks/usePlatformConnections';
 import { serverFeaturesQueryOptions } from '../hooks/useServerFeatures';
 import { serverStatusQueryOptions } from '../hooks/useServerStatus';
-import { sessionActivityQueryOptions, sessionRowsQueryOptions } from '../hooks/useSessionRows';
-import {
-  boardPhasesQueryOptions,
-  sessionWorkItemsQueryOptions,
-  workItemActivityQueryOptions,
-  workItemFilterOptionsQueryOptions,
-  workItemQueryOptions,
-  workItemStartersQueryOptions,
-} from '../hooks/useWorkItems';
+import { sessionRowsQueryOptions } from '../hooks/useSessionRows';
 import { threadMessagesQueryOptions } from '../hooks/useAgentControllerThreadMessages';
 import { userSessionQueryOptions } from '../hooks/useWorkspaces';
 import { AGENT_CONTROLLER_ID } from './domains/chat/services/constants';
-import { boardPhasesRequest } from './domains/factory/boardPhasesRequest';
-import { boardFiltersFromParams } from './domains/factory/boardFilters';
-import { BOARD_VIEW_QUERY } from './domains/factory/boardSavedViews';
-import { BOARD_SORT_QUERY, DEFAULT_BOARD_SORT, isBoardSort } from './domains/factory/boardSort';
-import { boardDecisionsQueryOptions } from './domains/factory/hooks/useBoardDecisions';
-import { BOARD_SEARCH_QUERY } from './domains/factory/hooks/useBoardView';
+import {
+  boardCanvasPhasesRequest,
+  boardPhasesRequestFromSearch,
+  readCanvasFocus,
+} from '@mastra/playground-ui/domains/factory';
+import { parseBoardConfigPath } from './domains/boardConfig/boardConfigPaths';
 import { linkedSessionRepository } from './domains/factory/hooks/useSessionRepository';
-import { DEFAULT_ACTIVITY_PERIOD } from './domains/factory/periodActivity';
+import { activityDepth, DEFAULT_ACTIVITY_PERIOD } from './domains/factory/periodActivity';
 import { ruleDecisionGroup } from './domains/factory/ruleDecisionGroups';
-import { pullRequestSubscriptionsQuery } from './domains/factory/services/githubSubscriptions';
 import { isSettingsPath } from './domains/settings/hooks/useSettingsOpen';
 import { readPinnedSessions } from './domains/workspaces/hooks/usePinnedSessions';
 import { readSessionFilters } from './domains/workspaces/hooks/useSessionFilters';
@@ -106,7 +110,7 @@ export const prefetchFactoryLayout: Prefetch = (services, { params }) => {
   const { queryClient, api } = services;
   whenFactoryListed(services, factoryId, factory => {
     if (!hasLinkedRepository(factory)) return;
-    void queryClient.query(sessionActivityQueryOptions(api.baseUrl, factoryId)).catch(noop);
+    void queryClient.query(sessionActivityQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
   });
 };
 
@@ -118,9 +122,9 @@ export const prefetchAppLayout: Prefetch = (services, { params, request }) => {
   const { pathname } = new URL(request.url);
   if (isSettingsPath(pathname)) return;
   void queryClient.query(serverFeaturesQueryOptions(api.client)).catch(noop);
-  void queryClient.query(boardCatalogQueryOptions(api.client, factoryId)).catch(noop);
+  void queryClient.query(boardCatalogQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
   // Says whether the sidebar offers "New board": only organization admins may change boards.
-  void queryClient.query(intakeRoutesQueryOptions(api.baseUrl, factoryId)).catch(noop);
+  void queryClient.query(intakeRoutesQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
   const { sort, groupBy, revealChildSessions } = readSessionListView();
   const rows = sessionRowsRequest({
     sort,
@@ -139,27 +143,15 @@ export const prefetchBoard: Prefetch = (services, { params, request }) => {
   const { factoryId } = params;
   if (!factoryId) return;
   const { queryClient, api } = services;
-  // The page's largest read leaves with the Factory list, not once it answers: waiting to hear a
-  // repository is linked would start every board a round trip later. A saved view keeps its
-  // filters in the browser's storage, so the page asks for that one itself.
-  const { searchParams } = new URL(request.url);
-  if (!searchParams.has(BOARD_VIEW_QUERY)) {
-    const sort = searchParams.get(BOARD_SORT_QUERY);
-    const view = boardPhasesRequest({
-      board: params.boardId ?? DEFAULT_BOARD_ID,
-      sort: sort && isBoardSort(sort) ? sort : DEFAULT_BOARD_SORT,
-      search: searchParams.get(BOARD_SEARCH_QUERY) ?? '',
-      filters: boardFiltersFromParams(searchParams, true),
-      windows: {},
-      item: searchParams.get('item') ?? undefined,
-    });
-    void queryClient.query(boardPhasesQueryOptions(api.baseUrl, factoryId, view)).catch(noop);
-  }
-  void queryClient.query(workItemFilterOptionsQueryOptions(api.baseUrl, factoryId)).catch(noop);
-  void queryClient.query(boardDecisionsQueryOptions(api.baseUrl, factoryId)).catch(noop);
+  // The board's reads leave with the Factory list, not once it answers: waiting to hear a
+  // repository is linked would start every board a round trip later.
+  const board = params.boardId ?? DEFAULT_BOARD_ID;
+  prefetchBoardContent(queryClient, api.mastra.getFactory(factoryId), {
+    board,
+    view: boardPhasesRequestFromSearch(board, new URL(request.url).searchParams),
+  });
   whenFactoryListed(services, factoryId, factory => {
     if (!hasLinkedRepository(factory)) return;
-    void queryClient.query(runQueueQueryOptions(api.baseUrl, factoryId)).catch(noop);
     void queryClient.query(intakeConfigQueryOptions(api.baseUrl)).catch(noop);
     void queryClient.query(intakeBindingsQueryOptions(api.baseUrl)).catch(noop);
     void queryClient.query(githubStatusQueryOptions(api.baseUrl)).catch(noop);
@@ -170,6 +162,36 @@ export const prefetchBoard: Prefetch = (services, { params, request }) => {
     // The source filter offers Vanta while a Vanta connection is active.
     void queryClient.query(activePlatformConnectionQueryOptions(api.baseUrl, 'vanta')).catch(noop);
   });
+};
+
+/** The item an open test names, from the page's URL: the canvas lights it up and a rule opened from it retests it. */
+function openTest(url: URL): string | undefined {
+  const focus = readCanvasFocus(url.searchParams);
+  return focus && 'test' in focus ? focus.test : undefined;
+}
+
+/** A board's settings: the board, the rules around it, its cards per phase, the skills and the open test's item. */
+export const prefetchBoardConfig: Prefetch = ({ queryClient, api }, { params, request }) => {
+  const { factoryId } = params;
+  if (!factoryId) return;
+  const url = new URL(request.url);
+  const board = parseBoardConfigPath(url.pathname)?.boardId ?? DEFAULT_BOARD_ID;
+  prefetchBoardSettings(queryClient, api.mastra.getFactory(factoryId), {
+    board,
+    phases: boardCanvasPhasesRequest(board),
+    test: openTest(url),
+  });
+  // The rules' source conditions offer the trackers bound to the project.
+  void queryClient.query(intakeBindingsQueryOptions(api.baseUrl)).catch(noop);
+};
+
+/** A board's routing: the intake order, the rules, what they would move, Not routed and the open test's item. */
+export const prefetchBoardIntake: Prefetch = ({ queryClient, api }, { params, request }) => {
+  const { factoryId } = params;
+  if (!factoryId) return;
+  prefetchBoardRouting(queryClient, api.mastra.getFactory(factoryId), { test: openTest(new URL(request.url)) });
+  // The sources column lists the trackers bound to the project.
+  void queryClient.query(intakeBindingsQueryOptions(api.baseUrl)).catch(noop);
 };
 
 /** Where a link to the retired Review board lands on Work: the link's query, with pull requests alone. */
@@ -191,8 +213,11 @@ export const prefetchComposer: Prefetch = ({ queryClient, api }, { params }) => 
   const { factoryId } = params;
   if (!factoryId) return;
   void queryClient.query(factoryProjectQueryOptions(api.baseUrl, factoryId)).catch(noop);
-  void queryClient.query(defaultModelQueryOptions(api.client)).catch(noop);
-  void queryClient.query(providersQueryOptions(api.client)).catch(noop);
+  void queryClient.query(defaultModelQueryOptions(api.mastra.getFactoryWeb())).catch(noop);
+  void queryClient.query(providersQueryOptions(api.mastra.getFactoryWeb())).catch(noop);
+  void queryClient
+    .query({ ...voiceSettingsQueryOptions(api.mastra.getFactoryWeb(), factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
 };
 
 /** A draft offers starters counted off the board, and the board's activity, around the composer. */
@@ -201,23 +226,53 @@ export const prefetchDraft: Prefetch = (services, args) => {
   const { factoryId } = args.params;
   if (!factoryId) return;
   const { queryClient, api } = services;
-  void queryClient.query(workItemStartersQueryOptions(api.baseUrl, factoryId)).catch(noop);
-  void queryClient.query(workItemActivityQueryOptions(api.baseUrl, factoryId, DEFAULT_ACTIVITY_PERIOD)).catch(noop);
+  void queryClient.query(workItemStartersQueryOptions(api.mastra.getFactory(factoryId))).catch(noop);
+  void queryClient
+    .query(workItemActivityQueryOptions(api.mastra.getFactory(factoryId), activityDepth(DEFAULT_ACTIVITY_PERIOD)))
+    .catch(noop);
 };
 
-/** A card's draft offers the card's own actions under the composer. */
+/**
+ * A card's draft offers the card's own actions under the composer, and its panel names the
+ * repository the session would start in, read once the card answers.
+ */
 export const prefetchCardDraft: Prefetch = (services, args) => {
   prefetchComposer(services, args);
   const { factoryId, workItemId } = args.params;
   if (!factoryId || !workItemId) return;
   const { queryClient, api } = services;
-  void queryClient.query(workItemQueryOptions(api.baseUrl, factoryId, workItemId)).catch(noop);
-  void queryClient.query(boardCatalogQueryOptions(api.client, factoryId)).catch(noop);
-  void queryClient.query(boardDecisionsQueryOptions(api.baseUrl, factoryId)).catch(noop);
+  const factory = api.mastra.getFactory(factoryId);
+  void prefetchCardSessionPanel(queryClient, factory, { workItemId })
+    .then(item => (item ? queryClient.query(workItemSessionRepositoryQueryOptions(factory, item)) : undefined))
+    .catch(noop);
 };
 
 // The loader fills in what is missing; the page's own queries refresh what is cached.
 const CACHED_UNLESS_INVALIDATED = { staleTime: Infinity };
+
+/**
+ * The Models settings: the Factory's routing and packs, your packs, the models each card's packs pick from, and the
+ * providers both cards list. All start at once, so no card waits on another read.
+ */
+function prefetchModelSettings({ queryClient, api }: RouteLoaderServices, factoryId: string) {
+  const web = api.mastra.getFactoryWeb();
+  for (const scope of ['user', 'org'] as const) {
+    void queryClient
+      .query({ ...availableModelsQueryOptions(web, { scope }), ...CACHED_UNLESS_INVALIDATED })
+      .catch(noop);
+  }
+  void queryClient
+    .query({ ...factoryProjectQueryOptions(api.baseUrl, factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
+  void queryClient.query({ ...defaultModelQueryOptions(web), ...CACHED_UNLESS_INVALIDATED }).catch(noop);
+  void prefetchProviderSettings(queryClient, web);
+}
+
+/** A settings section starts the reads it shows. */
+export const prefetchSettingsSection: Prefetch = (services, { params }) => {
+  const { factoryId, section } = params;
+  if (factoryId && section === 'models') prefetchModelSettings(services, factoryId);
+};
 
 /**
  * A session's frame (its card, board and PR subscriptions) and its first message window, all
@@ -231,21 +286,23 @@ export const prefetchSessionFrame: Prefetch = (services, { params, request }) =>
   const sessionId = params.sessionId ?? threadId;
   if (!factoryId || !sessionId || !threadId) return;
   prefetchThreadHistory(services, request, params.sessionId, sessionId, threadId);
-  const cardReads = params.sessionId
-    ? [
-        queryClient
-          .query({
-            ...sessionWorkItemsQueryOptions(api.baseUrl, factoryId, params.sessionId),
-            ...CACHED_UNLESS_INVALIDATED,
-          })
-          .catch(noop),
-        queryClient
-          .query({ ...boardCatalogQueryOptions(api.client, factoryId), ...CACHED_UNLESS_INVALIDATED })
-          .catch(noop),
-      ]
-    : [];
+  // Every session page reads the project's model settings (`factoryProject`, for the model scope)
+  // and the composer's voice settings.
+  void queryClient
+    .query({ ...factoryProjectQueryOptions(api.baseUrl, factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
+  void queryClient
+    .query({ ...voiceSettingsQueryOptions(api.mastra.getFactoryWeb(), factoryId), ...CACHED_UNLESS_INVALIDATED })
+    .catch(noop);
   return Promise.all([
-    ...cardReads,
+    params.sessionId
+      ? prefetchCardSessionPanel(
+          queryClient,
+          api.mastra.getFactory(factoryId),
+          { sessionId: params.sessionId },
+          CACHED_UNLESS_INVALIDATED,
+        )
+      : undefined,
     prefetchSessionSubscriptions(services, factoryId, sessionId, threadId).catch(noop),
   ]);
 };
@@ -298,7 +355,7 @@ async function prefetchSessionSubscriptions(
   if (!repository) return;
   await queryClient
     .query({
-      ...pullRequestSubscriptionsQuery(api.baseUrl, sessionId, threadId, provider, true),
+      ...pullRequestSubscriptionsQueryOptions(api.mastra.getFactoryWeb(), sessionId, threadId, provider),
       ...CACHED_UNLESS_INVALIDATED,
     })
     .catch(noop);
@@ -312,6 +369,6 @@ export const prefetchRuleDecisions: Prefetch = ({ queryClient, api }, { params, 
   if (!factoryId) return;
   const group = ruleDecisionGroup(new URL(request.url).searchParams.get('group'));
   void queryClient
-    .infiniteQuery(factoryDecisionHistoryQueryOptions(api.baseUrl, factoryId, group.key, group.statuses))
+    .infiniteQuery(factoryDecisionHistoryQueryOptions(api.mastra.getFactory(factoryId), group.key, group.statuses))
     .catch(noop);
 };

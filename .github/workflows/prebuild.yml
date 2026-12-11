@@ -9,6 +9,12 @@ on:
   # full suite without duplicating these jobs. A call always runs the full suite on the
   # caller's commit.
   workflow_call:
+  # Release branches publish alphas without a PR: every push to one (the branch creation, a
+  # cherry-pick) runs the full suite, and Dane waits for it to be green before it dispatches
+  # the alpha. Dane's version commits only change versions and are pushed with [skip ci]; Dane
+  # gates the alpha on the suite of the code commit below them.
+  push:
+    branches: ['release/**']
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
@@ -135,10 +141,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           changed_files=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
-          # The package instructions and the generated changelog are exempt.
+          # The package instructions, the generated changelog and the Vitest config are exempt:
+          # none of them reach generated applications.
           deployer_file=$(printf '%s\n' "$changed_files" \
             | grep '^packages/deployer/' \
-            | grep -vxE 'packages/deployer/(AGENTS|CHANGELOG)\.md' \
+            | grep -vxE 'packages/deployer/((AGENTS|CHANGELOG)\.md|vitest\.config\.ts)' \
             | head -n 1 || true)
           if [ -z "$deployer_file" ]; then
             echo "No deployer changes."
@@ -229,13 +236,16 @@ jobs:
     outputs:
       run_full: ${{ steps.compute.outputs.run_full }}
       has_unit_tests: ${{ steps.compute.outputs.has_unit_tests }}
+      has_build_required_tests: ${{ steps.compute.outputs.has_build_required_tests }}
       unit_shards: ${{ steps.compute.outputs.unit_shards }}
       e2e_test_files: ${{ steps.compute.outputs.e2e_test_files }}
       e2e_changed: ${{ steps.compute.outputs.e2e_changed }}
+      studio_e2e_changed: ${{ steps.compute.outputs.studio_e2e_changed }}
       experiment_worker_e2e_changed: ${{ steps.compute.outputs.experiment_worker_e2e_changed }}
       mastracode_e2e_changed: ${{ steps.compute.outputs.mastracode_e2e_changed }}
       durable_streams_changed: ${{ steps.compute.outputs.durable_streams_changed }}
       stores_changed: ${{ steps.compute.outputs.stores_changed }}
+      selected_stores: ${{ steps.compute.outputs.selected_stores }}
       workspaces_changed: ${{ steps.compute.outputs.workspaces_changed }}
       memory_changed: ${{ steps.compute.outputs.memory_changed }}
       workspace_packages: ${{ steps.compute.outputs.workspace_packages }}
@@ -247,13 +257,19 @@ jobs:
       # Reads the PR's labels (full-tests).
       issues: read
     steps:
+      # Two commits: a pull request checks out its merge commit, whose first parent is the
+      # base branch. Compute affected test files fetches more history only for stacked PRs.
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          fetch-depth: 0
-          # Partial clone: name-only diffs need trees, not blob contents.
-          filter: blob:none
+          fetch-depth: 2
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
@@ -281,6 +297,7 @@ jobs:
           BASE_SHA: ${{ needs.changes.outputs.base_sha }}
           HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
           FULL_SUITE: ${{ needs.changes.outputs.full_suite }}
+          BASE_REF: ${{ github.base_ref }}
           AFFECTED_TESTS_CACHE: ${{ runner.temp }}/affected-graph.json
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
@@ -306,6 +323,16 @@ jobs:
             fi
           fi
           export FULL_TESTS_LABEL
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && { [ "$BASE_REF" = main ] || [ "$BASE_REF" = 0.x ]; }; then
+            # HEAD is the merge commit, so diffing its first parent gives the PR's changes.
+            DIFF_BASE=$(git rev-parse HEAD^1)
+            DIFF_HEAD=$(git rev-parse HEAD)
+            export DIFF_BASE DIFF_HEAD
+          elif [ "$FULL_SUITE" != true ]; then
+            # Stacked PRs diff against main's merge-base. Partial clone: name-only diffs
+            # need trees, not blob contents.
+            git fetch --quiet --no-tags --filter=blob:none --unshallow origin
+          fi
           node .github/scripts/select-affected-tests.cjs
 
       - name: Upload affected-tests artifact
@@ -316,10 +343,12 @@ jobs:
           path: /tmp/affected-outputs/
           retention-days: 1
 
+  # Starts beside the build instead of after it: tests resolve workspace packages from source, and
+  # the suites that need build output build in their own job (test-suite.yml).
   test-suite:
     name: Unit and E2E Tests
-    needs: [changes, prebuild, affected-tests]
-    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && needs.changes.result == 'success' && (needs.changes.outputs.has_code != 'true' || needs.prebuild.result == 'success') }}
+    needs: [changes, affected-tests]
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && needs.changes.result == 'success' }}
     uses: ./.github/workflows/test-suite.yml
     permissions:
       actions: read
@@ -329,6 +358,7 @@ jobs:
       head_sha: ${{ needs.changes.outputs.head_sha }}
       has_code: ${{ needs.changes.outputs.has_code }}
       has_unit_tests: ${{ needs.affected-tests.outputs.has_unit_tests }}
+      has_build_required_tests: ${{ needs.affected-tests.outputs.has_build_required_tests }}
       unit_shards: ${{ needs.affected-tests.outputs.unit_shards || '[1]' }}
       e2e_test_files: ${{ needs.affected-tests.outputs.e2e_test_files }}
       run_full: ${{ needs.affected-tests.outputs.run_full }}
@@ -340,13 +370,15 @@ jobs:
   e2e-tests:
     name: E2E Tests
     needs: [changes, affected-tests, prebuild]
-    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && (needs.affected-tests.outputs.e2e_changed == 'true' || needs.affected-tests.outputs.experiment_worker_e2e_changed == 'true') && needs.prebuild.result == 'success' }}
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && (needs.affected-tests.outputs.e2e_changed == 'true' || needs.affected-tests.outputs.studio_e2e_changed == 'true' || needs.affected-tests.outputs.experiment_worker_e2e_changed == 'true') && needs.prebuild.result == 'success' }}
     uses: ./.github/workflows/e2e-tests.yml
     permissions:
       contents: read
       id-token: write
     with:
       head_sha: ${{ needs.changes.outputs.head_sha }}
+      run_registry_e2e: ${{ needs.affected-tests.outputs.e2e_changed == 'true' }}
+      run_studio_e2e: ${{ needs.affected-tests.outputs.studio_e2e_changed == 'true' }}
       experiment_worker_e2e_changed: ${{ needs.affected-tests.outputs.experiment_worker_e2e_changed == 'true' }}
       skip_jobs: ${{ needs.affected-tests.outputs.tier_skip_jobs || '[]' }}
     secrets:
@@ -378,6 +410,7 @@ jobs:
       id-token: write
     with:
       head_sha: ${{ needs.changes.outputs.head_sha }}
+      stores: ${{ needs.affected-tests.outputs.selected_stores || '' }}
       skip_jobs: ${{ needs.affected-tests.outputs.tier_skip_jobs || '[]' }}
     secrets:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
@@ -481,6 +514,69 @@ jobs:
           NODE_OPTIONS: '--max_old_space_size=8192'
           DB_URL: 'postgresql://postgres:postgres@localhost:5432/mastra'
 
+  # Runs after Build so its build is served from the Turbo cache that Build just wrote.
+  check-bundle:
+    name: Validate build outputs
+    needs: [changes, prebuild]
+    if: ${{ !cancelled() && github.repository == 'mastra-ai/mastra' && needs.changes.outputs.has_code != 'false' && needs.prebuild.result == 'success' }}
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+      # Read-only: Build fills the cache. Forks have no Turbo secret, so they read Build's local cache instead.
+      TURBO_CACHE: ${{ secrets.TURBO_TOKEN == '' && 'local:r' || 'remote:r' }}
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        # No ref: on PRs this validates the merge with the base branch. Build caches the PR head, so only packages
+        # affected by newer base-branch commits rebuild here.
+
+      # Read before any step runs: keep the checkout above as the first step, and this step without if:.
+      - name: Speed up checkout with the StarSling git mirror
+        uses: starslingdev/disks@de780d2849eb11f317f7e393de0949f100dd4eb2 # v0.2.0
+        with:
+          git-mirror: true
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Restore turbo build cache
+        if: ${{ env.TURBO_TOKEN == '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-
+
+      - name: Build
+        run: pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" --filter "!./explorations/**/*" build
+
+      # The build transpiles without type checking, so a type error here would
+      # otherwise reach main unnoticed: nothing else in CI runs this package's
+      # `check` script, because the root `typecheck` task only visits packages
+      # that define a `typecheck` script and this one is named `check`.
+      - name: Validate Mastra Code types
+        run: pnpm --filter ./mastracode/sdk check
+
+      - name: Validate generated files are committed
+        run: bash .github/scripts/check-clean-worktree.bash
+
+      - name: Install test dependencies
+        working-directory: ./e2e-tests/pkg-outputs
+        run: pnpm install
+
+      - name: Check bundles
+        working-directory: ./e2e-tests/pkg-outputs
+        run: pnpm test
+
   # The Changesets release PR gates every release, so a red suite there should not wait for
   # someone to open the PR. It alerts once when the suite goes red and once when it is green
   # again, not on every push in between. Calls (e.g. the alpha cron) send their own alert.
@@ -497,6 +593,7 @@ jobs:
         combined-stores-tests,
         workspace-tests,
         memory-test,
+        check-bundle,
       ]
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'changeset-release/')
     runs-on: starsling-ubuntu-26.04

@@ -153,6 +153,7 @@ describe('createMcpManager', () => {
           },
         },
         timeout: 7 * 24 * 60 * 60 * 1000,
+        registerProcessHooks: true,
       });
     });
 
@@ -176,6 +177,77 @@ describe('createMcpManager', () => {
       expect(serverDef.url).toBeInstanceOf(URL);
       expect(serverDef.url.href).toBe('https://mcp.example.com/sse');
       expect(serverDef.requestInit).toEqual({ headers: { Authorization: 'Bearer tok' } });
+    });
+
+    it('passes tasks that fail on input, without an input-request handler, for an http server with tasks on', async () => {
+      setupConfig({ mcpServers: { remote: { url: 'https://mcp.example.com/mcp', tasks: { maxWaitMs: 60_000 } } } });
+
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({ toolsets: { remote: {} }, errors: {} });
+        this.disconnect = vi.fn().mockResolvedValue(undefined);
+      } as any);
+
+      const manager = createMcpManager('/tmp/test');
+      await manager.init();
+
+      const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['remote']!;
+      expect(serverDef.tasks).toEqual({ maxWaitMs: 60_000, suspendOnInput: false });
+      // A handler would also advertise elicitation, inviting input requests Mastra Code can't answer.
+      expect(serverDef).not.toHaveProperty('inputRequests');
+    });
+
+    it('passes tasks for a stdio server with tasks on', async () => {
+      setupConfig({ mcpServers: { fs: { command: 'npx', tasks: true } } });
+
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({ toolsets: { fs: {} }, errors: {} });
+        this.disconnect = vi.fn();
+      } as any);
+
+      const manager = createMcpManager('/tmp/test');
+      await manager.init();
+
+      const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['fs']!;
+      expect(serverDef.tasks).toEqual({ suspendOnInput: false });
+      expect(serverDef).not.toHaveProperty('inputRequests');
+    });
+
+    it('leaves tasks and inputRequests off when a server does not enable tasks', async () => {
+      setupConfig({
+        mcpServers: { fs: { command: 'npx' }, remote: { url: 'https://mcp.example.com/mcp' } },
+      });
+
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({ toolsets: { fs: {}, remote: {} }, errors: {} });
+        this.disconnect = vi.fn().mockResolvedValue(undefined);
+      } as any);
+
+      const manager = createMcpManager('/tmp/test');
+      await manager.init();
+
+      const servers = MockedMCPClient.mock.calls[0]![0]!.servers;
+      for (const name of ['fs', 'remote']) {
+        expect(servers[name]).not.toHaveProperty('tasks');
+        expect(servers[name]).not.toHaveProperty('inputRequests');
+      }
+    });
+
+    it('passes tasks for programmatically registered servers', async () => {
+      setupConfig({});
+
+      MockedMCPClient.mockImplementation(function (this: any) {
+        this.listToolsetsWithErrors = vi.fn().mockResolvedValue({ toolsets: { sdk: {} }, errors: {} });
+        this.disconnect = vi.fn().mockResolvedValue(undefined);
+      } as any);
+
+      const manager = createMcpManager('/tmp/test', undefined, {
+        sdk: { url: 'https://mcp.example.com/mcp', tasks: { pollIntervalMs: 1000 } },
+      });
+      await manager.init();
+
+      const serverDef = MockedMCPClient.mock.calls[0]![0]!.servers['sdk']!;
+      expect(serverDef.tasks).toEqual({ pollIntervalMs: 1000, suspendOnInput: false });
+      expect(serverDef).not.toHaveProperty('inputRequests');
     });
 
     it('builds http server def without headers', async () => {
