@@ -1,5 +1,66 @@
 # @mastra/core
 
+## 1.90.0-alpha.4
+
+### Minor Changes
+
+- Added `occurredAt` to Knowledge pages. Importer page items, `knowledge_page` creates and edits, and the storage API can set it, and reads return it; `null` on an edit clears it. MongoDB and MySQL now store it too. A child page of a timeline sequence now sorts at that time instead of when it was imported, so backfilled pages such as chat threads sit beside their message. Fixed importer pages under a timeline not showing on it in PostgreSQL and LibSQL storage: an import that writes such pages now writes them one page at a time, so each lands on the timeline. ([#33095](https://github.com/mastra-ai/mastra/pull/33095))
+
+- Knowledge importers can declare their own property schemas, so a sequence importer works without adding its schemas to Knowledge config. ([#32831](https://github.com/mastra-ai/mastra/pull/32831))
+
+  ```ts
+  class FeedbackImporter extends KnowledgeImporter({
+    id: 'feedback',
+    label: 'Feedback',
+    propertySchemas: { feedback: { types: { bug: { label: 'Bug' } } } },
+  }) {
+    async import(ctx) {
+      await ctx.items.upsert({
+        sourceId: 'feedback',
+        title: 'Feedback',
+        body: '',
+        sequence: { itemSchema: 'feedback' },
+      });
+    }
+  }
+  ```
+
+  The schemas are checked when the importer is defined and appear in its manifest as `propertySchemas`. Each run start saves them to the store as `<importer id>/<name>` (here `feedback/feedback`), so importer schemas never clash with config schemas or with each other, and any Knowledge on the same store resolves them. A sequence the importer declares stores that full name as its `itemSchema`, and agents can name it too. An `itemSchema` the importer doesn't declare still names a schema from Knowledge config `propertySchemas`, which takes only plain names.
+
+  A run start refuses incompatible changes to a declared schema's `propertiesSchema` or a declared type's properties; declare a new schema or type instead. Stored schemas and types omitted by an older importer declaration stay available, so rolling back an importer does not delete types or refuse the run. A run start also refuses a declaration whose merge with the stored types would pass the schema limits, such as 50 types, and saves nothing. An unchanged effective schema is not rewritten. New types, labels and descriptions are saved. LibSQL and Postgres keep the saved schemas in a new `mastra_knowledge_sequence_schemas` table.
+
+- Observational Memory now counts image and PDF attachments with the provider's token-count endpoint using the key your main model already uses. This works for OpenAI, Anthropic and Google models given as a Mastra model ID (for example `'openai/gpt-5'`). Before, the endpoint ran only when the provider's environment variable was set, so keys passed in code always fell back to the local estimate. ([#32566](https://github.com/mastra-ai/mastra/pull/32566))
+
+  To count with a different key, set `observation.tokenCounting.apiKeys`:
+
+  ```ts
+  new Memory({
+    options: {
+      observationalMemory: {
+        observation: {
+          tokenCounting: { apiKeys: { openai: process.env.MY_OPENAI_KEY } },
+        },
+      },
+    },
+  });
+  ```
+
+  If a count call fails or times out, Observational Memory uses the local estimate. Models behind `mastra/` and `openrouter/` always use the local estimate, and so do models with a custom `url` or a `<PROVIDER>_BASE_URL`.
+
+### Patch Changes
+
+- Fixed notification inbox reads replaying full notification backlogs. Reads without an ID now return a bounded page and mark only that page seen. Summary delivery leaves records unread. List, search, and read pages support an order-bound timestamp-and-ID cursor across in-memory, LibSQL, PostgreSQL, and MongoDB storage. Read with an ID can expand a record after its page has been viewed. ([#32902](https://github.com/mastra-ai/mastra/pull/32902))
+
+  Inbox tool pages default to oldest-first by creation time. Direct storage reads retain newest-first ordering by default. Set `order: 'newest'` to sort by last update instead. Cursors reject a different order. Recent Factory report and rate-limit scans explicitly keep newest-first ordering.
+
+- Added an optional `threadId` to `FactorySandboxContext`: the ID of the thread a Factory session runs on, the one shown in the session's URL. Sandbox providers can tag the sandbox with it so it can be found from the thread. The sandbox identity is still `sessionId`. ([#33129](https://github.com/mastra-ai/mastra/pull/33129))
+
+- Fixed background task retries after a worker crash. A task with no retries left no longer runs again when another worker picks up its dispatch; it fails, the same as when stale-task recovery finds it. Retries are now counted from the task itself, so a dispatch that was turned away while the crashed worker's lease was still live no longer uses up a retry, and a task handed back by a clean shutdown keeps its retries. ([#33017](https://github.com/mastra-ai/mastra/pull/33017))
+
+  If the worker that lost the lease is still running the task when another worker fails it, that run is now stopped at its next lease renewal and publishes no further output.
+
+- Added `channelThreadLinkPosted(metadata)` to `@mastra/core/channels`, so a channel host can tell whether a reply already posted the session link in a thread. A host can keep marking runs as new until it returns true, so a thread whose first run failed before replying still gets its link on the first reply that lands. ([#33131](https://github.com/mastra-ai/mastra/pull/33131))
+
 ## 1.90.0-alpha.3
 
 ### Minor Changes
