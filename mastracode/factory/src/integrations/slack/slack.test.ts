@@ -393,7 +393,9 @@ describe('handler dispatch gating', () => {
     const markingMastra = () => ({
       getStorage: () => ({
         getStore: vi.fn().mockResolvedValue({
-          listThreads: vi.fn().mockResolvedValue({ threads: [{ id: 'thread-1', resourceId: 'channel:slack-thread-1' }] }),
+          listThreads: vi
+            .fn()
+            .mockResolvedValue({ threads: [{ id: 'thread-1', resourceId: 'channel:slack-thread-1' }] }),
           patchThread,
         }),
       }),
@@ -495,14 +497,20 @@ describe('handler dispatch gating', () => {
     thread.isSubscribed = vi.fn().mockResolvedValue(false);
     const accountLinks = fullStore({ orgId: 'org-1', userId: 'user-1', defaultFactoryProjectId: 'fp-1' });
     const card = { id: 'card-1', orgId: 'org-1', factoryProjectId: 'fp-1', preamble: 'ALERT CONTEXT' };
-    const alertThreads = { find: vi.fn().mockResolvedValue(card), recordMention: vi.fn().mockRejectedValue(new Error('conflict')) };
+    const alertThreads = {
+      find: vi.fn().mockResolvedValue(card),
+      recordMention: vi.fn().mockRejectedValue(new Error('conflict')),
+    };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const defaultHandler = vi.fn();
     const handlers = createHandlers({ accountLinks, projects: makeProjects([{ id: 'fp-1' }]), alertThreads });
 
     await handlers.onMention!(thread, makeMessage('T-1'), defaultHandler, handlerCtx(chatOnlyMastra()));
 
-    expect(defaultHandler).toHaveBeenCalledWith(thread, expect.objectContaining({ text: 'ALERT CONTEXT\n\nhello bot' }));
+    expect(defaultHandler).toHaveBeenCalledWith(
+      thread,
+      expect.objectContaining({ text: 'ALERT CONTEXT\n\nhello bot' }),
+    );
     warn.mockRestore();
   });
 
@@ -612,7 +620,15 @@ describe('handler dispatch gating', () => {
     const sourceControl = {
       sessions: {
         getBySessionId: vi.fn(async (sessionId: string) =>
-          sessionId === 'session-1' ? { orgId: 'org-1', userId: 'owner-1', factoryProjectId: 'fp-1', branch: 'slack/1700-42', visibility: 'org' } : null,
+          sessionId === 'session-1'
+            ? {
+                orgId: 'org-1',
+                userId: 'owner-1',
+                factoryProjectId: 'fp-1',
+                branch: 'slack/1700-42',
+                visibility: 'org',
+              }
+            : null,
         ),
       },
     } as any;
@@ -642,7 +658,15 @@ describe('handler dispatch gating', () => {
     const sourceControl = {
       sessions: {
         getBySessionId: vi.fn(async (sessionId: string) =>
-          sessionId === 'session-1' ? { orgId: 'org-1', userId: 'owner-1', factoryProjectId: 'fp-1', branch: 'slack/1700-42', visibility: 'org' } : null,
+          sessionId === 'session-1'
+            ? {
+                orgId: 'org-1',
+                userId: 'owner-1',
+                factoryProjectId: 'fp-1',
+                branch: 'slack/1700-42',
+                visibility: 'org',
+              }
+            : null,
         ),
       },
     } as any;
@@ -676,7 +700,18 @@ describe('handler dispatch gating', () => {
     const sourceControl = {
       sessions: {
         getBySessionId: vi.fn(async (sessionId: string) =>
-          sessionId === 'session-1' ? { ...{ orgId: 'org-1', userId: 'owner-1', factoryProjectId: 'fp-1', branch: 'slack/1700-42', visibility: 'org' }, ...overrides } : null,
+          sessionId === 'session-1'
+            ? {
+                ...{
+                  orgId: 'org-1',
+                  userId: 'owner-1',
+                  factoryProjectId: 'fp-1',
+                  branch: 'slack/1700-42',
+                  visibility: 'org',
+                },
+                ...overrides,
+              }
+            : null,
         ),
       },
     } as any;
@@ -1452,7 +1487,11 @@ describe('channel session creation context (resolveSession)', () => {
         }),
       },
     };
-    const controller = { id: 'code', queryThreadById: vi.fn().mockResolvedValue(null), createSession: vi.fn().mockResolvedValue({ identity: 'session' }) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn().mockResolvedValue(null),
+      createSession: vi.fn().mockResolvedValue({ identity: 'session' }),
+    };
     const requestContext = new RequestContext();
 
     const session = await createChannelSessionResolver({ sourceControl } as any)({
@@ -1486,7 +1525,11 @@ describe('channel session creation context (resolveSession)', () => {
     const sourceControl = {
       sessions: { getBySessionId: vi.fn(async (sessionId: string) => (sessionId === 'session-1' ? row : null)) },
     };
-    const controller = { id: 'code', queryThreadById: vi.fn().mockResolvedValue(null), createSession: vi.fn().mockResolvedValue({}) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn().mockResolvedValue(null),
+      createSession: vi.fn().mockResolvedValue({}),
+    };
 
     await createChannelSessionResolver({ sourceControl } as any)({
       controller,
@@ -1518,8 +1561,8 @@ describe('channel session creation context (resolveSession)', () => {
 
     expect(controller.createSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'thread-9', resourceId: 'fp-1', threadId: 'thread-9' }),
-      );
-    });
+    );
+  });
 
   it('resolves a migrated legacy thread passed without metadata through its stored session stamp', async () => {
     const row = {
@@ -1563,7 +1606,11 @@ describe('channel session creation context (resolveSession)', () => {
       sessions: { getBySessionId: vi.fn(async (sessionId: string) => (sessionId === 'session-1' ? dm : null)) },
     };
     const forged = { id: 'thread-atk', resourceId: 'fp-1', metadata: { factorySessionId: 'session-1' } };
-    const controller = { id: 'code', queryThreadById: vi.fn(async () => null), createSession: vi.fn().mockResolvedValue({}) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn(async () => null),
+      createSession: vi.fn().mockResolvedValue({}),
+    };
 
     await createChannelSessionResolver({ sourceControl } as any)({ controller, thread: forged } as any);
 
@@ -1607,7 +1654,11 @@ describe('channel session creation context (resolveSession)', () => {
           .mockResolvedValue({ orgId: 'org-1', userId: 'user-1', projectRepositoryId: 'pr-1', factoryProjectId: null }),
       },
     };
-    const controller = { id: 'code', queryThreadById: vi.fn().mockResolvedValue(null), createSession: vi.fn().mockResolvedValue({}) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn().mockResolvedValue(null),
+      createSession: vi.fn().mockResolvedValue({}),
+    };
 
     await createChannelSessionResolver({ sourceControl } as any)({
       controller,
@@ -1621,7 +1672,11 @@ describe('channel session creation context (resolveSession)', () => {
     const sourceControl = {
       sessions: { getBySessionId: vi.fn() },
     };
-    const controller = { id: 'code', queryThreadById: vi.fn().mockResolvedValue(null), createSession: vi.fn().mockResolvedValue({}) };
+    const controller = {
+      id: 'code',
+      queryThreadById: vi.fn().mockResolvedValue(null),
+      createSession: vi.fn().mockResolvedValue({}),
+    };
 
     await createChannelSessionResolver({ sourceControl } as any)({
       controller,
@@ -1703,6 +1758,62 @@ describe('new session link', () => {
     expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBeUndefined();
     expect(defaultHandler).toHaveBeenCalledTimes(1);
     expect(thread.post).not.toHaveBeenCalled();
+  });
+
+  describe('follow-up on a subscribed thread', () => {
+    const replyDeps = () => ({ ...makeLinkDeps(), adapterOptions: { replyMode: {} } });
+    const sessionMastra = (metadata: Record<string, unknown>) => ({
+      getStorage: () => ({
+        getStore: vi.fn().mockResolvedValue({
+          listThreads: vi.fn().mockResolvedValue({
+            threads: [{ id: 'thread-1', resourceId: 'channel:slack-thread-1', metadata }],
+          }),
+        }),
+      }),
+    });
+    const mention = () => ({ ...makeMessage('T-1'), isMention: true });
+
+    it('is marked while no reply has posted the session link, as when the first run failed', async () => {
+      const ctx = handlerCtx(sessionMastra({}));
+      const defaultHandler = vi.fn();
+
+      await createHandlers(replyDeps() as any).onSubscribedMessage!(
+        makeLinkThread({ subscribed: true }),
+        mention(),
+        defaultHandler,
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBe(true);
+      expect(defaultHandler).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not marked once a reply posted the link', async () => {
+      const ctx = handlerCtx(sessionMastra({ mastra__channelThreadLinked: 'run-1:call-1' }));
+
+      await createHandlers(replyDeps() as any).onSubscribedMessage!(
+        makeLinkThread({ subscribed: true }),
+        mention(),
+        vi.fn(),
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBeUndefined();
+    });
+
+    it('is not marked when reply text is shown, which keeps no record of the link', async () => {
+      const ctx = handlerCtx(sessionMastra({}));
+      const deps = { ...makeLinkDeps(), adapterOptions: { replyMode: {}, textDisplay: 'show' } };
+
+      await createHandlers(deps as any).onSubscribedMessage!(
+        makeLinkThread({ subscribed: true }),
+        mention(),
+        vi.fn(),
+        ctx,
+      );
+
+      expect(ctx.requestContext.get(NEW_CHANNEL_THREAD_KEY)).toBeUndefined();
+    });
   });
 });
 
@@ -2708,12 +2819,7 @@ describe('Slack voice clips', () => {
     } as any;
     const message = voiceMessage();
 
-    await createHandlers({ ...f.deps, sourceControl }).onSubscribedMessage!(
-      f.thread,
-      message,
-      f.defaultHandler,
-      f.ctx,
-    );
+    await createHandlers({ ...f.deps, sourceControl }).onSubscribedMessage!(f.thread, message, f.defaultHandler, f.ctx);
 
     expect(message.text).toBe('hello from whisper');
     expect(events).toEqual(['typing', 'openai Bearer sk-org']);
@@ -2766,38 +2872,38 @@ describe('Slack voice clips', () => {
   it.each([
     { mentions: 'the bot', text: '@Mastra Factory(Caleb)', rawText: '<@U-BOT>' },
     { mentions: 'the bot and @here', text: '@Mastra Factory(Caleb) @here', rawText: '<@U-BOT> <!here>' },
-  ])("cards the sender, and starts no session, when a clip sent with only a mention of $mentions can't be transcribed for lack of a key", async ({
-    text,
-    rawText,
-  }) => {
-    const f = await fixture();
-    const project = await f.seed.projects.create({ ...SENDER, input: { name: 'Chat', modelScope: 'user' } });
-    await f.defaultFactory(project.id);
-    f.thread.isSubscribed = vi.fn().mockResolvedValue(false);
-    const message = voiceMessage({ isMention: true, text, rawText });
+  ])(
+    "cards the sender, and starts no session, when a clip sent with only a mention of $mentions can't be transcribed for lack of a key",
+    async ({ text, rawText }) => {
+      const f = await fixture();
+      const project = await f.seed.projects.create({ ...SENDER, input: { name: 'Chat', modelScope: 'user' } });
+      await f.defaultFactory(project.id);
+      f.thread.isSubscribed = vi.fn().mockResolvedValue(false);
+      const message = voiceMessage({ isMention: true, text, rawText });
 
-    await createHandlers(f.deps).onMention!(f.thread, message, f.defaultHandler, f.ctx);
+      await createHandlers(f.deps).onMention!(f.thread, message, f.defaultHandler, f.ctx);
 
-    expect(f.defaultHandler).not.toHaveBeenCalled();
-    expect(events).toEqual(['typing', 'typing cleared']);
-    expect(f.thread.postEphemeral).toHaveBeenCalledTimes(1);
-    const [user, card, options] = f.thread.postEphemeral.mock.calls[0];
-    expect(user).toEqual(message.author);
-    expect(options).toEqual({ fallbackToDM: true });
-    expect(card.title).toBe('Voice clip not transcribed');
-    expect(JSON.stringify(card)).toContain('API key');
-    expect(card.children).toContainEqual(
-      expect.objectContaining({
-        type: 'actions',
-        children: [
-          expect.objectContaining({
-            label: 'Open voice settings',
-            url: `https://mc.example.com/factories/${project.id}/settings/models#voice-input`,
-          }),
-        ],
-      }),
-    );
-  });
+      expect(f.defaultHandler).not.toHaveBeenCalled();
+      expect(events).toEqual(['typing', 'typing cleared']);
+      expect(f.thread.postEphemeral).toHaveBeenCalledTimes(1);
+      const [user, card, options] = f.thread.postEphemeral.mock.calls[0];
+      expect(user).toEqual(message.author);
+      expect(options).toEqual({ fallbackToDM: true });
+      expect(card.title).toBe('Voice clip not transcribed');
+      expect(JSON.stringify(card)).toContain('API key');
+      expect(card.children).toContainEqual(
+        expect.objectContaining({
+          type: 'actions',
+          children: [
+            expect.objectContaining({
+              label: 'Open voice settings',
+              url: `https://mc.example.com/factories/${project.id}/settings/models#voice-input`,
+            }),
+          ],
+        }),
+      );
+    },
+  );
 
   it('answers the clip it could transcribe when another clip of the batch failed', async () => {
     const f = await fixture();

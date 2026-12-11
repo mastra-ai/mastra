@@ -166,6 +166,16 @@ const REPLIES_KEY = 'mastra__channelReplies';
  * thread's life, as a thread is new once; outside `REPLIES_KEY`, which drops old calls.
  */
 const LINK_KEY = 'mastra__channelThreadLinked';
+
+/**
+ * Whether a `reply_in_thread` call already posted the session link into this
+ * memory thread's channel thread. A host can mark a later run with
+ * `markNewChannelThread` while this is false, so a thread whose first runs
+ * failed before replying still gets its link on the first reply that lands.
+ */
+export function channelThreadLinkPosted(metadata: Record<string, unknown> | undefined): boolean {
+  return !!metadata?.[LINK_KEY];
+}
 /** Thread metadata: when the current run's silence started (run start, last reply, or last reminder). */
 export const REPLY_CLOCK_KEY = 'mastra__channelReplyClock';
 export type ReplyClock = { runId: string; quietSince: number };
