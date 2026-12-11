@@ -1263,7 +1263,7 @@ const result = await agent.generate('Clean up old records', {
 })
 ```
 
-The hook context `metadata` includes `agentId` and `agentName`. Per-execution hooks passed to `generate()` or `stream()` override matching agent-level hooks. When a [workspace](/reference/workspace/workspace-class) also defines `tools.hooks`, workspace hooks run inside the agent hook wrapper.
+The hook context `metadata` includes `agentId` and `agentName`. Per-execution hooks passed to `generate()` or `stream()` override matching agent-level hooks. An agent on a durable engine throws when it gets per-execution hooks, as [Options passed to a call](/docs/harness/durable-agents#options-passed-to-a-call) describes. When a [workspace](/reference/workspace/workspace-class) also defines `tools.hooks`, workspace hooks run inside the agent hook wrapper.
 
 ## Run hooks
 
