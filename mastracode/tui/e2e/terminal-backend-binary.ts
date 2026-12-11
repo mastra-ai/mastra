@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type { IPty } from '@lydell/node-pty';
-import { spawn } from '@lydell/node-pty';
 import type { Terminal as XtermTerminalType } from '@xterm/headless';
 import xterm from '@xterm/headless';
 
@@ -89,6 +88,8 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
   private outputQueue = Promise.resolve();
   private pendingOutput = '';
   private hasExited = false;
+  private stopRequested = false;
+  private unexpectedExit: string | undefined;
   private backgroundColor = '#000000';
   private colorSchemeNotifications = false;
   private focusReporting = false;
@@ -97,7 +98,25 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
   readonly clipboardWrites: string[] = [];
   scrollbackClears = 0;
 
-  constructor(command: string[], runConfig: TerminalRunConfig, { sendsColorSchemeReports = true } = {}) {
+  /**
+   * Starts `command` in a PTY. The native PTY binding is loaded here rather
+   * than at import, so the in-process runner works on machines without it.
+   */
+  static async start(
+    command: string[],
+    runConfig: TerminalRunConfig,
+    options: { sendsColorSchemeReports?: boolean } = {},
+  ): Promise<BinaryTerminal> {
+    const { spawn } = await import('@lydell/node-pty');
+    return new BinaryTerminal(spawn, command, runConfig, options);
+  }
+
+  private constructor(
+    spawn: typeof import('@lydell/node-pty').spawn,
+    command: string[],
+    runConfig: TerminalRunConfig,
+    { sendsColorSchemeReports = true }: { sendsColorSchemeReports?: boolean },
+  ) {
     this.sendsColorSchemeReports = sendsColorSchemeReports;
     this.xterm = new xterm.Terminal({
       cols: runConfig.columns,
@@ -126,10 +145,13 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
         // Whatever was held back is all there will be.
         if (this.pendingOutput) this.writeToXterm(this.pendingOutput);
         this.pendingOutput = '';
-        if (exitCode !== 0) {
-          this.writeToXterm(
-            `\r\n[mc-e2e] process exited with code ${exitCode}${signal ? ` (signal ${signal})` : ''}\r\n`,
-          );
+        if (exitCode !== 0 || signal) {
+          const exit = `process exited with code ${exitCode}${signal ? ` (signal ${signal})` : ''}`;
+          this.writeToXterm(`\r\n[mc-e2e] ${exit}\r\n`);
+          // The app exits 0 when asked to stop, so any other exit is a crash,
+          // even if the scenario had already seen everything it waited for.
+          // Only dying from the signal this runner sent is a normal teardown.
+          if (exitCode !== 0 || !this.stopRequested) this.unexpectedExit = exit;
         }
         resolve();
       });
@@ -251,9 +273,14 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
     return { output: lines.join('\n') };
   }
 
-  /** Ask the app to shut down as a closing terminal would, and force it if it does not. Idempotent. */
+  /**
+   * Ask the app to shut down as a closing terminal would, and force it if it
+   * does not. Idempotent. Throws if the app died on its own or exited with a
+   * failing status, so a crash cannot pass as a clean run.
+   */
   async stop(): Promise<void> {
     if (!this.hasExited) {
+      this.stopRequested = true;
       this.pty.kill('SIGTERM');
       await Promise.race([this.exited, sleep(10_000)]);
       if (!this.hasExited) {
@@ -262,5 +289,10 @@ export class BinaryTerminal implements ScenarioTerminalDriver {
       }
     }
     await this.outputQueue;
+    if (this.unexpectedExit) {
+      const exit = this.unexpectedExit;
+      this.unexpectedExit = undefined;
+      throw new Error(`The app crashed: ${exit}.\n\n${this.serializeHistory().output.trimEnd()}`);
+    }
   }
 }

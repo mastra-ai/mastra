@@ -616,7 +616,7 @@ export async function runTerminalScenario(
       throw new Error(`${scenario.name} constructs the app in-process and cannot run against MC_E2E_BINARY`);
     }
     return withRunEnvironment(runConfig, async () => {
-      const terminal = new BinaryTerminal(binaryCommand, runConfig, {
+      const terminal = await BinaryTerminal.start(binaryCommand, runConfig, {
         sendsColorSchemeReports: scenario.terminalSendsColorSchemeReports,
       });
       runtime.stopApp = () => terminal.stop();
@@ -626,10 +626,13 @@ export async function runTerminalScenario(
           runtime,
           dbPath: runConfig.context.dbPath,
         });
-        return 0;
-      } finally {
-        await terminal.stop();
+      } catch (error) {
+        // The scenario's own failure is the one to report.
+        await terminal.stop().catch(() => undefined);
+        throw error;
       }
+      await terminal.stop();
+      return 0;
     });
   }
 
