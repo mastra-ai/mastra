@@ -14,6 +14,7 @@ import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { setFactoryToolsRole } from './binding-context.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
+import { exitApproved, exitOutcome, exitRefused } from './exit-result.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -497,6 +498,207 @@ describe('FactoryPhaseStateProcessor', () => {
     expect(onResult).toHaveBeenCalledTimes(1);
   });
 
+  describe("an exit tool's result", () => {
+    const deliveryBoard = (exitTool: { id: string; approved?: string; refused?: string }) =>
+      defineBoard({
+        id: 'delivery',
+        title: 'Delivery',
+        initialPhase: 'todo',
+        phases: {
+          todo: { title: 'Todo', kind: 'resting', nextPhases: ['make'] },
+          make: { title: 'Make', kind: 'working', runner: { skill: 'factory-build', context: 'work' }, next: 'qa' },
+          qa: {
+            title: 'QA',
+            kind: 'working',
+            runner: { skill: 'factory-self-review', context: 'review' },
+            nextPhases: ['make', 'done', 'todo'],
+            outcomes: [
+              { key: 'fix', label: 'Fix', to: 'make' },
+              { key: 'ship', label: 'Ship', to: 'done' },
+              { key: 'park', label: 'Park', to: 'todo' },
+            ],
+            exitTool,
+          },
+          done: { title: 'Done', kind: 'terminal' },
+        },
+      });
+    const delivery = deliveryBoard({ id: 'task_check', approved: 'ship', refused: 'fix' });
+    const ingest = async (message: unknown, boards = boardRegistryOf([delivery])) => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const prepared = await prepare(storage, 'review', 'issue', { id: 'delivery', stage: 'qa' });
+      const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
+      await processor.processInputStep(inputArgs(requestContext(), [message]));
+      return (await storage.get({ orgId: 'org-1', id: prepared.item.id }))!;
+    };
+
+    it('reports the outcome an approved call maps to, recorded like factory_report_outcome records one', async () => {
+      const card = await ingest(toolMessage({ toolName: 'task_check', result: { content: 'All tasks done.' } }));
+      expect(card.metadata).toMatchObject({
+        phaseOutcome: { phase: 'qa', outcome: 'ship', to: 'done', source: 'reported', exitTool: 'task_check' },
+        phaseExit: { phase: 'qa', tool: 'task_check', toolCallId: 'tool-call-1' },
+        outcomeCounts: { qa: { ship: 1 } },
+        outcomeRecords: { qa: { outcome: 'ship', reason: 'task_check succeeded.' } },
+      });
+      expect(card.stages).toEqual(['qa']);
+    });
+
+    it('reports the refused outcome, with the findings the tool refused with', async () => {
+      const head = 'c'.repeat(40);
+      const card = await ingest(
+        toolMessage({
+          toolName: 'task_check',
+          result: exitRefused({ reason: 'Two checks fail.', details: '| Check | Result |', headSha: head }),
+        }),
+      );
+      expect(card.metadata).toMatchObject({
+        phaseOutcome: { phase: 'qa', outcome: 'fix', to: 'make', reason: 'Two checks fail.' },
+        outcomeRecords: { qa: { outcome: 'fix', details: '| Check | Result |', headSha: head, sentBack: true } },
+      });
+      expect(card.metadata).not.toHaveProperty('phaseExit');
+    });
+
+    it('reports the outcome a result names, ahead of the mapping', async () => {
+      const head = 'c'.repeat(40);
+      const card = await ingest(
+        toolMessage({
+          toolName: 'task_check',
+          result: exitOutcome({ outcome: 'park', reason: 'Third round.', headSha: head, details: 'Rounds: 3' }),
+        }),
+      );
+      expect(card.metadata).toMatchObject({
+        phaseOutcome: { outcome: 'park', to: 'todo', exitTool: 'task_check', headSha: head },
+        outcomeRecords: { qa: { outcome: 'park', details: 'Rounds: 3' } },
+      });
+      // Naming an outcome is no approval: the call doesn't lift what waits on one.
+      expect(card.metadata).not.toHaveProperty('phaseExit');
+    });
+
+    it("records nothing for a result naming an outcome the phase doesn't declare", async () => {
+      const card = await ingest(
+        toolMessage({ toolName: 'task_check', result: exitOutcome({ outcome: 'shelve', reason: 'No.' }) }),
+      );
+      expect(card.metadata).not.toHaveProperty('phaseOutcome');
+      expect(card.stages).toEqual(['qa']);
+    });
+
+    it('reports nothing for a call that failed, so the agent may call it again', async () => {
+      const card = await ingest(toolMessage({ toolName: 'task_check', state: 'error', result: 'boom' }));
+      expect(card.metadata).not.toHaveProperty('phaseOutcome');
+      expect(card.metadata).not.toHaveProperty('phaseExit');
+    });
+
+    it('keeps the card in its phase when the board maps a refusal to no outcome', async () => {
+      const lenient = deliveryBoard({ id: 'task_check', approved: 'ship' });
+      const card = await ingest(
+        toolMessage({ toolName: 'task_check', result: exitRefused({ reason: 'Not yet.' }) }),
+        boardRegistryOf([lenient]),
+      );
+      expect(card.metadata).not.toHaveProperty('phaseOutcome');
+      expect(card.stages).toEqual(['qa']);
+    });
+
+    it("never ends a later visit with a result the session's thread holds from an earlier one", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const prepared = await prepare(storage, 'review', 'issue', { id: 'delivery', stage: 'qa' });
+      const entered = Date.parse(prepared.item.stageHistory.at(-1)!.enteredAt);
+      // The previous round's refusal, still on the thread a new run of the same session reads.
+      const earlier = toolMessage({
+        id: 'assistant-round-1',
+        toolCallId: 'round-1',
+        toolName: 'task_check',
+        createdAt: new Date(entered - 60_000),
+        result: exitRefused({ reason: 'Round one needs work.' }),
+      });
+      const reader = { listMessages: vi.fn(async () => ({ messages: [earlier], hasMore: false })) };
+      const boards = boardRegistryOf([delivery]);
+      const processor = new FactoryPhaseStateProcessor({
+        configVersion: 'rules-v1',
+        boards,
+        storage,
+        messageReader: reader as never,
+      });
+      await processor.reconcileBinding(prepared.binding);
+      // A new run's step sees the same history before it calls anything.
+      await processor.processInputStep(inputArgs(requestContext(), [earlier]));
+      const card = (await storage.get({ orgId: 'org-1', id: prepared.item.id }))!;
+      expect(card.metadata).not.toHaveProperty('phaseOutcome');
+      expect(card.metadata).not.toHaveProperty('outcomeCounts');
+
+      // This visit's own call still ends it.
+      await processor.processInputStep(
+        inputArgs(requestContext(), [
+          earlier,
+          toolMessage({
+            id: 'assistant-round-2',
+            toolCallId: 'round-2',
+            toolName: 'task_check',
+            createdAt: new Date(entered + 1_000),
+            result: exitRefused({ reason: 'Round two needs work.' }),
+          }),
+        ]),
+      );
+      expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata).toMatchObject({
+        phaseOutcome: { outcome: 'fix', reason: 'Round two needs work.' },
+        outcomeCounts: { qa: { fix: 1 } },
+      });
+    });
+
+    it("tells the session again when a board edit changes what its exit tool's results report", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      await prepare(storage, 'review', 'issue', { id: 'delivery', stage: 'qa' });
+      const boards = new Map([['delivery', delivery]]);
+      const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
+      const context = requestContext();
+      const first = await processor.computeStateSignal(stateArgs(context));
+      expect(first?.contents).toContain('a refused one reports fix (Fix) → Make');
+
+      boards.set('delivery', deliveryBoard({ id: 'task_check', approved: 'ship', refused: 'park' }));
+      const next = await processor.computeStateSignal(
+        stateArgs(context, {
+          contextWindow: { hasSnapshot: true },
+          lastSnapshot: { metadata: { value: first?.metadata?.value } },
+          tracking: { currentCacheKey: first?.cacheKey },
+        }),
+      );
+      expect(next?.contents).toContain('a refused one reports park (Park) → Todo');
+    });
+
+    it('never lets an earlier call of the same visit, read again from the thread, replace the outcome a later one reported', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const prepared = await prepare(storage, 'review', 'issue', { id: 'delivery', stage: 'qa' });
+      const entered = Date.parse(prepared.item.stageHistory.at(-1)!.enteredAt);
+      const refused = toolMessage({
+        id: 'assistant-refused',
+        toolCallId: 'call-refused',
+        toolName: 'task_check',
+        createdAt: new Date(entered + 1_000),
+        result: exitRefused({ reason: 'Not yet.' }),
+      });
+      const approvedCall = toolMessage({
+        id: 'assistant-approved',
+        toolCallId: 'call-approved',
+        toolName: 'task_check',
+        createdAt: new Date(entered + 2_000),
+        result: exitApproved({ reason: 'Ship it.' }),
+      });
+      const reader = { listMessages: vi.fn(async () => ({ messages: [refused, approvedCall], hasMore: false })) };
+      const processor = new FactoryPhaseStateProcessor({
+        configVersion: 'rules-v1',
+        boards: boardRegistryOf([delivery]),
+        storage,
+        messageReader: reader as never,
+      });
+      // The step records the approval; the refusal before it was never read.
+      await processor.processInputStep(inputArgs(requestContext(), [approvedCall]));
+      // The run's end walks the whole thread.
+      await processor.reconcileBinding(prepared.binding);
+      expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata).toMatchObject({
+        phaseOutcome: { outcome: 'ship', reason: 'Ship it.', toolCallId: 'call-approved' },
+        outcomeCounts: { qa: { ship: 1 } },
+      });
+    });
+  });
+
   describe('board-owned tool-result rules', () => {
     const approved = () => toolMessage({ result: { content: 'Plan approved. Proceed with implementation.' } });
     const stageOf = async (storage: WorkItemsStorage, id: string) =>
@@ -573,7 +775,10 @@ describe('FactoryPhaseStateProcessor', () => {
       // A run continued after submit_plan's approval: its steps hold the tool call without its result.
       const signal = { id: 'signal-1', role: 'signal', createdAt: new Date(), content: { format: 2, parts: [] } };
       await processor.processInputStep({
-        ...(inputArgs(requestContext(), [approved(), signal]) as object),
+        ...(inputArgs(requestContext(), [
+          toolMessage({ createdAt: new Date(), result: { content: 'Plan approved. Proceed with implementation.' } }),
+          signal,
+        ]) as object),
         steps: [{ content: [{ type: 'tool-call', toolCallId: 'tool-call-1' }] }],
       } as never);
       const card = await storage.get({ orgId: 'org-1', id: prepared.item.id });
@@ -1401,46 +1606,125 @@ describe('FactoryPhaseStateProcessor', () => {
     expect(resting?.contents).not.toContain('Outcomes:');
   });
 
-  it("names each phase by its part in the loop, from the card's own board, so skills never assume Work's keys", async () => {
-    const ship = defineBoard({
-      id: 'ship',
-      name: 'Ship',
-      initialPhase: 'inbox',
-      phases: {
-        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['think', 'pr', 'dropped'] },
-        think: { name: 'Think', kind: 'working', runner: { context: 'triage' }, nextPhases: ['inbox', 'make'] },
-        make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['check', 'pr'] },
-        check: {
-          name: 'Check',
-          kind: 'working',
-          runner: { context: 'review' },
-          tools: ['factory_record_review_verdict'],
-          nextPhases: ['make', 'pr', 'inbox'],
+  it("names where each outcome goes and which phase opens change requests, from the card's own board, so skills never assume Work's keys", async () => {
+    // `makeGrants` lets Make open change requests too.
+    const shipBoard = (makeGrants = false, checkName = 'Check') =>
+      defineBoard({
+        id: 'ship',
+        name: 'Ship',
+        initialPhase: 'inbox',
+        phases: {
+          inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['think', 'pr', 'dropped'] },
+          think: { name: 'Think', kind: 'working', runner: { context: 'triage' }, nextPhases: ['inbox', 'make'] },
+          make: {
+            name: 'Make',
+            kind: 'working',
+            runner: { context: 'work' },
+            nextPhases: ['check', 'pr'],
+            ...(makeGrants ? { tools: ['source_control_create_change_request'] as const } : {}),
+          },
+          check: {
+            tools: ['source_control_create_change_request', 'source_control_review_change_request', 'deploy_preview'],
+            exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
+            name: checkName,
+            kind: 'working',
+            runner: { context: 'review' },
+            outcomes: [
+              { key: 'pass', label: 'Passed', to: 'pr' },
+              { key: 'fix', label: 'Needs fixes', to: 'make' },
+            ],
+            nextPhases: ['make', 'pr', 'inbox'],
+          },
+          pr: {
+            name: 'PR',
+            kind: 'working',
+            runner: { context: 'review' },
+            tools: ['source_control_review_change_request'],
+            outcomes: [
+              { key: 'approve', label: 'Approved', to: 'pr' },
+              { key: 'drop', label: 'Dropped', to: 'dropped' },
+            ],
+            nextPhases: ['shipped', 'dropped'],
+          },
+          shipped: { name: 'Shipped', kind: 'terminal' },
+          dropped: { name: 'Dropped', kind: 'terminal' },
         },
-        pr: {
-          name: 'PR',
-          kind: 'working',
-          runner: { context: 'review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
-          nextPhases: ['shipped', 'dropped'],
-        },
-        shipped: { name: 'Shipped', kind: 'terminal' },
-        dropped: { name: 'Dropped', kind: 'terminal' },
-      },
-    });
-    const storage = (await createFactoryStorageForTests()).workItems;
-    await prepare(storage, 'work', 'issue', { id: 'ship', stage: 'make' });
-    const processor = new FactoryPhaseStateProcessor({
-      configVersion: 'rules-v1',
-      boards: createBoardRegistry({ boards: [ship] }),
-      storage,
-    });
+      });
+    const ship = shipBoard();
+    const signalAt = async (role: string, stage: string, board: InstalledBoard = ship) => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      await prepare(storage, role, 'issue', { id: 'ship', stage });
+      const processor = new FactoryPhaseStateProcessor({
+        configVersion: 'rules-v1',
+        boards: createBoardRegistry({ boards: [board] }),
+        storage,
+      });
+      return processor.computeStateSignal(stateArgs(requestContext()));
+    };
 
-    const signal = await processor.computeStateSignal(stateArgs(requestContext()));
-
+    const signal = await signalAt('work', 'make');
     expect(signal?.contents).toContain(
-      'Board phases by part: rest: Inbox (inbox); triage: Think (think); build: Make (make); self-review: Check (check); pull request review: PR (pr); completed: Shipped (shipped); canceled: Dropped (dropped)',
+      'Outcomes: check: Check → Check (check, working, review context); pr: PR → PR (pr, working, review context, pull request review)\n',
     );
+    expect(signal?.contents).toContain(
+      'Opening change requests: only Check (check, working, review context) opens them; Factory refuses source_control_create_change_request from this phase unless the card already has a change request or it targets another repository.\n',
+    );
+    expect(signal?.contents).not.toContain('phases by part');
+    // Every other tool a phase grants: the session learns where it may call it.
+    expect(signal?.contents).toContain(
+      'Tools Factory refuses in this phase: source_control_review_change_request (only Check (check, working, review context); PR (pr, working, review context, pull request review)), deploy_preview (only Check (check, working, review context)).\n',
+    );
+
+    const check = await signalAt('review', 'check');
+    expect(check?.contents).toContain(
+      'Outcomes: pass: Passed → PR (pr, working, review context, pull request review) [source_control_create_change_request approved]; fix: Needs fixes → Make (make, working, work context)\n',
+    );
+    expect(check?.contents).toContain('End this phase with source_control_create_change_request.');
+    expect(check?.contents).not.toContain("Report one with factory_report_outcome when this phase's work ends.");
+    expect(check?.contents).toContain(
+      'Opening change requests: this phase opens them with source_control_create_change_request.\n',
+    );
+    expect(check?.contents).toContain(
+      "Phase tools: this phase grants source_control_review_change_request, deploy_preview; Factory refuses them to sessions working phases that don't.\n",
+    );
+    expect(check?.contents).not.toContain('Tools Factory refuses in this phase');
+    expect(check?.contents).toContain(
+      'This phase ends with source_control_create_change_request. An approved call reports pass (Passed) → PR;',
+    );
+
+    const pr = await signalAt('review', 'pr');
+    expect(pr?.contents).toContain(
+      'Outcomes: approve: Approved → PR (pr, working, review context, pull request review); drop: Dropped → Dropped (dropped, canceled)\n',
+    );
+    expect(pr?.contents).toContain("Report one with factory_report_outcome when this phase's work ends.");
+    expect(pr?.contents).toContain('Opening change requests: only Check (check, working, review context) opens them;');
+    expect(pr?.contents).toContain('Phase tools: this phase grants source_control_review_change_request;');
+    expect(pr?.contents).toContain(
+      'Tools Factory refuses in this phase: deploy_preview (only Check (check, working, review context)).\n',
+    );
+
+    // A phase that grants it still learns which other phases do, so a skill never takes it for the only one.
+    const make = await signalAt('work', 'make', shipBoard(true));
+    expect(make?.contents).toContain(
+      'Opening change requests: this phase opens them with source_control_create_change_request, and so does Check (check, working, review context).\n',
+    );
+
+    // Renaming a granting phase rewrites the signal of a phase that names it only for its grants.
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await prepare(storage, 'review', 'issue', { id: 'ship', stage: 'pr' });
+    const boards = new Map([['ship', ship]]);
+    const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
+    const context = requestContext();
+    const first = await processor.computeStateSignal(stateArgs(context));
+    boards.set('ship', shipBoard(false, 'Verify'));
+    const renamed = await processor.computeStateSignal(
+      stateArgs(context, {
+        contextWindow: { hasSnapshot: true },
+        lastSnapshot: { metadata: { value: first?.metadata?.value } },
+        tracking: { currentCacheKey: first?.cacheKey },
+      }),
+    );
+    expect(renamed?.contents).toContain('deploy_preview (only Verify (check, working, review context))');
   });
 
   it('does nothing for sessions that were never Factory-bound', async () => {
@@ -1534,6 +1818,88 @@ describe('FactoryPhaseStateProcessor', () => {
     expect(issueSignal?.attributes).not.toHaveProperty('modelId');
   });
 
+  it('names the change request a card is linked to, its author and repository, and links the session when the UI has a public origin', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const prepared = await prepare(storage, 'review', 'pull-request', { id: 'work', stage: 'pr-review' });
+    await storage.update({
+      orgId: 'org-1',
+      userId: 'user-1',
+      id: prepared.item.id,
+      patch: { metadata: { author: 'octocat', githubRepositoryId: 12345 } },
+    });
+    const boards = createTriageWorkRegistry();
+    const signal = (uiOrigin?: string | null) =>
+      new FactoryPhaseStateProcessor({
+        configVersion: 'rules-v1',
+        boards,
+        storage,
+        ...(uiOrigin === undefined ? {} : { uiOrigin }),
+      }).computeStateSignal(stateArgs(requestContext()));
+
+    const linked = (await signal('https://factory.example'))?.contents;
+
+    expect(linked).toContain(
+      'Change request: github pull-request github-pr:1, https://example.test/pull/1\n' +
+        'Change request author: octocat\n' +
+        'Change request repository: GitHub repository id 12345\n' +
+        `Factory session link: https://factory.example/factories/${PROJECT_ID}/workspaces/resource-1/threads/thread-1\n`,
+    );
+    for (const unset of [null, undefined]) {
+      const contents = (await signal(unset))?.contents;
+      expect(contents).toContain('Change request author: octocat\n');
+      expect(contents).not.toContain('Factory session link');
+    }
+
+    const issueStorage = (await createFactoryStorageForTests()).workItems;
+    await prepare(issueStorage, 'work', 'issue', { id: 'work', stage: 'execute' });
+    const issue = await new FactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards,
+      storage: issueStorage,
+      uiOrigin: 'https://factory.example',
+    }).computeStateSignal(stateArgs(requestContext()));
+    expect(issue?.contents).not.toMatch(/^Change request/m);
+  });
+
+  it('re-renders when source sync fills the change request author without changing the revision', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const prepared = await prepare(storage, 'review', 'pull-request', { id: 'work', stage: 'pr-review' });
+    let author: string | undefined;
+    // Source sync writes the pull request's facts without bumping the card's revision.
+    const synced = new Proxy(storage, {
+      get(target, key, receiver) {
+        if (key !== 'get') {
+          const value = Reflect.get(target, key, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+        return async (args: Parameters<typeof storage.get>[0]) => {
+          const item = await target.get(args);
+          return item && author ? { ...item, workItem: { ...item.workItem, author } } : item;
+        };
+      },
+    });
+    const processor = new FactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards: createTriageWorkRegistry(),
+      storage: synced,
+    });
+    const context = requestContext();
+    const first = await processor.computeStateSignal(stateArgs(context));
+    expect(first?.contents).toContain('Change request author: not recorded');
+
+    author = 'octocat';
+    const lastSnapshot = { metadata: { value: first?.metadata?.value } };
+    const next = await processor.computeStateSignal(
+      stateArgs(context, {
+        contextWindow: { hasSnapshot: true },
+        lastSnapshot,
+        tracking: { currentCacheKey: first?.cacheKey },
+      }),
+    );
+    expect(next?.contents).toContain('Change request author: octocat');
+    expect(prepared.item.revision).toBe((await storage.get({ orgId: 'org-1', id: prepared.item.id }))?.revision);
+  });
+
   it('rejects review phase state without a selected model', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     await prepare(storage, 'review', 'pull-request', { id: 'review', stage: 'review' });
@@ -1556,13 +1922,27 @@ describe('FactoryPhaseStateProcessor', () => {
       storage,
     }).computeStateSignal(stateArgs(requestContext()));
     expect(signal?.contents).toContain(
-      'This phase ends when submit_plan succeeds with an approved plan; until then the card stays here. Its success reports advance (Plan approved); Factory moves the card to Building once your run ends.',
+      'This phase ends with submit_plan. An approved call reports advance (Plan approved) → Building; a refused one keeps the card here: address the refusal and call it again.',
     );
     expect(signal?.contents).toContain(
-      'Outcomes: advance: Plan approved → Building; rest: Needs a person before planning can go on → Intake; done: Already done; nothing to build → Done; cancel: Not worth doing → Canceled',
+      'Outcomes: advance: Plan approved → Building (execute, working, work context) [submit_plan approved]; rest: Needs a person before planning can go on → Intake (intake, resting); done: Already done; nothing to build → Done (done, completed); cancel: Not worth doing → Canceled (canceled, canceled)',
     );
     expect(signal?.contents).not.toContain('factory_transition_work_item');
     expect(signal?.contents).not.toContain('Its result moves the card on.');
+  });
+
+  it("tells a self-reviewer its exit tool names the outcome, and forbids no outcome when the tool's results map to none", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await prepare(storage, 'review', 'issue', { id: 'work', stage: 'review' });
+    const signal = await new FactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards: new Map([['work', selfReviewWorkBoard]]),
+      storage,
+    }).computeStateSignal(stateArgs(requestContext()));
+    expect(signal?.contents).toContain(
+      'This phase ends with factory_self_review. Its call reports the outcome it names; an approved call that names none lets you report one with factory_report_outcome; a refused one keeps the card here: address the refusal and call it again. A call that fails reports nothing.',
+    );
+    expect(signal?.contents).not.toContain('Never report those outcomes');
   });
 
   it('emits, suppresses, re-emits after compaction, and retracts a revoked phase snapshot', async () => {
@@ -1697,7 +2077,7 @@ describe('FactoryPhaseStateProcessor', () => {
     });
     const planning = await processor.computeStateSignal(stateArgs(requestContext()));
     expect(planning?.contents).toContain('Factory work phase: Planning (planning)');
-    expect(planning?.contents).toContain('This phase ends when submit_plan succeeds');
+    expect(planning?.contents).toContain('This phase ends with submit_plan.');
     expect(planning?.contents).not.toContain('Your part is done');
   });
 

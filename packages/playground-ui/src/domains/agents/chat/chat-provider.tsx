@@ -12,7 +12,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import { getCanSendWhileStreaming } from './can-send-while-streaming';
+import { withContextSignalsInReplies } from './context-signals';
 import { NOOP_OBSERVATIONAL_MEMORY, useAgentChatFeatures } from './features';
+import { withoutMemoryActivity } from './memory-activity';
 import type { ChatProps } from './types';
 import { useChatSendHandler } from './use-chat-send-handler';
 import {
@@ -325,13 +327,15 @@ export function ChatProvider({
     [messages],
   );
 
-  const renderMessages = useMemo<MastraDBMessage[]>(
-    () =>
-      [...messages.filter(msg => msg.content?.metadata?.status !== 'error'), ...streamErrors].map(msg =>
-        convertOmPartsInMastraMessage(msg, globalOmParts),
-      ),
-    [messages, streamErrors, globalOmParts],
-  );
+  const { hideMemoryActivity } = features;
+  const contextWithTools = features.contextSignals === 'with-tools';
+  const renderMessages = useMemo<MastraDBMessage[]>(() => {
+    const shown = [...messages.filter(msg => msg.content?.metadata?.status !== 'error'), ...streamErrors];
+    const drawn = hideMemoryActivity
+      ? withoutMemoryActivity(shown)
+      : shown.map(msg => convertOmPartsInMastraMessage(msg, globalOmParts));
+    return contextWithTools ? withContextSignalsInReplies(drawn) : drawn;
+  }, [messages, streamErrors, globalOmParts, hideMemoryActivity, contextWithTools]);
 
   const isRunning = isRunningStream || isAwaitingToolApproval;
   const usesSignalStreamTransport = !chatWithGenerate && !chatWithNetwork && !chatWithLegacyStream;
@@ -370,6 +374,7 @@ export function ChatProvider({
                 isRunning={isRunningStream}
                 toolCallApprovals={toolCallApprovals}
                 networkToolCallApprovals={networkToolCallApprovals}
+                approvalOptions={features.toolApproval}
               >
                 {children}
               </ToolCallProvider>

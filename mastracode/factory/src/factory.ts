@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 /**
  * `MastraFactory` — the single entry point to the whole Mastra Software Factory.
  *
@@ -20,6 +21,7 @@ import { existsSync } from 'node:fs';
  * and the storage domains those capabilities require.
  */
 
+import { CREATE_CHANGE_REQUEST_TOOL, FACTORY_SESSION_TOOLS } from '@internal/factory-contract';
 import { MastraAuthStudio } from '@mastra/auth-studio';
 
 import { MastraAuthWorkos } from '@mastra/auth-workos';
@@ -119,6 +121,7 @@ import {
 } from './integrations/platform/connect/routes.js';
 import type { ConnectToolsSetupMissing, ConnectToolsSource } from './integrations/platform/connect/routes.js';
 import {
+  connectToolExclusion,
   platformConnectTools,
   projectConnectTools,
   resolveToolsInTime,
@@ -131,11 +134,11 @@ import { isPlatformConnectEventSource } from './integrations/platform/foundation
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
 import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
-import { logIntegrationSummary } from './integrations/startup-summary.js';
+import { integrationDisplayName, logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
-import { createWorkosMcpCallerResolver } from './mcp/caller.js';
+import { createPlatformMcpCallerResolver, createWorkosMcpCallerResolver } from './mcp/caller.js';
 import { buildFactoryMcpRoutes, factoryMcpResources, resolveMcpAuthorizationServers } from './mcp/routes.js';
 import type { FactoryMcpConfig } from './mcp/routes.js';
 import { createMcpTokenVerifier } from './mcp/token.js';
@@ -174,19 +177,21 @@ import {
   primeTenantCredentials,
   registerTenantCredentialResolver,
 } from './routes/tenant-credentials.js';
+import { buildToolCatalogRoute } from './routes/tool-catalog.js';
 import {
   findSessionRunBinding,
   readFactorySessionScope,
   resolveFactorySessionAddress,
   restorePromptCheckoutTrust,
 } from './rules/binding-context.js';
+import { resolveSessionUiOrigin } from './rules/change-request-facts.js';
 import { FactoryDecisionDispatcher } from './rules/dispatcher.js';
 import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
 import { FactoryPhaseStateProcessor, reportMemorySettingsUnavailable } from './rules/processor.js';
-import { createReviewSourceTool, resolveReviewSourceUiOrigin } from './rules/review-source-tool.js';
+import { openChangeRequestWith } from './rules/self-review-tool.js';
 import { createTerminalStageCleanup } from './rules/terminal-cleanup.js';
 import { createFactoryOutcomeTools } from './rules/tools.js';
 import { FactoryTransitionService } from './rules/transition-service.js';
@@ -215,11 +220,17 @@ import { observeSessionFirstMessage } from './session/first-message-capture.js';
 import { liveSessionsTouchingTheFeed } from './session/live-sessions.js';
 import type { LiveSessions } from './session/live-sessions.js';
 import { hasResolvedOrg } from './session/org-seed.js';
+import { guardPhaseTools } from './session/phase-tool-guard.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
-import { recordRunRepositoryChoice, selfReviewApprovedHead } from './session/self-review-gate.js';
+import {
+  phaseGrantRefusal,
+  phaseToolRefusal,
+  recordChangeRequestAuthor,
+  recordRunRepositoryChoice,
+} from './session/self-review-gate.js';
 import { registerSessionHydration } from './session/session-hydration.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
 import { createSessionActivityMiddleware, SessionUnloader } from './session/session-unloader.js';
@@ -252,6 +263,7 @@ import { QueueHealthStorage } from './storage/domains/queue-health/base.js';
 import { SandboxEnvsStorage } from './storage/domains/sandbox-envs/base.js';
 import { SkillOverridesStorage } from './storage/domains/skill-overrides/base.js';
 import { SourceControlStorage } from './storage/domains/source-control/base.js';
+import { UserProfilesStorage } from './storage/domains/user-profiles/base.js';
 import { VoiceSettingsStorage } from './storage/domains/voice-settings/base.js';
 import { WorkItemSplitModeError, WorkItemsStorage } from './storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, Card } from './storage/domains/work-items/base.js';
@@ -277,6 +289,7 @@ import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
+import { createUserDirectory, createUserProfileRecorder } from './user-profiles.js';
 import { backfillUntilDone } from './work-items/split-backfill.js';
 import {
   createWorkspaceFactory,
@@ -598,6 +611,8 @@ const ADOPTION_INTERVAL_MS = 5 * 60_000;
  * against the real provider.
  */
 const SELF_RECREATE_SANDBOX_PROVIDERS: ReadonlySet<string> = new Set(['platform']);
+/** The Factory tools only sandboxes a session can recreate offer. */
+const SANDBOX_TOOLS: ReadonlySet<string> = new Set(['restart_sandbox', 'factory_sandbox_port_url']);
 
 /** Why a wake couldn't be run as its Factory session's owner. */
 const WAKE_OWNER_UNRESOLVED = {
@@ -1025,9 +1040,13 @@ export class MastraFactory {
     // Inside a `CompositeAuth` too: the MCP endpoint resolves WorkOS callers
     // through WorkOS, and honors Platform auth's pinned organization.
     const workosAuth = authProviders(auth).find((p): p is MastraAuthWorkos => p instanceof MastraAuthWorkos);
-    const pinnedOrganizationId = authProviders(auth).find(
-      (p): p is MastraAuthStudio => p instanceof MastraAuthStudio,
-    )?.pinnedOrganizationId;
+    const studioAuth = authProviders(auth).find((p): p is MastraAuthStudio => p instanceof MastraAuthStudio);
+    const pinnedOrganizationId = studioAuth?.pinnedOrganizationId;
+    if (mcpEnabled && !workosAuth && pinnedOrganizationId && !studioAuth?.canListMembers) {
+      console.warn(
+        '[factory] MCP sign-ins get no access: looking up their role needs MASTRA_PLATFORM_ACCESS_TOKEN or MASTRA_PLATFORM_SECRET_KEY.',
+      );
+    }
     const routeAuth = createFactoryRouteAuth(auth, authOptions);
 
     // Explicit integrations win. Platform credentials fill only missing
@@ -1183,6 +1202,10 @@ export class MastraFactory {
     const skillOverridesStorage = storage.registerDomain(new SkillOverridesStorage());
     const voiceSettingsStorage = storage.registerDomain(new VoiceSettingsStorage());
     const openRunsStorage = storage.registerDomain(new OpenRunsStorage());
+    // Who signed in, so the people behind sessions and events have names even where
+    // the auth provider can't look them up.
+    const userProfilesStorage = storage.registerDomain(new UserProfilesStorage());
+    const userDirectory = createUserDirectory(userProfilesStorage, auth && isUserProvider(auth) ? auth : undefined);
     // Every app-table domain handle the route builders and integrations need,
     // threaded explicitly (no service locator).
     const domains = {
@@ -1203,7 +1226,7 @@ export class MastraFactory {
       auth: routeAuth,
       audit: auditStorage,
       projects: factoryProjectsStorage,
-      users: auth && isUserProvider(auth) ? auth : undefined,
+      users: userDirectory,
       sinks: integrations,
       agentTenant: requestContext => {
         const user = getFactoryAuthUserFromContext(requestContext);
@@ -1419,8 +1442,11 @@ export class MastraFactory {
       workItems: workItemsStorage,
     };
     if (auth) {
-      registerTenantCredentialResolver(modelCredentialsStorage, deploymentModelProviders, requestContext =>
-        resolveFactoryCredentialTenant(requestContext, modelPolicyDependencies),
+      registerTenantCredentialResolver(
+        modelCredentialsStorage,
+        deploymentModelProviders,
+        requestContext => resolveFactoryCredentialTenant(requestContext, modelPolicyDependencies),
+        { reusePolicy: true },
       );
     }
 
@@ -1997,7 +2023,11 @@ export class MastraFactory {
     }) => {
       if (!requestContext) return;
       const record = await memorySettingsStorage.get(await memorySettingsRowKey(requestContext, binding));
-      requestContext.set('mastra__factoryMemorySettings', record);
+      // Runs on every processor-list resolution. Rewriting an equal row would change the request
+      // context and stop Agent from reusing its workspace and memory resolutions.
+      if (!isDeepStrictEqual(requestContext.get('mastra__factoryMemorySettings'), record)) {
+        requestContext.set('mastra__factoryMemorySettings', record);
+      }
     };
     const routedDefaultsDeps = {
       projects: factoryProjectsStorage,
@@ -2013,6 +2043,12 @@ export class MastraFactory {
           configVersion,
           storage: workItemsStorage,
           boards: boards,
+          // The phase signal links the session so a published review can be traced back to the
+          // run that produced it. A person opens that link from a GitHub/GitLab comment, so it needs
+          // the UI host (as Slack's session deep-links do): in a separate-SPA deployment the public
+          // origin is the API host. Unset or blank (`.env.schema` ships `MASTRACODE_PUBLIC_URL=`)
+          // leaves the link out rather than publish an API or localhost origin.
+          uiOrigin: resolveSessionUiOrigin(process.env.MASTRACODE_PUBLIC_URL),
           loadMemorySettings,
           defaultThinkingLevel: async requestContext => (await resolveRoutedDefaults(requestContext)).thinkingLevel,
           onBoundThreadRun: () => this.#dispatcher?.noteBoundThreadRun(),
@@ -2340,6 +2376,7 @@ export class MastraFactory {
         extraTools: async ({ requestContext }: { requestContext: RequestContext }) => {
           const tools: IntegrationTools = {};
           const toolOwners = new Map<string, string>();
+          let builtinCreate: unknown;
           const mergeTools = (ownerId: string, contributed: IntegrationTools) => {
             for (const [name, tool] of Object.entries(contributed)) {
               const owner = toolOwners.get(name);
@@ -2364,8 +2401,8 @@ export class MastraFactory {
                 ...(workItemsStorage
                   ? {
                       workItem: {
-                        selfReviewApprovedHead: target =>
-                          selfReviewApprovedHead({ requestContext, workItems: workItemsStorage, boards, target }),
+                        phaseToolRefusal: (tool, target) =>
+                          phaseToolRefusal({ requestContext, workItems: workItemsStorage, boards, tool, target }),
                         recordRepository: (sourceControl, target) =>
                           recordRunRepositoryChoice({
                             requestContext,
@@ -2374,6 +2411,8 @@ export class MastraFactory {
                             sourceControl,
                             target,
                           }),
+                        recordChangeRequestAuthor: target =>
+                          recordChangeRequestAuthor({ requestContext, workItems: workItemsStorage, target }),
                         // Only GitHub separates the reviewer's identity from the
                         // App's. A review session signs its verdict with the
                         // configured reviewer PAT (a plain token, never a
@@ -2404,6 +2443,8 @@ export class MastraFactory {
                   : {}),
               }),
             );
+            // The built-in create tool checks its own grant; any other tool by that name doesn't.
+            builtinCreate = tools[CREATE_CHANGE_REQUEST_TOOL];
           }
           // Outcomes become moves only through the board engine, so no engine means no outcome tool.
           if (workItemsStorage && boardEngine) {
@@ -2419,36 +2460,10 @@ export class MastraFactory {
                 // throwing lookup would abort recovery's catch block and also
                 // skip the metadata baseRef fallback.
                 ...(storage.isDomainReady('source-control') ? { sessions: sourceControlSessions } : {}),
-              }),
-            );
-            // Review-role sessions get `factory_review_source` so the
-            // published review can carry the session URL that produced it
-            // — the affordance that lets a suspicious review (e.g. one
-            // that lands on the wrong PR) be traced back to its run.
-            //
-            // The session URL is browser-facing (a human opens it from a
-            // GitHub/GitLab review comment), so it needs the UI host —
-            // the same origin Slack session deep-links resolve against
-            // (`integrations/slack/slack.ts:168-171`, `:809-812`). In a
-            // separate-SPA deployment `publicUrl` (i.e. `publicOrigin`)
-            // is the API host, so we read `MASTRACODE_PUBLIC_URL` and
-            // mirror Slack's behavior: when it is unset, pass `null` so
-            // the tool is omitted from the toolset rather than fall back
-            // to the API/localhost origin and publish that URL into a
-            // public review body. The skill's tool-not-available branch
-            // handles the absence as stop-don't-publish. Blank counts as
-            // unset: `.env.schema` ships `MASTRACODE_PUBLIC_URL=`, so an
-            // empty/whitespace value must not register the tool with a
-            // hostless `sessionUrl`.
-            const reviewSourceUiOrigin = resolveReviewSourceUiOrigin(process.env.MASTRACODE_PUBLIC_URL);
-            mergeTools(
-              'factory-review-source',
-              await createReviewSourceTool({
-                requestContext,
-                storage: workItemsStorage,
-                uiOrigin: reviewSourceUiOrigin,
-                boards,
-                ...(storage.isDomainReady('source-control') ? { sessions: sourceControlSessions } : {}),
+                // factory_self_review opens the change request it approves the way the session's own tool does.
+                ...(tools.source_control_create_change_request
+                  ? { openChangeRequest: openChangeRequestWith(tools.source_control_create_change_request) }
+                  : {}),
               }),
             );
             if (storage.isDomainReady('source-control')) {
@@ -2472,6 +2487,7 @@ export class MastraFactory {
                     'factory-sandbox-tools',
                     createFactorySandboxTools(scope, {
                       sessions: sourceControlSessions,
+                      restartSandbox: input => sessionRetirement.restartSessionSandbox(input),
                       resetSandbox: input => sessionRetirement.resetSessionSandbox(input),
                       findSandbox: async ({ sourceControl, orgId, sessionId }) => {
                         const session = await sourceControl.sessions.getBySessionId(sessionId);
@@ -2521,7 +2537,16 @@ export class MastraFactory {
               }
             }
           }
-          return tools;
+          // Every tool, whichever source gave it, is refused outside the phases that grant it.
+          const grants = workItemsStorage;
+          return grants
+            ? guardPhaseTools(
+                tools,
+                tool => phaseGrantRefusal({ requestContext, workItems: grants, boards, tool }),
+                tool =>
+                  tool === CREATE_CHANGE_REQUEST_TOOL && builtinCreate !== undefined && tools[tool] === builtinCreate,
+              )
+            : tools;
         },
         postToolObserver: async (toolContext: IntegrationPostToolContext) => {
           const requestContext = (toolContext.context as { requestContext?: RequestContext } | undefined)
@@ -2567,7 +2592,9 @@ export class MastraFactory {
                   resources: authOptions.mcpResources,
                   ...(workosAuth
                     ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
-                    : {}),
+                    : studioAuth?.pinnedOrganizationId
+                      ? { resolveCaller: createPlatformMcpCallerResolver(studioAuth) }
+                      : {}),
                 }),
                 ...(auth
                   ? {
@@ -2598,7 +2625,7 @@ export class MastraFactory {
             liveSessions: (liveSessions = liveSessionsTouchingTheFeed(controller, eventBus, sourceControlSessions)),
             announceMove: (scope, move) => announceMove(eventBus, scope, move),
             auth: routeAuth,
-            ...(auth && isUserProvider(auth) ? { users: auth } : {}),
+            users: userDirectory,
             authStorage,
             audit: auditDomain,
             publicOrigin,
@@ -2794,6 +2821,75 @@ export class MastraFactory {
             : []),
           buildConnectToolsRoute(routeAuth, connectToolsList),
           buildConnectToolListRoute(routeAuth, connectToolsList),
+          buildToolCatalogRoute(routeAuth, {
+            // The built-ins extraTools offers a person's session on this deployment.
+            builtins: () => {
+              // Sessions get Factory's tools once the board engine runs and the source-control domain is ready;
+              // its own source-control tools need a provider instead.
+              const sourceControlReady = storage.isDomainReady('source-control');
+              const factoryTools = sourceControlReady && workItemsStorage !== undefined && boardEngine !== undefined;
+              const sourceControl = sourceControlReady && sourceControlToolProviders.length > 0;
+              const sandboxTools =
+                factoryTools &&
+                sessionRetirement !== undefined &&
+                sandboxConfig !== undefined &&
+                SELF_RECREATE_SANDBOX_PROVIDERS.has(sandboxConfig.provider);
+              return FACTORY_SESSION_TOOLS.filter(tool =>
+                tool.group === 'source_control'
+                  ? sourceControl
+                  : SANDBOX_TOOLS.has(tool.id)
+                    ? sandboxTools
+                    : factoryTools,
+              );
+            },
+            integrations: toolIntegrations.map(({ integration, ready, ensureReady }) => ({
+              id: integration.id,
+              name: integrationDisplayName(integration.id),
+              // As sessions merge them: an integration that isn't ready adds nothing, and one whose agent
+              // tools fail still adds its session tools. Readiness gets the same deadline as the tools.
+              resolveTools: async ({ requestContext }: { requestContext: RequestContext }) => {
+                if (!ready && ensureReady) await resolveToolsInTime(ensureReady());
+                let agentTools = {};
+                let problem: string | undefined;
+                if (integration.agentTools) {
+                  try {
+                    agentTools = await resolveToolsInTime(integration.agentTools({ requestContext }));
+                  } catch (err) {
+                    problem = err instanceof Error ? err.message : String(err);
+                  }
+                }
+                const sessionTools = integration.sessionTools ? integration.sessionTools({ requestContext }) : {};
+                return { agentTools, sessionTools, ...(problem === undefined ? {} : { problem }) };
+              },
+            })),
+            // Resolved as sessions resolve them, but a Platform failure or a resolver that never settles
+            // becomes the catalog's problem rather than an empty list.
+            ...(configuredTools !== undefined
+              ? {
+                  extra: {
+                    group: 'custom' as const,
+                    resolveTools: ({ requestContext }: { requestContext: RequestContext }) =>
+                      resolveToolsInTime(
+                        Promise.resolve(
+                          typeof configuredTools === 'function' ? configuredTools({ requestContext }) : configuredTools,
+                        ),
+                      ),
+                  },
+                }
+              : 'projectId' in connectSetup
+                ? {
+                    extra: {
+                      group: 'connect' as const,
+                      resolveTools: async ({ requestContext }: { requestContext: RequestContext }) => {
+                        const tools = await projectConnectTools(connectSetup.projectId)({ requestContext });
+                        return Object.fromEntries(
+                          Object.entries(tools).filter(([name]) => !connectToolExclusion(name)),
+                        );
+                      },
+                    },
+                  }
+                : {}),
+          }),
         ],
         buildServerConfig: () => {
           // MCP 2026-07-28 clients send `Mcp-*` headers on every request and
@@ -2871,6 +2967,7 @@ export class MastraFactory {
             middleware: [
               ...timing,
               createFactoryAuthGate(auth, authOptions),
+              createUserProfileRecorder(userProfilesStorage),
               createReservedNotificationSourceGuard(),
               boardRunGuard,
               createSessionAccessGuard({

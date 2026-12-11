@@ -419,6 +419,7 @@ export async function evaluateGoal(deps: {
         tools: goalTools,
         requestContext: judgeRequestContext,
         onStream: observeJudgeStream,
+        ...(goal.inputProcessors ? { inputProcessors: goal.inputProcessors } : {}),
         ...(effective.maxSteps ? { maxSteps: effective.maxSteps } : {}),
         ...(deps.memory
           ? {

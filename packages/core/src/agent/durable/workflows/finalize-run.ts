@@ -6,7 +6,7 @@ import { commitToolResult } from '../../../loop/shared/steps/tool-result-commit-
 import { TOOL_ABORT_NOTICE } from '../../../loop/shared/tool-abort-grace';
 import type { Mastra } from '../../../mastra';
 import type { MastraMemory } from '../../../memory/memory';
-import { createObservabilityContext } from '../../../observability';
+import { createObservabilityContext, SpanType } from '../../../observability';
 import type { TracingContext } from '../../../observability';
 import type { OutputResult } from '../../../processors';
 import { StructuredOutputProcessor } from '../../../processors/processors/structured-output';
@@ -188,6 +188,12 @@ export async function runDurableFinishSideEffects({
         input: { ...initData, messageListState },
         requestContext,
         logger: effectiveLogger,
+        // Both loops pass the run's agent span here when they have its snapshot; anything else is not a parent.
+        restoreTrace: {
+          caller: 'finalize',
+          parent: () =>
+            tracingContext?.currentSpan?.type === SpanType.AGENT_RUN ? tracingContext.currentSpan : undefined,
+        },
       });
       rebuiltSaveQueueManager = resolved.saveQueueManager;
       rebuiltMemory = resolved.memory;

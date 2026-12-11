@@ -777,7 +777,7 @@ describe('deployAction', () => {
 
   it('throws when headless mode missing MASTRA_PROJECT_ID', async () => {
     process.env.MASTRA_API_TOKEN = 'headless-token';
-    process.env.MASTRA_ORG_ID = 'org-1';
+    process.env.MASTRA_ORG_ID = 'org_1';
     // Missing MASTRA_PROJECT_ID
     vi.resetModules();
 

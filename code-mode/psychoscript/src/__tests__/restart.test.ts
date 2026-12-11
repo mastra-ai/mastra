@@ -23,6 +23,7 @@ import { PsychoscriptCodeModeProcessor } from '../processor';
 import { programModel, SharedTestCache, toolResultSentToModel } from '../test-utils';
 
 const PROGRAM = `
+  console.log('started');
   const a = await tools.step({ n: 1 });
   const b = await tools.step({ n: 2 });
   const r = await tools.lookup({});
@@ -100,8 +101,7 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
           },
           inputProcessors: [
             new PsychoscriptCodeModeProcessor({
-              cache,
-              checkpointIntervalMs: NO_INTERVAL,
+              checkpoints: { cache, intervalMs: NO_INTERVAL },
             }),
           ],
         }),
@@ -129,8 +129,9 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
     // The model was not asked to write the program again.
     const programCalls = calls.filter(call => !call.prompt.some(message => message.role === 'tool'));
     expect(programCalls).toHaveLength(1);
+    // The line logged before the crash comes back from the checkpoint; the resumed run doesn't log it again.
     expect(toolResultSentToModel(calls.at(-1), 'call-exec')).toMatchObject({
-      value: { success: true, result: [1, 2, 'looked', 'unblocked', 3] },
+      value: { success: true, result: [1, 2, 'looked', 'unblocked', 3], logs: ['started'] },
     });
     expect(await cache.checkpoints()).toEqual([]);
   });
@@ -185,8 +186,7 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
           // A read-only step and no interval: the checkpoint written on shutdown is the only one.
           inputProcessors: [
             new PsychoscriptCodeModeProcessor({
-              cache,
-              checkpointIntervalMs: NO_INTERVAL,
+              checkpoints: { cache, intervalMs: NO_INTERVAL },
             }),
           ],
         }),
@@ -198,8 +198,12 @@ describe.each(['durable', 'evented'] as const)('restart recovery on the %s engin
     expect(await cache.checkpoints()).toEqual([]);
     await original.graph.mastra.shutdown({ drainTimeout: 50 });
 
-    const [kept] = await cache.checkpoints();
-    expect(kept?.record.phase).toBe('running');
+    // `shutdown()` doesn't wait for the aborted program's checkpoint; with `isolation: 'worker'` the
+    // worker answers a message later.
+    await vi.waitFor(async () => {
+      const [kept] = await cache.checkpoints();
+      expect(kept?.record.phase).toBe('running');
+    });
 
     // What the shut-down process left in storage is what the next process recovers from.
     const recovered = await scenario.restart(await original.checkpoint());
@@ -258,7 +262,7 @@ describe('a function-form requireToolApproval on the durable engine', () => {
           model: model as any,
           tools: { firstWrite: write('firstWrite'), secondWrite: write('secondWrite') },
           memory: new core.MockMemory({ storage }),
-          inputProcessors: [new Processor({ cache })],
+          inputProcessors: [new Processor({ checkpoints: { cache } })],
         }),
       });
       const mastra = new core.Mastra({ agents: { 'policy-agent': agent }, storage, cache, logger: false });

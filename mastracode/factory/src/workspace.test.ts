@@ -3,11 +3,20 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import {
+  setCredentialStoreProvider,
+  withCredentialTenantPreparation,
+} from '@mastra/code-sdk/agents/credential-resolver';
 import { loadSessionInstructions } from '@mastra/code-sdk/agents/prompts/agent-instructions';
 import { createSubmitPlanTool } from '@mastra/code-sdk/tools/submit-plan';
+import { Agent } from '@mastra/core/agent';
+import { prepareForDurableExecution } from '@mastra/core/agent/durable';
+import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
+import { InMemoryStore } from '@mastra/core/storage';
 import { FactorySandbox, LocalSandbox, WORKSPACE_TOOLS } from '@mastra/core/workspace';
 import type { FactorySandboxContext, LocalFilesystem } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -152,7 +161,7 @@ vi.mock('./integrations/github/sandbox', async importOriginal => ({
 
 import { MaterializeError, SetupCommandError } from './integrations/github/sandbox.js';
 import { createGithubSubscriptionTools } from './integrations/github/session-subscriptions.js';
-import { requireGithubTokenInjector } from './integrations/github/token-refresh.js';
+import { getGithubRefreshTarget, requireGithubTokenInjector } from './integrations/github/token-refresh.js';
 import { CallbackFactorySandbox } from './sandbox/callback-factory-sandbox.js';
 import { SessionRetirementCoordinator } from './sandbox/session-retirement.js';
 import {
@@ -437,7 +446,7 @@ describe('bundled Factory skill assets', () => {
       expect(instructions).toContain('source_control_get_change_request');
       expect(instructions).toContain('source_control_list_change_request_reviews');
       expect(instructions).toContain('source_control_review_change_request');
-      expect(instructions).toContain('factory_record_review_verdict');
+      expect(instructions).toContain('factory_report_outcome');
       expect(instructions).not.toMatch(/`gh pr |`glab mr /);
     }
   });
@@ -509,14 +518,8 @@ describe('bundled Factory skill assets', () => {
     for (const skillName of ['factory-triage', 'factory-plan', 'factory-review', 'factory-rereview']) {
       const prose = await read(skillName);
       // Terminal batched handoff + governed terminal call, never a mid-run human gate.
-      // Review passes end by recording the verdict; the card stays in Reviewing.
-      expect(prose).toContain(
-        skillName.includes('review')
-          ? 'factory_record_review_verdict'
-          : skillName === 'factory-plan'
-            ? 'submit_plan'
-            : 'factory_report_outcome',
-      );
+      // Review passes end by reporting their outcome; the card stays in Reviewing.
+      expect(prose).toContain(skillName === 'factory-plan' ? 'submit_plan' : 'factory_report_outcome');
       expect(prose).toContain('as an assumption');
       expect(prose).toContain('Never wait for or solicit human input mid-run');
       expect(prose).not.toContain('ask_user');
@@ -575,7 +578,7 @@ describe('bundled Factory skill assets', () => {
     expect(triage).toContain('Await approval');
     expect(triage).toContain('No transition / refresh');
     expect(triage).toContain(
-      'Features and every other open non-bug classification default to `Route: Await approval` and report the outcome going to the `rest` phase (`intake` on the default board)',
+      'Features and every other open non-bug classification default to `Route: Await approval` and report the outcome going to the resting phase (`intake` on the default board)',
     );
     expect(triage).toContain('approval_required');
     const labelReconciliationIndex = handoff.indexOf(
@@ -632,7 +635,7 @@ describe('bundled Factory skill assets', () => {
       'a board that sends `effort:low` or `effort:medium` items to Planning does so regardless of author trust, including for untrusted authors',
     );
     expect(triage).toContain(
-      "On a board whose instructions say nothing about approval or routing (including the default Work board's triage phase), retain the default `rest` route for open non-bugs.",
+      "On a board whose instructions say nothing about approval or routing (including the default Work board's triage phase), retain the default resting route for open non-bugs.",
     );
     expect(triage).toContain('Remove only conflicting alternatives from these explicit labels');
     expect(triage).toContain('On every initial run and refresh, keep exactly the selected effort label');
@@ -652,11 +655,15 @@ describe('bundled Factory skill assets', () => {
 
     const plan = await read('factory-plan');
     expect(plan).toContain('if this conversation already contains a triage/understanding pass');
-    // Planning holds the card until submit_plan comes back approved; the approval is the phase's outcome.
+    // Planning holds the card until submit_plan comes back approved. The approval is the phase's
+    // outcome where the signal names one; where it names none, the planner reports the outcome.
     expect(plan).toContain('make `submit_plan` your terminal step');
     expect(plan).toContain('No outcome moves the card before then.');
-    expect(plan).toContain("When `submit_plan` returns `Plan approved.`, the approval is the phase's outcome");
-    expect(plan).toContain('Report the plan headline and stop; Factory moves the card when your run ends.');
+    expect(plan).toContain("When `submit_plan` returns `Plan approved.`, read the `factory-phase` signal's exit line.");
+    expect(plan).toContain("the approval is the phase's outcome: report the plan headline and stop");
+    expect(plan).toContain(
+      'When it says an approved call names none, report the outcome that sends the card to the phase that builds the plan with one `factory_report_outcome` call',
+    );
     expect(plan).toContain('You never move the card yourself.');
     expect(plan).not.toContain('factory_transition_work_item');
 
@@ -664,16 +671,16 @@ describe('bundled Factory skill assets', () => {
     // request itself, unless the card's board has a self-review phase: no project setting decides it.
     const build = await read('factory-build');
     expect(build).toContain('only with `ask_user`');
-    expect(build).toContain('Do not open a pull or merge request. Report the outcome going to its `self-review` phase');
+    expect(build).toContain('Do not open a pull or merge request. Report the outcome going to its self-review phase');
     // The phase's own moves pick the hand-off: a move to self-review means no change request is
     // opened, even where the board also allows the move to pull request review.
     expect(build).toContain(
-      '- **The board has a self-review phase** (`Board phases by part:` names a `self-review` phase and an outcome goes to it): this path comes before opening the change request, even when an outcome goes to the `pull request review` phase too',
+      "- **The board has a self-review phase** (the `factory-phase` signal's `Opening change requests:` line names a phase in the `review` context that opens them, and an outcome goes to it): this path comes before opening the change request, even when an outcome goes to the pull request review phase too",
     );
     expect(build).toContain(
-      'it needs an outcome going to the `pull request review` phase, and a board whose `Board phases by part:` names no `self-review` phase',
+      'it needs an outcome going to the pull request review phase, and a `factory-phase` signal with no `Opening change requests:` line, or one saying this phase opens them',
     );
-    // Factory's gate refuses the change request on any board with a self-review phase, so the
+    // Factory refuses the change request outside the phase that grants it, so the
     // builder asks instead of opening one when it can't move there.
     expect(build).toContain('- **The board has a self-review phase no outcome goes to:** open no change request');
     // An open change request of this session decides before the self-review path.
@@ -682,7 +689,7 @@ describe('bundled Factory skill assets', () => {
     expect(build).not.toContain('whatever the setting says');
     // A push to an open change request with no outcome to pull request review asks a person; self-review stops on an open one.
     expect(build).toContain(
-      'If no outcome goes to the `pull request review` phase, report no outcome and ask the person with `ask_user`',
+      'If no outcome goes to the pull request review phase, report no outcome and ask the person with `ask_user`',
     );
     // With no review outcome at all, the builder asks a person, which parks the run as Waiting.
     expect(build).toContain(
@@ -694,14 +701,17 @@ describe('bundled Factory skill assets', () => {
       'before reporting, wait until the `factory-work-item` signal lists the change request under Sources (`sleep 20` between checks, up to three times)',
     );
     expect(build).toContain('say it is tracked on its own card and that a person should confirm it is reviewed there');
-    expect(build).toContain('Then report the outcome going to its `pull request review` phase');
-    expect(build).toContain('`Board phases by part:` line names each phase');
+    expect(build).toContain('Then report the outcome going to its pull request review phase');
+    expect(build).toContain(
+      "the **self-review phase** is the `review`-context phase the signal's `Opening change requests:` line says opens them",
+    );
+    expect(build).not.toContain('phases by part');
     expect(build).not.toMatch(/stage: "(review|pr-review|planning)"/);
     expect(build).toContain('**Before reporting the completed phase:**');
     expect(build).not.toContain('factory_transition_work_item');
     // A push to an open change request sends the card back to its review phase so it is reviewed again.
     expect(build).toContain(
-      'Otherwise report the outcome going to its `pull request review` phase so it is reviewed again.',
+      'Otherwise report the outcome going to its pull request review phase so it is reviewed again.',
     );
     // Both hand-offs that leave the card in Building say it the way Building's goal counts as done.
     expect(
@@ -714,7 +724,7 @@ describe('bundled Factory skill assets', () => {
     // A manual card's change request is not under Sources: look it up by branch first.
     expect(build).toContain('look for a change request already open from your branch');
     // A change request is opened only where the phase has an outcome going to pull request review.
-    expect(build).toContain('it needs an outcome going to the `pull request review` phase');
+    expect(build).toContain('it needs an outcome going to the pull request review phase');
     // The review phase takes the card only once the change request is attached: self-review retries.
     const selfReview = await read('factory-self-review');
     expect(selfReview).toContain('(`sleep 20` between checks, up to three times)');
@@ -836,7 +846,7 @@ describe('bundled Factory skill assets', () => {
       "Don't send either to the conversation yet",
       'gh pr review <number> --approve --body-file',
       'gh pr review <number> --request-changes --body-file',
-      'Then make your terminal `factory_record_review_verdict` call',
+      'Then make your terminal `factory_report_outcome` call',
       'post the **session handoff**',
       'as your final conversation message',
     );
@@ -896,7 +906,7 @@ describe('bundled Factory skill assets', () => {
     // qualify as follow-up work — both rules inside the follow-up procedure.
     const followUps = section(
       'Non-blocking follow-ups become a PR, not homework',
-      'Then make your terminal `factory_record_review_verdict` call',
+      'Then make your terminal `factory_report_outcome` call',
     );
     expect(followUps).toContain('Never mix blocking findings into a follow-up PR');
     expect(followUps).toContain(
@@ -1282,6 +1292,15 @@ describe('GitHub session workspace preparation', () => {
     const reused = await workspace({ requestContext });
     expect(reused).toBe(created);
     expectFactoryPlansGuard(reused);
+  });
+
+  it("leaves the session's own restart_sandbox as the only restart tool", async () => {
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a', branch: 'feature-a' });
+    const resolved = await workspace({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+
+    expect(resolved.getToolsConfig()?.[WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]).toEqual({ enabled: false });
   });
 
   it('prepares distinct local session checkouts and branches through the factory', async () => {
@@ -2925,6 +2944,133 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
   });
 
+  it('pins the root for a later turn that reuses a warm remote workspace, so planning after triage can submit_plan', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-reuse-plan-'));
+    onTestFinished(() => fs.rm(home, { recursive: true, force: true }));
+    await fs.mkdir(path.join(home, 'hello'), { recursive: true });
+    const resolver = createWorkspaceFactory({
+      sandbox: new CallbackFactorySandbox(mocks.createSandbox as any),
+      github: fakeGithubIntegration() as any,
+      workItems: { findActiveRunBindingForSession: mocks.findActiveRunBindingForSession } as any,
+    });
+    addProject();
+    addSession({ id: 'session-a' });
+
+    // Triage: the first turn resolves the workspace and touches a file, which
+    // resolves the remote workdir.
+    const workspace = (await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') }))!;
+    const sandbox = mocks.createSandbox.mock.results[0]!.value as any;
+    sandbox.exec.mockImplementation(async (command: string, args?: string[]) => {
+      await sandbox.ensureRunning();
+      try {
+        const result = await promisify(execFile)(args ? command : 'sh', args ?? ['-c', command], { cwd: home });
+        return { exitCode: 0, ...result };
+      } catch (error: any) {
+        return { exitCode: error.code, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
+      }
+    });
+    const relative = '.artifacts/plans/issue-81.md';
+    await workspace.filesystem!.writeFile(relative, '# Planned\n\nDo the thing.\n');
+
+    // Planning: a fresh controller context with no root reuses the warm
+    // workspace. Its workdir is memoized, so no file operation re-pins it.
+    const planningContext = createGithubRequestContext('project-1', 'session-a');
+    const planningController = planningContext.get('controller') as any;
+    expect(planningController.getState().projectPath).toBeUndefined();
+    expect(await resolver({ requestContext: planningContext })).toBe(workspace);
+    expect(planningController.getState().projectPath).toBe(path.join(home, 'hello'));
+
+    const suspend = vi.fn();
+    const result = await createSubmitPlanTool({ plansDir: '.artifacts/plans' }).execute!({ path: relative }, {
+      requestContext: planningContext,
+      workspace,
+      agent: { suspend },
+    } as never);
+    expect(result).not.toMatchObject({ isError: true });
+    expect(suspend).toHaveBeenCalledTimes(1);
+  });
+
+  it('end to end: a real Factory session on a cold remote sandbox can submit_plan on the turn after triage', async () => {
+    // Regression guard for "this session has no workspace root". It uses a real
+    // AgentController so the workspace is resolved inside createSession, and
+    // each turn reads the context the controller builds for a run, instead of
+    // one synthetic context shared by the resolver and the tool.
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-e2e-plan-'));
+    onTestFinished(() => fs.rm(home, { recursive: true, force: true }));
+    await fs.mkdir(path.join(home, 'hello'), { recursive: true });
+    const createMockSandbox = mocks.createSandbox.getMockImplementation()!;
+    onTestFinished(() => void mocks.createSandbox.mockImplementation(createMockSandbox));
+    mocks.createSandbox.mockImplementation(ctx => {
+      const sandbox = createMockSandbox(ctx) as any;
+      sandbox.exec.mockImplementation(async (command: string, execArgs?: string[]) => {
+        await sandbox.ensureRunning();
+        try {
+          const result = await promisify(execFile)(execArgs ? command : 'sh', execArgs ?? ['-c', command], {
+            cwd: home,
+          });
+          return { exitCode: 0, ...result };
+        } catch (error: any) {
+          return { exitCode: error.code, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
+        }
+      });
+      return sandbox;
+    });
+    addProject();
+    addSession({ id: 'session-a' });
+    const controller = new AgentController<any>({
+      id: 'factory-e2e',
+      storage: new InMemoryStore(),
+      modes: [
+        {
+          id: 'build',
+          name: 'Build',
+          default: true,
+          agent: new Agent({ name: 'test', instructions: 'test', model: 'openai/gpt-4o' }),
+        },
+      ],
+      // The Factory blanks the host root so only the resolved workspace pins it.
+      initialState: { projectPath: '', projectName: '' },
+      workspace: createWorkspaceFactory({
+        sandbox: new CallbackFactorySandbox(mocks.createSandbox as any),
+        github: fakeGithubIntegration() as any,
+        workItems: { findActiveRunBindingForSession: mocks.findActiveRunBindingForSession } as any,
+      }),
+    });
+    await controller.init();
+    const userContext = new RequestContext();
+    userContext.set('user', { organizationId: 'org-1', workosId: 'user-1' });
+    const session = await controller.createSession({
+      id: 'session-a',
+      ownerId: 'user-1',
+      resourceId: 'project-1',
+      threadId: 'session-a',
+      requestContext: userContext,
+      tags: { factoryProjectId: 'project-1' },
+    });
+    const workspace = session.getWorkspace()!;
+    expect(workspace).toBeDefined();
+    // Cold remote sandbox: no root until the VM runs.
+    expect(session.state.get().projectPath).toBe('');
+    const runContext = () => (controller as any).buildRequestContext(session, userContext) as Promise<RequestContext>;
+
+    // Triage turn: its first file operation resolves the remote checkout.
+    const relative = '.artifacts/plans/issue-82.md';
+    await workspace.filesystem!.writeFile(relative, '# Planned after triage\n\nShip it.\n');
+    expect(session.state.get().projectPath).toBe(path.join(home, 'hello'));
+
+    // Planning turn: a fresh run context must see the root and accept the plan.
+    const planningContext = await runContext();
+    const suspend = vi.fn();
+    const result = await createSubmitPlanTool({ plansDir: '.artifacts/plans' }).execute!({ path: relative }, {
+      requestContext: planningContext,
+      workspace,
+      agent: { suspend },
+    } as never);
+    expect(result).not.toMatchObject({ isError: true });
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(suspend.mock.calls[0]?.[0]).toMatchObject({ toolId: 'submit_plan', title: 'Planned after triage' });
+  });
+
   function createRemoteFactory() {
     // No localRoot: the factory takes the remote path (in-VM workdirs).
     return eager(
@@ -3233,6 +3379,50 @@ describe('GitHub session workspace preparation', () => {
     await sandbox.start();
 
     expect(() => requireGithubTokenInjector(workerContext)('rotated-worker-token')).not.toThrow();
+  });
+
+  // Agent reuses a workspace or memory resolution only while the request context holds the same
+  // entries, so a resolution that rewrites equal GitHub entries made every later lookup run again.
+  it('leaves the request context unchanged when the same session resolves again', async () => {
+    mocks.githubPat = 'ghp_worker';
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    await workspace({ requestContext });
+    const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
+    await workspace({ requestContext, mastra: reuse });
+    const entries = [...requestContext.entries()];
+    const writes = requestContext.__getWriteCount();
+
+    await workspace({ requestContext, mastra: reuse });
+
+    // Agent drops a resolution during which the context was written, even with the value it held.
+    expect(requestContext.__getWriteCount()).toBe(writes);
+    expect([...requestContext.entries()]).toHaveLength(entries.length);
+    for (const [key, value] of entries) expect(requestContext.get(key), key).toBe(value);
+    expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
+  });
+
+  it('fences the reviewer injector when the same request context resolves again as a worker', async () => {
+    mocks.githubPat = 'ghp_worker';
+    mocks.githubReviewerPat = 'ghp_reviewer';
+    mocks.runBindingRole = 'review';
+    const { workspace } = await createLocalFactory();
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
+    await workspace({ requestContext });
+    await workspace({ requestContext, mastra: reuse });
+    const reviewerInjector = requireGithubTokenInjector(requestContext);
+
+    mocks.runBindingRole = 'work';
+    await workspace({ requestContext, mastra: reuse });
+
+    expect(lastGhToken()).toBe('ghp_worker');
+    expect(() => reviewerInjector('stale-reviewer-token')).toThrow(/no longer matches/);
+    expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
   });
 
   describe('when the installed installation token ages', () => {
@@ -3704,6 +3894,121 @@ describe('GitHub session workspace preparation', () => {
     expect(await replacementTool.execute!({}, {} as never)).toEqual({ refreshed: true });
     expect(lastGhToken()).toBe('ghp_replaced');
   });
+
+  // A request that resolved a pending workspace gets a resolver that finds the injector once the
+  // sandbox starts. Each resolution of the same request keeps that resolver while the workspace
+  // generation is the same, so the cache key must change when the session's workspace is replaced.
+  it('gives the same request a resolver for the replacement workspace after the session was retired', async () => {
+    mocks.githubPat = 'ghp_original';
+    const registry = new FactoryWorkspaceRegistry();
+    const { resolver, github } = await createLocalFactory('mastracode-web-local-same-request-retired-', registry);
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+
+    // Another request constructs each pending workspace; this one only resolves it.
+    await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    await resolver({ requestContext });
+    await registry.invalidateSession('session-a');
+    const starting = createGithubRequestContext('project-1', 'session-a');
+    const replacement = await resolver({ requestContext: starting });
+    await resolver({ requestContext });
+    await replacement.sandbox.getInfo();
+    mocks.githubPat = 'ghp_replaced';
+
+    const tool = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+    expect(await tool.execute!({}, {} as never)).toEqual({ refreshed: true });
+    expect(lastGhToken()).toBe('ghp_replaced');
+  });
+
+  // A Mastra Code agent under Factory resolves its workspace with this resolver (a chain of
+  // database reads on each call) and prepares credential policy before each memory and model
+  // lookup. Durable preparation reuses a resolution only while the request context is unchanged,
+  // and every writer here used to change it, so a run start repeated each lookup (workspace 10,
+  // memory 10, policy lookups 11 before #32931). The memo's floor is 3 for the workspace and memory:
+  // before `MastraMemory` is installed, after it, and after input processors. The policy is reused
+  // only because Factory opts in to policy reuse; a host that does not is asked on every
+  // preparation.
+  it.each([
+    { reusePolicy: true, expected: { workspace: 3, memory: 3, policyLookups: 1 } },
+    // Each lookup installs a new policy token in the context, so the memo misses after it too.
+    { reusePolicy: false, expected: { workspace: 5, memory: 7, policyLookups: 8 } },
+  ])(
+    'resolves the workspace, memory and credential policy a bounded number of times per run start (policy reuse: $reusePolicy)',
+    async ({ reusePolicy, expected }) => {
+      mocks.githubPat = 'ghp_worker';
+      const { resolver } = await createLocalFactory('mastracode-web-local-run-start-counts-');
+      addProject();
+      addSession({ id: 'session-a' });
+      const calls = { workspace: 0, memory: 0, policyLookups: 0 };
+      const tenant = { orgId: 'org-1', userId: 'user-1', credentialScope: 'user' as const };
+      setCredentialStoreProvider(
+        () => undefined,
+        async () => {
+          calls.policyLookups++;
+          return tenant;
+        },
+        { reusePolicy },
+      );
+      onTestFinished(() => setCredentialStoreProvider(undefined));
+      const memory = new MockMemory();
+      const model = {
+        specificationVersion: 'v3' as const,
+        provider: 'test',
+        modelId: 'run-start-counts',
+        supportedUrls: {},
+        doGenerate: async () => {
+          throw new Error('not called during preparation');
+        },
+        doStream: async () => {
+          throw new Error('not called during preparation');
+        },
+      };
+      // Factory's processor-list callback reads the caller's memory settings row each time and
+      // records it when it changed; Mastra Code's own callback then resolves the workspace for its
+      // skills processor.
+      const storedSettings = { observerModelId: 'openai/observer' };
+      const agent: Agent = new Agent({
+        id: 'code-agent',
+        name: 'Code Agent',
+        instructions: 'You are a coding agent.',
+        model: withCredentialTenantPreparation(() => model as never),
+        memory: withCredentialTenantPreparation(() => {
+          calls.memory++;
+          return memory;
+        }),
+        workspace: async ({ requestContext, mastra }) => {
+          calls.workspace++;
+          return resolver({ requestContext, mastra });
+        },
+        inputProcessors: async ({ requestContext }) => {
+          const row = { ...storedSettings };
+          if (!isDeepStrictEqual(requestContext.get('mastra__factoryMemorySettings'), row)) {
+            requestContext.set('mastra__factoryMemorySettings', row);
+          }
+          await agent.getWorkspace({ requestContext });
+          return [];
+        },
+      });
+      const mastra = new Mastra({ logger: false, agents: { 'code-agent': agent }, storage: new InMemoryStore() });
+      // The session's workspace exists already, as on every run after the first.
+      await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a'), mastra });
+      calls.workspace = 0;
+      calls.memory = 0;
+      calls.policyLookups = 0;
+
+      await prepareForDurableExecution({
+        agent,
+        mastra,
+        messages: 'Hello',
+        requestContext: createGithubRequestContext('project-1', 'session-a'),
+        options: { memory: { thread: 'session-a', resource: 'project-1' } },
+      });
+
+      expect(calls).toEqual(expected);
+    },
+  );
 
   it('does not offer refresh to a chat-only session', async () => {
     const { resolver, github } = await createLocalFactory();
@@ -5517,6 +5822,92 @@ describe('factory environment sandbox context', () => {
       expect(ctx.getState().projectPath).toBe('/home/user/hello');
     });
 
+    // The refresh target a request keeps across resolutions mints for the repository set it was
+    // built for, so a changed set must replace it: a repository the environment dropped must not
+    // stay covered by the next refresh.
+    it('re-mints for the repositories the environment holds now when the same request resolves again', async () => {
+      const links = [
+        ...twoLinks.map(link => ({ ...link })),
+        { id: 'link-4', repositoryId: 'repository-4', slug: 'octocat/tools', position: 4, inEnvironment: true },
+      ];
+      const { resolver, github } = environmentFixture({ links });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      const workspace = await resolver({ requestContext });
+      await workspace.sandbox.getInfo();
+
+      links.find(link => link.repositoryId === 'repository-4')!.inEnvironment = false;
+      await resolver({ requestContext });
+      mocks.getRepositoriesAccess.mockClear();
+      const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+      const refresh = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+      expect(await refresh.execute!({}, {} as never)).toEqual({ refreshed: true });
+
+      expect(mocks.getRepositoriesAccess).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        repositoryIds: ['repository-1', 'repository-2'],
+      });
+    });
+
+    // A run snapshot keeps the target's fields but not its `mint`, so the target restored with the
+    // request context cannot re-mint the environment's token set and must be replaced.
+    it('replaces a refresh target restored from a run snapshot', async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      requestContext.set('factoryGithubRefreshTarget', { orgId: 'org-1', repositoryId: 'repository-1' });
+
+      await resolver({ requestContext });
+
+      expect(getGithubRefreshTarget(requestContext)?.mint).toBeTypeOf('function');
+    });
+
+    // `mint` writes the repositories' names into the credential note, and a renamed repository keeps
+    // its id, so a rename replaces the target too.
+    it('replaces the refresh target when an environment repository was renamed', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      await resolver({ requestContext });
+      const first = getGithubRefreshTarget(requestContext);
+      await resolver({ requestContext });
+      expect(getGithubRefreshTarget(requestContext)).toBe(first);
+
+      const docs = await github.sourceControlStorage.repositories.get({ id: 'repository-2' } as never);
+      (docs as { slug: string }).slug = 'octocat/handbook';
+      await resolver({ requestContext });
+
+      expect(getGithubRefreshTarget(requestContext)).not.toBe(first);
+    });
+
+    // A resolution that fails before its minter exists must not leave the request a target whose
+    // `mint` calls it: the retry on the same request would keep that target.
+    it('re-mints after a resolution whose sandbox construction failed was retried on the same request', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      mocks.createSandbox.mockImplementationOnce(() => {
+        throw new Error('sandbox provider unavailable');
+      });
+      await expect(resolver({ requestContext })).rejects.toThrow('sandbox provider unavailable');
+
+      const workspace = await resolver({ requestContext });
+      await workspace.sandbox.getInfo();
+      mocks.getRepositoriesAccess.mockClear();
+      const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+      const refresh = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+      expect(await refresh.execute!({}, {} as never)).toEqual({ refreshed: true });
+
+      expect(mocks.getRepositoriesAccess).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        repositoryIds: ['repository-1', 'repository-2'],
+      });
+    });
+
     it('installs one GH_TOKEN covering every environment repository and re-mints it the same way on refresh', async () => {
       const { resolver, github } = environmentFixture({ links: twoLinks });
       addProject({ setupCommand: 'pnpm i' });
@@ -6072,7 +6463,7 @@ describe('factory environment sandbox context', () => {
         expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
       });
 
-      it("reports the build's setup results on the repositories, not the session's own sync failures", async () => {
+      it('leaves repository badges to the environment build', async () => {
         const { resolver, github } = buildOnly([
           twoLinks[0]!,
           { ...twoLinks[1]!, setupCommand: 'pnpm docs' },
@@ -6088,45 +6479,12 @@ describe('factory environment sandbox context', () => {
 
         await boot(resolver, { repos: { hello: true, docs: 'failed-in-build', legacy: true }, workspace: true });
 
-        const writes = (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-          (call: [unknown]) => call[0],
-        );
-        expect(writes).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          {
-            orgId: 'org-1',
-            id: 'link-2',
-            status: 'failed',
-            error: 'The setup command failed in the environment build.',
-          },
-          // Its sync failed in this session, but the build set it up.
-          { orgId: 'org-1', id: 'link-3', status: 'configured', error: null },
-        ]);
+        // The build that made this sandbox already set them from its log.
+        expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
         warn.mockRestore();
       });
 
-      it('clears an old failure on a repository with no setup command once the build cloned it', async () => {
-        const { resolver, github } = buildOnly([twoLinks[0]!, twoLinks[1]!]);
-        addProject({ setupCommand: 'pnpm i' });
-        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
-
-        await boot(resolver, { repos: { hello: true }, workspace: true });
-
-        expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
-          slug: 'octocat/docs',
-          setupStatus: 'skipped',
-        });
-        expect(
-          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-            (call: [unknown]) => call[0],
-          ),
-        ).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          { orgId: 'org-1', id: 'link-2', status: 'configured', error: null },
-        ]);
-      });
-
-      it("skips a repository the build couldn't clone and says why on the repository and to the agent", async () => {
+      it("skips a repository the build couldn't clone and tells the agent why", async () => {
         const { resolver, github } = buildOnly();
         addProject({ setupCommand: 'pnpm i' });
         addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
@@ -6143,14 +6501,7 @@ describe('factory environment sandbox context', () => {
           { slug: 'octocat/hello', setupStatus: 'ok' },
           { slug: 'octocat/docs', setupStatus: 'failed', buildError: message },
         ]);
-        expect(
-          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-            (call: [unknown]) => call[0],
-          ),
-        ).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          { orgId: 'org-1', id: 'link-2', status: 'failed', error: message },
-        ]);
+        expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
       });
 
       it("never shows a credential from git's clone error to the agent", async () => {

@@ -81,6 +81,7 @@ import {
   toLocalOMRecord,
 } from './gateway-memory-client';
 import type { GatewayMemoryClient } from './gateway-memory-client';
+import { withServerOwnedThreadMetadata } from './server-owned-thread-metadata';
 import {
   assertLegacyThreadAvailableOrThrow,
   loadLegacyThreadAvailableOrThrow,
@@ -2127,21 +2128,6 @@ export const SAVE_MESSAGES_ROUTE = createRoute({
   },
 });
 
-/**
- * Tool-approval rules are saved on thread metadata by the agent controller.
- * Clients writing thread metadata must not be able to set them, or a metadata
- * write could turn an approval gate off. Drops the key from client input and
- * carries over the stored value, if any.
- */
-function withServerOwnedThreadMetadata(
-  metadata: Record<string, unknown> | undefined,
-  stored?: Record<string, unknown> | null,
-): Record<string, unknown> | undefined {
-  if (metadata === undefined) return undefined;
-  const { permissionRules: _ignored, ...rest } = metadata;
-  return stored && 'permissionRules' in stored ? { ...rest, permissionRules: stored.permissionRules } : rest;
-}
-
 export const CREATE_THREAD_ROUTE = createRoute({
   method: 'POST',
   path: '/memory/threads',
@@ -2280,7 +2266,8 @@ export const UPDATE_THREAD_ROUTE = createRoute({
           }
           const result = await gwClient.updateThread(effectiveThreadId!, {
             title,
-            metadata: withServerOwnedThreadMetadata(metadata, existing?.thread.metadata),
+            metadata:
+              metadata !== undefined ? withServerOwnedThreadMetadata(metadata, existing?.thread.metadata) : undefined,
           });
           if (!result) {
             throw new HTTPException(404, { message: 'Thread not found' });
@@ -2557,7 +2544,7 @@ export const BRANCH_THREAD_ROUTE = createRoute({
             branchPointMessageId,
             generatedThreadId: childThreadId,
             title,
-            metadata,
+            metadata: withServerOwnedThreadMetadata(metadata),
           });
           return { ...result, thread: sanitizeThreadForResponse(result.thread) };
         } catch (error) {

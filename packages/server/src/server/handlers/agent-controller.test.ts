@@ -50,6 +50,7 @@ import {
   CLEAR_AGENT_CONTROLLER_GOAL_ROUTE,
   SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,
   SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
+  REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
 } from './agent-controller';
 
 function makeAgent(id = 'test-agent') {
@@ -338,6 +339,35 @@ describe('agent-controller routes', () => {
     });
   });
 
+  describe('"Always allow" grants', () => {
+    it("lists the current thread's category grants and revokes them by category", async () => {
+      const created = (await CREATE_AGENT_CONTROLLER_SESSION_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        resourceId: 'grant-user',
+      } as any)) as { threadId: string };
+      const session = await mastra.getAgentController('code')!.getSession('grant-user');
+      session!.grantCategory('edit', created.threadId);
+      const address = { mastra, controllerId: 'code', sessionId: 'grant-user' } as any;
+
+      expect(await GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE.handler(address)).toMatchObject({
+        grants: { categories: ['edit'], tools: [] },
+      });
+
+      expect(await REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE.handler({ ...address, category: 'edit' })).toEqual({
+        ok: true,
+        revoked: true,
+      });
+      expect(await GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE.handler(address)).toMatchObject({
+        grants: { categories: [], tools: [] },
+      });
+      expect(await REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE.handler({ ...address, category: 'edit' })).toEqual({
+        ok: true,
+        revoked: false,
+      });
+    });
+  });
+
   describe('read-only session routes', () => {
     it('require read permission', () => {
       for (const route of [
@@ -372,6 +402,40 @@ describe('agent-controller routes', () => {
         expect.objectContaining({ resourceId: 'lost-resource', resumeOnly: true, requestContext: undefined }),
       );
       expect(state.threadId).toBe('lost-thread');
+    });
+
+    it('rebuilds a session named after its first thread with the settings it changed on another thread', async () => {
+      const storage = new InMemoryStore();
+      const before = makeControllerOn(storage);
+      await before.init();
+      // Many sessions share one resource; each starts on a thread named after itself.
+      const other = await before.createSession({
+        resourceId: 'shared',
+        id: 'other',
+        ownerId: before.id,
+        threadId: 'other',
+      });
+      const session = await before.createSession({
+        resourceId: 'shared',
+        id: 'sess',
+        ownerId: before.id,
+        threadId: 'sess',
+      });
+      await session.thread.create();
+      await session.state.set({ yolo: false } as any);
+      await other.thread.create();
+
+      const controller = makeControllerOn(storage);
+      const restarted = new Mastra({ agentControllers: { code: controller }, storage });
+      const state = (await GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE.handler({
+        mastra: restarted,
+        controllerId: 'code',
+        sessionId: 'sess',
+      } as any)) as { threadId: string };
+
+      // It resumes on its own thread, as before; that thread holds the session's settings.
+      expect(state.threadId).toBe('sess');
+      expect((await controller.getSession('sess'))?.state.get()).toMatchObject({ yolo: false });
     });
 
     it('returns 404 instead of starting a session that was never created', async () => {
@@ -3228,7 +3292,7 @@ describe('agent-controller routes', () => {
         name: 'GET permissions',
         route: GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
         body: {},
-        expected: { value: { categories: {}, tools: {} } },
+        expected: { value: { categories: {}, tools: {}, grants: { categories: [], tools: [] } } },
       },
       {
         name: 'GET om',
@@ -3307,6 +3371,12 @@ describe('agent-controller routes', () => {
         route: SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
         body: { toolName: 'view', policy: 'allow' },
         expected: ok,
+      },
+      {
+        name: 'DELETE permissions/grants/categories',
+        route: REVOKE_AGENT_CONTROLLER_CATEGORY_GRANT_ROUTE,
+        body: { category: 'edit' },
+        expected: { value: { ok: true, revoked: false } },
       },
     ] as const)('$name hands the memory factory the caller', async ({ route, body, expected, ...row }) => {
       const { mastra, controller, session, seenUsers } = await setup();

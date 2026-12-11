@@ -602,6 +602,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   mergePages(_input: Parameters<KnowledgePageStore['mergePages']>[0]): ReturnType<KnowledgePageStore['mergePages']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('mergePages'));
   }
+  /** Transaction entry fence for writers that may lock multiple page rows. */
+  async lockStructure(): Promise<void> {}
+
+  /** Transaction-only fence for host scope deletion; unsupported stores refuse before mutation. */
+  lockScopeDeletion(_input: { address: string; scopeId: string }): Promise<void> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
+  retireScope(_input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('deleteScope'));
+  }
+
   deletePage(_input: Parameters<KnowledgePageStore['deletePage']>[0]): ReturnType<KnowledgePageStore['deletePage']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('deletePage'));
   }

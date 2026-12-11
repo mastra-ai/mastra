@@ -180,22 +180,24 @@ Configure [authentication](/docs/auth/overview) in your Mastra application befor
 
     By default each component is exposed through a Service of type `LoadBalancer`.
   </StepItem>
-
-  <StepItem>
-    Verify the release. Wait for the pods, then check the server's health endpoint:
-
-    ```bash
-    kubectl -n mastra rollout status deployment -l app.kubernetes.io/instance=mastra
-    kubectl -n mastra get svc
-    ```
-
-    ```bash
-    curl http://<server-external-ip>:4111/health
-    ```
-
-    A `{"success":true}` response means the server is up. Open the Studio service address in a browser to reach the Mastra Studio UI.
-  </StepItem>
 </Steps>
+
+## Verify the release
+
+Wait for the pods, then list the Services to find the server's external address:
+
+```bash
+kubectl -n mastra rollout status deployment -l app.kubernetes.io/instance=mastra
+kubectl -n mastra get svc
+```
+
+Every deployment reports `successfully rolled out`. Then call the server's health check:
+
+```bash
+curl http://<server-external-ip>:4111/health
+```
+
+A `{"success":true}` response means the server is up. Open the Studio service address in a browser to reach the Mastra Studio UI.
 
 ## Exposure modes
 
@@ -343,7 +345,7 @@ Set `maxmemory-policy` to `noeviction` on Redis or Valkey. Every evicting policy
 
 ### Build the worker artifact into your image
 
-Workers run the **same image** as the Server, but a different entrypoint inside it. `mastra build` alone doesn't produce that entrypoint, so add a second build and redirect its output:
+Workers run the **same image** as the Server, but a different entrypoint inside it. `mastra build` doesn't write a worker entrypoint to the path the chart runs by default (`.mastra/worker/index.mjs`), so add a second build and redirect its output:
 
 ```bash
 mastra build --studio
@@ -385,7 +387,7 @@ Push each build under its own tag. The chart's default `imagePullPolicy` is `IfN
 
 ### Enable workers
 
-Workers run the **same image** as the Server because `mastra build` emits the worker entrypoint alongside the server entrypoint. Setting `global.image` once keeps every component on the same build:
+Workers run the **same image** as the Server, using the worker bundle from [Build the worker artifact into your image](#build-the-worker-artifact-into-your-image). Setting `global.image` once keeps every component on the same build:
 
 ```yaml title="mastra-values.yaml"
 global:

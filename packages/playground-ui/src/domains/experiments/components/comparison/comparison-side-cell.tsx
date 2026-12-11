@@ -39,6 +39,7 @@ function sideMetrics(side: ComparisonColumn, showUsage: boolean): ComparisonMetr
     averageScore: side.scores.length > 0 ? { value: sideAverageScore(side), delta: side.averageScoreDelta } : undefined,
     scores: side.scores.map(score => ({
       scorerId: score.scorerId,
+      scorerName: score.scorerName,
       value: score.value,
       reason: score.reason,
       delta: side.deltas?.[score.scorerId] ?? null,

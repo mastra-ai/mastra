@@ -4155,7 +4155,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'anthropic', modelId: 'claude-opus-4-6', model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
     });
 
     it('serializes auto as selection metadata without resolving it as a routed model', async () => {
@@ -4175,7 +4175,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'openai', modelId: 'gpt-5.5', model: 'openai/gpt-5.5' },
         }),
-      ).resolves.toMatchObject({ model: 'google/gemini-2.5-flash' });
+      ).resolves.toMatchObject({ model: 'google/gemini-3.5-flash-lite' });
     });
 
     it.each([
@@ -4427,7 +4427,7 @@ describe('Observer Agent Helpers', () => {
 
     it('routes the pick through resolveModel with the request context', async () => {
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
-      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
       const resolveModel = vi.fn(async () => routedModel);
       const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
       const requestContext = new RequestContext();
@@ -4437,7 +4437,7 @@ describe('Observer Agent Helpers', () => {
         currentModel: { model: 'anthropic/claude-opus-4-6' },
       });
 
-      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
       expect(resolved.model).toBe(routedModel);
     });
 
@@ -4451,6 +4451,32 @@ describe('Observer Agent Helpers', () => {
 
       expect(resolved.model).toBe(actorModel);
       expect(resolveModel).not.toHaveBeenCalled();
+    });
+
+    it('routes the provider pick through resolveModel for an actor router that exposes no id', async () => {
+      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
+      // A host-scoped gateway, like the request-scoped router Mastra Code builds: the router has
+      // no id because the id alone can't rebuild its route, but the host's resolveModel can.
+      const actorModel = new ModelRouterLanguageModel('anthropic/claude-opus-5-5', [
+        {
+          id: 'host-gateway',
+          name: 'Host gateway',
+          handlesModel: (modelId: string) => modelId === 'anthropic/claude-opus-5-5',
+        } as any,
+      ]);
+      expect(actorModel.id).toBeUndefined();
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-5-5' });
+      const resolveModel = vi.fn(async () => routedModel);
+      const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
+      const requestContext = new RequestContext();
+
+      const resolved = await (om as any).resolveObservationModel(1, {
+        requestContext,
+        currentModel: { model: actorModel },
+      });
+
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-5-5', { requestContext });
+      expect(resolved.model).toBe(routedModel);
     });
 
     it('lets a dynamic model function choose auto or a concrete model per request', async () => {
@@ -4469,7 +4495,7 @@ describe('Observer Agent Helpers', () => {
           requestContext: autoContext,
           currentModel: { model: 'anthropic/claude-opus-4-6' },
         }),
-      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-4-5' });
+      ).resolves.toMatchObject({ model: 'anthropic/claude-haiku-5-5' });
       await expect(
         (om as any).resolveObservationModel(1, {
           requestContext: pinnedContext,
@@ -4494,7 +4520,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
         }),
-      ).resolves.toMatchObject({ model: 'deepseek/deepseek-v4-flash' });
+      ).resolves.toMatchObject({ model: 'deepseek/deepseek-flash' });
       await expect(
         (om as any).resolveReflectionModel(1, {
           currentModel: { provider: 'deepseek', modelId: 'deepseek-chat', model: 'deepseek/deepseek-chat' },
@@ -7633,6 +7659,116 @@ Ask about favorite Italian dishes
     const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
     expect(systemMessage).toBeDefined();
     expect(systemMessage.content).toContain(customInstruction);
+  });
+
+  const markSystemPrompt = (calls: string[], name: string) => ({
+    id: `mark-${name}`,
+    processLLMRequest: ({ prompt }: { prompt: any[] }) => {
+      calls.push(name);
+      return {
+        prompt: prompt.map(message =>
+          message.role === 'system' ? { ...message, providerOptions: { test: { marked: name } } } : message,
+        ),
+      };
+    },
+  });
+
+  const observerOutput = `<observations>
+- User likes pizza
+</observations>
+<current-task>
+- Primary: Discussing food preferences
+</current-task>`;
+
+  const textResult = (text: string) => ({
+    rawCall: { rawPrompt: null, rawSettings: {} },
+    finishReason: 'stop' as const,
+    usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    content: [{ type: 'text' as const, text }],
+    warnings: [],
+  });
+
+  it("runs the observation config's input processors on the observer's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult(observerOutput);
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'observer')],
+      },
+      reflection: { observationTokens: 10000 },
+      scope: 'thread',
+    });
+    await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['observer']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'observer' } });
+  });
+
+  it("runs the reflection config's input processors on the reflector's model call", async () => {
+    const storage = createInMemoryStorage();
+    const calls: string[] = [];
+    let capturedPrompt: any = null;
+    const om = new ObservationalMemory({
+      storage,
+      observation: {
+        messageTokens: 10,
+        model: createStreamCapableMockModel({ doGenerate: async () => textResult(observerOutput) }) as any,
+      },
+      reflection: {
+        observationTokens: 10,
+        model: createStreamCapableMockModel({
+          doGenerate: async options => {
+            capturedPrompt = options.prompt;
+            return textResult('<observations>\n- User likes pizza\n</observations>');
+          },
+        }) as any,
+        inputProcessors: [markSystemPrompt(calls, 'reflector')],
+      },
+      scope: 'thread',
+    });
+    const record = await storage.initializeObservationalMemory({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      scope: 'thread',
+      config: {},
+    });
+    await storage.updateActiveObservations({
+      id: record.id,
+      observations: '- Existing observation 1\n- Existing observation 2',
+      tokenCount: 50000,
+      lastObservedAt: new Date(Date.now() - 60_000),
+    });
+
+    await om.observe({
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      messages: [createTestMessage('I like pizza', 'user', 'msg-1'), createTestMessage('Nice!', 'assistant', 'msg-2')],
+    });
+
+    expect(calls).toEqual(['reflector']);
+    const systemMessage = capturedPrompt.find((msg: any) => msg.role === 'system');
+    expect(systemMessage.providerOptions).toEqual({ test: { marked: 'reflector' } });
   });
 });
 

@@ -57,6 +57,7 @@ import {
   runExperimentItemBodySchema,
   runExperimentItemResponseSchema,
   submitExperimentResultBodySchema,
+  submitExperimentResultResponseSchema,
 } from '../schemas/datasets';
 import { createRoute } from '../server-adapter/routes/route-builder';
 import { getCallerPermissions } from './authorship';
@@ -1133,10 +1134,10 @@ export const SUBMIT_EXPERIMENT_RESULT_ROUTE = createRoute({
   responseType: 'json',
   pathParamSchema: datasetAndExperimentIdPathParams,
   bodySchema: submitExperimentResultBodySchema,
-  responseSchema: experimentResultResponseSchema,
+  responseSchema: submitExperimentResultResponseSchema,
   summary: 'Submit an external experiment result',
   description:
-    'Submits (or re-submits) one item result for an external experiment. Upsert semantics on (experimentId, itemId, attempt): a retried submission converges on a single row.',
+    'Submits (or re-submits) one item result for an external experiment. Upsert semantics on (experimentId, itemId, attempt): a retried submission converges on a single row. Scores that could not be saved are listed in scoreFailures; the result row is saved regardless.',
   tags: ['Datasets'],
   requiresAuth: true,
   handler: async ({ mastra, datasetId, experimentId, ...params }) => {

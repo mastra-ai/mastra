@@ -18,6 +18,11 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
+    "MiniMax-M3": [
+      {
+        "type": "toggle"
+      }
+    ],
     "MiniMax-M3.1-Flash-Preview": [
       {
         "type": "effort",
@@ -28,11 +33,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "MiniMax-M3": [
-      {
-        "type": "toggle"
       }
     ]
   }

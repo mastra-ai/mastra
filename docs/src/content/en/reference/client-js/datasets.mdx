@@ -252,7 +252,9 @@ Submits (or re-submits) one externally computed item result for a target-less ex
 ]}
 />
 
-Returns `Promise<DatasetExperimentResult>`, the persisted result row.
+Returns `Promise<DatasetExperimentResult & { scoreFailures?: Array<{ scorerId: string; error: string }> }>`: the persisted result row plus `scoreFailures`, which lists any scores that couldn't be saved. The row is saved either way, and `scoreFailures` is empty when every score was saved. Servers that predate `scoreFailures` don't send it. When it's missing, treat whether the scores were saved as unknown.
+
+Score IDs are derived from the experiment, item, attempt, and scorer. When you resubmit, stores that keep supplied score IDs (in-memory, PostgreSQL, LibSQL, MongoDB, MySQL, and Spanner) replace the earlier score. Other stores may keep a duplicate.
 
 Submitting to an experiment that has a target returns a `400`. Submitting after finalization returns a `409`.
 

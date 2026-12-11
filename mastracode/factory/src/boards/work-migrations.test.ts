@@ -12,7 +12,17 @@ import type { StoredBoardInput, StoredBoardScope, StoredPhaseInput } from '../st
 import { defineBoard } from './define-board.js';
 import { ProjectBoardCache } from './project-boards.js';
 import { boardRegistryOf, createBoardRegistry } from './registry.js';
-import { BOARD_MIGRATIONS, WORK_PHASE_RUNNERS_MIGRATION, workSeedWithSelfReview } from './work-migrations.js';
+import { boardDefinitionOf, compileStoredBoard } from './stored-board.js';
+import {
+  BOARD_MIGRATIONS,
+  WORK_PHASE_RUNNERS_MIGRATION,
+  WORK_REVIEW_TOOLS_MIGRATION,
+  withReviewOutcomes,
+  workSeedWithSelfReview,
+  WORK_BUILD_HAND_OFF_MIGRATION,
+} from './work-migrations.js';
+import { workSeedWithTriage } from './work-seeds.js';
+import { workBoard } from './work.js';
 
 const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
 
@@ -143,10 +153,19 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     const registry = await firstLoad(boards, scope);
 
     const row = (await boards.get(scope, 'work'))!;
-    // One write for the runners, one for the outcomes the phases' sessions report.
-    expect(row).toMatchObject({ revision: 3, updatedBy: 'factory' });
+    // One write for the runners, one for the outcomes the phases' sessions report, one for the
+    // outcomes its self-review ends with, one for the review tools its Review grants.
+    expect(row).toMatchObject({ revision: 5, updatedBy: 'factory' });
+    // Its review phases then end with outcomes instead of the retired tools, and Review grants the
+    // review tools in their place.
+    const reviewed = withReviewOutcomes(SEED.phases)!.map(phase =>
+      phase.key === 'pr-review'
+        ? { ...phase, tools: ['source_control_review_change_request', 'source_control_request_reviewers'] }
+        : phase,
+    );
     for (const stored of row.phases) {
-      expect({ key: stored.key, ...fieldsOf(stored) }).toEqual({ key: stored.key, ...fieldsOf(seedPhase(stored.key)) });
+      const seeded = reviewed.find(phase => phase.key === stored.key)!;
+      expect({ key: stored.key, ...fieldsOf(stored) }).toEqual({ key: stored.key, ...fieldsOf(seeded) });
     }
     expect(registry.get('work')!.phases.execute).toMatchObject({
       runner: { skill: 'factory-build', context: 'work', goal: { maxRuns: 20 } },
@@ -156,8 +175,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     expect(registry.get('work')!.phases.review).toMatchObject({
       kind: 'working',
       runner: { skill: 'factory-self-review', context: 'review' },
-      tools: ['factory_record_review_verdict'],
     });
+    expect(registry.get('work')!.phases.review!.outcomes?.map(outcome => outcome.key)).toEqual([
+      'approve',
+      'request-changes',
+      'park',
+    ]);
     expect(info).toHaveBeenCalledTimes(1);
     expect(info.mock.calls[0]![0]).toContain('triage.runner');
   });
@@ -175,14 +198,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
     await firstLoad(boards, scope);
 
-    expect((await boards.get(scope, 'work'))!.revision).toBe(4);
+    expect((await boards.get(scope, 'work'))!.revision).toBe(6);
     const triage = await phase(boards, scope, 'triage');
     // The instructions stay; the skill the phase needs to start anything is still filled.
     expect(triage.runner).toEqual({ skill: 'factory-triage', context: 'triage', instructions: 'Label it first.' });
     const planning = await phase(boards, scope, 'planning');
     expect(planning.name).toBe('Plan it');
     expect(fieldsOf(planning)).toEqual(fieldsOf(seedPhase('planning')));
-    expect(planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false });
+    expect(planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false, approved: 'advance' });
   });
 
   it("keeps a Review runner context a person changed, and leaves the tools and automatic start that serve the seed's skill", async () => {
@@ -256,7 +279,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     await firstLoad(boards, scope);
 
     expect(await boards.get(scope, 'work')).toEqual(row);
-    expect(row!.revision).toBe(3);
+    expect(row!.revision).toBe(5);
     expect(await boards.readVersion(scope)).toBe(version);
   });
 
@@ -264,13 +287,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     const { boards, scope } = await setup();
     await firstLoad(boards, scope);
     const { key: _key, ...reverted } = OLD_WORK;
-    await boards.replace(scope, 'work', reverted, { expectedRevision: 3, actor: 'user-1' });
+    await boards.replace(scope, 'work', reverted, { expectedRevision: 5, actor: 'user-1' });
 
     expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
     await firstLoad(boards, scope);
 
     const row = (await boards.get(scope, 'work'))!;
-    expect(row).toMatchObject({ revision: 4, updatedBy: 'user-1' });
+    expect(row).toMatchObject({ revision: 6, updatedBy: 'user-1' });
     expect((await phase(boards, scope, 'planning')).outcomes).toBeNull();
     expect((await phase(boards, scope, 'triage')).runner).toEqual({ context: 'triage' });
   });
@@ -311,7 +334,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
     const planning = await phase(boards, scope, 'planning');
     expect(planning.nextPhases).toEqual(['triage', 'intake', 'done', 'canceled']);
-    expect(planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false });
+    expect(planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false, approved: 'advance' });
     expect(planning.runner).toEqual(seedPhase('planning').runner);
   });
 
@@ -345,5 +368,358 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     await boards.replace(scope, 'work', old, { expectedRevision: 1, actor: 'user-1' });
     expect(await boards.applyBoardMigrations(scope, [WORK_PHASE_RUNNERS_MIGRATION])).toEqual([]);
     expect((await phase(boards, scope, 'triage')).runner).toEqual({ context: 'triage' });
+  });
+});
+
+describe('review outcomes migration', () => {
+  const phaseOf = (phases: readonly StoredPhaseInput[] | undefined, key: string) =>
+    phases?.find(phase => phase.key === key);
+
+  it("ends an older Work's self-review with factory_self_review, and lets it alone open the change request", () => {
+    const phases = withReviewOutcomes(SEED.phases);
+
+    // Approval keeps the card until the pull request intake rule sees its change request.
+    expect(phaseOf(phases, 'review')?.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'review' },
+      { key: 'request-changes', label: 'Changes requested', to: 'execute' },
+      { key: 'park', label: 'Needs a person', to: 'intake' },
+    ]);
+    expect(phaseOf(phases, 'review')).toMatchObject({
+      tools: ['source_control_create_change_request'],
+      // factory_self_review names the outcome it reports, so nothing maps its approval or refusal.
+      exitTool: { id: 'factory_self_review', autoApprove: true },
+    });
+    expect(phaseOf(phases, 'execute')?.tools).toBeUndefined();
+    // Pull request review keeps the card on approval and sends requested changes back to Building.
+    expect(phaseOf(phases, 'pr-review')?.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'pr-review' },
+      { key: 'request-changes', label: 'Changes requested', to: 'execute' },
+    ]);
+    // No phase keeps the retired tools, and every other phase is left as it was.
+    expect(phases?.filter(phase => phase.tools !== undefined).map(phase => phase.key)).toEqual(['review']);
+    for (const key of ['intake', 'triage', 'done', 'canceled']) {
+      expect(phaseOf(phases, key), key).toEqual(phaseOf(SEED.phases, key));
+    }
+  });
+
+  it("names a custom board's own phases, and changes nothing the second time", () => {
+    const ship: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: ['check'] },
+      {
+        key: 'check',
+        name: 'Check',
+        kind: 'working',
+        runner: { skill: 'factory-self-review', context: 'review' },
+        tools: ['factory_record_review_verdict'],
+        nextPhases: ['build', 'pr', 'inbox'],
+      },
+      {
+        key: 'pr',
+        name: 'Pull request',
+        kind: 'working',
+        runner: { skill: 'factory-review', context: 'review' },
+        tools: ['factory_review_source', 'factory_record_review_verdict'],
+        nextPhases: ['build', 'shipped'],
+      },
+      { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+    ];
+
+    const migrated = withReviewOutcomes(ship);
+
+    expect(phaseOf(migrated, 'check')?.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'build' },
+      { key: 'park', label: 'Needs a person', to: 'inbox' },
+    ]);
+    expect(phaseOf(migrated, 'check')?.tools).toEqual(['source_control_create_change_request']);
+    expect(phaseOf(migrated, 'pr')?.tools).toBeUndefined();
+    expect(phaseOf(migrated, 'build')?.tools).toBeUndefined();
+    expect(withReviewOutcomes(migrated!)).toBeUndefined();
+  });
+
+  it('finds the build phase through moves it leaves unset, which allow every other phase', () => {
+    const ship: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' } },
+      {
+        key: 'check',
+        name: 'Check',
+        kind: 'working',
+        runner: { skill: 'factory-self-review', context: 'review' },
+        tools: ['factory_record_review_verdict'],
+        nextPhases: ['build', 'inbox'],
+      },
+      { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+    ];
+
+    expect(phaseOf(withReviewOutcomes(ship), 'check')?.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'build' },
+      { key: 'park', label: 'Needs a person', to: 'inbox' },
+    ]);
+  });
+
+  it('adds only as many review outcomes as the outcome limit leaves room for, so the board still loads', () => {
+    const own = Array.from({ length: 19 }, (_, index) => ({ key: `own-${index}`, label: `Own ${index}`, to: 'inbox' }));
+    const ship: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: ['check'] },
+      {
+        key: 'check',
+        name: 'Check',
+        kind: 'working',
+        runner: { skill: 'factory-self-review', context: 'review' },
+        tools: ['factory_record_review_verdict'],
+        outcomes: own,
+        nextPhases: ['build', 'inbox'],
+      },
+      { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+    ];
+
+    const migrated = withReviewOutcomes(ship)!;
+
+    expect(phaseOf(migrated, 'check')?.outcomes).toEqual([...own, { key: 'approve', label: 'Approved', to: 'check' }]);
+    const board = compileStoredBoard({ key: 'ship', name: 'Ship', phases: migrated });
+    const check = board.phases.check;
+    expect(check?.kind === 'working' && check.outcomes).toHaveLength(20);
+  });
+
+  it('still loads a stored board whose exit tool has no outcome to approve into', () => {
+    const ship: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['plan'] },
+      {
+        key: 'plan',
+        name: 'Plan',
+        kind: 'working',
+        runner: { context: 'work' },
+        exitTool: { id: 'submit_plan' },
+        nextPhases: ['build', 'research', 'inbox'],
+      },
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' } },
+      { key: 'research', name: 'Research', kind: 'working', runner: { context: 'work' } },
+      { key: 'done', name: 'Done', kind: 'terminal' },
+    ];
+
+    const migrated = withReviewOutcomes(ship) ?? ship;
+
+    expect(phaseOf(migrated, 'plan')?.exitTool).toEqual({ id: 'submit_plan' });
+    const board = compileStoredBoard({ key: 'ship', name: 'Ship', phases: migrated });
+    const plan = board.phases.plan;
+    expect(plan?.kind === 'working' && plan.exitTool).toEqual({ id: 'submit_plan', autoApprove: false });
+  });
+
+  it('keeps outcomes and an exit tool a person already declared, and adds only what is missing', () => {
+    const edited = SEED.phases.map(phase =>
+      phase.key === 'review'
+        ? { ...phase, outcomes: [{ key: 'approve', label: 'Looks good', to: 'pr-review' }] }
+        : phase.key === 'execute'
+          ? { ...phase, exitTool: { id: 'submit_plan' } }
+          : phase,
+    );
+
+    const phases = withReviewOutcomes(edited);
+
+    expect(phaseOf(phases, 'review')?.outcomes).toEqual([
+      { key: 'approve', label: 'Looks good', to: 'pr-review' },
+      { key: 'request-changes', label: 'Changes requested', to: 'execute' },
+      { key: 'park', label: 'Needs a person', to: 'intake' },
+    ]);
+    // Two working phases to approve into: the exit tool stays as the person left it.
+    expect(phaseOf(phases, 'execute')).toEqual(phaseOf(edited, 'execute'));
+    expect(phaseOf(phases, 'review')?.exitTool).toEqual({ id: 'factory_self_review', autoApprove: true });
+  });
+
+  it('lets a self-review with no pull request review after it open the change request, approve keeping the card', () => {
+    const phases = withReviewOutcomes([
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: ['check'] },
+      {
+        key: 'check',
+        name: 'Check',
+        kind: 'working',
+        runner: { skill: 'factory-self-review', context: 'review' },
+        tools: ['factory_record_review_verdict'],
+        nextPhases: ['build', 'inbox', 'shipped'],
+      },
+      { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+    ]);
+
+    expect(phaseOf(phases, 'check')?.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'build' },
+      { key: 'park', label: 'Needs a person', to: 'inbox' },
+    ]);
+    expect(phaseOf(phases, 'check')?.exitTool).toEqual({ id: 'factory_self_review', autoApprove: true });
+    expect(phaseOf(phases, 'build')?.tools).toBeUndefined();
+  });
+
+  it('writes down the outcome an exit tool left to the default reports when approved', () => {
+    const phases = withReviewOutcomes([
+      { key: 'todo', name: 'Todo', kind: 'resting', nextPhases: ['spec'] },
+      {
+        key: 'spec',
+        name: 'Spec',
+        kind: 'working',
+        runner: { context: 'work' },
+        exitTool: { id: 'submit_plan' },
+        nextPhases: ['make', 'todo'],
+      },
+      {
+        key: 'make',
+        name: 'Make',
+        kind: 'working',
+        runner: { context: 'work' },
+        exitTool: { id: 'submit_plan', autoApprove: true },
+        outcomes: [
+          { key: 'advance', label: 'Made', to: 'done' },
+          { key: 'redo', label: 'Redo', to: 'spec' },
+        ],
+      },
+      { key: 'done', name: 'Done', kind: 'terminal' },
+    ]);
+
+    expect(phaseOf(phases, 'spec')?.exitTool).toEqual({ id: 'submit_plan', approved: 'make' });
+    expect(phaseOf(phases, 'make')?.exitTool).toEqual({ id: 'submit_plan', autoApprove: true, approved: 'advance' });
+    expect(withReviewOutcomes(phases!)).toBeUndefined();
+  });
+
+  it('gives a board without a self-review phase pull request review outcomes, and no grant', () => {
+    const { phases } = workSeedWithSelfReview();
+    const migrated = withReviewOutcomes(phases.filter(phase => phase.key !== 'review'));
+
+    expect(phaseOf(migrated, 'pr-review')?.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'pr-review' },
+      { key: 'request-changes', label: 'Changes requested', to: 'execute' },
+    ]);
+    // No phase grants opening change requests, so every phase may, as before.
+    expect(migrated?.filter(phase => phase.tools)).toEqual([]);
+  });
+
+  it('leaves a review-context phase that never held a review tool with the outcomes it reports', () => {
+    const phases: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting' },
+      { key: 'audit', name: 'Audit', kind: 'working', runner: { context: 'review' }, nextPhases: ['done', 'inbox'] },
+      { key: 'done', name: 'Done', kind: 'terminal' },
+    ];
+
+    expect(withReviewOutcomes(phases)).toBeUndefined();
+  });
+
+  it("leaves a board stored after review tools were retired alone, such as a new project's Work", () => {
+    expect(withReviewOutcomes(boardDefinitionOf(workBoard).phases)).toBeUndefined();
+  });
+});
+
+describe('Work review tools migration', () => {
+  const REVIEW_TOOLS = ['source_control_review_change_request', 'source_control_request_reviewers'];
+
+  /** A project whose Work row Factory stored before Review granted the review tools, migrated up to then. */
+  async function stored(edit?: (board: StoredBoardInput) => StoredBoardInput) {
+    const storage = new LibSQLFactoryStorage({ id: `work-review-tools-${randomUUID()}`, url: ':memory:' });
+    const boards = storage.registerDomain(new StoredBoardsStorage());
+    await storage.init();
+    onTestFinished(() => storage.close());
+    const scope: StoredBoardScope = { orgId: `org-${randomUUID()}`, factoryProjectId: 'project-1' };
+    const before = editPhase(workSeedWithTriage(), 'pr-review', { tools: null });
+    await boards.seedBoards(scope, [edit ? edit(before) : before]);
+    await boards.applyBoardMigrations(
+      scope,
+      BOARD_MIGRATIONS.filter(migration => migration !== WORK_REVIEW_TOOLS_MIGRATION),
+    );
+    return { boards, scope };
+  }
+
+  const toolsOf = async (boards: StoredBoardsStorage, scope: StoredBoardScope, board: string, key: string) =>
+    (await boards.get(scope, board))!.phases.find(phase => phase.key === key)!.tools;
+
+  it("grants an older Work's Review the review tools, so the builder can't approve its own change request", async () => {
+    const { boards, scope } = await stored();
+
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([
+      { key: 'work-review-tools-v1', boardKey: 'work', filled: ['pr-review.tools'] },
+    ]);
+
+    expect(await toolsOf(boards, scope, 'work', 'pr-review')).toEqual(REVIEW_TOOLS);
+    expect(await toolsOf(boards, scope, 'work', 'execute')).toEqual([
+      'source_control_create_change_request',
+      'source_control_hand_off_change_request',
+    ]);
+    const compiled = compileStoredBoard((await boards.get(scope, 'work'))!);
+    expect(compiled.phases['pr-review']).toMatchObject({ tools: REVIEW_TOOLS });
+    // Recorded: a person who later clears Review's tools keeps them cleared.
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
+  });
+
+  it('keeps the tools a person already granted Review', async () => {
+    const { boards, scope } = await stored(board => editPhase(board, 'pr-review', { tools: ['deploy_preview'] }));
+
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
+
+    expect(await toolsOf(boards, scope, 'work', 'pr-review')).toEqual(['deploy_preview']);
+  });
+
+  it("leaves another board's phase named pr-review alone", async () => {
+    const { boards, scope } = await stored();
+    const { key: _key, ...work } = workSeedWithTriage();
+    await boards.seedBoards(scope, [{ ...editPhase({ key: 'delivery', ...work }, 'pr-review', { tools: null }) }]);
+
+    await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS);
+
+    expect(await toolsOf(boards, scope, 'delivery', 'pr-review')).toBeUndefined();
+  });
+
+  it("gives a new project's Work the same grant without rewriting it", () => {
+    const review = workSeedWithTriage().phases.find(phase => phase.key === 'pr-review');
+    expect(review?.tools).toEqual(REVIEW_TOOLS);
+  });
+});
+
+describe('Work build hand-off migration', () => {
+  const HAND_OFF = 'source_control_hand_off_change_request';
+
+  /** A project whose Work row Factory stored before Building granted the hand-off, migrated up to then. */
+  async function stored(tools: string[] | null = ['source_control_create_change_request']) {
+    const storage = new LibSQLFactoryStorage({ id: `work-build-hand-off-${randomUUID()}`, url: ':memory:' });
+    const boards = storage.registerDomain(new StoredBoardsStorage());
+    await storage.init();
+    onTestFinished(() => storage.close());
+    const scope: StoredBoardScope = { orgId: `org-${randomUUID()}`, factoryProjectId: 'project-1' };
+    await boards.seedBoards(scope, [workSeedWithTriage()]);
+    await boards.applyBoardMigrations(
+      scope,
+      BOARD_MIGRATIONS.filter(migration => migration !== WORK_BUILD_HAND_OFF_MIGRATION),
+    );
+    const { key: _key, ...input } = editPhase(workSeedWithTriage(), 'execute', { tools });
+    const row = (await boards.get(scope, 'work'))!;
+    await boards.replace(scope, 'work', input, { expectedRevision: row.revision, actor: 'test' });
+    return { boards, scope };
+  }
+
+  const building = async (boards: StoredBoardsStorage, scope: StoredBoardScope) =>
+    (await boards.get(scope, 'work'))!.phases.find(phase => phase.key === 'execute')!;
+
+  it("grants an older Work's Building the hand-off beside the create tool, once", async () => {
+    const { boards, scope } = await stored();
+
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([
+      { key: 'work-build-hand-off-v1', boardKey: 'work', filled: ['execute.tools'] },
+    ]);
+    const phase = await building(boards, scope);
+    expect(phase.tools).toEqual(['source_control_create_change_request', HAND_OFF]);
+    expect(phase.exitTool ?? null).toBeNull();
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
+  });
+
+  it('leaves a Building that grants no tools open to every tool', async () => {
+    const { boards, scope } = await stored(null);
+
+    expect(await boards.applyBoardMigrations(scope, BOARD_MIGRATIONS)).toEqual([]);
+    expect((await building(boards, scope)).tools ?? null).toBeNull();
+  });
+
+  it("gives a new project's Work the hand-off grant without rewriting it", () => {
+    const execute = workSeedWithTriage().phases.find(phase => phase.key === 'execute');
+    expect(execute?.tools).toEqual(['source_control_create_change_request', HAND_OFF]);
   });
 });

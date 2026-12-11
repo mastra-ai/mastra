@@ -751,6 +751,7 @@ export function createLocalKnowledgeImporterHost(
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
+              await tx.lockStructure();
               fallbackWarning = undefined;
               pathsUnsupported = false;
               const importers = tx.importers!;
