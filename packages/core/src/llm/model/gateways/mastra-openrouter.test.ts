@@ -83,6 +83,34 @@ async function requestThroughOpenRouter(
 }
 
 describe('Gateway OpenRouter compatibility over HTTP', () => {
+  it.each([
+    { field: 'reasoning', text: null },
+    { field: 'reasoning_content', text: null },
+    { field: 'reasoning', text: '' },
+    { field: 'reasoning', text: 'Think once.' },
+  ])('preserves $field beside signed reasoning details with text=$text', async ({ field, text }) => {
+    const detail = { type: 'reasoning.text', text, signature: 'opaque-signature', id: 'thought' };
+    const { model } = await serve(res => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(
+        frame(chunk({ [field]: 'Think once.', reasoning_details: [detail] })) +
+          frame(chunk({ content: 'Answer.' }, 'stop')) +
+          'data: [DONE]\n\n',
+      );
+    });
+    const parts = await collect((await model.doStream({ prompt })).stream);
+    expect(
+      parts
+        .filter(part => part.type === 'reasoning-delta')
+        .map(part => part.delta)
+        .join(''),
+    ).toBe('Think once.');
+    expect(parts.some(part => part.type === 'error')).toBe(false);
+    expect(parts.filter(part => part.type === 'reasoning-end').map(part => part.providerMetadata)).toContainEqual({
+      openrouter: { reasoning_details: [detail] },
+    });
+  });
+
   it('does not label a complete JSON audio response interrupted when the supplier omits its finish reason', async () => {
     const { model } = await serve(res => {
       res.writeHead(200, { 'content-type': 'application/json' });

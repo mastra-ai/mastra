@@ -201,7 +201,15 @@ export function createGatewayOpenRouterModel(config: GatewaySdkConfig, modelId: 
                 const sdkEmitsReasoning =
                   !textStarted &&
                   (saved.length
-                    ? saved.some(value => ['reasoning.text', 'reasoning.summary'].includes(String(object(value).type)))
+                    ? saved.some(value => {
+                        const detail = object(value);
+                        return (
+                          (detail.type === 'reasoning.text' && typeof detail.text === 'string' && !!detail.text) ||
+                          (detail.type === 'reasoning.summary' &&
+                            typeof detail.summary === 'string' &&
+                            !!detail.summary)
+                        );
+                      })
                     : typeof delta.reasoning === 'string');
                 const reasoning = delta.reasoning ?? delta.reasoning_content;
                 if (typeof reasoning === 'string' && reasoning && !sdkEmitsReasoning) {
