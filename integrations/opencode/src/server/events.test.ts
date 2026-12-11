@@ -20,6 +20,7 @@ function location(bus: Set<(event: FakeEvent) => void>): EventContext & { subscr
           async *[Symbol.asyncIterator]() {
             const pending: FakeEvent[] = [];
             let wake: (() => void) | undefined;
+            /** Queues an event for this stream and wakes the reader. */
             const push = (event: FakeEvent) => {
               if (types && !types.includes(event.type)) return;
               pending.push(event);
@@ -142,7 +143,7 @@ describe('process-wide event subscriber', () => {
 
   // The revert boundary must be read when the revert is staged: the committed event arrives after
   // OpenCode deleted the reverted rows.
-  it('delivers staged and cleared reverts along with the commit, and nothing it did not ask for', async () => {
+  it('delivers staged and cleared reverts along with the commit', async () => {
     const bus = new Set<(event: FakeEvent) => void>();
     const hub = createEventHub();
     const handled: string[] = [];
@@ -174,6 +175,68 @@ describe('process-wide event subscriber', () => {
       'staged:ses_a:msg_5',
       'committed:ses_a:msg_5',
     ]);
+    hub.close();
+  });
+
+  it('commits a revert only after its slow staged handler finished, without holding up other sessions', async () => {
+    const bus = new Set<(event: FakeEvent) => void>();
+    const hub = createEventHub();
+    const log: string[] = [];
+    let release!: () => void;
+    const slowRead = new Promise<void>(resolve => (release = resolve));
+    hub.on('session.revert.staged', 'lifecycle', async event => {
+      log.push(`staged:start:${event.data.sessionID}`);
+      // Stands in for reading the rows before OpenCode deletes them.
+      if (event.data.sessionID === 'ses_a') await slowRead;
+      log.push(`staged:end:${event.data.sessionID}`);
+    });
+    hub.on('session.revert.committed', 'lifecycle', event => {
+      log.push(`committed:${event.data.sessionID}`);
+    });
+    hub.attach(location(bus));
+    await flush();
+
+    const events: FakeEvent[] = [
+      { id: 'evt_1', type: 'session.revert.staged', data: { sessionID: 'ses_a', revert: { messageID: 'msg_3' } } },
+      { id: 'evt_2', type: 'session.revert.committed', data: { sessionID: 'ses_a', to: 'msg_3' } },
+      { id: 'evt_3', type: 'session.revert.staged', data: { sessionID: 'ses_b', revert: { messageID: 'msg_9' } } },
+      { id: 'evt_4', type: 'session.revert.committed', data: { sessionID: 'ses_b', to: 'msg_9' } },
+    ];
+    for (const event of events) for (const push of bus) push(event);
+    await flush();
+    // Session b finished while session a still waits on its read; a has not committed.
+    expect(log).toEqual([
+      'staged:start:ses_a',
+      'staged:start:ses_b',
+      'staged:end:ses_b',
+      'committed:ses_b',
+    ]);
+
+    release();
+    await flush();
+    expect(log.slice(4)).toEqual(['staged:end:ses_a', 'committed:ses_a']);
+    hub.close();
+  });
+
+  it('keeps handling a session after one of its handlers failed', async () => {
+    const bus = new Set<(event: FakeEvent) => void>();
+    const hub = createEventHub();
+    const handled: string[] = [];
+    hub.on('session.revert.staged', 'lifecycle', () => {
+      throw new Error('broken read');
+    });
+    hub.on('session.revert.committed', 'lifecycle', event => {
+      handled.push(event.data.to);
+    });
+    hub.attach(location(bus));
+    await flush();
+    const events: FakeEvent[] = [
+      { id: 'evt_1', type: 'session.revert.staged', data: { sessionID: 'ses_a', revert: { messageID: 'msg_3' } } },
+      { id: 'evt_2', type: 'session.revert.committed', data: { sessionID: 'ses_a', to: 'msg_3' } },
+    ];
+    for (const event of events) for (const push of bus) push(event);
+    await flush();
+    expect(handled).toEqual(['msg_3']);
     hub.close();
   });
 });

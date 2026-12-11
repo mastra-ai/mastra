@@ -37,6 +37,8 @@ export function createEventHub(): EventHub {
   // Per type, per key, the registrations in order; the newest one of each key runs.
   const handlers = new Map<SubscribedType, Map<string, Entry[]>>();
   const seen = new Set<string>();
+  /** Per session, the end of its queued handling. */
+  const tails = new Map<string, Promise<void>>();
   let owner: { context: EventContext; abort: AbortController } | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -53,16 +55,33 @@ export function createEventHub(): EventHub {
     return true;
   };
 
-  /** Runs the newest handler of every key for the event's type, isolating failures. */
+  /**
+   * Runs the newest handler of every key for the event's type, isolating failures. Events of one
+   * session are handled in arrival order: a `session.revert.committed` handler must not start
+   * while the `session.revert.staged` handler before it still awaits a read. Different sessions
+   * run concurrently, and the stream never waits, so a slow handler (an engine waiting on
+   * buffering) stalls only its own session.
+   */
   const dispatch = (event: SubscribedEvent) => {
-    for (const stack of handlers.get(event.type)?.values() ?? []) {
-      const entry = stack.at(-1);
-      if (entry === undefined) continue;
-      // Not awaited: a slow handler (an engine waiting on buffering) must not stall later events.
-      Promise.resolve()
-        .then(() => entry.handler(event))
-        .catch((error: unknown) => warn(`Handling ${event.type} failed`, error));
-    }
+    const entries = [...(handlers.get(event.type)?.values() ?? [])].flatMap(stack => stack.slice(-1));
+    if (entries.length === 0) return;
+    const sessionID = event.data.sessionID;
+    const previous = tails.get(sessionID) ?? Promise.resolve();
+    // `previous` never rejects: each handler's failure is caught here.
+    const next = previous.then(async () => {
+      await Promise.all(
+        entries.map(entry =>
+          Promise.resolve()
+            .then(() => entry.handler(event))
+            .catch((error: unknown) => warn(`Handling ${event.type} failed`, error)),
+        ),
+      );
+    });
+    tails.set(sessionID, next);
+    // Dropped once the session has nothing queued, so the map holds only busy sessions.
+    void next.then(() => {
+      if (tails.get(sessionID) === next) tails.delete(sessionID);
+    });
   };
 
   /** Reads the owner's stream until it ends or ownership moves. */
