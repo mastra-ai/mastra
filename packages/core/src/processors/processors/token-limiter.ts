@@ -117,6 +117,8 @@ function estimateMediaTokens(data: unknown, mediaType?: string): number {
 export class TokenLimiterProcessor implements Processor<'token-limiter', TokenLimiterTripWireMetadata> {
   public readonly id = 'token-limiter';
   public readonly name = 'Token Limiter';
+  /** The running count and whether the limit was announced, so a durable run's next step keeps counting. */
+  public readonly durableState = ['currentTokens', 'limitReachedNotified'];
   private maxTokens: number;
   private strategy: 'truncate' | 'abort';
   private countMode: 'cumulative' | 'part';

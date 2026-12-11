@@ -67,6 +67,7 @@ import type { AgentStreamsConfig } from '../streams/types';
 import type { TripwireData } from '../trip-wire';
 import type { AgentMethodType, GoalConfig, StructuredOutputOptions, ToolsInput } from '../types';
 import type { ExecutionFence } from './execution-fence';
+import type { CarriedProcessorState } from './utils/carried-processor-state';
 import type { ResponseRecord } from './workflows/shared/schemas';
 
 /**
@@ -155,6 +156,8 @@ export type SerializableScorersConfig = Record<string, SerializableScorerEntry>;
  */
 export interface SerializableDurableState {
   scopeGrant?: DurableRunScopeGrant;
+  /** Values of each processor's `durableState` keys after the last model step, by processor id */
+  processorState?: CarriedProcessorState;
   /** Memory configuration options */
   memoryConfig?: MemoryConfig;
   /** Thread identifier for memory persistence */

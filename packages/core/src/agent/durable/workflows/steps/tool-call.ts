@@ -132,6 +132,7 @@ import type {
   RunRegistryEntry,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { carriesProcessorState, toolStepProcessorStates } from '../../utils/carried-processor-state';
 import { fireDurableRunHooks } from '../../utils/fire-run-hooks';
 import {
   hasRunEndedInStorage,
@@ -880,8 +881,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
       const leavesOutputToCaller = leavesOutputProcessorsToCaller(agentOptions, registryEntry, requestContext, runId);
       /** The mark for chunks that are final where they are produced, unless the reader still processes them. */
       const finalMark = leavesOutputToCaller ? undefined : true;
+      /** This step's processor states, when a processor carries state between steps. */
+      let stepProcessorStates: Map<string, ProcessorState> | undefined;
       /** The entry whose output processors this step runs; none when they are left to the caller's reader. */
-      const outputEntry = () => (leavesOutputToCaller ? undefined : registryEntry);
+      const outputEntry = () => {
+        if (leavesOutputToCaller || !registryEntry) return undefined;
+        return stepProcessorStates ? { ...registryEntry, processorStates: stepProcessorStates } : registryEntry;
+      };
       const registryModel = registryEntry?.model as { __metadataOnly?: boolean } | undefined;
       const hasAuthoritativeToolSnapshot =
         !!registryEntry &&
@@ -1069,6 +1075,13 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             ) as typeof tool;
           }
         }
+      }
+
+      // The tool's processors read the state the model step left, whichever process ran it. What they change
+      // stays in this step: tool calls that run side by side don't see each other's edits, and none are carried.
+      if (carriesProcessorState(registryEntry)) {
+        const llmOutput = await readLLMOutput().catch(() => undefined);
+        stepProcessorStates = toolStepProcessorStates(registryEntry, llmOutput?.state?.processorState);
       }
 
       // Mastra-wide lookup runs only after a cold worker's rebuilt agent tools
@@ -3362,7 +3375,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             logger,
             agentName: initData.agentId,
             agent: registryEntry.agent,
-            processorStates: registryEntry.processorStates,
+            processorStates: stepProcessorStates ?? registryEntry.processorStates,
           });
           const resultBeforeProcessors = result;
           const resultSnapshotBeforeProcessors =

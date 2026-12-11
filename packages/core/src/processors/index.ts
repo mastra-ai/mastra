@@ -715,6 +715,18 @@ export interface Processor<TId extends string = string, TTripwireMetadata = unkn
   processDataParts?: boolean;
 
   /**
+   * Keys of `state` that a durable run carries to whichever process runs its next step.
+   *
+   * A durable run can run each step in another process, which gets a fresh `state`. The run stores
+   * copies of these keys after every model step and puts them back before the next model step, before
+   * each tool call's processors and before the final `processOutputResult`, so the processor continues
+   * where it left off. Their values must be JSON-serializable. Other keys start empty in a process that
+   * hasn't run this processor before. Changes to these keys made while processing a tool call stay with
+   * that call: tool calls that run side by side don't see each other's, and they aren't carried.
+   */
+  readonly durableState?: readonly string[];
+
+  /**
    * Optional callback invoked when this processor detects a violation, regardless of strategy.
    * Use for side effects like alerting, logging to external systems, or emailing users.
    * Errors thrown by this callback are silently caught to prevent interfering with processor logic.
@@ -986,6 +998,8 @@ export type ProcessorStepExecutor<TInput = ProcessorStepOutput> = (args: {
 export type ProcessorWorkflow = Workflow<any, any, string, any, ProcessorStepOutput, ProcessorStepOutput, any> & {
   /** @internal Processors in a combined workflow that compute state signals after input-step execution. */
   __stateSignalProcessors?: Processor[];
+  /** @internal Processors in a combined workflow that declare `durableState`. */
+  __durableStateProcessors?: Processor[];
   /** @internal Whether a framework-generated workflow needs per-chunk execution. Unknown workflows always execute. */
   __processOutputStream?: boolean;
   /**

@@ -111,6 +111,7 @@ import type {
   SerializableDurableState,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { applyCarriedProcessorState, readCarriedProcessorState } from '../../utils/carried-processor-state';
 import { fireDurableErrorHooks } from '../../utils/fire-run-hooks';
 import {
   resolveRuntimeDependencies,
@@ -305,6 +306,7 @@ type StepLifetime = {
   closed: boolean;
   onClose?: () => void;
   scopeGrant?: () => SerializableDurableState['scopeGrant'];
+  processorState?: () => SerializableDurableState['processorState'];
 };
 
 /** Close on failure too, so retained callbacks never write to an abandoned step. */
@@ -315,8 +317,16 @@ function withStepLifetime<Params, Result extends { state?: SerializableDurableSt
     const lifetime: StepLifetime = { closed: false };
     try {
       const result = await execute(params, lifetime);
-      return lifetime.scopeGrant && result.state
-        ? { ...result, state: { ...result.state, scopeGrant: lifetime.scopeGrant() } }
+      const processorState = lifetime.processorState?.();
+      return result.state && (lifetime.scopeGrant || processorState)
+        ? {
+            ...result,
+            state: {
+              ...result.state,
+              ...(lifetime.scopeGrant ? { scopeGrant: lifetime.scopeGrant() } : {}),
+              ...(processorState ? { processorState } : {}),
+            },
+          }
         : result;
     } finally {
       lifetime.closed = true;
@@ -399,6 +409,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
               : undefined,
         },
       });
+      // Another process may have run the earlier steps, so the processors' carried state replaces this process's copy.
+      applyCarriedProcessorState(
+        getRunRegistryEntry(runId, mastra as Mastra | undefined),
+        typedInput.state?.processorState,
+      );
+      stepLifetime.processorState = () =>
+        readCarriedProcessorState(getRunRegistryEntry(runId, mastra as Mastra | undefined));
       const runRequestContext = () =>
         restoreRequestContext(typedInput.requestContextEntries, params.requestContext, liveRequestContext, scopeGrant);
 
