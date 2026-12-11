@@ -1,6 +1,10 @@
 /**
  * @license Mastra Enterprise License - see ee/LICENSE
  */
+import type { webcrypto } from 'node:crypto';
+/**
+ * @license Mastra Enterprise License - see ee/LICENSE
+ */
 import type { GrantSigner } from './types';
 
 const VERSION = 'v1';
@@ -24,7 +28,7 @@ function fromB64url(value: string): Uint8Array<ArrayBuffer> {
  * every token it signed.
  */
 export class HmacGrantSigner implements GrantSigner {
-  #keys: Map<string, Promise<CryptoKey>>;
+  #keys: Map<string, Promise<webcrypto.CryptoKey>>;
   #current: string;
 
   constructor(keys: { id: string; secret: string }[]) {

@@ -1,0 +1,212 @@
+/**
+ * @license Mastra Enterprise License - see ee/LICENSE
+ */
+/**
+ * @license Mastra Enterprise License - see ee/LICENSE
+ */
+import { MastraBase } from '@internal/core/base';
+import { RegisteredLogger } from '@internal/core/logger';
+import { hostMatches, InMemoryVaultStore } from './in-memory-store';
+import { HmacGrantSigner, mintSessionToken, verifySessionToken } from './token';
+import type {
+  CredentialSource,
+  GrantSigner,
+  NewVaultGrant,
+  ResolvedCredential,
+  VaultAuditRecord,
+  VaultDecision,
+  VaultGrant,
+  VaultSession,
+  VaultStore,
+  VaultSubject,
+} from './types';
+
+/** Headers a caller may never set or receive through the vault. */
+const STRIPPED_REQUEST_HEADERS = ['authorization', 'cookie', 'proxy-authorization', 'x-mastra-vault-token'];
+/** Re-resolve cached credentials this long before they expire. */
+const REFRESH_MARGIN_MS = 60_000;
+
+export interface VaultOptions {
+  /** Defaults to an in-memory store. */
+  store?: VaultStore;
+  /** Defaults to HMAC keyed by `MASTRA_VAULT_KEY`, or an ephemeral key (tokens die with the process). */
+  signer?: GrantSigner;
+  /** Credential sources referenced by `{ type: 'source' }` grants. */
+  sources?: CredentialSource[];
+  /** Extra restriction on top of grant hosts. When set, nothing outside this list is ever forwarded. */
+  allowedHosts?: string[];
+  /** Allow `http:` upstreams. Off by default; only for local development against plain-HTTP services. */
+  allowInsecureHttp?: boolean;
+  onAudit?: (record: VaultAuditRecord) => void;
+  fetch?: typeof fetch;
+}
+
+/**
+ * Credential broker. Runs, tools and sandboxes hold only a session token; the
+ * vault resolves the session's grant for the target host (agent, then user,
+ * then org) and attaches the credential upstream, so secrets never reach the
+ * model, tool code or sandbox.
+ */
+export class Vault extends MastraBase {
+  readonly store: VaultStore;
+  #signer: GrantSigner;
+  #sources: Map<string, CredentialSource>;
+  #opts: VaultOptions;
+  #fetch: typeof fetch;
+  #cache = new Map<string, ResolvedCredential>();
+
+  constructor(opts: VaultOptions = {}) {
+    super({ component: RegisteredLogger.AUTH, name: 'Vault' });
+    this.#opts = opts;
+    this.store = opts.store ?? new InMemoryVaultStore();
+    this.#signer = opts.signer ?? defaultSigner(msg => this.logger.warn(msg));
+    this.#sources = new Map((opts.sources ?? []).map(s => [s.id, s]));
+    this.#fetch = opts.fetch ?? globalThis.fetch;
+  }
+
+  /** Store a session and return the token to hand to the run or sandbox. */
+  async startSession(session: Omit<VaultSession, 'active' | 'sessionId'> & { sessionId?: string }): Promise<string> {
+    if (!this.store.saveSession) throw new Error('This vault store does not manage sessions; use mintToken');
+    const sessionId = session.sessionId ?? crypto.randomUUID();
+    await this.store.saveSession({ ...session, sessionId, active: true });
+    return this.mintToken(sessionId);
+  }
+
+  async endSession(sessionId: string): Promise<void> {
+    const session = await this.store.getSession(sessionId);
+    if (!session) return;
+    if (!this.store.saveSession) throw new Error('This vault store does not manage sessions');
+    await this.store.saveSession({ ...session, active: false });
+  }
+
+  /** Token for an existing session. Carries only the session id. */
+  mintToken(sessionId: string): Promise<string> {
+    return mintSessionToken(sessionId, this.#signer);
+  }
+
+  async addGrant(grant: NewVaultGrant): Promise<VaultGrant> {
+    if (grant.credential.type === 'source' && !this.#sources.has(grant.credential.source)) {
+      throw new Error(`Unknown credential source "${grant.credential.source}"`);
+    }
+    return this.store.addGrant(grant);
+  }
+
+  revokeGrant(owner: VaultSubject, orgId: string, grantId: string): Promise<boolean> {
+    for (const key of this.#cache.keys()) if (key.startsWith(`${grantId}:`)) this.#cache.delete(key);
+    return this.store.revokeGrant(owner, orgId, grantId);
+  }
+
+  /**
+   * Decide whether `token` may call `method url`, and with which headers.
+   * Use this when you forward the request yourself; otherwise use `fetch`.
+   */
+  async check(
+    token: string | null | undefined,
+    request: { method: string; url: URL },
+    { forceRefresh = false } = {},
+  ): Promise<VaultDecision> {
+    if (!token) return { ok: false, status: 401, rejection: 'missing_token' };
+    const verified = await verifySessionToken(token, this.#signer);
+    if (!verified.ok) return { ok: false, status: 401, rejection: verified.reason };
+    const { sessionId } = verified;
+    const deny = (status: 401 | 403 | 502, rejection: Exclude<VaultDecision, { ok: true }>['rejection']) =>
+      ({ ok: false, status, rejection, sessionId }) as const;
+
+    const { url } = request;
+    const schemeOk = url.protocol === 'https:' || (this.#opts.allowInsecureHttp && url.protocol === 'http:');
+    const listed = !this.#opts.allowedHosts || this.#opts.allowedHosts.some(p => hostMatches(p, url.hostname));
+    if (!schemeOk || !listed || url.username || url.password) return deny(403, 'host_not_allowed');
+
+    const session = await this.store.getSession(sessionId);
+    if (!session) return deny(401, 'not_found');
+    if (!session.active) return deny(401, 'inactive');
+
+    const owners = [session.agent, session.user, { kind: 'org', id: session.orgId } as const].filter(
+      (s): s is VaultSubject => !!s,
+    );
+    const match = await this.store.findGrant({ orgId: session.orgId, owners, host: url.hostname });
+    if (!match) return deny(403, 'no_credential');
+    const { grant } = match;
+
+    if (grant.credential.type === 'static') {
+      if (match.secret === undefined) return deny(403, 'no_credential');
+      const { header, prefix = '' } = grant.credential;
+      return { ok: true, session, grant, headers: { [header]: `${prefix}${match.secret}` } };
+    }
+
+    const source = this.#sources.get(grant.credential.source);
+    if (!source) return deny(502, 'source_failed');
+    const cacheKey = `${grant.id}:${session.sessionId}`;
+    const cached = this.#cache.get(cacheKey);
+    if (!forceRefresh && cached?.expiresAt && cached.expiresAt.getTime() - REFRESH_MARGIN_MS > Date.now()) {
+      return { ok: true, session, grant, headers: cached.headers };
+    }
+    try {
+      const resolved = await source.resolve({ grant, session, request, forceRefresh });
+      if (resolved.expiresAt) this.#cache.set(cacheKey, resolved);
+      else this.#cache.delete(cacheKey);
+      return { ok: true, session, grant, headers: resolved.headers };
+    } catch (err) {
+      this.logger.warn(`Vault credential source "${source.id}" failed`, { error: err });
+      return deny(502, 'source_failed');
+    }
+  }
+
+  /** Forward `request` upstream with the session's credential attached. */
+  async fetch(token: string | null | undefined, request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const target = { method: request.method, url };
+    const audit = (status: number, extra: Partial<VaultAuditRecord>) =>
+      this.#opts.onAudit?.({
+        at: new Date(),
+        method: request.method,
+        host: url.host,
+        path: url.pathname,
+        status,
+        ...extra,
+      });
+
+    let decision = await this.check(token, target);
+    if (!decision.ok) {
+      audit(decision.status, { sessionId: decision.sessionId, rejection: decision.rejection });
+      return Response.json({ error: `vault: ${decision.rejection}` }, { status: decision.status });
+    }
+
+    // Buffer so a source-backed request can be replayed once after a 401.
+    const body = request.body ? await request.arrayBuffer() : undefined;
+    const send = (headers: Record<string, string>) => {
+      const out = new Headers(request.headers);
+      for (const h of STRIPPED_REQUEST_HEADERS) out.delete(h);
+      for (const [k, v] of Object.entries(headers)) out.set(k, v);
+      return this.#fetch(url, { method: request.method, headers: out, body, redirect: 'manual' });
+    };
+
+    let upstream = await send(decision.headers);
+    if (upstream.status === 401 && decision.grant.credential.type === 'source') {
+      const retry = await this.check(token, target, { forceRefresh: true });
+      if (retry.ok) {
+        decision = retry;
+        upstream = await send(retry.headers);
+      }
+    }
+
+    const headers = new Headers(upstream.headers);
+    headers.delete('set-cookie');
+    audit(upstream.status, {
+      sessionId: decision.session.sessionId,
+      orgId: decision.session.orgId,
+      grantId: decision.grant.id,
+    });
+    return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
+  }
+}
+
+function defaultSigner(warn: (msg: string) => void): GrantSigner {
+  const key = globalThis.process?.env?.MASTRA_VAULT_KEY;
+  if (key) return new HmacGrantSigner([{ id: 'env', secret: key }]);
+  warn('MASTRA_VAULT_KEY is not set; vault tokens are signed with an ephemeral key and stop working on restart');
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return new HmacGrantSigner([
+    { id: 'ephemeral', secret: Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('') },
+  ]);
+}

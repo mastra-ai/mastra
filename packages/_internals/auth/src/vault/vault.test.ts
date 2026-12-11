@@ -1,0 +1,183 @@
+/**
+ * @license Mastra Enterprise License - see ee/LICENSE
+ */
+import { describe, expect, it } from 'vitest';
+import { HmacGrantSigner, InMemoryVaultStore, Vault } from '.';
+import type { CredentialSource, VaultAuditRecord } from '.';
+
+const signer = new HmacGrantSigner([{ id: 'a', secret: 'a'.repeat(32) }]);
+
+function setup(sources: CredentialSource[] = []) {
+  const upstream: Request[] = [];
+  const audits: VaultAuditRecord[] = [];
+  let status = 200;
+  const vault = new Vault({
+    signer,
+    sources,
+    onAudit: r => audits.push(r),
+    fetch: (async (url: URL, init: RequestInit) => {
+      upstream.push(new Request(url, init));
+      return new Response('ok', { status: status, headers: { 'set-cookie': 'x=1', 'x-up': '1' } });
+    }) as typeof fetch,
+  });
+  return { vault, upstream, audits, setStatus: (s: number) => (status = s) };
+}
+
+const session = { orgId: 'org1', user: { kind: 'user', id: 'u1' }, agent: { kind: 'agent', id: 'a1' } } as const;
+
+describe('Vault', () => {
+  it('attaches a static grant and strips caller credentials and cookies', async () => {
+    const { vault, upstream, audits } = setup();
+    await vault.addGrant({
+      orgId: 'org1',
+      owner: session.user,
+      label: 'gh',
+      hosts: ['api.github.com'],
+      credential: { type: 'static', secret: 'ghp_x', prefix: 'Bearer ' },
+    });
+    const token = await vault.startSession(session);
+    const res = await vault.fetch(
+      token,
+      new Request('https://api.github.com/user?secret=1', { headers: { authorization: 'Bearer leak', cookie: 'c' } }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(upstream[0]!.headers.get('authorization')).toBe('Bearer ghp_x');
+    expect(upstream[0]!.headers.get('cookie')).toBeNull();
+    expect(audits[0]).toMatchObject({ host: 'api.github.com', path: '/user', status: 200, orgId: 'org1' });
+  });
+
+  it('prefers agent grants over user and org grants', async () => {
+    const { vault } = setup();
+    const base = { orgId: 'org1', label: 'x', hosts: ['*.example.com'] };
+    await vault.addGrant({
+      ...base,
+      owner: { kind: 'org', id: 'org1' },
+      credential: { type: 'static', secret: 'org' },
+    });
+    await vault.addGrant({ ...base, owner: session.user, credential: { type: 'static', secret: 'user' } });
+    await vault.addGrant({ ...base, owner: session.agent, credential: { type: 'static', secret: 'agent' } });
+    const token = await vault.startSession(session);
+    const d = await vault.check(token, { method: 'GET', url: new URL('https://api.example.com/') });
+    expect(d.ok && d.headers.authorization).toBe('agent');
+    const apex = await vault.check(token, { method: 'GET', url: new URL('https://example.com/') });
+    expect(apex).toMatchObject({ ok: false, rejection: 'no_credential' });
+  });
+
+  it('rejects bad tokens, ended sessions, http and revoked grants', async () => {
+    const { vault, upstream } = setup();
+    const grant = await vault.addGrant({
+      orgId: 'org1',
+      owner: session.user,
+      label: 'x',
+      hosts: ['api.x.com'],
+      credential: { type: 'static', secret: 's' },
+    });
+    const token = await vault.startSession(session);
+    const url = new URL('https://api.x.com/');
+    expect(await vault.check(null, { method: 'GET', url })).toMatchObject({ rejection: 'missing_token', status: 401 });
+    expect(await vault.check(token.slice(0, -2) + 'AA', { method: 'GET', url })).toMatchObject({
+      ok: false,
+      status: 401,
+    });
+    expect(await vault.check(token, { method: 'GET', url: new URL('http://api.x.com/') })).toMatchObject({
+      rejection: 'host_not_allowed',
+    });
+    const other = new Vault({ signer: new HmacGrantSigner([{ id: 'a', secret: 'b'.repeat(32) }]) });
+    expect(await other.check(token, { method: 'GET', url })).toMatchObject({ rejection: 'bad_signature' });
+
+    expect(await vault.revokeGrant(session.user, 'org1', grant.id)).toBe(true);
+    expect(await vault.check(token, { method: 'GET', url })).toMatchObject({ rejection: 'no_credential' });
+
+    const sessionId = (await vault.store.listGrants(session.user, 'org1')).length; // no live grants left
+    expect(sessionId).toBe(0);
+    const t2 = await vault.startSession({ ...session, sessionId: 's2' });
+    await vault.endSession('s2');
+    expect(await vault.check(t2, { method: 'GET', url })).toMatchObject({ rejection: 'inactive' });
+    expect(upstream).toHaveLength(0);
+  });
+
+  it('caches source credentials and refreshes once on upstream 401', async () => {
+    let calls = 0;
+    const source: CredentialSource = {
+      id: 'oauth',
+      async resolve({ forceRefresh }) {
+        calls++;
+        return {
+          headers: { authorization: `Bearer t${calls}${forceRefresh ? 'r' : ''}` },
+          expiresAt: new Date(Date.now() + 3600_000),
+        };
+      },
+    };
+    const { vault, upstream, setStatus } = setup([source]);
+    await expect(
+      vault.addGrant({
+        orgId: 'org1',
+        owner: session.user,
+        label: 'x',
+        hosts: ['api.x.com'],
+        credential: { type: 'source', source: 'nope' },
+      }),
+    ).rejects.toThrow(/Unknown credential source/);
+    await vault.addGrant({
+      orgId: 'org1',
+      owner: session.user,
+      label: 'x',
+      hosts: ['api.x.com'],
+      credential: { type: 'source', source: 'oauth' },
+    });
+    const token = await vault.startSession(session);
+
+    await vault.fetch(token, new Request('https://api.x.com/a'));
+    await vault.fetch(token, new Request('https://api.x.com/b'));
+    expect(calls).toBe(1);
+
+    setStatus(401);
+    const res = await vault.fetch(token, new Request('https://api.x.com/c', { method: 'POST', body: 'hi' }));
+    expect(res.status).toBe(401);
+    expect(calls).toBe(2);
+    expect(upstream.map(r => r.headers.get('authorization'))).toEqual([
+      'Bearer t1',
+      'Bearer t1',
+      'Bearer t1',
+      'Bearer t2r',
+    ]);
+    expect(await upstream[3]!.text()).toBe('hi');
+  });
+
+  it('returns 502 when a source throws', async () => {
+    const { vault } = setup([{ id: 'bad', resolve: async () => Promise.reject(new Error('boom')) }]);
+    await vault.addGrant({
+      orgId: 'org1',
+      owner: session.user,
+      label: 'x',
+      hosts: ['api.x.com'],
+      credential: { type: 'source', source: 'bad' },
+    });
+    const token = await vault.startSession(session);
+    const res = await vault.fetch(token, new Request('https://api.x.com/'));
+    expect(res.status).toBe(502);
+  });
+
+  it('works with a store that has no sessions api', async () => {
+    const store = new InMemoryVaultStore();
+    await store.saveSession({ ...session, sessionId: 'sb1', active: true });
+    const vault = new Vault({
+      store: {
+        ...store,
+        getSession: id => store.getSession(id),
+        saveSession: undefined,
+        addGrant: g => store.addGrant(g),
+        listGrants: (o, org) => store.listGrants(o, org),
+        revokeGrant: (o, org, id) => store.revokeGrant(o, org, id),
+        findGrant: q => store.findGrant(q),
+      },
+      signer,
+    });
+    await expect(vault.startSession(session)).rejects.toThrow();
+    const token = await vault.mintToken('sb1');
+    expect(await vault.check(token, { method: 'GET', url: new URL('https://api.x.com/') })).toMatchObject({
+      rejection: 'no_credential',
+    });
+  });
+});
