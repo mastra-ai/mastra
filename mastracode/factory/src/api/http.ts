@@ -2,6 +2,7 @@ import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
 
+import { getFactoryAuthUser } from '../auth.js';
 import { sendJson, sendRevalidated } from '../routes/board-snapshot.js';
 import type { RouteAuth } from '../routes/route.js';
 import { loose } from '../routes/route.js';
@@ -63,6 +64,7 @@ export function operationRoute(
       await auth.ensureUser(c);
       const ctx: OperationContext = {
         tenant: auth.tenant(c),
+        authenticatedUser: getFactoryAuthUser(c),
         authEnabled: auth.enabled(),
         isAdmin: organizationId => auth.isOrganizationAdmin(c, organizationId),
         audit: (emitter, input) => emitter.emit({ context: c, input }),

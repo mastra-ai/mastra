@@ -9,6 +9,7 @@
 import type { AuditContext } from '@internal/factory-contract';
 
 import type { RequestContext } from '@mastra/core/request-context';
+import type { FactoryAuthUser } from '../auth.js';
 import type { BoardSnapshot } from '../routes/board-snapshot.js';
 import { FACTORY_ROUTE_CONTRACTS } from '../routes/contracts.js';
 import type { FactoryRouteContract, FactoryRouteContractKey } from '../routes/contracts.js';
@@ -43,6 +44,7 @@ export interface OperationContext {
   tenant: { orgId?: string; userId: string } | undefined;
   /** False when the Factory runs without sign-in, where everyone may change everything. */
   authEnabled: boolean;
+  authenticatedUser?: FactoryAuthUser;
   /** Whether the caller administers the organization. Fails closed. */
   isAdmin(organizationId: string): Promise<boolean>;
   /** Records an audit event as the caller. */

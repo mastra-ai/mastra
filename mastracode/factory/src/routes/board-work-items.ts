@@ -11,7 +11,7 @@ import { compressible, defineOperation, json, revalidated } from '../api/operati
 import type { FactoryOperation, OperationContext, OperationInput, OperationResult } from '../api/operation.js';
 import { requireTenant } from '../api/project.js';
 
-import { getFactoryAuthOrgId, getFactoryAuthUser, getFactoryAuthUserId } from '../auth.js';
+import { getFactoryAuthOrgId, getFactoryAuthUserId } from '../auth.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
@@ -326,7 +326,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
           // Filing (and source-key reuse) goes through the host's transition engine; refuse before any write.
           if (!boardEngine) return json({ error: 'factory_transitions_unavailable' }, 503);
           try {
-            const user = getFactoryAuthUser(loose(c));
+            const user = ctx.authenticatedUser;
             const platformUserId =
               this.deps.authProviderName === PLATFORM_AUTH_PROVIDER && user?.apiKeyPermissions === undefined
                 ? getFactoryAuthUserId(user)
@@ -426,7 +426,7 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
             return json({ error: 'factory_transition_unavailable' }, 503);
           }
           await this.deps.workItems.ensureReady();
-          const user = getFactoryAuthUser(context);
+          const user = ctx.authenticatedUser;
           const platformUserId =
             this.deps.authProviderName === PLATFORM_AUTH_PROVIDER && user?.apiKeyPermissions === undefined
               ? getFactoryAuthUserId(user)
