@@ -11,6 +11,7 @@ import type { HookMessage, MastraDBMessage, ObservationalMemoryModel, Role, Unit
 import { attachBacklog, register as registerLifecycle } from '../../src/server/lifecycle.js';
 import { createMirror, resourceIdOf } from '../../src/server/mirror.js';
 import { sessionIDFrom } from '../../src/server/model.js';
+import { commitRevert } from '../../src/server/revert.js';
 import { getRuntime } from '../../src/server/runtime.js';
 import type { ProcessRuntime } from '../../src/server/runtime.js';
 import { register as registerSessionEnd } from '../../src/server/session-end.js';
@@ -91,7 +92,6 @@ export class Host {
   runtime!: ProcessRuntime;
   ctx!: Plugin.Context;
   private seq = 0;
-  private clock = 0;
   private readonly views = new Map<string, Set<string>>();
   private readonly unreads = new Map<string, Set<string>>();
 
@@ -141,7 +141,7 @@ export class Host {
   /** The rows OpenCode builds the next model call from (src/host/history.ts). */
   history(sessionID: string): SessionRow[] {
     const rows = this.rows(sessionID);
-    const start = rows.findLastIndex((row) => row.type === 'compaction');
+    const start = rows.findLastIndex((row) => row.type === 'compaction' && row.status === 'completed');
     if (start === -1) return rows.map(strip);
     const compaction = rows[start]!;
     const keepID = compaction.metadata?.keepID;
@@ -168,30 +168,37 @@ export class Host {
   }
 
   /**
-   * Runs the `compaction` hook. A result is stored as a completed compaction row whose `keepID`
-   * is the hook's, else the newest user row, as OpenCode's own split would usually pick. With
-   * `store: false` the result is only returned. With `cut`, the hook sees the history up to that
-   * row only, as OpenCode's background precompute does.
+   * Runs the `compaction` hook. As in OpenCode, the compaction row is written as `running` before
+   * the hook runs (src/host/history.ts) and completed with the result and its creation time
+   * unchanged; its `keepID` is the hook's, else the newest user row, as OpenCode's own split would
+   * usually pick. Without a result the running row is removed. With `store: false` the result is
+   * only returned. With `cut`, the hook sees the history up to that row only and no row is
+   * written, as for OpenCode's background precompute.
    */
   async compact(sessionID: string, { store = true, cut }: { store?: boolean; cut?: string } = {}): Promise<CompactionEvent> {
+    const fallback = this.history(sessionID).findLast((row) => row.type === 'user')?.id;
     const event = this.request(sessionID) as CompactionEvent;
     if (cut !== undefined) {
       const at = idsOf(event.messages).indexOf(cut);
       event.messages = event.messages.slice(0, at);
     }
+    const id = rowId();
+    const written = store && cut === undefined;
+    if (written) this.push(sessionID, { id, type: 'compaction', status: 'running', reason: 'auto', time: { created: this.tick() } });
     for (const hook of this.hooks.get('compaction') ?? []) await hook(event as never);
-    if (store && event.result !== undefined) {
-      const fallback = this.history(sessionID).findLast((row) => row.type === 'user')?.id;
-      this.push(sessionID, {
-        id: rowId(),
-        type: 'compaction',
-        status: 'completed',
-        reason: 'auto',
-        summary: event.result.summary,
-        metadata: { ...(fallback === undefined ? {} : { keepID: fallback }), ...event.result.metadata },
-        time: { created: this.tick() },
-      });
+    if (!written) return event;
+    const session = this.sessions.get(sessionID)!;
+    const at = session.rows.findIndex((row) => row.id === id);
+    if (event.result === undefined) {
+      session.rows.splice(at, 1);
+      return event;
     }
+    session.rows[at] = {
+      ...session.rows[at]!,
+      status: 'completed',
+      summary: event.result.summary,
+      metadata: { ...(fallback === undefined ? {} : { keepID: fallback }), ...event.result.metadata },
+    } as unknown as Row;
     return event;
   }
 
@@ -235,16 +242,21 @@ export class Host {
   }
 
   /**
-   * Commits the revert: deletes the boundary row and every later row, then publishes the event.
-   * `between` runs after the deletion and before the handler, as a prompt admitted right after
-   * the commit can.
+   * Commits the revert: deletes the boundary row and every later row, then runs the commit
+   * handler. `between` runs after the deletion and before the handler, as a prompt admitted right
+   * after the commit can. The other options are passed to the handler (`commitRevert` in
+   * src/server/revert.ts).
    */
-  async commitRevert(sessionID: string, to: string, between?: () => Promise<void>): Promise<void> {
+  async commitRevert(
+    sessionID: string,
+    to: string,
+    { between, ...options }: { between?: () => Promise<void> } & Parameters<typeof commitRevert>[4] = {},
+  ): Promise<void> {
     const session = this.sessions.get(sessionID)!;
     const at = session.rows.findIndex((row) => row.id === to);
     session.rows = session.rows.slice(0, at);
     await between?.();
-    await this.handlers.get('session.revert.committed')?.({ data: { sessionID, to } });
+    await commitRevert(this.runtime, this.ctx, sessionID, to, options);
   }
 
   /**
@@ -382,12 +394,12 @@ export class Host {
   }
 
   /**
-   * Creation times on the wall clock, strictly increasing, as OpenCode stamps rows when it writes
-   * them; the mirror stamps units on the same clock when a call first shows them.
+   * Creation times on the wall clock, as OpenCode stamps rows when it writes them (rows written in
+   * the same millisecond share it); the mirror stamps units on the same clock when a call first
+   * shows them.
    */
   private tick(): number {
-    this.clock = Math.max(Date.now(), this.clock + 1);
-    return this.clock;
+    return Date.now();
   }
 }
 

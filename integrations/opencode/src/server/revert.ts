@@ -1,7 +1,9 @@
 import type { Plugin } from '@opencode/plugin';
-import { sessionRows } from '../host/history.js';
+import { forkOrigin, isHostRowId, isPluginCheckpointRow, sessionRows } from '../host/history.js';
+import { CHECKPOINT_METADATA_KEY } from '../host/hook-messages.js';
 import { compareMessageIds } from '../host/message-ids.js';
 import type { MastraDBMessage, ObservationalMemory, Runtime, SessionState } from './contracts.js';
+import { HANDLER_TIMEOUT_MS } from './events.js';
 import { reportStatus } from './history.js';
 import { warn } from './log.js';
 import { resourceIdOf } from './mirror.js';
@@ -13,9 +15,11 @@ export const REVERT_ACTIVITY = 'Conversation reverted. Memory still holds observ
 
 /**
  * How long a commit waits for the session's background buffering before it reads the record, so a
- * chunk of undone work written meanwhile is seen. Well inside the 30 s an event handler has.
+ * chunk of undone work written meanwhile is seen. A third of the time the plugin's event hub gives
+ * a handler before it moves on (`HANDLER_TIMEOUT_MS` in src/server/events.ts), leaving the rest
+ * for the removal itself.
  */
-const BUFFERING_WAIT_MS = 10_000;
+const BUFFERING_WAIT_MS = HANDLER_TIMEOUT_MS / 3;
 
 /**
  * A staged revert's boundary resolved to the first stored unit at or after it, `null` when no
@@ -77,8 +81,12 @@ export function clearStagedRevert(runtime: Runtime, sessionID: string): void {
  * the next prompt is admitted and is not ordered with hooks (src/host/history.ts), so the driver
  * may already have stored that prompt, which sits after the boundary and must stay.
  *
- * `bufferingWaitMs` bounds the wait for background buffering; the default fits the 30 s an event
- * handler has.
+ * In a fork, the units standing behind its checkpoint (copied by src/server/fork.ts) are never
+ * rows, so they are removed only when the revert removed that checkpoint. Then the fork's rows
+ * behind it come back into view as new units while the observations already cover them, so the
+ * revert note is set.
+ *
+ * `bufferingWaitMs` bounds the wait for background buffering (see `BUFFERING_WAIT_MS`).
  */
 export async function commitRevert(
   runtime: Runtime,
@@ -95,9 +103,12 @@ export async function commitRevert(
   try {
     await state.mutex.run(async () => {
       const om = runtime.engine(sessionID);
-      const candidates = await unitsFrom(om, sessionID, target ?? to);
+      const host = runtime.ctxFor(sessionID) ?? ctx;
+      const rows = await sessionRows(host, sessionID);
+      const standIns = await orphanedStandIns(host, om, sessionID, rows);
+      const candidates = await unitsFrom(om, sessionID, standIns[0]?.id ?? target ?? to);
       if (candidates.length === 0) return;
-      const live = new Set((await sessionRows(runtime.ctxFor(sessionID) ?? ctx, sessionID)).map((row) => row.id));
+      const live = new Set(rows.map((row) => row.id));
       const removed = candidates.filter((message) => !live.has(message.id));
       if (removed.length === 0) return;
       await runtime.mirror.removeFrom(sessionID, candidates[0]!.id);
@@ -109,9 +120,9 @@ export async function commitRevert(
       const removedIds = new Set(removed.map((message) => message.id));
       resetCarry(runtime, sessionID, state, removedIds);
       const boundary = Math.min(...removed.map((message) => new Date(message.createdAt).getTime()));
-      if (await undoneWorkObserved(om, sessionID, boundary, removedIds, bufferingWaitMs)) {
+      if (standIns.length > 0 || (await undoneWorkObserved(om, sessionID, boundary, removedIds, bufferingWaitMs))) {
         const at = Date.now();
-        await noteRevert(runtime, sessionID, (runtime.ctxFor(sessionID) ?? ctx).storage, at);
+        await noteRevert(runtime, sessionID, host.storage, at);
         runtime.status.activity(sessionID, { at, kind: 'revert', text: REVERT_ACTIVITY });
       }
       const record = await om.getRecord(sessionID, resourceIdOf(sessionID));
@@ -124,10 +135,32 @@ export async function commitRevert(
 }
 
 /**
+ * The fork's stand-in units, oldest first, when the revert removed the checkpoint they stand
+ * behind: the session is a fork, its rows hold no plugin checkpoint any more, and it has stored
+ * units whose ids are not row ids. Empty otherwise, which leaves them in place.
+ */
+async function orphanedStandIns(
+  ctx: Plugin.Context,
+  om: ObservationalMemory,
+  sessionID: string,
+  rows: Awaited<ReturnType<typeof sessionRows>>,
+): Promise<MastraDBMessage[]> {
+  if (rows.some((row) => isPluginCheckpointRow(row, CHECKPOINT_METADATA_KEY))) return [];
+  if (forkOrigin(await ctx.session.get({ sessionID })) === undefined) return [];
+  const { messages } = await om.getStorage().listMessages({
+    threadId: sessionID,
+    perPage: false,
+    orderBy: { field: 'createdAt', direction: 'ASC' },
+  });
+  return messages.filter((message) => !isHostRowId(message.id));
+}
+
+/**
  * The stored units from `start` on, in the mirror's order (`createdAt`, then id order). When
  * `start` is a stored unit only the units from its time on are read. Otherwise `start` is a row
- * that is not a unit, and the first unit whose id sorts after it begins the range, as
- * `Mirror.removeFrom` does.
+ * that is not a unit, and the first unit whose row id sorts after it begins the range, as
+ * `Mirror.removeFrom` does; units that are not rows (a fork's stand-ins) never begin it, since
+ * their ids sort after every row id.
  */
 async function unitsFrom(om: ObservationalMemory, sessionID: string, start: string): Promise<MastraDBMessage[]> {
   const storage = om.getStorage();
@@ -147,7 +180,7 @@ async function unitsFrom(om: ObservationalMemory, sessionID: string, start: stri
   );
   const at = exact
     ? ordered.findIndex((message) => message.id === start)
-    : ordered.findIndex((message) => compareMessageIds(message.id, start) > 0);
+    : ordered.findIndex((message) => isHostRowId(message.id) && compareMessageIds(message.id, start) > 0);
   return at === -1 ? [] : ordered.slice(at);
 }
 

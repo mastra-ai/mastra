@@ -24,6 +24,12 @@ import type { HookMessage } from './session-hooks.js';
 //   tool output is cut to 1,250 characters (recent-text.ts). OpenCode's own kept range is the
 //   newest 15,000 tokens (compaction.ts, the `keep` setting). A compaction row contributes no
 //   recent text, so the recent text of an earlier checkpoint is lost on the next compaction.
+// - The compaction row is written as `running` when the compaction starts, before the hook runs
+//   (compaction.ts publishes `Compaction.Started` first; message-updater.ts creates the row on it),
+//   and completing it keeps its creation time (message-updater.ts on `Compaction.Ended`). A row
+//   the hook is the first to show, such as the previous step's assistant row in a compaction
+//   during a tool loop, is therefore stamped by the mirror after the compaction row's
+//   `time.created`.
 // - The hook's `metadata` is stored on the compaction row and comes back on the checkpoint hook
 //   message (to-llm-message.ts copies row metadata), so a later compaction can read it.
 // - A provider overflow compacts and retries the step once; the retry sees only the checkpoint
@@ -71,6 +77,15 @@ export type SessionInfo = Awaited<ReturnType<Plugin.Context['session']['get']>>;
 
 /** A fork copy's id: the fork's shared prefix, then `_` and the parent row's `seq`. */
 const FORKED = /^(msg_[0-9a-f]{12}[0-9A-Za-z]{14})_(\d+)$/;
+
+/**
+ * Whether `id` is an OpenCode row id. Every row id starts with `msg_`
+ * (packages/schema/src/session-message.ts, `ID`), fork copies included; ids the plugin makes up
+ * for units that are not rows must not, so they never sort among row ids or reach a hook.
+ */
+export function isHostRowId(id: string): boolean {
+  return id.startsWith('msg_');
+}
 
 /** Reads every row the next model call of the session is built from. */
 export async function sessionRows(ctx: Plugin.Context, sessionID: string): Promise<SessionRow[]> {

@@ -5,7 +5,7 @@ import { filler, textOf } from '../../test/support/turn.js';
 import { FORK_COPIED, FORK_COPIED_PAST, FORK_KIND } from './fork.js';
 import { resourceIdOf } from './mirror.js';
 import { requestContextFor } from './model.js';
-import { commitRevert, REVERT_ACTIVITY } from './revert.js';
+import { REVERT_ACTIVITY } from './revert.js';
 import { isPluginCheckpoint, REVERT_NOTE } from './turn-engine.js';
 
 // The idle hook, revert handling and the fork hook against the plugin's real runtime and engine
@@ -53,6 +53,25 @@ async function observeAll(h: Host, sessionID: string): Promise<void> {
     requestContext: requestContextFor(sessionID),
   });
   expect((await h.record(sessionID))?.activeObservations).toBeTruthy();
+}
+
+/**
+ * A managed parent that compacted with its kept range unobserved, and a fork made right after it
+ * that has sent one exchange.
+ */
+async function forkAfterCompaction(): Promise<{ h: Host; fork: string }> {
+  const h = await start({ messageTokens: 40_000 });
+  h.session('ses_fp');
+  for (const label of ['A', 'B', 'C', 'D']) await exchange(h, 'ses_fp', label, 1_200);
+  h.user('ses_fp', 'Compact now.');
+  await h.context('ses_fp');
+  expect((await h.compact('ses_fp')).result).toBeDefined();
+  const fork = await h.fork('ses_fp');
+  h.user(fork, 'First request in the fork.');
+  await h.context(fork);
+  h.reply(fork, 'Done in the fork.');
+  await h.idle(fork);
+  return { h, fork };
 }
 
 /** Every text the model reads in a request's messages, joined. */
@@ -149,9 +168,11 @@ describe('revert', () => {
     await h.stageRevert('ses_race', undone.user);
     let prompt = '';
 
-    await h.commitRevert('ses_race', undone.user, async () => {
-      prompt = h.user('ses_race', 'The prompt that committed the revert.');
-      await h.context('ses_race');
+    await h.commitRevert('ses_race', undone.user, {
+      between: async () => {
+        prompt = h.user('ses_race', 'The prompt that committed the revert.');
+        await h.context('ses_race');
+      },
     });
 
     const ids = await unitIds(h, 'ses_race');
@@ -179,7 +200,7 @@ describe('revert', () => {
       h.user('ses_rbuf', `More: ${filler('MORE', 400)}`);
       await h.context('ses_rbuf');
       // Background buffering of the undone units is held inside its Observer call.
-      await vi.waitFor(() => expect(h.calls.some((call) => call.role === 'observer')).toBe(true));
+      await vi.waitFor(() => expect(h.calls.some((call) => call.role === 'observer')).toBe(true), { timeout: 5_000 });
       expect((await h.record('ses_rbuf'))?.bufferedObservationChunks ?? []).toEqual([]);
 
       await h.stageRevert('ses_rbuf', undone.user);
@@ -213,11 +234,10 @@ describe('revert', () => {
       const undone = await exchange(h, 'ses_rslow', 'UNDONE', 1_400);
       h.user('ses_rslow', `More: ${filler('MORE', 400)}`);
       await h.context('ses_rslow');
-      await vi.waitFor(() => expect(h.calls.some((call) => call.role === 'observer')).toBe(true));
+      await vi.waitFor(() => expect(h.calls.some((call) => call.role === 'observer')).toBe(true), { timeout: 5_000 });
       await h.stageRevert('ses_rslow', undone.user);
-      h.sessions.get('ses_rslow')!.rows = h.rows('ses_rslow').slice(0, h.rows('ses_rslow').findIndex((row) => row.id === undone.user));
 
-      await commitRevert(h.runtime, h.ctx, 'ses_rslow', undone.user, { bufferingWaitMs: 50 });
+      await h.commitRevert('ses_rslow', undone.user, { bufferingWaitMs: 50 });
 
       expect((await h.record('ses_rslow'))?.bufferedObservationChunks ?? []).toEqual([]);
       expect(h.runtime.status.recent('ses_rslow').at(-1)).toMatchObject({ kind: 'revert', text: REVERT_ACTIVITY });
@@ -328,6 +348,75 @@ describe('fork', () => {
     }
     expect(h.violations).toEqual([]);
     expect(local.length).toBeGreaterThan(0);
+  });
+
+  it('copies a kept unit the compaction hook saw first, for a fork made during a tool loop', async () => {
+    const h = await start({ messageTokens: 40_000 });
+    h.session('ses_loop');
+    h.user('ses_loop', 'Map the parser modules.');
+    await h.context('ses_loop');
+    for (let step = 0; step < 5; step++) {
+      h.reply('ses_loop', `Step ${step}.`, [{ name: 'read', output: filler(`LOOP${step}OUT`, 1_500) }]);
+      await h.context('ses_loop');
+    }
+    // The last step's row is first seen inside the hook, after OpenCode wrote the compaction row.
+    const last = h.reply('ses_loop', 'Step 5.', [{ name: 'read', output: filler('LOOP5OUT', 1_500) }]);
+    const compaction = await h.compact('ses_loop');
+    const keepID = compaction.result?.metadata?.keepID as string;
+    const parent = await h.units('ses_loop');
+    const kept = parent.slice(parent.findIndex((unit) => unit.id === keepID)).map((unit) => unit.id);
+    expect(kept).toContain(last);
+
+    const fork = await h.fork('ses_loop');
+
+    const copies = new Set((await h.units(fork)).map((unit) => unit.id));
+    for (const id of kept) expect(copies.has(`${fork}:${id}`), id).toBe(true);
+    h.user(fork, 'Continue in the fork.');
+    const calls = [await h.context(fork)];
+    h.reply(fork, 'Looking.', [{ name: 'read', output: 'file one' }]);
+    calls.push(await h.context(fork));
+    h.reply(fork, 'Still looking.', [{ name: 'read', output: 'file two' }]);
+    calls.push(await h.context(fork));
+    for (const [index, call] of calls.entries()) {
+      expect(sentText(call), `call ${index}`).toContain('<conversation-checkpoint>');
+    }
+    expect(h.violations).toEqual([]);
+  });
+
+  it('keeps the stand-ins on a revert in the fork to a point after its checkpoint', async () => {
+    const { h, fork } = await forkAfterCompaction();
+    const boundary = h.switchAgent(fork);
+    h.user(fork, 'UNDONE request in the fork.');
+    await h.context(fork);
+    const standIns = (await h.units(fork)).filter((unit) => unit.id.startsWith(`${fork}:`)).map((unit) => unit.id);
+    expect(standIns.length).toBeGreaterThan(0);
+
+    await h.commitRevert(fork, boundary);
+
+    const ids = await unitIds(h, fork);
+    for (const id of standIns) expect(ids).toContain(id);
+    h.user(fork, 'Another way.');
+    const next = await h.context(fork);
+    expect(sentText(next)).toContain('<conversation-checkpoint>');
+    expect(sentText(next)).not.toContain('UNDONE');
+    expect(sentText(next)).not.toContain(REVERT_NOTE);
+    expect(h.violations).toEqual([]);
+  });
+
+  it('removes the stand-ins and notes the revert on a revert in the fork to a point before its checkpoint', async () => {
+    const { h, fork } = await forkAfterCompaction();
+    // The fork's copy of the request that preceded the compaction row.
+    const rows = h.rows(fork);
+    const before = rows[rows.findIndex((row) => row.type === 'compaction') - 1]!;
+
+    await h.commitRevert(fork, before.id);
+
+    expect((await unitIds(h, fork)).some((id) => id.startsWith(`${fork}:`))).toBe(false);
+    expect(h.runtime.status.recent(fork).at(-1)).toMatchObject({ kind: 'revert', text: REVERT_ACTIVITY });
+    h.user(fork, 'Start again from here.');
+    const next = await h.context(fork);
+    expect(sentText(next)).not.toContain('<conversation-checkpoint>');
+    expect(sentText(next)).toContain(REVERT_NOTE);
   });
 
   it('starts the fork empty when the observations go past the fork point and no checkpoint was copied', async () => {
