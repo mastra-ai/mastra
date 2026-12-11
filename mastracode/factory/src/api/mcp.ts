@@ -57,7 +57,7 @@ function inputJsonSchema(contract: FactoryRouteContract): Record<string, unknown
   const pathShape = (contract.pathSchema as z.ZodObject | undefined)?.shape ?? {};
   for (const name of pathParams(contract)) {
     if (name === 'id' && namesProject(contract)) continue;
-    shape[name] = (pathShape[name] as z.ZodType | undefined) ?? z.string();
+    shape[name] = (pathShape[name] as z.ZodType | undefined) ?? z.string().min(1);
   }
   if (contract.querySchema) {
     let query = contract.querySchema as z.ZodType;
@@ -78,10 +78,11 @@ function refusalMessage(status: number, payload: unknown, text = ''): string {
   return `${status}: ${text || 'request failed'}`;
 }
 
+// No `openWorldHint`: some operations reach past the Factory (an environment build starts a sandbox build), so clients keep the open-world default.
 function annotations(operation: FactoryOperation): ToolAnnotations {
   const title = operation.contract.description;
   if (operation.effect === 'read') {
-    return { title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+    return { title, readOnlyHint: true, destructiveHint: false, idempotentHint: true };
   }
   const { method } = operation.contract;
   return {
@@ -89,7 +90,6 @@ function annotations(operation: FactoryOperation): ToolAnnotations {
     readOnlyHint: false,
     destructiveHint: operation.effect === 'destructive',
     idempotentHint: method === 'PUT' || method === 'DELETE',
-    openWorldHint: false,
   };
 }
 

@@ -8,4 +8,6 @@ The Factory's MCP endpoint now offers its HTTP API as tools: one per route of th
 { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "factory_board_catalog", "arguments": {} } }
 ```
 
-Each tool runs the route as the signed-in caller, with the access they have in the Factory UI: viewers are offered lookups, and tools for settings only admins may change are offered to admins only. New API routes become tools without further changes.
+Listing, creating and deleting projects aren't offered, nor routes an existing Factory tool already covers, such as listing and moving work items.
+
+Each tool runs the route as the signed-in caller, with the access they have in the Factory UI: viewers are offered lookups, and tools for settings only admins may change are offered to admins only. Routes added to the API contract later become tools without further changes.

@@ -497,7 +497,7 @@ async function personalOrgOwner(provider: MastraAuthWorkos, organizationId: stri
  * administer. Only someone who can already write there is lifted, and a lookup
  * that fails leaves the roles as they are.
  */
-async function withPersonalOrgOwnership(
+export async function withPersonalOrgOwnership(
   provider: MastraAuthWorkos,
   workosId: string,
   organizationId: string,

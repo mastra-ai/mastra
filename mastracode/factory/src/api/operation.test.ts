@@ -140,9 +140,39 @@ describe('an operation over HTTP and over MCP', () => {
       'factory_attention_read_all',
     ]) {
       expect(tools[name]?.mcp?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+      // Nothing claims to stay inside the Factory: some operations reach past it.
+      expect(tools[name]?.mcp?.annotations).not.toHaveProperty('openWorldHint');
     }
     // Listing the inbox has its own Factory tool.
     expect(tools.factory_attention_list).toBeUndefined();
+  });
+
+  it("hands an MCP client the operation's own failure, as the API's error handler does", async () => {
+    const read = operations.find(operation => operation.key === 'attentionRead')!;
+    const failing: FactoryOperation = {
+      ...read,
+      handle: async () => {
+        throw new Error('Factory source control storage is unavailable');
+      },
+    };
+    const [tool] = Object.values(
+      createOperationTools({
+        operations: [failing],
+        factoryProjectId: projectId,
+        access: 'write',
+        admin: false,
+        context: () => ({
+          tenant: { orgId: 'org1', userId: 'u1' },
+          authEnabled: true,
+          isAdmin: async () => false,
+          audit: async () => {},
+          origin: () => ({ actorProfile: undefined, context: {} }),
+        }),
+      }),
+    );
+    await expect(
+      tool!.execute!({ kind: 'agent-waiting', sourceId: sessionId, occurrence: String(suspendedAt) }, {} as never),
+    ).rejects.toThrow('Factory source control storage is unavailable');
   });
 });
 

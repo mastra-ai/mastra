@@ -63,6 +63,7 @@ import {
   authenticateFactoryBearer,
   factoryAccessSubject,
   isAdminInCurrentOrg,
+  withPersonalOrgOwnership,
 } from './auth.js';
 import type { FactoryAuthUser } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
@@ -2585,7 +2586,12 @@ export class MastraFactory {
                   authorizationServers: mcpAuthorizationServers,
                   resources: authOptions.mcpResources,
                   ...(workosAuth
-                    ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
+                    ? {
+                        resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement, {
+                          withOwnership: (userId, orgId, roles) =>
+                            withPersonalOrgOwnership(workosAuth, userId, orgId, roles),
+                        }),
+                      }
                     : studioAuth?.pinnedOrganizationId
                       ? { resolveCaller: createPlatformMcpCallerResolver(studioAuth) }
                       : {}),
