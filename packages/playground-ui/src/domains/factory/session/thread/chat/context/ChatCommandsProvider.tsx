@@ -68,8 +68,8 @@ export function ChatCommandsProvider({
     requestAnimationFrame(() => composerInputRef.current?.focus());
   };
   // Gives back a message that never sent without dropping what was typed since, and saves it at once: whoever
-  // held the message for a reload can let it go once this browser holds it. Without a key that waits for one,
-  // so a host that never names the viewer keeps its own copy.
+  // held the message for a reload can let it go once this browser holds it. That waits for a key and through
+  // failed saves, so a host that never names the viewer, or a browser that never saves, keeps its own copy.
   const restoreComposerDraft = (draft: string) => {
     setComposerDraft(current => (current.trim() ? `${draft}\n\n${current}` : draft));
     requestAnimationFrame(() => composerInputRef.current?.focus());

@@ -23,8 +23,8 @@ export interface ChatCommandsApi {
   showComposerPreview: (text: string) => void;
   clearComposerPreview: (text: string) => void;
   prefillComposer: (draft: string) => void;
-  /** Resolves true once this browser saved the text, so a reload gives it back from there. */
-  restoreComposerDraft: (draft: string) => Promise<boolean>;
+  /** Resolves once this browser saved the text, so a reload gives it back from there; stays pending until then. */
+  restoreComposerDraft: (draft: string) => Promise<void>;
   submitComposer: (draft: string) => void;
   commands: SlashCommand[];
   runComposerCommand: (text: string) => Promise<boolean>;

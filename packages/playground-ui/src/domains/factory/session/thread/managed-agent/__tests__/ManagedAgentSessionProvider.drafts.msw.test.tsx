@@ -4,6 +4,7 @@ import '@/test/inert-resize-observer';
 import { usePersonalModelDefaults } from '@mastra/react/hooks/factory';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { IDBObjectStore } from 'fake-indexeddb';
 import { deleteDB, openDB } from 'idb';
 import { http, HttpResponse } from 'msw';
 import { forwardRef } from 'react';
@@ -194,6 +195,7 @@ async function waitForSavedGiveBack(threadId: string) {
 afterEach(async () => {
   // An open session saves its text as it unmounts, so it goes before the store is emptied.
   cleanup();
+  vi.restoreAllMocks();
   await readThreadDraft('__drain__');
   await deleteDB('mastra-composer-drafts');
   sessionStorage.clear();
@@ -284,6 +286,34 @@ describe('ManagedAgentSessionProvider composer drafts', () => {
     for (const reload of ['first', 'second']) {
       const reloaded = await openSession({ threadId: 'thread-1' });
       expect(reloaded.composer, `${reload} reload`).toHaveProperty('value', 'Plan the launch');
+      reloaded.close();
+    }
+  });
+
+  it('lets the tab forget a failed send only once a retried save holds it, so a reload shows it once', async () => {
+    const user = userEvent.setup();
+    serveAgent({ sendFails: true });
+    const earlier = await openSession({ threadId: 'thread-1' });
+    await user.type(earlier.composer, 'Saved');
+    earlier.close();
+
+    const handoff = startPromptHandoff('thread-1', 'Plan the launch', { modelSelection: { kind: 'default' } });
+    const failed = await openSession({ threadId: 'thread-1', state: handoff, viewer: null });
+    await screen.findByDisplayValue('Plan the launch');
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    failed.showViewer(signedIn('user-a'));
+    const region = screen.getByRole('region', { name: 'Thread composer' });
+    expect((await within(region).findByRole('alert')).textContent).toBe('Draft could not be saved locally.');
+    expect(failed.composer).toHaveProperty('value', 'Saved\n\nPlan the launch');
+    expect(sessionStorage.getItem('factory-pending-handoff:thread-1')).not.toBeNull();
+    failed.close();
+    await waitForSavedGiveBack('thread-1');
+
+    for (const reload of ['first', 'second']) {
+      const reloaded = await openSession({ threadId: 'thread-1' });
+      expect(reloaded.composer, `${reload} reload`).toHaveProperty('value', 'Saved\n\nPlan the launch');
       reloaded.close();
     }
   });

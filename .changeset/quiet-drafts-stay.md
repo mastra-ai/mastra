@@ -12,4 +12,4 @@ import { clearDraftsOnLogout } from '@mastra/playground-ui/domains/agents/chat';
 clearDraftsOnLogout(JSON.stringify([client.options.baseUrl, client.options.apiPrefix, userId]));
 ```
 
-`ChatCommandsProvider` takes an optional `draftKey` to save its text. `useChatCommands` returns `composerRestoring`, true while saved text is read back (sending waits for it), and `composerDraftError`, the reason the text could not be saved or read back. `restoreComposerDraft` now resolves to whether the text was saved, waiting for a `draftKey` if there is none yet.
+`ChatCommandsProvider` takes an optional `draftKey` to save its text. `useChatCommands` returns `composerRestoring`, true while saved text is read back (sending waits for it), and `composerDraftError`, the reason the text could not be saved or read back. `restoreComposerDraft` now returns a promise that resolves once the text is saved in this browser. Until then it stays pending, for example while there is no `draftKey` yet or while saving keeps failing.

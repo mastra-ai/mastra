@@ -32,20 +32,23 @@ export function clearDraftsOnLogout(scope: string) {
 export function createThreadDraftState(initialKey?: string) {
   let storageKey = initialKey;
   let snapshot: Snapshot = { draft: EMPTY_DRAFT, status: { restoring: initialKey !== undefined, saving: false } };
-  let loading: Promise<boolean> | undefined;
+  let loading: Promise<void> | undefined;
   let stopped = false;
   // A record this controller could not read may still hold text, so nothing it holds may replace it.
   let unread = false;
   let dirty = false;
   let revision = 0;
+  // Counts changes to the draft, so a save that lands tells which of them storage now holds.
+  let version = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
   const waiting: SetStateAction<ThreadDraft>[] = [];
-  // saveNow without a key waits here for persistUnder's write, so it never settles if no key comes.
-  let settleKeyedWrite: (saved: boolean) => void = () => {};
-  const keyedWrite = new Promise<boolean>(resolve => {
-    settleKeyedWrite = resolve;
-  });
+  // Callers of saveNow, in version order, each waiting for storage to hold its version or a later one.
+  const savedWaiters: { version: number; resolve: () => void }[] = [];
+  const landed = (savedVersion: number) => {
+    const later = savedWaiters.findIndex(waiter => waiter.version > savedVersion);
+    savedWaiters.splice(0, later === -1 ? savedWaiters.length : later).forEach(waiter => waiter.resolve());
+  };
   const listeners = new Set<() => void>();
   const notify = () => listeners.forEach(listener => listener());
   const cancelTimers = () => {
@@ -55,6 +58,7 @@ export function createThreadDraftState(initialKey?: string) {
   };
   const save = (operation: Promise<void>) => {
     const savingRevision = ++revision;
+    const savingVersion = version;
     snapshot = { ...snapshot, status: { ...snapshot.status, saving: true } };
     notify();
     const finish = (error?: string) => {
@@ -63,25 +67,21 @@ export function createThreadDraftState(initialKey?: string) {
       notify();
     };
     return operation.then(
-      () => finish(),
+      () => {
+        if (!stopped) landed(savingVersion);
+        finish();
+      },
       error => finish(saveError(error)),
     );
   };
   const writeNow = (key: string) => {
     cancelTimers();
     dirty = false;
-    const written = writeThreadDraft(key, snapshot.draft);
-    void save(written);
-    return written.then(
-      () => true,
-      () => false,
-    );
+    void save(writeThreadDraft(key, snapshot.draft));
   };
   const flush = () => {
-    cancelTimers();
-    if (!dirty || stopped || storageKey === undefined) return;
-    dirty = false;
-    void save(writeThreadDraft(storageKey, snapshot.draft));
+    if (dirty && !stopped && storageKey !== undefined) writeNow(storageKey);
+    else cancelTimers();
   };
   const flushWhenHidden = () => {
     if (document.visibilityState === 'hidden') flush();
@@ -103,12 +103,15 @@ export function createThreadDraftState(initialKey?: string) {
   const updateDraft = (value: SetStateAction<ThreadDraft>) => {
     if (stopped) return;
     if (snapshot.status.restoring) {
+      // A write landing during the restore cannot hold this edit, so it must not answer a save made after it.
+      version++;
       waiting.push(value);
       return;
     }
     const previous = snapshot.draft;
     const next = typeof value === 'function' ? value(previous) : value;
     if (next.text === previous.text && next.attachments === previous.attachments) return;
+    version++;
     dirty = storageKey !== undefined && !unread;
     snapshot = { draft: next, status: { ...snapshot.status, saving: dirty } };
     notify();
@@ -123,13 +126,14 @@ export function createThreadDraftState(initialKey?: string) {
     }
   };
   /**
-   * Shows what storage gave back, then the edits made while waiting for it. `error` is why it could not be saved.
-   * Resolves whether the read landed.
+   * Shows what storage gave back, then the edits made while waiting for it. `error` is why it could not be saved;
+   * without one, a `writtenVersion` landed.
    */
-  const restore = async (reading: Promise<{ draft: ThreadDraft; error?: unknown }>) => {
+  const restore = async (reading: Promise<{ draft: ThreadDraft; error?: unknown }>, writtenVersion?: number) => {
     try {
       const { draft, error } = await reading;
-      if (stopped) return false;
+      if (stopped) return;
+      if (writtenVersion !== undefined && error === undefined) landed(writtenVersion);
       // Text storage turned down stays due a save, so leaving the page retries it; past a limit it waits for an edit.
       dirty = error !== undefined && !(error instanceof DraftLimitError);
       snapshot = {
@@ -137,7 +141,7 @@ export function createThreadDraftState(initialKey?: string) {
         status: { restoring: false, saving: dirty, error: error === undefined ? undefined : saveError(error) },
       };
     } catch {
-      if (stopped) return false;
+      if (stopped) return;
       unread = true;
       snapshot = {
         ...snapshot,
@@ -146,9 +150,10 @@ export function createThreadDraftState(initialKey?: string) {
     }
     notify();
     waiting.splice(0).forEach(updateDraft);
-    return !unread;
   };
-  const load = async () => storageKey !== undefined && restore(readThreadDraft(storageKey).then(draft => ({ draft })));
+  const load = async () => {
+    if (storageKey !== undefined) await restore(readThreadDraft(storageKey).then(draft => ({ draft })));
+  };
   return {
     updateDraft,
     getSnapshot: () => snapshot,
@@ -184,39 +189,34 @@ export function createThreadDraftState(initialKey?: string) {
     /**
      * Starts saving a controller made without a key under `key`. Text held so far goes after the draft saved there
      * and is written in the same storage step, so a composer reopened on the key meanwhile reads both. With nothing
-     * held this only reads, as a mount does. Edits made meanwhile wait for it. Resolves whether this browser now
-     * holds what was held. Does nothing once the controller has a key.
+     * held this only reads, as a mount does. Edits made meanwhile wait for it. Does nothing once the controller
+     * has a key.
      */
     async persistUnder(key: string) {
-      if (storageKey !== undefined) return false;
+      if (storageKey !== undefined) return;
       storageKey = key;
       if (listeners.size > 0) watchPage();
       const held = snapshot.draft;
       snapshot = { ...snapshot, status: { ...snapshot.status, restoring: true } };
       notify();
-      let written: boolean;
-      if (held.text || held.attachments.length > 0) {
-        const appending = appendThreadDraft(key, held);
-        loading = restore(appending);
-        written = (await loading) && (await appending).error === undefined;
-      } else {
-        // Writing the read back could undo a save or a clear another composer made meanwhile.
-        loading = load();
-        written = await loading;
-      }
-      settleKeyedWrite(written);
-      return written;
+      // Writing a read back with nothing held could undo a save or a clear another composer made meanwhile.
+      loading = held.text || held.attachments.length > 0 ? restore(appendThreadDraft(key, held), version) : load();
+      await loading;
     },
     /**
-     * Writes the draft now rather than after the typing pause. Resolves whether this browser now holds it.
-     * Without a key it waits for `persistUnder` to give one.
+     * Writes the draft now rather than after the typing pause. Resolves once this browser holds the draft as it is
+     * now, or a later one, whichever save gets it there. Stays pending while it cannot be saved: without a key, past
+     * a limit, after a failed save until a retry lands, or when the saved draft could not be read.
      */
-    async saveNow() {
-      if (storageKey === undefined) return keyedWrite;
-      // Writing before the saved draft is read would replace it with the updates queued behind that read.
-      if (snapshot.status.restoring) await (loading ??= load());
-      if (stopped || unread) return false;
-      return writeNow(storageKey);
+    saveNow() {
+      const saved = new Promise<void>(resolve => savedWaiters.push({ version, resolve }));
+      void (async () => {
+        if (storageKey === undefined) return;
+        // Writing before the saved draft is read would replace it with the updates queued behind that read.
+        if (snapshot.status.restoring) await (loading ??= load());
+        if (!stopped && !unread) writeNow(storageKey);
+      })();
+      return saved;
     },
   };
 }

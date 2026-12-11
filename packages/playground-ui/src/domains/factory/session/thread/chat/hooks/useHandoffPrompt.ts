@@ -98,10 +98,7 @@ export function useHandoffPrompt(): void {
         );
     };
     // Once the composer saved the text, a reload gives it back from there; the tab's copy would add it again.
-    const giveBackPrompt = (text: string) =>
-      void restoreComposerDraft(text).then(saved => {
-        if (saved) clearPendingHandoff(sessionId);
-      });
+    const giveBackPrompt = (text: string) => void restoreComposerDraft(text).then(() => clearPendingHandoff(sessionId));
     // The prompt shows as soon as the thread opens, while its session may still
     // be being created; it sends once the session exists.
     if (prompt !== undefined && !shown.current) {
