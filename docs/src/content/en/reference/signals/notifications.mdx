@@ -238,7 +238,7 @@ A stored record with status `failed` is reset to `pending` with the new content 
 
 `idempotencyKey` can't be combined with `dedupeKey` or `coalesceKey`, and can't be an empty string. `sendNotificationSignal()` throws before storing any notification of the call.
 
-The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. A sender that stops between storing the record and delivering it leaves the record due about two minutes later, and the dispatcher then delivers the full notification whatever the delivery policy would have decided on the first send.
+The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. For a keyed notification, the delivery policy decides before the record is stored, and the record is stored with the due times that decision implies. If the sender stops between storing the record and handling it, the dispatcher finishes the send about two minutes later according to that decision. A record that the decision schedules for later keeps that schedule.
 
 ## Priorities and statuses
 

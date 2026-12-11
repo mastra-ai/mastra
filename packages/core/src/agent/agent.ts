@@ -85,7 +85,11 @@ import { checkThreadFGA } from '../memory/thread-fga';
 import type { MemoryConfig, MemoryConfigInternal } from '../memory/types';
 import type { NotificationDeliveryPolicyInput } from '../notifications/delivery-policy';
 import { resolveDeliveryFailureUpdate, resolveNotificationDeliveryDecision } from '../notifications/delivery-policy';
-import { NOTIFICATION_IDEMPOTENCY_GUARD_MS, notificationIdForIdempotencyKey } from '../notifications/idempotency';
+import {
+  emitsNotificationSummaryNow,
+  keyedNotificationDueTimes,
+  notificationIdForIdempotencyKey,
+} from '../notifications/idempotency';
 import { applyNotificationRoutingRequirement } from '../notifications/routing';
 import {
   createNotificationSignal,
@@ -11371,8 +11375,9 @@ export class Agent<
 
   /**
    * Store each notification, then deliver it as its policy decides. Results follow input order.
-   * An input with `idempotencyKey` is delivered only by the send whose insert created its row;
-   * every other send with that key gets the stored row back with `duplicate: true`.
+   * An input with `idempotencyKey` gets its policy decision before the insert, is inserted with the
+   * due times that decision implies, and is delivered only by the send whose insert created its
+   * row. Every other send with that key gets the stored row back with `duplicate: true`.
    */
   async #sendNotificationSignalBatch<OUTPUT = TOutput>(
     inputs: SendNotificationSignalInput[],
@@ -11394,9 +11399,15 @@ export class Agent<
     }
 
     const records = [];
-    // Keyed rows this batch inserted, by id, with the guard `deliverAt` they were stored with.
+    // Keyed rows this batch inserted for a `deliver` or `queue` decision, by id, with the guard
+    // `deliverAt` they were stored with.
     const guards = new Map<string, number>();
     const duplicates = new Set<NotificationRecord>();
+    // Decisions of keyed rows this batch created, made before their insert.
+    const keyedPlans = new Map<NotificationRecord, { decision: NotificationDeliveryDecision } | { error: unknown }>();
+    let keyedContext:
+      | { now: Date; threadState: ReturnType<typeof agentThreadStreamRuntime.getThreadState> }
+      | undefined;
     let dispatchArmedForKeys = false;
     let dispatchRearmedForKeys = false;
     // A delayed delivery rebuilds its target from the record, so the routing
@@ -11414,6 +11425,41 @@ export class Agent<
     for (const notification of inputs) {
       if (notification.idempotencyKey !== undefined) {
         const { idempotencyKey, ...content } = notification;
+        keyedContext ??= {
+          now: new Date(),
+          threadState: agentThreadStreamRuntime.getThreadState(
+            { resourceId: target.resourceId, threadId: target.threadId },
+            this.getPubSub(),
+          ),
+        };
+        // The policy decides before the insert: a row that exists while its policy is still
+        // running would be due to the dispatcher, which would deliver it whatever the policy says.
+        const candidate: NotificationRecord = {
+          ...content,
+          id: notificationIdForIdempotencyKey(idempotencyKey),
+          agentId: this.id,
+          resourceId: target.resourceId,
+          threadId: target.threadId,
+          priority: content.priority ?? 'medium',
+          status: 'pending',
+          coalescedCount: 1,
+          deliveryAttempts: 0,
+          createdAt: keyedContext.now,
+          updatedAt: keyedContext.now,
+          metadata: applyNotificationRoutingRequirement(content.metadata, routingRequirement),
+        };
+        let plan: { decision: NotificationDeliveryDecision } | { error: unknown };
+        try {
+          plan = {
+            decision: await this.resolveNotificationDeliveryDecision({
+              now: keyedContext.now,
+              record: candidate,
+              threadState: keyedContext.threadState,
+            }),
+          };
+        } catch (error) {
+          plan = { error };
+        }
         // Armed before the insert so a sender that dies right after it leaves a row the
         // dispatcher will find.
         if (!dispatchArmedForKeys) {
@@ -11422,13 +11468,16 @@ export class Agent<
         }
         const { record, created } = await notifications.createNotificationOnce({
           ...content,
-          id: notificationIdForIdempotencyKey(idempotencyKey),
+          id: candidate.id,
           agentId: this.id,
           resourceId: target.resourceId,
           threadId: target.threadId,
-          metadata: applyNotificationRoutingRequirement(content.metadata, routingRequirement),
-          // Makes the row due if this sender dies before delivering it; cleared after the loop.
-          deliverAt: new Date(Date.now() + NOTIFICATION_IDEMPOTENCY_GUARD_MS),
+          metadata: candidate.metadata,
+          ...keyedNotificationDueTimes(
+            'decision' in plan ? plan.decision : undefined,
+            candidate.priority,
+            keyedContext.now,
+          ),
         });
         if (created) {
           // A dispatch pass elsewhere can drop the schedule between the first arming and the
@@ -11437,7 +11486,11 @@ export class Agent<
             await this.#mastra?.__ensureNotificationDispatchReady();
             dispatchRearmedForKeys = true;
           }
-          if (record.deliverAt) guards.set(record.id, record.deliverAt.getTime());
+          keyedPlans.set(record, plan);
+          const decided = 'decision' in plan ? plan.decision.action : undefined;
+          if ((decided === 'deliver' || decided === 'queue') && record.deliverAt) {
+            guards.set(record.id, record.deliverAt.getTime());
+          }
         } else {
           duplicates.add(record);
         }
@@ -11470,15 +11523,15 @@ export class Agent<
         planned.push({ record, duplicate: true });
         continue;
       }
+      const keyedPlan = keyedPlans.get(record);
+      if (keyedPlan) {
+        planned.push({ record, ...keyedPlan });
+        continue;
+      }
       try {
         planned.push({
           record,
-          decision: await this.resolveNotificationDeliveryDecision({
-            now,
-            // A first send has no `deliverAt`; a policy must not read the guard as a schedule.
-            record: guards.has(record.id) ? { ...record, deliverAt: undefined } : record,
-            threadState,
-          }),
+          decision: await this.resolveNotificationDeliveryDecision({ now, record, threadState }),
         });
       } catch (error) {
         planned.push({ record, error });
@@ -11539,12 +11592,7 @@ export class Agent<
       }
 
       if (decision.action === 'defer' || decision.action === 'summarize') {
-        const shouldEmitSummaryNow = Boolean(
-          decision.action === 'summarize' &&
-          decision.summaryAt &&
-          decision.summaryAt.getTime() <= now.getTime() &&
-          (record.priority === 'medium' || (record.priority === 'high' && decision.deliverAt)),
-        );
+        const shouldEmitSummaryNow = emitsNotificationSummaryNow(decision, record.priority, now);
         const updated = await notifications.updateNotification({
           id: record.id,
           threadId: record.threadId,
@@ -11730,13 +11778,14 @@ export class Agent<
       });
     }
 
-    // This sender finished its keyed rows, so the guard must not deliver them again. Each result
-    // holds the row its last write returned; a fresh read could hit a lagging replica. `summarize`
-    // and `defer` keep an existing `deliverAt`, which is why this runs here and not per branch.
+    // This sender finished its keyed rows, so the guard must not deliver them again. Only a
+    // `deliver` whose signal the routing resolved to `persist` or `discard` still leaves the guard
+    // on a pending row: the other branches overwrite it or mark the row delivered. Each result
+    // holds the row its last write returned; a fresh read could hit a lagging replica.
     for (const [index, result] of results.entries()) {
       const guard = guards.get(result.record.id);
       if (guard === undefined || result.duplicate || result.record.status !== 'pending') continue;
-      if (result.record.deliverAt?.getTime() !== guard || result.decision.deliverAt?.getTime() === guard) continue;
+      if (result.record.deliverAt?.getTime() !== guard) continue;
       results[index] = {
         ...result,
         record: await notifications.updateNotification({

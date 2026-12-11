@@ -119,7 +119,7 @@ This holds while the stored record is in any status other than `failed`. A recor
 
 The guarantee needs a storage adapter that implements it. The libSQL, PostgreSQL, and MongoDB adapters released with this feature do. Older adapters still collapse repeated sends that don't overlap, but two sends at the same moment can both store the record.
 
-The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. If the sender stops after storing the record and before delivering it, the dispatcher delivers the full notification about two minutes later, whatever the delivery policy would have decided on the first send.
+The HTTP route for sending a notification doesn't accept `idempotencyKey` yet. The delivery policy decides before the record is stored. If the sender stops after storing the record and before handling it, the dispatcher finishes the send about two minutes later, according to the decision already made.
 
 ## Storage and dispatcher setup
 

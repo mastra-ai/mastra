@@ -10,7 +10,7 @@ import { dispatchDueNotifications } from '../../notifications/dispatcher';
 import { NOTIFICATION_IDEMPOTENCY_GUARD_MS } from '../../notifications/idempotency';
 import { InMemoryNotificationsStorage, NotificationsStorage } from '../../notifications/storage';
 import { createNotificationInboxTool } from '../../notifications/tool';
-import type { CreateNotificationInput, UpdateNotificationInput } from '../../notifications/types';
+import type { CreateNotificationInput } from '../../notifications/types';
 import { RequestContext } from '../../request-context';
 import { MastraCompositeStore } from '../../storage/base';
 import { InMemoryStore } from '../../storage/mock';
@@ -2336,41 +2336,57 @@ describe('Agent signals: state and notification signals', () => {
       expect([a.record.status, b.record.status]).toEqual(['delivered', 'delivered']);
     });
 
-    // The guard `deliverAt` set on insert makes the row due, so the dispatcher sends what a
-    // sender that died mid-send never sent.
-    it('delivers a notification once through the dispatcher when its sender fails after storing it', async () => {
-      class FirstUpdateFails extends InMemoryNotificationsStorage {
-        #failed = false;
-        override async updateNotification(input: UpdateNotificationInput) {
-          if (!this.#failed) {
-            this.#failed = true;
-            throw new Error('connection lost');
-          }
-          return super.updateNotification(input);
-        }
+    // Stands in for a sender whose process exits right after its insert committed: the row is
+    // stored, and nothing after the insert runs.
+    class ExitsAfterInsert extends InMemoryNotificationsStorage {
+      override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+        await super.createNotificationOnce(input);
+        throw new Error('process exited');
       }
+    }
+    const afterGuard = () => new Date(Date.now() + NOTIFICATION_IDEMPOTENCY_GUARD_MS + 1000);
+    // A policy call the test finishes by hand, to run a dispatch pass while it is pending.
+    function heldDecision(decision: Awaited<ReturnType<NotificationDeliveryPolicyDecider>>) {
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      let calls = 0;
+      return {
+        decide: async () => {
+          calls += 1;
+          if (calls === 1) await released;
+          return decision;
+        },
+        release,
+        started: () =>
+          waitFor(
+            async () => calls,
+            count => count > 0,
+          ),
+      };
+    }
+
+    // The row is inserted with a guard `deliverAt`, so the dispatcher sends what a sender that
+    // exited before sending never sent.
+    it('delivers a notification once through the dispatcher when its sender exits after storing it', async () => {
       const streamOptions = { memory: { resource: resourceId, thread: threadId } };
       const { notifications, memory, agent, mastra, modelCalls, savedReports, waitForReplies } = setup({
-        notifications: new FirstUpdateFails(),
-        // `persist` writes before it sends anything, so the failure hits before any signal.
-        decide: () => ({ action: 'persist', reason: 'quiet', streamOptions }),
+        notifications: new ExitsAfterInsert(),
+        decide: () => ({ action: 'deliver', streamOptions }),
       });
       await memory.createThread({ threadId, resourceId });
 
       await expect(
         agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:4:done' }, target()),
-      ).rejects.toThrow('connection lost');
+      ).rejects.toThrow('process exited');
 
       const [stored] = await notifications.listNotifications({ threadId });
       expect(stored).toMatchObject({ status: 'pending' });
       expect(stored!.deliverAt!.getTime()).toBeGreaterThan(Date.now());
       expect(modelCalls()).toBe(0);
 
-      const dispatch = await dispatchDueNotifications({
-        mastra,
-        storage: notifications,
-        now: new Date(Date.now() + NOTIFICATION_IDEMPOTENCY_GUARD_MS + 1000),
-      });
+      const dispatch = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
 
       expect(dispatch.delivered).toHaveLength(1);
       await waitForReplies(1);
@@ -2378,6 +2394,86 @@ describe('Agent signals: state and notification signals', () => {
       await expect(notifications.getNotification({ threadId, id: stored!.id })).resolves.toMatchObject({
         status: 'delivered',
       });
+    });
+
+    // The row carries the summary time its decision chose, so the dispatcher finishes the
+    // summary and has no due time for a full delivery.
+    it('emits only the summary through the dispatcher when a summarizing sender exits after storing it', async () => {
+      const streamOptions = { memory: { resource: resourceId, thread: threadId } };
+      const { notifications, memory, agent, mastra } = setup({
+        notifications: new ExitsAfterInsert(),
+        decide: ({ now }) => ({ action: 'summarize', summaryAt: now, reason: 'busy', streamOptions }),
+      });
+      await memory.createThread({ threadId, resourceId });
+
+      await expect(
+        agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:10:done' }, target()),
+      ).rejects.toThrow('process exited');
+
+      const dispatch = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+
+      expect(dispatch.signals.map(signal => signal.tagName)).toEqual(['notification-summary']);
+      const [stored] = await notifications.listNotifications({ threadId });
+      expect(stored?.status).toBe('pending');
+      expect(stored?.deliverAt).toBeUndefined();
+    });
+
+    it('delivers nothing while a slow policy runs, then discards the notification as it decided', async () => {
+      const held = heldDecision({ action: 'discard', reason: 'muted' });
+      const { notifications, memory, agent, mastra, modelCalls, savedReports } = setup({ decide: held.decide });
+      await memory.createThread({ threadId, resourceId });
+
+      const sending = agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:11:done' }, target());
+      await held.started();
+      const dispatch = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+
+      expect(dispatch.delivered).toEqual([]);
+      await expect(notifications.listNotifications({ threadId })).resolves.toEqual([]);
+
+      held.release();
+      const result = await sending;
+
+      expect(result.record.status).toBe('discarded');
+      expect(modelCalls()).toBe(0);
+      await expect(savedReports()).resolves.toEqual([]);
+    });
+
+    it('delivers nothing while a slow policy runs, then persists the notification as it decided', async () => {
+      const held = heldDecision({ action: 'persist', reason: 'quiet' });
+      const { notifications, memory, agent, mastra, modelCalls } = setup({ decide: held.decide });
+      await memory.createThread({ threadId, resourceId });
+
+      const sending = agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:12:done' }, target());
+      await held.started();
+      const dispatch = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+
+      expect(dispatch.delivered).toEqual([]);
+      held.release();
+      const result = await sending;
+
+      const stored = await notifications.getNotification({ threadId, id: result.record.id });
+      expect(stored?.status).toBe('pending');
+      expect(stored?.deliverAt).toBeUndefined();
+      expect(modelCalls()).toBe(0);
+    });
+
+    it('lets a second sender deliver while the policy of the first sender is still running', async () => {
+      // `undefined` falls back to the built-in policy, which delivers a medium notification to an idle thread.
+      const held = heldDecision(undefined);
+      const { memory, agent } = setup({ decide: held.decide });
+      await memory.createThread({ threadId, resourceId });
+
+      const first = agent.sendNotificationSignal({ ...report, idempotencyKey: 'factory:run-end:13:done' }, target());
+      await held.started();
+      const second = await agent.sendNotificationSignal(
+        { ...report, idempotencyKey: 'factory:run-end:13:done' },
+        target(),
+      );
+      held.release();
+
+      expect(second.duplicate).toBeUndefined();
+      await expect(second.accepted).resolves.toMatchObject({ action: 'wake' });
+      await expect(first).resolves.toMatchObject({ duplicate: true, record: { id: second.record.id } });
     });
 
     it('does not deliver summarized notifications in full once the guard time passes', async () => {
