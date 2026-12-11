@@ -389,10 +389,11 @@ export class NotificationsMongoDB extends NotificationsStorage {
   }
 
   /**
-   * Relies on the unique `{ threadId, id }` index: the losing `insertOne` of a race fails with a
-   * duplicate-key error. A `failed` row is then revived with one filtered `findOneAndUpdate`; any
-   * other row is returned as stored. With `skipDefaultIndexes` and no such index of your own,
-   * racing calls can store duplicates.
+   * Reads the row first, so sends in sequence are collapsed even without the unique
+   * `{ threadId, id }` index (`skipDefaultIndexes` and no such index of your own). Racing sends
+   * are decided by that index: the losing `insertOne` fails with a duplicate-key error, and
+   * without the index both can store a row. An existing `failed` row is revived with one filtered
+   * `findOneAndUpdate`; any other row is returned as stored.
    *
    * The result type is inlined so this adapter's `.d.ts` stays valid against older
    * @mastra/core versions that predate the method.
@@ -404,13 +405,15 @@ export class NotificationsMongoDB extends NotificationsStorage {
 
     // A row pruned between the conflict and the read is gone, so the insert is tried once more.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const record = buildNotificationRecord(input, input.id);
-
-      try {
-        await collection.insertOne(recordToDocument(record));
-        return { record: cloneRecord(record), created: true };
-      } catch (error) {
-        if ((error as { code?: unknown })?.code !== 11000) throw error;
+      const stored = await collection.findOne({ threadId: input.threadId, id: input.id });
+      if (!stored) {
+        const record = buildNotificationRecord(input, input.id);
+        try {
+          await collection.insertOne(recordToDocument(record));
+          return { record: cloneRecord(record), created: true };
+        } catch (error) {
+          if ((error as { code?: unknown })?.code !== 11000) throw error;
+        }
       }
 
       const revived = await collection.findOneAndUpdate(
