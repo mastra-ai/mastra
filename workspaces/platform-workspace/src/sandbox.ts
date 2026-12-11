@@ -291,6 +291,8 @@ export function commandInCwd(command: string, cwd: string | undefined, workingDi
 const withCommands = Symbol('withCommands');
 /** Keeps the sandbox running for a process's time limit, without making it public API. */
 const keepAwakeFor = Symbol('keepAwakeFor');
+/** Spawns the sandbox's own file commands, whose timeout is a safety cap rather than a reason to stay awake. */
+const spawnFileCommand = Symbol('spawnFileCommand');
 const isAsleep = Symbol('isAsleep');
 /** The envd URL of the sandbox's current lease, for transport errors. */
 const leaseEndpoint = Symbol('leaseEndpoint');
@@ -306,6 +308,10 @@ class PlatformCommandsProcessManager extends CommandsApiProcessManager<PlatformS
     // `executeCommand` spawns here too. A process without a timeout is left to sleep with the sandbox.
     await this.sandbox[keepAwakeFor](rest.timeout);
     return super.spawn(commandInCwd(command, cwd, this.sandbox.workingDirectory), rest);
+  }
+
+  [spawnFileCommand](command: string, options: SpawnProcessOptions): Promise<ProcessHandle> {
+    return super.spawn(command, options);
   }
 
   runCommands<T>(operation: CommandsApiOperation, fn: (commands: CommandsApi) => Promise<T>): Promise<T> {
@@ -1172,19 +1178,18 @@ export class PlatformSandbox extends MastraSandbox {
       withFiles: (operation, fn) => this._withE2BFiles(operation, fn),
       // A sandbox without a configured timeout would let a hung `cp` block forever.
       // Sent once either way: a dropped stream reattaches to the running script, it never reruns it.
-      runCommand: script =>
-        this.processes
-          .spawn(`sh -c ${shellQuote(script)}`, {
-            timeout: this._timeout ?? FILE_COMMAND_TIMEOUT_MS,
-            stdinMode: 'ignore',
-          })
-          .then(async handle => {
-            try {
-              return await handle.wait();
-            } finally {
-              this.processes.release(handle.pid);
-            }
-          }),
+      runCommand: async script => {
+        const processes = this.processes as PlatformCommandsProcessManager;
+        const handle = await processes[spawnFileCommand](`sh -c ${shellQuote(script)}`, {
+          timeout: this._timeout ?? FILE_COMMAND_TIMEOUT_MS,
+          stdinMode: 'ignore',
+        });
+        try {
+          return await handle.wait();
+        } finally {
+          processes.release(handle.pid);
+        }
+      },
     });
     return this._filesystem;
   }
