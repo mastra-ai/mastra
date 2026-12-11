@@ -215,7 +215,10 @@ export type DiscoverAgentThreadPeersOptions = {
   timeoutMs?: number;
 };
 
-export type SendAgentSignalOptions<OUTPUT = unknown> =
+export type SendAgentSignalOptions<OUTPUT = unknown> = {
+  /** Require this input to start a new run rather than joining an existing one. */
+  requireFreshRun?: boolean;
+} & (
   | {
       runId: string;
       resourceId?: string;
@@ -239,7 +242,8 @@ export type SendAgentSignalOptions<OUTPUT = unknown> =
        * `resource:`/`thread:` scopes must equal `resourceId`/`threadId`.
        */
       scopes?: string[];
-    };
+    }
+);
 
 /**
  * What `sendSignal` decided to do with a signal once active/idle policy was
@@ -272,7 +276,7 @@ export type SendAgentSignalAccepted<OUTPUT = unknown> =
   | { action: 'deliver'; runId: string }
   | { action: 'persist' }
   | { action: 'discard' }
-  | { action: 'blocked'; reason: 'thread-blocked'; runId: string }
+  | { action: 'blocked'; reason: 'thread-blocked' | 'fresh-run-required'; runId: string }
   /**
    * The signal named `scopes` that differ from those of the run active on the thread
    * (or of a run whose scopes this process can't see). A run's scopes are fixed when it
@@ -641,6 +645,8 @@ interface AgentConfigBase<
    * Unique identifier for the agent.
    */
   name: string;
+  /** Require incoming model input to start a new run. */
+  requireFreshSignalRun?: boolean;
   /**
    * Description of the agent's purpose and capabilities.
    */

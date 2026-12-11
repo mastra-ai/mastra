@@ -1186,7 +1186,7 @@ type AgentThreadStreamRuntimeEvent =
       queued?: boolean;
     }
   | {
-      type: 'idle-signal-enqueued';
+      type: 'idle-signal-enqueued' | 'fresh-idle-signal-enqueued';
       runId: string;
       signal: SerializableAgentSignal;
       sourceId: string;
@@ -1221,7 +1221,14 @@ type AgentThreadStreamRuntimeEvent =
 
 type AgentThreadIdleSignalAcceptanceEvent =
   | { type: 'idle-signal-accepted'; requestId: string; runId: string; sourceId: string }
-  | { type: 'idle-signal-rejected'; requestId: string; runId: string; sourceId: string; error: string };
+  | {
+      type: 'idle-signal-rejected';
+      requestId: string;
+      runId: string;
+      sourceId: string;
+      error: string;
+      freshRunRequired?: boolean;
+    };
 
 type AgentThreadOwnerDiscoveryEvent =
   | {
@@ -2543,6 +2550,12 @@ export class AgentThreadStreamRuntime {
         // Another process resumed the run and executes it, so its follow-ups are that execution's input, wherever
         // they were sent. A copy kept here would run as a second reply turn once that execution's turn ends and this
         // stale record is released. (#30190)
+        const addressedRun = state.threadRunsById.get(runId) ?? state.storedSignals.endedRun(key)?.run;
+        if (
+          addressedRun?.agent.requireFreshSignalRun ||
+          state.claimedThreadOwners.get(key)?.agent.requireFreshSignalRun
+        )
+          return;
         if (state.threadRunsById.get(runId)?.registeredElsewhere) return;
         // With no run on the thread here, the run's end may already have drained the queue. A sender that keeps its
         // copy queues it again once it reads that end. (#30190)
@@ -3251,7 +3264,11 @@ export class AgentThreadStreamRuntime {
     const onEvent: EventCallback = withAck(async event => {
       if (!active) return;
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
-      if (data?.type !== 'idle-signal-enqueued' || data.sourceId === sourceId || data.targetSourceId !== sourceId) {
+      if (
+        (data?.type !== 'idle-signal-enqueued' && data?.type !== 'fresh-idle-signal-enqueued') ||
+        data.sourceId === sourceId ||
+        data.targetSourceId !== sourceId
+      ) {
         return;
       }
       // The caller's deadline, normalized for a legacy sender (a rolling-deploy
@@ -3335,6 +3352,7 @@ export class AgentThreadStreamRuntime {
             : undefined,
           undefined,
           data.requestContextEntries,
+          data.type === 'fresh-idle-signal-enqueued',
         );
         if (!active || state.claimedThreadOwners.get(key)?.unsubscribe !== unsubscribe) return;
         if (!accepted) {
@@ -3345,13 +3363,14 @@ export class AgentThreadStreamRuntime {
             sourceId,
             error: `Claimed thread owner could not acquire the execution lease for ${describeThreadKey(key)}`,
           });
-        } else if (accepted.error) {
+        } else if (accepted.error || accepted.freshRunRequired) {
           await reply({
             type: 'idle-signal-rejected',
             requestId: data.requestId,
             runId: accepted.runId,
             sourceId,
-            error: accepted.error,
+            error: accepted.error ?? 'This signal requires a fresh run',
+            ...(accepted.freshRunRequired ? { freshRunRequired: true } : {}),
           });
         } else {
           await reply({
@@ -3647,11 +3666,24 @@ export class AgentThreadStreamRuntime {
     joinSignal?: CreatedAgentSignal,
     messageScopes?: string[],
     remoteRequestContextEntries?: Record<string, unknown>,
-  ): Promise<{ runId: string; error?: string; blocked?: boolean; output?: MastraModelOutput<OUTPUT> } | undefined> {
+    requireFreshRun = false,
+  ): Promise<
+    | {
+        runId: string;
+        error?: string;
+        blocked?: boolean;
+        freshRunRequired?: boolean;
+        output?: MastraModelOutput<OUTPUT>;
+      }
+    | undefined
+  > {
+    const freshOnly = requireFreshRun || owner.agent.requireFreshSignalRun;
     // A message naming scopes joins only a run started with exactly those scopes; otherwise
     // it falls through to the queued idle start below, which runs after the run in flight.
     const joins = (activeRunId: string) =>
-      !waitForIdle && (messageScopes === undefined || this.#runHoldsScopes(state, activeRunId, messageScopes));
+      !freshOnly &&
+      !waitForIdle &&
+      (messageScopes === undefined || this.#runHoldsScopes(state, activeRunId, messageScopes));
     const messageIdentity = this.#idleMessageIdentity(owner.agent.id, key, signal);
     let admissionSettled = false;
     // Records this attempt's real admission outcome for the logical message and
@@ -3784,6 +3816,10 @@ export class AgentThreadStreamRuntime {
       for (;;) {
         activeRunId = state.activeThreadRunIds.get(key);
         activeRecord = activeRunId ? state.threadRunsById.get(activeRunId) : undefined;
+        if (freshOnly && activeRunId && (!activeRecord || this.#isThreadBlockingRun(state, activeRecord))) {
+          releaseMessageIdentity('This signal requires a fresh run');
+          return { runId: activeRunId, freshRunRequired: true };
+        }
         // Queued input waits for the thread to go idle; only a send joins a run in flight.
         const pendingAdmission =
           activeRunId && !activeRecord && joins(activeRunId) ? state.pendingThreadAdmissions.get(key) : undefined;
@@ -3962,6 +3998,12 @@ export class AgentThreadStreamRuntime {
           const drained = await this.#drainPendingIdleSignals(state, pubsub, key, lease.acquired ? runId : undefined);
           if (lease.acquired && !drained) this.#releaseThreadLease(pubsub, key, runId);
           return { runId, error };
+        }
+        if (freshOnly) {
+          const blockingRunId = (lease.owner && threadLeaseRunId(lease.owner)) || runId;
+          settleThreadAdmission({ action: 'blocked', runId: blockingRunId });
+          releaseMessageIdentity('This signal requires a fresh run');
+          return { runId: blockingRunId, freshRunRequired: true };
         }
         if (lease.owner && isRetakeLeaseOwner(lease.owner)) {
           const ownerRunId = threadLeaseRunId(lease.owner);
@@ -4258,26 +4300,29 @@ export class AgentThreadStreamRuntime {
     waitForIdle: boolean,
     joinSignal?: CreatedAgentSignal,
     requestContext?: RequestContext,
-  ): Promise<string> {
+    requireFreshRun = false,
+  ): Promise<{ runId: string; freshRunRequired?: boolean }> {
     const requestId = globalThis.crypto.randomUUID();
     const requestContextEntries = snapshotWireRequestContext(requestContext);
     const replyTopic = `${this.#threadTopic(key)}.idle-acceptance.${requestId}`;
 
-    return new Promise<string>((resolve, reject) => {
+    type Admission = { runId: string; freshRunRequired?: boolean };
+    return new Promise<Admission>((resolve, reject) => {
       let settled = false;
-      const finish = (result: { runId: string } | { error: Error }) => {
+      const finish = (result: Admission | { error: Error }) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
         if ('error' in result) reject(result.error);
-        else resolve(result.runId);
+        else resolve(result);
         releaseReplyTopic(pubsub, replyTopic, onReply);
       };
       const onReply: EventCallback = withAck(event => {
         const data = event.data as AgentThreadIdleSignalAcceptanceEvent | undefined;
         if (!data || data.requestId !== requestId || data.sourceId !== targetSourceId) return;
         if (data.type === 'idle-signal-rejected') {
-          finish({ error: new Error(data.error) });
+          if (data.freshRunRequired) finish({ runId: data.runId, freshRunRequired: true });
+          else finish({ error: new Error(data.error) });
           return;
         }
         if (data.type === 'idle-signal-accepted') {
@@ -4314,7 +4359,7 @@ export class AgentThreadStreamRuntime {
             return;
           }
           return this.#publishAndWait(pubsub, key, {
-            type: 'idle-signal-enqueued',
+            type: requireFreshRun ? 'fresh-idle-signal-enqueued' : 'idle-signal-enqueued',
             runId,
             signal: this.#serializeSignal(signal),
             sourceId: this.#getSourceId(),
@@ -4340,6 +4385,7 @@ export class AgentThreadStreamRuntime {
     waitForIdle = false,
     joinSignal?: CreatedAgentSignal,
     requestContext?: RequestContext,
+    requireFreshRun = false,
   ): Promise<SendAgentSignalAccepted<OUTPUT>> {
     const claimedOwnerSourceId = await discovery;
     if (!claimedOwnerSourceId) {
@@ -4347,7 +4393,7 @@ export class AgentThreadStreamRuntime {
         `No claimed thread owner responded for ${describeThreadKey(key)} within ${AGENT_THREAD_WAKE_OWNER_DISCOVERY_DEADLINE_MS}ms`,
       );
     }
-    const acceptedRunId = await this.#deliverToClaimedThreadOwner(
+    const admission = await this.#deliverToClaimedThreadOwner(
       pubsub,
       key,
       runId,
@@ -4356,8 +4402,11 @@ export class AgentThreadStreamRuntime {
       waitForIdle,
       joinSignal,
       requestContext,
+      requireFreshRun,
     );
-    return { action: 'deliver', runId: acceptedRunId };
+    return admission.freshRunRequired
+      ? { action: 'blocked', reason: 'fresh-run-required', runId: admission.runId }
+      : { action: 'deliver', runId: admission.runId };
   }
 
   async #findClaimedThreadOwnerWithRetry(pubsub: PubSub, key: string): Promise<string | undefined> {
@@ -7923,7 +7972,8 @@ export class AgentThreadStreamRuntime {
     previousRun: EndedThreadRun,
     options?: { freshLease?: boolean },
   ) {
-    const store = this.#signalsStoreOf(previousRun);
+    const freshOnly = previousRun.agent.requireFreshSignalRun;
+    const store = freshOnly ? undefined : this.#signalsStoreOf(previousRun);
     if (store) {
       // Not awaited: a check can start work whose failure path checks the thread again, and that check waits
       // behind this one.
@@ -7943,7 +7993,7 @@ export class AgentThreadStreamRuntime {
     let nextRunId: string | undefined;
     let draining: { signal: CreatedAgentSignal; cancelled: boolean; handedOff: boolean } | undefined;
     try {
-      signal = state.signalQueues.takeNextPending(key);
+      signal = freshOnly ? undefined : state.signalQueues.takeNextPending(key);
       if (signal) {
         this.#recordStartedSignals(state, key, [signal]);
 
@@ -8761,6 +8811,7 @@ export class AgentThreadStreamRuntime {
       return [];
     }
     const record = state.threadRunsById.get(runId);
+    if (record?.agent.requireFreshSignalRun) return [];
     const key = record ? this.#threadKey(record.resourceId, record.threadId) : state.threadKeysByRunId.get(runId);
     if (!key) return [];
 
@@ -10745,6 +10796,8 @@ export class AgentThreadStreamRuntime {
     target: QueueAgentSignalOptions<OUTPUT>,
     pubsub?: PubSub,
   ): QueueAgentSignalResult<OUTPUT> {
+    if (agent.requireFreshSignalRun || target.requireFreshRun)
+      return this.sendSignal(agent, signalInput, target, pubsub);
     const state = this.#getState(pubsub);
     const acceptedAt = new Date();
     let key: string | undefined;
@@ -10951,6 +11004,12 @@ export class AgentThreadStreamRuntime {
     let runId = target.runId;
     const activeBehavior = target.ifActive?.behavior ?? 'deliver';
     const idleBehavior = target.ifIdle?.behavior ?? 'wake';
+    const freshOnly = target.requireFreshRun === true || agent.requireFreshSignalRun;
+    const blockedFreshRun = (runId: string) => ({
+      action: 'blocked' as const,
+      reason: 'fresh-run-required' as const,
+      runId,
+    });
 
     let activeRecord: AgentThreadRunRecord<any> | undefined;
     let finishedStoredRecord: AgentThreadRunRecord<any> | undefined;
@@ -11030,6 +11089,10 @@ export class AgentThreadStreamRuntime {
       signal,
       isActiveTarget ? target.ifActive?.attributes : target.ifIdle?.attributes,
     );
+
+    if (freshOnly && runId && (isActiveTarget || (activeRecord && this.#isThreadBlockingRun(state, activeRecord)))) {
+      return { signal, accepted: Promise.resolve(blockedFreshRun(runId)) };
+    }
 
     if (remoteCrossAgent) {
       return {
@@ -11266,6 +11329,7 @@ export class AgentThreadStreamRuntime {
 
     if (state.activeThreadRunIds.has(key)) {
       const blockingRunId = state.activeThreadRunIds.get(key)!;
+      if (freshOnly) return { signal, accepted: Promise.resolve(blockedFreshRun(blockingRunId)) };
       const blockingRecord = activeRecord ?? state.threadRunsById.get(blockingRunId);
       if (
         this.#isSuspendedRun(state, blockingRunId) ||
@@ -11309,6 +11373,7 @@ export class AgentThreadStreamRuntime {
     // its own run instead. The signal is stored for that run, which takes it if it still runs in another process;
     // only a run the store reports closed hands it to the thread's next turn.
     const finishedStore =
+      !freshOnly &&
       finishedStoredRecord &&
       messageScopes === undefined &&
       !target.ifIdle?.requireClaimedOwner &&
@@ -11358,7 +11423,10 @@ export class AgentThreadStreamRuntime {
           waitForIdle,
           joinSignal,
           messageScopes,
+          undefined,
+          freshOnly,
         );
+        if (localAcceptance?.freshRunRequired) return blockedFreshRun(localAcceptance.runId);
         if (!localAcceptance) {
           throw new Error(
             `Claimed thread owner could not acquire the execution lease for ${describeThreadKey(reservedKey)}`,
@@ -11402,6 +11470,7 @@ export class AgentThreadStreamRuntime {
             waitForIdle,
             joinSignal,
             target.ifIdle?.streamOptions?.requestContext,
+            freshOnly,
           );
         } finally {
           if (state.claimedThreadOwnerDiscoveries.get(reservedKey) === discovery) {
@@ -11433,7 +11502,7 @@ export class AgentThreadStreamRuntime {
         reservedKey,
         await leaseProvider
           .acquireLease(reservedKey, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
-          .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined })),
+          .catch(() => ({ acquired: !freshOnly, owner: freshOnly ? undefined : reservedRunId })),
       );
       // A run that ended here can hold the lease until its worker settles it. The message is for the next turn, so
       // take the lease over from the ended run's exact owner and start that turn, rather than acknowledge delivery to
@@ -11449,7 +11518,7 @@ export class AgentThreadStreamRuntime {
           ? { acquired: true, owner: reservedRunId }
           : await leaseProvider
               .acquireLease(reservedKey, threadLeaseOwner(reservedRunId), AGENT_THREAD_LEASE_TTL_MS)
-              .catch(() => ({ acquired: true as boolean, owner: reservedRunId as string | undefined }));
+              .catch(() => ({ acquired: !freshOnly, owner: freshOnly ? undefined : reservedRunId }));
       }
 
       if (!lease.acquired) {
@@ -11465,6 +11534,7 @@ export class AgentThreadStreamRuntime {
         state.threadKeysByRunId.delete(reservedRunId);
         // Senders that joined this reservation answer from its outcome; no run registers to remove their waiters.
         state.storedSignals.settlePreRunWaiters(reservedRunId);
+        if (freshOnly) return blockedFreshRun((lease.owner && threadLeaseRunId(lease.owner)) || reservedRunId);
 
         // No holder to forward to, and no run started: the message was not taken.
         if (!lease.owner)

@@ -111,26 +111,6 @@ function createSession(
     beforeRunEnd?: () => Promise<void>;
     initialDeliveredSignalIds?: string[];
     /**
-     * Per-call notification outcomes. `deliver` models a kickoff queued onto a
-     * run already in flight; `endRun: true` ends that run afterwards, freeing
-     * the session for a redelivery. `takenBy` names the run that takes the
-     * kickoff: `busy-run` is the run in flight itself, `starting-run` is under
-     * way when the busy run's end is seen, `next-turn` begins on a later tick,
-     * and `test` leaves the kickoff run's events to the test. Without
-     * `takenBy` the ack is all there is, as when the thread was busy and core
-     * sent only a summary. `kickoffRunEnd` is how the run that took the
-     * kickoff ends. Exhausted entries fall back to the default wake response.
-     */
-    notificationResponses?: Array<
-      | {
-          action: 'deliver';
-          endRun?: boolean;
-          takenBy?: 'busy-run' | 'starting-run' | 'next-turn' | 'test';
-          kickoffRunEnd?: 'complete' | 'error';
-        }
-      | { action: 'wake' }
-    >;
-    /**
      * The kicked-off run suspends on `submit_plan`. Like core, the suspension
      * ends the run (`agent_end: 'suspended'`); answering it resumes a run that
      * then finishes.
@@ -201,47 +181,11 @@ function createSession(
   const deliveredKeys = new Set<string>();
   const deliveredSignals = new Set(options?.initialDeliveredSignalIds ?? []);
   const delivered: string[] = [];
-  let notificationSends = 0;
   const sendNotificationSignal = vi.fn(
     async (input: { dedupeKey?: string }, _options?: { requestContext?: { get(key: string): unknown } }) => {
       if (input.dedupeKey && !deliveredKeys.has(input.dedupeKey)) {
         deliveredKeys.add(input.dedupeKey);
         delivered.push(input.dedupeKey);
-      }
-      const scripted = options?.notificationResponses?.[notificationSends];
-      notificationSends += 1;
-      if (scripted?.action === 'deliver') {
-        // As core does, only a send that hands over the notification itself names the signal it went out as.
-        const deliveredSignalId = scripted.takenBy ? `notification-signal-${notificationSends}` : undefined;
-        /** The run that takes the kickoff reports it and ends on a later tick. */
-        const runKickoff = () => {
-          emitSignalTaken(deliveredSignalId!);
-          setTimeout(() => emitAgentEnd(scripted.kickoffRunEnd ?? 'complete'), 0);
-        };
-        if (scripted.takenBy === 'busy-run') {
-          // The run in flight takes the kickoff at a later step, so its own end is the kickoff run's.
-          setTimeout(runKickoff, 0);
-        } else if (scripted.endRun) {
-          // The busy run finishes without acting on the queued kickoff, which
-          // is the moment the session becomes free to take it again.
-          queueMicrotask(() => {
-            emitAgentEnd('complete');
-            if (scripted.takenBy === 'starting-run') runKickoff();
-            if (scripted.takenBy === 'next-turn') setTimeout(runKickoff, 0);
-          });
-        }
-        return {
-          record: { deliveredSignalId },
-          persisted: Promise.resolve(),
-          accepted: Promise.resolve({ action: 'deliver' }),
-        };
-      }
-      if (scripted?.action === 'wake') {
-        return {
-          record: {},
-          persisted: Promise.resolve(),
-          accepted: Promise.resolve({ action: 'wake', output: { consumeStream } }),
-        };
       }
       return { record: {}, persisted: Promise.resolve(), accepted: notificationAccepted };
     },
@@ -289,37 +233,55 @@ function createSession(
     },
     permissions: { setForTool: vi.fn(async () => {}) },
     sendMessage: vi.fn(async () => {}),
-    sendSignal: vi.fn((input: { id: string }, _options: { requestContext: { get(key: string): unknown } }) => {
-      signalSends += 1;
-      const droppedSignalCount = options?.droppedSignalCount ?? (options?.dropDeliveredSignal ? 1 : 0);
-      const dropped = signalSends <= droppedSignalCount;
-      const redelivered = !dropped && signalSends > 1 && options?.acceptRedeliveredSignal === true;
-      if (!dropped) deliveredSignals.add(input.id);
-      if (options?.suspendsOnPlan || options?.suspendsOnTool) {
-        queueMicrotask(() => void emitScriptedSuspension());
-      } else if (options?.emitAgentEndDuringSignal || redelivered) {
-        emitAgentEnd(redelivered ? 'complete' : undefined);
-      } else if (options?.endRunAfterDroppedSignal) {
-        // The busy run finishes without ever answering the queued prompt, which
-        // is the moment the session becomes free to take it again.
-        queueMicrotask(async () => {
-          if (options?.surfaceQueuedSignalOnRunEnd) await new Promise(resolve => setTimeout(resolve, 0));
-          await options?.beforeRunEnd?.();
-          if (options?.surfaceQueuedSignalOnRunEnd) deliveredSignals.add(input.id);
-          emitAgentEnd('complete');
-          if (options?.surfaceQueuedSignalOnRunEnd) setTimeout(() => emitAgentEnd('complete'), 0);
-        });
-      } else if (!options?.signalAccepted && !options?.dropDeliveredSignal) {
-        // Default landed-deliver path: the in-flight run drains the prompt and
-        // finishes, which is what the dispatcher now waits to observe.
-        queueMicrotask(async () => {
-          await options?.beforeRunEnd?.();
-          emitAgentEnd(options?.agentEndReason ?? 'complete');
-        });
-      }
-      if (redelivered) return { accepted: Promise.resolve({ accepted: true as const, action: 'wake' }) };
-      return { accepted: options?.signalAccepted ?? Promise.resolve({ accepted: true, action: 'deliver' }) };
-    }),
+    sendSignal: vi.fn(
+      (
+        input: { id: string; tagName?: string },
+        sendOptions: { requestContext: { get(key: string): unknown }; requireFreshRun?: boolean },
+      ) => {
+        if (sendOptions.requireFreshRun && input.tagName === 'notification') {
+          if (!deliveredKeys.has(input.id)) {
+            deliveredKeys.add(input.id);
+            delivered.push(input.id);
+          }
+          deliveredSignals.add(input.id);
+          queueMicrotask(async () => {
+            await options?.beforeRunEnd?.();
+            emitSignalTaken(input.id);
+            if (!emitScriptedSuspension()) emitAgentEnd(options?.agentEndReason ?? 'complete');
+          });
+          return { accepted: Promise.resolve({ accepted: true as const, action: 'wake' }) };
+        }
+        signalSends += 1;
+        const droppedSignalCount = options?.droppedSignalCount ?? (options?.dropDeliveredSignal ? 1 : 0);
+        const dropped = signalSends <= droppedSignalCount;
+        const redelivered = !dropped && signalSends > 1 && options?.acceptRedeliveredSignal === true;
+        if (!dropped) deliveredSignals.add(input.id);
+        if (options?.suspendsOnPlan || options?.suspendsOnTool) {
+          queueMicrotask(() => void emitScriptedSuspension());
+        } else if (options?.emitAgentEndDuringSignal || redelivered) {
+          emitAgentEnd(redelivered ? 'complete' : undefined);
+        } else if (options?.endRunAfterDroppedSignal) {
+          // The busy run finishes without ever answering the queued prompt, which
+          // is the moment the session becomes free to take it again.
+          queueMicrotask(async () => {
+            if (options?.surfaceQueuedSignalOnRunEnd) await new Promise(resolve => setTimeout(resolve, 0));
+            await options?.beforeRunEnd?.();
+            if (options?.surfaceQueuedSignalOnRunEnd) deliveredSignals.add(input.id);
+            emitAgentEnd('complete');
+            if (options?.surfaceQueuedSignalOnRunEnd) setTimeout(() => emitAgentEnd('complete'), 0);
+          });
+        } else if (!options?.signalAccepted && !options?.dropDeliveredSignal) {
+          // Default landed-deliver path: the in-flight run drains the prompt and
+          // finishes, which is what the dispatcher now waits to observe.
+          queueMicrotask(async () => {
+            await options?.beforeRunEnd?.();
+            emitAgentEnd(options?.agentEndReason ?? 'complete');
+          });
+        }
+        if (redelivered) return { accepted: Promise.resolve({ accepted: true as const, action: 'wake' }) };
+        return { accepted: options?.signalAccepted ?? Promise.resolve({ accepted: true, action: 'deliver' }) };
+      },
+    ),
     subscribe: vi.fn((listener: (event: { type: string; reason?: string; error?: string }) => void) => {
       agentEndListeners.add(listener);
       return () => agentEndListeners.delete(listener);
@@ -9415,7 +9377,7 @@ describe('FactoryDecisionDispatcher', () => {
 
   it('recovers and dispatches a prepared kickoff after the coordinator returns', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
-    const { controller, delivered, sendNotificationSignal } = createSession();
+    const { controller, delivered, sendNotificationSignal, session } = createSession();
     const { transitionService } = await preparePromptKickoff(storage);
     const primeCredentials = vi.fn(async () => {});
     const dispatcher = new FactoryDecisionDispatcher({
@@ -9438,11 +9400,12 @@ describe('FactoryDecisionDispatcher', () => {
     await restarted.runOnce(new Date('2030-01-01T00:01:00Z'));
 
     expect(delivered).toEqual(['factory-kickoff:kickoff-1']);
-    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
+    expect(sendNotificationSignal).not.toHaveBeenCalled();
+    expect(session.sendSignal).toHaveBeenCalledOnce();
     // Kickoff wake runs build the Factory workspace, which requires the
     // authenticated session owner on the request context.
     expect(primeCredentials).toHaveBeenCalledWith({ orgId: 'org-1', userId: 'user-1' });
-    const kickoffOptions = sendNotificationSignal.mock.calls[0]![1];
+    const kickoffOptions = session.sendSignal.mock.calls[0]![1];
     expect(kickoffOptions?.requestContext?.get('user')).toEqual({ workosId: 'user-1', organizationId: 'org-1' });
     expect(kickoffOptions?.requestContext?.get('controller')).toMatchObject({
       threadId: 'thread-1',
@@ -9515,175 +9478,22 @@ describe('FactoryDecisionDispatcher', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`kickoff-1 on binding ${pending!.bindingId}`)));
   });
 
-  it('resends a kickoff that never reached the thread across consecutive ending runs until the session wakes', async () => {
+  it('does not retry or report success for an unconfirmed kickoff admission', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
-    // The first two sends are acknowledged on consecutive runs that end without
-    // the kickoff reaching the thread; the dispatcher must follow both boundaries
-    // and wake the idle session on the third send.
-    const { controller, sendNotificationSignal, getAgentEndListenerCount } = createSession(undefined, {
-      notificationResponses: [
-        { action: 'deliver', endRun: true },
-        { action: 'deliver', endRun: true },
-        { action: 'wake' },
-      ],
-    });
+    const { controller, session, getAgentEndListenerCount } = createSession();
+    session.sendSignal.mockReturnValueOnce({ accepted: Promise.resolve({ accepted: true }) });
     const { transitionService } = await preparePromptKickoff(storage);
-    const dispatcher = new FactoryDecisionDispatcher({
-      controller: controller as never,
-      boards: autoStartingBoards(),
-      transitionService,
-      storage,
-      ownerId: 'worker-1',
-    });
+    const dispatcher = new FactoryDecisionDispatcher({ controller: controller as never, transitionService, storage });
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    await dispatcher.runOnce(new Date('2030-01-02T00:00:00Z'));
 
-    // Core takes a send under the key of a kickoff it still holds pending as that kickoff's
-    // delivery; a key of its own would make every resend one more kickoff (COR-1678).
-    expect(sendNotificationSignal.mock.calls.map(([input]) => input.dedupeKey)).toEqual([
-      'factory-kickoff:kickoff-1',
-      'factory-kickoff:kickoff-1',
-      'factory-kickoff:kickoff-1',
-    ]);
-    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+    expect(session.sendSignal).toHaveBeenCalledOnce();
     expect(getAgentEndListenerCount()).toBe(0);
-  });
-
-  // COR-1678: `deliver` is also the answer for a kickoff core sent out as a signal. Whichever run
-  // takes it, a resend prompts the agent twice, and the pending start must settle on that run's
-  // end, never on the end of a run before it.
-  it.each([
-    { taker: 'the next turn', takenBy: 'next-turn' as const, outcome: 'completes', status: 'sent' },
-    { taker: 'the next turn', takenBy: 'next-turn' as const, outcome: 'fails', status: 'retry' },
-    { taker: 'a run already starting', takenBy: 'starting-run' as const, outcome: 'fails', status: 'retry' },
-    { taker: 'the run in flight', takenBy: 'busy-run' as const, outcome: 'fails', status: 'retry' },
-  ])(
-    'sends a kickoff once and settles as $status when $taker takes it and $outcome',
-    async ({ takenBy, outcome, status }) => {
-      const storage = (await createFactoryStorageForTests()).workItems;
-      const kickoffRunEnd = outcome === 'fails' ? ('error' as const) : ('complete' as const);
-      const { controller, sendNotificationSignal } = createSession(undefined, {
-        notificationResponses: [{ action: 'deliver', endRun: true, takenBy, kickoffRunEnd }, { action: 'wake' }],
-      });
-      const { transitionService } = await preparePromptKickoff(storage);
-      const failed = vi.spyOn(storage, 'failPendingStart');
-      const dispatcher = new FactoryDecisionDispatcher({
-        controller: controller as never,
-        boards: autoStartingBoards(),
-        transitionService,
-        storage,
-        ownerId: 'worker-1',
-      });
-
-      await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
-
-      expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
-      expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status });
-      // Any failure of the attempt ends as `retry`; the recorded cause tells the kickoff run's apart.
-      expect(failed.mock.calls.map(([failure]) => failure.lastError)).toEqual(
-        status === 'retry' ? [expect.stringContaining('Factory kickoff run ended in error')] : [],
-      );
-    },
-  );
-
-  it('settles on a kickoff run that started and ended while the stop request was read', async () => {
-    const storage = (await createFactoryStorageForTests()).workItems;
-    const { controller, sendNotificationSignal, emitSignalTaken, emitAgentEnd } = createSession(undefined, {
-      notificationResponses: [{ action: 'deliver', endRun: true, takenBy: 'test' }, { action: 'wake' }],
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({
+      status: 'failed',
+      attempts: 1,
     });
-    const readStopRequest = storage.runBindingStopRequested.bind(storage);
-    vi.spyOn(storage, 'runBindingStopRequested').mockImplementationOnce(async input => {
-      // An end that arrives during this read must still be the one the pending start settles on.
-      emitSignalTaken('notification-signal-1');
-      emitAgentEnd('complete');
-      return readStopRequest(input);
-    });
-    const { transitionService } = await preparePromptKickoff(storage);
-    const dispatcher = new FactoryDecisionDispatcher({
-      controller: controller as never,
-      boards: autoStartingBoards(),
-      transitionService,
-      storage,
-      ownerId: 'worker-1',
-      // A missed end would otherwise be waited on for the kickoff handover check, past the test's own timeout.
-      skillCompletionObservationTimeoutMs: 250,
-    });
-
-    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
-
-    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
-    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'sent' });
-  });
-
-  it.each([
-    { when: 'ended without taking it', response: { action: 'deliver' as const, endRun: true } },
-    // Core reports `error` ahead of `aborted`, so a stop that aborts a run already failing ends it in error.
-    {
-      when: 'took it and ended in error',
-      response: { action: 'deliver' as const, takenBy: 'busy-run' as const, kickoffRunEnd: 'error' as const },
-    },
-  ])('does not resend or retry a kickoff when the stopped run $when', async ({ response }) => {
-    const storage = (await createFactoryStorageForTests()).workItems;
-    const { controller, sendNotificationSignal } = createSession(undefined, {
-      notificationResponses: [response, { action: 'wake' }],
-    });
-    const send = sendNotificationSignal.getMockImplementation()!;
-    sendNotificationSignal.mockImplementation(async (input, options) => {
-      const result = await send(input, options);
-      await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
-      return result;
-    });
-    const { transitionService } = await preparePromptKickoff(storage);
-    const dispatcher = new FactoryDecisionDispatcher({
-      controller: controller as never,
-      boards: autoStartingBoards(),
-      transitionService,
-      storage,
-      ownerId: 'worker-1',
-    });
-
-    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
-
-    // Counted by send: every send of a kickoff uses the same dedupe key, so the keys cannot tell a resend apart.
-    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
-    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
-  });
-
-  it.each([
-    {
-      when: 'the delivered run never ends',
-      takenBy: undefined,
-      lastError: 'Factory kickoff is waiting on a run that has not ended',
-    },
-    // Core sent the kickoff as a signal, so sending it again here could prompt the agent twice.
-    {
-      when: 'no run takes a kickoff core sent as a signal',
-      takenBy: 'test' as const,
-      lastError: 'Factory kickoff was sent and no run took it',
-    },
-  ])('fails a kickoff for retry without resending it when $when', async ({ takenBy, lastError }) => {
-    const storage = (await createFactoryStorageForTests()).workItems;
-    const { controller, sendNotificationSignal } = createSession(undefined, {
-      notificationResponses: [{ action: 'deliver', takenBy }],
-    });
-    const { transitionService } = await preparePromptKickoff(storage);
-    const failed = vi.spyOn(storage, 'failPendingStart');
-    const dispatcher = new FactoryDecisionDispatcher({
-      controller: controller as never,
-      boards: autoStartingBoards(),
-      transitionService,
-      storage,
-      ownerId: 'worker-1',
-      skillCompletionObservationTimeoutMs: 25,
-    });
-
-    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
-
-    // A delivery ack alone must never complete the pending start: no run
-    // ended with the kickoff, so the row stays retryable.
-    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
-    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'retry' });
-    expect(failed.mock.calls.map(([failure]) => failure.lastError)).toEqual([expect.stringContaining(lastError)]);
   });
 
   it('fails a kickoff for retry when the woken run ends in error', async () => {
@@ -9708,11 +9518,11 @@ describe('FactoryDecisionDispatcher', () => {
     { when: 'aborted without a stop', stopped: false, status: 'retry', sends: 1 },
   ])('settles a kickoff whose run was $when as $status', async ({ stopped, status, sends }) => {
     const storage = (await createFactoryStorageForTests()).workItems;
-    const { controller, sendNotificationSignal } = createSession(undefined, { agentEndReason: 'aborted' });
-    const send = sendNotificationSignal.getMockImplementation()!;
-    sendNotificationSignal.mockImplementation(async (input, options) => {
-      if (stopped) await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
-      return send(input, options);
+    const { controller, session } = createSession(undefined, {
+      agentEndReason: 'aborted',
+      beforeRunEnd: async () => {
+        if (stopped) await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+      },
     });
     const { transitionService } = await preparePromptKickoff(storage);
     const dispatcher = new FactoryDecisionDispatcher({
@@ -9726,7 +9536,7 @@ describe('FactoryDecisionDispatcher', () => {
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
 
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status });
-    expect(sendNotificationSignal).toHaveBeenCalledTimes(sends);
+    expect(session.sendSignal).toHaveBeenCalledTimes(sends);
   });
 
   it('dispatches a pending start on the first tick even when the deferred-decision queue exceeds the batch size', async () => {

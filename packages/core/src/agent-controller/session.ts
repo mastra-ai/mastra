@@ -6334,6 +6334,8 @@ export class Session<TState = unknown> {
        * treated as sent.
        */
       requireDelivery?: boolean;
+      /** @internal Require a new run instead of joining a live run. */
+      requireFreshRun?: boolean;
     },
   ): {
     id: string;
@@ -6343,7 +6345,7 @@ export class Session<TState = unknown> {
       runId?: string;
       action?: SendAgentSignalAccepted['action'];
       /** Why the thread refused it, when `action` is `blocked`. */
-      reason?: 'thread-blocked' | 'scope-mismatch';
+      reason?: Extract<SendAgentSignalAccepted, { action: 'blocked' }>['reason'];
     }>;
   } {
     const settleRunId = async <T>(result: {
@@ -6408,6 +6410,7 @@ export class Session<TState = unknown> {
       const threadId = await this.thread.ensureId({ requestContext: requestContextInput });
 
       const agent = this.machinery.getAgent();
+      const requireFreshRun = options?.requireFreshRun === true || agent.requireFreshSignalRun;
       await this.thread.ensureSubscription(threadId, agent, requestContextInput);
       assertNotCancelled();
 
@@ -6416,7 +6419,7 @@ export class Session<TState = unknown> {
       // run that is already on its way out. Routing a signal to it would hand
       // the message to a run that `completeDeferredAbort()` then terminates.
       if (!submittedAbortRequested && submittedRunId && submittedActiveRunId && submittedIsRunning) {
-        if (signal.type === 'user') {
+        if (signal.type === 'user' && !requireFreshRun) {
           // Decline as the sender: a gate re-armed on a reattached run has no
           // request context of its own, so without this the continuation runs
           // with no authenticated user and cannot resolve tenant credentials.
@@ -6442,6 +6445,7 @@ export class Session<TState = unknown> {
           threadId,
           ifActive,
           ifIdle: fallBackWhenIdle ? { ...ifIdle, behavior: 'discard' } : ifIdle,
+          requireFreshRun,
           ...(scopes ? { scopes } : {}),
         });
         const shouldObservePersistence = ifActive?.behavior === 'persist' || ifIdle?.behavior === 'persist';
@@ -6580,6 +6584,7 @@ export class Session<TState = unknown> {
         threadId,
         ifActive,
         ifIdle: { ...ifIdle, streamOptions: streamOptions as any },
+        requireFreshRun,
         ...(scopes ? { scopes } : {}),
       });
       void result.accepted.then(
@@ -6799,6 +6804,15 @@ export class Session<TState = unknown> {
         if (settled.action !== 'blocked') {
           onAdmitted();
           return settled;
+        }
+        if (settled.reason === 'fresh-run-required') {
+          this.emit({
+            type: 'error',
+            error: new Error(
+              "Your message wasn't sent. This session is busy; try again when it is idle, or use the approval button if one is available.",
+            ),
+          });
+          return { action: settled.action };
         }
         blocked = { reason: settled.reason ?? 'thread-blocked', runId: settled.runId! };
         return { action: settled.action };

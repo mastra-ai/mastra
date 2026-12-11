@@ -149,9 +149,12 @@ export async function deliverFactorySessionNotification({
       ...(notBefore && notification.priority === 'low' ? { ifIdle: { behavior: 'persist' as const } } : {}),
     },
   );
-  await Promise.all([result.persisted, result.accepted].filter(Boolean));
+  const [, accepted] = await Promise.all([result.persisted, result.accepted]);
 
   const notificationId = result.record.id;
+  if (accepted?.action === 'blocked') {
+    return { delivered: 'persisted', notificationId, reason: accepted.reason };
+  }
   const reason = result.decision.reason ? { reason: result.decision.reason } : {};
   switch (result.decision.action) {
     case 'deliver':

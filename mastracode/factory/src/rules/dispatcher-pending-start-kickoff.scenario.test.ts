@@ -63,6 +63,7 @@ async function mountFactory() {
   });
   let holdNextRun = false;
   const prompts: string[] = [];
+  const runUsers: unknown[] = [];
   const model = new MastraLanguageModelV2Mock({
     doStream: async ({ prompt }) => {
       prompts.push(JSON.stringify(prompt));
@@ -77,7 +78,10 @@ async function mountFactory() {
   const agent = new Agent({
     id: 'factory-agent',
     name: 'factory agent',
-    instructions: 'You work Factory cards.',
+    instructions: ({ requestContext }) => {
+      runUsers.push(requestContext.get('user'));
+      return 'You work Factory cards.';
+    },
     model,
     // Real thread memory, so a kickoff delivered into the thread is in every later prompt.
     memory: new MockMemory({ storage: memoryStorage }),
@@ -90,7 +94,7 @@ async function mountFactory() {
     modes: [{ id: 'build', name: 'Build', default: true, agent: mastra.getAgent('factory-agent') }],
   });
   await controller.init();
-  const session = await controller.createSession({ id: 'session-1', resourceId: PROJECT_ID, ownerId: 'user-1' });
+  const session = await controller.createSession({ id: 'session-1', resourceId: PROJECT_ID, ownerId: 'session-owner' });
   await session.thread.create();
   const threadId = session.thread.requireId();
 
@@ -115,13 +119,14 @@ async function mountFactory() {
     kickoffMessage: KICKOFF,
   });
 
-  const dispatcher = new FactoryDecisionDispatcher({
-    controller,
-    boards: autoStartingBoards(),
-    transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
-    storage,
-    ownerId: 'worker-1',
-  });
+  const dispatcher = (ownerId: string) =>
+    new FactoryDecisionDispatcher({
+      controller,
+      boards: autoStartingBoards(),
+      transitionService: new FactoryTransitionService({ storage, configVersion: 'rules-v1' }),
+      storage,
+      ownerId,
+    });
 
   /** Lists core's notification records for the card's thread. */
   const notifications = async () => {
@@ -142,7 +147,10 @@ async function mountFactory() {
 
   return {
     session,
-    dispatcher,
+    dispatcher: dispatcher('worker-1'),
+    retryDispatcher: dispatcher('worker-2'),
+    runUsers,
+    stop: () => storage.requestRunBindingStop({ orgId: 'org-1', sessionId: session.identity.getId(), at: new Date() }),
     notifications,
     dispatchNotifications,
     pendingStarts,
@@ -164,49 +172,54 @@ function kickoffsIn(prompt: string | undefined) {
 }
 
 describe('scenario: a started card kicks off its agent once', () => {
-  // COR-1678: a high-priority kickoff sent to a busy thread is answered `deliver`
-  // for a summary signal while the record stays pending. The dispatcher took that
-  // as a delivery that might be dropped, waited for the run to end and resent the
-  // kickoff under a new dedupe key, so the agent got it once per resend and once
-  // more when core's dispatch pass delivered the original pending record.
-  it.each([
-    { state: 'busy', busy: true },
-    { state: 'idle', busy: false },
-  ])('the agent is given a card kickoff once when the run is started while its session is $state', async ({ busy }) => {
-    const factory = await mountFactory();
-    if (busy) {
-      factory.holdNextRun();
-      void factory.session.sendMessage({ content: 'keep working' }).catch(() => {});
-      await waitFor(() => factory.prompts.length === 1, 'the busy run to reach the model');
-    }
-
-    const dispatching = factory.dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
-    if (busy) {
-      await waitFor(async () => (await factory.notifications()).length > 0, 'the kickoff to reach core');
-      factory.releaseBusyRun();
-    }
-    await dispatching;
-    await waitFor(
-      async () => (await factory.pendingStarts())[0]?.status === 'sent',
-      'the pending start to be marked sent',
-    );
-    const promptsBeforePass = factory.prompts.length;
-    // A record left pending is delivered by this pass into the idle thread, which starts one more run.
-    const deliveredByPass = await factory.dispatchNotifications();
-    await waitFor(
-      () => factory.prompts.length >= promptsBeforePass + Math.min(deliveredByPass, 1),
-      'a run started by the dispatch pass to reach the model',
-    );
-
-    expect(factory.prompts.at(-1)).toContain(KICKOFF);
-    expect(kickoffsIn(factory.prompts.at(-1))).toBe(1);
-    const records = await factory.notifications();
-    expect(records.filter(record => record.kind === 'run-kickoff')).toEqual([
-      expect.objectContaining({ status: 'delivered' }),
-    ]);
-    expect((await factory.pendingStarts())[0]?.status).toBe('sent');
-    // Only the run that took the kickoff ends as one the board started.
-    await waitFor(() => factory.runEnds.length === (busy ? 2 : 1), 'every run to end');
-    expect(factory.runEnds).toEqual([...(busy ? [{ status: 'done' }] : []), { status: 'done', boardStarted: true }]);
-  });
+  it.each(['idle', 'busy', 'stopped'] as const)(
+    'keeps kickoff retries in Factory when the thread is %s',
+    async state => {
+      const factory = await mountFactory();
+      const firstAttempt = new Date('2030-01-01T00:00:00Z');
+      const retryAttempt = new Date('2030-01-01T00:10:00Z');
+      const busy = state !== 'idle';
+      try {
+        if (busy) {
+          factory.holdNextRun();
+          void factory.session.sendMessage({ content: 'keep working' }).catch(() => {});
+          await waitFor(() => factory.prompts.length === 1, 'the busy run to reach the model');
+        }
+        const first = factory.dispatcher.runOnce(firstAttempt);
+        if (busy) {
+          await waitFor(
+            async () => (await factory.pendingStarts())[0]?.status === 'retry',
+            'the busy kickoff to be refused',
+            2000,
+          );
+          expect(await factory.notifications()).toEqual([]);
+          expect(await factory.dispatchNotifications()).toBe(0);
+          expect(factory.prompts.join('')).not.toContain(KICKOFF);
+          if (state === 'stopped') await factory.stop();
+          factory.releaseBusyRun();
+          await waitFor(() => !factory.session.stream.isActive(), 'the first run to become idle');
+          expect(await factory.dispatchNotifications()).toBe(0);
+          await factory.retryDispatcher.runOnce(retryAttempt);
+        }
+        await first;
+        expect(await factory.dispatchNotifications()).toBe(0);
+        await factory.retryDispatcher.runOnce(new Date('2030-01-02T00:00:00Z'));
+        expect(await factory.notifications()).toEqual([]);
+        expect((await factory.pendingStarts())[0]).toMatchObject({ status: 'sent', attempts: busy ? 2 : 1 });
+        expect(factory.prompts.reduce((total, prompt) => total + kickoffsIn(prompt), 0)).toBe(
+          state === 'stopped' ? 0 : 1,
+        );
+        if (state !== 'stopped') {
+          expect(factory.prompts.at(-1)).toContain(KICKOFF);
+          expect(factory.runUsers.at(-1)).toMatchObject({ workosId: 'user-1' });
+        }
+        expect(factory.runEnds).toEqual([
+          ...(busy ? [{ status: 'done' }] : []),
+          ...(state === 'stopped' ? [] : [{ status: 'done', boardStarted: true }]),
+        ]);
+      } finally {
+        factory.releaseBusyRun();
+      }
+    },
+  );
 });

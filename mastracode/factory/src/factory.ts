@@ -2180,6 +2180,7 @@ export class MastraFactory {
         coAuthor: this.#config.coAuthor ?? { name: 'mastra-platform[bot]' },
         ...(this.#config.disableBuiltinTools?.length ? { disableBuiltinTools: this.#config.disableBuiltinTools } : {}),
         modes: false,
+        requireFreshSignalRun: true,
         // User sessions carry no `factoryProjectId` to select this per session.
         plansDir: FACTORY_PLANS_DIR,
         // Subagents are disabled, matching the Mastra Code TUI default.

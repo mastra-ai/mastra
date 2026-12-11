@@ -80,6 +80,36 @@ describe('Agent signals: per-message scopes', () => {
     run.finish();
   });
 
+  it('refuses fresh-only input before it reaches a live run or its pending queue', async () => {
+    const runtime = new AgentThreadStreamRuntime();
+    const pubsub = new EventEmitterPubSub();
+    const agent = agentNamed('fresh-input-agent');
+    const ids = { resourceId: 'fresh-input-resource', threadId: 'fresh-input-thread' };
+    const runId = 'fresh-input-run';
+    const run = runningOutput(runId);
+    await pubsub.acquireLease(`${ids.resourceId}\u0000${ids.threadId}`, runId, 15000);
+    runtime.registerRun(
+      agent,
+      run.output,
+      { runId, memory: { resource: ids.resourceId, thread: ids.threadId } },
+      pubsub,
+    );
+
+    try {
+      const send = (contents: string, requireFreshRun?: boolean) =>
+        runtime.sendSignal(agent, { type: 'user-message', contents }, { ...ids, requireFreshRun }, pubsub).accepted;
+      await expect(send('separate turn only', true)).resolves.toEqual({
+        action: 'blocked',
+        reason: 'fresh-run-required',
+        runId,
+      });
+      await expect(send('ordinary follow-up')).resolves.toEqual({ action: 'deliver', runId });
+      expect(runtime.drainPendingSignals(runId, pubsub).map(signal => signal.contents)).toEqual(['ordinary follow-up']);
+    } finally {
+      run.finish();
+    }
+  });
+
   it('refuses a scoped signal into a suspended run started with other scopes, and queues one with its scopes', async () => {
     const runtime = new AgentThreadStreamRuntime();
     const agent = agentNamed('suspended-scopes-agent');
@@ -196,6 +226,27 @@ describe('Agent signals: per-message scopes', () => {
     await expect(result.accepted).resolves.toEqual({ action: 'blocked', reason: 'thread-blocked', runId: 'cross-run' });
     run.finish();
     senderSubscription.unsubscribe();
+  });
+
+  it('refuses a fresh-only wake when another process wins the lease', async () => {
+    const pubsub = new ControlledLeasePubSub();
+    const runtime = new AgentThreadStreamRuntime();
+    const agent = agentNamed('fresh-only-lease-agent');
+    const ids = { resourceId: 'fresh-only-lease-resource', threadId: 'fresh-only-lease-thread' };
+    pubsub.owners.set(`${ids.resourceId}\u0000${ids.threadId}`, 'lease-winner');
+
+    const sent = runtime.queueSignal(
+      agent,
+      { type: 'user-message', contents: 'separate turn only' },
+      { ...ids, requireFreshRun: true },
+      pubsub,
+    );
+    await expect(sent.accepted).resolves.toEqual({
+      action: 'blocked',
+      reason: 'fresh-run-required',
+      runId: 'lease-winner',
+    });
+    expect(pubsub.publishedData.some(event => event?.type === 'signal-enqueued')).toBe(false);
   });
 
   it('waits for the lease winner instead of forwarding a scoped idle wake to it', async () => {
@@ -356,6 +407,18 @@ describe('Agent signals: per-message scopes', () => {
       await waitForCondition(() => prompts.length === 1);
       const activeRunId = subscription.activeRunId();
 
+      const fresh = senderRuntime.sendSignal(
+        senderAgent,
+        { type: 'user-message', contents: 'fresh only while busy' },
+        { ...target, requireFreshRun: true, ifIdle: { behavior: 'wake', requireClaimedOwner: true } },
+        pubsub,
+      );
+      await expect(fresh.accepted).resolves.toEqual({
+        action: 'blocked',
+        reason: 'fresh-run-required',
+        runId: activeRunId,
+      });
+
       // The request to the owner carries no scopes, so a scoped message is refused at the sender.
       await expect(sendRemote('scoped while busy', ['request:r2']).accepted).rejects.toThrow(
         "scopes don't cross processes",
@@ -368,6 +431,7 @@ describe('Agent signals: per-message scopes', () => {
       await pubsub.flush();
       expect(prompts.join('')).toContain('plain while busy');
       expect(prompts.join('')).not.toContain('scoped while busy');
+      expect(prompts.join('')).not.toContain('fresh only while busy');
     } finally {
       releaseFirst();
       claim.unsubscribe();

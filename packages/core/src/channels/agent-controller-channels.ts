@@ -325,7 +325,12 @@ export class AgentControllerChannels extends AgentChannels {
       // context, so it's the run that posts their results to the chat.
       { requestContext, requireDelivery: true, untilIdle: true },
     );
-    await result.accepted;
+    const delivery = await result.accepted;
+    if (delivery.action === 'blocked' && delivery.reason === 'fresh-run-required') {
+      throw new Error(
+        "Your message wasn't sent. This session is busy; try again when it is idle, or use the approval button if one is available.",
+      );
+    }
   }
 
   /**

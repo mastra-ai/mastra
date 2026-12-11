@@ -546,11 +546,11 @@ interface DispatcherSession extends SkillSession {
       id: string;
       type: 'user' | 'reactive';
       tagName: string;
-      attributes?: { name: string };
+      attributes?: { name: string } | { kind: string; source: string; priority: string };
       contents: string;
       metadata?: Record<string, unknown>;
     },
-    options: { requestContext: RequestContext; requireDelivery?: boolean },
+    options: { requestContext: RequestContext; requireDelivery?: boolean; requireFreshRun?: boolean },
   ): { accepted: Promise<{ accepted: true; runId?: string; action?: string }> };
   subscribe(listener: AgentControllerEventListener): () => void;
   respondToToolSuspension(input: {
@@ -3872,12 +3872,15 @@ export class FactoryDecisionDispatcher {
             userId: startedBy,
             orgId: record.orgId,
           });
-          // The run's own verdict, not the delivery's: a kickoff delivered
-          // into a run that is already terminating is consumed without
-          // execution, and completing the pending start on the delivery ack
-          // alone strands the card with a success ledger entry.
-          const since = new Date();
+          const signalId = `factory-kickoff:${record.kickoffKey}`;
           const stopRequested = () => this.#runStopRequested(record.orgId, binding.id);
+          if (record.attempts <= 1) {
+            await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
+          } else {
+            if (await stopRequested()) throw new FactoryRunStopped();
+            if ((await session.thread.listActiveMessages()).some(message => message.id === signalId)) return;
+          }
+          const since = new Date();
           const run = watchRun(session, {
             timeoutMs: this.#skillCompletionObservationTimeoutMs,
             autoApprovedTool: await this.#autoApprovedExitTool({ ...record, workItemId: binding.workItemId }),
@@ -3888,68 +3891,43 @@ export class FactoryDecisionDispatcher {
               this.#controller.listActiveThreadRuns().some(active => active.threadId === binding.threadId),
             stopRequested,
           });
-          // The signals that carried the kickoff itself. A send answered while the thread is busy
-          // carries only a summary of it, and core keeps the kickoff pending for a later delivery.
-          const kickoffSignalIds = new Set<string>();
-          /**
-           * Sends the kickoff. Every send uses the same dedupe key: a kickoff core still holds pending
-           * takes the resend as its own delivery, where a new key would add a second kickoff beside it.
-           */
-          const sendKickoff = async () => {
-            await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
-            return awaitNotification(async () => {
-              // A run that ended before this send cannot be the kickoff's, so its end is not kept.
-              run.arm();
-              const sent = await session.sendNotificationSignal(
-                {
-                  source: 'factory',
-                  kind: 'run-kickoff',
-                  summary: record.message!,
-                  priority: 'high',
-                  payload: { message: record.message },
-                  sourceId: record.id,
-                  dedupeKey: `factory-kickoff:${record.kickoffKey}`,
-                  metadata: { [FACTORY_KICKOFF_METADATA_KEY]: record.kickoffKey },
-                },
-                { ifActive: { behavior: 'deliver' }, ifIdle: { behavior: 'wake' }, requestContext },
-              );
-              if (sent.record.deliveredSignalId) kickoffSignalIds.add(sent.record.deliveredSignalId);
-              return sent;
-            }, true);
-          };
           const signals = watchSignals(session);
-          /** Where the run that took this attempt's kickoff signal stands. */
-          const kickoffRun = () => signals.runOf(kickoffSignalIds);
+          const kickoffIds = new Set([signalId]);
           try {
-            let settled = await sendKickoff();
-            // `deliver` is the answer for a kickoff that joined a run in flight, for one a run
-            // that just ended took as the thread's next turn, and for a busy thread that got
-            // only a summary. Another run can start while the previous one is finishing, so
-            // follow every run boundary until a run takes the kickoff or a send wakes the session.
-            while (settled?.action === 'deliver') {
-              const sentAsSignal = kickoffSignalIds.size > 0;
-              if (!(await run.wait(sentAsSignal ? KICKOFF_HANDOVER_CHECK_MS : undefined))) {
-                throw new Error(
-                  sentAsSignal
-                    ? 'Factory kickoff was sent and no run took it.'
-                    : 'Factory kickoff is waiting on a run that has not ended.',
-                );
-              }
-              // Read at every run end, the kickoff run's included: a stop that aborts a run already
-              // failing ends it in `error`, and settling on that error would retry what was stopped.
-              // Armed first, so the end of a run that starts during the read is not missed.
-              const taken = kickoffRun();
-              if (!taken) run.arm();
-              if (await stopRequested()) throw new FactoryRunStopped();
-              if (taken) break;
-              // Core already sent the kickoff as a signal, and the run that just ended hands it to
-              // the thread's next turn. Sending again would prompt the agent twice; if no run takes
-              // it, `run.wait()` fails the attempt and the retry sends it.
-              if (sentAsSignal) continue;
-              settled = await sendKickoff();
+            if (await stopRequested()) throw new FactoryRunStopped();
+            run.arm();
+            const sent = session.sendSignal(
+              {
+                id: signalId,
+                type: 'reactive',
+                tagName: 'notification',
+                attributes: { kind: 'run-kickoff', source: 'factory', priority: 'high' },
+                contents: record.message,
+                metadata: { [FACTORY_KICKOFF_METADATA_KEY]: record.kickoffKey },
+              },
+              { requestContext, requireDelivery: true, requireFreshRun: true },
+            );
+            const settled = await sent.accepted.catch(() => undefined);
+            if (settled?.action === 'blocked') {
+              throw new FactoryDispatchError(
+                'notification_delivery_failed',
+                'Factory kickoff requires an idle session.',
+              );
             }
-            // An end observed before the kickoff's run began is another run's verdict.
-            if (kickoffRun() === 'in-flight' && run.endReason()) run.arm();
+            if (settled?.action !== 'wake' && settled?.action !== 'deliver') {
+              throw new FactoryDispatchError(
+                'skill_delivery_ambiguous',
+                'Factory kickoff admission could not be confirmed.',
+              );
+            }
+            while (settled.action === 'deliver' && !signals.runOf(kickoffIds)) {
+              if (!(await run.wait(KICKOFF_HANDOVER_CHECK_MS))) {
+                throw new FactoryDispatchError('run_terminal_event_missing', 'No run took the Factory kickoff signal.');
+              }
+              if (!signals.runOf(kickoffIds)) run.arm();
+              if (await stopRequested()) throw new FactoryRunStopped();
+            }
+            if (signals.runOf(kickoffIds) === 'in-flight' && run.endReason()) run.arm();
             await this.#recordRunStart(
               session,
               binding,

@@ -325,6 +325,8 @@ export interface MastraCodeConfig {
    * threads saved in another mode reopen as Build, and per-mode thinking defaults never apply.
    */
   modes?: AgentControllerMode[] | false;
+  /** @internal Refuse incoming signals that cannot start their own run. */
+  requireFreshSignalRun?: boolean;
   /**
    * Subagent definitions. Default: none. Pass `[...builtinSubagents]` to enable the
    * explore/plan/execute subagents, or your own definitions.
@@ -1513,6 +1515,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   const baseCodeAgent: Agent = createCodingAgent({
     id: CODE_AGENT_ID,
     name: 'Code Agent',
+    requireFreshSignalRun: config?.requireFreshSignalRun,
     ...(experimentalAgent === 'evented'
       ? { durable: { executionEngine: 'evented', storageVersion: eventedStorageVersion } }
       : agentStreamsOff

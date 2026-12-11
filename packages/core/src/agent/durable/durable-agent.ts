@@ -242,6 +242,7 @@ export class DurableAgent<
       // Preserve dynamic model resolution until a request context is available.
       model: ({ requestContext }) => agent.getModel({ requestContext }),
       notifications: agent.__getNotificationConfig(),
+      requireFreshSignalRun: agent.requireFreshSignalRun,
       durable: { executionEngine: (new.target as unknown as typeof DurableAgent).executionEngine },
     });
 

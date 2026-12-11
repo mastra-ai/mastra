@@ -1358,6 +1358,11 @@ export class Agent<
   // This flag is for agent network messages. We should change the agent network formatting and remove this flag after.
   private _agentNetworkAppend = false;
 
+  /** @internal Whether incoming signals must start a separate run. */
+  get requireFreshSignalRun(): boolean {
+    return this.#config.requireFreshSignalRun === true;
+  }
+
   /**
    * Creates a new Agent instance with the specified configuration.
    *
@@ -14809,7 +14814,7 @@ export class Agent<
         methodType,
         durableAgentId: this.id,
         // A run that holds no thread runs beside the thread's run and leaves its signals to it.
-        signalsStored: holdsThread && this.__usesSharedRunLog(),
+        signalsStored: holdsThread && !this.requireFreshSignalRun && this.__usesSharedRunLog(),
         durableAgentName: this.name,
       });
     } catch (error) {
