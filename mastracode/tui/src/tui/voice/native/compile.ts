@@ -45,6 +45,7 @@ function resolveAsset(name: string): string {
     join(here, 'native', name), // bundled chunk sitting beside dist/native/
     join(here, '..', 'native', name),
     join(here, '..', '..', 'native', name),
+    join(dirname(process.execPath), 'native', name), // standalone executable: native/ beside it
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;

@@ -145,7 +145,16 @@ export const mcpOauthAuthenticateScenario = {
       );
     }
 
-    const callbackResponse = await fetch(authorizationUrl, { redirect: 'follow' });
+    const authorizeResponse = await fetch(authorizationUrl, { redirect: 'manual' });
+    const callbackUrl = authorizeResponse.headers.get('location');
+    if (!callbackUrl) {
+      throw new Error(`OAuth authorize did not redirect: HTTP ${authorizeResponse.status}`);
+    }
+    // The callback server binds the first address `localhost` resolves to. A browser
+    // tries them all; fetch can settle on the IPv4 one alone, so retry on IPv6.
+    const callbackResponse = await fetch(callbackUrl).catch(() =>
+      fetch(callbackUrl.replace('//localhost:', '//[::1]:')),
+    );
     if (!callbackResponse.ok) {
       throw new Error(`OAuth callback failed: HTTP ${callbackResponse.status}`);
     }

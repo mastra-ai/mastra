@@ -6,6 +6,7 @@ import { LLMock } from '@copilotkit/aimock';
 import { LibSQLStore } from '@mastra/libsql';
 import { afterAll, describe, it } from 'vitest';
 
+import { resolveBinaryCommand } from './terminal-backend-binary.js';
 import type { TerminalRunConfig } from './terminal-backend.js';
 import { runTerminalBackend } from './terminal-backend.js';
 import type { McE2eScenario, ScenarioName } from './tui/index.js';
@@ -235,16 +236,12 @@ async function prepareTerminalRun(
   const launchCwd = projectDir;
 
   const env: Record<string, string | null> = {
-    ...(aimockBaseUrl
-      ? {
-          OPENAI_API_KEY: openAiApiKey,
-          OPENAI_BASE_URL: aimockBaseUrl,
-          GOOGLE_GENERATIVE_AI_API_KEY: null,
-          GOOGLE_API_KEY: null,
-          ANTHROPIC_API_KEY: null,
-          MASTRA_GATEWAY_API_KEY: null,
-        }
-      : {}),
+    // Provider keys from the developer's shell would change which models the app picks.
+    GOOGLE_GENERATIVE_AI_API_KEY: null,
+    GOOGLE_API_KEY: null,
+    ANTHROPIC_API_KEY: null,
+    MASTRA_GATEWAY_API_KEY: null,
+    ...(aimockBaseUrl ? { OPENAI_API_KEY: openAiApiKey, OPENAI_BASE_URL: aimockBaseUrl } : {}),
     HOME: isolatedHome,
     MASTRA_APP_DATA_DIR: isolatedAppDataDir,
     MASTRA_DB_PATH: dbPath,
@@ -309,6 +306,7 @@ export function defineTerminalBackendVitestTests(options: { shardIndex?: number;
   const shardIndex = options.shardIndex ?? parseShardNumber('MC_E2E_VITEST_SHARD_INDEX', 0);
   const shardTotal = options.shardTotal ?? parseShardNumber('MC_E2E_VITEST_SHARD_TOTAL', 1);
   const scenarioNames = selectScenarioNames(shardIndex, shardTotal);
+  const binaryCommand = resolveBinaryCommand();
 
   afterAll(() => {
     try {
@@ -326,9 +324,14 @@ export function defineTerminalBackendVitestTests(options: { shardIndex?: number;
 
     for (const scenarioName of scenarioNames) {
       const scenario = getScenario(scenarioName);
-      const register = scenario.skipReason ? it.skip : it;
+      const skipReason =
+        scenario.skipReason ??
+        (binaryCommand && scenario.inProcessApp
+          ? 'constructs the app in-process; not runnable with MC_E2E_BINARY'
+          : undefined);
+      const register = skipReason ? it.skip : it;
       register(
-        scenario.skipReason ? `${scenario.testName} (${scenario.skipReason})` : scenario.testName,
+        skipReason ? `${scenario.testName} (${skipReason})` : scenario.testName,
         async () => {
           await runScenarioInProcess(scenario);
         },

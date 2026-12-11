@@ -126,7 +126,10 @@ export async function scanCommandDirectory(
     if (visitedDirectories.has(realDirectory)) return commands;
     visitedDirectories.add(realDirectory);
 
-    const entries = await fs.readdir(dirPath, { withFileTypes: true });
+    // readdir order depends on the runtime and filesystem; sort so the command order is stable.
+    const entries = (await fs.readdir(dirPath, { withFileTypes: true })).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
 
     for (const entry of entries) {
       if (entry.name === 'node_modules') continue;
