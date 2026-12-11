@@ -23,14 +23,33 @@ const factories: RuntimeFactories = {
   },
 };
 
-/** A location context with the parts the runtime touches: its directory, events and storage. */
-function location(directory: string): Plugin.Context {
+type DeletedEvent = { id: string; type: 'session.deleted'; data: { sessionID: string } };
+
+/**
+ * A location context with the parts the runtime touches: its directory, events and storage.
+ * Events the test hands to `deliver` reach the runtime's subscription.
+ */
+function location(directory: string): Plugin.Context & { deliver(event: DeletedEvent): void } {
   const stored = new Map<string, unknown>();
+  const pending: DeletedEvent[] = [];
+  let wake: (() => void) | undefined;
   return {
     location: { directory },
+    /** Queues an event for the stream and wakes its reader. */
+    deliver(event: DeletedEvent) {
+      pending.push(event);
+      wake?.();
+    },
     event: {
-      subscribe: () => ({
-        async *[Symbol.asyncIterator]() {},
+      subscribe: ({ signal }: { signal?: AbortSignal } = {}) => ({
+        async *[Symbol.asyncIterator]() {
+          signal?.addEventListener('abort', () => wake?.());
+          while (!signal?.aborted) {
+            const next = pending.shift();
+            if (next) yield next;
+            else await new Promise<void>(resolve => (wake = resolve));
+          }
+        },
       }),
     },
     storage: {
@@ -41,8 +60,11 @@ function location(directory: string): Plugin.Context {
         entries: [...stored].filter(([name]) => name.startsWith(prefix)).map(([name, value]) => ({ key: name, value })),
       }),
     },
-  } as unknown as Plugin.Context;
+  } as unknown as Plugin.Context & { deliver(event: DeletedEvent): void };
 }
+
+/** Lets the runtime's event stream and handlers run. */
+const flush = () => new Promise(resolve => setTimeout(resolve, 20));
 
 const base = mkdtempSync(path.join(tmpdir(), 'mastra-om-runtime-'));
 const previousData = process.env.XDG_DATA_HOME;
@@ -109,7 +131,7 @@ describe('process runtime', () => {
     expect(() => first.engine('ses_1')).toThrow(/disposed/);
   });
 
-  it('gives a build a newer build retired a disposed runtime that never opens the database', async () => {
+  it('gives a retired build a disposed runtime that never opens the database', async () => {
     const options = parseOptions(undefined);
     const current = getRuntime(options, factories);
     const entry = globals[key] as { build: string; retired: Set<string> };
@@ -127,10 +149,14 @@ describe('process runtime', () => {
     const runtime = getRuntime(parseOptions(undefined), factories);
     const nonces = runtime.shared('nonces', () => new Map<string, string>());
     nonces.set('n1', 'ses_1');
-    expect(getRuntime(parseOptions(undefined), factories).shared('nonces', () => new Map()).get('n1')).toBe('ses_1');
+    expect(
+      getRuntime(parseOptions(undefined), factories)
+        .shared('nonces', () => new Map())
+        .get('n1'),
+    ).toBe('ses_1');
   });
 
-  it('removes the stored flags and helper keys of a cleared session and forgets its state', async () => {
+  it('removes the stored flags of a cleared session, keeps its helper sessions and resets its state', async () => {
     const runtime = getRuntime(parseOptions(undefined), factories);
     const ctx = location('/a');
     runtime.connect(ctx);
@@ -140,13 +166,74 @@ describe('process runtime', () => {
     await ctx.storage.set('helper/ses_2/contract/scripted', 'ses_other');
     const before = runtime.session('ses_1');
     before.step = 3;
+    before.lastUserId = 'msg_1';
+    before.thresholds = { messageTokens: 30_000, observationTokens: 40_000 };
+    const firstAbort = before.abort;
 
     await runtime.clearSession('ses_1');
 
     expect(await ctx.storage.get('session/ses_1')).toBeUndefined();
-    expect(await ctx.storage.get('helper/ses_1/contract/scripted')).toBeUndefined();
+    // Helper sessions carry model requests and stay for reuse after a memory clear.
+    expect(await ctx.storage.get('helper/ses_1/contract/scripted')).toBe('ses_helper');
     expect(await ctx.storage.get('helper/ses_2/contract/scripted')).toBe('ses_other');
-    expect(before.abort.signal.aborted).toBe(true);
-    expect(runtime.session('ses_1')).not.toBe(before);
+    expect(firstAbort.signal.aborted).toBe(true);
+    const after = runtime.session('ses_1');
+    expect(after).toBe(before);
+    expect(after.abort.signal.aborted).toBe(false);
+    expect(after).toMatchObject({ step: 0, managed: { value: false } });
+    expect(after.lastUserId).toBeUndefined();
+    expect(after.thresholds).toBeUndefined();
+  });
+
+  it('never runs two turns of one session side by side across a clear', async () => {
+    const runtime = getRuntime(parseOptions(undefined), factories);
+    runtime.connect(location('/a'));
+    await runtime.ready();
+    const state = runtime.session('ses_1');
+    const order: string[] = [];
+    let releaseTurn!: () => void;
+    const turnHeld = new Promise<void>(resolve => (releaseTurn = resolve));
+
+    const turn1 = state.mutex.run(async () => {
+      order.push('turn-1:start');
+      await turnHeld;
+      order.push('turn-1:end');
+    });
+    const clearing = runtime.clearSession('ses_1');
+    // A turn that took the state before the clear and queues behind it.
+    const turn2 = state.mutex.run(async () => {
+      order.push('turn-2:start');
+      await flush();
+      order.push('turn-2:end');
+    });
+    releaseTurn();
+    await clearing;
+    // A caller arriving after the clear gets the same object, so it queues behind turn 2.
+    const turn3 = runtime.session('ses_1').mutex.run(async () => {
+      order.push('turn-3');
+    });
+    await Promise.all([turn1, turn2, turn3]);
+
+    expect(order).toEqual(['turn-1:start', 'turn-1:end', 'turn-2:start', 'turn-2:end', 'turn-3']);
+  });
+
+  it('forgets a deleted session once the work queued on it finished', async () => {
+    const runtime = getRuntime(parseOptions(undefined), factories);
+    const ctx = location('/a');
+    runtime.connect(ctx);
+    await runtime.ready();
+    const state = runtime.session('ses_1');
+    let releaseTurn!: () => void;
+    const turn = state.mutex.run(() => new Promise<void>(resolve => (releaseTurn = resolve)));
+
+    ctx.deliver({ id: 'evt_1', type: 'session.deleted', data: { sessionID: 'ses_1' } });
+    await flush();
+    // The running turn still holds the object.
+    expect(runtime.session('ses_1')).toBe(state);
+
+    releaseTurn();
+    await turn;
+    await flush();
+    expect(runtime.session('ses_1')).not.toBe(state);
   });
 });

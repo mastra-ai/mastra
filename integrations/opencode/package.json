@@ -65,7 +65,6 @@
     "@mastra/memory": "workspace:*",
     "@opencode/client": "2.5.1",
     "@opencode/plugin": "2.5.1",
-    "@opencode/theme": "2.5.1",
     "zod": "catalog:"
   },
   "peerDependencies": {
@@ -88,6 +87,7 @@
     "@internal/lint": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@opencode/sdk": "2.5.1",
+    "@opencode/theme": "2.5.1",
     "@opentui/core": "0.9.13",
     "@opentui/solid": "0.9.13",
     "@types/node": "22.19.15",

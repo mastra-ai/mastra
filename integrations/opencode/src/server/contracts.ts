@@ -133,10 +133,17 @@ export interface Runtime {
   ctxFor(sessionID: string): Plugin.Context | undefined;
   /**
    * Observes a session's backlog in batches, reporting progress. Rejects with "unavailable" while
-   * backlog attach is not implemented.
+   * backlog attach is not implemented. An implementation calls `onProgress(0, total)` once before
+   * its first batch: the RPC handler resolves the `attach` call at the first progress callback and
+   * would otherwise wait for the whole first batch.
    */
   attach(sessionID: string, onProgress: (done: number, total: number) => void): Promise<void>;
-  /** Removes the session's observations, mirrored units, helper session keys and stored flags. */
+  /**
+   * Clears the session's memory: the OM record, the mirrored units, the stored flags under
+   * `session/<id>` and the in-process session state. It leaves the helper sessions and their
+   * `helper/<id>/...` keys, which are transport and are reused; the model path removes them when
+   * the session is deleted.
+   */
   clearSession(sessionID: string): Promise<void>;
   /** Waits for background engine work, stops the subscriber and closes the database. */
   dispose(): Promise<void>;

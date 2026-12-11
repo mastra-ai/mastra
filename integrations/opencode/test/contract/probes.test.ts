@@ -6,9 +6,7 @@ import type { Harness } from './harness.js';
 import { PROBE_PLUGIN, probe, record, textOf } from './probe.js';
 import type { RecordedCall } from './probe.js';
 
-// Host probes S1 to S5 from the design plan (D:/dev/mastra-plans/opencode-om-v2.md, "Phase 0:
-// spikes"). Each answers one assumption the plugin's design rests on, against a real OpenCode
-// host with the built plugin and the probe plugin loaded the way a user's config loads them.
+// Host probes S1 to S5 from the design plan's spike table.
 
 let harness: Harness;
 
@@ -19,8 +17,8 @@ beforeAll(async () => {
     config: { agents: { observer: { model: `${ALT_MODEL.providerID}/${ALT_MODEL.id}` } } },
   });
   // Rewritten helper requests carry PROBE-REWRITTEN and the nonce; answer with the nonce.
-  harness.model.script((request) => {
-    const prompt = request.user.find((text) => text.startsWith('PROBE-REWRITTEN '));
+  harness.model.script(request => {
+    const prompt = request.user.find(text => text.startsWith('PROBE-REWRITTEN '));
     if (!prompt) return undefined;
     return { text: `OBSERVED ${prompt.slice('PROBE-REWRITTEN '.length)}`, usage: { input: 123, output: 7 } };
   });
@@ -32,7 +30,7 @@ afterAll(async () => {
 
 /** The `context` calls recorded for one session, oldest first. */
 const contextCalls = (sessionID: string): RecordedCall[] =>
-  probe().context.filter((call) => call.sessionID === sessionID);
+  probe().context.filter(call => call.sessionID === sessionID);
 
 describe('S1 model path', () => {
   test('config overrides the hidden agent model registered by a plugin', async () => {
@@ -50,7 +48,7 @@ describe('S1 model path', () => {
     const end = await harness.prompt(parent.id, 'Start the turn.');
     expect(end.type).toBe('session.execution.succeeded');
 
-    const result = probe().helper.find((entry) => entry.parentID === parent.id && entry.via === 'context-hook');
+    const result = probe().helper.find(entry => entry.parentID === parent.id && entry.via === 'context-hook');
     // No deadlock: the call returned while the parent's context hook was still running.
     expect(result?.error).toBeUndefined();
     expect(result?.text).toBe(`OBSERVED ${result?.nonce}`);
@@ -58,8 +56,8 @@ describe('S1 model path', () => {
     expect(result?.tokens?.output).toBe(7);
 
     // The request reached the model as the generate hook rewrote it, on the configured model.
-    const sent = harness.model.requests.find((request) =>
-      request.user.some((text) => text === `PROBE-REWRITTEN ${result?.nonce}`),
+    const sent = harness.model.requests.find(request =>
+      request.user.some(text => text === `PROBE-REWRITTEN ${result?.nonce}`),
     );
     expect(sent?.model).toBe(ALT_MODEL.id);
     expect(sent?.tools).toEqual([]);
@@ -67,7 +65,7 @@ describe('S1 model path', () => {
     expect(sent?.user).toEqual([`PROBE-REWRITTEN ${result?.nonce}`]);
 
     // The generate hook saw the helper session, the observer agent and its model.
-    const hooked = probe().generate.find((call) => call.sessionID === result?.childID);
+    const hooked = probe().generate.find(call => call.sessionID === result?.childID);
     expect(hooked?.agent).toBe('observer');
     // The request also names the model's variant (`default`).
     expect(hooked?.model).toMatchObject({ providerID: ALT_MODEL.providerID, id: ALT_MODEL.id });
@@ -82,13 +80,45 @@ describe('S1 model path', () => {
   test('a helper request from background work completes while the parent turn runs', async () => {
     const parent = await harness.session('s1-background');
     await harness.plugin('s1-background', 'mastra-om-probe');
-    const ctx = probe().contexts.find((context) => context.location.directory === harness.location('s1-background').directory);
+    const ctx = probe().contexts.find(
+      context => context.location.directory === harness.location('s1-background').directory,
+    );
     expect(ctx).toBeDefined();
-    const turn = harness.prompt(parent.id, 'Run while the Observer works.');
-    const result = await probe().helperCall(ctx!, parent.id, 'background');
-    expect((await turn).type).toBe('session.execution.succeeded');
-    expect(result.error).toBeUndefined();
-    expect(result.text).toBe(`OBSERVED ${result.nonce}`);
+
+    // The parent's model request is held until the helper request has reached the model, so the
+    // helper call provably runs while the parent turn is in flight.
+    const order: string[] = [];
+    let helperArrived!: () => void;
+    const arrived = new Promise<void>(resolve => (helperArrived = resolve));
+    const removeHelperWatch = harness.model.script(request => {
+      if (request.user.some(text => text.startsWith('PROBE-REWRITTEN '))) {
+        order.push('helper-request');
+        helperArrived();
+      }
+      return undefined;
+    });
+    const removeParentHold = harness.model.script(async request => {
+      if (!request.user.includes('Run while the Observer works.') || request.tools.length === 0) return undefined;
+      order.push('parent-request');
+      await arrived;
+      order.push('parent-reply');
+      return { text: 'Parent answer after the helper.' };
+    });
+    try {
+      const turn = harness.prompt(parent.id, 'Run while the Observer works.');
+      await until(
+        () => order,
+        list => list.includes('parent-request'),
+      );
+      const result = await probe().helperCall(ctx!, parent.id, 'background');
+      expect((await turn).type).toBe('session.execution.succeeded');
+      expect(result.error).toBeUndefined();
+      expect(result.text).toBe(`OBSERVED ${result.nonce}`);
+      expect(order).toEqual(['parent-request', 'helper-request', 'parent-reply']);
+    } finally {
+      removeParentHold();
+      removeHelperWatch();
+    }
   });
 });
 
@@ -100,7 +130,7 @@ describe('S2 storage', () => {
     expect(existsSync(file)).toBe(true);
 
     // The runtime the built plugin created inside the host, through its own module copy.
-    const runtime = sharedRuntime()!.runtime as unknown as {
+    const runtime = sharedRuntime()?.runtime as unknown as {
       engine(sessionID: string): { getStorage(): MemoryStorageLike };
     };
     const storage = runtime.engine('ses_probe_s2').getStorage();
@@ -141,27 +171,39 @@ describe('S3 hook shape', () => {
     expect(calls).toHaveLength(3);
 
     const stored = await harness.sdk.sessions.context({ sessionID: session.id });
-    const storedAssistants = stored.filter((row) => row.type === 'assistant').map((row) => row.id);
-    const storedUsers = stored.filter((row) => row.type === 'user').map((row) => row.id);
+    const storedAssistants = stored.filter(row => row.type === 'assistant').map(row => row.id);
+    const storedUsers = stored.filter(row => row.type === 'user').map(row => row.id);
 
     calls.forEach((call, step) => {
-      const assistants = call.messages.filter((message) => message.role === 'assistant');
-      const tools = call.messages.filter((message) => message.role === 'tool');
-      const users = call.messages.filter((message) => message.role === 'user');
+      const assistants = call.messages.filter(message => message.role === 'assistant');
+      const tools = call.messages.filter(message => message.role === 'tool');
+      const users = call.messages.filter(message => message.role === 'user');
       // Step n sees the n assistant messages of earlier steps, each with its own stored row id.
       expect(assistants).toHaveLength(step);
-      expect(assistants.map((message) => message.id)).toEqual(storedAssistants.slice(0, step));
+      expect(assistants.map(message => message.id)).toEqual(storedAssistants.slice(0, step));
       // Tool results carry no id; they belong to the assistant message before them.
       for (const tool of tools) expect(tool.id).toBeUndefined();
-      expect(users.map((message) => message.id)).toEqual(storedUsers);
+      expect(users.map(message => message.id)).toEqual(storedUsers);
 
-      // Every tool call is followed by its result before the next assistant message.
-      const calledIds = assistants.flatMap((message) =>
-        message.content.filter((part) => part.type === 'tool-call').map((part) => part.id),
+      // Each assistant message is followed right away by one tool message per call, in call order.
+      call.messages.forEach((message, index) => {
+        if (message.role !== 'assistant') return;
+        const calledIds = message.content.filter(part => part.type === 'tool-call').map(part => part.id);
+        const following = call.messages.slice(index + 1, index + 1 + calledIds.length);
+        expect(following.map(next => next.role)).toEqual(calledIds.map(() => 'tool'));
+        expect(following.map(next => next.content.map(part => part.id))).toEqual(calledIds.map(id => [id]));
+      });
+
+      // Only user, assistant and tool messages: no system-update messages, and no effort parts.
+      expect(new Set(call.messages.map(message => message.role))).toEqual(
+        new Set(step === 0 ? ['user'] : ['user', 'assistant', 'tool']),
       );
-      const resultIds = tools.flatMap((message) => message.content.map((part) => part.id));
-      expect(resultIds).toEqual(calledIds);
+      expect(call.messages.flatMap(message => message.content).some(part => part.type === 'effort')).toBe(false);
     });
+
+    // The reasoning the model streamed in the first step is kept in that assistant message.
+    const firstStep = calls[2]!.messages.find(message => message.role === 'assistant');
+    expect(firstStep?.content[0]).toMatchObject({ type: 'reasoning', text: 'Two commands first.' });
     // Three model calls made three assistant rows; the last one holds the final text.
     expect(storedAssistants).toHaveLength(3);
   });
@@ -173,15 +215,15 @@ describe('S4 compaction', () => {
     await harness.prompt(session.id, 'First request before compaction.');
     await harness.prompt(session.id, 'Second request, kept after compaction.');
     const before = await harness.sdk.sessions.context({ sessionID: session.id });
-    const keep = before.filter((row) => row.type === 'user').at(-1)!;
+    const keep = before.filter(row => row.type === 'user').at(-1)!;
 
-    probe().compactionResult = (event) =>
+    probe().compactionResult = event =>
       event.sessionID === session.id
         ? { summary: 'PROBE-SUMMARY', metadata: { 'mastra-om': { cursor: 42 }, keepID: keep.id } }
         : undefined;
     try {
       await harness.sdk.sessions.compact({ sessionID: session.id });
-      await harness.waitFor('session.compaction.ended', (event) => event.data.sessionID === session.id);
+      await harness.waitFor('session.compaction.ended', event => event.data.sessionID === session.id);
     } finally {
       probe().compactionResult = undefined;
     }
@@ -203,17 +245,19 @@ describe('S4 compaction', () => {
     expect(textOf(checkpoint!)).not.toContain('First request before compaction.');
     expect(prompt?.role).toBe('user');
     expect(textOf(prompt!)).toBe('Third request after compaction.');
-    expect(probe().compaction.some((call) => call.sessionID === session.id)).toBe(true);
+    expect(probe().compaction.some(call => call.sessionID === session.id)).toBe(true);
   });
 
   test('a provider overflow calls the compaction hook and retries the step once', async () => {
     const session = await harness.session('s4-overflow');
     await harness.prompt(session.id, 'Fill the context.');
-    const compactions = probe().compaction.filter((call) => call.sessionID === session.id).length;
+    const compactions = probe().compaction.filter(call => call.sessionID === session.id).length;
     const seen = contextCalls(session.id).length;
 
-    probe().compactionResult = (event) =>
-      event.sessionID === session.id ? { summary: 'PROBE-OVERFLOW-SUMMARY', metadata: { 'mastra-om': { cursor: 7 } } } : undefined;
+    probe().compactionResult = event =>
+      event.sessionID === session.id
+        ? { summary: 'PROBE-OVERFLOW-SUMMARY', metadata: { 'mastra-om': { cursor: 7 } } }
+        : undefined;
     harness.model.enqueue({ overflow: true }, { text: 'Answer after the retry.' });
     try {
       const end = await harness.prompt(session.id, 'This request overflows.');
@@ -224,7 +268,7 @@ describe('S4 compaction', () => {
     const after = contextCalls(session.id).slice(seen);
     record('overflow-retry', after);
 
-    expect(probe().compaction.filter((call) => call.sessionID === session.id)).toHaveLength(compactions + 1);
+    expect(probe().compaction.filter(call => call.sessionID === session.id)).toHaveLength(compactions + 1);
     // One call before the overflow, one retry after the compaction.
     expect(after).toHaveLength(2);
     // The retry sees only the checkpoint: the request that overflowed is folded into its recent
@@ -235,9 +279,9 @@ describe('S4 compaction', () => {
     expect(textOf(retry[0]!)).toContain('[User]: This request overflows.');
     expect(retry[0]?.metadata).toMatchObject({ 'mastra-om': { cursor: 7 }, keepID: expect.any(String) });
     const stored = await harness.sdk.sessions.context({ sessionID: session.id });
-    expect(stored.some((row) => row.type === 'assistant' && JSON.stringify(row).includes('Answer after the retry.'))).toBe(
-      true,
-    );
+    expect(
+      stored.some(row => row.type === 'assistant' && JSON.stringify(row).includes('Answer after the retry.')),
+    ).toBe(true);
   });
 });
 
@@ -250,7 +294,8 @@ describe('S5 module sharing', () => {
     const a = harness.location('s5-a').directory;
     const b = harness.location('s5-b').directory;
 
-    // One probe module evaluation per location: module state is not shared.
+    // One evaluation of the probe plugin's module per location (the probe counts its own; this
+    // does not count evaluations of @mastra/opencode): module state is not shared.
     const setups = probe().setups;
     expect(setups).toContain(a);
     expect(setups).toContain(b);
@@ -259,8 +304,8 @@ describe('S5 module sharing', () => {
 
     // The built plugin's runtime on globalThis holds both locations' registrations.
     const registered = await until(
-      () => sharedRuntime()?.runtime.registered,
-      (map) => map !== undefined && map.has(a) && map.has(b),
+      () => sharedRuntime()?.runtime?.registered,
+      map => map !== undefined && map.has(a) && map.has(b),
     );
     expect(registered?.get(a)).toEqual(registered?.get(b));
   });

@@ -95,10 +95,15 @@ export type Reply =
   /** Any other HTTP error. */
   | { status: number; body: unknown };
 
-/** Picks the reply for a request, or returns undefined to let the next rule decide. */
-export type Responder = (request: ChatRequest) => Reply | undefined;
+/**
+ * Picks the reply for a request, or returns undefined to let the next rule decide. A responder
+ * may return a promise to hold the reply, for tests that need requests to overlap.
+ */
+export type Responder = (request: ChatRequest) => Reply | undefined | Promise<Reply | undefined>;
 
+/** The scripted OpenAI-compatible endpoint the harness host talks to. */
 export interface ScriptedModel {
+  /** Base URL of the endpoint, `http://127.0.0.1:<port>/v1`. */
   baseURL: string;
   /** Every request, oldest first. */
   requests: ChatRequest[];
@@ -108,6 +113,7 @@ export interface ScriptedModel {
   script(responder: Responder): () => void;
   /** Queues replies for agent-loop requests (those offering tools), consumed in order. */
   enqueue(...replies: Reply[]): void;
+  /** Stops the server and drops open connections. */
   close(): Promise<void>;
 }
 
@@ -141,14 +147,14 @@ export async function startScriptedModel(): Promise<ScriptedModel> {
     const chat: ChatRequest = {
       model: body.model ?? '',
       messages,
-      tools: (body.tools ?? []).map((tool) => tool.function?.name ?? ''),
-      system: messages.filter((message) => message.role === 'system').map(messageText),
-      user: messages.filter((message) => message.role === 'user').map(messageText),
+      tools: (body.tools ?? []).map(tool => tool.function?.name ?? ''),
+      system: messages.filter(message => message.role === 'system').map(messageText),
+      user: messages.filter(message => message.role === 'user').map(messageText),
     };
     requests.push(chat);
     let reply: Reply | undefined;
     for (const responder of [...responders].reverse()) {
-      reply = responder(chat);
+      reply = await responder(chat);
       if (reply) break;
     }
     if (!reply && chat.tools.length > 0) reply = queue.shift();
@@ -161,11 +167,12 @@ export async function startScriptedModel(): Promise<ScriptedModel> {
       response.end(JSON.stringify({ error: { message: String(error) } }));
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
     baseURL: `http://127.0.0.1:${port}/v1`,
     requests,
+    /** See {@link ScriptedModel.script}. */
     script(responder) {
       responders.push(responder);
       return () => {
@@ -173,11 +180,13 @@ export async function startScriptedModel(): Promise<ScriptedModel> {
         if (index !== -1) responders.splice(index, 1);
       };
     },
+    /** See {@link ScriptedModel.enqueue}. */
     enqueue(...replies) {
       queue.push(...replies);
     },
+    /** See {@link ScriptedModel.close}. */
     close: () =>
-      new Promise((resolve) => {
+      new Promise(resolve => {
         server.closeAllConnections();
         server.close(() => resolve());
       }),
@@ -205,6 +214,7 @@ function send(response: ServerResponse, reply: Reply): void {
     return;
   }
   response.writeHead(200, { 'content-type': 'text/event-stream' });
+  /** Writes one streamed completion chunk. */
   const chunk = (delta: object, finish: string | null = null) =>
     response.write(
       `data: ${JSON.stringify({
@@ -294,7 +304,9 @@ export type ExecutionEnd = Extract<
   { type: 'session.execution.succeeded' | 'session.execution.failed' | 'session.execution.interrupted' }
 >;
 
+/** A running harness host with its scripted model. */
 export interface Harness {
+  /** The in-process OpenCode host's client. */
   readonly sdk: Sdk;
   readonly model: ScriptedModel;
   /** Every event the host published, in arrival order. */
@@ -315,6 +327,7 @@ export interface Harness {
     type: Type,
     matches?: (event: Extract<OpenCodeEvent, { type: Type }>) => boolean,
   ): Promise<Extract<OpenCodeEvent, { type: Type }>>;
+  /** Stops the event reader, the host and the scripted model, in that order. */
   close(): Promise<void>;
 }
 
@@ -322,6 +335,9 @@ export interface Harness {
  * Starts the scripted model and an in-process OpenCode host that loads the built plugin from
  * this package, as a user's `opencode.json` would. The plugin must be built first
  * (`pnpm build:lib`); contract tests never build, because parallel work shares `dist`.
+ *
+ * A test file must import this module before anything that loads `@opencode/sdk` or
+ * `@opencode/plugin`: importing it replaces `process.env`, and the SDK reads its paths once.
  */
 export async function startHarness(input: HarnessOptions = {}): Promise<Harness> {
   if (!input.withoutPlugin && !existsSync(path.join(PACKAGE_DIR, 'dist', 'index.js'))) {
@@ -336,13 +352,20 @@ export async function startHarness(input: HarnessOptions = {}): Promise<Harness>
     ...(input.packages ?? []),
   ];
   const content = { ...modelConfig(model.baseURL), plugins, ...input.config };
-  const sdk = await OpenCode.create({
-    database: { path: ':memory:' },
-    config: { directory: configDir, project: false, content: JSON.stringify(content) },
-    models: { fetch: false },
-    fs: { filewatcher: false, fff: false },
-    plugins: input.plugins ?? [],
-  });
+  let sdk: Sdk;
+  try {
+    sdk = await OpenCode.create({
+      database: { path: ':memory:' },
+      config: { directory: configDir, project: false, content: JSON.stringify(content) },
+      models: { fetch: false },
+      fs: { filewatcher: false, fff: false },
+      plugins: input.plugins ?? [],
+    });
+  } catch (error) {
+    // The server would otherwise keep the test process alive.
+    await model.close();
+    throw error;
+  }
 
   const events: OpenCodeEvent[] = [];
   const abort = new AbortController();
@@ -354,22 +377,26 @@ export async function startHarness(input: HarnessOptions = {}): Promise<Harness>
     sdk,
     model,
     events,
+    /** See {@link Harness.location}. */
     location(name) {
       const directory = path.join(root, 'locations', name);
       mkdirSync(directory, { recursive: true });
       return { directory };
     },
+    /** See {@link Harness.plugin}. */
     async plugin(name, id) {
       const location = harness.location(name);
       const list = await until(
         () => sdk.plugin.list({ location }),
-        (result) => result.data.some((plugin) => plugin.id === id),
+        result => result.data.some(plugin => plugin.id === id),
       );
-      return list.data.find((plugin) => plugin.id === id)!;
+      return list.data.find(plugin => plugin.id === id)!;
     },
+    /** See {@link Harness.session}. */
     session(name, rest = {}) {
       return sdk.sessions.create({ ...rest, location: harness.location(name) });
     },
+    /** See {@link Harness.prompt}. */
     async prompt(sessionID, text) {
       const seen = events.length;
       await sdk.sessions.prompt({ sessionID, text });
@@ -384,31 +411,32 @@ export async function startHarness(input: HarnessOptions = {}): Promise<Harness>
                   event.type === 'session.execution.interrupted') &&
                 event.data.sessionID === sessionID,
             ),
-        (found) => found !== undefined,
+        found => found !== undefined,
       ) as Promise<ExecutionEnd>;
     },
+    /** See {@link Harness.waitFor}. */
     waitFor(type, matches = () => true) {
       return until(
-        () => events.find((event) => event.type === type && matches(event as never)),
-        (found) => found !== undefined,
+        () => events.find(event => event.type === type && matches(event as never)),
+        found => found !== undefined,
       ) as never;
     },
+    /** See {@link Harness.close}. */
     async close() {
       abort.abort();
-      await sdk.close();
-      await reading;
-      await model.close();
+      try {
+        await sdk.close();
+        await reading;
+      } finally {
+        await model.close();
+      }
     },
   };
   return harness;
 }
 
 /** Polls `read` until `accepts` holds, failing after `ms` with the last value. */
-export async function until<T>(
-  read: () => T | Promise<T>,
-  accepts: (value: T) => boolean,
-  ms = 30_000,
-): Promise<T> {
+export async function until<T>(read: () => T | Promise<T>, accepts: (value: T) => boolean, ms = 30_000): Promise<T> {
   const deadline = Date.now() + ms;
   let last: T | undefined;
   while (Date.now() < deadline) {
@@ -419,9 +447,12 @@ export async function until<T>(
   throw new Error(`Condition not reached: ${JSON.stringify(last)?.slice(0, 2000)}`);
 }
 
-/** The process-wide runtime the built plugin keeps on `globalThis`, for diagnostics. */
+/**
+ * The process-wide entry the built plugin keeps on `globalThis`, for diagnostics. `runtime` is
+ * unset after the runtime disposed itself.
+ */
 export function sharedRuntime():
-  | { runtime: { registered: ReadonlyMap<string, readonly string[]>; disposed: boolean }; build: string }
+  | { runtime?: { registered: ReadonlyMap<string, readonly string[]>; disposed: boolean }; build: string }
   | undefined {
   return (globalThis as Record<symbol, never>)[Symbol.for('mastra-om')];
 }
