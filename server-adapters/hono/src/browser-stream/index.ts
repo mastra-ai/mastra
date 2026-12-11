@@ -16,7 +16,9 @@ const TICKET_BODY_MAX_BYTES = 4 * 1024;
  * as Hono's `cors.origin` option.
  */
 export type BrowserStreamOrigin =
-  string | string[] | ((origin: string, c: Context) => Promise<string | undefined | null> | string | undefined | null);
+  | string
+  | string[]
+  | ((origin: string, c: Context) => Promise<string | undefined | null> | string | undefined | null);
 
 /**
  * Hono-specific browser stream configuration.
