@@ -102,6 +102,36 @@ describe('MetricsLineChart range selection', () => {
       });
     });
 
+    // Recharts handles a move on the next animation frame by default: a quick release used to land
+    // before it, dropping the range and opening the bucket under the pointer instead.
+    describe('when the user releases before the next frame', () => {
+      const quickDrag = async (wrapper: Element) => {
+        await moveTo(wrapper, 1);
+        fireEvent.mouseDown(wrapper, at(1));
+        fireEvent.mouseMove(wrapper, at(3));
+        fireEvent.mouseUp(wrapper, at(3));
+        fireEvent.click(wrapper, at(3));
+      };
+
+      it('reports the whole drag', async () => {
+        const onZoom = vi.fn();
+        const { wrapper } = renderChart({ onZoom });
+
+        await quickDrag(wrapper);
+
+        expect(onZoom).toHaveBeenCalledExactlyOnceWith({ start: 1, end: 3 });
+      });
+
+      it('does not also click the bucket under the pointer', async () => {
+        const onBucketClick = vi.fn();
+        const { wrapper } = renderChart({ onZoom: vi.fn(), onBucketClick });
+
+        await quickDrag(wrapper);
+
+        expect(onBucketClick).not.toHaveBeenCalled();
+      });
+    });
+
     describe('when the user presses and releases on one point', () => {
       it('keeps the bucket click and reports no range', async () => {
         const onZoom = vi.fn();

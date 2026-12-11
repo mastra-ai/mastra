@@ -190,6 +190,7 @@ function LinePlot({
       <ComposedChart
         data={data}
         margin={CHART_MARGIN}
+        throttledEvents={selection.throttledEvents}
         onMouseDown={selection.onMouseDown}
         onMouseMove={selection.onMouseMove}
         onClick={state => {
