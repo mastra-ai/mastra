@@ -95,6 +95,27 @@ const EXTEND_IF_OWNED_SCRIPT = `
 `;
 
 /**
+ * Reclaim: claim idle entries for this consumer and return each one with its
+ * delivery count, read in the same atomic step as the claim. A count listed
+ * before the claim can be stale: a sibling may have claimed the entry since,
+ * and if the entry then went idle again the claim still succeeds.
+ * KEYS[1] stream, ARGV[1] group, ARGV[2] consumer, ARGV[3] min idle ms,
+ * ARGV[4..] entry ids. Returns `{id, fields, deliveries}` per claimed entry,
+ * where `deliveries` includes this claim. Trimmed entries are left out.
+ */
+const CLAIM_WITH_DELIVERIES_SCRIPT = `
+  local claimed = redis.call("XCLAIM", KEYS[1], ARGV[1], ARGV[2], ARGV[3], unpack(ARGV, 4))
+  local out = {}
+  for _, entry in ipairs(claimed) do
+    if entry then
+      local pending = redis.call("XPENDING", KEYS[1], ARGV[1], entry[1], entry[1], 1)
+      out[#out + 1] = {entry[1], entry[2], pending[1][4]}
+    end
+  end
+  return out
+`;
+
+/**
  * Lua pattern for the private group a fan-out subscription creates
  * (`__fanout-<uuid>`). A caller's own `group` that only shares the prefix is a
  * named group, and keeps its entries from being trimmed.
@@ -1305,18 +1326,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         // fixed-size page they could fill it and hide a reclaimable entry
         // that sorts after them. Walk pages with an exclusive start id until
         // the page comes back short or the claim batch is full.
-        //
-        // Each claimed entry's delivery count goes with it to #deliverMessage,
-        // which adds it to the payload's attempt number (see there for why
-        // the count is split between the two). The count is Redis's own;
-        // `deliveries` only carries it from this XPENDING page to the XCLAIM
-        // results below and is rebuilt on every tick. It is read before the
-        // XCLAIM bumps it, so it is the number of deliveries before this one
-        // and costs no extra round trip. If a sibling claims an entry between
-        // the two calls, the XCLAIM's min-idle check leaves the entry out and
-        // its count is never used.
         const ids: string[] = [];
-        const deliveries = new Map<string, number>();
         let start = '-';
         for (;;) {
           const page = await this.#writeClient.xPendingRange(sub.streamKey, sub.group, start, '+', RECLAIM_PAGE_SIZE, {
@@ -1326,31 +1336,32 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
             const id = String(p.id);
             if (sub.inFlight.has(id)) continue;
             ids.push(id);
-            deliveries.set(id, p.deliveriesCounter);
             if (ids.length >= RECLAIM_PAGE_SIZE) break;
           }
           if (page.length < RECLAIM_PAGE_SIZE || ids.length >= RECLAIM_PAGE_SIZE) break;
           start = `(${String(page[page.length - 1]!.id)}`;
         }
-        // XCLAIM re-checks min-idle atomically, so if a sibling claimed an entry
-        // between the XPENDING and here it is simply omitted from the reply.
+        // The claim re-checks min-idle atomically, so an entry a sibling
+        // claimed after the listing above is left out, unless it has gone idle
+        // again since. Each claimed entry's delivery count is read in the same
+        // script as its claim, so it includes the sibling's delivery either
+        // way, and goes to #deliverMessage (see there for why the count is
+        // split between Redis and the payload). Trimmed entries are left out:
+        // Redis >= 7.0 drops them from the PEL as part of the claim, so there
+        // is nothing to deliver. (Redis 6 leaves them pending, which is why
+        // the package requires 7.0+; otherwise trimmed ids would be re-listed
+        // forever.)
         const claimed =
           ids.length === 0
             ? []
-            : ((await this.#writeClient.xClaim(
-                sub.streamKey,
-                sub.group,
-                sub.consumer,
-                this.#reclaimIdleMs,
-                ids,
-              )) as Array<{ id: string; message: Record<string, string> } | null>);
-        for (const entry of claimed) {
-          // Null means the stream entry was trimmed. Redis >= 7.0 drops it
-          // from the PEL as part of the claim, so there is nothing left to
-          // deliver. (Redis 6 leaves it pending, which is why the package
-          // requires 7.0+; otherwise trimmed ids would be re-listed forever.)
-          if (!entry) continue;
-          await this.#deliverMessage(sub, entry.id, entry.message, deliveries.get(String(entry.id)));
+            : ((await this.#writeClient.eval(CLAIM_WITH_DELIVERIES_SCRIPT, {
+                keys: [sub.streamKey],
+                arguments: [sub.group, sub.consumer, String(this.#reclaimIdleMs), ...ids],
+              })) as Array<[string, string[], number]>);
+        for (const [id, flatFields, deliveries] of claimed) {
+          const fields: Record<string, string> = {};
+          for (let i = 0; i + 1 < flatFields.length; i += 2) fields[flatFields[i]!] = flatFields[i + 1]!;
+          await this.#deliverMessage(sub, id, fields, deliveries - 1);
         }
       } catch (err) {
         this.#logger?.debug?.('redis-streams: reclaim failed', {

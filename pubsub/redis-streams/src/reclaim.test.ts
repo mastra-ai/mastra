@@ -224,6 +224,56 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     expect(attempts).toEqual([1, 2, 3]);
   });
 
+  // A worker can stall after listing an idle entry and before claiming it. If a sibling claims the
+  // entry meanwhile and the entry goes idle again, the stalled claim still succeeds, so the attempt
+  // it reports must count the sibling's delivery too.
+  it('counts a sibling delivery that lands between listing an entry and claiming it', async () => {
+    const topic = `t-${randomUUID()}`;
+    const group = `delayed-claim-${randomUUID()}`;
+    const attempts: Array<[string, number]> = [];
+    // Every consumer takes its delivery and never settles it, as a worker that died mid-step.
+    const abandon =
+      (name: string): EventCallback =>
+      event =>
+        void attempts.push([name, event.deliveryAttempt ?? 1]);
+
+    const first = createPubSub();
+    await first.subscribe(topic, abandon('A'), { group });
+    await first.publish(topic, makeEvent());
+    await waitFor(() => attempts.length === 1, 5000);
+
+    // B's writer holds its first non-empty pending listing until released.
+    const client = createClient({ url: REDIS_URL }) as RedisClientType;
+    const listPending = client.xPendingRange.bind(client);
+    let listed = false;
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    client.xPendingRange = (async (...args: Parameters<typeof listPending>) => {
+      const page = await listPending(...args);
+      if (page.length > 0 && !listed) {
+        listed = true;
+        await released;
+      }
+      return page;
+    }) as typeof client.xPendingRange;
+    await createPubSub({ url: undefined, client }).subscribe(topic, abandon('B'), { group });
+    await waitFor(() => listed, 5000);
+
+    // C takes the entry over, then the entry goes idle again: twice reclaimIdleMs.
+    await createPubSub().subscribe(topic, abandon('C'), { group });
+    await waitFor(() => attempts.length === 2, 5000);
+    await sleep(400);
+
+    release();
+    await waitFor(() => attempts.length === 3, 5000);
+
+    expect(attempts).toEqual([
+      ['A', 1],
+      ['C', 2],
+      ['B', 3],
+    ]);
+  });
+
   it('does not let a sibling reclaim an entry whose handler keeps extending it', async () => {
     const psA = createPubSub({ inFlightTimeoutMs: 300 });
     const psB = createPubSub();
