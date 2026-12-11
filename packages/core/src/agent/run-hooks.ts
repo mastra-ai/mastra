@@ -75,18 +75,15 @@ export type RunTitleGeneratedEvent = RunHookEvent & {
 };
 
 /**
- * Callbacks for a run's lifecycle. Unlike callbacks passed to `stream()` or `generate()`, which
- * exist only in the process that started the run, run hooks are configuration: on durable engines
- * they run in whichever process runs the step, so they keep firing when the run moves to another
- * process or the starting process stops.
+ * Callbacks for a run's lifecycle. Unlike callbacks passed to `stream()` or `generate()`, run hooks
+ * are configuration, so they report on every run of the agent. Durable engines don't call them yet.
  *
  * Set them on the Agent, on Mastra, or both. Mastra's run first, then the Agent's; Mastra's also
  * run for every agent registered on it, including sub-agents, so branch on `agentId` when needed.
  *
  * The step that reaches an event waits for its hooks. A hook that throws or takes longer than
  * 30 seconds is tried again, up to 3 times; after that the failure is logged and the run continues.
- * A durable engine can deliver the same event more than once, so make hooks idempotent, using
- * `eventId` to skip events already handled.
+ * Each event carries an `eventId` that identifies it.
  */
 export type RunHooks = {
   /** Called after each model step, including the tool calls the step made. A step that fails is reported by `onError` instead. */

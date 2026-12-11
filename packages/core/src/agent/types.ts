@@ -756,8 +756,7 @@ interface AgentConfigBase<
   hooks?: ToolHooks;
   /**
    * Callbacks for this agent's runs: step finish, finish, error, suspend and generated title.
-   * On durable engines they run in whichever process runs the step, so they keep firing when
-   * the run moves to another process. Hooks set on Mastra run first, then these.
+   * Hooks set on Mastra run first, then these. Durable engines don't call them yet.
    */
   runHooks?: RunHooks;
   /**
