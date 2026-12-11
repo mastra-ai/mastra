@@ -29,14 +29,12 @@ test('the built plugin is active and registers every module', async () => {
   ]);
 
   // The database is opened in the isolated data home, never the developer's.
-  expect(existsSync(path.join(process.env.XDG_DATA_HOME!, 'opencode', 'plugins', 'mastra-om', 'memory.db'))).toBe(
-    true,
-  );
+  expect(existsSync(path.join(process.env.XDG_DATA_HOME!, 'opencode', 'plugins', 'mastra-om', 'memory.db'))).toBe(true);
 
   // A turn runs end to end with the plugin loaded.
   const end = await harness.prompt(session.id, 'Say something.');
   expect(end.type).toBe('session.execution.succeeded');
   const context = await harness.sdk.sessions.context({ sessionID: session.id });
-  const reply = context.findLast((message) => message.type === 'assistant');
+  const reply = context.findLast(message => message.type === 'assistant');
   expect(JSON.stringify(reply)).toContain(DEFAULT_TEXT);
 });

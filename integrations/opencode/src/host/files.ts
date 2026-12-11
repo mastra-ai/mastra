@@ -24,5 +24,5 @@ export function databasePath(env: NodeJS.ProcessEnv = process.env): string {
  * Windows. Forward slashes work on every platform.
  */
 export function databaseUrl(file: string): string {
-  return `file:${file.replaceAll('\\', '/').replace(/[%?#]/g, (char) => encodeURIComponent(char))}`;
+  return `file:${file.replaceAll('\\', '/').replace(/[%?#]/g, char => encodeURIComponent(char))}`;
 }

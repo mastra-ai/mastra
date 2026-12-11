@@ -68,7 +68,7 @@ export function probe(): ProbeState {
 
 /** Text of a recorded message, all text parts joined. */
 export function textOf(message: RecordedMessage): string {
-  return message.content.map((part) => (typeof part.text === 'string' ? part.text : '')).join('');
+  return message.content.map(part => (typeof part.text === 'string' ? part.text : '')).join('');
 }
 
 /**
@@ -78,9 +78,9 @@ export function textOf(message: RecordedMessage): string {
  */
 export function record(name: string, calls: RecordedCall[]): void {
   if (!process.env.MASTRA_OM_RECORD) return;
-  const trimmed = calls.map((call) => ({
+  const trimmed = calls.map(call => ({
     ...call,
-    system: call.system?.map((text) => (text.length > 300 ? `${text.slice(0, 300)}...` : text)),
+    system: call.system?.map(text => (text.length > 300 ? `${text.slice(0, 300)}...` : text)),
   }));
   const json = JSON.stringify(trimmed, null, 2);
   const escaped = JSON.stringify(root).slice(1, -1);
