@@ -58,8 +58,9 @@ const ESCAPED_PIPE = '\uE000';
  * The text node's value with each `|` the markdown source wrote as `\|` inside a `[[…]]` link replaced by
  * `ESCAPED_PIPE`, so `[[a\|b]]` still names the page `a|b` after markdown has consumed the backslash. Each
  * link in the source is decoded on its own (backslash escapes and character references, as markdown does)
- * and matched to the value in order, so text around it (emoji, entities, blockquote markers, other escapes)
- * never moves it. A link whose decoded text the value does not hold is left as markdown rendered it.
+ * and matched to its own occurrence in the value: the one after as many equal texts as the decoded source
+ * before it holds. Text around it (emoji, entities, blockquote markers, other escapes, an entity-encoded
+ * lookalike of the same link) never moves it. A link whose decoded text the value does not hold is left as markdown rendered it.
  */
 function markEscapedPipes(node: Text, source: string | undefined): string {
   const { value } = node;
@@ -68,17 +69,29 @@ function markEscapedPipes(node: Text, source: string | undefined): string {
   if (source === undefined || start === undefined || end === undefined) return value;
   const raw = source.slice(start, end);
   if (!raw.includes('\\|')) return value;
-  let marked = value;
-  let from = 0;
-  for (const [, text = ''] of raw.matchAll(WIKILINK)) {
+  const edits: { at: number; plain: string; link: string }[] = [];
+  for (const { 0: whole, 1: text = '', index = 0 } of raw.matchAll(WIKILINK)) {
+    if (!whole.includes('\\|')) continue;
     const plain = `[[${decodeString(text)}]]`;
-    const at = marked.indexOf(plain, from);
+    const at = nthIndexOf(value, plain, countOf(decodeString(raw.slice(0, index)), plain));
     if (at < 0) continue;
-    const link = `[[${decodeString(markLinkEscapes(text))}]]`;
+    edits.push({ at, plain, link: `[[${decodeString(markLinkEscapes(text))}]]` });
+  }
+  let marked = value;
+  for (const { at, plain, link } of edits.reverse()) {
     marked = marked.slice(0, at) + link + marked.slice(at + plain.length);
-    from = at + link.length;
   }
   return marked;
+}
+
+/** How many times `needle` occurs in `text`, without overlaps. */
+const countOf = (text: string, needle: string) => text.split(needle).length - 1;
+
+/** Where the (n+1)th non-overlapping `needle` starts in `text`, or -1. */
+function nthIndexOf(text: string, needle: string, n: number): number {
+  let at = text.indexOf(needle);
+  for (let i = 0; i < n && at >= 0; i++) at = text.indexOf(needle, at + needle.length);
+  return at;
 }
 
 /** A link's source with each `\|` escape swapped for a reference to ESCAPED_PIPE; other escapes stay. */

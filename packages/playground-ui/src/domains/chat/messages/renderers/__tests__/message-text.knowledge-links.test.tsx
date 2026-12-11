@@ -118,6 +118,14 @@ describe('MessageText Knowledge references', () => {
     expect(link.getAttribute('href')).toBe('/k?page=org%3Aacme%23Holder%2Fa%7Cnope');
   });
 
+  it('binds an escaped \\| to its own link, not an earlier entity-encoded lookalike', () => {
+    renderText('&#91;&#91;org:acme#Holder/a|nope]] then [[org:acme#Holder/a\\|nope]]');
+    expect(screen.getAllByRole('link').map(l => [l.textContent, l.getAttribute('href')])).toEqual([
+      ['nope', '/k?page=org%3Aacme%23Holder%2Fa'],
+      ['org:acme#Holder/a|nope', '/k?page=org%3Aacme%23Holder%2Fa%7Cnope'],
+    ]);
+  });
+
   it('keeps an escaped \\| when an HTML entity sits inside the same target', () => {
     renderText('See [[org:acme#Holder/a&amp;\\|nope]].');
     const link = screen.getByRole('link', { name: 'org:acme#Holder/a&|nope' });

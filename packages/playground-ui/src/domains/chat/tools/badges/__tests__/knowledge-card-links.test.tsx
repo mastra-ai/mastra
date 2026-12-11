@@ -75,6 +75,14 @@ describe('Knowledge tool card body links', () => {
     expect(screen.getByText('org:acme#Holder/a|nope')).toBeTruthy();
   });
 
+  it('binds an escaped \\| to its own link, not an earlier entity-encoded lookalike', () => {
+    const { container } = renderBody('&#91;&#91;org:acme#Holder/a|nope]] then [[org:acme#Holder/a\\|nope]]');
+    expect(screen.getAllByRole('link').map(l => [l.textContent, l.getAttribute('href')])).toEqual([
+      ['nope', '/k?page=page-a'],
+    ]);
+    expect(container.textContent).toContain('nope then org:acme#Holder/a|nope');
+  });
+
   it('keeps an escaped \\| when an HTML entity sits inside the same target', () => {
     renderBody('See [[org:acme#Holder/a&amp;\\|nope]].');
     expect(screen.queryAllByRole('link')).toEqual([]);
