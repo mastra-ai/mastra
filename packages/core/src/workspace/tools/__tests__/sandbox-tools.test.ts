@@ -6,6 +6,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { WORKSPACE_TOOLS } from '../../constants';
 import type { CommandResult } from '../../sandbox';
+import { SandboxError } from '../../sandbox/errors';
 import { LocalSandbox } from '../../sandbox/local-sandbox';
 import { Workspace } from '../../workspace';
 import {
@@ -296,6 +297,26 @@ describe('execute_command tool', () => {
       const result = await executeCommandWithBackgroundTool.execute({ command: 'echo hi' }, { workspace } as any);
       expect(result).toBe('foreground result\n');
       expect(sandbox.executeCommand).not.toHaveBeenCalled();
+    });
+
+    it('wakes a sandbox that sleeps under a foreground command before it detaches', async () => {
+      const handle = createMockHandle({ pid: '7', stdout: 'done\n' });
+      const result = { exitCode: 0, success: true, stdout: 'done\n', stderr: '', executionTimeMs: 10 };
+      handle.wait = vi
+        .fn()
+        .mockRejectedValueOnce(new SandboxError('The sandbox went to sleep', 'SANDBOX_ASLEEP', { pid: '7' }))
+        .mockResolvedValueOnce(result);
+      const sandbox = createMockSandbox({ processes: { spawn: vi.fn().mockResolvedValue(handle) } });
+      const workspace = new Workspace({
+        sandbox,
+        tools: { [WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND]: { foregroundDetachMs: 30_000 } },
+      });
+      const started = Date.now();
+      const output = await executeCommandWithBackgroundTool.execute({ command: 'pnpm build' }, { workspace } as any);
+      expect(output).toBe('done\n');
+      expect(sandbox.processes.spawn).toHaveBeenCalledTimes(1);
+      expect(handle.wait).toHaveBeenCalledTimes(2);
+      expect(Date.now() - started).toBeLessThan(5_000);
     });
 
     it("keeps the sandbox's default command timeout for a foreground command that gives none", async () => {
