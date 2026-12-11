@@ -380,6 +380,88 @@ export class NotificationsMongoDB extends NotificationsStorage {
     return updated;
   }
 
+  /**
+   * Relies on the unique `{ threadId, id }` index: the losing `insertOne` of a race fails with a
+   * duplicate-key error. A `failed` row is then revived with one filtered `findOneAndUpdate`; any
+   * other row is returned as stored. With `skipDefaultIndexes` and no such index of your own,
+   * racing calls can store duplicates.
+   *
+   * The result type is inlined so this adapter's `.d.ts` stays valid against older
+   * @mastra/core versions that predate the method.
+   */
+  override async createNotificationOnce(
+    input: CreateNotificationInput & { id: string },
+  ): Promise<{ record: NotificationRecord; created: boolean }> {
+    const collection = await this.getCollection();
+
+    // A row pruned between the conflict and the read is gone, so the insert is tried once more.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const now = input.createdAt ?? new Date();
+      const record: NotificationRecord = {
+        id: input.id,
+        threadId: input.threadId,
+        source: input.source,
+        kind: input.kind,
+        priority: input.priority ?? 'medium',
+        status: 'pending',
+        summary: input.summary,
+        payload: cloneValue(input.payload),
+        resourceId: input.resourceId,
+        agentId: input.agentId,
+        sourceId: input.sourceId,
+        dedupeKey: input.dedupeKey,
+        coalesceKey: input.coalesceKey,
+        coalescedCount: 1,
+        attributes: cloneValue(input.attributes),
+        createdAt: now,
+        updatedAt: now,
+        deliverAt: input.deliverAt,
+        summaryAt: input.summaryAt,
+        deliveryReason: input.deliveryReason,
+        deliveryAttempts: 0,
+        metadata: cloneValue(input.metadata),
+      };
+
+      try {
+        await collection.insertOne(recordToDocument(record));
+        return { record: cloneRecord(record), created: true };
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== 11000) throw error;
+      }
+
+      const revived = await collection.findOneAndUpdate(
+        { threadId: input.threadId, id: input.id, status: 'failed' },
+        {
+          $set: {
+            source: input.source,
+            kind: input.kind,
+            summary: input.summary,
+            priority: input.priority ?? 'medium',
+            payload: cloneValue(input.payload) ?? null,
+            sourceId: input.sourceId ?? null,
+            attributes: cloneValue(input.attributes) ?? null,
+            metadata: cloneValue(input.metadata) ?? null,
+            deliverAt: input.deliverAt ?? null,
+            status: 'pending',
+            deliveryAttempts: 0,
+            lastDeliveryError: null,
+            lastDeliveryAttemptAt: null,
+            deliveredAt: null,
+            summaryAt: null,
+            summarySignalId: null,
+            updatedAt: new Date(),
+          },
+        },
+        { returnDocument: 'after' },
+      );
+      if (revived) return { record: rowToNotification(revived), created: true };
+
+      const existing = await this.getNotification({ threadId: input.threadId, id: input.id });
+      if (existing) return { record: existing, created: false };
+    }
+    throw new Error(`Notification ${input.id} could not be created for thread ${input.threadId}`);
+  }
+
   private async findCoalescable(input: CreateNotificationInput): Promise<NotificationRecord | undefined> {
     if (!input.dedupeKey && !input.coalesceKey) return undefined;
     const collection = await this.getCollection();

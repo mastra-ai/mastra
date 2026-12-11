@@ -6,7 +6,9 @@ import type { ConnectorHandler } from '../../connectors/base';
 import { NotificationsMongoDB } from './index';
 
 const TEST_URI = process.env.MONGODB_URL || 'mongodb://localhost:27017';
-const TEST_DB_NAME = process.env.MONGODB_DB_NAME || 'mastra-test-db';
+// Its own database: these tests clear the notifications collection, which would race the shared
+// suite's notification tests that `src/storage/index.test.ts` runs in parallel.
+const TEST_DB_NAME = `${process.env.MONGODB_DB_NAME || 'mastra-test-db'}-notifications`;
 
 const createConnectorHandler = async (): Promise<{ handler: ConnectorHandler; client: MongoClient }> => {
   const client = new MongoClient(TEST_URI);
