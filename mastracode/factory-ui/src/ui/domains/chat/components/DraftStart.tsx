@@ -13,10 +13,14 @@ import type { ModelDefaultsAnchor } from '@mastra/playground-ui/domains/factory/
 import { reservedSpaceClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import type { DraftModelGuards, MissingCredentialGuard } from '../hooks/useDraftModelGuards';
 import { draftPageClass } from '@mastra/playground-ui/domains/factory/card-session';
+import { emptyThreadClass } from './EmptyThreadState';
 
 const draftStartClass = 'flex min-w-0 w-full flex-col items-stretch gap-6';
 
-/** A new session's page before its first message: what to ask, and where to start. Its composer sits below. */
+/** The heading centres like any empty thread's; starters and activity keep the page's width and alignment. */
+const draftStartContentClass = 'flex w-full max-w-3xl min-w-0 flex-col gap-8 text-left';
+
+/** A new session's empty thread, centred like any other: what to ask, and where to start. Its composer sits below. */
 export function DraftStart({
   heading,
   configurationError,
@@ -32,16 +36,18 @@ export function DraftStart({
   const routeErrorNotice = readRouteErrorNotice(location.state);
 
   return (
-    <div className={draftPageClass}>
-      <section className={draftStartClass} aria-labelledby="draft-start-heading">
-        <Txt as="h2" variant="title" tone="ink" id="draft-start-heading" className="m-0">
-          {heading}
-        </Txt>
-        {configurationError && <ConfigurationErrorNotice error={configurationError} />}
-        {routeErrorNotice && <Notice variant="destructive">{routeErrorNotice}</Notice>}
-        {starters}
-      </section>
-      {children}
+    <div className={emptyThreadClass}>
+      <div className={draftStartContentClass}>
+        <section className={draftStartClass} aria-labelledby="draft-start-heading">
+          <Txt as="h2" variant="title" tone="ink" id="draft-start-heading" wrap="balance" className="m-0 text-center">
+            {heading}
+          </Txt>
+          {configurationError && <ConfigurationErrorNotice error={configurationError} />}
+          {routeErrorNotice && <Notice variant="destructive">{routeErrorNotice}</Notice>}
+          {starters}
+        </section>
+        {children}
+      </div>
     </div>
   );
 }
