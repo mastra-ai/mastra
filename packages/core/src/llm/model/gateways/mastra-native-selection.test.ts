@@ -13,11 +13,15 @@ afterEach(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
-async function gateway(googleNative = false) {
+async function gateway(googleNative = false, settings: { catalogStatus?: number; keyPrefix?: string } = {}) {
   const requests: Array<{ path: string; body: Record<string, unknown>; lane?: string }> = [];
   const server = createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json');
     if (req.url === '/v1/models') {
+      if (settings.catalogStatus) {
+        res.writeHead(settings.catalogStatus).end(JSON.stringify({ error: 'Catalog unavailable' }));
+        return;
+      }
       res.end(
         JSON.stringify({
           data: [
@@ -127,7 +131,10 @@ async function gateway(googleNative = false) {
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing server port');
-  const configuration = { apiKey: `mskv2_test_${randomUUID()}`, baseUrl: `http://127.0.0.1:${address.port}` };
+  const configuration = {
+    apiKey: `${settings.keyPrefix ?? 'mskv2_'}test_${randomUUID()}`,
+    baseUrl: `http://127.0.0.1:${address.port}`,
+  };
   const resolver = new MastraGateway(configuration);
   const model = (providerId: string, modelId: string, api?: 'chat' | 'responses') =>
     new ModelRouterLanguageModel(
@@ -145,6 +152,67 @@ const prompt = [
 ];
 
 describe('Gateway native SDK selection contract', () => {
+  it.each(['mskv2_', 'msk-gateway-'].flatMap(keyPrefix => [false, true].map(stream => ({ keyPrefix, stream }))))(
+    'falls back to Chat when discovery fails (key: $keyPrefix, stream: $stream)',
+    async ({ keyPrefix, stream }) => {
+      const { model, requests } = await gateway(false, { catalogStatus: 503, keyPrefix });
+      const router = model('anthropic', 'claude-sonnet-4-5');
+      const options = {
+        prompt: [{ ...prompt[0]!, providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } } }],
+      };
+      const result = await (stream ? router.doStream(options) : router.doGenerate(options));
+      const parts = await Array.fromAsync(result.stream);
+      expect(
+        parts
+          .filter(part => part.type === 'text-delta')
+          .map(part => part.delta)
+          .join(''),
+      ).toBe('Gateway reply.');
+      expect(parts.some(part => part.type === 'error')).toBe(false);
+      expect(router.specificationVersion).toBe('v2');
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.path).toBe('/v1/chat/completions');
+      expect(requests[0]!.body.messages).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: 'Hello', cache_control: { type: 'ephemeral' } }] },
+      ]);
+    },
+  );
+
+  it.each(['mskv2_', 'msk-gateway-'])(
+    'does not downgrade explicit APIs or native state when discovery fails (%s)',
+    async keyPrefix => {
+      const { model, requests } = await gateway(false, { catalogStatus: 503, keyPrefix });
+      await expect(model('openai', 'gpt-6.1-sol', 'responses').doGenerate({ prompt })).rejects.toThrow(
+        'catalog unavailable',
+      );
+      await expect(
+        model('anthropic', 'claude-sonnet-4-5').doGenerate({
+          prompt,
+          providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 1024 } } },
+        }),
+      ).rejects.toThrow('catalog unavailable');
+      await expect(
+        model('anthropic', 'claude-sonnet-4-5').doGenerate({
+          prompt: [
+            {
+              role: 'assistant',
+              content: [
+                { type: 'reasoning', text: 'Thought.', providerOptions: { anthropic: { signature: 'opaque' } } },
+              ],
+            },
+          ],
+        }),
+      ).rejects.toThrow('catalog unavailable');
+      await expect(
+        model('openai', 'gpt-6.1-sol').doGenerate({
+          prompt,
+          providerOptions: { openai: { previousResponseId: 'resp-opaque' } },
+        }),
+      ).rejects.toThrow('catalog unavailable');
+      expect(requests).toEqual([]);
+    },
+  );
+
   it.each(['chat', 'responses'] as const)('preserves native image-detail controls on %s', async api => {
     const { model, requests } = await gateway();
     await model('openai', 'gpt-6.1-sol', api).doGenerate({
