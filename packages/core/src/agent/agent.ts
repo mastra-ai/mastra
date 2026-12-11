@@ -11414,6 +11414,9 @@ export class Agent<
     const guards = new Map<string, number>();
     // Same for a summary emitted during the send, with the guard `summaryAt`.
     const summaryGuards = new Map<string, number>();
+    // Keyed rows whose full delivery is held behind that summary, with the `deliverAt` the
+    // decision chose. The send writes it back once the summary is handled.
+    const heldDeliverAt = new Map<string, Date>();
     const duplicates = new Set<NotificationRecord>();
     // Decisions of keyed rows this batch created, made before their insert.
     const keyedPlans = new Map<NotificationRecord, { decision: NotificationDeliveryDecision } | { error: unknown }>();
@@ -11509,6 +11512,9 @@ export class Agent<
             record.summaryAt
           ) {
             summaryGuards.set(record.id, record.summaryAt.getTime());
+            if (plan.decision.deliverAt && record.deliverAt?.getTime() === record.summaryAt.getTime()) {
+              heldDeliverAt.set(record.id, plan.decision.deliverAt);
+            }
           }
         } else {
           duplicates.add(record);
@@ -11574,7 +11580,12 @@ export class Agent<
       // example while a later item's policy ran. Claim it before any signal or write, so only
       // one of them acts on it, and push the guard forward for the time this branch takes.
       const next = keyed
-        ? claimedKeyedSchedule(record, guards.has(record.id), summaryGuards.has(record.id), new Date())
+        ? claimedKeyedSchedule(
+            record,
+            guards.has(record.id) || heldDeliverAt.has(record.id),
+            summaryGuards.has(record.id),
+            new Date(),
+          )
         : undefined;
       if (next) {
         const claimed = await notifications.claimNotificationSchedule({
@@ -11661,6 +11672,10 @@ export class Agent<
         // A keyed row keeps its guard `summaryAt` until the summary went out, so a sender that
         // dies before sending it leaves a row the dispatcher still summarizes.
         const keepsSummaryGuard = summaryGuards.has(record.id);
+        // A keyed row's full delivery stays held at the summary's guard until the summary is
+        // handled; each write that ends the summary attempt puts the decided `deliverAt` back.
+        const heldFull = heldDeliverAt.get(record.id);
+        const releaseFull = heldFull ? { deliverAt: heldFull } : {};
         let updated: NotificationRecord;
         if (keyed && !shouldEmitSummaryNow) {
           // The insert already stored this decision's times. Writing them again could put a time
@@ -11685,7 +11700,11 @@ export class Agent<
           updated = await notifications.updateNotification({
             id: record.id,
             threadId: record.threadId,
-            deliverAt: decision.action === 'defer' ? decision.deliverAt : (decision.deliverAt ?? record.deliverAt),
+            deliverAt: heldFull
+              ? undefined
+              : decision.action === 'defer'
+                ? decision.deliverAt
+                : (decision.deliverAt ?? record.deliverAt),
             summaryAt: shouldEmitSummaryNow
               ? keepsSummaryGuard
                 ? undefined
@@ -11726,6 +11745,7 @@ export class Agent<
               // `summaryAt` was cleared (or holds a keyed row's guard) to emit this
               // summary. Set it to now so the dispatcher can retry it.
               summaryAt: now,
+              ...releaseFull,
               ...resolveDeliveryFailureUpdate(updated),
               lastDeliveryAttemptAt: new Date(),
               lastDeliveryError: error instanceof Error ? error.message : 'Notification summary signal was rejected',
@@ -11740,6 +11760,7 @@ export class Agent<
               id: updated.id,
               threadId: updated.threadId,
               summaryAt: now,
+              ...releaseFull,
               lastDeliveryAttemptAt: new Date(),
             });
             needsDispatcher = true;
@@ -11750,6 +11771,17 @@ export class Agent<
           // delivery). Only stamp `summarySignalId` when a run actually picked
           // the signal up (`wake`/`deliver`).
           if (summaryAccepted.action === 'persist' || summaryAccepted.action === 'discard') {
+            // The routing handled the summary. Clear its guard and release the full delivery
+            // in one claim on the schedule this send holds.
+            if (heldFull) {
+              updated =
+                (await notifications.claimNotificationSchedule({
+                  threadId: updated.threadId,
+                  id: updated.id,
+                  expected: { deliverAt: updated.deliverAt ?? null, summaryAt: updated.summaryAt ?? null },
+                  next: { deliverAt: heldFull, summaryAt: null },
+                })) ?? updated;
+            }
             results.push({
               record: updated,
               decision,
@@ -11764,6 +11796,7 @@ export class Agent<
             threadId: updated.threadId,
             summarySignalId: result.signal.id,
             ...(keepsSummaryGuard ? { summaryAt: null } : {}),
+            ...releaseFull,
           });
           results.push({
             record: summarized,

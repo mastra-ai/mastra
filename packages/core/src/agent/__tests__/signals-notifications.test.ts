@@ -2719,6 +2719,132 @@ describe('Agent signals: state and notification signals', () => {
       expect(first.signals.length + secondPass.signals.length).toBe(1);
     });
 
+    // The built-in policy summarizes a high-priority notification on an active thread now and
+    // delivers it in full later. A keyed row holds the full delivery behind the first summary, so
+    // no dispatch pass sends the full notification before that summary is handled.
+    describe('when a high-priority notification reaches an active thread', () => {
+      function setupActiveThread(notifications: InMemoryNotificationsStorage) {
+        const { model, releaseFirst, getStreamCount } = createBlockingFirstTextStreamModel('busy', 'later');
+        const storage = new MastraCompositeStore({ id: 'idempotent-high-storage', domains: { notifications } });
+        const agent = new Agent({ id: 'idempotent-high-agent', name: 'High Agent', instructions: 'Test', model });
+        const mastra = new Mastra({ agents: { idempotentHighAgent: agent }, storage, logger: false });
+        const start = async () => {
+          const subscription = await agent.subscribeToThread({ threadId, resourceId });
+          const stream = await agent.stream('Hello', { memory: { thread: threadId, resource: resourceId } });
+          await expect(waitForActiveRun(subscription)).resolves.toBe(stream.runId);
+          await waitForCondition(() => stream._getImmediateText() === 'busy');
+          // Ends the run, so the thread is idle for the passes that follow.
+          const finish = async () => {
+            releaseFirst();
+            await stream.text;
+            subscription.unsubscribe();
+          };
+          return finish;
+        };
+        return { agent, mastra, start, modelRuns: getStreamCount };
+      }
+      const highReport = { ...report, priority: 'high' as const };
+      const tags = (pass: { signals: Array<{ tagName?: string }> }) => pass.signals.map(signal => signal.tagName);
+
+      it('sends no full notification while the sender is held right after its insert', async () => {
+        let release!: () => void;
+        const released = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        let inserted = false;
+        class HoldsAfterInsert extends InMemoryNotificationsStorage {
+          override async createNotificationOnce(input: CreateNotificationInput & { id: string }) {
+            const result = await super.createNotificationOnce(input);
+            inserted = true;
+            await released;
+            return result;
+          }
+        }
+        const notifications = new HoldsAfterInsert();
+        const { agent, mastra, start } = setupActiveThread(notifications);
+        const finish = await start();
+
+        const sending = agent.sendNotificationSignal(
+          { ...highReport, idempotencyKey: 'factory:run-end:20:done' },
+          { resourceId, threadId },
+        );
+        await waitFor(
+          async () => inserted,
+          done => done,
+        );
+        const soon = await dispatchDueNotifications({
+          mastra,
+          storage: notifications,
+          now: new Date(Date.now() + 1000),
+        });
+        const later = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+
+        expect([...tags(soon), ...tags(later)]).not.toContain('notification');
+        release();
+        await sending;
+        await finish();
+      });
+
+      it('sends the summary before the full notification when the sender exits after its insert', async () => {
+        const notifications = new ExitsAfterInsert();
+        const { agent, mastra, start, modelRuns } = setupActiveThread(notifications);
+        const finish = await start();
+
+        await expect(
+          agent.sendNotificationSignal(
+            { ...highReport, idempotencyKey: 'factory:run-end:21:done' },
+            { resourceId, threadId },
+          ),
+        ).rejects.toThrow('process exited');
+        await finish();
+
+        const soon = await dispatchDueNotifications({
+          mastra,
+          storage: notifications,
+          now: new Date(Date.now() + 1000),
+        });
+        const summary = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+        // The summary woke the thread; full delivery waits until that run is over.
+        await waitFor(
+          async () => ({
+            runs: modelRuns(),
+            state: agentThreadStreamRuntime.getThreadState({ resourceId, threadId }, agent.getPubSub()),
+          }),
+          ({ runs, state }) => runs >= 2 && state === 'idle',
+        );
+        const full = await dispatchDueNotifications({ mastra, storage: notifications, now: afterGuard() });
+
+        expect([...tags(soon), ...tags(summary), ...tags(full)]).toEqual(['notification-summary', 'notification']);
+      });
+
+      // The same outcome an unkeyed send gets ("summarizes active high-priority notifications
+      // immediately, then delivers full notifications when idle").
+      it('summarizes now and delivers in full when idle, like an unkeyed send', async () => {
+        const notifications = new InMemoryNotificationsStorage();
+        const { agent, mastra, start } = setupActiveThread(notifications);
+        const finish = await start();
+
+        const result = await agent.sendNotificationSignal(
+          { ...highReport, idempotencyKey: 'factory:run-end:22:done' },
+          { resourceId, threadId },
+        );
+
+        expect(result.signal).toMatchObject({ tagName: 'notification-summary' });
+        expect(result.decision).toMatchObject({ action: 'summarize', reason: 'active-high-summary-then-full' });
+        const stored = await notifications.getNotification({ threadId, id: result.record.id });
+        expect(stored).toMatchObject({ status: 'pending', summarySignalId: result.signal?.id, summaryAt: undefined });
+        expect(stored?.deliverAt?.getTime()).toBe(result.decision.deliverAt?.getTime());
+        await finish();
+
+        const dispatch = await dispatchDueNotifications({ mastra, storage: notifications, now: new Date() });
+
+        expect(tags(dispatch)).toEqual(['notification']);
+        await expect(notifications.getNotification({ threadId, id: result.record.id })).resolves.toMatchObject({
+          status: 'delivered',
+        });
+      });
+    });
+
     // Two processes run their dispatch pass at the same moment on one store. Each claims the due
     // row before sending it, so only one sends.
     it('delivers a due notification once when two dispatch passes race', async () => {

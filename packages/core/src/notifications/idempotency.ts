@@ -91,7 +91,14 @@ export function keyedNotificationDueTimes(
   const guard = new Date(Date.now() + NOTIFICATION_IDEMPOTENCY_GUARD_MS);
   if (decision.action === 'deliver' || decision.action === 'queue') return { deliverAt: guard };
   if (emitsNotificationSummaryNow(decision, priority, now)) {
-    return { summaryAt: guard, ...(decision.deliverAt ? { deliverAt: decision.deliverAt } : {}) };
+    // The full delivery waits for the first summary: due no earlier than the summary guard, so a
+    // dispatch pass or a dead sender's row sends the summary first. The send restores the
+    // decision's `deliverAt` once the summary is handled.
+    if (!decision.deliverAt) return { summaryAt: guard };
+    return {
+      summaryAt: guard,
+      deliverAt: decision.deliverAt.getTime() > guard.getTime() ? decision.deliverAt : guard,
+    };
   }
   return {
     ...(decision.deliverAt ? { deliverAt: decision.deliverAt } : {}),
