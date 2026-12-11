@@ -124,6 +124,45 @@ describe('migration journal', () => {
     expect(await probeIds(b)).toEqual(['current-write']);
   });
 
+  it('keeps the lease with a holder that renews after a contender read it as expired', async () => {
+    const [a, b] = await twoClients();
+    await bootstrapJournal(a);
+    await bootstrapJournal(b);
+    const start = Date.parse('2026-01-01T00:00:00Z');
+    const held = leaseOf(await claimLease(a, { owner: 'runner-a', ttlMs: 1_000, now: () => new Date(start) }));
+    let renewed = false;
+    // The contender's read sees the expired lease; the holder renews before the contender writes.
+    const ops = new Proxy(b.ops, {
+      get(target, name) {
+        const value = Reflect.get(target, name, target);
+        if (typeof value !== 'function') return value;
+        if (name !== 'findOne') return value.bind(target);
+        return async (...args: unknown[]) => {
+          const row = await value.apply(target, args);
+          if (!renewed) {
+            renewed = true;
+            await renewLease(a, held, { ttlMs: 60_000, now: new Date(start + 5_000) });
+          }
+          return row;
+        };
+      },
+    });
+    const contender = new Proxy(b, {
+      get: (target, name) => (name === 'ops' ? ops : Reflect.get(target, name, target)),
+    });
+
+    const claim = await claimLease(contender, { owner: 'runner-b', ttlMs: 60_000, now: () => new Date(start + 5_000) });
+
+    expect(renewed).toBe(true);
+    expect(claim).toEqual({ claimed: false, heldBy: 'runner-a', expiresAt: new Date(start + 65_000) });
+    expect(await readLease(a.ops, new Date(start + 5_000))).toEqual({
+      owner: 'runner-a',
+      expiresAt: new Date(start + 65_000),
+      fence: held.fence,
+    });
+    await expect(fenced(a.ops, held)).resolves.toBeUndefined();
+  });
+
   it('makes a takeover wait for a batch already open under the old fence', async () => {
     const [a, b] = await twoClients();
     await a.ensureCollections([PROBE_SCHEMA]);

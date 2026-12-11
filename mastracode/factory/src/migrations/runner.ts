@@ -41,6 +41,8 @@ export type {
 const DEFAULT_LEASE_TTL_MS = 60_000;
 const DEFAULT_BATCH_RETRIES = 2;
 const DEFAULT_RESIDUAL_PASSES = 3;
+/** Times one run goes back for projects created while a global entry ran, before leaving it for the next run. */
+const MAX_GLOBAL_REVISITS = 3;
 
 export interface RunMigrationsOptions {
   storage: FactoryStorage;
@@ -67,7 +69,8 @@ export interface RunMigrationsOptions {
   }) => Promise<void>;
 }
 
-type ScopeResult = 'done' | 'failed' | 'blocked' | 'aborted';
+/** `again`: a global entry finished, but a project created meanwhile still needs the entries before it. */
+type ScopeResult = 'done' | 'failed' | 'blocked' | 'aborted' | 'again';
 
 function errorText(error: unknown): string {
   return boundError(error instanceof Error ? error.message : String(error));
@@ -141,6 +144,14 @@ class MigrationRun {
   }
 
   async execute(): Promise<MigrationRunOutcome> {
+    for (let visit = 0; visit <= MAX_GLOBAL_REVISITS; visit++) {
+      const outcome = await this.pass();
+      if (outcome !== 'again') return outcome;
+    }
+    return 'finished';
+  }
+
+  private async pass(): Promise<MigrationRunOutcome | 'again'> {
     const { migrations, projectFilter } = this.options;
     for (const [index, migration] of migrations.entries()) {
       const earlier = migrations.slice(0, index);
@@ -153,8 +164,8 @@ class MigrationRun {
         const result =
           migration.kind === 'schema'
             ? await this.runSchema(migration)
-            : await this.runData(migration, { scope: 'global' }, GLOBAL_SCOPE_KEY);
-        if (result === 'aborted') return 'aborted';
+            : await this.runData(migration, { scope: 'global' }, GLOBAL_SCOPE_KEY, () => this.allDone(earlier));
+        if (result === 'aborted' || result === 'again') return result;
         if (result !== 'done') return 'finished';
         continue;
       }
@@ -289,10 +300,15 @@ class MigrationRun {
     return undefined;
   }
 
+  /**
+   * `ready` guards a global entry's completion: it must still hold, with a fresh inventory, when the
+   * entry would be recorded done, so a project created while the entry ran gets the entries before it first.
+   */
   private async runData(
     migration: FactoryDataMigration,
     target: FactoryMigrationTarget,
     scopeKey: string,
+    ready?: () => Promise<boolean>,
   ): Promise<ScopeResult> {
     const { storage, options } = this;
     const lease = this.lease;
@@ -361,6 +377,7 @@ class MigrationRun {
       }
 
       // The scan reached the end. A cursor is progress, not proof: count what is still left.
+      let unready = false;
       let remaining: number | undefined;
       for (let attempt = 0; attempt <= retries && remaining === undefined; attempt++) {
         if (attempt > 0 && options.signal?.aborted) return 'aborted';
@@ -368,10 +385,11 @@ class MigrationRun {
           remaining = await storage.withTransaction(async ops => {
             await fenced(ops, lease);
             const left = await migration.residual({ ops, target });
+            unready = left === 0 && ready !== undefined && !(await ready());
             const current = (await readScopeRow(ops, migration.id, scopeKey)) ?? emptyScopeRow(migration.id, scopeKey);
             await saveScopeRow(
               ops,
-              left === 0
+              left === 0 && !unready
                 ? { ...current, status: 'done', cursor: null, finished_at: this.now(), error: null }
                 : { ...current, cursor: null },
             );
@@ -390,7 +408,11 @@ class MigrationRun {
         }));
         return 'failed';
       }
-      if (remaining === 0) return 'done';
+      if (remaining === 0) {
+        // A project created between the check in the transaction and its commit reopens the entry.
+        if (unready || (ready && !(await ready()))) return this.revisit(migration.id, scopeKey);
+        return 'done';
+      }
       passes++;
       if (passes >= maxPasses) {
         await this.record(migration.id, scopeKey, current => ({
@@ -402,6 +424,17 @@ class MigrationRun {
       }
       cursor = undefined;
     }
+  }
+
+  private async revisit(migrationId: string, scopeKey: string): Promise<ScopeResult> {
+    await this.record(migrationId, scopeKey, current => ({
+      ...current,
+      status: 'pending',
+      cursor: null,
+      finished_at: null,
+      error: 'A project created while this ran still needs the migrations before it; it runs again after them.',
+    }));
+    return 'again';
   }
 
   private async renew(): Promise<void> {

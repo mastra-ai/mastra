@@ -136,7 +136,8 @@ export async function readLease(
 
 /**
  * Takes the store lease when it is free or expired, under a fence one higher than the last. A
- * claim only lands on the fence it read, so two runners claiming at once cannot both win.
+ * claim only lands on the lease it read, so two runners claiming at once cannot both win, and a
+ * holder that renews between a contender's read and its write keeps the lease.
  */
 export async function claimLease(
   storage: FactoryStorage,
@@ -151,7 +152,8 @@ export async function claimLease(
     const fence = (row.fence ?? 0) + 1;
     const claimed = await storage.ops.updateMany(
       FACTORY_MIGRATIONS_SCHEMA.name,
-      { ...CONTROL, fence: row.fence },
+      // The lease as read, not just its fence: a renewal keeps the fence but moves the expiry.
+      { ...CONTROL, fence: row.fence, lease_owner: row.lease_owner, lease_expires_at: row.lease_expires_at },
       { lease_owner: owner, lease_expires_at: new Date(at.getTime() + ttlMs), fence, updated_at: at },
     );
     if (claimed === 1) return { claimed: true, owner, fence };

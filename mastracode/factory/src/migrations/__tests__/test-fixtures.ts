@@ -62,6 +62,8 @@ export interface TestMigrationHooks {
   pageSize?: number;
   /** Runs inside each backfill batch transaction, before the batch reads. */
   beforeBackfillBatch?: (ctx: FactoryMigrationContext) => Promise<void>;
+  /** Runs inside each global batch transaction, before the batch writes. */
+  beforeGlobalBatch?: (ctx: FactoryMigrationContext) => Promise<void>;
   /** Makes the backfill skip cards a correct migration should copy, so the residual never reaches zero. */
   skipCardIds?: ReadonlySet<string>;
 }
@@ -135,6 +137,7 @@ export function testMigrations(hooks: TestMigrationHooks = {}): FactoryMigration
       rollout: { stage: 'expand' },
       uses: [TEST_MARKERS_SCHEMA],
       async batch(ctx) {
+        await hooks.beforeGlobalBatch?.(ctx);
         if (!(await ctx.ops.findOne(TEST_MARKERS_SCHEMA.name, { id: 'barrier' }))) {
           await ctx.ops.insertOne(TEST_MARKERS_SCHEMA.name, { id: 'barrier', written_at: new Date() });
         }

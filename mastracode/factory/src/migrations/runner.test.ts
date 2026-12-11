@@ -284,6 +284,64 @@ describe('migration runner', () => {
     expect((await scopeRows(storage, '0002_test_backfill')).has(projectScopeKey('org-c', after))).toBe(false);
   });
 
+  it('gives a project created while a global entry runs the entries before it, then finishes the global entry', async () => {
+    const storage = await store();
+    const seed = await seedTestStore(storage);
+    let created: string | undefined;
+
+    const report = await apply(storage, {
+      async beforeGlobalBatch(ctx) {
+        if (created) return;
+        created = await insertTestProject(ctx.ops, 'org-c');
+        await insertTestCard(ctx.ops, {
+          id: 'global-run-card',
+          org_id: 'org-c',
+          project_id: created,
+          metadata: { setting: 'global-run' },
+        });
+      },
+    });
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: true });
+    const lateKey = projectScopeKey('org-c', created!);
+    const backfill = (await scopeRows(storage, '0002_test_backfill')).get(lateKey)!;
+    expect(backfill.status).toBe('done');
+    const global = (await scopeRows(storage, '0003_test_global')).get(GLOBAL_SCOPE_KEY)!;
+    expect(global).toMatchObject({ status: 'done', error: null });
+    expect(global.finished_at!.getTime()).toBeGreaterThanOrEqual(backfill.finished_at!.getTime());
+    expect(await copiedCards(storage)).toEqual([...expectedCards(seed), 'global-run-card'].sort());
+  });
+
+  it('leaves a global entry unfinished while a project created during it cannot finish the entries before it', async () => {
+    const storage = await store();
+    await seedTestStore(storage);
+    let created: string | undefined;
+
+    const report = await apply(storage, {
+      async beforeGlobalBatch(ctx) {
+        if (created) return;
+        created = await insertTestProject(ctx.ops, 'org-c');
+        await insertTestCard(ctx.ops, {
+          id: 'stuck-card',
+          org_id: 'org-c',
+          project_id: created,
+          metadata: { setting: 'stuck' },
+        });
+      },
+      skipCardIds: new Set(['stuck-card']),
+    });
+
+    expect(report).toMatchObject({ outcome: 'finished', complete: false });
+    expect((await scopeRows(storage, '0002_test_backfill')).get(projectScopeKey('org-c', created!))?.status).toBe(
+      'failed',
+    );
+    expect((await scopeRows(storage, '0003_test_global')).get(GLOBAL_SCOPE_KEY)).toMatchObject({
+      status: 'pending',
+      error: expect.stringContaining('A project created while this ran'),
+    });
+    expect(report.entries.find(entry => entry.id === '0003_test_global')?.status).not.toBe('done');
+  });
+
   it('lets one of two runners run and has the other change nothing', async () => {
     const [a, b] = await twoStores();
     const seed = await seedTestStore(a);
