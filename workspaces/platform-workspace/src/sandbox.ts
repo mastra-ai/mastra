@@ -250,21 +250,6 @@ export class SandboxDestroyedError extends Error {
 /** Cap on one file command (a recursive copy can be large) when the sandbox sets no timeout. */
 const FILE_COMMAND_TIMEOUT_MS = 10 * 60_000;
 
-/**
- * Compose a shell command line from a `command` string and optional `args`.
- *
- * IMPORTANT: `command` is treated as a **shell string** and passed to the
- * remote shell verbatim so callers can use pipes, redirects, and chaining
- * (`ls -la | grep foo`). This matches the contract of {@link MastraSandbox}
- * and the local sandbox implementation. `args` are always shell-quoted so
- * they cannot inject syntax.
- *
- * Callers MUST NOT pass untrusted input as `command`. Untrusted values must
- * be passed via `args`, where they are safely quoted. Passing untrusted
- * input as `command` allows arbitrary shell syntax execution on the remote
- * sandbox.
- */
-
 function shellQuote(arg: string): string {
   if (/^[a-zA-Z0-9._\-/=:@]+$/.test(arg)) return arg;
   return `'${arg.replace(/'/g, `'\\''`)}'`;
@@ -1284,14 +1269,14 @@ export class PlatformSandbox extends MastraSandbox {
     }
   }
 
-  /**
-   * Whether a dropped stream means the sandbox went to sleep. Asks the proxy,
-   * which doesn't wake it; an older proxy that can't say counts as awake.
-   */
   [leaseEndpoint](): string {
     return this._lastWsEndpoint;
   }
 
+  /**
+   * Whether a dropped stream means the sandbox went to sleep. Asks the proxy,
+   * which doesn't wake it; an older proxy that can't say counts as awake.
+   */
   async [isAsleep](error: unknown): Promise<boolean> {
     if (error instanceof SandboxNotRunningError) return true;
     if (!this._sandboxId) return false;
